@@ -1,15 +1,16 @@
 package com.amplayer.navidrome.ui
 
-import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.spring
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -24,6 +25,7 @@ import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
@@ -31,15 +33,11 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -49,15 +47,9 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
-import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.input.nestedscroll.nestedScroll
@@ -68,11 +60,11 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.util.lerp
+import com.amplayer.navidrome.core.contextmenu.LocalAmContextMenuState
+import com.amplayer.navidrome.core.contextmenu.amContextMenuTrigger
 import com.amplayer.navidrome.core.database.SearchSource
 import com.amplayer.navidrome.core.database.SearchUiResult
 import com.amplayer.navidrome.core.designsystem.components.AmHairlineDivider
@@ -81,8 +73,6 @@ import com.amplayer.navidrome.core.designsystem.components.AmLargeTitleHeader
 import com.amplayer.navidrome.core.designsystem.components.AmNowPlayingEqualizerBars
 import com.amplayer.navidrome.core.designsystem.components.AmPinnedGlassTopBar
 import com.amplayer.navidrome.core.designsystem.components.LocalAmBottomChromePadding
-import com.amplayer.navidrome.core.contextmenu.LocalAmContextMenuState
-import com.amplayer.navidrome.core.contextmenu.amContextMenuTrigger
 import com.amplayer.navidrome.core.designsystem.components.rememberLargeTitleCollapseState
 import com.amplayer.navidrome.core.designsystem.cover.AmCoverArtwork
 import com.amplayer.navidrome.core.designsystem.cover.CoverArtTier
@@ -90,7 +80,6 @@ import com.amplayer.navidrome.core.designsystem.cover.SubsonicCoverRequest
 import com.amplayer.navidrome.core.designsystem.motion.amElasticPullStretch
 import com.amplayer.navidrome.core.designsystem.theme.AmShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
-import com.amplayer.navidrome.core.liquidglass.components.liquidGlassSurface
 import com.amplayer.navidrome.core.model.Album
 import com.amplayer.navidrome.core.model.Artist
 import com.amplayer.navidrome.core.model.ArtistRef
@@ -98,11 +87,9 @@ import com.amplayer.navidrome.core.model.Genre
 import com.amplayer.navidrome.core.model.ServerConfig
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
-import com.amplayer.navidrome.ui.navigation.BindDockScrollMinimization
 import com.amplayer.navidrome.ui.playlists.LocalPlaylistActions
 import kotlin.math.abs
 import kotlinx.collections.immutable.ImmutableList
-import kotlinx.coroutines.delay
 
 private enum class SearchScopeFilter(val label: String) {
     ALL("全部"),
@@ -123,14 +110,19 @@ private val GenreGradientPalettes: List<Pair<Color, Color>> = listOf(
 )
 
 /**
- * iOS 26 Apple Music Search screen featuring a bottom-docked frosted Liquid Glass search pill
- * anchored thumb-reachably above the floating bottom dock & soft keyboard, paired with saturated
- * dual-tone genre browse cards and grouped online (`search3`) / offline (`FTS4`) results above.
+ * Search screen coordinated with the split Liquid Glass bottom dock Search Bar:
+ * - **Browse mode (`!isSearchActive`)**: displays the large `"搜索"` header and dual-tone genre
+ *   browse cards while the bottom dock hosts `[PreviousTabCircle] [SearchBar]`.
+ * - **Active search mode (`isSearchActive`)**: crossfades cleanly to Recent Searches (when query
+ *   is blank) or scoped online (`search3`) / offline (`FTS4`) results. Dismissing the soft
+ *   keyboard keeps Active Search visible with `[PreviousTabCircle] [SearchBar] [✕]` in the dock
+ *   until the user taps `✕` (returns to Browse) or the left tab circle (returns to previous tab).
  */
 @Composable
 fun SearchScreen(
     activeServer: ServerConfig?,
     searchQuery: String,
+    isSearchActive: Boolean,
     onSearchQueryChange: (String) -> Unit,
     onCommitSearch: (String) -> Unit,
     recentSearches: ImmutableList<String>,
@@ -140,7 +132,6 @@ fun SearchScreen(
     sampleAlbums: ImmutableList<Album>,
     currentPlayingSongId: String?,
     isPlaying: Boolean,
-    onScrollMinimizedChanged: (Boolean) -> Unit = {},
     onOpenSettings: (() -> Unit)? = null,
     onOpenGenre: (String) -> Unit,
     onOpenAlbum: (Album) -> Unit,
@@ -154,104 +145,11 @@ fun SearchScreen(
     onGoToArtists: (ServerId, ImmutableList<ArtistRef>) -> Unit,
     onShowMediaInfo: (Song) -> Unit,
     listState: LazyListState = rememberLazyListState(),
-    autoFocusRequestToken: Int = 0,
     modifier: Modifier = Modifier,
 ) {
     val colors = AmTheme.colors
-    val bottomClearance = LocalAmBottomChromePadding.current
-    val contextMenu = LocalAmContextMenuState.current
-    val playlistActions = LocalPlaylistActions.current
-    val density = LocalDensity.current
-    val focusManager = LocalFocusManager.current
-    val keyboardController = LocalSoftwareKeyboardController.current
-    val searchFocusRequester = remember { FocusRequester() }
-    var isSearchFieldFocused by remember { mutableStateOf(false) }
-    var isSearchBarExpanded by rememberSaveable { mutableStateOf(searchQuery.isBlank()) }
-    var lastHandledAutoFocusToken by rememberSaveable { mutableIntStateOf(0) }
-    var localExpandRequestToken by remember { mutableIntStateOf(0) }
-    val collapseState = rememberLargeTitleCollapseState(listState)
+    val activeSearchListState = rememberLazyListState()
     var scopeFilter by rememberSaveable { mutableStateOf(SearchScopeFilter.ALL) }
-
-    val imeBottomDp = with(density) { WindowInsets.ime.getBottom(this).toDp() }
-    val isImeVisible = imeBottomDp > 0.dp
-    val canDismissImeOnBlankTap by rememberUpdatedState(
-        isSearchFieldFocused || isImeVisible || (isSearchBarExpanded && searchQuery.isNotBlank()),
-    )
-    val dismissKeyboard by rememberUpdatedState {
-        focusManager.clearFocus(force = false)
-        keyboardController?.hide()
-    }
-    val dismissKeyboardAndCollapse by rememberUpdatedState {
-        focusManager.clearFocus(force = false)
-        keyboardController?.hide()
-        if (searchQuery.isNotBlank()) {
-            isSearchBarExpanded = false
-        }
-    }
-    val pillBottomPadding = if (imeBottomDp > 48.dp) imeBottomDp + 10.dp else bottomClearance + 10.dp
-    val listBottomPadding = if (isSearchBarExpanded) {
-        maxOf(imeBottomDp + 72.dp, bottomClearance + 78.dp)
-    } else {
-        bottomClearance + 24.dp
-    }
-
-    val pillExpandProgress = remember { Animatable(if (isSearchBarExpanded) 1f else 0f) }
-    LaunchedEffect(isSearchBarExpanded) {
-        pillExpandProgress.animateTo(
-            targetValue = if (isSearchBarExpanded) 1f else 0f,
-            animationSpec = if (isSearchBarExpanded) {
-                spring(dampingRatio = 0.86f, stiffness = 380f)
-            } else {
-                spring(dampingRatio = 0.96f, stiffness = 460f)
-            },
-        )
-    }
-
-    // Automatically collapse the floating search pill back to the bottom-right search button when
-    // the user closes the soft keyboard (e.g. via system Back) while a query is active.
-    var wasImeVisible by remember { mutableStateOf(false) }
-    LaunchedEffect(isImeVisible, searchQuery) {
-        if (wasImeVisible && !isImeVisible && searchQuery.isNotBlank() && isSearchBarExpanded) {
-            focusManager.clearFocus(force = false)
-            isSearchBarExpanded = false
-        }
-        wasImeVisible = isImeVisible
-    }
-
-    LaunchedEffect(autoFocusRequestToken, localExpandRequestToken) {
-        val triggeredByTabButton = autoFocusRequestToken > 0 &&
-            autoFocusRequestToken != lastHandledAutoFocusToken
-        val triggeredLocally = localExpandRequestToken > 0
-        if (triggeredByTabButton || triggeredLocally) {
-            if (triggeredByTabButton) {
-                lastHandledAutoFocusToken = autoFocusRequestToken
-            }
-            isSearchBarExpanded = true
-            // Brief frame settle delay lets the pill mount & root transition start cleanly before IME animates.
-            delay(120L)
-            try {
-                searchFocusRequester.requestFocus()
-            } catch (_: IllegalStateException) {
-                // Skip safely if the field is detached before focus attachment completes.
-            }
-            keyboardController?.show()
-        }
-    }
-
-    LaunchedEffect(listState) {
-        snapshotFlow { listState.isScrollInProgress }
-            .collect { scrolling ->
-                if (scrolling) {
-                    dismissKeyboardAndCollapse()
-                }
-            }
-    }
-
-    BindDockScrollMinimization(
-        listState = listState,
-        onScrollMinimizedChanged = onScrollMinimizedChanged,
-        allowUpwardExpand = false,
-    )
 
     val genreCoverLookup = remember(sampleAlbums) {
         buildMap<String, SubsonicCoverRequest> {
@@ -271,6 +169,73 @@ fun SearchScreen(
         modifier = modifier
             .fillMaxSize()
             .testTag("search_screen")
+            .background(colors.bgCanvas),
+    ) {
+        AnimatedContent(
+            targetState = isSearchActive,
+            transitionSpec = {
+                fadeIn(animationSpec = tween(durationMillis = 200)) togetherWith
+                    fadeOut(animationSpec = tween(durationMillis = 150))
+            },
+            label = "search_browse_active_crossfade",
+        ) { active ->
+            if (!active) {
+                SearchBrowseContent(
+                    activeServer = activeServer,
+                    genres = genres,
+                    sampleAlbums = sampleAlbums,
+                    genreCoverLookup = genreCoverLookup,
+                    listState = listState,
+                    onOpenSettings = onOpenSettings,
+                    onOpenGenre = onOpenGenre,
+                )
+            } else {
+                SearchActiveContent(
+                    activeServer = activeServer,
+                    searchQuery = searchQuery,
+                    scopeFilter = scopeFilter,
+                    onScopeFilterChange = { scopeFilter = it },
+                    onSearchQueryChange = onSearchQueryChange,
+                    onCommitSearch = onCommitSearch,
+                    recentSearches = recentSearches,
+                    onClearRecentSearches = onClearRecentSearches,
+                    searchState = searchState,
+                    currentPlayingSongId = currentPlayingSongId,
+                    isPlaying = isPlaying,
+                    listState = activeSearchListState,
+                    onOpenAlbum = onOpenAlbum,
+                    onOpenArtist = onOpenArtist,
+                    onPlaySong = onPlaySong,
+                    onPlayAlbumQuick = onPlayAlbumQuick,
+                    onPlayNextSong = onPlayNextSong,
+                    onPlayLaterSong = onPlayLaterSong,
+                    onToggleStarSong = onToggleStarSong,
+                    onGoToAlbum = onGoToAlbum,
+                    onGoToArtists = onGoToArtists,
+                    onShowMediaInfo = onShowMediaInfo,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SearchBrowseContent(
+    activeServer: ServerConfig?,
+    genres: ImmutableList<Genre>,
+    sampleAlbums: ImmutableList<Album>,
+    genreCoverLookup: Map<String, SubsonicCoverRequest>,
+    listState: LazyListState,
+    onOpenSettings: (() -> Unit)?,
+    onOpenGenre: (String) -> Unit,
+) {
+    val colors = AmTheme.colors
+    val bottomClearance = LocalAmBottomChromePadding.current
+    val collapseState = rememberLargeTitleCollapseState(listState)
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
             .background(colors.bgCanvas)
             .nestedScroll(collapseState.overscrollConnection),
     ) {
@@ -280,37 +245,8 @@ fun SearchScreen(
                 .fillMaxSize()
                 .amElasticPullStretch(collapseState.pullOverscrollPx)
                 .background(colors.bgCanvas)
-                // Observe taps in Final pass without consuming so tapping blank space above the
-                // search pill immediately dismisses IME while clickable results still fire on 1st tap.
-                .pointerInput(Unit) {
-                    awaitEachGesture {
-                        val down = awaitFirstDown(
-                            requireUnconsumed = false,
-                            pass = PointerEventPass.Final,
-                        )
-                        val downPosition = down.position
-                        val touchSlop = viewConfiguration.touchSlop
-                        var movedBeyondSlop = false
-                        var upConsumedByChild = false
-                        while (true) {
-                            val event = awaitPointerEvent(pass = PointerEventPass.Final)
-                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                            if ((change.position - downPosition).getDistance() > touchSlop) {
-                                movedBeyondSlop = true
-                            }
-                            if (!change.pressed) {
-                                upConsumedByChild = change.isConsumed
-                                break
-                            }
-                        }
-                        if (!movedBeyondSlop && !upConsumedByChild && canDismissImeOnBlankTap) {
-                            dismissKeyboardAndCollapse()
-                        }
-                    }
-                }
                 .testTag("search_list"),
-            // Reserve clearance for the bottom-docked frosted search pill and active IME/dock
-            contentPadding = PaddingValues(bottom = listBottomPadding),
+            contentPadding = PaddingValues(bottom = bottomClearance + 16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             item(key = "search_large_header") {
@@ -339,60 +275,7 @@ fun SearchScreen(
                         modifier = Modifier.padding(horizontal = 20.dp, vertical = 16.dp),
                     )
                 }
-            } else if (searchQuery.isBlank()) {
-                if (recentSearches.isNotEmpty()) {
-                    item(key = "recent_searches") {
-                        Column(
-                            modifier = Modifier.padding(horizontal = 20.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text(
-                                    text = "最近搜索",
-                                    style = AmTheme.typography.headline,
-                                    color = colors.labelPrimary,
-                                )
-                                Text(
-                                    text = "清空",
-                                    style = AmTheme.typography.subhead,
-                                    color = colors.brandPrimary,
-                                    modifier = Modifier
-                                        .testTag("clear_recent_searches")
-                                        .clickable(onClick = onClearRecentSearches),
-                                )
-                            }
-                            Row(
-                                modifier = Modifier.horizontalScroll(rememberScrollState()),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                recentSearches.forEach { term ->
-                                    Text(
-                                        text = term,
-                                        style = AmTheme.typography.subhead,
-                                        color = colors.labelPrimary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier
-                                            .clip(AmShapes.Pill)
-                                            .background(colors.surfaceElevated, AmShapes.Pill)
-                                            .clickable {
-                                                onSearchQueryChange(term)
-                                                onCommitSearch(term)
-                                                dismissKeyboard()
-                                                isSearchBarExpanded = false
-                                            }
-                                            .padding(horizontal = 14.dp, vertical = 7.dp),
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-
+            } else {
                 item(key = "browse_categories_header") {
                     Text(
                         text = "浏览类别",
@@ -424,387 +307,12 @@ fun SearchScreen(
                                             SubsonicCoverRequest(a.serverId, it, CoverArtTier.THUMBNAIL_240)
                                         }
                                     },
-                                onClick = {
-                                    dismissKeyboard()
-                                    onOpenGenre(genre.name)
-                                },
+                                onClick = { onOpenGenre(genre.name) },
                                 modifier = Modifier.weight(1f),
                             )
                         }
                         if (pair.size == 1) {
                             Spacer(modifier = Modifier.weight(1f))
-                        }
-                    }
-                }
-            } else {
-                if (!isSearchBarExpanded) {
-                    item(key = "search_collapsed_query_bar") {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 20.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .weight(1f, fill = false)
-                                    .testTag("search_active_query_chip")
-                                    .clip(AmShapes.Pill)
-                                    .background(
-                                        if (colors.isDark) colors.surfaceElevated else Color(0xFFF0F0F5),
-                                        AmShapes.Pill,
-                                    )
-                                    .border(
-                                        width = 0.6.dp,
-                                        color = if (colors.isDark) {
-                                            Color.White.copy(alpha = 0.12f)
-                                        } else {
-                                            Color.Black.copy(alpha = 0.08f)
-                                        },
-                                        shape = AmShapes.Pill,
-                                    )
-                                    .clickable {
-                                        localExpandRequestToken += 1
-                                    }
-                                    .padding(horizontal = 12.dp, vertical = 7.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                Image(
-                                    painter = rememberVectorPainter(AmIcons.Search),
-                                    contentDescription = null,
-                                    colorFilter = ColorFilter.tint(colors.labelSecondary),
-                                    modifier = Modifier.size(14.dp),
-                                )
-                                Text(
-                                    text = searchQuery,
-                                    style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.Medium),
-                                    color = colors.labelPrimary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                            Text(
-                                text = "清除",
-                                style = AmTheme.typography.caption1.copy(fontWeight = FontWeight.SemiBold),
-                                color = colors.brandPrimary,
-                                maxLines = 1,
-                                softWrap = false,
-                                modifier = Modifier
-                                    .testTag("search_collapsed_clear")
-                                    .clip(AmShapes.Pill)
-                                    .clickable {
-                                        onSearchQueryChange("")
-                                        isSearchBarExpanded = true
-                                    }
-                                    .padding(horizontal = 8.dp, vertical = 6.dp),
-                            )
-                        }
-                    }
-                }
-                item(key = "search_filters_and_source") {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 20.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .weight(1f)
-                                .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            SearchScopeFilter.entries.forEach { scope ->
-                                val selected = scope == scopeFilter
-                                Text(
-                                    text = scope.label,
-                                    style = AmTheme.typography.caption1.copy(
-                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                                    ),
-                                    color = if (selected) Color.White else colors.labelPrimary,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                    modifier = Modifier
-                                        .testTag("search_filter_${scope.name.lowercase()}")
-                                        .clip(AmShapes.Pill)
-                                        .background(
-                                            if (selected) colors.brandPrimary else colors.surfaceElevated,
-                                            AmShapes.Pill,
-                                        )
-                                        .clickable { scopeFilter = scope }
-                                        .padding(horizontal = 13.dp, vertical = 6.dp),
-                                )
-                            }
-                        }
-                        Spacer(modifier = Modifier.width(6.dp))
-                        val sourceLabel = when (searchState.source) {
-                            SearchSource.ONLINE_SUBSONIC -> "在线 search3"
-                            SearchSource.OFFLINE_FTS -> "离线 FTS4"
-                        }
-                        Text(
-                            text = if (searchState.isLoading) "检索中…" else sourceLabel,
-                            style = AmTheme.typography.badgeMicro,
-                            color = colors.brandPrimary,
-                            maxLines = 1,
-                            softWrap = false,
-                            modifier = Modifier
-                                .testTag("search_source_badge")
-                                .clip(AmShapes.Pill)
-                                .background(colors.brandContainer, AmShapes.Pill)
-                                .padding(horizontal = 11.dp, vertical = 4.dp),
-                        )
-                    }
-                }
-
-                if (searchState.isLoading) {
-                    item(key = "search_loading") {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 20.dp, vertical = 16.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(16.dp),
-                                strokeWidth = 2.dp,
-                                color = colors.brandPrimary,
-                            )
-                            Text(
-                                text = "正在检索…",
-                                style = AmTheme.typography.subhead,
-                                color = colors.labelSecondary,
-                            )
-                        }
-                    }
-                } else if (searchState.results.isEmpty) {
-                    item(key = "search_empty") {
-                        Text(
-                            text = "未找到匹配「${searchState.query}」的结果",
-                            style = AmTheme.typography.subhead,
-                            color = colors.labelSecondary,
-                            modifier = Modifier.padding(horizontal = 20.dp, vertical = 16.dp),
-                        )
-                    }
-                } else {
-                    val showArtists = scopeFilter == SearchScopeFilter.ALL || scopeFilter == SearchScopeFilter.ARTISTS
-                    if (showArtists && searchState.results.artists.isNotEmpty()) {
-                        item(key = "search_artists_header") {
-                            Text(
-                                text = "艺人",
-                                style = AmTheme.typography.headline,
-                                color = colors.labelPrimary,
-                                modifier = Modifier.padding(horizontal = 20.dp),
-                            )
-                        }
-                        itemsIndexed(
-                            items = searchState.results.artists,
-                            key = { _, a -> "sr_ar_${a.id}" },
-                        ) { index, artist ->
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable {
-                                        dismissKeyboardAndCollapse()
-                                        onCommitSearch(searchQuery)
-                                        onOpenArtist(artist)
-                                    }
-                                    .padding(horizontal = 20.dp, vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            ) {
-                                AmCoverArtwork(
-                                    request = artist.coverArtId?.let {
-                                        SubsonicCoverRequest(artist.serverId, it, CoverArtTier.THUMBNAIL_240)
-                                    },
-                                    contentDescription = artist.name,
-                                    shape = CircleShape,
-                                    modifier = Modifier.size(44.dp),
-                                    placeholderContent = {
-                                        Text(
-                                            text = artist.name.take(1).uppercase(),
-                                            style = AmTheme.typography.headline,
-                                            color = colors.brandPrimary,
-                                        )
-                                    },
-                                )
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = artist.name,
-                                        style = AmTheme.typography.body,
-                                        color = colors.labelPrimary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    Text(
-                                        text = "艺人 · ${artist.albumCount} 张专辑",
-                                        style = AmTheme.typography.caption1,
-                                        color = colors.labelSecondary,
-                                    )
-                                }
-                            }
-                            if (index < searchState.results.artists.lastIndex) {
-                                AmHairlineDivider(startIndent = 76.dp)
-                            }
-                        }
-                    }
-
-                    val showAlbums = scopeFilter == SearchScopeFilter.ALL || scopeFilter == SearchScopeFilter.ALBUMS
-                    if (showAlbums && searchState.results.albums.isNotEmpty()) {
-                        item(key = "search_albums_header") {
-                            Text(
-                                text = "专辑",
-                                style = AmTheme.typography.headline,
-                                color = colors.labelPrimary,
-                                modifier = Modifier.padding(horizontal = 20.dp),
-                            )
-                        }
-                        itemsIndexed(
-                            items = searchState.results.albums,
-                            key = { _, al -> "sr_al_${al.id}" },
-                        ) { index, album ->
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .amContextMenuTrigger(
-                                        onTap = {
-                                            dismissKeyboardAndCollapse()
-                                            onCommitSearch(searchQuery)
-                                            onOpenAlbum(album)
-                                        },
-                                        onOpenMenu = { anchorY ->
-                                            contextMenu?.showAlbumMenu(
-                                                album = album,
-                                                anchorYFraction = anchorY,
-                                                onPlayNow = { onPlayAlbumQuick(it, false, false) },
-                                                onShuffle = { onPlayAlbumQuick(it, true, false) },
-                                                onPlayNext = { onPlayAlbumQuick(it, false, true) },
-                                                onOpenDetail = onOpenAlbum,
-                                                onAddToPlaylist = { target ->
-                                                    dismissKeyboard()
-                                                    playlistActions.addAlbum(target)
-                                                },
-                                                onGoToArtists = onGoToArtists,
-                                            )
-                                        },
-                                    )
-                                    .padding(horizontal = 20.dp, vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            ) {
-                                AmCoverArtwork(
-                                    request = album.coverArtId?.let {
-                                        SubsonicCoverRequest(album.serverId, it, CoverArtTier.THUMBNAIL_240)
-                                    },
-                                    contentDescription = album.title,
-                                    shape = AmShapes.ArtworkThumb,
-                                    modifier = Modifier.size(46.dp),
-                                )
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = album.title,
-                                        style = AmTheme.typography.body.copy(fontWeight = FontWeight.Medium),
-                                        color = colors.labelPrimary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    Text(
-                                        text = "专辑 · ${album.displayArtist}",
-                                        style = AmTheme.typography.caption1,
-                                        color = colors.labelSecondary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                            }
-                            if (index < searchState.results.albums.lastIndex) {
-                                AmHairlineDivider(startIndent = 78.dp)
-                            }
-                        }
-                    }
-
-                    val showSongs = scopeFilter == SearchScopeFilter.ALL || scopeFilter == SearchScopeFilter.SONGS
-                    if (showSongs && searchState.results.songs.isNotEmpty()) {
-                        item(key = "search_songs_header") {
-                            Text(
-                                text = "歌曲",
-                                style = AmTheme.typography.headline,
-                                color = colors.labelPrimary,
-                                modifier = Modifier.padding(horizontal = 20.dp),
-                            )
-                        }
-                        itemsIndexed(
-                            items = searchState.results.songs,
-                            key = { _, s -> "sr_sg_${s.id}" },
-                        ) { index, song ->
-                            val isCurrent = song.id == currentPlayingSongId
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .amContextMenuTrigger(
-                                        onTap = {
-                                            dismissKeyboardAndCollapse()
-                                            onCommitSearch(searchQuery)
-                                            onPlaySong(song)
-                                        },
-                                        onOpenMenu = { anchorY ->
-                                            contextMenu?.showSongMenu(
-                                                song = song,
-                                                anchorYFraction = anchorY,
-                                                onPlayNext = onPlayNextSong,
-                                                onPlayLater = onPlayLaterSong,
-                                                showQueueActions = true,
-                                                onToggleStar = onToggleStarSong,
-                                                onAddToPlaylist = { target ->
-                                                    dismissKeyboard()
-                                                    playlistActions.add(listOf(target))
-                                                },
-                                                onGoToAlbum = onGoToAlbum,
-                                                onGoToArtists = onGoToArtists,
-                                                onShowMediaInfo = onShowMediaInfo,
-                                            )
-                                        },
-                                    )
-                                    .padding(horizontal = 20.dp, vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            ) {
-                                AmCoverArtwork(
-                                    request = song.coverArtId?.let {
-                                        SubsonicCoverRequest(song.serverId, it, CoverArtTier.THUMBNAIL_240)
-                                    },
-                                    contentDescription = song.title,
-                                    shape = AmShapes.ArtworkThumb,
-                                    modifier = Modifier.size(44.dp),
-                                )
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = song.title,
-                                        style = AmTheme.typography.body.copy(
-                                            fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal,
-                                        ),
-                                        color = if (isCurrent) colors.brandPrimary else colors.labelPrimary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    Text(
-                                        text = "歌曲 · ${song.displayArtist}",
-                                        style = AmTheme.typography.caption1,
-                                        color = colors.labelSecondary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                                if (isCurrent) {
-                                    AmNowPlayingEqualizerBars(isPlaying = isPlaying)
-                                }
-                            }
-                            if (index < searchState.results.songs.lastIndex) {
-                                AmHairlineDivider(startIndent = 76.dp)
-                            }
                         }
                     }
                 }
@@ -815,123 +323,500 @@ fun SearchScreen(
             title = "搜索",
             visible = collapseState.isPinned,
         )
+    }
+}
 
-        // iOS 26 Bottom-Docked Frosted Liquid Glass Search Pill (collapses into bottom-right 🔍 button)
-        val pillProgress = pillExpandProgress.value.coerceIn(0f, 1f)
-        if (isSearchBarExpanded || pillProgress > 0.01f) {
-            val pillTintColor = if (colors.isDark) {
-                colors.glassTintBar
-            } else {
-                Color(0xECF2F2F7)
-            }
-            val pillBorderColor = if (colors.isDark) {
-                colors.glassBorderHighlight
-            } else {
-                Color.Black.copy(alpha = 0.12f)
-            }
-            val pillIconColor = if (colors.isDark) colors.labelSecondary else Color(0xFF5A5A62)
-            val pillPlaceholderColor = if (colors.isDark) colors.labelTertiary else Color(0xFF7A7A84)
+@Composable
+private fun SearchActiveContent(
+    activeServer: ServerConfig?,
+    searchQuery: String,
+    scopeFilter: SearchScopeFilter,
+    onScopeFilterChange: (SearchScopeFilter) -> Unit,
+    onSearchQueryChange: (String) -> Unit,
+    onCommitSearch: (String) -> Unit,
+    recentSearches: ImmutableList<String>,
+    onClearRecentSearches: () -> Unit,
+    searchState: SearchUiResult,
+    currentPlayingSongId: String?,
+    isPlaying: Boolean,
+    listState: LazyListState,
+    onOpenAlbum: (Album) -> Unit,
+    onOpenArtist: (Artist) -> Unit,
+    onPlaySong: (Song) -> Unit,
+    onPlayAlbumQuick: (Album, Boolean, Boolean) -> Unit,
+    onPlayNextSong: (Song) -> Unit,
+    onPlayLaterSong: (Song) -> Unit,
+    onToggleStarSong: (Song) -> Unit,
+    onGoToAlbum: (ServerId, String) -> Unit,
+    onGoToArtists: (ServerId, ImmutableList<ArtistRef>) -> Unit,
+    onShowMediaInfo: (Song) -> Unit,
+) {
+    val colors = AmTheme.colors
+    val bottomClearance = LocalAmBottomChromePadding.current
+    val contextMenu = LocalAmContextMenuState.current
+    val playlistActions = LocalPlaylistActions.current
+    val density = LocalDensity.current
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
 
-            Row(
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp)
-                    .padding(bottom = pillBottomPadding)
-                    .graphicsLayer {
-                        val p = pillExpandProgress.value.coerceIn(0f, 1f)
-                        transformOrigin = TransformOrigin(1f, 1f)
-                        scaleX = lerp(0.18f, 1f, p)
-                        scaleY = lerp(0.55f, 1f, p)
-                        translationX = (1f - p) * 4.dp.toPx()
-                        translationY = (1f - p) * 34.dp.toPx()
-                        alpha = ((p - 0.08f) / 0.92f).coerceIn(0f, 1f)
-                    }
-                    .height(48.dp)
-                    .shadow(
-                        elevation = if (colors.isDark) 10.dp else 8.dp,
-                        shape = AmShapes.Pill,
-                        ambientColor = Color.Black.copy(alpha = if (colors.isDark) 0.36f else 0.14f),
-                        spotColor = Color.Black.copy(alpha = if (colors.isDark) 0.36f else 0.14f),
+    val imeBottomDp = with(density) { WindowInsets.ime.getBottom(this).toDp() }
+    val isImeVisible by rememberUpdatedState(imeBottomDp > 48.dp)
+    val dismissKeyboard by rememberUpdatedState {
+        focusManager.clearFocus(force = false)
+        keyboardController?.hide()
+    }
+    val listBottomPadding = maxOf(imeBottomDp + 80.dp, bottomClearance + 16.dp)
+
+    // Scrolling the active search list dismisses the soft keyboard (State C -> State D) while
+    // keeping Active Search results/history visible on screen.
+    LaunchedEffect(listState) {
+        snapshotFlow { listState.isScrollInProgress }
+            .collect { scrolling ->
+                if (scrolling && isImeVisible) {
+                    dismissKeyboard()
+                }
+            }
+    }
+
+    LazyColumn(
+        state = listState,
+        modifier = Modifier
+            .fillMaxSize()
+            .background(colors.bgCanvas)
+            .statusBarsPadding()
+            // Observe taps in Final pass without consuming so tapping blank space dismisses IME
+            // while clickable items still fire on first tap.
+            .pointerInput(Unit) {
+                awaitEachGesture {
+                    val down = awaitFirstDown(
+                        requireUnconsumed = false,
+                        pass = PointerEventPass.Final,
                     )
-                    .testTag("bottom_docked_search_pill")
-                    .liquidGlassSurface(
-                        shape = AmShapes.Pill,
-                        blurRadius = 22.dp,
-                        tintColor = pillTintColor,
-                        borderColor = pillBorderColor,
-                        backdrop = null,
-                    )
-                    .clickable(
-                        enabled = isSearchBarExpanded,
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                    ) {
-                        try {
-                            searchFocusRequester.requestFocus()
-                        } catch (_: IllegalStateException) {
-                            // Skip safely if not yet attached.
+                    val downPosition = down.position
+                    val touchSlop = viewConfiguration.touchSlop
+                    var movedBeyondSlop = false
+                    var upConsumedByChild = false
+                    while (true) {
+                        val event = awaitPointerEvent(pass = PointerEventPass.Final)
+                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                        if ((change.position - downPosition).getDistance() > touchSlop) {
+                            movedBeyondSlop = true
                         }
-                        keyboardController?.show()
+                        if (!change.pressed) {
+                            upConsumedByChild = change.isConsumed
+                            break
+                        }
                     }
-                    .padding(horizontal = 18.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Image(
-                    painter = rememberVectorPainter(AmIcons.Search),
-                    contentDescription = null,
-                    colorFilter = ColorFilter.tint(pillIconColor),
-                    modifier = Modifier.size(18.dp),
+                    if (!movedBeyondSlop && !upConsumedByChild && isImeVisible) {
+                        dismissKeyboard()
+                    }
+                }
+            }
+            .testTag("search_active_list"),
+        contentPadding = PaddingValues(top = 12.dp, bottom = listBottomPadding),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        if (activeServer == null) {
+            item(key = "search_active_no_server") {
+                Text(
+                    text = "请先连接 Navidrome 服务器或添加本地音乐文件夹。",
+                    style = AmTheme.typography.subhead,
+                    color = colors.labelSecondary,
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 16.dp),
                 )
-                Box(
-                    modifier = Modifier.weight(1f),
-                    contentAlignment = Alignment.CenterStart,
-                ) {
-                    if (searchQuery.isEmpty()) {
-                        Text(
-                            text = "艺人、歌曲、专辑或流派",
-                            style = AmTheme.typography.body,
-                            color = pillPlaceholderColor,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    BasicTextField(
-                        value = searchQuery,
-                        onValueChange = onSearchQueryChange,
-                        singleLine = true,
-                        textStyle = AmTheme.typography.body.copy(color = colors.labelPrimary),
-                        cursorBrush = SolidColor(colors.brandPrimary),
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                        keyboardActions = KeyboardActions(
-                            onSearch = {
-                                onCommitSearch(searchQuery)
-                                dismissKeyboardAndCollapse()
-                            },
-                        ),
+            }
+        } else if (searchQuery.isBlank()) {
+            if (recentSearches.isNotEmpty()) {
+                item(key = "recent_searches_header") {
+                    Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .focusRequester(searchFocusRequester)
-                            .onFocusChanged { isSearchFieldFocused = it.isFocused }
-                            .testTag("m1_search_input"),
+                            .padding(horizontal = 20.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "最近搜索",
+                            style = AmTheme.typography.headline,
+                            color = colors.labelPrimary,
+                        )
+                        Text(
+                            text = "清除",
+                            style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.Medium),
+                            color = colors.brandPrimary,
+                            modifier = Modifier
+                                .testTag("clear_recent_searches")
+                                .clickable(onClick = onClearRecentSearches)
+                                .padding(vertical = 2.dp, horizontal = 4.dp),
+                        )
+                    }
+                }
+
+                itemsIndexed(
+                    items = recentSearches,
+                    key = { idx, term -> "recent_term_${idx}_$term" },
+                ) { index, term ->
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    onSearchQueryChange(term)
+                                    onCommitSearch(term)
+                                    dismissKeyboard()
+                                }
+                                .padding(horizontal = 20.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(CircleShape)
+                                    .background(colors.surfaceElevated, CircleShape),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Image(
+                                    painter = rememberVectorPainter(AmIcons.Search),
+                                    contentDescription = null,
+                                    colorFilter = ColorFilter.tint(colors.labelSecondary),
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            }
+                            Text(
+                                text = term,
+                                style = AmTheme.typography.body,
+                                color = colors.labelPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Image(
+                                painter = rememberVectorPainter(AmIcons.ChevronRight),
+                                contentDescription = null,
+                                colorFilter = ColorFilter.tint(colors.labelTertiary),
+                                modifier = Modifier.size(14.dp),
+                            )
+                        }
+                        if (index < recentSearches.lastIndex) {
+                            AmHairlineDivider(startIndent = 66.dp)
+                        }
+                    }
+                }
+            } else {
+                item(key = "recent_searches_empty") {
+                    Text(
+                        text = "输入艺人、歌曲、专辑或流派名称开始搜索",
+                        style = AmTheme.typography.subhead,
+                        color = colors.labelSecondary,
+                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 20.dp),
                     )
                 }
-                if (searchQuery.isNotEmpty()) {
+            }
+        } else {
+            item(key = "search_filters_and_source") {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        SearchScopeFilter.entries.forEach { scope ->
+                            val selected = scope == scopeFilter
+                            Text(
+                                text = scope.label,
+                                style = AmTheme.typography.caption1.copy(
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                ),
+                                color = if (selected) Color.White else colors.labelPrimary,
+                                maxLines = 1,
+                                softWrap = false,
+                                modifier = Modifier
+                                    .testTag("search_filter_${scope.name.lowercase()}")
+                                    .clip(AmShapes.Pill)
+                                    .background(
+                                        if (selected) colors.brandPrimary else colors.surfaceElevated,
+                                        AmShapes.Pill,
+                                    )
+                                    .clickable { onScopeFilterChange(scope) }
+                                    .padding(horizontal = 13.dp, vertical = 6.dp),
+                            )
+                        }
+                    }
+                    Spacer(modifier = Modifier.width(6.dp))
+                    val sourceLabel = when (searchState.source) {
+                        SearchSource.ONLINE_SUBSONIC -> "在线 search3"
+                        SearchSource.OFFLINE_FTS -> "离线 FTS4"
+                    }
                     Text(
-                        text = "清除",
-                        style = AmTheme.typography.caption1.copy(fontWeight = FontWeight.SemiBold),
+                        text = if (searchState.isLoading) "检索中…" else sourceLabel,
+                        style = AmTheme.typography.badgeMicro,
                         color = colors.brandPrimary,
                         maxLines = 1,
                         softWrap = false,
                         modifier = Modifier
-                            .testTag("m1_search_clear")
+                            .testTag("search_source_badge")
                             .clip(AmShapes.Pill)
-                            .clickable {
-                                onSearchQueryChange("")
-                            }
-                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                            .background(colors.brandContainer, AmShapes.Pill)
+                            .padding(horizontal = 11.dp, vertical = 4.dp),
                     )
+                }
+            }
+
+            if (searchState.isLoading) {
+                item(key = "search_loading") {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 20.dp, vertical = 16.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp,
+                            color = colors.brandPrimary,
+                        )
+                        Text(
+                            text = "正在检索…",
+                            style = AmTheme.typography.subhead,
+                            color = colors.labelSecondary,
+                        )
+                    }
+                }
+            } else if (searchState.results.isEmpty) {
+                item(key = "search_empty") {
+                    Text(
+                        text = "未找到匹配「${searchState.query}」的结果",
+                        style = AmTheme.typography.subhead,
+                        color = colors.labelSecondary,
+                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 16.dp),
+                    )
+                }
+            } else {
+                val showArtists = scopeFilter == SearchScopeFilter.ALL || scopeFilter == SearchScopeFilter.ARTISTS
+                if (showArtists && searchState.results.artists.isNotEmpty()) {
+                    item(key = "search_artists_header") {
+                        Text(
+                            text = "艺人",
+                            style = AmTheme.typography.headline,
+                            color = colors.labelPrimary,
+                            modifier = Modifier.padding(horizontal = 20.dp),
+                        )
+                    }
+                    itemsIndexed(
+                        items = searchState.results.artists,
+                        key = { _, a -> "sr_ar_${a.id}" },
+                    ) { index, artist ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    dismissKeyboard()
+                                    onCommitSearch(searchQuery)
+                                    onOpenArtist(artist)
+                                }
+                                .padding(horizontal = 20.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            AmCoverArtwork(
+                                request = artist.coverArtId?.let {
+                                    SubsonicCoverRequest(artist.serverId, it, CoverArtTier.THUMBNAIL_240)
+                                },
+                                contentDescription = artist.name,
+                                shape = CircleShape,
+                                modifier = Modifier.size(44.dp),
+                                placeholderContent = {
+                                    Text(
+                                        text = artist.name.take(1).uppercase(),
+                                        style = AmTheme.typography.headline,
+                                        color = colors.brandPrimary,
+                                    )
+                                },
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = artist.name,
+                                    style = AmTheme.typography.body,
+                                    color = colors.labelPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = "艺人 · ${artist.albumCount} 张专辑",
+                                    style = AmTheme.typography.caption1,
+                                    color = colors.labelSecondary,
+                                )
+                            }
+                        }
+                        if (index < searchState.results.artists.lastIndex) {
+                            AmHairlineDivider(startIndent = 76.dp)
+                        }
+                    }
+                }
+
+                val showAlbums = scopeFilter == SearchScopeFilter.ALL || scopeFilter == SearchScopeFilter.ALBUMS
+                if (showAlbums && searchState.results.albums.isNotEmpty()) {
+                    item(key = "search_albums_header") {
+                        Text(
+                            text = "专辑",
+                            style = AmTheme.typography.headline,
+                            color = colors.labelPrimary,
+                            modifier = Modifier.padding(horizontal = 20.dp),
+                        )
+                    }
+                    itemsIndexed(
+                        items = searchState.results.albums,
+                        key = { _, al -> "sr_al_${al.id}" },
+                    ) { index, album ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .amContextMenuTrigger(
+                                    onTap = {
+                                        dismissKeyboard()
+                                        onCommitSearch(searchQuery)
+                                        onOpenAlbum(album)
+                                    },
+                                    onOpenMenu = { anchorY ->
+                                        contextMenu?.showAlbumMenu(
+                                            album = album,
+                                            anchorYFraction = anchorY,
+                                            onPlayNow = { onPlayAlbumQuick(it, false, false) },
+                                            onShuffle = { onPlayAlbumQuick(it, true, false) },
+                                            onPlayNext = { onPlayAlbumQuick(it, false, true) },
+                                            onOpenDetail = onOpenAlbum,
+                                            onAddToPlaylist = { target ->
+                                                dismissKeyboard()
+                                                playlistActions.addAlbum(target)
+                                            },
+                                            onGoToArtists = onGoToArtists,
+                                        )
+                                    },
+                                )
+                                .padding(horizontal = 20.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            AmCoverArtwork(
+                                request = album.coverArtId?.let {
+                                    SubsonicCoverRequest(album.serverId, it, CoverArtTier.THUMBNAIL_240)
+                                },
+                                contentDescription = album.title,
+                                shape = AmShapes.ArtworkThumb,
+                                modifier = Modifier.size(46.dp),
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = album.title,
+                                    style = AmTheme.typography.body.copy(fontWeight = FontWeight.Medium),
+                                    color = colors.labelPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = "专辑 · ${album.displayArtist}",
+                                    style = AmTheme.typography.caption1,
+                                    color = colors.labelSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                        if (index < searchState.results.albums.lastIndex) {
+                            AmHairlineDivider(startIndent = 78.dp)
+                        }
+                    }
+                }
+
+                val showSongs = scopeFilter == SearchScopeFilter.ALL || scopeFilter == SearchScopeFilter.SONGS
+                if (showSongs && searchState.results.songs.isNotEmpty()) {
+                    item(key = "search_songs_header") {
+                        Text(
+                            text = "歌曲",
+                            style = AmTheme.typography.headline,
+                            color = colors.labelPrimary,
+                            modifier = Modifier.padding(horizontal = 20.dp),
+                        )
+                    }
+                    itemsIndexed(
+                        items = searchState.results.songs,
+                        key = { _, s -> "sr_sg_${s.id}" },
+                    ) { index, song ->
+                        val isCurrent = song.id == currentPlayingSongId
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .amContextMenuTrigger(
+                                    onTap = {
+                                        dismissKeyboard()
+                                        onCommitSearch(searchQuery)
+                                        onPlaySong(song)
+                                    },
+                                    onOpenMenu = { anchorY ->
+                                        contextMenu?.showSongMenu(
+                                            song = song,
+                                            anchorYFraction = anchorY,
+                                            onPlayNext = onPlayNextSong,
+                                            onPlayLater = onPlayLaterSong,
+                                            showQueueActions = true,
+                                            onToggleStar = onToggleStarSong,
+                                            onAddToPlaylist = { target ->
+                                                dismissKeyboard()
+                                                playlistActions.add(listOf(target))
+                                            },
+                                            onGoToAlbum = onGoToAlbum,
+                                            onGoToArtists = onGoToArtists,
+                                            onShowMediaInfo = onShowMediaInfo,
+                                        )
+                                    },
+                                )
+                                .padding(horizontal = 20.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            AmCoverArtwork(
+                                request = song.coverArtId?.let {
+                                    SubsonicCoverRequest(song.serverId, it, CoverArtTier.THUMBNAIL_240)
+                                },
+                                contentDescription = song.title,
+                                shape = AmShapes.ArtworkThumb,
+                                modifier = Modifier.size(44.dp),
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = song.title,
+                                    style = AmTheme.typography.body.copy(
+                                        fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal,
+                                    ),
+                                    color = if (isCurrent) colors.brandPrimary else colors.labelPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = "歌曲 · ${song.displayArtist}",
+                                    style = AmTheme.typography.caption1,
+                                    color = colors.labelSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            if (isCurrent) {
+                                AmNowPlayingEqualizerBars(isPlaying = isPlaying)
+                            }
+                        }
+                        if (index < searchState.results.songs.lastIndex) {
+                            AmHairlineDivider(startIndent = 76.dp)
+                        }
+                    }
                 }
             }
         }

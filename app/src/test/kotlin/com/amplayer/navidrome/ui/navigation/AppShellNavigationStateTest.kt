@@ -62,37 +62,62 @@ class AppShellNavigationStateTest {
     }
 
     @Test
-    fun `selectTab resets backstack, dock minimization, and conditionally clears search query`() {
+    fun `selectTab enters search browse without auto-focusing, tracks lastPrimaryTab, and manages active search lifecycle`() {
         val state = AppShellNavigationState(
             uptimeMsProvider = { 1_000L },
             eventLogger = { _, _ -> },
         )
         var clearCount = 0
 
+        // Start from LIBRARY so we verify lastPrimaryTab tracks LIBRARY cleanly
+        state.selectTab(AmTabDestination.LIBRARY) { clearCount++ }
+        assertEquals(AmTabDestination.LIBRARY, state.lastPrimaryTab)
+
         state.updateDockMinimized(true)
         state.pushRoute(BrowseRoute.AlbumDetail(srv, "alb-1"))
         state.markClearSearchOnNextOpen()
 
-        // Selecting SEARCH after playing from search clears query & bumps autoFocusToken
+        // Selecting SEARCH clears stale query after playback, enters Browse (isSearchActive = false),
+        // and does NOT auto-open keyboard until the user taps the bottom Search Bar.
         state.selectTab(AmTabDestination.SEARCH) { clearCount++ }
         assertEquals(AmTabDestination.SEARCH, state.selectedTab)
+        assertEquals(AmTabDestination.LIBRARY, state.lastPrimaryTab)
         assertEquals(BrowseRoute.TabRoot, state.currentRoute)
         assertFalse(state.isDockMinimized)
+        assertFalse(state.isSearchActive)
         assertTrue(state.lastNavWasRootSwitch)
         assertEquals(1, clearCount)
-        assertEquals(1, state.searchAutoFocusToken)
+        assertEquals(0, state.searchAutoFocusToken)
         assertFalse(state.clearSearchQueryOnNextOpen)
 
-        // Re-selecting SEARCH without playback does NOT clear query again, still bumps focus token
-        state.selectTab(AmTabDestination.SEARCH) { clearCount++ }
-        assertEquals(1, clearCount)
+        // Tapping the Search Bar activates search input & requests IME focus
+        state.activateSearchInput()
+        assertTrue(state.isSearchActive)
+        assertEquals(1, state.searchAutoFocusToken)
+
+        // Tapping the external X button exits Active Search back to Search Browse and clears query
+        state.exitSearchInput { clearCount++ }
+        assertFalse(state.isSearchActive)
+        assertEquals(AmTabDestination.SEARCH, state.selectedTab)
+        assertEquals(2, clearCount)
+
+        // Tapping the left previous-tab circle returns to LIBRARY
+        state.exitSearchToPreviousTab()
+        assertEquals(AmTabDestination.LIBRARY, state.selectedTab)
+        assertFalse(state.isSearchActive)
+
+        // App Shortcut opens Search directly into Active Search with auto-focus
+        state.openSearchFromShortcut { clearCount++ }
+        assertEquals(AmTabDestination.SEARCH, state.selectedTab)
+        assertEquals(AmTabDestination.LIBRARY, state.lastPrimaryTab)
+        assertTrue(state.isSearchActive)
         assertEquals(2, state.searchAutoFocusToken)
 
         // Marking clear then editing query cancels the pending clear
         state.markClearSearchOnNextOpen()
         state.onSearchQueryEdited()
         state.selectTab(AmTabDestination.SEARCH) { clearCount++ }
-        assertEquals(1, clearCount)
+        assertEquals(2, clearCount)
     }
 
     @Test
@@ -159,19 +184,23 @@ class AppShellNavigationStateTest {
     @Test
     fun `Saver round-trips persisted navigation flags and gracefully falls back on invalid or truncated lists`() {
         val original = AppShellNavigationState(
-            initialSelectedTab = AmTabDestination.LIBRARY,
+            initialSelectedTab = AmTabDestination.SEARCH,
             initialClearSearchQueryOnNextOpen = true,
             initialModalOverlay = AppShellModalOverlay.DOWNLOADS,
             initialDownloadsReturnTarget = AppShellModalOverlay.SETTINGS,
             initialServersReturnTarget = AppShellModalOverlay.NONE,
             initialDockMinimized = true,
+            initialLastPrimaryTab = AmTabDestination.LIBRARY,
+            initialSearchActive = true,
             eventLogger = { _, _ -> },
         )
         val scope = SaverScope { true }
         val saved = with(AppShellNavigationState.Saver) { scope.save(original) }!!
         val restored = AppShellNavigationState.Saver.restore(saved)!!
 
-        assertEquals(AmTabDestination.LIBRARY, restored.selectedTab)
+        assertEquals(AmTabDestination.SEARCH, restored.selectedTab)
+        assertEquals(AmTabDestination.LIBRARY, restored.lastPrimaryTab)
+        assertTrue(restored.isSearchActive)
         assertTrue(restored.clearSearchQueryOnNextOpen)
         assertEquals(AppShellModalOverlay.DOWNLOADS, restored.modalOverlay)
         assertEquals(AppShellModalOverlay.SETTINGS, restored.downloadsReturnTarget)
@@ -182,6 +211,8 @@ class AppShellNavigationStateTest {
         val corrupted = listOf("UNKNOWN_TAB", false, "BAD_MODAL")
         val fallback = AppShellNavigationState.Saver.restore(corrupted)!!
         assertEquals(AmTabDestination.LISTEN_NOW, fallback.selectedTab)
+        assertEquals(AmTabDestination.LISTEN_NOW, fallback.lastPrimaryTab)
+        assertFalse(fallback.isSearchActive)
         assertEquals(AppShellModalOverlay.NONE, fallback.modalOverlay)
         assertEquals(AppShellModalOverlay.NONE, fallback.downloadsReturnTarget)
         assertEquals(AppShellModalOverlay.SETTINGS, fallback.serversReturnTarget)

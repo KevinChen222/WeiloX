@@ -278,4 +278,116 @@ class MeiloXMotionPolishTest {
         assertEquals("scale", expected.scale, actual.scale, delta)
         assertEquals("alpha", expected.alpha, actual.alpha, delta)
     }
+
+    // -------------------------------------------------------------------------
+    // computeSplitDockSearchRowGeometry & computeDockSearchImeLiftPx
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun `computeSplitDockSearchRowGeometry matches all 4 states and keeps constant 7dp gap during A to B morph`() {
+        val width = 360f
+        val circle = 54f
+        val gap = 7f
+
+        // State A (regular tab bar): wide left tab capsule + 7dp gap + 54dp search circle
+        val stateA = computeSplitDockSearchRowGeometry(
+            contentWidthDp = width,
+            circleSizeDp = circle,
+            gapDp = gap,
+            compactBlend = 0f,
+            searchBarExpand = 0f,
+            searchCloseExpand = 0f,
+            searchLeftHide = 0f,
+        )
+        assertEquals(width - circle - gap, stateA.leftCapsuleWidthDp, 1e-4f)
+        assertEquals(1f, stateA.leftCapsuleAlpha, 1e-4f)
+        assertEquals(width - circle, stateA.searchCapsuleStartDp, 1e-4f)
+        assertEquals(circle, stateA.searchCapsuleWidthDp, 1e-4f)
+        assertEquals(0f, stateA.searchContentAlpha, 1e-4f)
+        assertEquals(0f, stateA.closeButtonAlpha, 1e-4f)
+
+        // Mid-flight A <-> B morph: gap between left capsule right edge and search capsule left edge
+        // must remain strictly constant at 7dp with zero overlap across every sample in [0f..1f].
+        for (i in 0..40) {
+            val t = i / 40f
+            val frame = computeSplitDockSearchRowGeometry(
+                contentWidthDp = width,
+                circleSizeDp = circle,
+                gapDp = gap,
+                compactBlend = 0f,
+                searchBarExpand = t,
+                searchCloseExpand = 0f,
+                searchLeftHide = 0f,
+            )
+            assertEquals("gap at t=$t", gap, frame.searchCapsuleStartDp - frame.leftCapsuleWidthDp, 1e-3f)
+            assertEquals("right edge pinned at t=$t", width, frame.searchCapsuleStartDp + frame.searchCapsuleWidthDp, 1e-3f)
+            assertTrue("search width >= circle at t=$t", frame.searchCapsuleWidthDp >= circle - 1e-3f)
+        }
+
+        // State B (Search Browse): 54dp left previous-tab circle + 7dp gap + wide search bar
+        val stateB = computeSplitDockSearchRowGeometry(
+            contentWidthDp = width,
+            circleSizeDp = circle,
+            gapDp = gap,
+            compactBlend = 0f,
+            searchBarExpand = 1f,
+            searchCloseExpand = 0f,
+            searchLeftHide = 0f,
+        )
+        assertEquals(circle, stateB.leftCapsuleWidthDp, 1e-4f)
+        assertEquals(1f, stateB.leftCapsuleAlpha, 1e-4f)
+        assertEquals(circle + gap, stateB.searchCapsuleStartDp, 1e-4f)
+        assertEquals(width - circle - gap, stateB.searchCapsuleWidthDp, 1e-4f)
+        assertEquals(1f, stateB.searchContentAlpha, 1e-4f)
+        assertEquals(0f, stateB.closeButtonAlpha, 1e-4f)
+
+        // State C (Search Active + Keyboard Open): left circle hidden, search bar starts at 0 + 7dp + close X circle
+        val stateC = computeSplitDockSearchRowGeometry(
+            contentWidthDp = width,
+            circleSizeDp = circle,
+            gapDp = gap,
+            compactBlend = 0f,
+            searchBarExpand = 1f,
+            searchCloseExpand = 1f,
+            searchLeftHide = 1f,
+        )
+        assertEquals(0f, stateC.leftCapsuleAlpha, 1e-4f)
+        assertEquals(0f, stateC.searchCapsuleStartDp, 1e-4f)
+        assertEquals(width - circle - gap, stateC.searchCapsuleWidthDp, 1e-4f)
+        assertEquals(width - circle, stateC.closeButtonStartDp, 1e-4f)
+        assertEquals(1f, stateC.closeButtonAlpha, 1e-4f)
+        assertEquals(1f, stateC.closeButtonScale, 1e-4f)
+
+        // State D (Search Active + Keyboard Closed): [left circle] + 7dp + [search bar] + 7dp + [X circle]
+        val stateD = computeSplitDockSearchRowGeometry(
+            contentWidthDp = width,
+            circleSizeDp = circle,
+            gapDp = gap,
+            compactBlend = 0f,
+            searchBarExpand = 1f,
+            searchCloseExpand = 1f,
+            searchLeftHide = 0f,
+        )
+        assertEquals(circle, stateD.leftCapsuleWidthDp, 1e-4f)
+        assertEquals(1f, stateD.leftCapsuleAlpha, 1e-4f)
+        assertEquals(circle + gap, stateD.searchCapsuleStartDp, 1e-4f)
+        assertEquals(width - 2f * circle - 2f * gap, stateD.searchCapsuleWidthDp, 1e-4f)
+        assertEquals(width - circle, stateD.closeButtonStartDp, 1e-4f)
+        assertEquals(1f, stateD.closeButtonAlpha, 1e-4f)
+    }
+
+    @Test
+    fun `computeDockSearchImeLiftPx is zero below navbar and increases smoothly above navbar`() {
+        assertEquals(0, computeDockSearchImeLiftPx(imeBottomPx = 0, navBarBottomPx = 64, extraGapPx = 18))
+        assertEquals(0, computeDockSearchImeLiftPx(imeBottomPx = 64, navBarBottomPx = 64, extraGapPx = 18))
+
+        val tiny = computeDockSearchImeLiftPx(imeBottomPx = 66, navBarBottomPx = 64, extraGapPx = 18)
+        val medium = computeDockSearchImeLiftPx(imeBottomPx = 264, navBarBottomPx = 64, extraGapPx = 18)
+        val full = computeDockSearchImeLiftPx(imeBottomPx = 864, navBarBottomPx = 64, extraGapPx = 18)
+
+        assertTrue("tiny lift stays close to excess without jump", tiny in 2..4)
+        assertTrue("medium lift exceeds excess", medium > 200 && medium < 218)
+        assertTrue("full keyboard lift approaches excess + extraGap", full in 815..818)
+        assertTrue("strictly monotonic", tiny < medium && medium < full)
+    }
 }

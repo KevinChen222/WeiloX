@@ -11,6 +11,8 @@ import com.amplayer.navidrome.core.playback.PlaybackSettings
 import com.amplayer.navidrome.core.playback.PlaybackSettingsRepository
 import com.amplayer.navidrome.data.AppUiPreferencesRepository
 import com.amplayer.navidrome.data.AppUiPrefsSnapshot
+import com.amplayer.navidrome.data.CustomAvatarManager
+import com.amplayer.navidrome.data.InvalidAvatar
 import com.amplayer.navidrome.data.CustomFontImportResult
 import com.amplayer.navidrome.data.CustomFontManager
 import com.amplayer.navidrome.data.LibraryCategoryKey
@@ -47,6 +49,7 @@ class UiSettingsViewModel internal constructor(
     private val playbackSettingsRepository: PlaybackSettingsRepository,
     scopeOverride: CoroutineScope?,
     private val fontManager: CustomFontManager? = null,
+    private val avatarManager: CustomAvatarManager? = null,
 ) : ViewModel() {
 
     @Inject
@@ -54,14 +57,18 @@ class UiSettingsViewModel internal constructor(
         uiPreferencesRepository: AppUiPreferencesRepository,
         playbackSettingsRepository: PlaybackSettingsRepository,
         fontManager: CustomFontManager,
+        avatarManager: CustomAvatarManager,
     ) : this(
         uiPreferencesRepository = uiPreferencesRepository,
         playbackSettingsRepository = playbackSettingsRepository,
         scopeOverride = null,
         fontManager = fontManager,
+        avatarManager = avatarManager,
     )
 
     private val scope: CoroutineScope = scopeOverride ?: viewModelScope
+    private val avatarOperations = CustomAvatarOperations(scope)
+    internal val customAvatarOperation = avatarOperations.state
     private val fontOperations = CustomFontOperations(scope)
     internal val customFontOperation = fontOperations.state
 
@@ -92,6 +99,11 @@ class UiSettingsViewModel internal constructor(
             started = SharingStarted.WhileSubscribed(5_000L),
             initialValue = LiquidGlassTier.ULTRA_LIQUID_GLASS,
         )
+
+    val customAvatarPath: StateFlow<String?> = uiPrefs
+        .map { it.customAvatarPath }
+        .distinctUntilChanged()
+        .stateIn(scope, SharingStarted.WhileSubscribed(5_000L), null)
 
     val customFontPath: StateFlow<String?> = uiPrefs
         .map { it.customFontPath }
@@ -164,6 +176,14 @@ class UiSettingsViewModel internal constructor(
         }
     }
 
+    fun importCustomAvatar(uri: Uri) = avatarOperations.run(AvatarOperation.IMPORT) {
+        checkNotNull(avatarManager).importAvatar(uri)
+    }
+
+    fun clearCustomAvatar() = avatarOperations.run(AvatarOperation.RESET) {
+        checkNotNull(avatarManager).clearAvatar()
+    }
+
     fun importCustomFont(uri: Uri) {
         fontOperations.importFont {
             checkNotNull(fontManager).importFont(uri) { result ->
@@ -234,6 +254,42 @@ class UiSettingsViewModel internal constructor(
 
     fun updateCrossfadeDurationSec(seconds: Int) {
         scope.launch { playbackSettingsRepository.updateCrossfadeDurationSec(seconds) }
+    }
+}
+
+internal enum class AvatarOperation { IMPORT, RESET }
+internal data class AvatarOperationState(
+    val busy: AvatarOperation? = null,
+    val message: String? = null,
+    val isError: Boolean = false,
+)
+
+internal class CustomAvatarOperations(private val scope: CoroutineScope) {
+    private val mutableState = MutableStateFlow(AvatarOperationState())
+    val state = mutableState.asStateFlow()
+
+    fun run(operation: AvatarOperation, action: suspend () -> Unit) {
+        val previous = state.value
+        if (previous.busy != null || !mutableState.compareAndSet(previous, AvatarOperationState(busy = operation))) return
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            var result = AvatarOperationState()
+            try {
+                currentCoroutineContext().ensureActive()
+                action()
+                result = AvatarOperationState(message = if (operation == AvatarOperation.IMPORT) "已应用自定义头像" else "已恢复默认头像")
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (e: Exception) {
+                val message = when (e) {
+                    is InvalidAvatar -> e.message
+                    is SecurityException -> "没有权限读取或保存头像"
+                    else -> if (operation == AvatarOperation.IMPORT) "无法导入头像，请重试" else "无法恢复默认头像，请重试"
+                }
+                result = AvatarOperationState(message = message, isError = true)
+            } finally {
+                mutableState.value = result
+            }
+        }
     }
 }
 

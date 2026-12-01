@@ -27,6 +27,10 @@ import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
@@ -36,14 +40,19 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.paging.compose.LazyPagingItems
+import coil3.compose.AsyncImage
+import java.io.File
 import com.amplayer.navidrome.core.designsystem.components.AmLargeTitleHeader
 import com.amplayer.navidrome.core.designsystem.components.AmPinnedGlassTopBar
 import com.amplayer.navidrome.core.designsystem.components.LocalAmBottomChromePadding
@@ -434,6 +443,8 @@ fun ListenNowScreen(
     }
 }
 
+internal val LocalCustomAvatarPath = compositionLocalOf<String?> { null }
+
 @Composable
 internal fun UserAvatarButton(
     initial: String,
@@ -442,11 +453,15 @@ internal fun UserAvatarButton(
     isCompact: Boolean = false,
 ) {
     val colors = AmTheme.colors
+    val path = LocalCustomAvatarPath.current
+    val avatar = remember(path) { path?.takeIf { it.isNotBlank() }?.let(::File) }
+    var loaded by remember(avatar) { mutableStateOf(false) }
     val buttonSize = if (isCompact) 30.dp else 36.dp
     Box(
         modifier = modifier
             .size(buttonSize)
             .testTag("open_settings_avatar")
+            .semantics { contentDescription = "打开设置中心" }
             .clip(CircleShape)
             .background(
                 Brush.linearGradient(
@@ -457,12 +472,24 @@ internal fun UserAvatarButton(
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
-        Text(
-            text = initial,
-            fontSize = if (isCompact) 13.sp else 15.sp,
-            fontWeight = FontWeight.Bold,
-            color = Color.White,
-        )
+        if (!loaded) {
+            Text(
+                text = initial,
+                fontSize = if (isCompact) 13.sp else 15.sp,
+                fontWeight = FontWeight.Bold,
+                color = Color.White,
+            )
+        }
+        if (avatar != null) {
+            AsyncImage(
+                model = avatar,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.matchParentSize(),
+                onSuccess = { loaded = true },
+                onError = { loaded = false },
+            )
+        }
     }
 }
 

@@ -58,6 +58,12 @@ class AppShellNavigationState(
     initialDownloadsReturnTarget: AppShellModalOverlay = AppShellModalOverlay.NONE,
     initialServersReturnTarget: AppShellModalOverlay = AppShellModalOverlay.SETTINGS,
     initialDockMinimized: Boolean = false,
+    initialLastPrimaryTab: AmTabDestination = if (initialSelectedTab == AmTabDestination.SEARCH) {
+        AmTabDestination.LISTEN_NOW
+    } else {
+        initialSelectedTab
+    },
+    initialSearchActive: Boolean = false,
     private val uptimeMsProvider: () -> Long = SystemClock::uptimeMillis,
     private val eventLogger: (tag: String, message: String) -> Unit = { tag, msg ->
         DebugEventRecorder.log(tag, msg)
@@ -66,7 +72,18 @@ class AppShellNavigationState(
     var selectedTab by mutableStateOf(initialSelectedTab)
         private set
 
+    var lastPrimaryTab by mutableStateOf(
+        if (initialLastPrimaryTab == AmTabDestination.SEARCH) AmTabDestination.LISTEN_NOW else initialLastPrimaryTab,
+    )
+        private set
+
+    var isSearchActive by mutableStateOf(initialSearchActive && initialSelectedTab == AmTabDestination.SEARCH)
+        private set
+
     var searchAutoFocusToken by mutableIntStateOf(0)
+        private set
+
+    var searchCommitToken by mutableIntStateOf(0)
         private set
 
     var clearSearchQueryOnNextOpen by mutableStateOf(initialClearSearchQueryOnNextOpen)
@@ -135,11 +152,19 @@ class AppShellNavigationState(
     ) {
         eventLogger("TAB", "Select -> ${tab.name}")
         if (tab == AmTabDestination.SEARCH) {
+            if (selectedTab != AmTabDestination.SEARCH) {
+                lastPrimaryTab = selectedTab
+            }
             if (clearSearchQueryOnNextOpen) {
                 clearSearchQueryOnNextOpen = false
                 onClearSearchQuery()
             }
-            searchAutoFocusToken += 1
+            // Entering Search tab opens the Search Browse landing view first (matching reference
+            // video) without auto-popping the soft keyboard until the user taps the Search Bar.
+            isSearchActive = false
+        } else {
+            lastPrimaryTab = tab
+            isSearchActive = false
         }
         selectedTab = tab
         isDockMinimized = false
@@ -147,13 +172,44 @@ class AppShellNavigationState(
         resetBackStackToRoot()
     }
 
+    fun activateSearchInput() {
+        if (selectedTab != AmTabDestination.SEARCH) {
+            lastPrimaryTab = selectedTab
+            selectedTab = AmTabDestination.SEARCH
+            lastNavWasRootSwitch = true
+            resetBackStackToRoot()
+        }
+        isDockMinimized = false
+        isSearchActive = true
+        searchAutoFocusToken += 1
+    }
+
+    fun exitSearchInput(onClearSearchQuery: () -> Unit) {
+        isSearchActive = false
+        clearSearchQueryOnNextOpen = false
+        onClearSearchQuery()
+    }
+
+    fun exitSearchToPreviousTab() {
+        selectTab(lastPrimaryTab) {}
+    }
+
+    fun commitDockSearch() {
+        searchCommitToken += 1
+    }
+
     fun openSearchFromShortcut(onClearSearchQuery: () -> Unit) {
+        if (selectedTab != AmTabDestination.SEARCH) {
+            lastPrimaryTab = selectedTab
+        }
         if (clearSearchQueryOnNextOpen) {
             clearSearchQueryOnNextOpen = false
             onClearSearchQuery()
         }
-        searchAutoFocusToken += 1
         selectedTab = AmTabDestination.SEARCH
+        isDockMinimized = false
+        isSearchActive = true
+        searchAutoFocusToken += 1
         resetBackStackToRoot()
     }
 
@@ -235,6 +291,7 @@ class AppShellNavigationState(
         onCollapseSheet: () -> Unit,
     ) {
         isDockMinimized = false
+        isSearchActive = false
         onCollapseSheet()
         resetBackStackToRoot()
         if (nextServerId == null && modalOverlay != AppShellModalOverlay.LICENSES) {
@@ -262,13 +319,21 @@ class AppShellNavigationState(
                     state.downloadsReturnTarget.name,
                     state.isDockMinimized,
                     state.serversReturnTarget.name,
+                    state.lastPrimaryTab.name,
+                    state.isSearchActive,
                 )
             },
             restore = { saved ->
+                val restoredTab = runCatching {
+                    AmTabDestination.valueOf(saved.getOrNull(0) as String)
+                }.getOrDefault(AmTabDestination.LISTEN_NOW)
+                val restoredLastPrimary = runCatching {
+                    AmTabDestination.valueOf(saved.getOrNull(6) as String)
+                }.getOrDefault(
+                    if (restoredTab == AmTabDestination.SEARCH) AmTabDestination.LISTEN_NOW else restoredTab,
+                )
                 AppShellNavigationState(
-                    initialSelectedTab = runCatching {
-                        AmTabDestination.valueOf(saved.getOrNull(0) as String)
-                    }.getOrDefault(AmTabDestination.LISTEN_NOW),
+                    initialSelectedTab = restoredTab,
                     initialClearSearchQueryOnNextOpen = saved.getOrNull(1) as? Boolean ?: false,
                     initialModalOverlay = runCatching {
                         AppShellModalOverlay.valueOf(saved.getOrNull(2) as String)
@@ -280,6 +345,8 @@ class AppShellNavigationState(
                         AppShellModalOverlay.valueOf(saved.getOrNull(5) as String)
                     }.getOrDefault(AppShellModalOverlay.SETTINGS),
                     initialDockMinimized = saved.getOrNull(4) as? Boolean ?: false,
+                    initialLastPrimaryTab = restoredLastPrimary,
+                    initialSearchActive = saved.getOrNull(7) as? Boolean ?: false,
                 )
             },
         )

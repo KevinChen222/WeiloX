@@ -156,6 +156,7 @@ fun AppleMusicAppShell(
         )
 
         CompositionLocalProvider(
+            LocalCustomAvatarPath provides uiSettingsViewModel.customAvatarPath.collectAsStateWithLifecycle().value,
             LocalAmM0Colors provides bridgedM0Colors,
             LocalPlaylistActions provides playlistEditorViewModel.editor,
             LocalAmBottomChromePadding provides bottomChromeClearance,

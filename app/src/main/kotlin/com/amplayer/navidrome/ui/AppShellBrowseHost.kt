@@ -297,6 +297,7 @@ private fun SignedInBrowseHost(
         playerSheetState = playerSheetState,
         albumZoomController = albumZoomController,
         onPopRoute = popRoute,
+        onClearSearchQuery = { libraryBrowseViewModel.updateSearchQuery("") },
     )
 
     val navTransitionKey = navState.selectedTab to navState.currentEntry
@@ -580,9 +581,16 @@ private fun SearchTabHost(
     val listenNowSections by libraryBrowseViewModel.listenNowSections.collectAsStateWithLifecycle()
     val trackIndicator by libraryBrowseViewModel.activeTrackIndicator.collectAsStateWithLifecycle()
 
+    LaunchedEffect(navState.searchCommitToken) {
+        if (navState.searchCommitToken > 0 && searchQuery.isNotBlank()) {
+            uiSettingsViewModel.recordRecentSearch(searchQuery)
+        }
+    }
+
     SearchScreen(
         activeServer = activeServer,
         searchQuery = searchQuery,
+        isSearchActive = navState.isSearchActive,
         onSearchQueryChange = { nextQuery ->
             navState.onSearchQueryEdited()
             libraryBrowseViewModel.updateSearchQuery(nextQuery)
@@ -595,7 +603,6 @@ private fun SearchTabHost(
         sampleAlbums = listenNowSections.newestAlbums,
         currentPlayingSongId = trackIndicator.songId,
         isPlaying = trackIndicator.isPlaying,
-        onScrollMinimizedChanged = navState::updateDockMinimized,
         onOpenSettings = {
             navState.openModal(
                 target = AppShellModalOverlay.SETTINGS,
@@ -639,7 +646,6 @@ private fun SearchTabHost(
         onGoToArtists = onGoToArtists,
         onShowMediaInfo = libraryBrowseViewModel::showMediaInfo,
         listState = listState,
-        autoFocusRequestToken = navState.searchAutoFocusToken,
     )
 }
 
@@ -903,17 +909,20 @@ private fun SignedInBrowseBackHandler(
     playerSheetState: PlayerSheetState,
     albumZoomController: AlbumZoomController,
     onPopRoute: () -> Unit,
+    onClearSearchQuery: () -> Unit,
 ) {
+    val isSearchRoot = navState.selectedTab == AmTabDestination.SEARCH && !navState.canPopBrowseRoute
     BackHandler(
-        enabled = (albumZoomController.isActive || navState.canPopBrowseRoute) &&
+        enabled = (albumZoomController.isActive || navState.canPopBrowseRoute || isSearchRoot) &&
             !navState.isModalOpen &&
             !contextMenuState.isVisible &&
             !playerSheetState.isExpanded,
         onBack = {
-            if (albumZoomController.isActive) {
-                albumZoomController.dismissWithSpring()
-            } else {
-                onPopRoute()
+            when {
+                albumZoomController.isActive -> albumZoomController.dismissWithSpring()
+                navState.canPopBrowseRoute -> onPopRoute()
+                navState.isSearchActive -> navState.exitSearchInput(onClearSearchQuery)
+                navState.selectedTab == AmTabDestination.SEARCH -> navState.exitSearchToPreviousTab()
             }
         },
     )

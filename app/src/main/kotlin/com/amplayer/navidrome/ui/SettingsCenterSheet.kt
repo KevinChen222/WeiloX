@@ -134,6 +134,7 @@ fun SettingsCenterScreen(
     listState: LazyListState = rememberLazyListState(),
     modifier: Modifier = Modifier,
     onRefreshStorageStats: () -> Unit = {},
+    avatarSection: @Composable () -> Unit = {},
 ) {
     BackHandler(onBack = onBack)
 
@@ -301,6 +302,10 @@ fun SettingsCenterScreen(
                         }
                     }
                 }
+            }
+
+            item(key = "settings_custom_avatar") {
+                avatarSection()
             }
 
             // Custom Font (TTF / OTF with system fallback for missing glyphs)

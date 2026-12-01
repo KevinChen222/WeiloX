@@ -3,6 +3,7 @@ package com.amplayer.navidrome.core.designsystem.components
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.WindowInsets
@@ -14,12 +15,14 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
@@ -28,6 +31,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp as lerpColor
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.lerp
 import com.amplayer.navidrome.core.designsystem.motion.AmJellyPhysics
@@ -185,13 +189,40 @@ fun AmFloatingGlassTabBar(
 }
 
 /**
- * Unified MeiloX / iOS 26 bottom chrome dock coordinating [AmFloatingGlassTabBar] and the
- * persistent [miniPlayerSlot] driven by two-channel overlapping springs ([AmMiniPlayerChromeState]):
- * - **Regular mode (`!isMinimizedOnScroll`)**: floating capsule MiniPlayer (`48dp`) hovering `8dp`
- *   above the split Liquid Glass TabBar (`60dp`).
+ * Search-bar choreography configuration for [AmSplitGlassBottomDock], enabling the right circular
+ * Search button to morph seamlessly into a live Liquid Glass Search Bar while the left Tab capsule
+ * collapses to the last-active primary tab icon and an optional right `✕` circle appears during
+ * Active Search.
+ */
+@Stable
+data class AmDockSearchConfig(
+    val isSearchMode: Boolean,
+    val isSearchActive: Boolean,
+    val isImeOpen: Boolean,
+    val previousPrimaryTab: AmTabDestination,
+    val query: String,
+    val focusRequestToken: Int,
+    val imeLiftPxProvider: () -> Int = { 0 },
+    val onQueryChange: (String) -> Unit,
+    val onCommitSearch: (String) -> Unit,
+    val onActivateSearchInput: () -> Unit,
+    val onCloseSearchInput: () -> Unit,
+    val onFocusChanged: (Boolean) -> Unit = {},
+)
+
+/**
+ * Unified MeiloX / iOS 26 bottom chrome dock coordinating [AmFloatingGlassTabBar], the persistent
+ * morphing Search capsule (when [searchConfig] is supplied), and the persistent [miniPlayerSlot]
+ * driven by two-channel overlapping springs ([AmMiniPlayerChromeState]):
+ * - **Regular mode (`!isMinimizedOnScroll`)**: floating capsule MiniPlayer (`44dp`) hovering `7dp`
+ *   above the split Liquid Glass TabBar (`54dp`).
  * - **Inline compact mode (`isMinimizedOnScroll && miniPlayerSlot != null`)**: X/width and Y/height
- *   morph smoothly on staggered spring channels so the same MiniPlayer glides inline (`48dp`)
- *   between the compact left active-tab circle (`48dp`) and right Search circle (`48dp`) with zero flicker.
+ *   morph smoothly on staggered spring channels so the same MiniPlayer glides inline (`44dp`)
+ *   between the compact left active-tab circle (`44dp`) and right Search circle (`44dp`) with zero flicker.
+ * - **Search dock mode (`searchConfig?.isSearchMode == true`)**: right `🔍` circle expands smoothly
+ *   into the Search Bar while the left Tab capsule shrinks to a `54dp` previous-tab circle; tapping
+ *   the Search Bar opens the keyboard, hides MiniPlayer & left circle, and reveals the right `✕`
+ *   circle while lifting cleanly above the IME at 120Hz with zero recomposition.
  */
 @Composable
 fun AmSplitGlassBottomDock(
@@ -207,6 +238,7 @@ fun AmSplitGlassBottomDock(
     sheetExpandProgress: () -> Float = { 0f },
     isScrolling: Boolean = LocalAmDockBackdropScrollSignal.current?.isScrolling ?: false,
     backdropSampleTriggerKey: Any = LocalAmDockBackdropScrollSignal.current?.sampleTriggerEpoch ?: 0,
+    searchConfig: AmDockSearchConfig? = null,
     miniPlayerSlot: (@Composable (compactMode: Boolean, modifier: Modifier) -> Unit)? = null,
 ) {
     val haptics = rememberAmHaptics()
@@ -214,7 +246,10 @@ fun AmSplitGlassBottomDock(
     val density = LocalDensity.current
     val currentSheetExpandProgress by rememberUpdatedState(sheetExpandProgress)
     val hasMiniPlayer = miniPlayerSlot != null
-    val targetCompactMode = isMinimizedOnScroll && hasMiniPlayer
+    val isSearchDockMode = searchConfig?.isSearchMode == true
+    val isSearchActive = isSearchDockMode && searchConfig.isSearchActive
+    val isSearchImeOpen = isSearchActive && searchConfig.isImeOpen
+    val targetCompactMode = isMinimizedOnScroll && hasMiniPlayer && !isSearchDockMode
 
     val regularTabHeight = AmTheme.spacing.tabBarHeight
     val regularMiniHeight = AmTheme.spacing.miniPlayerHeight
@@ -231,10 +266,10 @@ fun AmSplitGlassBottomDock(
         slowMotionFactor = motion.slowMotionFactor,
     )
 
-    val capsuleTargetExpanded = !targetCompactMode
-    val calmCapsuleExpand by animateFloatAsState(
-        targetValue = if (capsuleTargetExpanded) 1f else 0f,
-        animationSpec = if (capsuleTargetExpanded) {
+    val rowHeightTargetExpanded = !targetCompactMode
+    val calmRowHeightExpand by animateFloatAsState(
+        targetValue = if (rowHeightTargetExpanded) 1f else 0f,
+        animationSpec = if (rowHeightTargetExpanded) {
             spring(
                 dampingRatio = DOCK_CAPSULE_EXPAND_DAMPING,
                 stiffness = motion.effectiveStiffness(DOCK_CAPSULE_EXPAND_STIFFNESS),
@@ -245,20 +280,53 @@ fun AmSplitGlassBottomDock(
                 stiffness = motion.effectiveStiffness(200f),
             )
         },
-        label = "am_dock_capsule_expand",
+        label = "am_dock_row_height_expand",
     )
+
+    val searchBarExpand by animateFloatAsState(
+        targetValue = if (isSearchDockMode) 1f else 0f,
+        animationSpec = spring(
+            dampingRatio = DOCK_SEARCH_MORPH_DAMPING,
+            stiffness = motion.effectiveStiffness(DOCK_SEARCH_MORPH_STIFFNESS),
+        ),
+        label = "am_dock_search_bar_expand",
+    )
+    val searchCloseExpand by animateFloatAsState(
+        targetValue = if (isSearchActive) 1f else 0f,
+        animationSpec = spring(
+            dampingRatio = DOCK_SEARCH_AUX_CIRCLE_DAMPING,
+            stiffness = motion.effectiveStiffness(DOCK_SEARCH_AUX_CIRCLE_STIFFNESS),
+        ),
+        label = "am_dock_search_close_expand",
+    )
+    val searchLeftHide by animateFloatAsState(
+        targetValue = if (isSearchImeOpen) 1f else 0f,
+        animationSpec = spring(
+            dampingRatio = DOCK_SEARCH_AUX_CIRCLE_DAMPING,
+            stiffness = motion.effectiveStiffness(DOCK_SEARCH_AUX_CIRCLE_STIFFNESS),
+        ),
+        label = "am_dock_search_left_hide",
+    )
+    val miniPlayerSearchImeAlpha by animateFloatAsState(
+        targetValue = if (isSearchImeOpen) 0f else 1f,
+        animationSpec = tween(durationMillis = if (isSearchImeOpen) 110 else 190),
+        label = "am_dock_miniplayer_ime_alpha",
+    )
+    val searchFocusRequester = remember { FocusRequester() }
 
     val hProgress = chromeState.horizontalProgress.value.coerceIn(0f, 1.08f)
     val vProgress = chromeState.verticalProgress.value.coerceIn(0f, 1.08f)
     val hClamped = hProgress.coerceIn(0f, 1f)
     val vClamped = vProgress.coerceIn(0f, 1f)
-    val capsuleExpandFraction = calmCapsuleExpand.coerceIn(0f, 1f)
+    val rowHeightExpandFraction = calmRowHeightExpand.coerceIn(0f, 1f)
+    val searchExpandClamped = searchBarExpand.coerceIn(0f, 1f)
+    val leftCapsuleExpandFraction = (rowHeightExpandFraction * (1f - searchExpandClamped)).coerceIn(0f, 1f)
     // Keep live LiquidBackdrop glass consistent through every frame of dock morphing and
     // sheet gestures (never drop to opaque FEATHER_STATIC plastic during spring tails).
     @Suppress("UNUSED_VARIABLE")
     val keepCompatDraggingParam = isDragging
 
-    val barRowHeight = lerp(compactRowHeight.value, regularTabHeight.value, capsuleExpandFraction).dp
+    val barRowHeight = lerp(compactRowHeight.value, regularTabHeight.value, rowHeightExpandFraction).dp
     val miniHeight = lerp(regularMiniHeight.value, compactRowHeight.value, vClamped).dp
     val totalHeight = if (hasMiniPlayer) {
         val regularTotal = regularTabHeight.value + chromeGap.value + regularMiniHeight.value
@@ -352,7 +420,8 @@ fun AmSplitGlassBottomDock(
             .height(totalHeight)
             .dockBackdropOuterExclusionBounds(probeBounds)
             .drawBehind {
-                val scrimAlpha = computeBottomDockEdgeScrimAlpha(currentSheetExpandProgress())
+                val scrimAlpha = computeBottomDockEdgeScrimAlpha(currentSheetExpandProgress()) *
+                    miniPlayerSearchImeAlpha.coerceIn(0f, 1f)
                 if (scrimAlpha <= 0.001f) return@drawBehind
                 val barRowPx = barRowHeight.toPx()
                 val horizontalBleedPx = 32.dp.toPx()
@@ -402,54 +471,143 @@ fun AmSplitGlassBottomDock(
             hClamped,
         ).dp
         val contentWidth = (containerWidth - extraHorizontalInset * 2).coerceAtLeast(160.dp)
-        val searchSize = barRowHeight
         val fullLeftTabWidth = (contentWidth - regularTabHeight - regularGapBetweenTabAndSearch)
             .coerceAtLeast(compactRowHeight)
-        val currentLeftTabWidth = lerp(compactRowHeight.value, fullLeftTabWidth.value, capsuleExpandFraction).dp
         val expandedLeftWidthPx = with(density) { fullLeftTabWidth.toPx() }
-
-        // Single persistent bottom-left primary tab capsule smoothly morphing between compact
-        // active-tab circle & full pill so hold/right-slide expands seamlessly into lens scrubbing.
-        AmLiquidGlassPrimaryTabCapsule(
-            selectedTab = selectedTab,
-            onSelectTab = onSelectTab,
-            blurEnabled = blurEnabled,
-            glassTier = glassTier,
-            backdrop = backdrop,
-            isMinimized = targetCompactMode,
-            expandedMaxWidthPx = expandedLeftWidthPx,
-            expandFraction = capsuleExpandFraction,
-            onExpandFromMinimized = onExpandFromMinimized,
-            backdropDarkness = adaptiveBackdrop.darknessFactor,
-            modifier = Modifier
-                .align(Alignment.BottomStart)
-                .offset(x = extraHorizontalInset)
-                .width(currentLeftTabWidth)
-                .height(barRowHeight)
-                .then(leftDockMorphModifier),
+        val rowGeometry = computeSplitDockSearchRowGeometry(
+            contentWidthDp = contentWidth.value,
+            circleSizeDp = barRowHeight.value,
+            gapDp = regularGapBetweenTabAndSearch.value,
+            compactBlend = 1f - rowHeightExpandFraction,
+            searchBarExpand = searchExpandClamped,
+            searchCloseExpand = searchCloseExpand,
+            searchLeftHide = searchLeftHide,
         )
 
-        // Bottom-right persistent circular Liquid Glass Search button
-        AmCircularGlassTabButton(
-            destination = AmTabDestination.SEARCH,
-            selected = selectedTab == AmTabDestination.SEARCH,
-            blurEnabled = blurEnabled,
-            glassTier = glassTier,
-            backdrop = backdrop,
-            backdropDarkness = adaptiveBackdrop.darknessFactor,
-            iconSize = lerp(DOCK_SEARCH_ICON_COLLAPSED_SIZE_DP, DOCK_SEARCH_ICON_EXPANDED_SIZE_DP, capsuleExpandFraction).dp,
-            onClick = {
-                haptics.tick()
-                onSelectTab(AmTabDestination.SEARCH)
-            },
-            modifier = Modifier
-                .align(Alignment.BottomEnd)
-                .offset(x = -extraHorizontalInset)
-                .size(searchSize)
-                .then(rightSearchMorphModifier),
-        )
+        // Single persistent bottom-left primary tab capsule smoothly morphing between:
+        // - full multi-tab pill (State A regular)
+        // - compact active-tab circle (State A scroll-minimized)
+        // - regular-height previous-tab circle (State B/D Search mode, hides cleanly in State C)
+        if (rowGeometry.leftCapsuleAlpha > 0.005f) {
+            AmLiquidGlassPrimaryTabCapsule(
+                selectedTab = selectedTab,
+                onSelectTab = onSelectTab,
+                blurEnabled = blurEnabled,
+                glassTier = glassTier,
+                backdrop = backdrop,
+                isMinimized = targetCompactMode,
+                expandedMaxWidthPx = expandedLeftWidthPx,
+                expandFraction = leftCapsuleExpandFraction,
+                onExpandFromMinimized = onExpandFromMinimized,
+                backdropDarkness = adaptiveBackdrop.darknessFactor,
+                collapsedTabOverride = if (isSearchDockMode || searchExpandClamped > 0.01f) {
+                    searchConfig?.previousPrimaryTab
+                } else {
+                    null
+                },
+                isSearchCollapsedMode = isSearchDockMode,
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .offset(x = extraHorizontalInset)
+                    .width(rowGeometry.leftCapsuleWidthDp.dp)
+                    .height(barRowHeight)
+                    .graphicsLayer {
+                        alpha = rowGeometry.leftCapsuleAlpha
+                        scaleX = rowGeometry.leftCapsuleScale
+                        scaleY = rowGeometry.leftCapsuleScale
+                        transformOrigin = TransformOrigin(0f, 0.5f)
+                    }
+                    .then(leftDockMorphModifier),
+            )
+        }
 
-        // Single persistent floating capsule MiniPlayer morphing seamlessly between regular & inline
+        // Bottom-right persistent Search circle <-> Search Bar capsule
+        if (searchConfig != null) {
+            AmLiquidGlassSearchCapsule(
+                searchQuery = searchConfig.query,
+                onSearchQueryChange = searchConfig.onQueryChange,
+                onCommitSearch = searchConfig.onCommitSearch,
+                isSearchMode = searchConfig.isSearchMode,
+                isSearchActive = searchConfig.isSearchActive,
+                expandFraction = searchExpandClamped,
+                contentAlpha = rowGeometry.searchContentAlpha,
+                barHeightDp = barRowHeight,
+                collapsedIconSize = lerp(
+                    DOCK_SEARCH_ICON_COLLAPSED_SIZE_DP,
+                    DOCK_SEARCH_ICON_EXPANDED_SIZE_DP,
+                    rowHeightExpandFraction,
+                ).dp,
+                focusRequester = searchFocusRequester,
+                focusRequestToken = searchConfig.focusRequestToken,
+                onEnterSearchTab = { onSelectTab(AmTabDestination.SEARCH) },
+                onActivateSearchInput = searchConfig.onActivateSearchInput,
+                onFocusChanged = searchConfig.onFocusChanged,
+                blurEnabled = blurEnabled,
+                glassTier = glassTier,
+                backdrop = backdrop,
+                backdropDarkness = adaptiveBackdrop.darknessFactor,
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .offset(x = extraHorizontalInset + rowGeometry.searchCapsuleStartDp.dp)
+                    .width(rowGeometry.searchCapsuleWidthDp.dp)
+                    .height(barRowHeight)
+                    .then(rightSearchMorphModifier),
+            )
+
+            // Right circular Liquid Glass `✕` cancel button during Active Search (State C & D)
+            if (rowGeometry.closeButtonAlpha > 0.005f) {
+                AmCircularGlassCloseButton(
+                    blurEnabled = blurEnabled,
+                    glassTier = glassTier,
+                    backdrop = backdrop,
+                    backdropDarkness = adaptiveBackdrop.darknessFactor,
+                    onClick = {
+                        haptics.tick()
+                        searchConfig.onCloseSearchInput()
+                    },
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .offset(x = extraHorizontalInset + rowGeometry.closeButtonStartDp.dp)
+                        .size(rowGeometry.closeButtonWidthDp.dp)
+                        .graphicsLayer {
+                            alpha = rowGeometry.closeButtonAlpha
+                            scaleX = rowGeometry.closeButtonScale
+                            scaleY = rowGeometry.closeButtonScale
+                            transformOrigin = TransformOrigin(1f, 0.5f)
+                        }
+                        .then(rightSearchMorphModifier),
+                )
+            }
+        } else {
+            // Standalone fallback when searchConfig is not supplied (e.g. previews / Motion Lab)
+            AmCircularGlassTabButton(
+                destination = AmTabDestination.SEARCH,
+                selected = selectedTab == AmTabDestination.SEARCH,
+                blurEnabled = blurEnabled,
+                glassTier = glassTier,
+                backdrop = backdrop,
+                backdropDarkness = adaptiveBackdrop.darknessFactor,
+                iconSize = lerp(
+                    DOCK_SEARCH_ICON_COLLAPSED_SIZE_DP,
+                    DOCK_SEARCH_ICON_EXPANDED_SIZE_DP,
+                    rowHeightExpandFraction,
+                ).dp,
+                onClick = {
+                    haptics.tick()
+                    onSelectTab(AmTabDestination.SEARCH)
+                },
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .offset(x = -extraHorizontalInset)
+                    .size(barRowHeight)
+                    .then(rightSearchMorphModifier),
+            )
+        }
+
+        // Single persistent floating capsule MiniPlayer morphing seamlessly between regular & inline.
+        // When the Search IME lifts the dock container upward, counter-offset MiniPlayer layout back
+        // down behind the keyboard while fading alpha -> 0 so it never floats over search results or
+        // intercepts touches above the Search Bar.
         if (miniPlayerSlot != null) {
             val stackedStart = DOCK_STACKED_EXTRA_HORIZONTAL_INSET_DP.dp
             val stackedWidth = (containerWidth - stackedStart * 2).coerceAtLeast(160.dp)
@@ -460,11 +618,21 @@ fun AmSplitGlassBottomDock(
             val currentStart = lerp(stackedStart.value, inlineStart.value, hClamped).dp
             val currentWidth = lerp(stackedWidth.value, inlineWidth.value, hClamped).dp
             val currentBottomOffset = lerp(regularTabHeight.value + chromeGap.value, 0f, vClamped).dp
+            val imeLiftProvider = searchConfig?.imeLiftPxProvider
             val slotModifier = Modifier
                 .align(Alignment.BottomStart)
-                .offset(x = currentStart, y = -currentBottomOffset)
+                .offset {
+                    val counterLiftPx = if (imeLiftProvider != null) imeLiftProvider() else 0
+                    IntOffset(
+                        x = currentStart.roundToPx(),
+                        y = -currentBottomOffset.roundToPx() + counterLiftPx,
+                    )
+                }
                 .width(currentWidth)
                 .height(miniHeight)
+                .graphicsLayer {
+                    alpha = miniPlayerSearchImeAlpha
+                }
 
             miniPlayerSlot(hClamped >= 0.55f, slotModifier)
         }

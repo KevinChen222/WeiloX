@@ -12,12 +12,15 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import com.amplayer.navidrome.ui.settings.CustomAvatarSettingsSection
 import com.amplayer.navidrome.ui.settings.CustomFontSettingsSection
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
@@ -36,6 +39,9 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.lerp
 import androidx.lifecycle.Lifecycle
@@ -44,8 +50,10 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.amplayer.navidrome.core.contextmenu.AmContextMenuState
 import com.amplayer.navidrome.core.contextmenu.LocalAmContextMenuState
+import com.amplayer.navidrome.core.designsystem.components.AmDockSearchConfig
 import com.amplayer.navidrome.core.designsystem.components.AmSplitGlassBottomDock
 import com.amplayer.navidrome.core.designsystem.components.AmTabDestination
+import com.amplayer.navidrome.core.designsystem.components.computeDockSearchImeLiftPx
 import com.amplayer.navidrome.core.designsystem.cover.CoverArtTier
 import com.amplayer.navidrome.core.designsystem.cover.SubsonicCoverRequest
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
@@ -223,7 +231,10 @@ internal fun BoxScope.AppShellBottomDockHost(
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
     val miniSnapshot by libraryBrowseViewModel.miniPlayerSnapshot.collectAsStateWithLifecycle()
+    val searchQuery by libraryBrowseViewModel.searchQuery.collectAsStateWithLifecycle()
     val currentMiniPlayerData = remember(miniSnapshot) { miniSnapshot?.toMiniPlayerUiData() }
 
     val sheetDragTravelPx = remember(context) {
@@ -231,44 +242,99 @@ internal fun BoxScope.AppShellBottomDockHost(
     }
     val sheetSettleVelocityPx = with(density) { 580.dp.toPx() }
 
+    val isSearchDockMode = navState.selectedTab == AmTabDestination.SEARCH &&
+        navState.currentRoute == BrowseRoute.TabRoot &&
+        !navState.isModalOpen
     val imeInsets = WindowInsets.ime
+    val navBarInsets = WindowInsets.navigationBars
     val imeThresholdPx = with(density) { 48.dp.toPx() }
+    val imeGapPx = with(density) { 6.dp.roundToPx() }
     val isSearchImeOpen by remember(navState, density, imeInsets, imeThresholdPx) {
         derivedStateOf {
             navState.selectedTab == AmTabDestination.SEARCH &&
                 navState.currentRoute == BrowseRoute.TabRoot &&
+                navState.isSearchActive &&
                 !navState.isModalOpen &&
                 imeInsets.getBottom(density) > imeThresholdPx
         }
     }
-    val dockImeVisibility by animateFloatAsState(
-        targetValue = if (isSearchImeOpen) 0f else 1f,
-        animationSpec = tween(durationMillis = 180),
-        label = "dock_ime_visibility",
-    )
 
-    val dockPointerGuard = if (isSearchImeOpen) {
-        Modifier.pointerInput(Unit) {
-            awaitPointerEventScope {
-                while (true) {
-                    val event = awaitPointerEvent(PointerEventPass.Initial)
-                    event.changes.forEach { it.consume() }
-                }
-            }
+    // Clear TextField focus cleanly when the user dismisses IME externally (Back / keyboard chevron),
+    // or when opening a modal / expanding Now Playing so the cursor does not linger in State D.
+    var wasSearchImeOpen by remember { mutableStateOf(false) }
+    LaunchedEffect(isSearchImeOpen) {
+        if (wasSearchImeOpen && !isSearchImeOpen) {
+            focusManager.clearFocus(force = false)
         }
-    } else {
-        Modifier
+        wasSearchImeOpen = isSearchImeOpen
     }
+    LaunchedEffect(navState.isModalOpen, playerSheetState.isExpanded, isSearchDockMode) {
+        if (navState.isModalOpen || playerSheetState.isExpanded || !isSearchDockMode) {
+            focusManager.clearFocus(force = false)
+            keyboardController?.hide()
+        }
+    }
+
+    val imeLiftPxProvider: () -> Int = {
+        if (isSearchDockMode && navState.isSearchActive) {
+            computeDockSearchImeLiftPx(
+                imeBottomPx = imeInsets.getBottom(density),
+                navBarBottomPx = navBarInsets.getBottom(density),
+                extraGapPx = imeGapPx,
+            )
+        } else {
+            0
+        }
+    }
+
+    val searchConfig = AmDockSearchConfig(
+        isSearchMode = isSearchDockMode,
+        isSearchActive = navState.isSearchActive,
+        isImeOpen = isSearchImeOpen,
+        previousPrimaryTab = navState.lastPrimaryTab,
+        query = searchQuery,
+        focusRequestToken = navState.searchAutoFocusToken,
+        imeLiftPxProvider = imeLiftPxProvider,
+        onQueryChange = { nextQuery ->
+            navState.onSearchQueryEdited()
+            libraryBrowseViewModel.updateSearchQuery(nextQuery)
+        },
+        onCommitSearch = { committed ->
+            if (committed.isNotBlank()) {
+                navState.commitDockSearch()
+            }
+            focusManager.clearFocus(force = false)
+            keyboardController?.hide()
+        },
+        onActivateSearchInput = {
+            navState.activateSearchInput()
+        },
+        onCloseSearchInput = {
+            focusManager.clearFocus(force = false)
+            keyboardController?.hide()
+            navState.exitSearchInput(
+                onClearSearchQuery = { libraryBrowseViewModel.updateSearchQuery("") },
+            )
+        },
+        onFocusChanged = { focused ->
+            if (focused && isSearchDockMode && !navState.isSearchActive) {
+                navState.activateSearchInput()
+            }
+        },
+    )
 
     AmSplitGlassBottomDock(
         selectedTab = navState.selectedTab,
         onSelectTab = { tab ->
+            focusManager.clearFocus(force = false)
+            keyboardController?.hide()
             albumZoomController?.dismissImmediately()
             navState.selectTab(
                 tab = tab,
                 onClearSearchQuery = { libraryBrowseViewModel.updateSearchQuery("") },
             )
         },
+        searchConfig = searchConfig,
         miniPlayerSlot = currentMiniPlayerData?.let { data ->
             { compactMode, slotModifier ->
                 SideEffect {
@@ -332,11 +398,7 @@ internal fun BoxScope.AppShellBottomDockHost(
             .navigationBarsPadding()
             .padding(horizontal = 16.dp)
             .padding(bottom = 4.dp)
-            .graphicsLayer {
-                alpha = dockImeVisibility
-                translationY = (1f - dockImeVisibility) * 32.dp.toPx()
-            }
-            .then(dockPointerGuard),
+            .offset { IntOffset(0, -imeLiftPxProvider()) },
     )
 }
 
@@ -519,6 +581,7 @@ private fun SettingsModalHost(
         themeMode = themeMode,
         glassTier = glassTier,
         bottomBarBlurRadiusDp = uiPrefs.bottomBarBlurRadiusDp,
+        avatarSection = { CustomAvatarSettingsSection(viewModel = uiSettingsViewModel) },
         fontSection = { CustomFontSettingsSection(viewModel = uiSettingsViewModel) },
         playbackSettings = playbackSettings,
         lyricsPreferences = lyricsPreferences,

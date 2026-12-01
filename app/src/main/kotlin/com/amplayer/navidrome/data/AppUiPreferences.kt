@@ -52,6 +52,7 @@ data class AppUiPrefsSnapshot(
     val customFontPath: String? = null,
     val customFontName: String? = null,
     val imageCacheLimitMb: Int = DEFAULT_IMAGE_CACHE_LIMIT_MB,
+    val customAvatarPath: String? = null,
 ) {
     val visibleLibraryCategories: ImmutableList<LibraryCategoryKey>
         get() = LibraryCategoryKey.entries
@@ -126,6 +127,7 @@ class AppUiPreferencesRepository internal constructor(
                 bottomBarBlurRadiusDp = bottomBarBlurRadiusDp,
                 customFontPath = customFontPath,
                 customFontName = customFontName,
+                customAvatarPath = prefs[KEY_CUSTOM_AVATAR_PATH]?.takeIf { it.isNotBlank() },
                 imageCacheLimitMb = imageCacheLimitMb,
             )
         }
@@ -147,6 +149,13 @@ class AppUiPreferencesRepository internal constructor(
         val clamped = AppUiPrefsSnapshot.clampBottomBarBlurRadiusDp(radiusDp)
         dataStore.edit { prefs ->
             prefs[KEY_BOTTOM_BAR_BLUR_RADIUS_DP] = clamped
+        }
+    }
+
+    suspend fun setCustomAvatarPath(path: String?) {
+        dataStore.edit { prefs ->
+            if (path.isNullOrBlank()) prefs.remove(KEY_CUSTOM_AVATAR_PATH)
+            else prefs[KEY_CUSTOM_AVATAR_PATH] = path
         }
     }
 
@@ -225,6 +234,7 @@ class AppUiPreferencesRepository internal constructor(
         val KEY_RECENT_SEARCHES = stringPreferencesKey("recent_searches")
         val KEY_BOTTOM_BAR_BLUR_RADIUS_DP = floatPreferencesKey("bottom_bar_blur_radius_dp")
         val KEY_CUSTOM_FONT_PATH = stringPreferencesKey("custom_font_path")
+        val KEY_CUSTOM_AVATAR_PATH = stringPreferencesKey("custom_avatar_path")
         val KEY_CUSTOM_FONT_NAME = stringPreferencesKey("custom_font_name")
         val KEY_IMAGE_CACHE_LIMIT_MB = intPreferencesKey("image_cache_limit_mb")
         const val SEARCH_SEPARATOR = "\u001F"

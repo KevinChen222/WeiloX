@@ -18,12 +18,19 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.systemGestureExclusion
 import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -34,16 +41,22 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp as lerpColor
@@ -52,6 +65,7 @@ import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.input.pointer.changedToUpIgnoreConsumed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -61,6 +75,7 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -79,6 +94,10 @@ import com.amplayer.navidrome.core.liquidglass.optics.LiquidSlidingLensStyle
 import com.amplayer.navidrome.core.liquidglass.optics.computeSlidingLensActiveWeight
 import com.amplayer.navidrome.core.liquidglass.optics.computeSlidingLensRestingMaskAlpha
 import com.amplayer.navidrome.core.liquidglass.optics.liquidSlidingLens
+import com.amplayer.navidrome.core.liquidglass.physics.drawLiquidInteractiveHighlight
+import com.amplayer.navidrome.core.liquidglass.physics.liquidButtonGesture
+import com.amplayer.navidrome.core.liquidglass.physics.rememberLiquidButtonState
+import com.amplayer.navidrome.core.liquidglass.physics.rememberReducedMotion
 import com.amplayer.navidrome.core.liquidglass.tokens.DynamicGlassTint
 import com.amplayer.navidrome.core.liquidglass.tokens.GlassSurfaceRole
 import com.amplayer.navidrome.core.liquidglass.tokens.LiquidGlassPalette
@@ -155,6 +174,8 @@ internal fun AmLiquidGlassPrimaryTabCapsule(
     expandFraction: Float = if (isMinimized) 0f else 1f,
     onExpandFromMinimized: (() -> Unit)? = null,
     backdropDarkness: Float? = null,
+    collapsedTabOverride: AmTabDestination? = null,
+    isSearchCollapsedMode: Boolean = false,
 ) {
     val colors = AmTheme.colors
     val haptics = rememberAmHaptics()
@@ -170,10 +191,11 @@ internal fun AmLiquidGlassPrimaryTabCapsule(
         persistentListOf(AmTabDestination.LISTEN_NOW, AmTabDestination.LIBRARY)
     }
     val selectedPrimaryIndex = primaryTabs.indexOf(selectedTab)
-    val collapsedTab = if (selectedTab == AmTabDestination.LIBRARY) {
-        AmTabDestination.LIBRARY
-    } else {
-        AmTabDestination.LISTEN_NOW
+    val collapsedTab = when {
+        collapsedTabOverride == AmTabDestination.LISTEN_NOW ||
+            collapsedTabOverride == AmTabDestination.LIBRARY -> collapsedTabOverride
+        selectedTab == AmTabDestination.LIBRARY -> AmTabDestination.LIBRARY
+        else -> AmTabDestination.LISTEN_NOW
     }
     val collapsedSelected = selectedTab == collapsedTab
     val initialProgress = if (selectedPrimaryIndex >= 0) selectedPrimaryIndex.toFloat() else 0f
@@ -201,6 +223,8 @@ internal fun AmLiquidGlassPrimaryTabCapsule(
     val currentIsMinimized by rememberUpdatedState(isMinimized)
     val currentExpandedWidthPx by rememberUpdatedState(expandedMaxWidthPx)
     val currentOnExpandFromMinimized by rememberUpdatedState(onExpandFromMinimized)
+    val currentCollapsedTab by rememberUpdatedState(collapsedTab)
+    val currentIsSearchCollapsedMode by rememberUpdatedState(isSearchCollapsedMode)
 
     // Synchronize external tab changes with graceful TabLensSpring glide
     LaunchedEffect(selectedPrimaryIndex, isPointerActive, motion) {
@@ -271,7 +295,8 @@ internal fun AmLiquidGlassPrimaryTabCapsule(
             ) {
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
-                    val startedMinimized = currentIsMinimized
+                    val startedSearchCollapsed = currentIsSearchCollapsedMode
+                    val startedMinimized = currentIsMinimized && !startedSearchCollapsed
                     val initialWidthPx = if (startedMinimized && currentExpandedWidthPx > 1f) {
                         currentExpandedWidthPx
                     } else {
@@ -348,7 +373,7 @@ internal fun AmLiquidGlassPrimaryTabCapsule(
                     dragVelocityTabsPerSec = 0f
                     fingerPointerX = down.position.x
                     fingerPointerY = down.position.y
-                    if (!startedMinimized && currentSelectedPrimaryIndex < 0) {
+                    if (!startedMinimized && !startedSearchCollapsed && currentSelectedPrimaryIndex < 0) {
                         dragPreviewIndex = downIndex
                         scope.launch {
                             lensProgress.snapTo(downIndex.toFloat())
@@ -436,7 +461,16 @@ internal fun AmLiquidGlassPrimaryTabCapsule(
                         activeContainerDragDxPx = rawDragDx
                         activeContainerDragDyPx = rawDragDy
 
-                        if (startedMinimized && !expandedDuringThisGesture) {
+                        if (startedSearchCollapsed) {
+                            val distFromDown = hypot(rawDragDx.toDouble(), rawDragDy.toDouble()).toFloat()
+                            if (!hasPulledContainer && distFromDown >= dragSlopPx) {
+                                hasPulledContainer = true
+                            }
+                            if (hasPulledContainer) {
+                                change.consume()
+                            }
+                            continue
+                        } else if (startedMinimized && !expandedDuringThisGesture) {
                             if (shouldTriggerMinimizedSlideExpand(rawDragDx, rawDragDy, slideExpandThresholdPx)) {
                                 change.consume()
                                 triggerExpandIntoLiveScrub(
@@ -572,12 +606,24 @@ internal fun AmLiquidGlassPrimaryTabCapsule(
                     }
 
                     if (releasedCleanly) {
-                        if (startedMinimized && !expandedDuringThisGesture) {
+                        if (startedSearchCollapsed) {
+                            val targetTab = currentCollapsedTab
+                            val targetIdx = primaryTabs.indexOf(targetTab).coerceAtLeast(0)
+                            haptics.tick()
+                            currentOnSelectTab(targetTab)
+                            scope.launch {
+                                launch { lensAlpha.animateTo(1f, currentMotion.softFadeSpring()) }
+                                launch {
+                                    lensProgress.snapTo(targetIdx.toFloat())
+                                }
+                            }
+                        } else if (startedMinimized && !expandedDuringThisGesture) {
                             if (!holdCancelledByVerticalDrag) {
                                 haptics.tick()
                                 currentOnExpandFromMinimized?.invoke()
-                                val collapsedIdx = if (currentSelectedPrimaryIndex == 1) 1 else 0
-                                currentOnSelectTab(primaryTabs[collapsedIdx])
+                                val targetTab = currentCollapsedTab
+                                val collapsedIdx = primaryTabs.indexOf(targetTab).coerceAtLeast(0)
+                                currentOnSelectTab(targetTab)
                                 scope.launch {
                                     launch { lensAlpha.animateTo(1f, currentMotion.softFadeSpring()) }
                                     launch {
@@ -893,9 +939,10 @@ internal fun AmLiquidGlassPrimaryTabCapsule(
 
             // Collapsed single-icon circle visual (smoothly crossfades out as capsule expands past 55%)
             if (morphAlphas.collapsedIconAlpha > 0.001f) {
+                val showCollapsedBrandAccent = collapsedSelected || (isSearchCollapsedMode && isPointerActive)
                 val collapsedTint by animateColorAsState(
-                    targetValue = if (collapsedSelected) colors.brandPrimary else colors.labelPrimary,
-                    animationSpec = tween(durationMillis = 200),
+                    targetValue = if (showCollapsedBrandAccent) colors.brandPrimary else colors.labelPrimary,
+                    animationSpec = tween(durationMillis = 160),
                     label = "am_collapsed_tab_tint",
                 )
                 val collapsedSemanticsModifier = if (expandFraction <= 0.55f) {
@@ -907,7 +954,9 @@ internal fun AmLiquidGlassPrimaryTabCapsule(
                             this.role = Role.Tab
                             onClick(label = collapsedTab.label) {
                                 haptics.tick()
-                                onExpandFromMinimized?.invoke()
+                                if (!isSearchCollapsedMode) {
+                                    onExpandFromMinimized?.invoke()
+                                }
                                 onSelectTab(collapsedTab)
                                 true
                             }
@@ -923,6 +972,13 @@ internal fun AmLiquidGlassPrimaryTabCapsule(
                         .drawBehind {
                             val p = pressProgress.value.coerceIn(0f, 1f)
                             if (p > 0.01f) {
+                                if (isSearchCollapsedMode) {
+                                    drawCircle(
+                                        color = colors.brandPrimary.copy(alpha = 0.22f * p),
+                                        radius = size.minDimension * 0.48f,
+                                        center = center,
+                                    )
+                                }
                                 val coreAlpha = pressHighlightTuning.scaledAlpha(
                                     (if (colors.isDark) 0.15f else 0.18f) * p,
                                 )
@@ -1159,4 +1215,325 @@ private fun destinationIcon(destination: AmTabDestination): ImageVector = when (
     AmTabDestination.LISTEN_NOW -> AmIcons.ListenNow
     AmTabDestination.LIBRARY -> AmIcons.Library
     AmTabDestination.SEARCH -> AmIcons.Search
+}
+
+/**
+ * Single persistent Liquid Glass Search capsule that smoothly morphs between:
+ * - State A (`expandFraction = 0f`): standalone circular Search tab button (`🔍`) with liquid
+ *   press bloom & tactile swell.
+ * - State B (`expandFraction = 1f, !isSearchActive`): wide Search Bar pill displaying leading `🔍`
+ *   and placeholder text; tapping anywhere activates search input and opens the soft keyboard.
+ * - State C / D (`expandFraction = 1f, isSearchActive`): live editable `BasicTextField` with
+ *   brand-accent cursor, inline clear-text button when non-empty, and `ImeAction.Search` commit.
+ */
+@Composable
+internal fun AmLiquidGlassSearchCapsule(
+    searchQuery: String,
+    onSearchQueryChange: (String) -> Unit,
+    onCommitSearch: (String) -> Unit,
+    isSearchMode: Boolean,
+    isSearchActive: Boolean,
+    expandFraction: Float,
+    contentAlpha: Float,
+    barHeightDp: Dp,
+    collapsedIconSize: Dp,
+    focusRequester: FocusRequester,
+    focusRequestToken: Int,
+    onEnterSearchTab: () -> Unit,
+    onActivateSearchInput: () -> Unit,
+    onFocusChanged: (Boolean) -> Unit,
+    blurEnabled: Boolean,
+    glassTier: LiquidGlassTier,
+    backdrop: LiquidBackdrop?,
+    backdropDarkness: Float? = null,
+    placeholderText: String = "艺人、歌曲、专辑或流派",
+    modifier: Modifier = Modifier,
+) {
+    val colors = AmTheme.colors
+    val haptics = rememberAmHaptics()
+    val density = LocalDensity.current
+    val reducedMotion = rememberReducedMotion()
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val highlightTuning = LocalLiquidGlassTuning.current.pressHighlight
+    val dynamicPalette = LocalLiquidGlassPalette.current
+    val bottomBarBlurRadiusDp = LocalBottomBarBlurRadiusDp.current
+    val buttonState = rememberLiquidButtonState()
+
+    val effectiveTier = if (blurEnabled) glassTier else LiquidGlassTier.FEATHER_STATIC
+    val resolvedEngine = resolveGlassEngine(
+        tier = effectiveTier,
+        sdkInt = Build.VERSION.SDK_INT,
+        blurEnabled = blurEnabled,
+        hasBackdrop = backdrop != null,
+    )
+    val capsuleTint = resolveDockGlassTint(
+        colors = colors,
+        engine = resolvedEngine,
+        isMiniPlayer = false,
+        palette = dynamicPalette,
+        backdropDarkness = backdropDarkness,
+    )
+    val capsuleBlur = resolveDockGlassBlur(requestedRadiusDp = bottomBarBlurRadiusDp)
+
+    var lastHandledFocusToken by remember { mutableIntStateOf(focusRequestToken) }
+    LaunchedEffect(isSearchMode, isSearchActive, focusRequestToken) {
+        if (isSearchMode && isSearchActive && focusRequestToken > 0 && focusRequestToken != lastHandledFocusToken) {
+            lastHandledFocusToken = focusRequestToken
+            // Ensure BasicTextField node is attached before requesting focus & showing IME.
+            withFrameNanos { }
+            val focused = runCatching {
+                focusRequester.requestFocus()
+                true
+            }.getOrElse { false }
+            if (!focused) {
+                withFrameNanos { }
+                runCatching { focusRequester.requestFocus() }
+            }
+            keyboardController?.show()
+        } else if (!isSearchActive) {
+            lastHandledFocusToken = focusRequestToken
+        }
+    }
+
+    val safeExpand = expandFraction.coerceIn(0f, 1f)
+    val safeContentAlpha = contentAlpha.coerceIn(0f, 1f)
+    val iconSizeDp = lerp(collapsedIconSize.value, 18f, safeExpand).dp
+    val collapsedIconStartDp = ((barHeightDp.value - collapsedIconSize.value) * 0.5f).coerceAtLeast(8f)
+    val iconStartDp = lerp(collapsedIconStartDp, 16f, safeExpand).dp
+    val iconTint = lerpColor(colors.labelPrimary, colors.labelSecondary, safeExpand)
+    val placeholderColor = if (colors.isDark) colors.labelTertiary else Color(0xFF7A7A84)
+
+    val useLiquidTapGesture = !isSearchMode || !isSearchActive
+    val gestureModifier = if (useLiquidTapGesture) {
+        Modifier.liquidButtonGesture(
+            state = buttonState,
+            enabled = true,
+            allowVerticalScrollYield = false,
+            role = if (isSearchMode) Role.Button else Role.Tab,
+            contentDescription = AmTabDestination.SEARCH.label,
+            onClick = {
+                haptics.tick()
+                if (!isSearchMode) {
+                    onEnterSearchTab()
+                } else {
+                    onActivateSearchInput()
+                }
+            },
+        )
+    } else {
+        Modifier.clickable(
+            interactionSource = remember { MutableInteractionSource() },
+            indication = null,
+        ) {
+            onActivateSearchInput()
+        }
+    }
+
+    Box(
+        modifier = modifier
+            .testTag(if (isSearchMode) "bottom_docked_search_pill" else AmTabDestination.SEARCH.testTag)
+            .semantics {
+                if (!isSearchMode) {
+                    this.selected = false
+                    this.contentDescription = AmTabDestination.SEARCH.label
+                    this.role = Role.Tab
+                }
+            }
+            .then(gestureModifier),
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        // Persistent Liquid Glass capsule surface with directional touch swell & highlight
+        Box(
+            modifier = Modifier
+                .matchParentSize()
+                .graphicsLayer {
+                    val def = buttonState.currentDeformation(size, density, reducedMotion)
+                    val damp = if (isSearchMode) 0.45f else 1f
+                    translationX = def.translationX * damp
+                    translationY = def.translationY * damp
+                    scaleX = lerp(1f, def.scaleX, damp)
+                    scaleY = lerp(1f, def.scaleY, damp)
+                    transformOrigin = TransformOrigin(def.pivotX, def.pivotY)
+                }
+                .liquidGlassSurface(
+                    shape = AmShapes.Pill,
+                    blurRadius = capsuleBlur,
+                    tintColor = capsuleTint,
+                    borderColor = colors.glassBorderHighlight,
+                    blurEnabled = blurEnabled,
+                    showBorder = true,
+                    glassTier = effectiveTier,
+                    backdrop = if (blurEnabled) backdrop else null,
+                    refractionHeight = 12.dp,
+                    refractionAmount = 24.dp,
+                )
+                .clip(AmShapes.Pill)
+                .drawWithContent {
+                    drawContent()
+                    if (buttonState.pressProgress > 0.002f) {
+                        val def = buttonState.currentDeformation(size, density, reducedMotion)
+                        drawLiquidInteractiveHighlight(
+                            deformation = def,
+                            shape = AmShapes.Pill,
+                            highlightColor = Color.White,
+                            isLightSurface = !colors.isDark,
+                            tuning = highlightTuning,
+                        )
+                    }
+                },
+        )
+
+        // Leading 🔍 icon smoothly glides from centered circle icon -> search bar leading slot
+        Image(
+            painter = rememberVectorPainter(AmIcons.Search),
+            contentDescription = null,
+            colorFilter = ColorFilter.tint(iconTint),
+            modifier = Modifier
+                .padding(start = iconStartDp)
+                .size(iconSizeDp)
+                .graphicsLayer {
+                    val def = buttonState.currentDeformation(size, density, reducedMotion)
+                    val s = (1f + (def.scaleX + def.scaleY - 2f) * 0.14f).coerceIn(0.98f, 1.06f)
+                    scaleX = s
+                    scaleY = s
+                },
+        )
+
+        // Search input / placeholder text revealed inside the expanding capsule
+        if (safeContentAlpha > 0.01f) {
+            Row(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer { alpha = safeContentAlpha }
+                    .padding(start = iconStartDp + iconSizeDp + 10.dp, end = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Box(
+                    modifier = Modifier.weight(1f),
+                    contentAlignment = Alignment.CenterStart,
+                ) {
+                    if (searchQuery.isEmpty()) {
+                        BasicText(
+                            text = placeholderText,
+                            style = AmTheme.typography.body.copy(color = placeholderColor),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    if (isSearchMode && isSearchActive) {
+                        BasicTextField(
+                            value = searchQuery,
+                            onValueChange = onSearchQueryChange,
+                            singleLine = true,
+                            textStyle = AmTheme.typography.body.copy(color = colors.labelPrimary),
+                            cursorBrush = SolidColor(colors.brandPrimary),
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                            keyboardActions = KeyboardActions(
+                                onSearch = {
+                                    onCommitSearch(searchQuery)
+                                    keyboardController?.hide()
+                                },
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .focusRequester(focusRequester)
+                                .onFocusChanged { onFocusChanged(it.isFocused) }
+                                .testTag("m1_search_input"),
+                        )
+                    } else if (searchQuery.isNotEmpty()) {
+                        BasicText(
+                            text = searchQuery,
+                            style = AmTheme.typography.body.copy(color = colors.labelPrimary),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+
+                // Inline quick clear-text icon inside the pill when typing so user can clear text
+                // without leaving Active Search, while the external circular ✕ exits Active Search.
+                if (isSearchMode && isSearchActive && searchQuery.isNotEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .size(22.dp)
+                            .testTag("m1_search_clear")
+                            .clip(CircleShape)
+                            .background(
+                                if (colors.isDark) Color.White.copy(alpha = 0.20f) else Color.Black.copy(alpha = 0.14f),
+                                CircleShape,
+                            )
+                            .clickable {
+                                haptics.tick()
+                                onSearchQueryChange("")
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Image(
+                            painter = rememberVectorPainter(AmIcons.Close),
+                            contentDescription = "清空关键词",
+                            colorFilter = ColorFilter.tint(colors.labelPrimary),
+                            modifier = Modifier.size(11.dp),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Right circular Liquid Glass `✕` cancel button shown beside the expanded Search Bar during
+ * Active Search (both with keyboard open and keyboard dismissed).
+ */
+@Composable
+internal fun AmCircularGlassCloseButton(
+    blurEnabled: Boolean,
+    glassTier: LiquidGlassTier,
+    backdrop: LiquidBackdrop?,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    backdropDarkness: Float? = null,
+    iconSize: Dp = 19.dp,
+) {
+    val colors = AmTheme.colors
+    val dynamicPalette = LocalLiquidGlassPalette.current
+    val effectiveTier = if (blurEnabled) glassTier else LiquidGlassTier.FEATHER_STATIC
+    val circleEngine = resolveGlassEngine(
+        tier = effectiveTier,
+        sdkInt = Build.VERSION.SDK_INT,
+        blurEnabled = blurEnabled,
+        hasBackdrop = backdrop != null,
+    )
+    val circleTint = resolveDockGlassTint(
+        colors = colors,
+        engine = circleEngine,
+        isMiniPlayer = false,
+        palette = dynamicPalette,
+        backdropDarkness = backdropDarkness,
+    )
+    val bottomBarBlurRadiusDp = LocalBottomBarBlurRadiusDp.current
+    val circleBlur = resolveDockGlassBlur(requestedRadiusDp = bottomBarBlurRadiusDp)
+
+    LiquidGlassCircleButton(
+        onClick = onClick,
+        contentDescription = "退出搜索",
+        style = LiquidGlassStyle.CLEAR,
+        tintColor = circleTint,
+        backdrop = if (blurEnabled) backdrop else null,
+        glassTier = effectiveTier,
+        blurRadius = circleBlur,
+        refractionHeight = 12.dp,
+        refractionAmount = 24.dp,
+        allowVerticalScrollYield = false,
+        role = Role.Button,
+        modifier = modifier.testTag("dock_search_close"),
+    ) {
+        Image(
+            painter = rememberVectorPainter(AmIcons.Close),
+            contentDescription = null,
+            colorFilter = ColorFilter.tint(colors.labelPrimary),
+            modifier = Modifier.size(iconSize),
+        )
+    }
 }

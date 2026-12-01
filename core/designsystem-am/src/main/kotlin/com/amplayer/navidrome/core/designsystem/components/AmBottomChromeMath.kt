@@ -502,6 +502,134 @@ fun computeTabCapsuleMorphAlphas(expandFraction: Float): AmTabCapsuleMorphAlphas
 }
 
 /**
+ * Calibrated spring parameters for morphing between the split TabBar + circular Search button
+ * and the expanded Search Bar capsule (plus left return-tab circle and right `✕` close circle).
+ */
+const val DOCK_SEARCH_MORPH_DAMPING: Float = 0.85f
+const val DOCK_SEARCH_MORPH_STIFFNESS: Float = 340f
+const val DOCK_SEARCH_AUX_CIRCLE_DAMPING: Float = 0.88f
+const val DOCK_SEARCH_AUX_CIRCLE_STIFFNESS: Float = 420f
+
+/**
+ * Resolved horizontal geometry & visibility frame for all three bottom-row capsules in
+ * [AmSplitGlassBottomDock] across normal tab mode, scroll-minimized inline mode, Search Browse,
+ * Search Active with keyboard open, and Search Active with keyboard dismissed.
+ *
+ * All X coordinates are relative to the start of the inner content span (`extraHorizontalInset`).
+ */
+@Immutable
+data class AmSplitDockSearchRowGeometry(
+    val leftCapsuleWidthDp: Float,
+    val leftCapsuleAlpha: Float,
+    val leftCapsuleScale: Float,
+    val searchCapsuleStartDp: Float,
+    val searchCapsuleWidthDp: Float,
+    val searchContentAlpha: Float,
+    val closeButtonStartDp: Float,
+    val closeButtonWidthDp: Float,
+    val closeButtonAlpha: Float,
+    val closeButtonScale: Float,
+)
+
+/**
+ * Pure Kotlin layout solver for [AmSplitGlassBottomDock]'s bottom row across every state and
+ * mid-flight transition:
+ * - State A (`searchBarExpand = 0`): left tab capsule + `gapDp` + right circular `🔍` button
+ *   (supports `compactBlend` scroll minimization with zero change to existing math).
+ * - State B (`searchBarExpand = 1, searchCloseExpand = 0, searchLeftHide = 0`): left circular
+ *   previous-tab button + `gapDp` + wide Search Bar pill filling the remaining width.
+ * - State C (`searchBarExpand = 1, searchCloseExpand = 1, searchLeftHide = 1`): left tab circle
+ *   collapsed away, wide Search Bar pill starting at `0dp` + `gapDp` + right circular `✕` button.
+ * - State D (`searchBarExpand = 1, searchCloseExpand = 1, searchLeftHide = 0`): left circular
+ *   previous-tab button + `gapDp` + middle Search Bar pill + `gapDp` + right circular `✕` button.
+ *
+ * Across the entire `searchBarExpand` sweep (`0f..1f`) when `compactBlend == 0`, the gap between
+ * the shrinking left tab capsule and the expanding search capsule remains strictly constant at
+ * `gapDp` with zero overlap and zero drift.
+ */
+fun computeSplitDockSearchRowGeometry(
+    contentWidthDp: Float,
+    circleSizeDp: Float,
+    gapDp: Float,
+    compactBlend: Float,
+    searchBarExpand: Float,
+    searchCloseExpand: Float,
+    searchLeftHide: Float,
+): AmSplitDockSearchRowGeometry {
+    val safeCircle = if (circleSizeDp.isFinite()) circleSizeDp.coerceAtLeast(32f) else 44f
+    val safeGap = if (gapDp.isFinite()) gapDp.coerceAtLeast(0f) else DOCK_HORIZONTAL_GAP_DP
+    val safeWidth = if (contentWidthDp.isFinite()) {
+        contentWidthDp.coerceAtLeast(safeCircle * 2f + safeGap)
+    } else {
+        safeCircle * 2f + safeGap
+    }
+    val cBlend = if (compactBlend.isFinite()) compactBlend.coerceIn(0f, 1f) else 0f
+    val sExpand = if (searchBarExpand.isFinite()) searchBarExpand.coerceIn(0f, 1f) else 0f
+    val closeExp = if (searchCloseExpand.isFinite()) searchCloseExpand.coerceIn(0f, 1f) else 0f
+    val leftHide = if (searchLeftHide.isFinite()) searchLeftHide.coerceIn(0f, 1f) else 0f
+
+    val regularLeftFullWidth = (safeWidth - safeCircle - safeGap).coerceAtLeast(safeCircle)
+    val normalLeftWidth = lerp(safeCircle, regularLeftFullWidth, 1f - cBlend)
+    val leftCapsuleWidth = lerp(normalLeftWidth, safeCircle, sExpand)
+
+    val effectiveLeftHide = leftHide * sExpand
+    val leftCirclePresence = (1f - effectiveLeftHide).coerceIn(0f, 1f)
+    val leftCapsuleAlpha = (1f - effectiveLeftHide * 1.45f).coerceIn(0f, 1f)
+    val leftCapsuleScale = lerp(1f, 0.56f, effectiveLeftHide)
+
+    val leftSearchFootprint = (safeCircle + safeGap) * leftCirclePresence
+    val effectiveCloseExpand = closeExp * sExpand
+    val closeSearchFootprint = (safeCircle + safeGap) * effectiveCloseExpand
+
+    val expandedSearchStart = leftSearchFootprint
+    val expandedSearchEnd = (safeWidth - closeSearchFootprint)
+        .coerceAtLeast(expandedSearchStart + safeCircle)
+    val collapsedSearchStart = safeWidth - safeCircle
+    val collapsedSearchEnd = safeWidth
+
+    val actualSearchStart = lerp(collapsedSearchStart, expandedSearchStart, sExpand)
+    val actualSearchEnd = lerp(collapsedSearchEnd, expandedSearchEnd, sExpand)
+    val actualSearchWidth = (actualSearchEnd - actualSearchStart).coerceAtLeast(safeCircle)
+
+    val searchContentAlpha = AmJellyPhysics.smoothstep(((sExpand - 0.28f) / 0.52f).coerceIn(0f, 1f))
+    val closeAlpha = AmJellyPhysics.smoothstep(((effectiveCloseExpand - 0.12f) / 0.72f).coerceIn(0f, 1f))
+    val closeScale = lerp(0.56f, 1f, effectiveCloseExpand)
+
+    return AmSplitDockSearchRowGeometry(
+        leftCapsuleWidthDp = leftCapsuleWidth,
+        leftCapsuleAlpha = leftCapsuleAlpha,
+        leftCapsuleScale = leftCapsuleScale,
+        searchCapsuleStartDp = actualSearchStart,
+        searchCapsuleWidthDp = actualSearchWidth,
+        searchContentAlpha = searchContentAlpha,
+        closeButtonStartDp = (safeWidth - safeCircle).coerceAtLeast(0f),
+        closeButtonWidthDp = safeCircle,
+        closeButtonAlpha = closeAlpha,
+        closeButtonScale = closeScale,
+    )
+}
+
+/**
+ * Computes C1-continuous upward pixel lift for the bottom dock Search Bar when the soft keyboard
+ * (`imeBottomPx`) rises above the system navigation bar (`navBarBottomPx`).
+ *
+ * Returns `0` when the keyboard is below or flush with the navigation bar and smoothly adds up to
+ * [extraGapPx] breathing clearance above the keyboard without any step discontinuity.
+ */
+fun computeDockSearchImeLiftPx(
+    imeBottomPx: Int,
+    navBarBottomPx: Int,
+    extraGapPx: Int,
+): Int {
+    val excess = (imeBottomPx - navBarBottomPx).coerceAtLeast(0)
+    if (excess <= 0) return 0
+    val safeGap = extraGapPx.coerceAtLeast(0)
+    if (safeGap == 0) return excess
+    val smoothGap = ((excess.toLong() * safeGap.toLong()) / (excess.toLong() + safeGap.toLong())).toInt()
+    return excess + smoothGap
+}
+
+/**
  * Returns `true` when a finger pressing the minimized left tab circle slides rightward past
  * [slideThresholdPx] without moving predominantly vertically.
  */
