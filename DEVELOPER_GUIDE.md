@@ -18,7 +18,7 @@
 
 ### 1.2 开源许可与第三方依赖矩阵
 
-**开源分发策略**：**WeiloX** 采用 **GNU General Public License v3.0 or later (`GPL-3.0-or-later`)** 正式开源发布（仓库根目录提供 `LICENSE` 与 `NOTICE.md`，并在应用内通过 `AboutLibraries` 完整披露运行时依赖许可；内置 FFmpeg 8.1.2 音频回退解码动态库采用 `LGPL-2.1-or-later` 并随仓附带完整对应源码与构建脚本）。所有直接集成的第三方运行期 Maven 依赖均采用宽松或兼容许可（Apache-2.0 / CC0-1.0 / LGPL-2.1 等），并在 `NOTICE.md` 与 `AboutLibraries` 中持续完整追踪：
+**开源分发策略**：**WeiloX** 采用 **GNU General Public License v3.0 or later (`GPL-3.0-or-later`)** 正式开源发布，官方代码仓库位于 **https://github.com/KevinChen222/WeiloX**（默认分支 `main`；项目灵感源自 MeiloX，定位为个人兴趣驱动的娱乐向开源作品 `for fun`）。仓库根目录提供 `LICENSE`、`NOTICE.md` 与 `README.md`，并在应用内通过 `AboutLibraries` 完整披露运行时依赖许可；内置 FFmpeg 8.1.2 音频回退解码动态库采用 `LGPL-2.1-or-later` 并随仓附带完整对应源码与构建脚本。所有直接集成的第三方运行期 Maven 依赖均采用宽松或兼容许可（Apache-2.0 / CC0-1.0 / LGPL-2.1 等），并在 `NOTICE.md` 与 `AboutLibraries` 中持续完整追踪：
 
 | 依赖类别 | 代表库 / 构件 | 协议 | 用途与追踪状态 |
 | :--- | :--- | :--- | :--- |
@@ -98,6 +98,9 @@ AmPlayer 的视觉与动效体系已独立成熟，项目以**用户提供的参
     - **如果某个需求、界面或动效用户尚未提供参考视频，必须先主动向用户索要参考视频，再动手设计与实现**；此类参考视频通常较短（约十余秒），逐帧分析开销可控且能保证还原精度。
 11. **版本号每次更新自动递增 +0.01 铁律**：
     - 每次功能、修复、动效或 UI 更新构建交付时，必须自动将 `app/build.gradle.kts` 中的 `versionName` 递增 **`+0.01`**（固定两位小数格式 `X.YY`，如 `1.01` → `1.02` → `1.03` → `1.04` → `1.05` → `1.06` → `1.07` → `1.08` → `1.09` → `1.10` → `1.11` → `1.12` → `1.13` → `1.14`），并同步将 `versionCode` 递增 **`+1`**，同时在 `DEVELOPER_GUIDE.md` 中同步更新当前版本号（当前版本：**`1.14`**，`versionCode = 15`）。
+12. **开源仓库与 GitHub Actions 仅手动构建铁律**：
+    - 官方开源仓库为 **https://github.com/KevinChen222/WeiloX**（`origin` 远端，主分支 `main`）；推送前须确认未引入个人宿主机路径、密钥或构建产物（历史内部规划文档与重复图标压缩包由 `.gitignore` 排除）。
+    - CI 构建工作流位于 `.github/workflows/android-build.yml`（工作流名 `Build APK`），**触发器必须严格仅保留 `workflow_dispatch`（手动构建）**，**严禁**添加 `push`、`pull_request` 或 `schedule` 等在每次 commit/提交后自动触发构建的配置；若后续修改模块列表、JDK/SDK 版本或签名逻辑，须同步维护该工作流与 `README.md` 中的手动构建说明。
 
 ---
 
