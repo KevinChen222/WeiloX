@@ -10,6 +10,24 @@
 
 **WeiloX** 是一款原生 Android 平台的 **Navidrome / OpenSubsonic** 与**本地无损音乐客户端**，采用 **Kotlin + Jetpack Compose + Material 3 + AndroidX Media3** 构建，面向 120Hz 高刷新率屏幕、Liquid Glass 液态玻璃动效交互与离线优先（Offline-First）日常主力听歌体验。
 
+> [!NOTE]
+> **项目说明与灵感来源**
+> - 本项目的视觉与交互灵感来源于 **MeiloX**，在此向 MeiloX 致敬。
+> - **WeiloX 仅是一个出于个人兴趣折腾的娱乐向作品（Just for fun）**，非商业产品，随缘更新、不提供任何 SLA 承诺，欢迎各位同好交流体验与二次探索。
+
+---
+
+## 界面预览
+
+<table>
+  <tr>
+    <td align="center"><img src="docs/screenshots/home.png" width="200" alt="主页与迷你播放器" /><br /><sub><b>主页与液态玻璃底栏</b></sub></td>
+    <td align="center"><img src="docs/screenshots/albums.png" width="200" alt="专辑资料库" /><br /><sub><b>专辑资料库</b></sub></td>
+    <td align="center"><img src="docs/screenshots/album.png" width="200" alt="沉浸式专辑详情页" /><br /><sub><b>沉浸式专辑详情</b></sub></td>
+    <td align="center"><img src="docs/screenshots/player.png" width="200" alt="流体背景播放页" /><br /><sub><b>流体背景正在播放页</b></sub></td>
+  </tr>
+</table>
+
 ---
 
 ## 核心特性
