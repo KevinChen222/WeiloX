@@ -125,9 +125,9 @@ private data class DynamicMorphContainerShape(
 }
 
 /**
- * Caches quantized `0.5dp` [RoundedCornerShape] / [ContinuousRoundedRectangle] instances across
+ * Caches quantized `0.25dp` [RoundedCornerShape] / [ContinuousRoundedRectangle] instances across
  * 120Hz morph frames so neither the Layer 2 glass vessel nor the Sub-layer 4 cover allocates fresh
- * `Shape` objects or thrashes HWUI outline caches mid-flight.
+ * `Shape` objects or stair-steps visibly mid-flight.
  */
 private class CachedMorphShapeHolder {
     private var lastKey: Int = Int.MIN_VALUE
@@ -136,11 +136,11 @@ private class CachedMorphShapeHolder {
 
     fun get(radiusDp: Float, continuous: Boolean): CornerBasedShape {
         val safeDp = if (radiusDp.isFinite()) radiusDp.coerceAtLeast(0f) else 0f
-        val key = (safeDp * 2f).roundToInt()
+        val key = (safeDp * 4f).roundToInt()
         if (key != lastKey || continuous != lastContinuous) {
             lastKey = key
             lastContinuous = continuous
-            val snappedDp = (key * 0.5f).dp
+            val snappedDp = (key * 0.25f).dp
             cached = if (continuous) {
                 ContinuousRoundedRectangle(snappedDp)
             } else {
@@ -575,8 +575,12 @@ fun UnifiedMiniPlayerHost(
                 val jelly = f.containerJelly
                 val subX = rect.left - rect.left.roundToInt()
                 val subY = rect.top - rect.top.roundToInt()
+                // During collapse, containerRect already carries the cohesive downward cushion
+                // shared with the cover & chrome; apply only centered volume-preserving scale here
+                // so the glass vessel never detaches downward from its cover on fast swipes.
+                val applyJellyTranslationY = sheetState.morphDirection != MiniPlayerMorphDirection.COLLAPSING
                 translationX = subX + jelly.translationXDp.dp.toPx()
-                translationY = subY + jelly.translationYDp.dp.toPx()
+                translationY = subY + if (applyJellyTranslationY) jelly.translationYDp.dp.toPx() else 0f
                 scaleX = jelly.scaleX
                 scaleY = jelly.scaleY
                 val p = sheetState.progress
@@ -620,8 +624,9 @@ fun UnifiedMiniPlayerHost(
                         val jelly = f.containerJelly
                         val subX = rect.left - rect.left.roundToInt()
                         val subY = rect.top - rect.top.roundToInt()
+                        val applyJellyTranslationY = sheetState.morphDirection != MiniPlayerMorphDirection.COLLAPSING
                         translationX = subX + jelly.translationXDp.dp.toPx()
-                        translationY = subY + jelly.translationYDp.dp.toPx()
+                        translationY = subY + if (applyJellyTranslationY) jelly.translationYDp.dp.toPx() else 0f
                         scaleX = jelly.scaleX
                         scaleY = jelly.scaleY
                         shape = resolveVesselShape(f)
@@ -839,12 +844,12 @@ fun UnifiedMiniPlayerHost(
                                 val rawCornerDp = (frame.artworkCornerDp / uniformScale)
                                     .coerceIn(0f, maxCornerDp)
                                 val p = sheetState.progress
-                                shape = if (!useCompactArtworkAnchor && p >= 0.94f) {
+                                shape = if (!useCompactArtworkAnchor && p >= 0.96f) {
                                     AmShapes.ArtworkHero
                                 } else {
                                     coverShapeHolder.get(
                                         radiusDp = rawCornerDp,
-                                        continuous = false,
+                                        continuous = !useCompactArtworkAnchor && p >= 0.86f,
                                     )
                                 }
                                 clip = true
@@ -877,11 +882,13 @@ fun UnifiedMiniPlayerHost(
                             modifier = Modifier.fillMaxSize(),
                         )
                     }
-                    // Dedicated leaf overlay for the 1dp scale-compensated hairline border so
-                    // per-frame progress reads never invalidate the AsyncImage DisplayLists.
+                    // Dedicated RenderNode leaf overlay for the 1dp scale-compensated hairline border:
+                    // its own graphicsLayer isolates per-frame drawBehind invalidations from the
+                    // parent Box RenderNode so both AsyncImage DisplayLists stay 100% clean at 120Hz.
                     Spacer(
                         modifier = Modifier
                             .fillMaxSize()
+                            .graphicsLayer {}
                             .drawBehind {
                                 val frame = currentFrame()
                                 if (!frame.isMorphArtworkVisible) return@drawBehind

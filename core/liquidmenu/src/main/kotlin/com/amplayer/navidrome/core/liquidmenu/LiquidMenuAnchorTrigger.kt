@@ -171,6 +171,29 @@ internal object LiquidMenuTapPolicy {
 
         return PanelQuickTapAction.IGNORE
     }
+
+    /**
+     * Determines whether a pointer gesture that started inside the reserved original trigger button
+     * rect should transition into active menu drag-scrubbing.
+     *
+     * Requires the finger to exceed both [dragHysteresisPx] and Android's [touchSlopPx] AND leave
+     * [anchorBoundsInRoot], preventing micro-jitter (`6dp..touchSlop` inside the `...` button)
+     * from accidentally claiming a drag and committing an overlapping menu item on finger lift.
+     */
+    fun shouldClaimDragFromReservedAnchor(
+        movedPx: Float,
+        dragHysteresisPx: Float,
+        touchSlopPx: Float,
+        currentPosInRoot: Offset,
+        anchorBoundsInRoot: Rect?,
+    ): Boolean {
+        if (!movedPx.isFinite()) return false
+        val threshold = maxOf(
+            if (dragHysteresisPx.isFinite()) dragHysteresisPx.coerceAtLeast(0f) else 0f,
+            if (touchSlopPx.isFinite()) touchSlopPx.coerceAtLeast(0f) else 0f,
+        )
+        return movedPx >= threshold && !isPointInsideRect(currentPosInRoot, anchorBoundsInRoot)
+    }
 }
 
 /**
@@ -1024,7 +1047,6 @@ fun Modifier.liquidMenuPanelDrag(
                 down.consume()
                 val touchSlop = viewConfiguration.touchSlop
                 val token = Any()
-                var maxMoved = 0f
                 var claimedDrag = false
                 var completed = false
                 try {
@@ -1034,12 +1056,11 @@ fun Modifier.liquidMenuPanelDrag(
                         change.consume()
                         val rootPos = currentOriginProvider() + change.position
                         val moved = LiquidMenuTapPolicy.rootDistance(rootPos, downRoot)
-                        if (moved > maxMoved) maxMoved = moved
 
                         if (!change.pressed) {
                             if (claimedDrag) {
                                 session.finishDrag(token, rootPos)
-                            } else if (maxMoved <= touchSlop) {
+                            } else {
                                 val action = LiquidMenuTapPolicy.evaluatePanelQuickTap(
                                     downInRoot = downRoot,
                                     upInRoot = rootPos,
@@ -1057,7 +1078,16 @@ fun Modifier.liquidMenuPanelDrag(
                         }
 
                         if (!claimedDrag) {
-                            if (currentEnabled && moved >= dragHysteresisPx) {
+                            if (
+                                currentEnabled &&
+                                LiquidMenuTapPolicy.shouldClaimDragFromReservedAnchor(
+                                    movedPx = moved,
+                                    dragHysteresisPx = dragHysteresisPx,
+                                    touchSlopPx = touchSlop,
+                                    currentPosInRoot = rootPos,
+                                    anchorBoundsInRoot = anchorBounds,
+                                )
+                            ) {
                                 claimedDrag = true
                                 session.beginDrag(
                                     token = token,

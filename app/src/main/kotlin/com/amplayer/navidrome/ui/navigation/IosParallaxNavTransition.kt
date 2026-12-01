@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.ProvidableCompositionLocal
 import androidx.compose.runtime.Stable
@@ -33,6 +34,7 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
+import com.amplayer.navidrome.core.designsystem.components.LocalAmDockBackdropScrollSignal
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.designsystem.theme.LocalAmMotionConfig
 import kotlin.math.roundToInt
@@ -319,6 +321,16 @@ fun <T> IosParallaxNavHost(
     }
 
     val isTransitioning = navState.isTransitioning
+    val dockScrollSignal = LocalAmDockBackdropScrollSignal.current
+    val navTransitionSignalKey = remember { Any() }
+    // Pause behind-dock GPU luminance readbacks (`probeLayer.toImageBitmap()`) while horizontal
+    // push/pop transitions are animating so no 220ms mid-slide GPU pipeline stall drops frames.
+    DisposableEffect(dockScrollSignal, navTransitionSignalKey, isTransitioning) {
+        dockScrollSignal?.setSourceScrolling(navTransitionSignalKey, isTransitioning)
+        onDispose {
+            dockScrollSignal?.clearSource(navTransitionSignalKey)
+        }
+    }
     val outgoing = navState.outgoingState
     val outgoingKey = navState.outgoingKey
     val active = navState.activeState

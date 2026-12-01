@@ -273,6 +273,7 @@ fun AmSplitGlassBottomDock(
         val compactBlend = hClamped
         val cushion = computeTabBarSympathyCushion(
             rawSheetProgress = rawP,
+            isDockMinimized = targetCompactMode,
             compactBlend = compactBlend,
         )
         val pushT = AmJellyPhysics.smootherstep((p / 0.65f).coerceIn(0f, 1f))
@@ -299,6 +300,7 @@ fun AmSplitGlassBottomDock(
         val compactBlend = hClamped
         val cushion = computeTabBarSympathyCushion(
             rawSheetProgress = rawP,
+            isDockMinimized = targetCompactMode,
             compactBlend = compactBlend,
         )
         val pushT = AmJellyPhysics.smootherstep((p / 0.65f).coerceIn(0f, 1f))

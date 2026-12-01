@@ -137,8 +137,8 @@ object MiniPlayerMorphEngine {
             val downwardSpeed = (-v).coerceAtLeast(0f)
             val swipeForce = ((downwardSpeed - 0.85f) / 3.65f).coerceIn(0f, 1f)
             val profile = AmJellySpringProfile(
-                dampingRatio = lerp(0.77f, 0.60f, swipeForce),
-                stiffness = lerp(124f, 152f, swipeForce),
+                dampingRatio = lerp(0.77f, 0.64f, swipeForce),
+                stiffness = lerp(124f, 148f, swipeForce),
                 visibilityThreshold = CollapseVerticalProfile.visibilityThreshold,
             )
             MiniPlayerCollapseProfiles(
@@ -167,9 +167,9 @@ object MiniPlayerMorphEngine {
     ): Boolean {
         if (!rawProgress.isFinite()) return true
         return if (usesCushionRebound) {
-            abs(rawProgress) <= 0.015f &&
+            abs(rawProgress) <= 0.011f &&
                 verticalVelocity >= 0f &&
-                abs(verticalVelocity) <= 0.45f
+                abs(verticalVelocity) <= 0.36f
         } else {
             abs(rawProgress) <= 0.014f &&
                 abs(verticalVelocity) <= 0.85f
@@ -288,20 +288,24 @@ object MiniPlayerMorphEngine {
             }
             morphSurfaceAlpha = 1f
         } else {
-            // --- COLLAPSE (Asymmetric nonlinear 4-edge jelly return directly into MiniPlayer slot) ---
+            // --- COLLAPSE (C1-continuous 4-edge jelly return flowing straight into landing cushion) ---
+            // Keep non-zero approach slope (`c2 = 0.84..0.86`) at u -> 1 (p -> 0) so the falling
+            // capsule carries real downward momentum directly into the cushion instead of stopping
+            // at rest and then popping downward into a detached post-landing bounce.
             val u = (1f - p).coerceIn(0f, 1f)
-            val topCollapseT = AmJellyPhysics.cubicBezier1D(u, 0.24f, 0.96f)
+            val topCollapseT = AmJellyPhysics.cubicBezier1D(u, 0.24f, 0.86f)
             val sideCollapseT = AmJellyPhysics.smootherstep((u / 0.90f).coerceIn(0f, 1f))
-            val bottomCollapseT = AmJellyPhysics.cubicBezier1D(u, 0.42f, 1.0f)
+            val bottomCollapseT = AmJellyPhysics.cubicBezier1D(u, 0.38f, 0.84f)
 
             // Continuous zero-dead-zone breach curve so downward descent flows straight into the
             // landing cushion and rebounds back smoothly without pausing at rest before bouncing.
             val smoothLowerBreach = lowerBreach
 
-            // Force-proportional landing cushion on container + cover together (~2dp on gentle tap,
-            // scaling smoothly up to ~10-13dp on energetic downward flicks).
-            val topDipPx = smoothLowerBreach * 44f * dp
-            val bottomJellyCradlePx = smoothLowerBreach * 102f * dp
+            // Force-proportional landing cushion keeping containerRect center and cover center
+            // locked identically (`(76 + 84) / 2 == 80dp * breach`) so glass pill, cover, and text
+            // never separate even on hard downward flicks (~1.65dp on gentle tap -> ~10.5dp on fast swipe).
+            val topDipPx = smoothLowerBreach * 76f * dp
+            val bottomJellyCradlePx = smoothLowerBreach * 84f * dp
             val sideJellySpreadPx = smoothLowerBreach * 5.0f * dp
 
             val baseLeft = lerp(fullContainerRect.left, miniContainerRect.left, sideCollapseT)
@@ -331,12 +335,12 @@ object MiniPlayerMorphEngine {
             containerCornerPx = rawCorner.coerceIn(0f, maxLegalCorner)
 
             // Cover glides directly & cleanly into resting MiniPlayer thumbnail slot (zero sideways
-            // J-hook detour), staying cleanly inside container bounds with a cohesive vertical cushion.
+            // J-hook detour), matching containerRect's downward momentum and cushion center identically.
             val coverXCollapseT = AmJellyPhysics.smootherstep(u)
-            val coverYCollapseT = AmJellyPhysics.cubicBezier1D(u, 0.42f, 1.0f)
+            val coverYCollapseT = AmJellyPhysics.cubicBezier1D(u, 0.38f, 0.84f)
             sizeT = AmJellyPhysics.smootherstep(p)
 
-            val coverDipYPx = smoothLowerBreach * 88f * dp
+            val coverDipYPx = smoothLowerBreach * 80f * dp
 
             val cx = lerp(effTargetRect.center.x, miniArtworkRect.center.x, coverXCollapseT)
             val cy = lerp(effTargetRect.center.y, miniArtworkRect.center.y, coverYCollapseT) + coverDipYPx

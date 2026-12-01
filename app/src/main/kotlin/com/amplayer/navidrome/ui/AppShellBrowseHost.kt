@@ -133,10 +133,7 @@ internal fun AppShellBrowseHost(
         modifier = Modifier
             .fillMaxSize()
             .nestedScroll(browseNestedScrollConnection)
-            .liquidGlassSource(
-                backdrop = liquidBackdrop,
-                enabled = !playerSheetState.isExpandBackdropOccluded,
-            )
+            .liquidGlassSource(liquidBackdrop)
             .background(AmTheme.colors.bgCanvas),
     ) {
         if (activeServerId == null) {

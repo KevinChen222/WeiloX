@@ -143,7 +143,7 @@ data class LiquidMenuSurfaceColors(
 internal object LiquidMenuShadowMath {
     const val OFFSET_SHADOW_START_PROGRESS: Float = 0.14f
     const val OFFSET_SHADOW_END_PROGRESS: Float = 0.94f
-    const val BACKDROP_SHADOW_LAUNCH_FLOOR: Float = 0.20f
+    const val BACKDROP_SHADOW_LAUNCH_FLOOR: Float = 0.04f
 
     fun computeOffsetShadowWeight(
         openProgress: Float,
@@ -335,22 +335,27 @@ fun Modifier.liquidMenuGlassPanel(
                 )
             },
             fallback = {
-                val fallbackShape = readSafeShape()
                 this
                     .graphicsLayer {
-                        val weight = readSafeOpticsWeight()
-                        shadowElevation = shadowRadius.toPx() * 0.75f * weight
-                        shape = fallbackShape
+                        val shadowAlpha = LiquidMenuShadowMath.computeBackdropShadowAlpha(
+                            openProgress = readSafeShadowProgress(),
+                            opticsWeight = readSafeOpticsWeight(),
+                        )
+                        shadowElevation = shadowRadius.toPx() * 0.75f * shadowAlpha
+                        shape = readSafeShape()
                         clip = false
                         ambientShadowColor = colors.shadowColor
                         spotShadowColor = colors.shadowColor
                     }
-                    .clip(fallbackShape)
                     .drawWithContent {
-                        drawRect(brush = fallbackFillBrush)
-                        drawContent()
+                        val currentShape = readSafeShape()
+                        val outline = currentShape.createOutline(size, layoutDirection, this)
+                        drawClippedOutline(outline) {
+                            drawRect(brush = fallbackFillBrush)
+                            this@drawWithContent.drawContent()
+                        }
                         drawSubtleGlassRimAndStretchGlint(
-                            shape = fallbackShape,
+                            shape = currentShape,
                             colors = colors,
                             opticsWeight = readSafeOpticsWeight(),
                             flex = flexFrameProvider(),

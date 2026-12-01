@@ -432,7 +432,10 @@ fun LiquidMenuOverlayHost(
                         enabled = visible && activeSession.isMenuReadyForScrub,
                         isVisible = visible,
                         anchorBoundsInRootProvider = {
-                            activeSession.resolveDismissZoneBoundsInRoot(activeAnchor.anchorBoundsInRoot)
+                            activeSession.resolveDismissZoneBoundsInRoot(
+                                fallbackAnchorBounds = activeAnchor.anchorBoundsInRoot,
+                                anchorId = activeAnchor.anchorId,
+                            )
                         },
                         onDismissAtAnchor = {
                             if (currentVisible) {

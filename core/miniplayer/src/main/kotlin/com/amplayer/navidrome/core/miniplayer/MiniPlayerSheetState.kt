@@ -88,19 +88,6 @@ class MiniPlayerSheetState(
         expandedHandoffLatched && !isDragging && animatable.value >= MiniPlayerMorphEngine.SETTLED_HANDOFF_PROGRESS
     }
 
-    /**
-     * True once the underlying Layer 0 browse stage is completely hidden behind the opaque
-     * Now Playing surface during a non-interactive expand (`p >= 0.74f`) or settled expanded state,
-     * allowing `AppShellBrowseHost` to stop recording its full-screen `LiquidBackdrop` layer early
-     * in the second half of expansion.
-     */
-    val isExpandBackdropOccluded: Boolean by derivedStateOf {
-        isSettledExpanded ||
-            (!isDragging &&
-                morphDirection == MiniPlayerMorphDirection.EXPANDING &&
-                animatable.value >= MiniPlayerMorphEngine.FULL_BACKGROUND_FADE_END_PROGRESS)
-    }
-
     val isVisible: Boolean by derivedStateOf {
         isMorphMounted ||
             animatable.value > 0.0005f ||

@@ -121,5 +121,15 @@ class AmSheetReboundPhysicsTest {
         assertEquals(0f, compactBlendSqueeze.translationYDp, 1e-5f)
         assertEquals(1f, compactBlendSqueeze.scaleX, 1e-5f)
         assertEquals(1f, compactBlendSqueeze.scaleY, 1e-5f)
+
+        // Even while compactBlend is mid-transition, isDockMinimized=true must force zero squeeze
+        val minimizedMidBlendSqueeze = computeTabBarSympathyCushion(
+            rawSheetProgress = -0.14f,
+            isDockMinimized = true,
+            compactBlend = 0.25f,
+        )
+        assertEquals(0f, minimizedMidBlendSqueeze.translationYDp, 1e-5f)
+        assertEquals(1f, minimizedMidBlendSqueeze.scaleX, 1e-5f)
+        assertEquals(1f, minimizedMidBlendSqueeze.scaleY, 1e-5f)
     }
 }

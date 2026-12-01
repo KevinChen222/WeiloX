@@ -228,7 +228,9 @@ jobs:
           } > "${NOTES_FILE}"
 
           if gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
-            # Keep only release APKs and checksums in this GitHub Release
+            # Sync git tag to the newly built commit and keep only release APKs + checksums
+            git tag -f "${TAG}" "${GITHUB_SHA}"
+            git push origin "refs/tags/${TAG}" --force
             while IFS= read -r existing; do
               [ -n "${existing}" ] || continue
               gh release delete-asset "${TAG}" "${existing}" --repo "${GITHUB_REPOSITORY}" --yes || true

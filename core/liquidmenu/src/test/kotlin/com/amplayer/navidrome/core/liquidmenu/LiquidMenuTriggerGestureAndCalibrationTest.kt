@@ -403,7 +403,49 @@ class LiquidMenuTriggerGestureAndCalibrationTest {
             anchorBoundsInRoot = wideCapsule,
             triggerButtonBoundsInRoot = narrowMoreButton,
         )
-        assertEquals(narrowMoreButton, session.resolveDismissZoneBoundsInRoot(wideCapsule))
+        assertEquals(narrowMoreButton, session.resolveDismissZoneBoundsInRoot(wideCapsule, anchorId = "album_more"))
+
+        // 5b. Direct switch to a different anchor/bounds must NOT inherit stale button rect from prior menu
+        val otherAnchorRect = Rect(left = 40f, top = 600f, right = 136f, bottom = 696f)
+        assertEquals(
+            otherAnchorRect,
+            session.resolveDismissZoneBoundsInRoot(otherAnchorRect, anchorId = "track_more"),
+        )
+
+        // 5c. Micro-jitter (6.5dp > 6dp hysteresis, < 8dp touchSlop) or staying inside trigger button
+        // must NEVER claim a drag that would commit an overlapping menu item (e.g. "分享歌词")
+        val dragHysteresisPx = 18f // 6dp @ 3x
+        val androidTouchSlopPx = 24f // 8dp @ 3x
+        assertFalse(
+            "6.5dp micro-jitter inside trigger button must not claim drag",
+            LiquidMenuTapPolicy.shouldClaimDragFromReservedAnchor(
+                movedPx = 19.5f,
+                dragHysteresisPx = dragHysteresisPx,
+                touchSlopPx = androidTouchSlopPx,
+                currentPosInRoot = Offset(1044f, 1553f),
+                anchorBoundsInRoot = triggerButtonRect,
+            ),
+        )
+        assertFalse(
+            "Movement exceeding touchSlop while still inside trigger button must not claim drag",
+            LiquidMenuTapPolicy.shouldClaimDragFromReservedAnchor(
+                movedPx = 28f,
+                dragHysteresisPx = dragHysteresisPx,
+                touchSlopPx = androidTouchSlopPx,
+                currentPosInRoot = Offset(1044f, 1562f),
+                anchorBoundsInRoot = triggerButtonRect,
+            ),
+        )
+        assertTrue(
+            "Deliberate drag out of trigger button beyond touchSlop must engage scrub-drag",
+            LiquidMenuTapPolicy.shouldClaimDragFromReservedAnchor(
+                movedPx = 64f,
+                dragHysteresisPx = dragHysteresisPx,
+                touchSlopPx = androidTouchSlopPx,
+                currentPosInRoot = Offset(1044f, 1450f),
+                anchorBoundsInRoot = triggerButtonRect,
+            ),
+        )
 
         // 6. Stationary finger in root space stays under touchSlop even when panel origin shifts 220px during bloom
         val originAtDown = Offset(900f, 520f)

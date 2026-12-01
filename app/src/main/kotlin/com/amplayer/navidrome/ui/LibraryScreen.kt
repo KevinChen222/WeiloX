@@ -50,6 +50,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -996,7 +997,11 @@ fun LibrarySubPageScreen(
             ) {
                 when (subPage) {
                     LibrarySubPage.ALL_ARTISTS -> {
-                    itemsIndexed(items = sortedArtists, key = { _, a -> a.id }) { index, artist ->
+                    itemsIndexed(
+                        items = sortedArtists,
+                        key = { _, a -> a.id },
+                        contentType = { _, _ -> "artist_row" },
+                    ) { index, artist ->
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -1367,6 +1372,9 @@ private fun AlphabetFastIndexBar(
     val colors = AmTheme.colors
     val haptics = rememberAmHaptics()
     val density = LocalDensity.current
+    val currentOnSelectLetter by rememberUpdatedState(onSelectLetter)
+    val currentOnRelease by rememberUpdatedState(onRelease)
+    val letterStrings = remember { AzLetters.map { it.toString() } }
     var barHeightPx by remember { mutableStateOf(1) }
     var lastEmittedLetter by remember { mutableStateOf<Char?>(null) }
 
@@ -1377,7 +1385,7 @@ private fun AlphabetFastIndexBar(
         if (letter != lastEmittedLetter) {
             lastEmittedLetter = letter
             haptics.tick()
-            onSelectLetter(letter)
+            currentOnSelectLetter(letter)
         }
     }
 
@@ -1415,7 +1423,7 @@ private fun AlphabetFastIndexBar(
                         emitForY(offset.y)
                         tryAwaitRelease()
                         lastEmittedLetter = null
-                        onRelease()
+                        currentOnRelease()
                     },
                 )
             }
@@ -1428,11 +1436,11 @@ private fun AlphabetFastIndexBar(
                     },
                     onDragEnd = {
                         lastEmittedLetter = null
-                        onRelease()
+                        currentOnRelease()
                     },
                     onDragCancel = {
                         lastEmittedLetter = null
-                        onRelease()
+                        currentOnRelease()
                     },
                 )
             },
@@ -1448,7 +1456,7 @@ private fun AlphabetFastIndexBar(
                 val letter = AzLetters[i]
                 val paint = if (letter == activeLetter) activePaint else normalPaint
                 val centerY = slotHeight * (i + 0.5f)
-                native.drawText(letter.toString(), centerX, centerY - baselineOffset, paint)
+                native.drawText(letterStrings[i], centerX, centerY - baselineOffset, paint)
             }
         }
     }

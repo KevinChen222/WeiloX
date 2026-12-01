@@ -542,6 +542,7 @@ fun computeTabBarSympathyCushion(
     isDockMinimized: Boolean = false,
     compactBlend: Float = if (isDockMinimized) 1f else 0f,
 ): MiniPlayerLandingRebound {
+    if (isDockMinimized) return MiniPlayerLandingRebound()
     val clampedCompact = if (compactBlend.isFinite()) compactBlend.coerceIn(0f, 1f) else 1f
     val intensity = (1f - clampedCompact).coerceIn(0f, 1f)
     if (intensity <= 0.001f) return MiniPlayerLandingRebound()

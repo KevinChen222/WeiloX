@@ -891,5 +891,58 @@ class MiniPlayerMorphEngineTest {
             "Fast swipe peak breach ($fastPeakBreach) must be substantially stronger than gentle tap ($tapPeakBreach)",
             fastPeakBreach > tapPeakBreach * 3.0f,
         )
+
+        // Verify C1-continuous downward approach into p=0 (no pre-stop halt before breach kicks in)
+        val approachFrame = MiniPlayerMorphEngine.computeFrame(
+            rawProgress = 0.05f,
+            direction = MiniPlayerMorphDirection.COLLAPSING,
+            miniContainerRect = miniContainer,
+            miniArtworkRect = miniArtwork,
+            fullContainerRect = fullRect,
+            targetArtworkRect = heroArtwork,
+            miniCornerRadiusPx = 68f,
+            screenCornerRadiusPx = 96f,
+            targetArtworkScale = 1f,
+            targetArtworkCornerDp = 12f,
+            densityPxPerDp = density,
+            isDragging = false,
+        )
+        val remainingCoverTravelPx = miniArtwork.center.y - approachFrame.artworkRect.center.y
+        assertTrue(
+            "Collapse cover must still carry continuous downward travel at p=0.05 (not pre-stopped; actual=${remainingCoverTravelPx}px)",
+            remainingCoverTravelPx > 25f,
+        )
+
+        // Verify containerRect center and artworkRect center stay vertically locked on hard swipe rebound
+        val hardBreachFrame = MiniPlayerMorphEngine.computeFrame(
+            rawProgress = -0.14f,
+            direction = MiniPlayerMorphDirection.COLLAPSING,
+            miniContainerRect = miniContainer,
+            miniArtworkRect = miniArtwork,
+            fullContainerRect = fullRect,
+            targetArtworkRect = heroArtwork,
+            miniCornerRadiusPx = 68f,
+            screenCornerRadiusPx = 96f,
+            targetArtworkScale = 1f,
+            targetArtworkCornerDp = 12f,
+            densityPxPerDp = density,
+            isDragging = false,
+        )
+        val containerCenterShift = hardBreachFrame.containerRect.center.y - miniContainer.center.y
+        val artworkCenterShift = hardBreachFrame.artworkRect.center.y - miniArtwork.center.y
+        assertEquals(
+            "Glass vessel and cover must translate identically during hard-swipe cushion",
+            containerCenterShift,
+            artworkCenterShift,
+            1.0f,
+        )
+
+        // Verify fast swipe rebounds cleanly without a distracting secondary upward hop above 0
+        val peakIndex = fastTraj.indexOfFirst { it == fastTraj.minOrNull() }
+        val maxUpwardReboundAfterPeak = fastTraj.drop(peakIndex + 1).maxOrNull() ?: 0f
+        assertTrue(
+            "Fast swipe must not hop noticeably above rest after cushion (actual=$maxUpwardReboundAfterPeak)",
+            maxUpwardReboundAfterPeak <= 0.015f,
+        )
     }
 }

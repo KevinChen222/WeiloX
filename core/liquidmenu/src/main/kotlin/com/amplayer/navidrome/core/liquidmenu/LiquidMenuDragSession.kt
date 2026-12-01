@@ -109,6 +109,8 @@ class LiquidMenuDragSession(
     var activeTriggerButtonBoundsInRoot: Rect? by mutableStateOf(null)
         private set
 
+    private var activeTriggerButtonAnchorId: String? = null
+
     /**
      * Monotonically incremented when an overlay is torn down immediately (e.g. host sheet collapse)
      * so any active [Modifier.liquidMenuTrigger] snaps its bloom state to rest without a lingering
@@ -166,6 +168,7 @@ class LiquidMenuDragSession(
         triggerButtonBoundsInRoot: Rect? = anchorBoundsInRoot,
     ) {
         lastOpenedTriggerToken = triggerToken
+        activeTriggerButtonAnchorId = anchorId
         activeTriggerButtonBoundsInRoot = triggerButtonBoundsInRoot?.takeIf { !it.isEmpty }
             ?: anchorBoundsInRoot?.takeIf { !it.isEmpty }
         if (anchorId != null && isOverlayHidingSource) {
@@ -178,11 +181,26 @@ class LiquidMenuDragSession(
 
     /**
      * Resolves the narrowest root-space bounds of the original trigger button for tap-to-dismiss
-     * reservation when the open menu overlaps its trigger.
+     * reservation when the open menu overlaps its trigger. Verifies anchor identity / overlap so
+     * a direct swap to a different menu never inherits a stale dismiss rect from a prior trigger.
      */
-    fun resolveDismissZoneBoundsInRoot(fallbackAnchorBounds: Rect?): Rect? =
-        activeTriggerButtonBoundsInRoot?.takeIf { !it.isEmpty }
-            ?: fallbackAnchorBounds?.takeIf { !it.isEmpty }
+    fun resolveDismissZoneBoundsInRoot(
+        fallbackAnchorBounds: Rect?,
+        anchorId: String? = activeAnchorId,
+    ): Rect? {
+        val validFallback = fallbackAnchorBounds?.takeIf { !it.isEmpty }
+        val buttonBounds = activeTriggerButtonBoundsInRoot?.takeIf { !it.isEmpty }
+        if (buttonBounds != null) {
+            val anchorIdMatches = activeTriggerButtonAnchorId == null ||
+                anchorId == null ||
+                activeTriggerButtonAnchorId == anchorId
+            val overlapsFallback = validFallback == null || buttonBounds.overlaps(validFallback)
+            if (anchorIdMatches && overlapsFallback) {
+                return buttonBounds
+            }
+        }
+        return validFallback
+    }
 
     /**
      * Called by [LiquidMenuOverlayHost] to synchronize live source-trigger handoff state.
@@ -223,6 +241,7 @@ class LiquidMenuDragSession(
             activeAnchorId = null
             activeAnchorBoundsInRoot = null
             activeTriggerButtonBoundsInRoot = null
+            activeTriggerButtonAnchorId = null
         }
     }
 
@@ -272,6 +291,7 @@ class LiquidMenuDragSession(
         activeAnchorId = null
         activeAnchorBoundsInRoot = null
         activeTriggerButtonBoundsInRoot = null
+        activeTriggerButtonAnchorId = null
         mountedAnchorId = null
         mountedAnchorBoundsInRoot = null
         lastOpenedTriggerToken = null
