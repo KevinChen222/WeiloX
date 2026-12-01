@@ -97,7 +97,7 @@ AmPlayer 的视觉与动效体系已独立成熟，项目以**用户提供的参
     - **一切视觉、交互、动效存在困惑或细节未明确之处，均须以用户提供的参考视频逐帧分析为准**，严禁自行臆测或照搬第三方项目。
     - **如果某个需求、界面或动效用户尚未提供参考视频，必须先主动向用户索要参考视频，再动手设计与实现**；此类参考视频通常较短（约十余秒），逐帧分析开销可控且能保证还原精度。
 11. **版本号每次更新自动递增 +0.01 铁律**：
-    - 每次功能、修复、动效或 UI 更新构建交付时，必须自动将 `app/build.gradle.kts` 中的 `versionName` 递增 **`+0.01`**（固定两位小数格式 `X.YY`，如 `1.01` → … → `1.15` → `1.16`），并同步将 `versionCode` 递增 **`+1`**，同时在 `DEVELOPER_GUIDE.md` 中同步更新当前版本号（当前版本：**`1.16`**，`versionCode = 17`）。
+    - 每次功能、修复、动效或 UI 更新构建交付时，必须自动将 `app/build.gradle.kts` 中的 `versionName` 递增 **`+0.01`**（固定两位小数格式 `X.YY`，如 `1.01` → … → `1.16` → `1.17`），并同步将 `versionCode` 递增 **`+1`**，同时在 `DEVELOPER_GUIDE.md` 中同步更新当前版本号（当前版本：**`1.17`**，`versionCode = 18`）。
 12. **开源仓库、GitHub Actions 仅手动构建与 Release 带版本号规范铁律**：
     - 官方开源仓库为 **https://github.com/KevinChen222/WeiloX**（`origin` 远端，主分支 `main`）；推送前须确认未引入个人宿主机路径、密钥或构建产物（历史内部规划文档与重复图标压缩包由 `.gitignore` 排除）。
     - CI 构建工作流位于 `.github/workflows/android-build.yml`（工作流名 `Build APK`），**触发器必须严格仅保留 `workflow_dispatch`（手动构建）**，**严禁**添加 `push`、`pull_request` 或 `schedule` 等在每次 commit/提交后自动触发构建的配置；若后续修改模块列表、JDK/SDK 版本或签名逻辑，须同步维护该工作流与 `README.md` 中的手动构建说明。
