@@ -81,6 +81,7 @@ class OpenSubsonicLyricsProvider(
         // Detect embedded raw TTML, raw LRC/ELRC (when packed into an unsynced track or complete
         // lines with `[mm:ss.xx]`), or SRT inside a single structured track payload.
         val primaryRaw = selectPrimaryTrack(nonEmpty)
+        val secondaryTracks = nonEmpty.filter { it !== primaryRaw }
         val joinedRaw = primaryRaw.lines.joinToString("\n") { it.value }
         if (!primaryRaw.lines.any { it.isWordSynced } && shouldDelegateRawRichPayload(primaryRaw, joinedRaw)) {
             val parsed = parserRegistry.parse(
@@ -93,15 +94,26 @@ class OpenSubsonicLyricsProvider(
                     displayTitle = primaryRaw.displayTitle ?: song.title,
                     displayArtist = primaryRaw.displayArtist ?: song.displayArtist,
                     baseOffsetMs = primaryRaw.offsetMs,
+                    injectInterludes = false,
                 ),
             )
             // Never downgrade a synced structured track to unsynced plain text.
             if (parsed != null && !parsed.isEmpty && (!primaryRaw.synced || parsed.isSynced)) {
-                return parsed
+                val merged = mergeSecondaryTracks(
+                    primaryTrack = primaryRaw,
+                    primaryLines = parsed.lines,
+                    secondaryTracks = secondaryTracks,
+                    isSynced = parsed.isSynced,
+                )
+                val finalLines = if (parsed.isSynced) {
+                    LyricsInterludeInjector.inject(merged)
+                } else {
+                    merged.toImmutableList()
+                }
+                return parsed.copy(lines = finalLines)
             }
         }
 
-        val secondaryTracks = nonEmpty.filter { it !== primaryRaw }
         val baseLines = convertTrackLines(primaryRaw)
         if (baseLines.isEmpty()) return null
 

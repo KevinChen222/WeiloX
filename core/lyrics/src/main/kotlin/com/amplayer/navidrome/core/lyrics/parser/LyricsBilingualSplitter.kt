@@ -14,10 +14,13 @@ internal object LyricsBilingualSplitter {
         '\u2009', // Thin Space (commonly used as bilingual separator in embedded LRC/FLAC tags)
         '\u2008', // Punctuation Space
         '\u200A', // Hair Space
+        '\u2002', // En Space
+        '\u2003', // Em Space
+        '\u202F', // Narrow No-Break Space (punctuation-only right halves are rejected by hasMeaningfulContent)
         '\t',
     )
 
-    private val SLASH_DELIMITERS = listOf(" / ", " | ")
+    private val SLASH_DELIMITERS = listOf(" / ", " | ", "\u3000")
 
     fun splitTrackLines(lines: List<LyricLine>): List<LyricLine> {
         if (lines.isEmpty()) return lines
@@ -25,14 +28,42 @@ internal object LyricsBilingualSplitter {
         val eligibleCount = lines.count { isEligible(it) }
         if (eligibleCount == 0) return lines
 
+        // Pass 0: Embedded newline inside a single timed cue (common in OpenSubsonic structuredLyrics
+        // and multi-line ID3v2 SYLT where servers pack `Original\nTranslation` into one `line.value`).
+        val newlineCandidates = lines.map { line ->
+            if (isEligible(line) && (line.text.indexOf('\n') >= 0 || line.text.indexOf('\r') >= 0)) {
+                splitByNewline(line.text)
+            } else {
+                null
+            }
+        }
+        val newlineMatchCount = newlineCandidates.count { it != null }
+        val allowSameScriptNewline = newlineMatchCount >= 2 && newlineMatchCount * 5 >= eligibleCount * 2
+
+        val afterNewline = lines.mapIndexed { idx, line ->
+            val split = newlineCandidates[idx]
+            if (split != null && (split.distinctScripts || allowSameScriptNewline)) {
+                line.copy(
+                    text = split.primary,
+                    translation = split.secondary,
+                    romanization = line.romanization ?: split.tertiary,
+                )
+            } else {
+                line
+            }
+        }
+
         // Pass 1: Explicit thin-space / tab bilingual separator (e.g. `Baby, baby, baby 宝贝，宝贝，宝贝`).
-        val thinCandidates = lines.map { line ->
+        val eligibleAfterNewline = afterNewline.count { isEligible(it) }
+        if (eligibleAfterNewline == 0) return afterNewline
+
+        val thinCandidates = afterNewline.map { line ->
             if (isEligible(line)) splitByExplicitDelimiter(line.text) else null
         }
         val thinMatchCount = thinCandidates.count { it != null }
-        val allowSameScriptThin = thinMatchCount >= 2 && thinMatchCount * 5 >= eligibleCount * 2
+        val allowSameScriptThin = thinMatchCount >= 2 && thinMatchCount * 5 >= eligibleAfterNewline * 2
 
-        val afterThin = lines.mapIndexed { idx, line ->
+        val afterThin = afterNewline.mapIndexed { idx, line ->
             val split = thinCandidates[idx]
             if (split != null && (split.distinctScripts || allowSameScriptThin)) {
                 line.copy(
@@ -83,6 +114,34 @@ internal object LyricsBilingualSplitter {
         val tertiary: String? = null,
         val distinctScripts: Boolean,
     )
+
+    private fun splitByNewline(text: String): InlineSplit? {
+        val parts = text
+            .replace("\r\n", "\n")
+            .replace('\r', '\n')
+            .split('\n')
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+        if (parts.size < 2) return null
+
+        val first = parts[0]
+        val second = if (parts.size == 2) {
+            parts[1]
+        } else if (parts.size == 3 && hasMeaningfulContent(parts[2])) {
+            parts[1]
+        } else {
+            parts.drop(1).joinToString(" ").trim()
+        }
+        val third = if (parts.size == 3 && hasMeaningfulContent(parts[2])) parts[2] else null
+        if (!hasMeaningfulContent(first) || !hasMeaningfulContent(second)) return null
+
+        return InlineSplit(
+            primary = first,
+            secondary = second,
+            tertiary = third,
+            distinctScripts = hasDistinctScriptFamilies(first, second),
+        )
+    }
 
     private fun splitByExplicitDelimiter(text: String): InlineSplit? {
         for (delimiter in EXPLICIT_THIN_DELIMITERS) {
@@ -135,10 +194,19 @@ internal object LyricsBilingualSplitter {
         s.any { Character.isLetterOrDigit(it) }
 
     private fun hasDistinctScriptFamilies(left: String, right: String): Boolean {
-        val leftScript = dominantScript(left)
-        val rightScript = dominantScript(right)
+        val leftCounts = countScripts(left)
+        val rightCounts = countScripts(right)
+        val leftScript = leftCounts.dominant()
+        val rightScript = rightCounts.dominant()
         if (leftScript == ScriptFamily.OTHER || rightScript == ScriptFamily.OTHER) return false
-        return leftScript != rightScript
+        if (leftScript != rightScript) return true
+        // When one half is pure Latin and the other mixes in CJK/Kana/Hangul/Cyrillic/Arabic
+        // (e.g. an English lyric translated into Chinese while retaining an untranslated name
+        // like `"DJ play it DJ放歌"` or `"Opus line Opus翻译"`), they are still cross-script.
+        val leftHasNonLatin = leftCounts.nonLatinTotal > 0
+        val rightHasNonLatin = rightCounts.nonLatinTotal > 0
+        if (leftHasNonLatin != rightHasNonLatin) return true
+        return false
     }
 
     private enum class ScriptFamily {
@@ -151,7 +219,33 @@ internal object LyricsBilingualSplitter {
         OTHER,
     }
 
-    private fun dominantScript(text: String): ScriptFamily {
+    private data class ScriptCounts(
+        val latin: Int,
+        val han: Int,
+        val kana: Int,
+        val hangul: Int,
+        val cyrillic: Int,
+        val arabic: Int,
+    ) {
+        val nonLatinTotal: Int get() = han + kana + hangul + cyrillic + arabic
+
+        fun dominant(): ScriptFamily {
+            // Japanese mixes Kana + Kanji (Han); classify as JAPANESE when Kana is present.
+            if (kana > 0 && kana + han >= latin && kana + han >= hangul) return ScriptFamily.JAPANESE
+            val max = maxOf(latin, han, hangul, cyrillic, arabic)
+            if (max == 0) return ScriptFamily.OTHER
+            return when (max) {
+                han -> ScriptFamily.CJK_HAN
+                latin -> ScriptFamily.LATIN
+                hangul -> ScriptFamily.KOREAN
+                cyrillic -> ScriptFamily.CYRILLIC
+                arabic -> ScriptFamily.ARABIC
+                else -> ScriptFamily.OTHER
+            }
+        }
+    }
+
+    private fun countScripts(text: String): ScriptCounts {
         var latin = 0
         var han = 0
         var kana = 0
@@ -184,17 +278,13 @@ internal object LyricsBilingualSplitter {
             }
         }
 
-        // Japanese mixes Kana + Kanji (Han); classify as JAPANESE when Kana is present.
-        if (kana > 0 && kana + han >= latin && kana + han >= hangul) return ScriptFamily.JAPANESE
-        val max = maxOf(latin, han, hangul, cyrillic, arabic)
-        if (max == 0) return ScriptFamily.OTHER
-        return when (max) {
-            han -> ScriptFamily.CJK_HAN
-            latin -> ScriptFamily.LATIN
-            hangul -> ScriptFamily.KOREAN
-            cyrillic -> ScriptFamily.CYRILLIC
-            arabic -> ScriptFamily.ARABIC
-            else -> ScriptFamily.OTHER
-        }
+        return ScriptCounts(
+            latin = latin,
+            han = han,
+            kana = kana,
+            hangul = hangul,
+            cyrillic = cyrillic,
+            arabic = arabic,
+        )
     }
 }

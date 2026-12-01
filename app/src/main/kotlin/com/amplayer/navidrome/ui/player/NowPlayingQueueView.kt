@@ -6,6 +6,7 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -24,6 +25,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
@@ -32,6 +34,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -80,22 +83,47 @@ import com.amplayer.navidrome.core.designsystem.theme.tabularNumbers
 import com.amplayer.navidrome.core.liquidglass.components.LiquidGlassButton
 import com.amplayer.navidrome.core.liquidglass.components.LiquidGlassStyle
 import com.amplayer.navidrome.core.model.PlaybackQueueItem
+import com.amplayer.navidrome.core.model.QueueSection
 import com.amplayer.navidrome.core.model.RepeatMode
 import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.playback.PlaybackSettings
 import com.amplayer.navidrome.core.playback.PlaybackUiState
 import kotlin.math.abs
 import kotlinx.collections.immutable.ImmutableList
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 private const val QUEUE_ITEM_KEY_PREFIX = "q_"
+
+private sealed interface QueueDisplayEntry {
+    val key: String
+    val contentType: String
+
+    data class Header(
+        override val key: String,
+        val title: String,
+    ) : QueueDisplayEntry {
+        override val contentType: String get() = "queue_header"
+    }
+
+    data class Track(
+        val item: PlaybackQueueItem,
+        val absoluteIndex: Int,
+        val rowTestTag: String,
+        val showDivider: Boolean,
+    ) : QueueDisplayEntry {
+        override val key: String get() = "$QUEUE_ITEM_KEY_PREFIX${item.queueItemId}"
+        override val contentType: String get() = "queue_track"
+    }
+}
 
 /**
  * Embedded Up Next & History queue panel (`M4.8`):
  * - 4 high-contrast translucent pill toggles (`Shuffle / Repeat / ∞ Autoplay / Crossfade`).
  * - Borderless `48dp` artwork track rows with iOS full-bleed press highlight, silky 120Hz
- *   drag-to-reorder on the rightmost three-bar handle with edge auto-scrolling and spring drop
- *   settle, tappable playback history, and vertical top/bottom `BlendMode.DstIn` edge fade mask.
+ *   finger-locked drag-to-reorder on the rightmost three-bar handle (unified across sections with
+ *   synchronous optimistic reordering, edge auto-scrolling, and spring drop settle), tappable
+ *   playback history, and vertical top/bottom `BlendMode.DstIn` edge fade mask.
  */
 @Composable
 internal fun NowPlayingQueueView(
@@ -121,42 +149,97 @@ internal fun NowPlayingQueueView(
     val listState = rememberLazyListState()
 
     val snapshot = playbackState.queueSnapshot
-    val priorityUpcoming = snapshot.priorityUpNextItems
-    val continuationUpcoming = snapshot.continuationItems
-    val autoplayUpcoming = snapshot.autoplayItems
-    val upcomingCount = priorityUpcoming.size + continuationUpcoming.size + autoplayUpcoming.size
-    val hasUpcoming = upcomingCount > 0
-
-    val indexByQueueItemId = remember(snapshot.items) {
-        HashMap<String, Int>(snapshot.items.size * 2).apply {
-            snapshot.items.forEachIndexed { idx, item -> put(item.queueItemId, idx) }
+    val minMoveIndex = (snapshot.currentIndex + 1).coerceAtLeast(0)
+    val baseUpcoming = remember(snapshot.items, minMoveIndex) {
+        if (minMoveIndex <= snapshot.items.lastIndex) {
+            snapshot.items.subList(minMoveIndex, snapshot.items.size)
+        } else {
+            emptyList()
         }
     }
-    val minMoveIndex = (snapshot.currentIndex + 1).coerceAtLeast(0)
-    val maxMoveIndex = snapshot.items.lastIndex.coerceAtLeast(0)
+    val baseUpcomingIds = remember(baseUpcoming) { baseUpcoming.map { it.queueItemId } }
 
+    // Synchronous local optimistic order during drag (and briefly while the single atomic commit
+    // propagates through PlaybackEngine) so sibling displacement runs at 120Hz with zero async
+    // lag, zero stale-index corruption, and zero 1-frame snap-back flicker on drop.
+    var optimisticUpcoming by remember { mutableStateOf<List<PlaybackQueueItem>?>(null) }
+    var draggedItemId by remember { mutableStateOf<String?>(null) }
+    var dragStartAbsoluteIndex by remember { mutableIntStateOf(-1) }
+    var dragCurrentAbsoluteIndex by remember { mutableIntStateOf(-1) }
+    var dragVisualTopPx by remember { mutableFloatStateOf(0f) }
+    var dragHasValidAnchor by remember { mutableStateOf(false) }
+    var settlingItemId by remember { mutableStateOf<String?>(null) }
+    val settleOffsetY = remember { Animatable(0f) }
+
+    // Clear post-drop optimistic cache as soon as the real snapshot updates, or cancel active drag
+    // if the queue advances / mutates externally (e.g., current track finishes).
+    LaunchedEffect(snapshot.currentIndex, baseUpcomingIds) {
+        val activeId = draggedItemId
+        if (activeId == null) {
+            optimisticUpcoming = null
+        } else if (activeId !in baseUpcomingIds) {
+            draggedItemId = null
+            dragHasValidAnchor = false
+            optimisticUpcoming = null
+        }
+    }
+    LaunchedEffect(optimisticUpcoming, draggedItemId) {
+        if (draggedItemId == null && optimisticUpcoming != null) {
+            delay(450L)
+            if (draggedItemId == null) {
+                optimisticUpcoming = null
+            }
+        }
+    }
+
+    val effectiveUpcoming = optimisticUpcoming ?: baseUpcoming
+    val upcomingCount = effectiveUpcoming.size
+    val hasUpcoming = upcomingCount > 0
+    val maxMoveIndex = (minMoveIndex + effectiveUpcoming.lastIndex).coerceAtLeast(minMoveIndex)
+
+    val indexByQueueItemId = remember(effectiveUpcoming, minMoveIndex) {
+        HashMap<String, Int>(effectiveUpcoming.size * 2).apply {
+            effectiveUpcoming.forEachIndexed { localIdx, item ->
+                put(item.queueItemId, minMoveIndex + localIdx)
+            }
+        }
+    }
+
+    val displayEntries = remember(effectiveUpcoming, minMoveIndex, draggedItemId) {
+        buildUnifiedQueueEntries(
+            upcoming = effectiveUpcoming,
+            minMoveIndex = minMoveIndex,
+            draggedItemId = draggedItemId,
+        )
+    }
+
+    val latestBaseUpcoming by rememberUpdatedState(baseUpcoming)
+    val latestEffectiveUpcoming by rememberUpdatedState(effectiveUpcoming)
     val latestIndexById by rememberUpdatedState(indexByQueueItemId)
     val latestMinMove by rememberUpdatedState(minMoveIndex)
     val latestMaxMove by rememberUpdatedState(maxMoveIndex)
     val latestOnMove by rememberUpdatedState(onMoveQueueItem)
 
-    var draggedItemId by remember { mutableStateOf<String?>(null) }
-    var dragOffsetY by remember { mutableFloatStateOf(0f) }
-    var settlingItemId by remember { mutableStateOf<String?>(null) }
-    val settleOffsetY = remember { Animatable(0f) }
-
     fun tryPerformLiveSwap(activeId: String) {
+        if (!dragHasValidAnchor) return
         val visibleSlots = buildVisibleQueueSlots(listState, latestIndexById)
-        val decision = QueueDragReorderMath.findSwapTarget(
+        val decision = QueueDragReorderMath.findSwapTargetByVisualTop(
             draggedItemId = activeId,
-            dragOffsetY = dragOffsetY,
+            draggedVisualTopPx = dragVisualTopPx,
             visibleSlots = visibleSlots,
             minMoveIndex = latestMinMove,
             maxMoveIndex = latestMaxMove,
         ) ?: return
-        dragOffsetY -= decision.layoutShiftPx.toFloat()
-        haptics.segmentTick()
-        latestOnMove(decision.fromAbsoluteIndex, decision.toAbsoluteIndex)
+
+        val fromLocal = decision.fromAbsoluteIndex - latestMinMove
+        val toLocal = decision.toAbsoluteIndex - latestMinMove
+        val currentList = optimisticUpcoming ?: latestEffectiveUpcoming
+        val updated = QueueDragReorderMath.applyOptimisticMove(currentList, fromLocal, toLocal)
+        if (updated !== currentList) {
+            optimisticUpcoming = updated
+            dragCurrentAbsoluteIndex = decision.toAbsoluteIndex
+            haptics.segmentTick()
+        }
     }
 
     // Smooth 60/120Hz edge auto-scroll when dragging a track near the top or bottom viewport edge.
@@ -173,13 +256,13 @@ internal fun NowPlayingQueueView(
                 ((nowNanos - lastFrameNanos) / 1_000_000_000f).coerceIn(0f, 0.05f)
             }
             lastFrameNanos = nowNanos
-            if (dtSec <= 0f) continue
+            if (dtSec <= 0f || !dragHasValidAnchor) continue
 
             val layoutInfo = listState.layoutInfo
             val activeInfo = layoutInfo.visibleItemsInfo.firstOrNull {
                 it.key == "$QUEUE_ITEM_KEY_PREFIX$activeId"
             } ?: continue
-            val visualTop = activeInfo.offset + dragOffsetY
+            val visualTop = dragVisualTopPx
             val visualBottom = visualTop + activeInfo.size
             val velocityPxPerSec = QueueDragReorderMath.computeAutoScrollVelocityPxPerSec(
                 draggedVisualTopPx = visualTop,
@@ -192,19 +275,11 @@ internal fun NowPlayingQueueView(
             if (abs(velocityPxPerSec) > 1f) {
                 val consumed = listState.scrollBy(velocityPxPerSec * dtSec)
                 if (abs(consumed) > 0.1f) {
-                    dragOffsetY += consumed
+                    // Finger stays stationary on screen while the list scrolls underneath,
+                    // so dragVisualTopPx stays unchanged and live swap evaluates immediately.
                     tryPerformLiveSwap(activeId)
                 }
             }
-        }
-    }
-
-    // If the dragged item disappears from the queue externally (e.g. track finished), clean up cleanly.
-    LaunchedEffect(draggedItemId, indexByQueueItemId) {
-        val activeId = draggedItemId ?: return@LaunchedEffect
-        if (activeId !in indexByQueueItemId) {
-            draggedItemId = null
-            dragOffsetY = 0f
         }
     }
 
@@ -366,7 +441,7 @@ internal fun NowPlayingQueueView(
             contentPadding = PaddingValues(top = 2.dp, bottom = 24.dp),
         ) {
             if (showHistorySection && recentHistory.isNotEmpty()) {
-                item(key = "history_hdr") {
+                item(key = "history_hdr", contentType = "queue_header") {
                     QueueSectionLabel(
                         title = "播放历史 · ${recentHistory.size}",
                         modifier = Modifier.animateItem(placementSpec = itemPlacementSpec),
@@ -376,6 +451,7 @@ internal fun NowPlayingQueueView(
                 itemsIndexed(
                     items = displayedHistory,
                     key = { idx, s -> "hist_${idx}_${s.id}" },
+                    contentType = { _, _ -> "queue_history" },
                 ) { idx, song ->
                     QueueHistoryRow(
                         song = song,
@@ -396,263 +472,153 @@ internal fun NowPlayingQueueView(
                 }
             }
 
-            if (priorityUpcoming.isNotEmpty()) {
-                item(key = "priority_hdr") {
-                    QueueSectionLabel(
-                        title = "插播队列 · ${priorityUpcoming.size}",
-                        modifier = Modifier.animateItem(placementSpec = itemPlacementSpec),
-                    )
-                }
-                itemsIndexed(
-                    items = priorityUpcoming,
-                    key = { _, item -> "$QUEUE_ITEM_KEY_PREFIX${item.queueItemId}" },
-                ) { idx, item ->
-                    val isDraggingThis = draggedItemId == item.queueItemId
-                    val isSettlingThis = settlingItemId == item.queueItemId && !isDraggingThis
-                    val activeOffsetY = when {
-                        isDraggingThis -> dragOffsetY
-                        isSettlingThis -> settleOffsetY.value
-                        else -> 0f
+            // Single unified `items` block for all upcoming sections (Priority, Continuation,
+            // Autoplay) + section headers so dragging a track across section boundaries NEVER
+            // disposes its composable or cancels its drag gesture.
+            items(
+                items = displayEntries,
+                key = { it.key },
+                contentType = { it.contentType },
+            ) { entry ->
+                when (entry) {
+                    is QueueDisplayEntry.Header -> {
+                        QueueSectionLabel(
+                            title = entry.title,
+                            modifier = Modifier.animateItem(placementSpec = itemPlacementSpec),
+                        )
                     }
-                    val absoluteIndex = indexByQueueItemId[item.queueItemId] ?: -1
-                    QueueTrackRow(
-                        item = item,
-                        absoluteIndex = absoluteIndex,
-                        minMoveIndex = minMoveIndex,
-                        rowTestTag = "queue_priority_${idx}_${item.song.id}",
-                        showDivider = idx < priorityUpcoming.lastIndex && !isDraggingThis,
-                        isDragging = isDraggingThis,
-                        isElevated = isDraggingThis || isSettlingThis,
-                        dragTranslationY = activeOffsetY,
-                        onClick = {
-                            if (draggedItemId == null && absoluteIndex >= 0) {
-                                onSkipToQueueIndex(absoluteIndex)
-                            }
-                        },
-                        onBumpUp = {
-                            val currentIdx = latestIndexById[item.queueItemId] ?: return@QueueTrackRow
-                            if (currentIdx > latestMinMove) {
-                                haptics.segmentTick()
-                                latestOnMove(currentIdx, currentIdx - 1)
-                            }
-                        },
-                        onDragStart = {
-                            settlingItemId = null
-                            draggedItemId = item.queueItemId
-                            dragOffsetY = 0f
-                            haptics.longPress()
-                        },
-                        onDragDelta = { deltaY ->
-                            if (draggedItemId == item.queueItemId) {
-                                dragOffsetY += deltaY
-                                tryPerformLiveSwap(item.queueItemId)
-                            }
-                        },
-                        onDragEnd = {
-                            if (draggedItemId == item.queueItemId) {
-                                val residual = dragOffsetY
-                                draggedItemId = null
-                                dragOffsetY = 0f
-                                if (abs(residual) > 0.5f) {
-                                    settlingItemId = item.queueItemId
-                                    coroutineScope.launch {
-                                        settleOffsetY.snapTo(residual)
-                                        settleOffsetY.animateTo(
-                                            targetValue = 0f,
-                                            animationSpec = spring(
-                                                dampingRatio = 0.86f,
-                                                stiffness = motionConfig.effectiveStiffness(520f),
-                                            ),
-                                        )
-                                        if (settlingItemId == item.queueItemId) {
-                                            settlingItemId = null
-                                        }
-                                    }
-                                }
-                            }
-                        },
-                        onRemove = { onRemoveQueueItem(item.queueItemId) },
-                        modifier = if (isDraggingThis || isSettlingThis) {
-                            Modifier.zIndex(10f)
-                        } else {
-                            Modifier.animateItem(placementSpec = itemPlacementSpec)
-                        },
-                    )
-                }
-            }
 
-            if (continuationUpcoming.isNotEmpty()) {
-                item(key = "cont_hdr") {
-                    QueueSectionLabel(
-                        title = "队列延续 · ${continuationUpcoming.size}",
-                        modifier = Modifier.animateItem(placementSpec = itemPlacementSpec),
-                    )
-                }
-                itemsIndexed(
-                    items = continuationUpcoming,
-                    key = { _, item -> "$QUEUE_ITEM_KEY_PREFIX${item.queueItemId}" },
-                ) { idx, item ->
-                    val isDraggingThis = draggedItemId == item.queueItemId
-                    val isSettlingThis = settlingItemId == item.queueItemId && !isDraggingThis
-                    val activeOffsetY = when {
-                        isDraggingThis -> dragOffsetY
-                        isSettlingThis -> settleOffsetY.value
-                        else -> 0f
-                    }
-                    val absoluteIndex = indexByQueueItemId[item.queueItemId] ?: -1
-                    QueueTrackRow(
-                        item = item,
-                        absoluteIndex = absoluteIndex,
-                        minMoveIndex = minMoveIndex,
-                        rowTestTag = "queue_item_${item.queueItemId}",
-                        showDivider = idx < continuationUpcoming.lastIndex && !isDraggingThis,
-                        isDragging = isDraggingThis,
-                        isElevated = isDraggingThis || isSettlingThis,
-                        dragTranslationY = activeOffsetY,
-                        onClick = {
-                            if (draggedItemId == null && absoluteIndex >= 0) {
-                                onSkipToQueueIndex(absoluteIndex)
-                            }
-                        },
-                        onBumpUp = {
-                            val currentIdx = latestIndexById[item.queueItemId] ?: return@QueueTrackRow
-                            if (currentIdx > latestMinMove) {
-                                haptics.segmentTick()
-                                latestOnMove(currentIdx, currentIdx - 1)
-                            }
-                        },
-                        onDragStart = {
-                            settlingItemId = null
-                            draggedItemId = item.queueItemId
-                            dragOffsetY = 0f
-                            haptics.longPress()
-                        },
-                        onDragDelta = { deltaY ->
-                            if (draggedItemId == item.queueItemId) {
-                                dragOffsetY += deltaY
-                                tryPerformLiveSwap(item.queueItemId)
-                            }
-                        },
-                        onDragEnd = {
-                            if (draggedItemId == item.queueItemId) {
-                                val residual = dragOffsetY
-                                draggedItemId = null
-                                dragOffsetY = 0f
-                                if (abs(residual) > 0.5f) {
-                                    settlingItemId = item.queueItemId
-                                    coroutineScope.launch {
-                                        settleOffsetY.snapTo(residual)
-                                        settleOffsetY.animateTo(
-                                            targetValue = 0f,
-                                            animationSpec = spring(
-                                                dampingRatio = 0.86f,
-                                                stiffness = motionConfig.effectiveStiffness(520f),
-                                            ),
-                                        )
-                                        if (settlingItemId == item.queueItemId) {
-                                            settlingItemId = null
+                    is QueueDisplayEntry.Track -> {
+                        val item = entry.item
+                        val isDraggingThis = draggedItemId == item.queueItemId
+                        val isSettlingThis = settlingItemId == item.queueItemId && !isDraggingThis
+                        QueueTrackRow(
+                            item = item,
+                            absoluteIndex = entry.absoluteIndex,
+                            minMoveIndex = minMoveIndex,
+                            rowTestTag = entry.rowTestTag,
+                            showDivider = entry.showDivider,
+                            isDragging = isDraggingThis,
+                            isElevated = isDraggingThis || isSettlingThis,
+                            translationYProvider = {
+                                when {
+                                    isDraggingThis && dragHasValidAnchor -> {
+                                        val currentOffset = listState.layoutInfo.visibleItemsInfo
+                                            .firstOrNull { it.key == entry.key }
+                                            ?.offset
+                                            ?.toFloat()
+                                        if (currentOffset != null) {
+                                            dragVisualTopPx - currentOffset
+                                        } else {
+                                            0f
                                         }
                                     }
+                                    isSettlingThis -> settleOffsetY.value
+                                    else -> 0f
                                 }
-                            }
-                        },
-                        onRemove = { onRemoveQueueItem(item.queueItemId) },
-                        modifier = if (isDraggingThis || isSettlingThis) {
-                            Modifier.zIndex(10f)
-                        } else {
-                            Modifier.animateItem(placementSpec = itemPlacementSpec)
-                        },
-                    )
-                }
-            }
+                            },
+                            onClick = {
+                                if (draggedItemId == null && entry.absoluteIndex >= 0) {
+                                    onSkipToQueueIndex(entry.absoluteIndex)
+                                }
+                            },
+                            onBumpUp = {
+                                val currentIdx = latestIndexById[item.queueItemId] ?: return@QueueTrackRow
+                                if (currentIdx > latestMinMove) {
+                                    haptics.segmentTick()
+                                    latestOnMove(currentIdx, currentIdx - 1)
+                                }
+                            },
+                            onDragStart = {
+                                val startIdx = latestIndexById[item.queueItemId] ?: return@QueueTrackRow
+                                val itemInfo = listState.layoutInfo.visibleItemsInfo
+                                    .firstOrNull { it.key == entry.key }
+                                settlingItemId = null
+                                optimisticUpcoming = latestBaseUpcoming
+                                dragStartAbsoluteIndex = startIdx
+                                dragCurrentAbsoluteIndex = startIdx
+                                dragVisualTopPx = itemInfo?.offset?.toFloat() ?: 0f
+                                dragHasValidAnchor = itemInfo != null
+                                draggedItemId = item.queueItemId
+                                haptics.longPress()
+                            },
+                            onDragDelta = { deltaY ->
+                                if (draggedItemId == item.queueItemId) {
+                                    val layoutInfo = listState.layoutInfo
+                                    val itemInfo = layoutInfo.visibleItemsInfo
+                                        .firstOrNull { it.key == entry.key }
+                                    if (!dragHasValidAnchor && itemInfo != null) {
+                                        dragVisualTopPx = itemInfo.offset.toFloat()
+                                        dragHasValidAnchor = true
+                                    }
+                                    if (dragHasValidAnchor) {
+                                        val rowH = (itemInfo?.size ?: 120).toFloat()
+                                        val minTop = layoutInfo.viewportStartOffset.toFloat() - rowH * 0.15f
+                                        val maxTop = (layoutInfo.viewportEndOffset.toFloat() - rowH * 0.85f)
+                                            .coerceAtLeast(minTop)
+                                        dragVisualTopPx = (dragVisualTopPx + deltaY).coerceIn(minTop, maxTop)
+                                        tryPerformLiveSwap(item.queueItemId)
+                                    }
+                                }
+                            },
+                            onDragEnd = {
+                                if (draggedItemId == item.queueItemId) {
+                                    val currentOffset = listState.layoutInfo.visibleItemsInfo
+                                        .firstOrNull { it.key == entry.key }
+                                        ?.offset
+                                        ?.toFloat()
+                                    val residual = if (dragHasValidAnchor && currentOffset != null) {
+                                        dragVisualTopPx - currentOffset
+                                    } else {
+                                        0f
+                                    }
+                                    val fromAbs = dragStartAbsoluteIndex
+                                    val toAbs = dragCurrentAbsoluteIndex
 
-            if (autoplayUpcoming.isNotEmpty()) {
-                item(key = "auto_hdr") {
-                    QueueSectionLabel(
-                        title = "∞ 相似歌曲自动播放 · ${autoplayUpcoming.size}",
-                        modifier = Modifier.animateItem(placementSpec = itemPlacementSpec),
-                    )
-                }
-                itemsIndexed(
-                    items = autoplayUpcoming,
-                    key = { _, item -> "$QUEUE_ITEM_KEY_PREFIX${item.queueItemId}" },
-                ) { idx, item ->
-                    val isDraggingThis = draggedItemId == item.queueItemId
-                    val isSettlingThis = settlingItemId == item.queueItemId && !isDraggingThis
-                    val activeOffsetY = when {
-                        isDraggingThis -> dragOffsetY
-                        isSettlingThis -> settleOffsetY.value
-                        else -> 0f
-                    }
-                    val absoluteIndex = indexByQueueItemId[item.queueItemId] ?: -1
-                    QueueTrackRow(
-                        item = item,
-                        absoluteIndex = absoluteIndex,
-                        minMoveIndex = minMoveIndex,
-                        rowTestTag = "queue_autoplay_${item.song.id}",
-                        showDivider = idx < autoplayUpcoming.lastIndex && !isDraggingThis,
-                        isDragging = isDraggingThis,
-                        isElevated = isDraggingThis || isSettlingThis,
-                        dragTranslationY = activeOffsetY,
-                        onClick = {
-                            if (draggedItemId == null && absoluteIndex >= 0) {
-                                onSkipToQueueIndex(absoluteIndex)
-                            }
-                        },
-                        onBumpUp = {
-                            val currentIdx = latestIndexById[item.queueItemId] ?: return@QueueTrackRow
-                            if (currentIdx > latestMinMove) {
-                                haptics.segmentTick()
-                                latestOnMove(currentIdx, currentIdx - 1)
-                            }
-                        },
-                        onDragStart = {
-                            settlingItemId = null
-                            draggedItemId = item.queueItemId
-                            dragOffsetY = 0f
-                            haptics.longPress()
-                        },
-                        onDragDelta = { deltaY ->
-                            if (draggedItemId == item.queueItemId) {
-                                dragOffsetY += deltaY
-                                tryPerformLiveSwap(item.queueItemId)
-                            }
-                        },
-                        onDragEnd = {
-                            if (draggedItemId == item.queueItemId) {
-                                val residual = dragOffsetY
-                                draggedItemId = null
-                                dragOffsetY = 0f
-                                if (abs(residual) > 0.5f) {
-                                    settlingItemId = item.queueItemId
-                                    coroutineScope.launch {
-                                        settleOffsetY.snapTo(residual)
-                                        settleOffsetY.animateTo(
-                                            targetValue = 0f,
-                                            animationSpec = spring(
-                                                dampingRatio = 0.86f,
-                                                stiffness = motionConfig.effectiveStiffness(520f),
-                                            ),
-                                        )
-                                        if (settlingItemId == item.queueItemId) {
-                                            settlingItemId = null
+                                    draggedItemId = null
+                                    dragHasValidAnchor = false
+                                    dragStartAbsoluteIndex = -1
+                                    dragCurrentAbsoluteIndex = -1
+
+                                    if (fromAbs >= latestMinMove && toAbs >= latestMinMove && fromAbs != toAbs) {
+                                        // Commit the single atomic reorder to PlaybackEngine while keeping
+                                        // `optimisticUpcoming` visible until the real snapshot arrives.
+                                        latestOnMove(fromAbs, toAbs)
+                                    } else {
+                                        optimisticUpcoming = null
+                                    }
+
+                                    if (abs(residual) > 0.5f) {
+                                        settlingItemId = item.queueItemId
+                                        coroutineScope.launch {
+                                            settleOffsetY.snapTo(residual)
+                                            settleOffsetY.animateTo(
+                                                targetValue = 0f,
+                                                animationSpec = spring(
+                                                    dampingRatio = 0.86f,
+                                                    stiffness = motionConfig.effectiveStiffness(520f),
+                                                ),
+                                            )
+                                            if (settlingItemId == item.queueItemId) {
+                                                settlingItemId = null
+                                            }
                                         }
                                     }
                                 }
-                            }
-                        },
-                        onRemove = { onRemoveQueueItem(item.queueItemId) },
-                        modifier = if (isDraggingThis || isSettlingThis) {
-                            Modifier.zIndex(10f)
-                        } else {
-                            Modifier.animateItem(placementSpec = itemPlacementSpec)
-                        },
-                    )
+                            },
+                            onRemove = { onRemoveQueueItem(item.queueItemId) },
+                            modifier = if (isDraggingThis || isSettlingThis) {
+                                Modifier.zIndex(20f)
+                            } else {
+                                Modifier.animateItem(placementSpec = itemPlacementSpec)
+                            },
+                        )
+                    }
                 }
             }
 
             if (!hasUpcoming) {
-                item(key = "queue_empty") {
+                item(key = "queue_empty", contentType = "queue_empty") {
                     Text(
                         text = if (playbackState.isAutoplayEnabled) {
                             "当前队列播放完毕后将自动续播相似曲目"
@@ -667,6 +633,68 @@ internal fun NowPlayingQueueView(
             }
         }
     }
+}
+
+private fun buildUnifiedQueueEntries(
+    upcoming: List<PlaybackQueueItem>,
+    minMoveIndex: Int,
+    draggedItemId: String?,
+): List<QueueDisplayEntry> {
+    if (upcoming.isEmpty()) return emptyList()
+    val priority = ArrayList<Pair<Int, PlaybackQueueItem>>()
+    val continuation = ArrayList<Pair<Int, PlaybackQueueItem>>()
+    val autoplay = ArrayList<Pair<Int, PlaybackQueueItem>>()
+
+    upcoming.forEachIndexed { localIdx, item ->
+        val absIdx = minMoveIndex + localIdx
+        when (item.section) {
+            QueueSection.UP_NEXT_PRIORITY -> priority.add(absIdx to item)
+            QueueSection.AUTOPLAY -> autoplay.add(absIdx to item)
+            else -> continuation.add(absIdx to item)
+        }
+    }
+
+    val entries = ArrayList<QueueDisplayEntry>(upcoming.size + 3)
+    if (priority.isNotEmpty()) {
+        entries.add(QueueDisplayEntry.Header(key = "priority_hdr", title = "插播队列 · ${priority.size}"))
+        priority.forEachIndexed { idx, (absIdx, item) ->
+            entries.add(
+                QueueDisplayEntry.Track(
+                    item = item,
+                    absoluteIndex = absIdx,
+                    rowTestTag = "queue_priority_${idx}_${item.song.id}",
+                    showDivider = idx < priority.lastIndex && draggedItemId != item.queueItemId,
+                ),
+            )
+        }
+    }
+    if (continuation.isNotEmpty()) {
+        entries.add(QueueDisplayEntry.Header(key = "cont_hdr", title = "队列延续 · ${continuation.size}"))
+        continuation.forEachIndexed { idx, (absIdx, item) ->
+            entries.add(
+                QueueDisplayEntry.Track(
+                    item = item,
+                    absoluteIndex = absIdx,
+                    rowTestTag = "queue_item_${item.queueItemId}",
+                    showDivider = idx < continuation.lastIndex && draggedItemId != item.queueItemId,
+                ),
+            )
+        }
+    }
+    if (autoplay.isNotEmpty()) {
+        entries.add(QueueDisplayEntry.Header(key = "auto_hdr", title = "∞ 相似歌曲自动播放 · ${autoplay.size}"))
+        autoplay.forEachIndexed { idx, (absIdx, item) ->
+            entries.add(
+                QueueDisplayEntry.Track(
+                    item = item,
+                    absoluteIndex = absIdx,
+                    rowTestTag = "queue_autoplay_${item.song.id}",
+                    showDivider = idx < autoplay.lastIndex && draggedItemId != item.queueItemId,
+                ),
+            )
+        }
+    }
+    return entries
 }
 
 private fun buildVisibleQueueSlots(
@@ -753,7 +781,7 @@ private fun QueueTrackRow(
     showDivider: Boolean,
     isDragging: Boolean,
     isElevated: Boolean,
-    dragTranslationY: Float,
+    translationYProvider: () -> Float,
     onClick: () -> Unit,
     onBumpUp: () -> Unit,
     onDragStart: () -> Unit,
@@ -773,39 +801,32 @@ private fun QueueTrackRow(
     val latestOnDragDelta by rememberUpdatedState(onDragDelta)
     val latestOnDragEnd by rememberUpdatedState(onDragEnd)
 
-    val liftScale by animateFloatAsState(
-        targetValue = if (isDragging) 1.03f else 1f,
+    val dragProgress by animateFloatAsState(
+        targetValue = if (isDragging) 1f else 0f,
         animationSpec = spring(
-            dampingRatio = 0.84f,
+            dampingRatio = 0.86f,
             stiffness = motionConfig.effectiveStiffness(480f),
         ),
-        label = "queue_drag_lift_scale",
+        label = "queue_drag_progress",
     )
-    val dragSurfaceAlpha by animateFloatAsState(
-        targetValue = if (isDragging) 0.16f else 0f,
-        animationSpec = spring(
-            dampingRatio = 0.90f,
-            stiffness = motionConfig.effectiveStiffness(480f),
-        ),
-        label = "queue_drag_surface_alpha",
-    )
-    val handleTintAlpha by animateFloatAsState(
-        targetValue = if (isDragging) 0.96f else 0.58f,
-        animationSpec = spring(
-            dampingRatio = 0.90f,
-            stiffness = motionConfig.effectiveStiffness(480f),
-        ),
-        label = "queue_drag_handle_tint",
-    )
+    val liftScale = 1f + 0.025f * dragProgress
+    val latestLiftScale by rememberUpdatedState(liftScale)
+    val dragSurfaceAlpha = 0.18f * dragProgress
+    val dragBorderAlpha = 0.22f * dragProgress
+    val handleTintAlpha = 0.58f + 0.38f * dragProgress
 
     Column(
         modifier = modifier
             .fillMaxWidth()
             .graphicsLayer {
-                translationY = dragTranslationY
+                translationY = translationYProvider()
                 scaleX = liftScale
                 scaleY = liftScale
-                shadowElevation = if (isElevated) 14.dp.toPx() * (liftScale - 0.98f).coerceIn(0f, 1f) * 16f else 0f
+                shadowElevation = if (isElevated || dragProgress > 0.01f) {
+                    14.dp.toPx() * dragProgress
+                } else {
+                    0f
+                }
             },
     ) {
         Row(
@@ -814,6 +835,17 @@ private fun QueueTrackRow(
                 .testTag(rowTestTag)
                 .clip(AmShapes.SearchField)
                 .background(Color.White.copy(alpha = dragSurfaceAlpha))
+                .then(
+                    if (dragBorderAlpha > 0.005f) {
+                        Modifier.border(
+                            width = 0.5.dp,
+                            color = Color.White.copy(alpha = dragBorderAlpha),
+                            shape = AmShapes.SearchField,
+                        )
+                    } else {
+                        Modifier
+                    },
+                )
                 .clickable(
                     interactionSource = rowInteraction,
                     indication = pressIndication,
@@ -868,11 +900,12 @@ private fun QueueTrackRow(
                 )
             }
 
-            // Rightmost three-bar drag handle: keyed ONLY by stable `item.queueItemId` so
-            // reordering mid-drag never cancels the pointerInput coroutine. Immediately captures
-            // vertical drag past a tight threshold while preserving single-tap bump-up for
-            // accessibility / semantics.
-            val dragTouchSlopPx = (viewConfig.touchSlop * 0.35f).coerceIn(4f, 12f)
+            // Rightmost three-bar drag handle:
+            // 1. Keyed ONLY by stable `item.queueItemId` inside a unified LazyColumn `items` block
+            //    so cross-section reordering never disposes or cancels the gesture.
+            // 2. Consumes `down` immediately so parent sheet collapse, LazyColumn scroll, and row
+            //    press-ripple never compete with handle dragging, while single-tap still bumps up.
+            val dragTouchSlopPx = (viewConfig.touchSlop * 0.30f).coerceIn(4f, 10f)
             Box(
                 modifier = Modifier
                     .size(width = 40.dp, height = 44.dp)
@@ -890,6 +923,7 @@ private fun QueueTrackRow(
                     .pointerInput(item.queueItemId) {
                         awaitEachGesture {
                             val down = awaitFirstDown(requireUnconsumed = false)
+                            down.consume()
                             var dragStarted = false
                             var totalTravelY = 0f
                             var pointerId = down.id
@@ -902,26 +936,24 @@ private fun QueueTrackRow(
                                         ?: break
                                     pointerId = change.id
                                     if (!change.pressed) {
+                                        change.consume()
                                         if (!dragStarted) {
-                                            change.consume()
                                             latestOnBumpUp()
                                         }
                                         break
                                     }
-                                    val dy = change.positionChange().y
+                                    // Convert local delta back to exact root screen pixels (compensating liftScale).
+                                    val dy = change.positionChange().y * latestLiftScale
+                                    change.consume()
                                     if (!dragStarted) {
                                         totalTravelY += dy
                                         if (abs(totalTravelY) >= dragTouchSlopPx) {
                                             dragStarted = true
-                                            change.consume()
                                             latestOnDragStart()
                                             latestOnDragDelta(totalTravelY)
                                         }
-                                    } else {
-                                        change.consume()
-                                        if (dy != 0f) {
-                                            latestOnDragDelta(dy)
-                                        }
+                                    } else if (dy != 0f) {
+                                        latestOnDragDelta(dy)
                                     }
                                 }
                             } finally {

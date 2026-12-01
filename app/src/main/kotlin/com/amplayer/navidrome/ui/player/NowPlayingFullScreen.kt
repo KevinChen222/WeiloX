@@ -36,6 +36,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -52,6 +53,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -377,28 +379,31 @@ fun NowPlayingFullScreen(
         interactionResetKey = lyricsControlsInteractionEpoch,
     )
 
-    LaunchedEffect(subView, motionConfig) {
+    LaunchedEffect(subView) {
         if (subView != NowPlayingSubView.CONTROLS) {
-            val targetPanel = if (subView == NowPlayingSubView.QUEUE) 1f else 0f
-            val shouldAnimatePanelSwitch = detailProgress.value > 0.08f && lastDetailSubView != subView
             lastDetailSubView = subView
-            if (shouldAnimatePanelSwitch) {
-                launch {
-                    detailPanelProgress.animateTo(
-                        targetValue = targetPanel,
-                        animationSpec = spring(
-                            dampingRatio = NowPlayingDetailSwitchMath.SWITCH_SPRING_DAMPING,
-                            stiffness = motionConfig.effectiveStiffness(
-                                NowPlayingDetailSwitchMath.SWITCH_SPRING_STIFFNESS,
-                            ),
-                            visibilityThreshold = 0.0005f,
-                        ),
-                    )
-                }
-            } else {
-                detailPanelProgress.snapTo(targetPanel)
-            }
         }
+    }
+
+    LaunchedEffect(activeDetailSubView, motionConfig) {
+        val targetPanel = if (activeDetailSubView == NowPlayingSubView.QUEUE) 1f else 0f
+        if (detailProgress.value > 0.08f) {
+            detailPanelProgress.animateTo(
+                targetValue = targetPanel,
+                animationSpec = spring(
+                    dampingRatio = NowPlayingDetailSwitchMath.SWITCH_SPRING_DAMPING,
+                    stiffness = motionConfig.effectiveStiffness(
+                        NowPlayingDetailSwitchMath.SWITCH_SPRING_STIFFNESS,
+                    ),
+                    visibilityThreshold = 0.0005f,
+                ),
+            )
+        } else {
+            detailPanelProgress.snapTo(targetPanel)
+        }
+    }
+
+    LaunchedEffect(subView, motionConfig) {
         val target = if (subView == NowPlayingSubView.CONTROLS) 0f else 1f
         detailProgress.animateTo(
             targetValue = target,
@@ -833,9 +838,16 @@ fun NowPlayingFullScreen(
                                 .weight(1f)
                                 .fillMaxWidth(),
                         ) {
-                            val wideFrame = NowPlayingDetailSwitchMath.computeFrame(widePanelProgress.value)
-                            val showWideQueue = wideFrame.isQueueMounted || wideRightPanel == NowPlayingSubView.QUEUE
-                            val showWideLyrics = wideFrame.isLyricsMounted || wideRightPanel == NowPlayingSubView.LYRICS
+                            val isWideQueueProgressMounted by remember {
+                                derivedStateOf { widePanelProgress.value > 0.004f }
+                            }
+                            val isWideLyricsProgressMounted by remember {
+                                derivedStateOf { widePanelProgress.value < 0.996f }
+                            }
+                            val isWideQueueTarget = wideRightPanel == NowPlayingSubView.QUEUE
+                            val isWideLyricsTarget = wideRightPanel == NowPlayingSubView.LYRICS
+                            val showWideQueue = isWideQueueProgressMounted || isWideQueueTarget
+                            val showWideLyrics = isWideLyricsProgressMounted || isWideLyricsTarget
 
                             if (showWideQueue) {
                                 NowPlayingQueueView(
@@ -857,7 +869,8 @@ fun NowPlayingFullScreen(
                                     onPlayHistorySong = onPlayHistorySong,
                                     modifier = Modifier
                                         .fillMaxSize()
-                                        .zIndex(if (wideRightPanel == NowPlayingSubView.QUEUE) 1f else 0f)
+                                        .zIndex(if (isWideQueueTarget) 1f else 0f)
+                                        .blockPointersWhenOutgoing(isOutgoing = !isWideQueueTarget)
                                         .graphicsLayer {
                                             val f = NowPlayingDetailSwitchMath.computeFrame(widePanelProgress.value)
                                             alpha = f.queueAlpha
@@ -874,7 +887,7 @@ fun NowPlayingFullScreen(
                                     positionProvider = positionProvider,
                                     isExpandedLayout = true,
                                     showInternalBottomControls = false,
-                                    isActive = isExpanded && wideRightPanel == NowPlayingSubView.LYRICS,
+                                    isActive = isExpanded && isWideLyricsTarget,
                                     onSeekTo = onSeekTo,
                                     onToggleTranslation = onToggleLyricsTranslation,
                                     onToggleRomanization = onToggleLyricsRomanization,
@@ -887,7 +900,8 @@ fun NowPlayingFullScreen(
                                     },
                                     modifier = Modifier
                                         .fillMaxSize()
-                                        .zIndex(if (wideRightPanel == NowPlayingSubView.LYRICS) 1f else 0f)
+                                        .zIndex(if (isWideLyricsTarget) 1f else 0f)
+                                        .blockPointersWhenOutgoing(isOutgoing = !isWideLyricsTarget)
                                         .graphicsLayer {
                                             val f = NowPlayingDetailSwitchMath.computeFrame(widePanelProgress.value)
                                             alpha = f.lyricsAlpha
@@ -1003,9 +1017,16 @@ fun NowPlayingFullScreen(
                                             (1f - PlayerSheetMotionMath.easeOutCubic(t1)) * 14.dp.toPx()
                                     },
                             ) {
-                                val panelFrame = NowPlayingDetailSwitchMath.computeFrame(detailPanelProgress.value)
-                                val showQueuePanel = panelFrame.isQueueMounted || activeDetailSubView == NowPlayingSubView.QUEUE
-                                val showLyricsPanel = panelFrame.isLyricsMounted || activeDetailSubView == NowPlayingSubView.LYRICS
+                                val isQueueProgressMounted by remember {
+                                    derivedStateOf { detailPanelProgress.value > 0.004f }
+                                }
+                                val isLyricsProgressMounted by remember {
+                                    derivedStateOf { detailPanelProgress.value < 0.996f }
+                                }
+                                val isQueueTarget = activeDetailSubView == NowPlayingSubView.QUEUE
+                                val isLyricsTarget = activeDetailSubView == NowPlayingSubView.LYRICS
+                                val showQueuePanel = isQueueProgressMounted || isQueueTarget
+                                val showLyricsPanel = isLyricsProgressMounted || isLyricsTarget
 
                                 if (showQueuePanel) {
                                     NowPlayingQueueView(
@@ -1027,7 +1048,8 @@ fun NowPlayingFullScreen(
                                         onPlayHistorySong = onPlayHistorySong,
                                         modifier = Modifier
                                             .fillMaxSize()
-                                            .zIndex(if (activeDetailSubView == NowPlayingSubView.QUEUE) 1f else 0f)
+                                            .zIndex(if (isQueueTarget) 1f else 0f)
+                                            .blockPointersWhenOutgoing(isOutgoing = !isQueueTarget)
                                             .graphicsLayer {
                                                 val f = NowPlayingDetailSwitchMath.computeFrame(detailPanelProgress.value)
                                                 alpha = f.queueAlpha
@@ -1047,7 +1069,8 @@ fun NowPlayingFullScreen(
                                     Box(
                                         modifier = Modifier
                                             .fillMaxSize()
-                                            .zIndex(if (activeDetailSubView == NowPlayingSubView.LYRICS) 1f else 0f)
+                                            .zIndex(if (isLyricsTarget) 1f else 0f)
+                                            .blockPointersWhenOutgoing(isOutgoing = !isLyricsTarget)
                                             .graphicsLayer {
                                                 val f = NowPlayingDetailSwitchMath.computeFrame(detailPanelProgress.value)
                                                 alpha = f.lyricsAlpha
@@ -1467,3 +1490,21 @@ private fun NowPlayingBottomDock(
 
 internal const val SUBVIEW_TRANSITION_DAMPING: Float = 0.94f
 internal const val SUBVIEW_TRANSITION_STIFFNESS: Float = 210f
+
+/**
+ * Prevents accidental taps or drags from hitting an outgoing panel while it is fading out
+ * behind the newly selected Lyrics or Queue panel.
+ */
+private fun Modifier.blockPointersWhenOutgoing(isOutgoing: Boolean): Modifier =
+    if (!isOutgoing) {
+        this
+    } else {
+        pointerInput(Unit) {
+            awaitPointerEventScope {
+                while (true) {
+                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                    event.changes.forEach { it.consume() }
+                }
+            }
+        }
+    }

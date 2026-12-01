@@ -269,6 +269,102 @@ class LyricsRecognitionAuditTest {
 
         val id3UsltBytes = buildSyntheticId3v2Uslt("[00:12.00]ID3 USLT line")
         assertEquals("[00:12.00]ID3 USLT line", EmbeddedAudioLyricsExtractor.read(id3UsltBytes))
+
+        val id3v24DliBytes = buildSyntheticId3v24UsltWithDli("[00:15.00]ID3v2.4 DLI line")
+        assertEquals("[00:15.00]ID3v2.4 DLI line", EmbeddedAudioLyricsExtractor.read(id3v24DliBytes))
+
+        val opusBytes = buildSyntheticOggOpus(
+            listOf("LYRICS=[00:20.00]Opus line\u2009Opus翻译"),
+        )
+        val opusRaw = EmbeddedAudioLyricsExtractor.read(opusBytes)
+        assertNotNull(opusRaw)
+        val opusParsed = registry.parse(opusRaw!!, parseContext.copy(injectInterludes = false))
+        assertNotNull(opusParsed)
+        assertTrue(opusParsed!!.isSynced)
+        assertTrue(opusParsed.hasTranslation)
+        assertEquals("Opus line", opusParsed.lines.single().text)
+        assertEquals("Opus翻译", opusParsed.lines.single().translation)
+    }
+
+    @Test
+    fun `TtmlLyricsParser accepts long XML comment headers over 256 chars and OpenSubsonic splits newline bilingual lines and preserves secondary tracks on raw LRC delegation`() = runTest {
+        val longComment = "<!-- " + "x".repeat(320) + " -->"
+        val ttml = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            $longComment
+            <tt xmlns="http://www.w3.org/ns/ttml" xml:lang="en">
+              <body>
+                <div>
+                  <p begin="00:00:05.000" end="00:00:08.000">Long header line${'\u2009'}长头部翻译</p>
+                </div>
+              </body>
+            </tt>
+        """.trimIndent()
+        val parsedTtml = registry.parse(ttml, parseContext.copy(injectInterludes = false))
+        assertNotNull(parsedTtml)
+        assertTrue(parsedTtml!!.isSynced)
+        assertTrue(parsedTtml.hasTranslation)
+        assertEquals("Long header line", parsedTtml.lines.single().text)
+        assertEquals("长头部翻译", parsedTtml.lines.single().translation)
+
+        val song = Song(
+            id = "song-os-newline",
+            serverId = serverId,
+            title = "The Beautiful Ones",
+            displayArtist = "Prince/The Revolution",
+            albumTitle = "Purple Rain",
+            durationMs = 314_000L,
+        )
+
+        // OpenSubsonic structured line with embedded `\n` bilingual cue
+        val newlineApi = StubLyricsApi(
+            structured = persistentListOf(
+                SubsonicStructuredLyrics(
+                    lang = "en",
+                    synced = true,
+                    lines = persistentListOf(
+                        SubsonicLyricLine(startMs = 10_000L, value = "Baby, baby, baby\n宝贝，宝贝，宝贝"),
+                        SubsonicLyricLine(startMs = 15_000L, value = "What's it gonna be?\n事情会变成什么样子？"),
+                    ),
+                ),
+            ),
+        )
+        val newlineTrack = OpenSubsonicLyricsProvider(newlineApi).fetch(song, LyricsFetchOptions())
+        assertNotNull(newlineTrack)
+        assertTrue(newlineTrack!!.hasTranslation)
+        val nlContent = newlineTrack.lines.filterNot { it.isInterlude }
+        assertEquals("Baby, baby, baby", nlContent[0].text)
+        assertEquals("宝贝，宝贝，宝贝", nlContent[0].translation)
+
+        // Raw LRC primary wrapped in unsynced structuredLyrics + synced secondary translation track
+        val rawWithSecondaryApi = StubLyricsApi(
+            structured = persistentListOf(
+                SubsonicStructuredLyrics(
+                    lang = "en",
+                    synced = false,
+                    kind = "main",
+                    lines = persistentListOf(
+                        SubsonicLyricLine(value = "[00:10.00]Hello world\n[00:15.00]Second line"),
+                    ),
+                ),
+                SubsonicStructuredLyrics(
+                    lang = "zh",
+                    synced = true,
+                    kind = "translation",
+                    lines = persistentListOf(
+                        SubsonicLyricLine(startMs = 10_000L, value = "你好世界"),
+                        SubsonicLyricLine(startMs = 15_000L, value = "第二行"),
+                    ),
+                ),
+            ),
+        )
+        val delegatedWithSecondary = OpenSubsonicLyricsProvider(rawWithSecondaryApi).fetch(song, LyricsFetchOptions())
+        assertNotNull(delegatedWithSecondary)
+        assertTrue(delegatedWithSecondary!!.isSynced)
+        assertTrue(delegatedWithSecondary.hasTranslation)
+        val dsLines = delegatedWithSecondary.lines.filterNot { it.isInterlude }
+        assertEquals("Hello world", dsLines[0].text)
+        assertEquals("你好世界", dsLines[0].translation)
     }
 
     private fun buildSyntheticFlac(comments: List<String>): ByteArray {
@@ -351,6 +447,64 @@ class LyricsRecognitionAuditTest {
             (tagSize and 0x7F).toByte(),
         )
         return id3Header + frameHeader + framePayload
+    }
+
+    private fun buildSyntheticId3v24UsltWithDli(lyrics: String): ByteArray {
+        val textBytes = lyrics.toByteArray(Charsets.UTF_8)
+        val usltBody = byteArrayOf(3, 'e'.code.toByte(), 'n'.code.toByte(), 'g'.code.toByte(), 0) + textBytes
+        // Prepend 4-byte syncsafe Data Length Indicator (`frameFlags = 0x0001`)
+        val dli = byteArrayOf(
+            ((usltBody.size ushr 21) and 0x7F).toByte(),
+            ((usltBody.size ushr 14) and 0x7F).toByte(),
+            ((usltBody.size ushr 7) and 0x7F).toByte(),
+            (usltBody.size and 0x7F).toByte(),
+        )
+        val framePayload = dli + usltBody
+        val frameHeader = byteArrayOf(
+            'U'.code.toByte(), 'S'.code.toByte(), 'L'.code.toByte(), 'T'.code.toByte(),
+            ((framePayload.size ushr 21) and 0x7F).toByte(),
+            ((framePayload.size ushr 14) and 0x7F).toByte(),
+            ((framePayload.size ushr 7) and 0x7F).toByte(),
+            (framePayload.size and 0x7F).toByte(),
+            0, 1, // Data Length Indicator flag
+        )
+        val tagSize = frameHeader.size + framePayload.size
+        val id3Header = byteArrayOf(
+            'I'.code.toByte(), 'D'.code.toByte(), '3'.code.toByte(),
+            4, 0, 0,
+            ((tagSize ushr 21) and 0x7F).toByte(),
+            ((tagSize ushr 14) and 0x7F).toByte(),
+            ((tagSize ushr 7) and 0x7F).toByte(),
+            (tagSize and 0x7F).toByte(),
+        )
+        return id3Header + frameHeader + framePayload
+    }
+
+    private fun buildSyntheticOggOpus(comments: List<String>): ByteArray {
+        fun oggPage(packet: ByteArray): ByteArray {
+            require(packet.size < 255)
+            val hdr = ByteArray(28)
+            "OggS".toByteArray(Charsets.US_ASCII).copyInto(hdr, 0)
+            hdr[26] = 1
+            hdr[27] = packet.size.toByte()
+            return hdr + packet
+        }
+        val opusHead = "OpusHead".toByteArray(Charsets.US_ASCII) + ByteArray(11)
+        val tags = ByteArrayOutputStream()
+        tags.write("OpusTags".toByteArray(Charsets.US_ASCII))
+        fun writeLe32(v: Int) {
+            tags.write(ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putInt(v).array())
+        }
+        val vendor = "opus-test".toByteArray(Charsets.UTF_8)
+        writeLe32(vendor.size)
+        tags.write(vendor)
+        writeLe32(comments.size)
+        for (c in comments) {
+            val b = c.toByteArray(Charsets.UTF_8)
+            writeLe32(b.size)
+            tags.write(b)
+        }
+        return oggPage(opusHead) + oggPage(tags.toByteArray())
     }
 }
 

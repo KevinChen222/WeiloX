@@ -1,5 +1,6 @@
 package com.amplayer.navidrome.core.lyrics.provider
 
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.InputStream
 import java.io.RandomAccessFile
@@ -28,7 +29,7 @@ object EmbeddedAudioLyricsExtractor {
     private const val MAX_LYRICS_ATOM_BYTES = 512 * 1024
     private const val MAX_ID3_FRAMES = 512
     private const val MAX_ID3_LYRICS_BYTES = 512 * 1024
-    private const val MAX_OGG_SCAN_BYTES = 512 * 1024
+    private const val MAX_OGG_SCAN_BYTES = 2 * 1024 * 1024
     private const val MAX_RIFF_CHUNKS = 2_048
     private const val MAX_STREAM_SCAN_BYTES = 4L * 1024 * 1024
 
@@ -122,7 +123,7 @@ object EmbeddedAudioLyricsExtractor {
         if (raw.size < 27) return null
 
         val packets = ArrayList<ByteArray>(4)
-        val currentPacket = ArrayList<Byte>()
+        val currentPacket = ByteArrayOutputStream(4096)
         var pos = 0
         while (pos + 27 <= raw.size) {
             if (raw[pos] != 'O'.code.toByte() ||
@@ -144,14 +145,13 @@ object EmbeddedAudioLyricsExtractor {
                     bodyCursor = raw.size
                     break
                 }
-                for (k in 0 until segLen) {
-                    currentPacket.add(raw[bodyCursor + k])
+                if (segLen > 0) {
+                    currentPacket.write(raw, bodyCursor, segLen)
                 }
                 bodyCursor += segLen
                 if (segLen < 255) {
-                    val pkt = ByteArray(currentPacket.size) { currentPacket[it] }
-                    packets.add(pkt)
-                    currentPacket.clear()
+                    packets.add(currentPacket.toByteArray())
+                    currentPacket.reset()
                     if (packets.size >= 3) break
                 }
             }
@@ -454,7 +454,17 @@ object EmbeddedAudioLyricsExtractor {
                 2 -> ((frameHdr[3].toInt() and 0xFF) shl 16) or
                     ((frameHdr[4].toInt() and 0xFF) shl 8) or
                     (frameHdr[5].toInt() and 0xFF)
-                4 -> readSyncSafe32(frameHdr, 4)
+                4 -> {
+                    val hasNonSyncSafeBit = (frameHdr[4].toInt() and 0x80) != 0 ||
+                        (frameHdr[5].toInt() and 0x80) != 0 ||
+                        (frameHdr[6].toInt() and 0x80) != 0 ||
+                        (frameHdr[7].toInt() and 0x80) != 0
+                    if (hasNonSyncSafeBit) {
+                        readUInt32BE(frameHdr, 4).toInt()
+                    } else {
+                        readSyncSafe32(frameHdr, 4)
+                    }
+                }
                 else -> readUInt32BE(frameHdr, 4).toInt()
             }
             if (rawFrameSize <= 0) break
@@ -473,10 +483,23 @@ object EmbeddedAudioLyricsExtractor {
             if (isLyricsFrame && rawFrameSize <= MAX_ID3_LYRICS_BYTES) {
                 val payload = ByteArray((frameEnd - frameStart).toInt())
                 if (source.readExact(payload)) {
-                    val decodedPayload = if (major == 4 && (frameFlags and 0x0002) != 0) {
-                        removeUnsync(payload)
+                    var bodyStart = 0
+                    if (major == 4) {
+                        // Skip optional 1-byte Grouping Identity (`0x0040`) and 4-byte Data Length Indicator (`0x0001`).
+                        if ((frameFlags and 0x0040) != 0) bodyStart += 1
+                        if ((frameFlags and 0x0001) != 0) bodyStart += 4
+                    }
+                    val trimmedPayload = if (bodyStart in 1 until payload.size) {
+                        payload.copyOfRange(bodyStart, payload.size)
+                    } else if (bodyStart >= payload.size) {
+                        ByteArray(0)
                     } else {
                         payload
+                    }
+                    val decodedPayload = if (major == 4 && (frameFlags and 0x0002) != 0) {
+                        removeUnsync(trimmedPayload)
+                    } else {
+                        trimmedPayload
                     }
                     when (frameId) {
                         "SYLT", "SLT" -> parseSyltFrame(decodedPayload)?.let {
@@ -546,7 +569,13 @@ object EmbeddedAudioLyricsExtractor {
                 val mins = timeMs / 60_000L
                 val secs = (timeMs % 60_000L) / 1_000L
                 val millis = timeMs % 1_000L
-                sb.append(String.format(Locale.US, "[%02d:%02d.%03d]%s\n", mins, secs, millis, segment))
+                val stamp = String.format(Locale.US, "[%02d:%02d.%03d]", mins, secs, millis)
+                for (subLine in segment.lineSequence()) {
+                    val cleanedLine = subLine.trim()
+                    if (cleanedLine.isNotEmpty()) {
+                        sb.append(stamp).append(cleanedLine).append('\n')
+                    }
+                }
             }
         }
         return cleanLyrics(sb.toString())

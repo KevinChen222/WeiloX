@@ -221,6 +221,7 @@ internal object SubsonicLyricsMapper {
     ): ImmutableList<SubsonicLyricWord> {
         if (cues.isEmpty()) return persistentListOf()
         val lineBytes = referenceText?.toByteArray(Charsets.UTF_8)
+        val usesExclusiveByteEnd = detectExclusiveByteEnd(cues, lineBytes)
         val nonEmptyCues = ArrayList<Pair<StructuredLyricCueDto, String>>(cues.size)
         for (i in cues.indices) {
             val cue = cues[i]
@@ -228,7 +229,7 @@ internal object SubsonicLyricsMapper {
             val text = explicitText ?: sliceCueTextFromBytes(
                 lineBytes = lineBytes,
                 cue = cue,
-                nextCue = cues.getOrNull(i + 1),
+                usesExclusiveByteEnd = usesExclusiveByteEnd,
             )?.takeIf { it.isNotEmpty() } ?: continue
             nonEmptyCues.add(cue to text)
         }
@@ -250,6 +251,7 @@ internal object SubsonicLyricsMapper {
                     currentCue = cue,
                     currentText = rawText,
                     nextCue = nextPair.first,
+                    usesExclusiveByteEnd = usesExclusiveByteEnd,
                 )
             ) {
                 "$rawText "
@@ -275,30 +277,53 @@ internal object SubsonicLyricsMapper {
         return result.toImmutableList()
     }
 
+    private fun detectExclusiveByteEnd(
+        cues: List<StructuredLyricCueDto>,
+        lineBytes: ByteArray?,
+    ): Boolean {
+        if (lineBytes == null || lineBytes.isEmpty()) return false
+        for (cue in cues) {
+            val s = cue.byteStart ?: continue
+            val e = cue.byteEnd ?: continue
+            // If explicit text is present, compare exact UTF-8 byte length directly.
+            val explicit = (cue.value ?: cue.text)?.takeIf { it.isNotEmpty() }
+            if (explicit != null) {
+                val len = explicit.toByteArray(Charsets.UTF_8).size
+                if (e - s == len) return true
+                if (e - s + 1 == len) return false
+            }
+            if (e == lineBytes.size && e > s) return true
+            if (s == e) return false
+        }
+        for (i in 0 until cues.lastIndex) {
+            val curStart = cues[i].byteStart ?: continue
+            val curEnd = cues[i].byteEnd ?: continue
+            val nextStart = cues[i + 1].byteStart ?: continue
+            if (curEnd > curStart && curEnd == nextStart) return true
+        }
+        return false
+    }
+
     private fun sliceCueTextFromBytes(
         lineBytes: ByteArray?,
         cue: StructuredLyricCueDto,
-        nextCue: StructuredLyricCueDto?,
+        usesExclusiveByteEnd: Boolean,
     ): String? {
         if (lineBytes == null || lineBytes.isEmpty()) return null
         val byteStart = cue.byteStart ?: return null
         val byteEnd = cue.byteEnd ?: return null
         if (byteStart < 0 || byteStart >= lineBytes.size || byteEnd < byteStart) return null
 
-        val nextStart = nextCue?.byteStart
-        val exclusiveEnd = when {
-            byteEnd >= lineBytes.size -> lineBytes.size
-            nextStart != null && nextStart == byteEnd && byteEnd > byteStart -> byteEnd
-            byteEnd + 1 <= lineBytes.size -> {
-                var candidate = byteEnd + 1
-                // Ensure we do not cut in the middle of a multi-byte UTF-8 sequence.
-                while (candidate < lineBytes.size && (lineBytes[candidate].toInt() and 0xC0) == 0x80) {
-                    candidate++
-                }
-                candidate
+        val exclusiveEnd = if (usesExclusiveByteEnd) {
+            byteEnd.coerceIn(byteStart, lineBytes.size)
+        } else {
+            var candidate = (byteEnd + 1).coerceAtMost(lineBytes.size)
+            // Ensure we never split a multi-byte UTF-8 sequence when byteEnd points to its lead byte.
+            while (candidate < lineBytes.size && (lineBytes[candidate].toInt() and 0xC0) == 0x80) {
+                candidate++
             }
-            else -> byteEnd
-        }.coerceIn(byteStart, lineBytes.size)
+            candidate.coerceIn(byteStart, lineBytes.size)
+        }
         if (exclusiveEnd <= byteStart) return null
         return String(lineBytes, byteStart, exclusiveEnd - byteStart, Charsets.UTF_8)
     }
@@ -308,6 +333,7 @@ internal object SubsonicLyricsMapper {
         currentCue: StructuredLyricCueDto,
         currentText: String,
         nextCue: StructuredLyricCueDto,
+        usesExclusiveByteEnd: Boolean,
     ): Boolean {
         val byteStart = currentCue.byteStart ?: return false
         val byteEnd = currentCue.byteEnd ?: return false
@@ -316,8 +342,10 @@ internal object SubsonicLyricsMapper {
 
         val textByteLen = currentText.toByteArray(Charsets.UTF_8).size
         val gapStart = when {
-            byteEnd - byteStart + 1 == textByteLen -> byteEnd + 1
+            usesExclusiveByteEnd && byteEnd - byteStart == textByteLen -> byteEnd
+            !usesExclusiveByteEnd && byteEnd - byteStart + 1 == textByteLen -> byteEnd + 1
             byteEnd - byteStart == textByteLen -> byteEnd
+            byteEnd - byteStart + 1 == textByteLen -> byteEnd + 1
             else -> return false
         }
         if (gapStart >= nextByteStart || gapStart < 0 || nextByteStart > lineBytes.size) return false

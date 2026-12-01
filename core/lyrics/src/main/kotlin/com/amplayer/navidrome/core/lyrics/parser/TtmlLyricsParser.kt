@@ -19,7 +19,7 @@ class TtmlLyricsParser : LyricsParser {
     override val priority: Int = 10
 
     override fun canParse(rawText: String): Boolean {
-        val sample = rawText.trimStart().take(256)
+        val sample = rawText.trimStart().take(4096)
         return sample.contains("<tt", ignoreCase = true) &&
             (sample.startsWith("<") || sample.startsWith("\uFEFF<"))
     }
@@ -46,7 +46,9 @@ class TtmlLyricsParser : LyricsParser {
         }
         if (parsedLines.isEmpty()) return null
 
-        val sorted = parsedLines.sortedBy { it.startTimeMs }.toImmutableList()
+        val sorted = LyricsBilingualSplitter.splitTrackLines(
+            parsedLines.sortedBy { it.startTimeMs },
+        ).toImmutableList()
         val isSynced = sorted.any { it.startTimeMs > 0L || it.endTimeMs != null || it.isWordSynced }
 
         return LyricsTrack(

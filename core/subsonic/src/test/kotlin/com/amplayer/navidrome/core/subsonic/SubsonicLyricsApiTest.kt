@@ -732,7 +732,63 @@ class SubsonicLyricsApiTest {
         assertEquals(listOf("Hold ", "on"), slicedLine.words.map { it.value })
         server.takeRequest()
 
-        // Case 2: Server rejects enhanced=true with 500 -> client retries without enhanced=true
+        // Case 2: Server uses exclusive [byteStart, byteEnd) UTF-8 byte ranges with punctuation & CJK
+        server.enqueue(
+            MockResponse().setBody(
+                """
+                {
+                  "subsonic-response": {
+                    "status": "ok",
+                    "version": "1.16.1",
+                    "openSubsonic": true,
+                    "lyricsList": {
+                      "structuredLyrics": [
+                        {
+                          "lang": "zh",
+                          "synced": true,
+                          "line": [
+                            {"start": 1000, "value": "Hello, world"},
+                            {"start": 3000, "value": "你好，世界"}
+                          ],
+                          "cueLine": [
+                            {
+                              "index": 0,
+                              "start": 1000,
+                              "end": 2000,
+                              "value": "Hello, world",
+                              "cue": [
+                                {"start": 1000, "end": 1500, "byteStart": 0, "byteEnd": 5},
+                                {"start": 1500, "end": 2000, "byteStart": 7, "byteEnd": 12}
+                              ]
+                            },
+                            {
+                              "index": 1,
+                              "start": 3000,
+                              "end": 4200,
+                              "value": "你好，世界",
+                              "cue": [
+                                {"start": 3000, "end": 3600, "byteStart": 0, "byteEnd": 6},
+                                {"start": 3600, "end": 4200, "byteStart": 9, "byteEnd": 15}
+                              ]
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  }
+                }
+                """.trimIndent(),
+            ),
+        )
+        val exclusiveTracks = apiClient.getLyricsBySongId(saved.id, songId = "song-bytes-exclusive")
+        assertEquals(1, exclusiveTracks.size)
+        val asciiLine = exclusiveTracks.single().lines[0]
+        assertEquals(listOf("Hello ", "world"), asciiLine.words.map { it.value })
+        val cjkLine = exclusiveTracks.single().lines[1]
+        assertEquals(listOf("你好", "世界"), cjkLine.words.map { it.value })
+        server.takeRequest()
+
+        // Case 3: Server rejects enhanced=true with 500 -> client retries without enhanced=true
         server.enqueue(MockResponse().setResponseCode(500))
         server.enqueue(
             MockResponse().setBody(
