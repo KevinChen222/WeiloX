@@ -13,6 +13,7 @@ build/
 # Local environment & private configuration
 local.properties
 *.local.properties
+*.local.md
 .env
 .env.*
 

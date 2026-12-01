@@ -6,24 +6,21 @@
 
 ## 0. 新会话开工速查（硬性工作节奏，必读）
 
-1. **当前版本与自动递增**：当前版本 **`1.18`**（`versionCode = 19`，`app/build.gradle.kts`）。每次代码/功能/动效更新交付时，自动递增 `versionName` **`+0.01`**（固定两位小数 `X.YY`）并同步 `versionCode` **`+1`**，且必须同步更新本文档（含 `pi-web` 协作产出）。
-2. **标准交付顺序（严禁颠倒）**：
-   - ① 本地运行全模块/相关模块 JVM 单测，编译 `arm64-v8a` Debug + Release APK（含 `:app:lintVitalRelease`）；
-   - ② 将 `arm64-v8a` 包复制覆盖至本机 SFTP 手机发送目录（`<apk-export-dir>`，**绝不投递 `x86_64`**）：
-     - `app-arm64-v8a-debug.apk`
-     - `WeiloX-v<versionName>-arm64-v8a-release.apk`
-   - ③ 同步更新 `DEVELOPER_GUIDE.md` 并推送至 `origin/main`（https://github.com/KevinChen222/WeiloX）；
-   - ④ 手动触发 GitHub Actions `Build APK`（`workflow_dispatch`，`publish_release=true`）构建并发布 GitHub Release（仅展示带版本号的 Release APK + `SHA256SUMS.txt`，绝不混入 Debug 包；CI 严格仅保留 `workflow_dispatch`，严禁添加 `push`/`pull_request` 自动触发）。
+> - 若仓库根目录存在本地未入库的 `DEVELOPER_GUIDE.local.md`（受 `.gitignore` 忽略），本机开发与 AI 协作时请**一并读取并遵守**其中的本机交付、设备调试与子代理协作约定；切勿将本机路径、端口、密钥或私有工作流写回本公开文档。
+> - **文档保鲜与防截断纪律（硬性）**：**每次功能/架构/配置更新都必须同步更新本文档**；更新时必须顺手排查并**删去已过时、被替代或重复的旧条目**，用现行架构与结论替换历史过程，控制全文精炼紧凑（目标保持在 **300 行以内**），避免文档无限膨胀导致后续会话读取截断。
+
+1. **当前版本与自动递增**：当前版本 **`1.18`**（`versionCode = 19`，`app/build.gradle.kts`）。每次代码/功能/动效更新交付时，自动递增 `versionName` **`+0.01`**（固定两位小数 `X.YY`）并同步 `versionCode` **`+1`**，且必须同步更新并精简本文档。
+2. **标准构建与发布顺序**：
+   - ① 本地运行全模块/相关模块 JVM 单测，编译 `arm64-v8a` Debug + Release APK（含 `:app:lintVitalRelease`）；本地存在未入库的 `keystore.properties`（或对应 `SIGNING_KEYSTORE_*` 环境变量）时，`:app:assembleRelease` 自动使用正式发布 Keystore（v2+v3）签名，与 GitHub Release 保持同签；未配置时回退 `debug` 签名，CI 侧由仓库 `SIGNING_KEYSTORE_*` Secrets 重签；
+   - ② 同步更新 `DEVELOPER_GUIDE.md` 并推送至 `origin/main`（https://github.com/KevinChen222/WeiloX）；
+   - ③ 手动触发 GitHub Actions `Build APK`（`workflow_dispatch`，`publish_release=true`）构建并发布 GitHub Release（仅展示带版本号的 Release APK + `SHA256SUMS.txt`，绝不混入 Debug 包；CI 严格仅保留 `workflow_dispatch`，严禁添加 `push`/`pull_request` 自动触发）。
 3. **无头模拟器验收纪律**：
-   - 宿主机常挂无线调试物理手机，**严禁执行裸 `adb`**，所有模拟器操作必须显式带 `-s emulator-5554`（或 `ADB_SERIAL=emulator-5554`）。
-   - 启动模拟器**必须带 `-no-window` 后台无头运行**（绝不弹出桌面窗口），优先复用 [scripts/run-emulator-test.sh](scripts/run-emulator-test.sh) 中的启动参数与 `pm_ready` / `wm dismiss-keyguard` 逻辑；用守护进程启动避免 shell 退出被回收。
+   - 多设备并存时**严禁执行裸 `adb`**，所有模拟器操作必须显式带 `-s emulator-5554`（或 `ADB_SERIAL=emulator-5554`）。
+   - 启动模拟器**必须带 `-no-window` 后台无头运行**，优先复用 [scripts/run-emulator-test.sh](scripts/run-emulator-test.sh) 中的启动参数与 `pm_ready` / `wm dismiss-keyguard` 逻辑；用守护进程启动避免 shell 退出被回收。
    - 日常验收聚焦：**安装启动 + 新增核心功能生效 + 主页流畅滑动 + 0 崩溃/0 ANR**，不做冗长逐帧录屏（逻辑由 JVM 单测覆盖，高刷手感留真机）。
-4. **`pi-web` 子代理协作纪律**：
-   - 将 `pi-web` 视作与 swarm 成员同等重要的子代理；其产出由主代理基于源码与测试核验，并**像自己开发的一样同步写入 `DEVELOPER_GUIDE.md`**。
-   - 统一通过**内置浏览器**打开 `http://127.0.0.1:30141/?cwd=%2Fhome%2Fkevin-chen%2Fpi-cwd%2F20261013` 发起对话（方便用户实时查看）；提示词中**明文告知允许其使用子代理**；保持 `pi-web` **默认模型与默认思考度**，并划定与主代理互不重叠的文件边界避免写冲突。
-5. **视觉/动效视频驱动与净室纪律**：
+4. **视觉/动效与净室安全纪律**：
    - WeiloX 拥有独立成熟的自有视觉与动效体系，不设第三方应用标杆。凡视觉、交互或动效细节未明确，**先向用户索要短参考视频逐帧对齐再动手**，严禁臆测。
-   - 全部功能净室独立 Kotlin/Compose 编写；严禁将真实服务器密码、API Key 或私网/Tailscale IP 写入仓库。
+   - 全部功能净室独立 Kotlin/Compose 编写；严禁将真实服务器密码、API Key、本机路径、本机端口、keystore 凭据或私网/Tailscale IP 写入仓库。
 
 ---
 
@@ -168,11 +165,11 @@ flowchart TD
 ### 3.12 `:app`（`com.amplayer.navidrome`）
 - **入口与壳层**：`AmPlayerApp.kt`（Coil 初始化 + 启动器双图标别名自检）、`MainActivity.kt`（高刷锁 + Edge-to-Edge + Shortcuts + `onStop` 裁剪图片内存缓存）、`ui/AppleMusicAppShell.kt`（顶层壳层，提供 `LocalCustomAvatarPath` / `LocalLiquidBackdrop` / `LocalAmBottomChromePadding` 等）、`ui/AppShellBrowseHost.kt`（Layer 0 浏览宿主 + `SignedInBrowseBackHandler` 含搜索分级返回）、`ui/AppShellOverlayHosts.kt`（`AppShellBottomDockHost` 组装 `AmDockSearchConfig` 与零重组 IME 偏移、模态宿主、全屏播放页宿主与全局弹窗）、`ui/AmbientArtworkLoader.kt`。
 - **导航与状态 (`ui/navigation/`)**：`AppShellNavigationState.kt`（`selectedTab`、`lastPrimaryTab`、`isSearchActive`、`searchAutoFocusToken`、`searchCommitToken`、`BrowseDetailScrollStates` LRU 保活）、`BrowseBackStack.kt`（去环防嵌套）、`IosParallaxNavTransition.kt`（确定性双层 `Animatable` 视差导航）、`DockScrollMinimization.kt`（高阈值快滑展开）、`AlbumZoomTransitionState.kt` & `AlbumZoomTransitionHost.kt`（共享封面缩放展开 + 2D 拖拽甩动回弹 + 视口裁剪 + 滚动关闭交叉淡变）。
-- **领域 ViewModel 与数据**：`ServerSessionViewModel.kt`、`LibraryBrowseViewModel.kt`（`RouteDetailStateCache` 路由隔离 + Room Paging 3 排序）、`UiSettingsViewModel.kt`（主题/底栏模糊/字体/用户头像/缓存配额/播放设置）、`ServerSessionCoordinator.kt`、`downloads/DownloadsViewModel.kt`、`lyrics/LyricsViewModel.kt`、`playlists/PlaylistEditor*.kt`、`settings/BackupViewModel.kt`、`data/AppUiPreferences.kt`（含 `customAvatarPath`）、`data/CustomFontManager.kt`、`data/CustomAvatarManager.kt`（**经 `pi-web` 协作实现**：32 MB 流式校验、`ImageDecoder` 软件中心裁切至最大 `512×512`（全景长边上限 `2048px`）、`ATOMIC_MOVE` + `fsync` 原子落盘至 `filesDir/custom_avatars/`、`Mutex` 串行与旧文件清理）。
+- **领域 ViewModel 与数据**：`ServerSessionViewModel.kt`、`LibraryBrowseViewModel.kt`（`RouteDetailStateCache` 路由隔离 + Room Paging 3 排序）、`UiSettingsViewModel.kt`（主题/底栏模糊/字体/用户头像/缓存配额/播放设置）、`ServerSessionCoordinator.kt`、`downloads/DownloadsViewModel.kt`、`lyrics/LyricsViewModel.kt`、`playlists/PlaylistEditor*.kt`、`settings/BackupViewModel.kt`、`data/AppUiPreferences.kt`（含 `customAvatarPath`）、`data/CustomFontManager.kt`、`data/CustomAvatarManager.kt`（32 MB 流式校验、`ImageDecoder` 软件中心裁切至最大 `512×512`（全景长边上限 `2048px`）、`ATOMIC_MOVE` + `fsync` 原子落盘至 `filesDir/custom_avatars/`、`Mutex` 串行与旧文件清理）。
 - **核心页面**：
   - `ListenNowScreen.kt`（主页下拉刷新、自由横滑 Hero、`UserAvatarButton` 读取 `LocalCustomAvatarPath` 经 Coil 3 `AsyncImage(ContentScale.Crop)` 渲染自定义圆形头像，缺省/失败无缝回退首字，覆盖主页/资料库/搜索页三处入口）、`LibraryScreen.kt`（统一 22dp 线框图标、`ALL_ALBUMS` 发行时间排序、缩放锚点）、`SearchScreen.kt`（与底栏内置搜索胶囊 4 态联动：`!isSearchActive` 呈流派浏览网格，`isSearchActive` 呈最近搜索纵向列表或分组结果，不触发底栏滚缩）。
   - `AlbumDetailScreen.kt`（纯色沉浸封面底 + 独立状态栏极性适配 + 最多双曲风 `AlbumMetadataFormatter`）、`ArtistDetailScreen.kt`（1:1 顶满 Hero + 2 列按发行年专辑网格）、`PlaylistDetailScreen.kt`、`OnboardingServerScreen.kt`（支持首次启动直接导入 v2 备份）、`ServerManagementSheet.kt` & `AddServerScreen.kt`（支持 `imePadding`）。
-  - `SettingsCenterSheet.kt` & `ui/settings/`（外观、双图标切换 `LauncherIconSwitcher`、`CustomAvatarSettingsSection`（**经 `pi-web` 协作新增**：`PickVisualMedia(ImageOnly)` 选图 + 一键恢复默认）、`CustomFontSettingsSection`、音质/播放效果、双配额存储、备份恢复、ColorOS 保活）及 `ui/local/LocalFolderManagerSection.kt` & `LocalScannerSettingsSection.kt`、`AppleMusicContextMenus.kt`（全应用 14 处歌单入口 + 歌词控件菜单项）、`common/ShareMediaHelper.kt`、`OpenSourceLicensesScreen.kt`。
+  - `SettingsCenterSheet.kt` & `ui/settings/`（外观、双图标切换 `LauncherIconSwitcher`、`CustomAvatarSettingsSection`（`PickVisualMedia(ImageOnly)` 选图 + 一键恢复默认）、`CustomFontSettingsSection`、音质/播放效果、双配额存储、备份恢复、ColorOS 保活）及 `ui/local/LocalFolderManagerSection.kt` & `LocalScannerSettingsSection.kt`、`AppleMusicContextMenus.kt`（全应用 14 处歌单入口 + 歌词控件菜单项）、`common/ShareMediaHelper.kt`、`OpenSourceLicensesScreen.kt`。
 - **播放页 (`ui/player/`)**：`PlayerSheetScaffold.kt`（桥接 `:core:miniplayer`）、`NowPlayingFullScreen.kt` & `NowPlayingGoToSheet.kt`（竖屏三态共享常驻底部控台 + 3 枚纯图标底栏 + 歌名/歌手无底板 `liquidMenuTrigger` 直滑前往）、`NowPlayingControlsView.kt`、`NowPlayingCompactHeader.kt`、`NowPlayingQueueView.kt` & `NowPlayingDetailMotionMath.kt`（拖拽排序 + 歌词↔队列零重组切换）、`NowPlayingIcons.kt`（含 `Dolby Atmos` 双 D）、`PlayerMediaInfo*.kt`、`AudioQualityDialog.kt`（真实英文编码徽章 + 探测状态）、`PlayerExtrasSheet.kt`。
 - **生态与隔离**：`widget/AmGlanceWidget.kt`、`shortcuts/AmAppShortcuts.kt`、`backup/BackupManager.kt` & `BackupTransfer.kt`、`app/src/debug/.../debug/`（`DebugPerfHudOverlay`、`DebugEventRecorder`、`MotionLab*`）与 `app/src/release/.../debug/` 空桩、`app/src/main/baseline-prof.txt`。
 
@@ -248,11 +245,9 @@ JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64 bash ./gradlew \
   :core:lyrics:testDebugUnitTest :core:lyrics-ui:testDebugUnitTest \
   :app:testDebugUnitTest --no-daemon
 
-# 2. 本地编译 Debug + Release + lintVitalRelease，并投递 arm64-v8a 至手机 SFTP 目录（不投递 x86_64）
+# 2. 本地编译 Debug + Release + lintVitalRelease（根目录存在未入库 keystore.properties 时自动正式签名）
 JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64 bash ./gradlew \
-  :app:assembleDebug :app:assembleRelease :app:lintVitalRelease --no-daemon && \
-cp -f app/build/outputs/apk/debug/app-arm64-v8a-debug.apk <apk-export-dir>/app-arm64-v8a-debug.apk && \
-cp -f app/build/outputs/apk/release/app-arm64-v8a-release.apk <apk-export-dir>/WeiloX-v<versionName>-arm64-v8a-release.apk
+  :app:assembleDebug :app:assembleRelease :app:lintVitalRelease --no-daemon
 
 # 3. 无头模拟器后台启动（必须带 -no-window；或直接复用 scripts/run-emulator-test.sh）
 "$ANDROID_HOME/emulator/emulator" -avd amplayer_api35 -port 5554 \
@@ -295,4 +290,4 @@ JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64 bash ./gradlew \
 - **新增 `@IntoSet` 歌词源**：在 `:core:lyrics/provider/` 实现 `LyricsProvider` 并在 `LyricsModule.kt` 用 `@IntoSet` 绑定，外部在线源须受用户开关门控。
 - **新增状态栏歌词 Sink**：在 `:core:playback/lyrics/StatusBarLyricsSinks.kt` 实现 `StatusBarLyricsSink`，所有系统 IPC 包裹 `runCatching` 并保持默认关闭 0 IPC。
 - **新增 Jelly + LiquidGlass 浮层动效**：实现 Layer-0 `JellyOverlayTransition`（输出几何帧 + `glassOpticsWeight` / `backdropBlurFraction`）并通过 `CompositionLocal` 或参数插槽注入，统一消费 `LocalJellyTimeScale` 与 `rememberReducedMotion()`，复用 `rememberQuantizedBlurEffectPool()`。
-- **交付闭环**：纯 JVM 单测全绿 → 架构边界与 `lintVitalRelease` 通过 → 本地编译 `arm64-v8a` 并 SFTP 投递手机 → 无头模拟器核验 0 崩溃/0 ANR → 同步本文档 → 推送并按需手动触发 GitHub Release。
+- **交付闭环**：纯 JVM 单测全绿 → 架构边界与 `lintVitalRelease` 通过 → 本地编译 `arm64-v8a` APK → 无头模拟器核验 0 崩溃/0 ANR → 同步本文档 → 推送并按需手动触发 GitHub Release。
