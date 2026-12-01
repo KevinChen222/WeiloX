@@ -1,0 +1,473 @@
+package com.amplayer.navidrome.core.liquidmenu
+
+import androidx.compose.ui.geometry.Rect
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import kotlin.math.abs
+
+class LiquidMenuMorphEngineTest {
+
+    private val dt120Hz = 1f / 120f
+    private val density = 3f
+
+    private fun buildTopRightAnchorAndTarget(): Pair<Rect, Rect> {
+        // Album Detail top-right [Share | ...] capsule (88dp x 42dp)
+        val anchor = Rect(
+            left = 291f * density,
+            top = 60f * density,
+            right = 379f * density,
+            bottom = 102f * density,
+        )
+        // Flush-aligned 236dp x 340dp menu overlapping trigger top & right
+        val target = Rect(
+            left = 143f * density,
+            top = 60f * density,
+            right = 379f * density,
+            bottom = 400f * density,
+        )
+        return anchor to target
+    }
+
+    private fun buildLowerRightOrbAnchorAndTarget(): Pair<Rect, Rect> {
+        // Now Playing circular 36dp "..." button (expands to >= 40dp droplet)
+        val anchor = Rect(
+            left = 335f * density,
+            top = 560f * density,
+            right = 371f * density,
+            bottom = 596f * density,
+        )
+        // Flush-aligned 236dp x 380dp menu opening upward overlapping trigger bottom & right
+        val target = Rect(
+            left = 135f * density,
+            top = 216f * density,
+            right = 371f * density,
+            bottom = 596f * density,
+        )
+        return anchor to target
+    }
+
+    @Test
+    fun openExpandsPhysicalBoundsFromTriggerWithPeakLensBoostThenTightensAndSettles() {
+        val (anchor, target) = buildTopRightAnchorAndTarget()
+        val engine = LiquidMenuMorphEngine(
+            targetCornerRadiusDp = 34f,
+            opensAbove = false,
+            anchorOriginXFraction = 0.85f,
+            density = density,
+            anchorBoundsInHost = anchor,
+            targetBoundsInHost = target,
+            startExpanded = false,
+        )
+
+        // Start droplet matches capsule width/height >= 40dp centered on anchor
+        val startRect = engine.startDropletRect()
+        assertEquals(anchor.width, startRect.width, 0.5f)
+        assertEquals(anchor.height, startRect.height, 0.5f)
+        assertEquals(anchor.center.x, startRect.center.x, 0.5f)
+        assertEquals(anchor.center.y, startRect.center.y, 0.5f)
+
+        engine.retarget(expanded = true)
+
+        // Frame 0 launch: full glass opacity & peak refraction boost (no 0->1 ghost ramp!)
+        val launchFrame = engine.currentFrame()
+        assertEquals(1f, launchFrame.panelAlpha, 1e-4f)
+        assertEquals(1f, launchFrame.opticsWeight, 1e-4f)
+        assertTrue(
+            "Launch edgeLensBoost should start at peak (> 1.5x), got ${launchFrame.edgeLensBoost}",
+            launchFrame.edgeLensBoost >= 1.50f,
+        )
+
+        // Early launch (~50ms, < 0.07s): plump overrounded egg, transient content blur, peak refraction
+        var earlyFrame = launchFrame
+        repeat(6) {
+            earlyFrame = engine.step(dt120Hz)
+        }
+        val expectedHalfMinDp = (minOf(earlyFrame.widthPx, earlyFrame.heightPx) * 0.5f) / density
+        assertTrue(
+            "Early droplet should stay overrounded near half-min-dim ($expectedHalfMinDp), got ${earlyFrame.cornerRadiusDp}",
+            earlyFrame.cornerRadiusDp >= expectedHalfMinDp - 2f,
+        )
+        assertTrue(
+            "Early launch should have transient internal content blur, got ${earlyFrame.contentBlurDp}",
+            earlyFrame.contentBlurDp > 1.0f,
+        )
+        assertTrue(
+            "Early launch should maintain peak edgeLensBoost (> 1.4x), got ${earlyFrame.edgeLensBoost}",
+            earlyFrame.edgeLensBoost > 1.4f,
+        )
+        assertTrue(
+            "Early launch should hide live trigger source",
+            earlyFrame.isTriggerHidden,
+        )
+        assertTrue(
+            "Downward open should produce positive downward kick translation",
+            earlyFrame.translationYDp > 0.3f,
+        )
+
+        // Mid-open (~280ms): physical bounds near resting target, corner tightening underway
+        var frameAt280ms = earlyFrame
+        repeat(28) {
+            frameAt280ms = engine.step(dt120Hz)
+        }
+        assertTrue(
+            "Live widthPx at 280ms should be near target (${target.width}), got ${frameAt280ms.widthPx}",
+            frameAt280ms.widthPx > target.width * 0.90f,
+        )
+        assertTrue(
+            "Live heightPx at 280ms should be near target (${target.height}), got ${frameAt280ms.heightPx}",
+            frameAt280ms.heightPx > target.height * 0.90f,
+        )
+        assertTrue(
+            "edgeLensBoost at 280ms should be settling down toward 1.0x (< ${earlyFrame.edgeLensBoost}), got ${frameAt280ms.edgeLensBoost}",
+            frameAt280ms.edgeLensBoost < earlyFrame.edgeLensBoost - 0.25f,
+        )
+
+        // Step until fully settled
+        var finalFrame = frameAt280ms
+        repeat(300) {
+            finalFrame = engine.step(dt120Hz)
+        }
+        assertTrue("Open morph must settle cleanly", finalFrame.isSettled)
+        assertFalse(finalFrame.isVisuallyCollapsed)
+        assertTrue(finalFrame.isTriggerHidden)
+        assertEquals(target.left, finalFrame.leftPx, 1f)
+        assertEquals(target.top, finalFrame.topPx, 1f)
+        assertEquals(target.width, finalFrame.widthPx, 1f)
+        assertEquals(target.height, finalFrame.heightPx, 1f)
+        assertEquals(34f, finalFrame.cornerRadiusDp, 0.25f)
+        assertEquals(1f, finalFrame.panelAlpha, 0.005f)
+        assertEquals(1f, finalFrame.contentAlpha, 0.005f)
+        assertEquals(0f, finalFrame.contentBlurDp, 0.01f)
+        assertEquals(1f, finalFrame.contentZoom, 0.005f)
+        assertEquals(1f, finalFrame.edgeLensBoost, 0.005f)
+        assertEquals(1f, finalFrame.opticsWeight, 0.005f)
+    }
+
+    @Test
+    fun closeContractsWidthAndHeightSymmetricallyIntoPlumpTriggerDroplet() {
+        val (anchor, target) = buildLowerRightOrbAnchorAndTarget()
+        val engine = LiquidMenuMorphEngine(
+            targetCornerRadiusDp = 34f,
+            opensAbove = true,
+            anchorOriginXFraction = 0.92f,
+            density = density,
+            anchorBoundsInHost = anchor,
+            targetBoundsInHost = target,
+            startExpanded = true,
+        )
+
+        val startDroplet = engine.startDropletRect()
+        // 36dp circular button is bumped to plump 40dp x 40dp orb centered on trigger
+        assertEquals(40f * density, startDroplet.width, 0.5f)
+        assertEquals(40f * density, startDroplet.height, 0.5f)
+        assertEquals(anchor.center.x, startDroplet.center.x, 0.5f)
+        assertEquals(anchor.center.y, startDroplet.center.y, 0.5f)
+
+        engine.retarget(expanded = false)
+
+        var collapsedAtMs = -1f
+        var sawPlumpMidClose = false
+        var sawLateFade = false
+        var frame = engine.currentFrame()
+
+        for (i in 1..240) {
+            frame = engine.step(dt120Hz)
+
+            val wProgress = ((frame.widthPx - startDroplet.width) / (target.width - startDroplet.width))
+                .coerceIn(0f, 1.2f)
+            val hProgress = ((frame.heightPx - startDroplet.height) / (target.height - startDroplet.height))
+                .coerceIn(0f, 1.2f)
+
+            // CRITICAL ANTI-REGRESSION ASSERTION:
+            // Close MUST contract width and height together symmetrically — NEVER squash width while
+            // keeping height at 90% like a skinny gray pillar!
+            assertTrue(
+                "Frame $i: widthProgress ($wProgress) and heightProgress ($hProgress) must contract together!",
+                abs(wProgress - hProgress) < 0.05f,
+            )
+
+            // During active mid-contraction (openProgress ~ 0.30..0.60):
+            // panelAlpha must stay 1f (no premature ghost dissolve!) and corners must re-round plumply.
+            if (frame.openProgress in 0.30f..0.60f) {
+                sawPlumpMidClose = true
+                assertEquals(
+                    "Panel must stay full opacity (1f) during mid-close contraction (openProgress=${frame.openProgress})",
+                    1f,
+                    frame.panelAlpha,
+                    0.01f,
+                )
+                assertTrue(
+                    "Mid-close corner radius should re-round above resting 34dp, got ${frame.cornerRadiusDp}",
+                    frame.cornerRadiusDp > 38f,
+                )
+            }
+
+            // Final 15% merge fade: panelAlpha smoothly tapers toward 0f as droplet lands on trigger
+            if (frame.openProgress in 0.03f..0.12f) {
+                sawLateFade = true
+                assertTrue(
+                    "Panel alpha should fade smoothly in final 15% (got ${frame.panelAlpha})",
+                    frame.panelAlpha in 0.05f..0.90f,
+                )
+            }
+
+            if (collapsedAtMs < 0f && frame.isVisuallyCollapsed) {
+                collapsedAtMs = i * dt120Hz * 1000f
+                // At collapse instant, physical rect must have converged right back to trigger droplet!
+                assertTrue(
+                    "Collapsed width (${frame.widthPx}) must be near trigger droplet (${startDroplet.width})",
+                    abs(frame.widthPx - startDroplet.width) < 12f * density,
+                )
+                assertTrue(
+                    "Collapsed height (${frame.heightPx}) must be near trigger droplet (${startDroplet.height})",
+                    abs(frame.heightPx - startDroplet.height) < 12f * density,
+                )
+                assertFalse("Collapsed frame must restore live trigger visibility", frame.isTriggerHidden)
+            }
+        }
+
+        assertTrue("Must observe full-opacity plump mid-close frames", sawPlumpMidClose)
+        assertTrue("Must observe final 15% merge fade", sawLateFade)
+        assertTrue("Close must reach visually collapsed state (collapsedAtMs=$collapsedAtMs)", collapsedAtMs > 0f)
+        assertTrue("Close should collapse promptly (< 450ms, was ${collapsedAtMs}ms)", collapsedAtMs < 450f)
+        assertTrue("Close morph must settle cleanly", frame.isSettled)
+        assertEquals(0f, frame.panelAlpha, 0.01f)
+    }
+
+    @Test
+    fun midFlightReversalPreservesC0AndC1Continuity() {
+        val (anchor, target) = buildTopRightAnchorAndTarget()
+        val engine = LiquidMenuMorphEngine(
+            density = density,
+            anchorBoundsInHost = anchor,
+            targetBoundsInHost = target,
+            startExpanded = false,
+        )
+        engine.retarget(expanded = true)
+
+        var beforeRetarget = engine.currentFrame()
+        repeat(10) {
+            beforeRetarget = engine.step(dt120Hz)
+        }
+        val velBefore = engine.heightVelocityPxPerSec()
+        assertTrue("Height velocity during opening must be positive, got $velBefore", velBefore > 100f)
+
+        // Reverse mid-flight to close
+        engine.retarget(expanded = false)
+        val immediatelyAfterRetarget = engine.currentFrame()
+        val velAfter = engine.heightVelocityPxPerSec()
+
+        // Exact C0 (position/size) and C1 (velocity) preservation at retarget instant
+        assertEquals(beforeRetarget.widthPx, immediatelyAfterRetarget.widthPx, 1e-3f)
+        assertEquals(beforeRetarget.heightPx, immediatelyAfterRetarget.heightPx, 1e-3f)
+        assertEquals(beforeRetarget.cornerRadiusDp, immediatelyAfterRetarget.cornerRadiusDp, 1e-3f)
+        assertEquals(velBefore, velAfter, 1e-3f)
+
+        // Single 120Hz step after reversal moves smoothly without discontinuity
+        val nextStep = engine.step(dt120Hz)
+        assertTrue(
+            "Single 120Hz step after reversal should have smooth height delta",
+            abs(nextStep.scaleY - beforeRetarget.scaleY) < 0.08f,
+        )
+
+        // Reverse AGAIN back to open mid-collapse and confirm clean settle at target
+        repeat(6) { engine.step(dt120Hz) }
+        engine.retarget(expanded = true)
+        var finalFrame = engine.currentFrame()
+        repeat(320) { finalFrame = engine.step(dt120Hz) }
+        assertTrue(finalFrame.isSettled)
+        assertEquals(target.width, finalFrame.widthPx, 1f)
+        assertEquals(target.height, finalFrame.heightPx, 1f)
+    }
+
+    @Test
+    fun jellyTimeScaleStretchesPhysicalMorphProportionally() {
+        val (anchor, target) = buildTopRightAnchorAndTarget()
+        val normalEngine = LiquidMenuMorphEngine(
+            density = density,
+            anchorBoundsInHost = anchor,
+            targetBoundsInHost = target,
+            startExpanded = false,
+        )
+        val slowEngine = LiquidMenuMorphEngine(
+            density = density,
+            anchorBoundsInHost = anchor,
+            targetBoundsInHost = target,
+            startExpanded = false,
+        )
+
+        normalEngine.retarget(expanded = true)
+        slowEngine.retarget(expanded = true)
+
+        var normalFrame = normalEngine.currentFrame()
+        repeat(12) { normalFrame = normalEngine.step(dt120Hz, timeScale = 1.0f) }
+
+        var slowFrame = slowEngine.currentFrame()
+        repeat(24) { slowFrame = slowEngine.step(dt120Hz, timeScale = 0.5f) }
+
+        assertEquals(normalFrame.widthPx, slowFrame.widthPx, 2f)
+        assertEquals(normalFrame.heightPx, slowFrame.heightPx, 2f)
+        assertEquals(normalFrame.cornerRadiusDp, slowFrame.cornerRadiusDp, 0.5f)
+        assertEquals(normalFrame.contentProgress, slowFrame.contentProgress, 0.01f)
+        assertEquals(normalFrame.edgeLensBoost, slowFrame.edgeLensBoost, 0.01f)
+    }
+
+    @Test
+    fun analyticalSpringChannelConvergesAcrossAllDampingRegimes() {
+        val specs = listOf(
+            LiquidMenuSpringSpec(dampingRatio = 0.50f, responseSeconds = 0.25f), // underdamped
+            LiquidMenuSpringSpec(dampingRatio = 1.00f, responseSeconds = 0.25f), // critically damped
+            LiquidMenuSpringSpec(dampingRatio = 1.40f, responseSeconds = 0.25f), // overdamped
+        )
+
+        for (spec in specs) {
+            val channel = LiquidMenuSpringChannel(initialValue = 0f, initialSpec = spec)
+            channel.retarget(1f, spec)
+            repeat(360) { channel.step(dt120Hz) }
+            assertTrue("Spec $spec failed to settle (v=${channel.value}, vel=${channel.velocity})", channel.isSettled)
+            assertEquals(1f, channel.value, 0.002f)
+        }
+    }
+
+    @Test
+    fun resetCollapsedAndDirectionSwitchLaunchesFromNewTriggerBounds() {
+        val (lowerAnchor, lowerTarget) = buildLowerRightOrbAnchorAndTarget()
+        val (upperAnchor, upperTarget) = buildTopRightAnchorAndTarget()
+
+        val engine = LiquidMenuMorphEngine(
+            targetCornerRadiusDp = 34f,
+            opensAbove = true,
+            anchorOriginXFraction = 0.90f,
+            density = density,
+            anchorBoundsInHost = lowerAnchor,
+            targetBoundsInHost = lowerTarget,
+            startExpanded = false,
+        )
+
+        // Open Menu 1 (opensAbove = true -> upward negative kick), then collapse and unmount reset
+        engine.retarget(expanded = true)
+        repeat(6) { engine.step(dt120Hz) }
+        assertTrue("Menu 1 opening upward must have negative kickY", engine.currentFrame().translationYDp < 0f)
+
+        engine.retarget(expanded = false)
+        repeat(180) { engine.step(dt120Hz) }
+        engine.resetCollapsed()
+
+        val collapsed = engine.currentFrame()
+        assertEquals(0f, collapsed.panelAlpha, 1e-4f)
+        assertEquals(0f, collapsed.contentAlpha, 1e-4f)
+        assertEquals(0f, collapsed.translationYDp, 1e-4f)
+
+        // Switch to Menu 2 (top-right capsule, opensAbove = false) while collapsed
+        engine.updateGeometry(
+            targetBoundsInHost = upperTarget,
+            anchorBoundsInHost = upperAnchor,
+            targetCornerRadiusDp = 34f,
+            opensAbove = false,
+            anchorOriginXFraction = 0.85f,
+            density = density,
+        )
+        val snappedStart = engine.currentFrame()
+        assertEquals(upperAnchor.width, snappedStart.widthPx, 1f)
+        assertEquals(upperAnchor.height, snappedStart.heightPx, 1f)
+        assertEquals(upperAnchor.top, snappedStart.topPx, 1f)
+
+        engine.retarget(expanded = true)
+        val firstFrames = (1..5).map { engine.step(dt120Hz) }
+        assertTrue(
+            "Menu 2 opening downward after reset must immediately kick downward (> 0)",
+            firstFrames.last().translationYDp > 0.3f,
+        )
+    }
+
+    @Test
+    fun fasterJellyBloomReachesTargetSnappilyWithElasticOvershootAndSettlesCleanly() {
+        assertTrue(
+            "EjectSpring response should be tightened below 0.30s for crisp bloom, got ${LiquidMenuSpringSpec.EjectSpring.responseSeconds}",
+            LiquidMenuSpringSpec.EjectSpring.responseSeconds <= 0.28f,
+        )
+        assertTrue(
+            "EjectSpring stiffness should be >= 500 for snappy jelly launch, got ${LiquidMenuSpringSpec.EjectSpring.stiffness}",
+            LiquidMenuSpringSpec.EjectSpring.stiffness >= 500f,
+        )
+
+        val (anchor, target) = buildTopRightAnchorAndTarget()
+        val engine = LiquidMenuMorphEngine(
+            targetCornerRadiusDp = 34f,
+            opensAbove = false,
+            anchorOriginXFraction = 0.85f,
+            density = density,
+            anchorBoundsInHost = anchor,
+            targetBoundsInHost = target,
+            startExpanded = false,
+        )
+        engine.retarget(expanded = true)
+
+        var maxWidthRatio = 0f
+        var maxHeightRatio = 0f
+        var frameAt180ms = engine.currentFrame()
+
+        for (step in 1..48) { // 400ms @ 120Hz
+            val frame = engine.step(dt120Hz)
+            maxWidthRatio = maxOf(maxWidthRatio, frame.widthPx / target.width)
+            maxHeightRatio = maxOf(maxHeightRatio, frame.heightPx / target.height)
+            if (step == 22) { // ~183ms
+                frameAt180ms = frame
+            }
+        }
+
+        assertTrue(
+            "Faster jelly bloom should reach >= 95% target width by ~183ms, got ${frameAt180ms.widthPx / target.width}",
+            frameAt180ms.widthPx >= target.width * 0.95f,
+        )
+        assertTrue(
+            "Faster jelly bloom should reach >= 95% target height by ~183ms, got ${frameAt180ms.heightPx / target.height}",
+            frameAt180ms.heightPx >= target.height * 0.95f,
+        )
+        assertTrue(
+            "Underdamped jelly bloom should exhibit subtle elastic overshoot (> 1.01x), got w=$maxWidthRatio h=$maxHeightRatio",
+            maxWidthRatio > 1.01f && maxHeightRatio > 1.01f,
+        )
+    }
+
+    @Test
+    fun wideAnchorSuchAsTitleArtistPillLaunchesFromPlumpCompactDroplet() {
+        // Now Playing title/artist block (250dp wide) anchoring a 224dp x 132dp Go-To popover above
+        val wideAnchor = Rect(
+            left = 24f * density,
+            top = 520f * density,
+            right = 274f * density,
+            bottom = 568f * density,
+        )
+        val target = Rect(
+            left = 24f * density,
+            top = 380f * density,
+            right = 248f * density,
+            bottom = 512f * density,
+        )
+        val engine = LiquidMenuMorphEngine(
+            targetCornerRadiusDp = 28f,
+            opensAbove = true,
+            anchorOriginXFraction = 0.25f,
+            density = density,
+            anchorBoundsInHost = wideAnchor,
+            targetBoundsInHost = target,
+            startExpanded = false,
+        )
+
+        val droplet = engine.startDropletRect()
+        assertTrue(
+            "Wide anchor start droplet should be narrower than panel width for 2D jelly bloom (got ${droplet.width} vs ${target.width})",
+            droplet.width < target.width * 0.65f,
+        )
+        assertEquals(
+            "Left-aligned wide anchor droplet should anchor flush to target left edge",
+            target.left,
+            droplet.left,
+            1f,
+        )
+        assertEquals(wideAnchor.center.y, droplet.center.y, 1f)
+    }
+}

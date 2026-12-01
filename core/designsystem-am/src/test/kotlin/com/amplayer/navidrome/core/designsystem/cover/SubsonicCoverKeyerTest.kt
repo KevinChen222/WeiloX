@@ -1,0 +1,70 @@
+package com.amplayer.navidrome.core.designsystem.cover
+
+import com.amplayer.navidrome.core.model.ServerId
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class SubsonicCoverKeyerTest {
+
+    @Test
+    fun `cacheKey format is deterministic regardless of dynamic auth salt or token`() {
+        val server = ServerId("srv-nas-1")
+        val first = SubsonicCoverRequest(serverId = server, coverArtId = "al-1001", tier = CoverArtTier.GRID_400)
+        val second = SubsonicCoverRequest(serverId = server, coverArtId = "al-1001", tier = CoverArtTier.GRID_400)
+
+        val firstKey = SubsonicCoverKeyer.cacheKey(first)
+        val secondKey = SubsonicCoverKeyer.cacheKey(second)
+
+        assertEquals("cover:srv-nas-1:al-1001:400", firstKey)
+        assertEquals(firstKey, secondKey)
+        assertEquals(firstKey, first.stableCacheKey)
+        assertFalse(firstKey.contains("salt"))
+        assertFalse(firstKey.contains("token"))
+        assertFalse(firstKey.contains("apiKey"))
+    }
+
+    @Test
+    fun `cacheKey isolates serverId, coverArtId, and size tier`() {
+        val srvA = ServerId("srv-a")
+        val srvB = ServerId("srv-b")
+
+        val keyA240 = SubsonicCoverKeyer.cacheKey(SubsonicCoverRequest(srvA, "al-1", CoverArtTier.THUMBNAIL_240))
+        val keyA400 = SubsonicCoverKeyer.cacheKey(SubsonicCoverRequest(srvA, "al-1", CoverArtTier.GRID_400))
+        val keyA640 = SubsonicCoverKeyer.cacheKey(SubsonicCoverRequest(srvA, "al-1", CoverArtTier.DETAIL_640))
+        val keyA64 = SubsonicCoverKeyer.cacheKey(SubsonicCoverRequest(srvA, "al-1", CoverArtTier.AMBIENT_64))
+        val keyB400 = SubsonicCoverKeyer.cacheKey(SubsonicCoverRequest(srvB, "al-1", CoverArtTier.GRID_400))
+        val keyOtherArt = SubsonicCoverKeyer.cacheKey(SubsonicCoverRequest(srvA, "al-2", CoverArtTier.GRID_400))
+
+        assertEquals("cover:srv-a:al-1:240", keyA240)
+        assertEquals("cover:srv-a:al-1:400", keyA400)
+        assertEquals("cover:srv-a:al-1:640", keyA640)
+        assertEquals("cover:srv-a:al-1:64", keyA64)
+        assertNotEquals(keyA400, keyB400)
+        assertNotEquals(keyA400, keyOtherArt)
+        assertNotEquals(keyA240, keyA400)
+        assertNotEquals(keyA400, keyA640)
+        assertNotEquals(keyA640, keyA64)
+    }
+
+    @Test
+    fun `cover tiers enforce expected size and hardware bitmap policy`() {
+        assertEquals(240, CoverArtTier.THUMBNAIL_240.sizePx)
+        assertTrue(CoverArtTier.THUMBNAIL_240.preferRgb565)
+        assertTrue(CoverArtTier.THUMBNAIL_240.allowHardware)
+
+        assertEquals(400, CoverArtTier.GRID_400.sizePx)
+        assertFalse(CoverArtTier.GRID_400.preferRgb565)
+        assertTrue(CoverArtTier.GRID_400.allowHardware)
+
+        assertEquals(640, CoverArtTier.DETAIL_640.sizePx)
+        assertFalse(CoverArtTier.DETAIL_640.preferRgb565)
+        assertTrue(CoverArtTier.DETAIL_640.allowHardware)
+
+        assertEquals(64, CoverArtTier.AMBIENT_64.sizePx)
+        assertFalse(CoverArtTier.AMBIENT_64.preferRgb565)
+        assertFalse(CoverArtTier.AMBIENT_64.allowHardware)
+    }
+}

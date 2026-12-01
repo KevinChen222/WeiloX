@@ -1,0 +1,27 @@
+plugins {
+    id("amplayer.android.library")
+    id("amplayer.android.library.compose")
+    id("amplayer.android.hilt")
+}
+
+android {
+    namespace = "com.amplayer.navidrome.core.designsystem"
+}
+
+dependencies {
+    api(projects.core.model)
+    api(projects.core.liquidglass)
+    implementation(projects.core.subsonic)
+    api(libs.androidx.compose.ui)
+    api(libs.androidx.compose.ui.graphics)
+    api(libs.androidx.compose.foundation)
+    api(libs.androidx.lifecycle.runtime.compose)
+    api(libs.kotlinx.collections.immutable)
+    api(libs.kyant.capsule)
+    api(libs.coil.compose)
+    implementation(libs.androidx.compose.material3)
+    implementation(libs.coil.network.okhttp)
+    implementation(libs.okhttp)
+
+    testImplementation(libs.junit)
+}

@@ -1,0 +1,63 @@
+package com.amplayer.navidrome
+
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToKey
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+
+@RunWith(AndroidJUnit4::class)
+class M0LaunchAndLicensesUiTest {
+
+    @get:Rule
+    val composeRule = createAndroidComposeRule<MainActivity>()
+
+    @Test
+    fun freshLaunchDisplaysMinimalNavidromeOnboarding() {
+        composeRule.onNodeWithTag("onboarding_server_screen").assertIsDisplayed()
+        composeRule.onNodeWithText("欢迎使用 WeiloX").assertIsDisplayed()
+        composeRule.onNodeWithTag("server_url_input").assertIsDisplayed()
+    }
+
+    @Test
+    fun openSourceLicensesScreenLoadsAboutLibrariesEntries() {
+        composeRule.onNodeWithTag("onboarding_server_screen").performScrollToKey("onboarding_footer")
+        composeRule.onNodeWithTag("open_licenses_button").performClick()
+
+        composeRule.onNodeWithText("开源许可与致谢").assertIsDisplayed()
+        composeRule.onNodeWithText("GPL-3.0-or-later").assertIsDisplayed()
+        composeRule.onNodeWithTag("about_libraries_list").assertIsDisplayed()
+
+        // produceLibraries(R.raw.aboutlibraries) parses generated JSON asynchronously
+        composeRule.waitUntil(timeoutMillis = 10_000L) {
+            composeRule
+                .onAllNodesWithText("Apache", substring = true)
+                .fetchSemanticsNodes()
+                .isNotEmpty()
+        }
+
+        composeRule.onNodeWithText("‹ 返回").performClick()
+        composeRule.onNodeWithTag("onboarding_server_screen").assertIsDisplayed()
+    }
+
+    @Test
+    fun debugPerfHudExistsAndTogglesExpandCollapse() {
+        composeRule.onNodeWithTag("debug_perf_hud").assertIsDisplayed()
+
+        // Tap collapsed pill to expand HUD details
+        composeRule.onNodeWithTag("debug_perf_hud").performClick()
+        composeRule.onNodeWithText("PERF HUD · 120Hz (8.33ms)").assertIsDisplayed()
+        composeRule.onNodeWithText("RESET").assertIsDisplayed()
+
+        // Tap header text inside HUD container (avoiding RESET button) to collapse back
+        composeRule.onNodeWithText("PERF HUD · 120Hz (8.33ms)").performClick()
+        composeRule.onNodeWithText("PERF HUD · 120Hz (8.33ms)").assertDoesNotExist()
+        composeRule.onNodeWithTag("debug_perf_hud").assertIsDisplayed()
+    }
+}

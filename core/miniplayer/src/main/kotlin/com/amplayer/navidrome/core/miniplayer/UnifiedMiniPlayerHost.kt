@@ -1,0 +1,869 @@
+package com.amplayer.navidrome.core.miniplayer
+
+import android.os.Build
+import android.view.RoundedCorner
+import androidx.activity.compose.PredictiveBackHandler
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CornerBasedShape
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.RoundRect
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.Outline
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.drawOutline
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp as lerpColor
+import androidx.compose.ui.graphics.vector.rememberVectorPainter
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.util.VelocityTracker
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.dp
+import coil3.compose.AsyncImage
+import com.amplayer.navidrome.core.designsystem.components.AmIcons
+import com.amplayer.navidrome.core.designsystem.cover.CoverArtTier
+import com.amplayer.navidrome.core.designsystem.cover.SubsonicCoverRequest
+import com.amplayer.navidrome.core.designsystem.cover.toCoilImageRequest
+import com.amplayer.navidrome.core.designsystem.motion.AmJellyPhysics
+import com.amplayer.navidrome.core.designsystem.theme.AmShapes
+import com.amplayer.navidrome.core.designsystem.theme.AmTheme
+import com.amplayer.navidrome.core.designsystem.theme.ArtworkPalette
+import com.amplayer.navidrome.core.liquidglass.optics.LiquidBackdrop
+import com.amplayer.navidrome.core.liquidglass.optics.LiquidBackdropEffects
+import com.amplayer.navidrome.core.liquidglass.optics.LiquidBackdropHighlight
+import com.amplayer.navidrome.core.liquidglass.optics.LocalLiquidBackdrop
+import com.amplayer.navidrome.core.liquidglass.optics.liquidBackdropSurface
+import com.amplayer.navidrome.core.liquidglass.tokens.LocalBottomBarBlurRadiusDp
+import com.amplayer.navidrome.core.liquidglass.tokens.LocalLiquidGlassEnvironment
+import com.amplayer.navidrome.core.liquidglass.tokens.LocalLiquidGlassPalette
+import com.amplayer.navidrome.core.liquidglass.tuning.BottomBarBlurDefaults
+import com.amplayer.navidrome.core.liquidglass.tuning.LocalLiquidGlassTuning
+import com.kyant.capsule.ContinuousRoundedRectangle
+import kotlin.coroutines.cancellation.CancellationException
+import kotlin.math.roundToInt
+
+/**
+ * Hardware analytic rounded-rectangle clip defined in overlay pixel coordinates so the
+ * identity-transform content host clips cleanly to the expanding/collapsing vessel via HWUI's
+ * zero-allocation `Outline.Rounded` fast path (avoiding per-frame `Path` allocations and full-screen
+ * stencil masks that caused second-half expand jitter and GPU heat).
+ */
+@Immutable
+private class DynamicMorphContainerShape(
+    private val rect: Rect,
+    private val cornerRadiusPx: Float,
+) : Shape {
+    override fun createOutline(
+        size: Size,
+        layoutDirection: LayoutDirection,
+        density: Density,
+    ): Outline {
+        val w = rect.width.coerceAtLeast(1f)
+        val h = rect.height.coerceAtLeast(1f)
+        val maxR = minOf(w, h) * 0.5f
+        val r = cornerRadiusPx.coerceIn(0f, maxR)
+        return if (r <= 0.5f) {
+            Outline.Rectangle(
+                Rect(
+                    left = rect.left,
+                    top = rect.top,
+                    right = rect.left + w,
+                    bottom = rect.top + h,
+                ),
+            )
+        } else {
+            Outline.Rounded(
+                RoundRect(
+                    left = rect.left,
+                    top = rect.top,
+                    right = rect.left + w,
+                    bottom = rect.top + h,
+                    cornerRadius = CornerRadius(r, r),
+                ),
+            )
+        }
+    }
+}
+
+private class MorphFrameMemo {
+    private var lastRawProgress: Float = Float.NaN
+    private var lastDirection: MiniPlayerMorphDirection? = null
+    private var lastIsDragging: Boolean = false
+    private var lastLatched: Boolean = false
+    private var lastMiniRect: Rect? = null
+    private var lastTargetRect: Rect? = null
+    private var lastFullRect: Rect? = null
+    private var lastFrame: MiniPlayerMorphFrame? = null
+
+    fun getOrCompute(
+        rawProgress: Float,
+        direction: MiniPlayerMorphDirection,
+        isDragging: Boolean,
+        latched: Boolean,
+        miniRect: Rect,
+        targetRect: Rect,
+        fullRect: Rect,
+        compute: () -> MiniPlayerMorphFrame,
+    ): MiniPlayerMorphFrame {
+        val cached = lastFrame
+        if (
+            cached != null &&
+            rawProgress == lastRawProgress &&
+            direction == lastDirection &&
+            isDragging == lastIsDragging &&
+            latched == lastLatched &&
+            miniRect == lastMiniRect &&
+            targetRect == lastTargetRect &&
+            fullRect == lastFullRect
+        ) {
+            return cached
+        }
+        val computed = compute()
+        lastRawProgress = rawProgress
+        lastDirection = direction
+        lastIsDragging = isDragging
+        lastLatched = latched
+        lastMiniRect = miniRect
+        lastTargetRect = targetRect
+        lastFullRect = fullRect
+        lastFrame = computed
+        return computed
+    }
+}
+
+/**
+ * Standalone **Unified Single-Container MiniPlayer <-> Now Playing Morph Host**.
+ *
+ * Key engineering invariants:
+ * - **Zero post-expand Hero shake**: Never applies `scaleX/scaleY` or translation to the container
+ *   wrapping [content] (`NowPlayingFullScreen` / HeroArtwork); outer boundary jelly deformation
+ *   (`frame.containerJelly`) is consumed exclusively by the sibling optical glass vessel.
+ * - **100% pixel-identical Liquid Glass & border handoff**: The sibling glass vessel uses a
+ *   dynamically placed local G2 `ContinuousRoundedRectangle` / `AmShapes.Pill` supporting live
+ *   `vibrancy + blur(LocalBottomBarBlurRadiusDp) + lens(12dp*w, 22dp*w) + Highlight(0.65dp, 45°)` matching
+ *   [MiniPlayerBar], and hides atomically with `hideRestingMiniPlayer = false` (zero double-glass
+ *   overlap flash).
+ * - **100% regular & compact chrome parity**: Renders the exact shared [MiniPlayerChromeContent]
+ *   tree with real-time [compactMode], [MiniPlayerUiData.isBuffering], and [MiniPlayerUiData.hasNext].
+ * - **Zero first-frame artwork cutout**: Paints hot-cached `THUMBNAIL_240` synchronously beneath
+ *   `DETAIL_640` (`crossfade = 0`) with G2 curvature and scale-compensated `1.dp` border.
+ */
+@Composable
+fun UnifiedMiniPlayerHost(
+    sheetState: MiniPlayerSheetState,
+    enabled: Boolean,
+    sharedCoverRequest: SubsonicCoverRequest?,
+    sharedCoverTitle: String?,
+    miniPlayerArtworkBounds: Rect?,
+    heroArtworkBounds: Rect?,
+    isPlaying: Boolean = true,
+    compactArtworkBounds: Rect? = null,
+    useCompactArtworkAnchor: Boolean = false,
+    interceptBackForSubView: Boolean = false,
+    miniContainerBounds: Rect? = null,
+    miniPlayerArtist: String? = null,
+    ambientPalette: ArtworkPalette? = null,
+    backdrop: LiquidBackdrop? = LocalLiquidBackdrop.current,
+    miniPlayerData: MiniPlayerUiData? = null,
+    compactMode: Boolean = false,
+    modifier: Modifier = Modifier,
+    content: @Composable (expandProgress: () -> Float, isExpanded: Boolean) -> Unit,
+) {
+    val context = LocalContext.current
+    val density = LocalDensity.current
+    val view = LocalView.current
+    val colors = AmTheme.colors
+    val dynamicGlassPalette = LocalLiquidGlassPalette.current
+    val glassEnv = LocalLiquidGlassEnvironment.current
+    val optics = LocalLiquidGlassTuning.current.optics
+    val settleVelocityPx = with(density) {
+        MiniPlayerMorphEngine.SETTLE_VELOCITY_THRESHOLD_DP.dp.toPx()
+    }
+    val screenCornerRadiusPx = remember(view, density) {
+        val fallbackPx = with(density) { 36.dp.toPx() }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val insets = view.rootWindowInsets
+            val detected = listOf(
+                RoundedCorner.POSITION_TOP_LEFT,
+                RoundedCorner.POSITION_TOP_RIGHT,
+                RoundedCorner.POSITION_BOTTOM_LEFT,
+                RoundedCorner.POSITION_BOTTOM_RIGHT,
+            ).mapNotNull { insets?.getRoundedCorner(it)?.radius }.maxOrNull()?.toFloat()
+            if (detected != null && detected > 0f) detected else fallbackPx
+        } else {
+            fallbackPx
+        }
+    }
+
+    PredictiveBackHandler(
+        enabled = enabled && sheetState.isExpanded && !interceptBackForSubView,
+    ) { progressFlow ->
+        sheetState.beginInteractiveDrag(fromExpanded = true)
+        try {
+            progressFlow.collect { backEvent ->
+                val targetProgress = (1f - backEvent.progress * 0.52f).coerceIn(0f, 1f)
+                sheetState.snapProgress(targetProgress)
+            }
+            sheetState.collapse()
+        } catch (_: CancellationException) {
+            sheetState.expand()
+        }
+    }
+
+    if (!enabled || !sheetState.isVisible) {
+        return
+    }
+
+    val resolvedMiniData = miniPlayerData ?: MiniPlayerUiData(
+        title = sharedCoverTitle.orEmpty(),
+        artist = miniPlayerArtist.orEmpty(),
+        coverRequest = sharedCoverRequest,
+        isPlaying = isPlaying,
+        isBuffering = false,
+        hasNext = true,
+    )
+
+    val effectiveCoverRequest = sharedCoverRequest ?: resolvedMiniData.coverRequest
+    // Hot-cached THUMBNAIL_240 request matching MiniPlayerBar identically for synchronous frame-0 paint.
+    val thumbFallbackRequest = remember(context, effectiveCoverRequest) {
+        MiniPlayerMorphEngine.resolveMiniPlayerCoverRequest(effectiveCoverRequest)
+            ?.toCoilImageRequest(context = context, crossfadeMillis = 0)
+    }
+    val sharedDetailRequest = remember(context, effectiveCoverRequest) {
+        effectiveCoverRequest?.let { req ->
+            val lowResKey = SubsonicCoverRequest(
+                serverId = req.serverId,
+                coverArtId = req.coverArtId,
+                tier = CoverArtTier.THUMBNAIL_240,
+            ).stableCacheKey
+            req.toCoilImageRequest(context = context, crossfadeMillis = 0)
+                .newBuilder()
+                .placeholderMemoryCacheKey(lowResKey)
+                .build()
+        }
+    }
+
+    var overlayOriginInRoot by remember { mutableStateOf(Offset.Zero) }
+
+    BoxWithConstraints(
+        modifier = modifier
+            .fillMaxSize()
+            .onGloballyPositioned { coords ->
+                overlayOriginInRoot = coords.positionInRoot()
+            },
+    ) {
+        val fullWidthPx = with(density) { maxWidth.toPx().coerceAtLeast(1f) }
+        val fullHeightPx = with(density) { maxHeight.toPx().coerceAtLeast(1f) }
+        val fullRect = Rect(0f, 0f, fullWidthPx, fullHeightPx)
+
+        val defaultMiniHeightPx = with(density) {
+            (if (compactMode) MiniPlayerChromeSpec.COMPACT_BAR_HEIGHT_DP.dp else AmTheme.spacing.miniPlayerHeight).toPx()
+        }
+        val defaultMiniHorizMarginPx = with(density) { 16.dp.toPx() }
+        val defaultMiniBottomMarginPx = with(density) {
+            if (compactMode) 10.dp.toPx() else (AmTheme.spacing.tabBarHeight + AmTheme.spacing.bottomChromeGap + 10.dp).toPx()
+        }
+        val defaultMiniContainerRect = Rect(
+            left = defaultMiniHorizMarginPx,
+            top = (fullHeightPx - defaultMiniBottomMarginPx - defaultMiniHeightPx).coerceAtLeast(0f),
+            right = (fullWidthPx - defaultMiniHorizMarginPx).coerceAtLeast(defaultMiniHorizMarginPx + 1f),
+            bottom = (fullHeightPx - defaultMiniBottomMarginPx).coerceAtLeast(defaultMiniHeightPx),
+        )
+        val resolvedMiniContainerRect = miniContainerBounds?.let { b ->
+            Rect(
+                left = b.left - overlayOriginInRoot.x,
+                top = b.top - overlayOriginInRoot.y,
+                right = b.right - overlayOriginInRoot.x,
+                bottom = b.bottom - overlayOriginInRoot.y,
+            )
+        } ?: defaultMiniContainerRect
+
+        val defaultMiniArtSizePx = with(density) { MiniPlayerChromeSpec.ARTWORK_SIZE_DP.dp.toPx() }
+        val defaultMiniStartPadPx = with(density) { MiniPlayerChromeSpec.HORIZONTAL_START_PADDING_DP.dp.toPx() }
+        val resolvedMiniArtRect = miniPlayerArtworkBounds?.let { b ->
+            Rect(
+                left = b.left - overlayOriginInRoot.x,
+                top = b.top - overlayOriginInRoot.y,
+                right = b.right - overlayOriginInRoot.x,
+                bottom = b.bottom - overlayOriginInRoot.y,
+            )
+        } ?: Rect(
+            left = resolvedMiniContainerRect.left + defaultMiniStartPadPx,
+            top = resolvedMiniContainerRect.center.y - defaultMiniArtSizePx * 0.5f,
+            right = resolvedMiniContainerRect.left + defaultMiniStartPadPx + defaultMiniArtSizePx,
+            bottom = resolvedMiniContainerRect.center.y + defaultMiniArtSizePx * 0.5f,
+        )
+
+        val defaultHeroSizePx = with(density) {
+            (maxWidth - 64.dp).coerceIn(220.dp, 356.dp).toPx()
+        }
+        val defaultHeroTopPx = with(density) { 112.dp.toPx() }
+        val resolvedHeroRect = heroArtworkBounds?.let { b ->
+            Rect(
+                left = b.left - overlayOriginInRoot.x,
+                top = b.top - overlayOriginInRoot.y,
+                right = b.right - overlayOriginInRoot.x,
+                bottom = b.bottom - overlayOriginInRoot.y,
+            )
+        } ?: Rect(
+            left = (fullWidthPx - defaultHeroSizePx) * 0.5f,
+            top = defaultHeroTopPx,
+            right = (fullWidthPx + defaultHeroSizePx) * 0.5f,
+            bottom = defaultHeroTopPx + defaultHeroSizePx,
+        )
+
+        val resolvedCompactRect = compactArtworkBounds?.let { b ->
+            Rect(
+                left = b.left - overlayOriginInRoot.x,
+                top = b.top - overlayOriginInRoot.y,
+                right = b.right - overlayOriginInRoot.x,
+                bottom = b.bottom - overlayOriginInRoot.y,
+            )
+        }
+
+        val activeTarget = MiniPlayerMorphEngine.resolveSharedArtworkTarget(
+            useCompactArtworkAnchor = useCompactArtworkAnchor,
+            compactArtworkBounds = resolvedCompactRect,
+            resolvedHeroRect = resolvedHeroRect,
+            isPlaying = resolvedMiniData.isPlaying,
+        )
+        val effectiveTargetRect = activeTarget?.rect ?: resolvedHeroRect
+        val effectiveTargetScale = activeTarget?.settledScale ?: if (resolvedMiniData.isPlaying) 1f else 0.78f
+        val effectiveTargetCornerDp = activeTarget?.settledVisualCornerDp ?: (12f * effectiveTargetScale)
+        val miniCornerRadiusPx = (resolvedMiniContainerRect.height * 0.5f)
+            .coerceAtLeast(1f)
+
+        val frameMemo = remember { MorphFrameMemo() }
+        fun currentFrame(): MiniPlayerMorphFrame = frameMemo.getOrCompute(
+            rawProgress = sheetState.progress,
+            direction = sheetState.morphDirection,
+            isDragging = sheetState.isDragging,
+            latched = sheetState.expandedHandoffLatched,
+            miniRect = resolvedMiniContainerRect,
+            targetRect = effectiveTargetRect,
+            fullRect = fullRect,
+        ) {
+            MiniPlayerMorphEngine.computeFrame(
+                rawProgress = sheetState.progress,
+                horizontalProgress = sheetState.horizontalProgress,
+                direction = sheetState.morphDirection,
+                miniContainerRect = resolvedMiniContainerRect,
+                miniArtworkRect = resolvedMiniArtRect,
+                fullContainerRect = fullRect,
+                targetArtworkRect = effectiveTargetRect,
+                miniCornerRadiusPx = miniCornerRadiusPx,
+                screenCornerRadiusPx = screenCornerRadiusPx,
+                targetArtworkScale = effectiveTargetScale,
+                targetArtworkCornerDp = effectiveTargetCornerDp,
+                densityPxPerDp = density.density,
+                isDragging = sheetState.isDragging,
+                useCompactArtworkAnchor = useCompactArtworkAnchor,
+                expandedHandoffLatched = sheetState.expandedHandoffLatched,
+            )
+        }
+
+        fun resolveVesselShape(frame: MiniPlayerMorphFrame): CornerBasedShape {
+            val maxR = (minOf(frame.containerRect.width, frame.containerRect.height) * 0.5f)
+                .coerceAtLeast(0f)
+            val crPx = frame.containerCornerRadiusPx.coerceIn(0f, maxR)
+            return if (maxR > 1f && crPx >= maxR - 0.5f) {
+                AmShapes.Pill
+            } else if (sheetState.progress > 0.08f) {
+                // Analytic HWUI rounded shape during mid-flight eliminates per-frame G2 Path churn.
+                RoundedCornerShape(with(density) { crPx.toDp() })
+            } else {
+                ContinuousRoundedRectangle(with(density) { crPx.toDp() })
+            }
+        }
+
+        // Match MiniPlayerBar's exact resting Liquid Glass tokens on both hardware backdrop
+        // (API 33+) and fallback (API 29-32 / no-backdrop) pipelines. Layer 3 crossfades the real
+        // Now Playing FluidArtworkBackground directly over this resting glass vessel via
+        // frame.fullBackgroundAlpha (1f -> 0f), guaranteeing a C2-smooth convex color blend with
+        // zero fake intermediate gradient detour and zero mid-collapse backdrop/blur/vibrancy pop.
+        val restingGlassTokens = remember(
+            dynamicGlassPalette,
+            colors.isDark,
+            colors.glassTintBar,
+            colors.glassBorderHighlight,
+            glassEnv.defaultSurfaceTint,
+        ) {
+            MiniPlayerMorphEngine.resolveRestingGlassTokens(
+                dynamicPalette = dynamicGlassPalette,
+                isDarkSurface = colors.isDark,
+                glassTintBar = colors.glassTintBar,
+                glassBorderHighlight = colors.glassBorderHighlight,
+                defaultSurfaceTint = glassEnv.defaultSurfaceTint,
+            )
+        }
+        val miniArtBorderColor = colors.artworkBorder
+        val heroArtBorderColor = Color.White.copy(alpha = 0.14f)
+
+        // Layer 1: Backdrop dim scrim behind the expanding unified vessel
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    val activeOwner = sheetState.hideRestingMiniPlayer || sheetState.isDragging
+                    alpha = if (activeOwner) currentFrame().scrimAlpha else 0f
+                }
+                .background(Color.Black),
+        )
+
+        // Layer 2: Dedicated local G2 Liquid Glass Morph Vessel (supports live lens() + Highlight
+        // matching MiniPlayerBar identically at p = 0 and consumes frame.containerJelly without
+        // ever scaling or translating HeroArtwork's coordinate space!).
+        val bottomBarBlurRadiusDp = LocalBottomBarBlurRadiusDp.current
+        val morphBlurDp = BottomBarBlurDefaults.resolveEffectiveBlurDp(
+            requestedRadiusDp = bottomBarBlurRadiusDp,
+        )
+        val fixedMorphBlurPx = with(density) { morphBlurDp.toPx() }
+        val baseRefractionHeightPx = with(density) { optics.miniPlayerCapsule.refractionHeight.toPx() }
+        val baseRefractionAmountPx = with(density) { optics.miniPlayerCapsule.refractionAmount.toPx() }
+
+        fun isVesselVisibleOwner(progress: Float = sheetState.progress): Boolean {
+            val activeOwner = sheetState.hideRestingMiniPlayer || sheetState.isDragging
+            if (!activeOwner) return false
+            return !MiniPlayerMorphEngine.isVesselExpandOccluded(
+                progress = progress,
+                direction = sheetState.morphDirection,
+                isDragging = sheetState.isDragging,
+            )
+        }
+
+        val vesselLayoutModifier = Modifier.layout { measurable, _ ->
+            val p = sheetState.progress
+            // Skip per-frame measure/layout passes once the vessel is occluded behind the opaque
+            // full-screen Now Playing background (p >= 0.74f on expand, p >= 0.80f on collapse/drag).
+            if (!isVesselVisibleOwner(p) || p >= MiniPlayerMorphEngine.VESSEL_BACKDROP_ENGAGE_PROGRESS) {
+                val placeable = measurable.measure(Constraints.fixed(1, 1))
+                layout(1, 1) {
+                    placeable.place(0, 0)
+                }
+            } else {
+                val f = currentFrame()
+                val rect = f.containerRect
+                val w = rect.width.roundToInt().coerceAtLeast(1)
+                val h = rect.height.roundToInt().coerceAtLeast(1)
+                val placeable = measurable.measure(Constraints.fixed(w, h))
+                layout(w, h) {
+                    placeable.place(
+                        x = rect.left.roundToInt(),
+                        y = rect.top.roundToInt(),
+                    )
+                }
+            }
+        }
+
+        val vesselOpticalModifier = Modifier.liquidBackdropSurface(
+            backdrop = backdrop,
+            shape = { resolveVesselShape(currentFrame()) },
+            effects = { _ ->
+                val f = currentFrame()
+                val p = sheetState.progress
+                val optical = MiniPlayerMorphEngine.computeVesselOpticalState(
+                    progress = p,
+                    clipContainer = f.clipContainer,
+                    activeOwner = isVesselVisibleOwner(p),
+                )
+                if (!optical.sampleBackdrop) {
+                    LiquidBackdropEffects.Disabled
+                } else {
+                    LiquidBackdropEffects(
+                        blurRadiusPx = fixedMorphBlurPx,
+                        refractionHeightPx = baseRefractionHeightPx * optical.lensWeight,
+                        refractionAmountPx = baseRefractionAmountPx * optical.lensWeight,
+                        depthEffect = true,
+                        chromaticAberration = true,
+                    )
+                }
+            },
+            highlight = {
+                val f = currentFrame()
+                val p = sheetState.progress
+                val optical = MiniPlayerMorphEngine.computeVesselOpticalState(
+                    progress = p,
+                    clipContainer = f.clipContainer,
+                    activeOwner = isVesselVisibleOwner(p),
+                )
+                val hAlpha = optics.surfaceHighlightAlpha * optical.highlightWeight * f.morphSurfaceAlpha
+                if (optical.sampleBackdrop && hAlpha > 0.005f) {
+                    LiquidBackdropHighlight(
+                        width = optics.surfaceHighlightWidth,
+                        blurRadius = optics.surfaceHighlightBlur,
+                        alpha = hAlpha,
+                        color = Color.White.copy(alpha = optics.surfaceHighlightColorAlpha),
+                        angle = 45f,
+                        falloff = optics.surfaceHighlightFalloff,
+                    )
+                } else {
+                    null
+                }
+            },
+            layerBlock = {
+                val f = currentFrame()
+                val rect = f.containerRect
+                val jelly = f.containerJelly
+                val subX = rect.left - rect.left.roundToInt()
+                val subY = rect.top - rect.top.roundToInt()
+                translationX = subX + jelly.translationXDp.dp.toPx()
+                translationY = subY + jelly.translationYDp.dp.toPx()
+                scaleX = jelly.scaleX
+                scaleY = jelly.scaleY
+                val p = sheetState.progress
+                val optical = MiniPlayerMorphEngine.computeVesselOpticalState(
+                    progress = p,
+                    clipContainer = f.clipContainer,
+                    activeOwner = isVesselVisibleOwner(p),
+                )
+                alpha = optical.vesselLayerAlpha
+            },
+            canSampleBackdrop = {
+                val f = currentFrame()
+                val p = sheetState.progress
+                MiniPlayerMorphEngine.computeVesselOpticalState(
+                    progress = p,
+                    clipContainer = f.clipContainer,
+                    activeOwner = isVesselVisibleOwner(p),
+                ).sampleBackdrop
+            },
+            onDrawSurface = {
+                val f = currentFrame()
+                val p = sheetState.progress
+                val optical = MiniPlayerMorphEngine.computeVesselOpticalState(
+                    progress = p,
+                    clipContainer = f.clipContainer,
+                    activeOwner = isVesselVisibleOwner(p),
+                )
+                if (optical.vesselLayerAlpha > 0.001f) {
+                    drawRect(
+                        color = restingGlassTokens.backdropFill.copy(
+                            alpha = restingGlassTokens.backdropFill.alpha * f.morphSurfaceAlpha,
+                        ),
+                    )
+                }
+            },
+            fallback = {
+                this
+                    .graphicsLayer {
+                        val f = currentFrame()
+                        val rect = f.containerRect
+                        val jelly = f.containerJelly
+                        val subX = rect.left - rect.left.roundToInt()
+                        val subY = rect.top - rect.top.roundToInt()
+                        translationX = subX + jelly.translationXDp.dp.toPx()
+                        translationY = subY + jelly.translationYDp.dp.toPx()
+                        scaleX = jelly.scaleX
+                        scaleY = jelly.scaleY
+                        shape = resolveVesselShape(f)
+                        clip = true
+                        val p = sheetState.progress
+                        val optical = MiniPlayerMorphEngine.computeVesselOpticalState(
+                            progress = p,
+                            clipContainer = f.clipContainer,
+                            activeOwner = isVesselVisibleOwner(p),
+                        )
+                        alpha = optical.vesselLayerAlpha
+                    }
+                    .drawWithContent {
+                        val f = currentFrame()
+                        val p = sheetState.progress
+                        val optical = MiniPlayerMorphEngine.computeVesselOpticalState(
+                            progress = p,
+                            clipContainer = f.clipContainer,
+                            activeOwner = isVesselVisibleOwner(p),
+                        )
+                        if (optical.vesselLayerAlpha > 0.001f) {
+                            drawRect(
+                                color = restingGlassTokens.fallbackFill.copy(
+                                    alpha = restingGlassTokens.fallbackFill.alpha * f.morphSurfaceAlpha,
+                                ),
+                            )
+                            val borderWeight = optical.highlightWeight * f.morphSurfaceAlpha
+                            if (borderWeight > 0.01f) {
+                                val borderBrush = Brush.verticalGradient(
+                                    colors = listOf(
+                                        restingGlassTokens.fallbackBorderTop.copy(
+                                            alpha = restingGlassTokens.fallbackBorderTop.alpha * borderWeight,
+                                        ),
+                                        restingGlassTokens.fallbackBorderBottom.copy(
+                                            alpha = restingGlassTokens.fallbackBorderBottom.alpha * borderWeight,
+                                        ),
+                                    ),
+                                )
+                                val outline = resolveVesselShape(f).createOutline(size, layoutDirection, this)
+                                drawOutline(
+                                    outline = outline,
+                                    brush = borderBrush,
+                                    style = Stroke(width = 0.5.dp.toPx()),
+                                )
+                            }
+                        }
+                        drawContent()
+                    }
+            },
+        )
+
+        Box(modifier = vesselLayoutModifier.then(vesselOpticalModifier))
+
+        // Only attach vertical-drag touch interception when the sheet is expanded, actively dragged,
+        // or still above the collapse pass-through threshold -> 0ms touch lockout on MiniPlayer!
+        val dragModifier = if (sheetState.shouldInterceptTouches) {
+            Modifier.pointerInput(fullHeightPx) {
+                val velocityTracker = VelocityTracker()
+                var cumulativeDragY = 0f
+                detectVerticalDragGestures(
+                    onDragStart = {
+                        cumulativeDragY = 0f
+                        velocityTracker.resetTracking()
+                        sheetState.beginInteractiveDrag(fromExpanded = true)
+                    },
+                    onVerticalDrag = { change, dragAmount ->
+                        if (dragAmount > 0f || sheetState.progress < 0.999f) {
+                            change.consume()
+                            cumulativeDragY += dragAmount
+                            velocityTracker.addPosition(
+                                change.uptimeMillis,
+                                Offset(0f, cumulativeDragY),
+                            )
+                            sheetState.dragBy(
+                                deltaYPx = dragAmount,
+                                travelDistancePx = fullHeightPx * 0.76f,
+                            )
+                        }
+                    },
+                    onDragEnd = {
+                        val vy = velocityTracker.calculateVelocity().y
+                        sheetState.settleInteractiveDrag(
+                            velocityYPxPerSec = vy,
+                            velocityThresholdPxPerSec = settleVelocityPx,
+                        )
+                    },
+                    onDragCancel = {
+                        sheetState.settleInteractiveDrag(
+                            velocityYPxPerSec = 0f,
+                            velocityThresholdPxPerSec = settleVelocityPx,
+                        )
+                    },
+                )
+            }
+        } else {
+            Modifier
+        }
+
+        // Layer 3: IDENTITY-TRANSFORM UNIFIED CONTENT CLIP CONTAINER (never scales or translates
+        // HeroArtwork / NowPlayingFullScreen so boundsInRoot() remains 100% pixel-exact!).
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    val frame = currentFrame()
+                    val activeOwner = sheetState.hideRestingMiniPlayer || sheetState.isDragging
+                    alpha = if (activeOwner) 1f else 0f
+                    if (frame.clipContainer) {
+                        shape = DynamicMorphContainerShape(
+                            rect = frame.containerRect,
+                            cornerRadiusPx = frame.containerCornerRadiusPx,
+                        )
+                        clip = true
+                    } else {
+                        clip = false
+                    }
+                }
+                .then(dragModifier),
+        ) {
+            // Sub-layer 2: Full-Screen Now Playing UI with zero-recomposition progressive reveal provider
+            CompositionLocalProvider(
+                LocalMiniPlayerContentRevealProvider provides {
+                    if (sheetState.expandedHandoffLatched && !sheetState.isDragging) {
+                        1f
+                    } else {
+                        currentFrame().fullContentAlpha
+                    }
+                },
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            alpha = currentFrame().fullBackgroundAlpha
+                        },
+                ) {
+                    content(
+                        {
+                            if (sheetState.expandedHandoffLatched && !sheetState.isDragging) {
+                                1f
+                            } else {
+                                sheetState.progress.coerceIn(0f, 1f)
+                            }
+                        },
+                        sheetState.isExpanded,
+                    )
+                }
+            }
+
+            // Sub-layer 3: Shared MiniPlayerChromeContent riding cleanly at crisp 1:1 scale
+            // (zero scaleX stretch distortion, 100% parity across regular & compact modes).
+            val miniHeightDp = with(density) { resolvedMiniContainerRect.height.toDp() }
+            val miniWidthDp = with(density) { resolvedMiniContainerRect.width.toDp() }
+            val horizontalPadDp = MiniPlayerChromeSpec.HORIZONTAL_END_PADDING_DP.dp
+            val artworkGapDp = MiniPlayerChromeSpec.artworkToTextGapDp(compactMode).dp
+            val miniChromeStartDp = with(density) {
+                ((resolvedMiniArtRect.right - resolvedMiniContainerRect.left) + artworkGapDp.toPx())
+                    .coerceIn(40.dp.toPx(), 64.dp.toPx())
+                    .toDp()
+            }
+            Row(
+                modifier = Modifier
+                    .width(miniWidthDp)
+                    .height(miniHeightDp)
+                    .graphicsLayer {
+                        val frame = currentFrame()
+                        alpha = frame.miniChromeAlpha
+                        val extraW = (frame.containerRect.width - size.width).coerceAtLeast(0f)
+                        translationX = frame.containerRect.left + extraW * 0.5f
+                        val maxRowTop = (frame.containerRect.bottom - size.height)
+                            .coerceAtLeast(frame.containerRect.top)
+                        val artworkAlignedTop = (frame.artworkRect.center.y - size.height * 0.5f)
+                            .coerceIn(frame.containerRect.top, maxRowTop)
+                        translationY = artworkAlignedTop
+                    }
+                    .padding(start = miniChromeStartDp, end = horizontalPadDp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                MiniPlayerChromeContent(
+                    state = resolvedMiniData,
+                    compactMode = compactMode,
+                    interactive = false,
+                    marqueeEnabled = false,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+
+            // Sub-layer 4: Unified Morphing Album Cover — hot THUMBNAIL_240 base + DETAIL_640 top,
+            // G2 ContinuousRoundedRectangle clip, smooth border tint & scale-compensated 1dp stroke.
+            if (activeTarget != null) {
+                val baseSizeDp = with(density) {
+                    activeTarget.rect.width.coerceAtLeast(1f).toDp()
+                }
+                Box(
+                    modifier = Modifier
+                        .size(baseSizeDp)
+                        .graphicsLayer {
+                            val frame = currentFrame()
+                            if (!frame.isMorphArtworkVisible) {
+                                alpha = 0f
+                                shadowElevation = 0f
+                            } else {
+                                val a = frame.artworkRect
+                                val sx = (a.width / size.width.coerceAtLeast(1f)).coerceIn(0.05f, 2f)
+                                val sy = (a.height / size.height.coerceAtLeast(1f)).coerceIn(0.05f, 2f)
+                                transformOrigin = TransformOrigin(0.5f, 0.5f)
+                                translationX = a.center.x - size.width * 0.5f
+                                translationY = a.center.y - size.height * 0.5f
+                                scaleX = sx
+                                scaleY = sy
+
+                                val uniformScale = ((sx + sy) * 0.5f).coerceAtLeast(0.05f)
+                                val maxCornerDp = (size.minDimension * 0.5f).toDp().value
+                                // Quantize to 0.5dp and use HWUI analytic RoundedCornerShape during
+                                // flight to eliminate per-frame G2 Path + shadow tessellation churn.
+                                val rawCornerDp = (frame.artworkCornerDp / uniformScale)
+                                    .coerceIn(0f, maxCornerDp)
+                                val quantizedCornerDp = ((rawCornerDp * 2f).roundToInt() * 0.5f).dp
+                                shape = RoundedCornerShape(quantizedCornerDp)
+                                clip = true
+                                shadowElevation = 0f
+                                alpha = 1f
+                            }
+                        }
+                        .background(colors.artworkPlaceholder)
+                        .drawWithContent {
+                            drawContent()
+                            val frame = currentFrame()
+                            if (!frame.isMorphArtworkVisible) return@drawWithContent
+                            val a = frame.artworkRect
+                            val sx = (a.width / size.width.coerceAtLeast(1f)).coerceIn(0.05f, 2f)
+                            val sy = (a.height / size.height.coerceAtLeast(1f)).coerceIn(0.05f, 2f)
+                            val uniformScale = ((sx + sy) * 0.5f).coerceAtLeast(0.05f)
+                            val maxCornerPx = size.minDimension * 0.5f
+                            val preScaleCornerPx = (frame.artworkCornerDp.dp.toPx() / uniformScale)
+                                .coerceIn(0f, maxCornerPx)
+                            val p = sheetState.progress.coerceIn(0f, 1f)
+                            val borderColor = lerpColor(
+                                miniArtBorderColor,
+                                heroArtBorderColor,
+                                AmJellyPhysics.smoothstep(p),
+                            )
+                            drawRoundRect(
+                                color = borderColor,
+                                cornerRadius = CornerRadius(preScaleCornerPx, preScaleCornerPx),
+                                style = Stroke(width = 1.dp.toPx() / uniformScale),
+                            )
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Image(
+                        painter = rememberVectorPainter(AmIcons.MusicNote),
+                        contentDescription = null,
+                        colorFilter = ColorFilter.tint(colors.labelTertiary),
+                        modifier = Modifier.size(baseSizeDp * 0.44f),
+                    )
+                    if (thumbFallbackRequest != null) {
+                        AsyncImage(
+                            model = thumbFallbackRequest,
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
+                    if (sharedDetailRequest != null) {
+                        AsyncImage(
+                            model = sharedDetailRequest,
+                            contentDescription = resolvedMiniData.title,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}

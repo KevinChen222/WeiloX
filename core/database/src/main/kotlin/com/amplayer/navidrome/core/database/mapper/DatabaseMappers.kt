@@ -1,0 +1,384 @@
+package com.amplayer.navidrome.core.database.mapper
+
+import com.amplayer.navidrome.core.database.entity.AlbumArtistCrossRef
+import com.amplayer.navidrome.core.database.entity.AlbumEntity
+import com.amplayer.navidrome.core.database.entity.AlbumWithRelations
+import com.amplayer.navidrome.core.database.entity.ArtistEntity
+import com.amplayer.navidrome.core.database.entity.GenreEntity
+import com.amplayer.navidrome.core.database.entity.MusicFolderEntity
+import com.amplayer.navidrome.core.database.entity.PlaylistEntity
+import com.amplayer.navidrome.core.database.entity.ReplayGainEmbedded
+import com.amplayer.navidrome.core.database.entity.SongArtistCrossRef
+import com.amplayer.navidrome.core.database.entity.SongEntity
+import com.amplayer.navidrome.core.database.entity.SongGenreCrossRef
+import com.amplayer.navidrome.core.database.entity.SongWithRelations
+import com.amplayer.navidrome.core.model.Album
+import com.amplayer.navidrome.core.model.Artist
+import com.amplayer.navidrome.core.model.ArtistRef
+import com.amplayer.navidrome.core.model.Genre
+import com.amplayer.navidrome.core.model.MusicFolder
+import com.amplayer.navidrome.core.model.Playlist
+import com.amplayer.navidrome.core.model.ReplayGainInfo
+import com.amplayer.navidrome.core.model.ServerId
+import com.amplayer.navidrome.core.model.Song
+import kotlinx.collections.immutable.toImmutableList
+import kotlinx.collections.immutable.toImmutableMap
+
+fun Album.toEntity(): AlbumEntity = AlbumEntity(
+    serverId = serverId.value,
+    id = id,
+    title = title,
+    sortName = sortName,
+    displayArtist = displayArtist,
+    artistId = artistId,
+    coverArtId = coverArtId,
+    year = year,
+    genres = genres.toList(),
+    songCount = songCount,
+    durationSec = durationSec,
+    playCount = playCount,
+    isStarred = isStarred,
+    starredAtEpochMs = starredAtEpochMs,
+    createdAtEpochMs = createdAtEpochMs,
+    isCompilation = isCompilation,
+    discTitles = discTitles.toMap(),
+    musicFolderId = musicFolderId,
+)
+
+fun Album.toArtistCrossRefs(): List<AlbumArtistCrossRef> {
+    val result = ArrayList<AlbumArtistCrossRef>(artists.size + albumArtists.size)
+    val seenKeys = HashSet<Pair<String, String>>()
+
+    artists.forEachIndexed { index, ref ->
+        val key = ref.id to AlbumArtistCrossRef.ROLE_ARTIST
+        if (seenKeys.add(key)) {
+            result.add(
+                AlbumArtistCrossRef(
+                    serverId = serverId.value,
+                    albumId = id,
+                    artistId = ref.id,
+                    artistName = ref.name,
+                    role = AlbumArtistCrossRef.ROLE_ARTIST,
+                    position = index,
+                ),
+            )
+        }
+    }
+    albumArtists.forEachIndexed { index, ref ->
+        val key = ref.id to AlbumArtistCrossRef.ROLE_ALBUM_ARTIST
+        if (seenKeys.add(key)) {
+            result.add(
+                AlbumArtistCrossRef(
+                    serverId = serverId.value,
+                    albumId = id,
+                    artistId = ref.id,
+                    artistName = ref.name,
+                    role = AlbumArtistCrossRef.ROLE_ALBUM_ARTIST,
+                    position = index,
+                ),
+            )
+        }
+    }
+    return result
+}
+
+fun AlbumWithRelations.toDomain(): Album {
+    val scopedRefs = artistRefs
+        .asSequence()
+        .filter { it.serverId == album.serverId }
+        .sortedBy { it.position }
+        .toList()
+
+    val artists = scopedRefs
+        .filter { it.role == AlbumArtistCrossRef.ROLE_ARTIST }
+        .map { ArtistRef(id = it.artistId, name = it.artistName) }
+        .toImmutableList()
+
+    val albumArtists = scopedRefs
+        .filter { it.role == AlbumArtistCrossRef.ROLE_ALBUM_ARTIST }
+        .map { ArtistRef(id = it.artistId, name = it.artistName) }
+        .toImmutableList()
+
+    return Album(
+        id = album.id,
+        serverId = ServerId(album.serverId),
+        title = album.title,
+        sortName = album.sortName,
+        displayArtist = album.displayArtist,
+        artistId = album.artistId,
+        artists = artists,
+        albumArtists = albumArtists,
+        coverArtId = album.coverArtId,
+        year = album.year,
+        genres = album.genres.toImmutableList(),
+        songCount = album.songCount,
+        durationSec = album.durationSec,
+        playCount = album.playCount,
+        isStarred = album.isStarred,
+        starredAtEpochMs = album.starredAtEpochMs,
+        createdAtEpochMs = album.createdAtEpochMs,
+        isCompilation = album.isCompilation,
+        discTitles = album.discTitles.toImmutableMap(),
+        musicFolderId = album.musicFolderId,
+    )
+}
+
+fun ReplayGainInfo.toEmbedded(): ReplayGainEmbedded? {
+    val hasAnyValue = trackGainDb != null ||
+        albumGainDb != null ||
+        trackPeak != null ||
+        albumPeak != null ||
+        baseGainDb != null ||
+        fallbackGainDb != null
+    if (!hasAnyValue) return null
+    return ReplayGainEmbedded(
+        trackGainDb = trackGainDb,
+        albumGainDb = albumGainDb,
+        trackPeak = trackPeak,
+        albumPeak = albumPeak,
+        baseGainDb = baseGainDb,
+        fallbackGainDb = fallbackGainDb,
+    )
+}
+
+fun ReplayGainEmbedded.toDomain(): ReplayGainInfo = ReplayGainInfo(
+    trackGainDb = trackGainDb,
+    albumGainDb = albumGainDb,
+    trackPeak = trackPeak,
+    albumPeak = albumPeak,
+    baseGainDb = baseGainDb,
+    fallbackGainDb = fallbackGainDb,
+)
+
+fun Song.toEntity(createdAtEpochMs: Long? = null): SongEntity = SongEntity(
+    serverId = serverId.value,
+    id = id,
+    title = title,
+    albumId = albumId,
+    albumTitle = albumTitle,
+    displayArtist = displayArtist,
+    artistId = artistId,
+    displayAlbumArtist = displayAlbumArtist,
+    coverArtId = coverArtId,
+    trackNumber = trackNumber,
+    discNumber = discNumber,
+    year = year,
+    durationMs = durationMs,
+    sizeBytes = sizeBytes,
+    suffix = suffix,
+    contentType = contentType,
+    bitRateKbps = bitRateKbps,
+    bitDepth = bitDepth,
+    samplingRateHz = samplingRateHz,
+    channelCount = channelCount,
+    replayGain = replayGain?.toEmbedded(),
+    playCount = playCount,
+    isStarred = isStarred,
+    starredAtEpochMs = starredAtEpochMs,
+    userRating = userRating,
+    path = path,
+    musicFolderId = musicFolderId,
+    isExplicit = isExplicit,
+    createdAtEpochMs = createdAtEpochMs,
+    composers = composers.toList(),
+)
+
+fun Song.toArtistCrossRefs(): List<SongArtistCrossRef> {
+    val result = ArrayList<SongArtistCrossRef>(artists.size + albumArtists.size)
+    val seenKeys = HashSet<Pair<String, String>>()
+
+    artists.forEachIndexed { index, ref ->
+        val key = ref.id to SongArtistCrossRef.ROLE_ARTIST
+        if (seenKeys.add(key)) {
+            result.add(
+                SongArtistCrossRef(
+                    serverId = serverId.value,
+                    songId = id,
+                    artistId = ref.id,
+                    artistName = ref.name,
+                    role = SongArtistCrossRef.ROLE_ARTIST,
+                    position = index,
+                ),
+            )
+        }
+    }
+    albumArtists.forEachIndexed { index, ref ->
+        val key = ref.id to SongArtistCrossRef.ROLE_ALBUM_ARTIST
+        if (seenKeys.add(key)) {
+            result.add(
+                SongArtistCrossRef(
+                    serverId = serverId.value,
+                    songId = id,
+                    artistId = ref.id,
+                    artistName = ref.name,
+                    role = SongArtistCrossRef.ROLE_ALBUM_ARTIST,
+                    position = index,
+                ),
+            )
+        }
+    }
+    return result
+}
+
+fun Song.toGenreCrossRefs(): List<SongGenreCrossRef> {
+    val seen = HashSet<String>(genres.size)
+    val result = ArrayList<SongGenreCrossRef>(genres.size)
+    genres.forEachIndexed { index, genreName ->
+        val trimmed = genreName.trim()
+        if (trimmed.isNotEmpty() && seen.add(trimmed)) {
+            result.add(
+                SongGenreCrossRef(
+                    serverId = serverId.value,
+                    songId = id,
+                    genreName = trimmed,
+                    position = index,
+                ),
+            )
+        }
+    }
+    return result
+}
+
+fun SongWithRelations.toDomain(): Song {
+    val scopedArtists = artistRefs
+        .asSequence()
+        .filter { it.serverId == song.serverId }
+        .sortedBy { it.position }
+        .toList()
+
+    val artists = scopedArtists
+        .filter { it.role == SongArtistCrossRef.ROLE_ARTIST }
+        .map { ArtistRef(id = it.artistId, name = it.artistName) }
+        .toImmutableList()
+
+    val albumArtists = scopedArtists
+        .filter { it.role == SongArtistCrossRef.ROLE_ALBUM_ARTIST }
+        .map { ArtistRef(id = it.artistId, name = it.artistName) }
+        .toImmutableList()
+
+    val genres = genreRefs
+        .asSequence()
+        .filter { it.serverId == song.serverId }
+        .sortedBy { it.position }
+        .map { it.genreName }
+        .toImmutableList()
+
+    return Song(
+        id = song.id,
+        serverId = ServerId(song.serverId),
+        title = song.title,
+        albumId = song.albumId,
+        albumTitle = song.albumTitle,
+        displayArtist = song.displayArtist,
+        artistId = song.artistId,
+        artists = artists,
+        albumArtists = albumArtists,
+        displayAlbumArtist = song.displayAlbumArtist,
+        genres = genres,
+        coverArtId = song.coverArtId,
+        trackNumber = song.trackNumber,
+        discNumber = song.discNumber,
+        year = song.year,
+        durationMs = song.durationMs,
+        sizeBytes = song.sizeBytes,
+        suffix = song.suffix,
+        contentType = song.contentType,
+        bitRateKbps = song.bitRateKbps,
+        bitDepth = song.bitDepth,
+        samplingRateHz = song.samplingRateHz,
+        channelCount = song.channelCount,
+        replayGain = song.replayGain?.toDomain(),
+        playCount = song.playCount,
+        isStarred = song.isStarred,
+        starredAtEpochMs = song.starredAtEpochMs,
+        userRating = song.userRating,
+        path = song.path,
+        musicFolderId = song.musicFolderId,
+        isExplicit = song.isExplicit,
+        composers = song.composers.toImmutableList(),
+    )
+}
+
+fun Artist.toEntity(): ArtistEntity = ArtistEntity(
+    serverId = serverId.value,
+    id = id,
+    name = name,
+    sortName = sortName,
+    albumCount = albumCount,
+    coverArtId = coverArtId,
+    artistImageUrl = artistImageUrl,
+    isStarred = isStarred,
+    starredAtEpochMs = starredAtEpochMs,
+    roles = roles.toList(),
+)
+
+fun ArtistEntity.toDomain(): Artist = Artist(
+    id = id,
+    serverId = ServerId(serverId),
+    name = name,
+    sortName = sortName,
+    albumCount = albumCount,
+    coverArtId = coverArtId,
+    artistImageUrl = artistImageUrl,
+    isStarred = isStarred,
+    starredAtEpochMs = starredAtEpochMs,
+    roles = roles.toImmutableList(),
+)
+
+fun Playlist.toEntity(): PlaylistEntity = PlaylistEntity(
+    serverId = serverId.value,
+    id = id,
+    name = name,
+    comment = comment,
+    owner = owner,
+    isPublic = isPublic,
+    songCount = songCount,
+    durationSec = durationSec,
+    coverArtId = coverArtId,
+    createdAtEpochMs = createdAtEpochMs,
+    changedAtEpochMs = changedAtEpochMs,
+    isSmart = isSmart,
+    isReadOnly = isReadOnly,
+)
+
+fun PlaylistEntity.toDomain(): Playlist = Playlist(
+    id = id,
+    serverId = ServerId(serverId),
+    name = name,
+    comment = comment,
+    owner = owner,
+    isPublic = isPublic,
+    songCount = songCount,
+    durationSec = durationSec,
+    coverArtId = coverArtId,
+    createdAtEpochMs = createdAtEpochMs,
+    changedAtEpochMs = changedAtEpochMs,
+    isSmart = isSmart,
+    isReadOnly = isReadOnly,
+)
+
+fun Genre.toEntity(): GenreEntity = GenreEntity(
+    serverId = serverId.value,
+    name = name,
+    songCount = songCount,
+    albumCount = albumCount,
+)
+
+fun GenreEntity.toDomain(): Genre = Genre(
+    name = name,
+    serverId = ServerId(serverId),
+    songCount = songCount,
+    albumCount = albumCount,
+)
+
+fun MusicFolder.toEntity(): MusicFolderEntity = MusicFolderEntity(
+    serverId = serverId.value,
+    id = id,
+    name = name,
+)
+
+fun MusicFolderEntity.toDomain(): MusicFolder = MusicFolder(
+    id = id,
+    serverId = ServerId(serverId),
+    name = name,
+)

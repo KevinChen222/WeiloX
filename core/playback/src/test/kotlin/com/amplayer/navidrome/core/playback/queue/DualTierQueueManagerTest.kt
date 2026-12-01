@@ -1,0 +1,173 @@
+package com.amplayer.navidrome.core.playback.queue
+
+import com.amplayer.navidrome.core.model.QueueSection
+import com.amplayer.navidrome.core.model.QueueSourceContext
+import com.amplayer.navidrome.core.model.QueueSourceType
+import com.amplayer.navidrome.core.model.RepeatMode
+import com.amplayer.navidrome.core.model.ServerId
+import com.amplayer.navidrome.core.model.Song
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import kotlin.random.Random
+
+class DualTierQueueManagerTest {
+
+    private val serverId = ServerId("srv-1")
+    private var idCounter = 0
+
+    private fun createManager(): DualTierQueueManager = DualTierQueueManager(
+        idGenerator = { "item-${++idCounter}" },
+        clockMs = { 1_700_000_000_000L + idCounter },
+    )
+
+    private fun song(
+        id: String,
+        trackNumber: Int? = null,
+        albumId: String? = "alb-1",
+    ): Song = Song(
+        id = id,
+        serverId = serverId,
+        title = "Song $id",
+        albumId = albumId,
+        albumTitle = "Album",
+        displayArtist = "Artist",
+        trackNumber = trackNumber,
+        durationMs = 180_000L,
+    )
+
+    @Test
+    fun album1_playLaterA_playNextB_producesExactAppleMusicOrder() {
+        val manager = createManager()
+        val s1 = song("#1", trackNumber = 1)
+        val s2 = song("#2", trackNumber = 2)
+        val s3 = song("#3", trackNumber = 3)
+        val songA = song("A", albumId = "alb-other")
+        val songB = song("B", albumId = "alb-other")
+
+        manager.setQueue(
+            songs = listOf(s1, s2, s3),
+            startIndex = 0,
+            sourceContext = QueueSourceContext("Album", QueueSourceType.ALBUM, "alb-1"),
+        )
+        manager.playLater(listOf(songA))
+        val snapshot = manager.playNext(listOf(songB))
+
+        assertEquals(listOf("#1", "B", "A", "#2", "#3"), snapshot.items.map { it.song.id })
+        assertEquals(0, snapshot.currentIndex)
+        assertEquals(QueueSection.CURRENT, snapshot.items[0].section)
+        assertEquals(QueueSection.UP_NEXT_PRIORITY, snapshot.items[1].section)
+        assertEquals(QueueSection.UP_NEXT_PRIORITY, snapshot.items[2].section)
+        assertEquals(QueueSection.CONTINUATION, snapshot.items[3].section)
+        assertEquals(QueueSection.CONTINUATION, snapshot.items[4].section)
+    }
+
+    @Test
+    fun toggleShuffle_preservesPriorityQueueAndRestoresContinuationOrder() {
+        val manager = createManager()
+        val albumSongs = (1..8).map { song("track-$it", trackNumber = it) }
+        val priority1 = song("prio-1", albumId = "alb-x")
+        val priority2 = song("prio-2", albumId = "alb-x")
+
+        manager.setQueue(albumSongs, startIndex = 0)
+        manager.playLater(listOf(priority2))
+        manager.playNext(listOf(priority1))
+
+        val shuffled = manager.toggleShuffle(random = Random(42))
+        assertTrue(shuffled.isShuffleEnabled)
+        assertEquals("track-1", shuffled.currentItem?.song?.id)
+        // UP_NEXT_PRIORITY must remain completely untouched in exact order.
+        assertEquals(listOf("prio-1", "prio-2"), shuffled.priorityUpNextItems.map { it.song.id })
+        // Continuation items should be shuffled (with deterministic seed 42 over 7 items).
+        val shuffledContIds = shuffled.continuationItems.map { it.song.id }
+        assertEquals(
+            setOf("track-2", "track-3", "track-4", "track-5", "track-6", "track-7", "track-8"),
+            shuffledContIds.toSet(),
+        )
+        assertTrue(
+            "Expected shuffled continuation to differ from sequential order",
+            shuffledContIds != (2..8).map { "track-$it" },
+        )
+
+        // Turning shuffle off restores continuation to originalIndex order while keeping priority intact.
+        val restored = manager.toggleShuffle(random = Random(42))
+        assertFalse(restored.isShuffleEnabled)
+        assertEquals(listOf("prio-1", "prio-2"), restored.priorityUpNextItems.map { it.song.id })
+        assertEquals((2..8).map { "track-$it" }, restored.continuationItems.map { it.song.id })
+    }
+
+    @Test
+    fun disablingAutoplay_clearsOnlyAutoplaySection() {
+        val manager = createManager()
+        val s1 = song("s1", 1)
+        val s2 = song("s2", 2)
+        val s3 = song("s3", 3)
+        val prio = song("prio")
+        val auto1 = song("auto-1")
+        val auto2 = song("auto-2")
+
+        manager.setQueue(listOf(s1, s2, s3), startIndex = 1)
+        manager.playNext(listOf(prio))
+        manager.setAutoplayEnabled(true)
+        val withAutoplay = manager.appendAutoplaySongs(listOf(auto1, auto2))
+
+        assertEquals(listOf("s1"), withAutoplay.historyItems.map { it.song.id })
+        assertEquals("s2", withAutoplay.currentItem?.song?.id)
+        assertEquals(listOf("prio"), withAutoplay.priorityUpNextItems.map { it.song.id })
+        assertEquals(listOf("s3"), withAutoplay.continuationItems.map { it.song.id })
+        assertEquals(listOf("auto-1", "auto-2"), withAutoplay.autoplayItems.map { it.song.id })
+
+        val afterDisable = manager.setAutoplayEnabled(false)
+        assertFalse(afterDisable.isAutoplayEnabled)
+        assertTrue(afterDisable.autoplayItems.isEmpty())
+        assertEquals(listOf("s1", "s2", "prio", "s3"), afterDisable.items.map { it.song.id })
+        assertEquals(1, afterDisable.currentIndex)
+        assertEquals("s2", afterDisable.currentItem?.song?.id)
+    }
+
+    @Test
+    fun advanceRemoveMoveAndStarredUpdate_maintainSectionInvariants() {
+        val manager = createManager()
+        val s1 = song("s1", 1)
+        val s2 = song("s2", 2)
+        val s3 = song("s3", 3)
+
+        manager.setQueue(listOf(s1, s2, s3), startIndex = 0)
+        manager.setRepeatMode(RepeatMode.ALL)
+
+        val advanced = manager.advanceToNext()
+        assertEquals(1, advanced.currentIndex)
+        assertEquals(QueueSection.HISTORY, advanced.items[0].section)
+        assertEquals(QueueSection.CURRENT, advanced.items[1].section)
+
+        // Wrap around on RepeatMode.ALL
+        manager.advanceToNext() // index 2
+        val wrapped = manager.advanceToNext()
+        assertEquals(0, wrapped.currentIndex)
+        assertEquals("s1", wrapped.currentItem?.song?.id)
+
+        // Move item 2 before item 1
+        val moved = manager.moveItem(fromIndex = 2, toIndex = 1)
+        assertEquals(listOf("s1", "s3", "s2"), moved.items.map { it.song.id })
+
+        // Update starred flag
+        val starred = manager.updateSongStarred(songId = "s1", isStarred = true, starredAtEpochMs = 999L)
+        assertTrue(starred.currentItem?.song?.isStarred == true)
+
+        // Remove current item advances cleanly
+        val removed = manager.removeItem(starred.items[0].queueItemId)
+        assertEquals(listOf("s3", "s2"), removed.items.map { it.song.id })
+        assertEquals(0, removed.currentIndex)
+        assertEquals(QueueSection.CURRENT, removed.items[0].section)
+
+        // Clear resets queue completely for server switch
+        val cleared = manager.clear()
+        assertTrue(cleared.items.isEmpty())
+        assertEquals(-1, cleared.currentIndex)
+        assertEquals(null, cleared.currentItem)
+        assertEquals(0L, cleared.positionMs)
+        assertEquals(null, cleared.sourceContext)
+        assertEquals(RepeatMode.ALL, cleared.repeatMode)
+    }
+}

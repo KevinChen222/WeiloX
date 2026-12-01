@@ -1,0 +1,199 @@
+package com.amplayer.navidrome.core.database.dao
+
+import androidx.room.Dao
+import androidx.room.Query
+import androidx.room.Transaction
+import androidx.room.Upsert
+import com.amplayer.navidrome.core.database.entity.SongArtistCrossRef
+import com.amplayer.navidrome.core.database.entity.SongEntity
+import com.amplayer.navidrome.core.database.entity.SongGenreCrossRef
+import com.amplayer.navidrome.core.database.entity.SongWithRelations
+import kotlinx.coroutines.flow.Flow
+
+@Dao
+interface SongDao {
+
+    @Upsert
+    suspend fun upsertSongs(songs: List<SongEntity>)
+
+    @Upsert
+    suspend fun upsertSong(song: SongEntity)
+
+    @Query(
+        """
+        DELETE FROM song_artist_cross_ref
+        WHERE serverId = :serverId AND songId IN (:songIds)
+        """,
+    )
+    suspend fun deleteArtistCrossRefsForSongs(serverId: String, songIds: List<String>)
+
+    @Upsert
+    suspend fun upsertArtistCrossRefs(refs: List<SongArtistCrossRef>)
+
+    @Query(
+        """
+        DELETE FROM song_genre_cross_ref
+        WHERE serverId = :serverId AND songId IN (:songIds)
+        """,
+    )
+    suspend fun deleteGenreCrossRefsForSongs(serverId: String, songIds: List<String>)
+
+    @Upsert
+    suspend fun upsertGenreCrossRefs(refs: List<SongGenreCrossRef>)
+
+    @Transaction
+    suspend fun upsertSongsWithRefs(
+        serverId: String,
+        songs: List<SongEntity>,
+        artistRefs: List<SongArtistCrossRef>,
+        genreRefs: List<SongGenreCrossRef>,
+    ) {
+        if (songs.isEmpty()) return
+        upsertSongs(songs)
+        songs.map { it.id }.chunked(SQLITE_BIND_CHUNK_SIZE).forEach { chunk ->
+            deleteArtistCrossRefsForSongs(serverId = serverId, songIds = chunk)
+            deleteGenreCrossRefsForSongs(serverId = serverId, songIds = chunk)
+        }
+        if (artistRefs.isNotEmpty()) {
+            upsertArtistCrossRefs(artistRefs)
+        }
+        if (genreRefs.isNotEmpty()) {
+            upsertGenreCrossRefs(genreRefs)
+        }
+    }
+
+    @Transaction
+    @Query(
+        """
+        SELECT * FROM songs
+        WHERE serverId = :serverId AND id = :songId
+        LIMIT 1
+        """,
+    )
+    suspend fun getSong(serverId: String, songId: String): SongWithRelations?
+
+    @Transaction
+    @Query(
+        """
+        SELECT * FROM songs
+        WHERE serverId = :serverId AND id IN (:songIds)
+        """,
+    )
+    suspend fun getSongsByIds(serverId: String, songIds: List<String>): List<SongWithRelations>
+
+    @Query(
+        """
+        UPDATE songs
+        SET isStarred = :isStarred,
+            starredAtEpochMs = :starredAtEpochMs
+        WHERE serverId = :serverId AND id = :songId
+        """,
+    )
+    suspend fun setSongStarred(
+        serverId: String,
+        songId: String,
+        isStarred: Boolean,
+        starredAtEpochMs: Long?,
+    )
+
+    @Transaction
+    @Query(
+        """
+        SELECT * FROM songs
+        WHERE serverId = :serverId AND albumId = :albumId
+        ORDER BY discNumber ASC, COALESCE(trackNumber, 2147483647) ASC, title COLLATE NOCASE ASC
+        """,
+    )
+    fun observeSongsByAlbum(serverId: String, albumId: String): Flow<List<SongWithRelations>>
+
+    @Transaction
+    @Query(
+        """
+        SELECT * FROM songs
+        WHERE serverId = :serverId AND albumId = :albumId
+        ORDER BY discNumber ASC, COALESCE(trackNumber, 2147483647) ASC, title COLLATE NOCASE ASC
+        """,
+    )
+    suspend fun getSongsByAlbum(serverId: String, albumId: String): List<SongWithRelations>
+
+    @Query("SELECT * FROM songs WHERE serverId = :serverId")
+    suspend fun getAllByServer(serverId: String): List<SongEntity>
+
+    @Transaction
+    @Query(
+        """
+        SELECT DISTINCT songs.* FROM songs
+        LEFT JOIN song_artist_cross_ref AS ref
+            ON songs.serverId = ref.serverId AND songs.id = ref.songId
+        WHERE songs.serverId = :serverId
+          AND (songs.artistId = :artistId OR ref.artistId = :artistId)
+        ORDER BY songs.playCount DESC, songs.title COLLATE NOCASE ASC
+        """,
+    )
+    fun observeSongsByArtist(serverId: String, artistId: String): Flow<List<SongWithRelations>>
+
+    @Transaction
+    @Query(
+        """
+        SELECT songs.* FROM songs
+        INNER JOIN song_genre_cross_ref AS ref
+            ON songs.serverId = ref.serverId AND songs.id = ref.songId
+        WHERE ref.serverId = :serverId AND ref.genreName = :genreName
+        ORDER BY songs.playCount DESC, songs.title COLLATE NOCASE ASC
+        """,
+    )
+    fun observeSongsByGenre(serverId: String, genreName: String): Flow<List<SongWithRelations>>
+
+    @Transaction
+    @Query(
+        """
+        SELECT songs.* FROM songs
+        INNER JOIN playlist_song_cross_ref AS ref
+            ON songs.serverId = ref.serverId AND songs.id = ref.songId
+        WHERE ref.serverId = :serverId AND ref.playlistId = :playlistId
+        ORDER BY ref.position ASC
+        """,
+    )
+    fun observeSongsByPlaylist(serverId: String, playlistId: String): Flow<List<SongWithRelations>>
+
+    @Transaction
+    @Query(
+        """
+        SELECT songs.* FROM songs
+        INNER JOIN playlist_song_cross_ref AS ref
+            ON songs.serverId = ref.serverId AND songs.id = ref.songId
+        WHERE ref.serverId = :serverId AND ref.playlistId = :playlistId
+        ORDER BY ref.position ASC
+        """,
+    )
+    suspend fun getSongsByPlaylist(serverId: String, playlistId: String): List<SongWithRelations>
+
+    @Transaction
+    @Query(
+        """
+        SELECT * FROM songs
+        WHERE serverId = :serverId AND isStarred = 1
+        ORDER BY COALESCE(starredAtEpochMs, 0) DESC, title COLLATE NOCASE ASC
+        """,
+    )
+    fun observeStarredSongs(serverId: String): Flow<List<SongWithRelations>>
+
+    @Query(
+        """
+        UPDATE songs
+        SET isStarred = 0, starredAtEpochMs = NULL
+        WHERE serverId = :serverId AND isStarred = 1
+        """,
+    )
+    suspend fun clearStarredFlags(serverId: String)
+
+    @Query("SELECT COUNT(*) FROM songs WHERE serverId = :serverId")
+    suspend fun countByServer(serverId: String): Int
+
+    @Query("DELETE FROM songs WHERE serverId = :serverId")
+    suspend fun deleteByServer(serverId: String)
+
+    private companion object {
+        const val SQLITE_BIND_CHUNK_SIZE = 500
+    }
+}

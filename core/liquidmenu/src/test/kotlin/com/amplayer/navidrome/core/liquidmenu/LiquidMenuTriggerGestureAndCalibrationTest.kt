@@ -1,0 +1,494 @@
+package com.amplayer.navidrome.core.liquidmenu
+
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import com.amplayer.navidrome.core.liquidglass.tuning.LiquidPressHighlightTuning
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class LiquidMenuTriggerGestureAndCalibrationTest {
+
+    private val density = 3f
+    private val touchSlopPx = 8f * density // 24px
+    private val directDragOpenPx = LiquidMenuTriggerGesturePolicy.DIRECT_DRAG_OPEN_DP * density // 30px
+    private val scrollableDragOpenPx = LiquidMenuTriggerGesturePolicy.SCROLLABLE_DRAG_OPEN_DP * density // 24px
+
+    @Test
+    fun holdingStillNeverAutoOpensAndLongStationaryLiftCancelsWithoutOpening() {
+        // Non-scrollable trigger: stationary move with 0..6dp jitter keeps holding indefinitely
+        assertEquals(
+            TriggerGestureDecision.KEEP_HOLDING,
+            LiquidMenuTriggerGesturePolicy.evaluatePointerMove(
+                isInScrollableContainer = false,
+                pastScrollYieldWindow = true,
+                movedDistancePx = 0f,
+                touchSlopPx = touchSlopPx,
+                isConsumed = false,
+                directDragOpenPx = directDragOpenPx,
+                scrollableDragOpenPx = scrollableDragOpenPx,
+            ),
+        )
+        assertEquals(
+            TriggerGestureDecision.KEEP_HOLDING,
+            LiquidMenuTriggerGesturePolicy.evaluatePointerMove(
+                isInScrollableContainer = false,
+                pastScrollYieldWindow = true,
+                movedDistancePx = 6f * density,
+                touchSlopPx = touchSlopPx,
+                isConsumed = false,
+                directDragOpenPx = directDragOpenPx,
+                scrollableDragOpenPx = scrollableDragOpenPx,
+            ),
+        )
+
+        // Scrollable trigger after 110ms yield window: still KEEP_HOLDING when stationary!
+        assertEquals(
+            TriggerGestureDecision.KEEP_HOLDING,
+            LiquidMenuTriggerGesturePolicy.evaluatePointerMove(
+                isInScrollableContainer = true,
+                pastScrollYieldWindow = true,
+                movedDistancePx = 3f * density,
+                touchSlopPx = touchSlopPx,
+                isConsumed = false,
+                directDragOpenPx = directDragOpenPx,
+                scrollableDragOpenPx = scrollableDragOpenPx,
+            ),
+        )
+
+        // Lifting after >= 380ms stationary hold WITHOUT dragging cancels (does NOT open!)
+        assertEquals(
+            TriggerGestureDecision.CANCEL,
+            LiquidMenuTriggerGesturePolicy.evaluatePointerUp(
+                heldDurationMs = 380L,
+                movedDistancePx = 2f,
+                touchSlopPx = touchSlopPx,
+                isConsumed = false,
+            ),
+        )
+        assertEquals(
+            TriggerGestureDecision.CANCEL,
+            LiquidMenuTriggerGesturePolicy.evaluatePointerUp(
+                heldDurationMs = 900L,
+                movedDistancePx = 0f,
+                touchSlopPx = touchSlopPx,
+                isConsumed = false,
+            ),
+        )
+    }
+
+    @Test
+    fun quickTapWithin380msAndTouchSlopOpensMenu() {
+        assertEquals(
+            TriggerGestureDecision.QUICK_TAP_OPEN,
+            LiquidMenuTriggerGesturePolicy.evaluatePointerUp(
+                heldDurationMs = 85L,
+                movedDistancePx = 4f,
+                touchSlopPx = touchSlopPx,
+                isConsumed = false,
+            ),
+        )
+        assertEquals(
+            TriggerGestureDecision.QUICK_TAP_OPEN,
+            LiquidMenuTriggerGesturePolicy.evaluatePointerUp(
+                heldDurationMs = 379L,
+                movedDistancePx = touchSlopPx,
+                touchSlopPx = touchSlopPx,
+                isConsumed = false,
+            ),
+        )
+        // Consumed UP (e.g. cancelled gesture) or moved outside touchSlop never opens
+        assertEquals(
+            TriggerGestureDecision.CANCEL,
+            LiquidMenuTriggerGesturePolicy.evaluatePointerUp(
+                heldDurationMs = 85L,
+                movedDistancePx = 4f,
+                touchSlopPx = touchSlopPx,
+                isConsumed = true,
+            ),
+        )
+        assertEquals(
+            TriggerGestureDecision.CANCEL,
+            LiquidMenuTriggerGesturePolicy.evaluatePointerUp(
+                heldDurationMs = 85L,
+                movedDistancePx = touchSlopPx + 2f,
+                touchSlopPx = touchSlopPx,
+                isConsumed = false,
+            ),
+        )
+    }
+
+    @Test
+    fun pressPlusDragOpensImmediatelyOnNonScrollableAndAfterYieldOnScrollable() {
+        // Non-scrollable trigger opens as soon as drag >= 10dp
+        assertEquals(
+            TriggerGestureDecision.DRAG_OPEN,
+            LiquidMenuTriggerGesturePolicy.evaluatePointerMove(
+                isInScrollableContainer = false,
+                pastScrollYieldWindow = true,
+                movedDistancePx = directDragOpenPx,
+                touchSlopPx = touchSlopPx,
+                isConsumed = false,
+                directDragOpenPx = directDragOpenPx,
+                scrollableDragOpenPx = scrollableDragOpenPx,
+            ),
+        )
+
+        // Scrollable trigger BEFORE 110ms yields immediately to LazyColumn scroll on movement > slop or consumed
+        assertEquals(
+            TriggerGestureDecision.CANCEL,
+            LiquidMenuTriggerGesturePolicy.evaluatePointerMove(
+                isInScrollableContainer = true,
+                pastScrollYieldWindow = false,
+                movedDistancePx = touchSlopPx + 1f,
+                touchSlopPx = touchSlopPx,
+                isConsumed = false,
+                directDragOpenPx = directDragOpenPx,
+                scrollableDragOpenPx = scrollableDragOpenPx,
+            ),
+        )
+        assertEquals(
+            TriggerGestureDecision.CANCEL,
+            LiquidMenuTriggerGesturePolicy.evaluatePointerMove(
+                isInScrollableContainer = true,
+                pastScrollYieldWindow = false,
+                movedDistancePx = 2f,
+                touchSlopPx = touchSlopPx,
+                isConsumed = true,
+                directDragOpenPx = directDragOpenPx,
+                scrollableDragOpenPx = scrollableDragOpenPx,
+            ),
+        )
+
+        // Scrollable trigger AFTER 110ms stationary press opens as soon as user drags >= 8dp
+        assertEquals(
+            TriggerGestureDecision.DRAG_OPEN,
+            LiquidMenuTriggerGesturePolicy.evaluatePointerMove(
+                isInScrollableContainer = true,
+                pastScrollYieldWindow = true,
+                movedDistancePx = scrollableDragOpenPx,
+                touchSlopPx = touchSlopPx,
+                isConsumed = false,
+                directDragOpenPx = directDragOpenPx,
+                scrollableDragOpenPx = scrollableDragOpenPx,
+            ),
+        )
+    }
+
+    @Test
+    fun dragSessionMountedAnchorHandoffHidesAndRestoresSourceTriggerCleanly() {
+        val session = LiquidMenuDragSession()
+        val triggerTokenA = Any()
+        val triggerTokenB = Any()
+        val capsuleBounds = Rect(870f, 180f, 1134f, 306f)
+
+        assertNull(session.mountedAnchorId)
+        assertFalse(session.isAnchorHidden("album_more_capsule"))
+        assertEquals(1f, session.triggerVisibilityAlpha("album_more_capsule"), 1e-4f)
+
+        // Trigger A opens overlay -> mountedAnchorId & token hide only trigger A
+        session.notifyTriggerOpening(triggerTokenA, "album_more_capsule", capsuleBounds)
+        session.updateMountedAnchor(
+            anchorId = "album_more_capsule",
+            anchorBoundsInRoot = capsuleBounds,
+            hidden = true,
+        )
+
+        assertEquals("album_more_capsule", session.mountedAnchorId)
+        assertTrue(session.isAnchorHidden("album_more_capsule"))
+        assertFalse(session.isAnchorHidden("other_trigger"))
+        assertEquals(0f, session.triggerVisibilityAlpha("album_more_capsule"), 1e-4f)
+        assertTrue(session.isTriggerHidden("album_more_capsule", triggerTokenA, capsuleBounds))
+        assertFalse(session.isTriggerHidden("other_trigger", triggerTokenB, Rect(0f, 0f, 40f, 40f)))
+
+        // Also works automatically by token when caller omits explicit anchorId
+        session.updateMountedAnchor(
+            anchorId = null,
+            anchorBoundsInRoot = capsuleBounds,
+            hidden = true,
+        )
+        assertTrue(session.isTriggerHidden(null, triggerTokenA, capsuleBounds))
+        assertFalse(session.isTriggerHidden(null, triggerTokenB, Rect(0f, 0f, 40f, 40f)))
+
+        // Collapse clears handoff cleanly and restores live trigger visibility
+        session.updateMountedAnchor(anchorId = null, anchorBoundsInRoot = null, hidden = false)
+        assertNull(session.mountedAnchorId)
+        assertFalse(session.isAnchorHidden("album_more_capsule"))
+        assertFalse(session.isTriggerHidden("album_more_capsule", triggerTokenA, capsuleBounds))
+        assertEquals(1f, session.triggerVisibilityAlpha("album_more_capsule"), 1e-4f)
+    }
+
+    @Test
+    fun surfaceAndBloomCalibrationStayWithinRefinedTranslucentBounds() {
+        val darkColors = LiquidMenuSurfaceColors.resolve(isDarkSurface = true, palette = null)
+        assertTrue(
+            "Dark top fill alpha must be in 0.45..0.49, got ${darkColors.topFill.alpha}",
+            darkColors.topFill.alpha in 0.44f..0.50f,
+        )
+        assertTrue(
+            "Dark bottom fill alpha must be in 0.45..0.49, got ${darkColors.bottomFill.alpha}",
+            darkColors.bottomFill.alpha in 0.44f..0.50f,
+        )
+        assertEquals(0.86f, darkColors.fallbackTopFill.alpha, 0.01f)
+        assertEquals(0.48f, darkColors.shadowColor.alpha, 0.01f)
+        assertTrue("Rim hairline must stay <= 0.12f", darkColors.borderSpecTopLeft.alpha <= 0.125f)
+
+        // Sliding pill high-contrast alphas for Light & Dark modes
+        assertEquals(0.28f, LiquidMenuSlidingPillState.DARK_PILL_ALPHA, 0.005f)
+        assertEquals(0.22f, LiquidMenuSlidingPillState.LIGHT_PILL_ALPHA, 0.005f)
+
+        // Trigger bloom base alphas stay subtle and scale with LiquidPressHighlightTuning
+        assertTrue(BLOOM_HALO_DARK_ALPHA <= 0.05f)
+        assertTrue(BLOOM_LIFT_DARK_ALPHA <= 0.06f)
+        assertTrue(BLOOM_CORE_DARK_ALPHA <= 0.20f)
+        assertTrue(BLOOM_RIM_DARK_ALPHA <= 0.24f)
+
+        val dimmed = LiquidPressHighlightTuning(masterBrightnessScale = 0.45f)
+        assertEquals(0.09f, dimmed.scaledAlpha(BLOOM_CORE_DARK_ALPHA), 0.005f)
+        assertEquals(0.108f, dimmed.scaledAlpha(BLOOM_RIM_DARK_ALPHA), 0.005f)
+    }
+
+    @Test
+    fun tapOnOpenTriggerDismissesMenuAndSuppressesImmediateReopenWithoutBlockingOtherAnchors() {
+        var nowMs = 1_000L
+        val session = LiquidMenuDragSession(uptimeMsProvider = { nowMs })
+        val triggerTokenA = Any()
+        val triggerTokenB = Any()
+        val goToBounds = Rect(72f, 1500f, 810f, 1640f)
+        val moreBounds = Rect(1005f, 1500f, 1113f, 1608f)
+
+        var dismissCount = 0
+        session.onRequestDismiss = { dismissCount++ }
+
+        // Open Go-To menu (hideTriggerSource = false: trigger remains visible, overlay is active)
+        session.notifyTriggerOpening(triggerTokenA, "now_playing_controls_goto", goToBounds)
+        session.updateOverlayVisibility(
+            visible = true,
+            anchorId = "now_playing_controls_goto",
+            anchorBoundsInRoot = goToBounds,
+        )
+        session.updateMountedAnchor(
+            anchorId = "now_playing_controls_goto",
+            anchorBoundsInRoot = goToBounds,
+            hidden = false,
+        )
+
+        assertFalse("GoTo trigger should stay visible when hideTriggerSource=false", session.isAnchorHidden("now_playing_controls_goto"))
+        assertTrue(
+            "Open anchor must be detected as currently open",
+            session.isAnchorCurrentlyOpen("now_playing_controls_goto", triggerTokenA, goToBounds),
+        )
+        assertFalse(
+            "Different anchor must not match open anchor",
+            session.isAnchorCurrentlyOpen("now_playing_more", triggerTokenB, moreBounds),
+        )
+
+        // Tapping the open trigger again evaluates to DISMISS_OPEN_MENU (never ALLOW_OPEN!)
+        assertEquals(
+            TriggerDownAction.DISMISS_OPEN_MENU,
+            LiquidMenuTapPolicy.evaluateTriggerDown(
+                isAnchorCurrentlyOpen = session.isAnchorCurrentlyOpen("now_playing_controls_goto", triggerTokenA, goToBounds),
+                isReopenSuppressed = session.isReopenSuppressed("now_playing_controls_goto", triggerTokenA, goToBounds),
+            ),
+        )
+
+        // Execute dismiss -> invokes callback once, clears open state, enables reopen suppression
+        session.dismissActiveMenu(
+            anchorId = "now_playing_controls_goto",
+            anchorBoundsInRoot = goToBounds,
+            invokeCallback = true,
+        )
+        assertEquals(1, dismissCount)
+        assertFalse(session.isOverlayVisible)
+        assertTrue(
+            "Same anchor must be reopen-suppressed immediately after dismiss",
+            session.isReopenSuppressed("now_playing_controls_goto", triggerTokenA, goToBounds),
+        )
+        assertEquals(
+            TriggerDownAction.SUPPRESS_REOPEN,
+            LiquidMenuTapPolicy.evaluateTriggerDown(
+                isAnchorCurrentlyOpen = false,
+                isReopenSuppressed = session.isReopenSuppressed("now_playing_controls_goto", triggerTokenA, goToBounds),
+            ),
+        )
+        assertFalse(
+            "Different trigger must NOT be suppressed",
+            session.isReopenSuppressed("now_playing_more", triggerTokenB, moreBounds),
+        )
+
+        // After REOPEN_SUPPRESSION_MS expires, tapping the original trigger can open cleanly again
+        nowMs += LiquidMenuDragSession.REOPEN_SUPPRESSION_MS + 1L
+        assertFalse(session.isReopenSuppressed("now_playing_controls_goto", triggerTokenA, goToBounds))
+        assertEquals(
+            TriggerDownAction.ALLOW_OPEN,
+            LiquidMenuTapPolicy.evaluateTriggerDown(
+                isAnchorCurrentlyOpen = false,
+                isReopenSuppressed = session.isReopenSuppressed("now_playing_controls_goto", triggerTokenA, goToBounds),
+            ),
+        )
+    }
+
+    @Test
+    fun overlappingAnchorPanelQuickTapPolicyDismissesOnPreReadyOrEmptyCornerWhilePreservingTargets() {
+        val anchorRect = Rect(left = 873f, top = 180f, right = 1137f, bottom = 306f)
+        val pointInAnchorCorner = Offset(1125f, 192f) // inside 8dp top-right padding overlapping trigger
+        val pointInAnchorOnShareTile = Offset(1020f, 250f) // inside trigger AND on "共享" tile
+        val pointOutsideAnchorInPanel = Offset(600f, 700f)
+
+        // 1. Rapid second tap on overlapping trigger during early bloom (!isMenuReadyForScrub)
+        //    -> DISMISS_AT_ANCHOR (prevents firing blurred row/tile underneath!)
+        assertEquals(
+            PanelQuickTapAction.DISMISS_AT_ANCHOR,
+            LiquidMenuTapPolicy.evaluatePanelQuickTap(
+                downInRoot = pointInAnchorOnShareTile,
+                upInRoot = pointInAnchorOnShareTile,
+                anchorBoundsInRoot = anchorRect,
+                isMenuReadyForScrub = false,
+                hitTargetId = null,
+                commitQuickTapViaSession = false,
+            ),
+        )
+
+        // 2. Open menu (isMenuReadyForScrub = true), tap on non-target corner/padding inside trigger rect
+        //    -> DISMISS_AT_ANCHOR (never swallowed!)
+        assertEquals(
+            PanelQuickTapAction.DISMISS_AT_ANCHOR,
+            LiquidMenuTapPolicy.evaluatePanelQuickTap(
+                downInRoot = pointInAnchorCorner,
+                upInRoot = pointInAnchorCorner,
+                anchorBoundsInRoot = anchorRect,
+                isMenuReadyForScrub = true,
+                hitTargetId = null,
+                commitQuickTapViaSession = false,
+            ),
+        )
+
+        // 3. Open menu, tap directly on an enabled target ("share") inside overlapping trigger rect
+        //    -> TARGET_HANDLES_TAP (lets the Share quick-action execute cleanly!)
+        assertEquals(
+            PanelQuickTapAction.TARGET_HANDLES_TAP,
+            LiquidMenuTapPolicy.evaluatePanelQuickTap(
+                downInRoot = pointInAnchorOnShareTile,
+                upInRoot = pointInAnchorOnShareTile,
+                anchorBoundsInRoot = anchorRect,
+                isMenuReadyForScrub = true,
+                hitTargetId = "share",
+                commitQuickTapViaSession = false,
+            ),
+        )
+
+        // 4. Open menu, tap on non-target panel margin outside trigger rect -> IGNORE
+        assertEquals(
+            PanelQuickTapAction.IGNORE,
+            LiquidMenuTapPolicy.evaluatePanelQuickTap(
+                downInRoot = pointOutsideAnchorInPanel,
+                upInRoot = pointOutsideAnchorInPanel,
+                anchorBoundsInRoot = anchorRect,
+                isMenuReadyForScrub = true,
+                hitTargetId = null,
+                commitQuickTapViaSession = false,
+            ),
+        )
+
+        // 5. Stationary finger in root space stays under touchSlop even when panel origin shifts 220px during bloom
+        val originAtDown = Offset(900f, 520f)
+        val originAtUp = Offset(700f, 300f)
+        val fingerRootDown = Offset(1020f, 250f)
+        val fingerRootUp = Offset(1022f, 251f)
+        val localDown = fingerRootDown - originAtDown
+        val localUp = fingerRootUp - originAtUp
+        val movedRoot = LiquidMenuTapPolicy.rootDistance(originAtUp + localUp, originAtDown + localDown)
+        assertTrue("Root-space drift for stationary finger must stay within touchSlop ($touchSlopPx), got $movedRoot", movedRoot <= touchSlopPx)
+        assertTrue("Local-space drift would have falsely exceeded touchSlop", (localUp - localDown).getDistance() > touchSlopPx)
+    }
+
+    @Test
+    fun pressVisualsMathPreservesButtonLiftAndSupportsSubtleTextPressFeedback() {
+        // 1. Default button lift trigger: scales up (including gentle overshoot) while keeping full alpha
+        val buttonRest = LiquidMenuTriggerPressVisualsMath.resolve(
+            pressProgress = 0f,
+            bloomLiftScale = 1.15f,
+            pressedAlpha = 1f,
+            hiddenByOverlay = false,
+        )
+        assertEquals(1f, buttonRest.scale, 1e-5f)
+        assertEquals(1f, buttonRest.alpha, 1e-5f)
+
+        val buttonPressed = LiquidMenuTriggerPressVisualsMath.resolve(
+            pressProgress = 1f,
+            bloomLiftScale = 1.15f,
+            pressedAlpha = 1f,
+            hiddenByOverlay = false,
+        )
+        assertEquals(1.15f, buttonPressed.scale, 1e-5f)
+        assertEquals(1f, buttonPressed.alpha, 1e-5f)
+
+        val buttonOvershoot = LiquidMenuTriggerPressVisualsMath.resolve(
+            pressProgress = 1.10f,
+            bloomLiftScale = 1.15f,
+            pressedAlpha = 1f,
+            hiddenByOverlay = false,
+        )
+        assertEquals(1.165f, buttonOvershoot.scale, 1e-5f)
+        assertEquals(1f, buttonOvershoot.alpha, 1e-5f)
+
+        // 2. Borderless text-only trigger: soft opacity dim + subtle inward press scale, clamped on overshoot
+        val textHalf = LiquidMenuTriggerPressVisualsMath.resolve(
+            pressProgress = 0.5f,
+            bloomLiftScale = 0.98f,
+            pressedAlpha = 0.55f,
+            hiddenByOverlay = false,
+        )
+        assertEquals(0.99f, textHalf.scale, 1e-5f)
+        assertEquals(0.775f, textHalf.alpha, 1e-5f)
+
+        val textFull = LiquidMenuTriggerPressVisualsMath.resolve(
+            pressProgress = 1f,
+            bloomLiftScale = 0.98f,
+            pressedAlpha = 0.55f,
+            hiddenByOverlay = false,
+        )
+        assertEquals(0.98f, textFull.scale, 1e-5f)
+        assertEquals(0.55f, textFull.alpha, 1e-5f)
+
+        val textOvershoot = LiquidMenuTriggerPressVisualsMath.resolve(
+            pressProgress = 1.12f,
+            bloomLiftScale = 0.98f,
+            pressedAlpha = 0.55f,
+            hiddenByOverlay = false,
+        )
+        assertEquals(0.98f, textOvershoot.scale, 1e-5f)
+        assertEquals(0.55f, textOvershoot.alpha, 1e-5f)
+
+        // 3. Overlay handoff hiding always produces alpha = 0f and scale = 1f
+        val hidden = LiquidMenuTriggerPressVisualsMath.resolve(
+            pressProgress = 1f,
+            bloomLiftScale = 1.15f,
+            pressedAlpha = 0.55f,
+            hiddenByOverlay = true,
+        )
+        assertEquals(1f, hidden.scale, 1e-5f)
+        assertEquals(0f, hidden.alpha, 1e-5f)
+
+        // 4. Non-finite and out-of-range inputs clamp safely
+        val nanVisuals = LiquidMenuTriggerPressVisualsMath.resolve(
+            pressProgress = Float.NaN,
+            bloomLiftScale = Float.POSITIVE_INFINITY,
+            pressedAlpha = Float.NaN,
+            hiddenByOverlay = false,
+        )
+        assertEquals(1f, nanVisuals.scale, 1e-5f)
+        assertEquals(1f, nanVisuals.alpha, 1e-5f)
+
+        val extremeClamped = LiquidMenuTriggerPressVisualsMath.resolve(
+            pressProgress = 1f,
+            bloomLiftScale = 0.1f,
+            pressedAlpha = 0.01f,
+            hiddenByOverlay = false,
+        )
+        assertEquals(LiquidMenuTriggerPressVisualsMath.MIN_PRESSED_SCALE, extremeClamped.scale, 1e-5f)
+        assertEquals(LiquidMenuTriggerPressVisualsMath.MIN_PRESSED_ALPHA, extremeClamped.alpha, 1e-5f)
+    }
+}

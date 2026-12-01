@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">WeiloX</string>
+    <string name="welcome_to_app">欢迎使用 %1$s</string>
+    <string name="widget_compact_label">WeiloX 迷你卡片 (2×2)</string>
+    <string name="widget_wide_label">WeiloX 正在播放 (4×2)</string>
+    <string name="widget_compact_desc">WeiloX 2×2 迷你播放控制</string>
+    <string name="widget_wide_desc">WeiloX 4×2 正在播放卡片</string>
+    <string name="shortcut_resume_short">继续播放</string>
+    <string name="shortcut_resume_long">继续上次播放</string>
+    <string name="shortcut_shuffle_fav_short">随机红心</string>
+    <string name="shortcut_shuffle_fav_long">随机播放红心挚爱</string>
+    <string name="shortcut_search_short">搜索曲库</string>
+    <string name="shortcut_search_long">打开曲库搜索</string>
+</resources>

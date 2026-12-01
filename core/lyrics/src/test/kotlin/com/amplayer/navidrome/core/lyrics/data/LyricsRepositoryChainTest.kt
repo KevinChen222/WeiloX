@@ -1,0 +1,407 @@
+package com.amplayer.navidrome.core.lyrics.data
+
+import com.amplayer.navidrome.core.database.CachedLyricsRecord
+import com.amplayer.navidrome.core.database.LyricsCacheRepository
+import com.amplayer.navidrome.core.lyrics.parser.LyricsParserRegistry
+import com.amplayer.navidrome.core.lyrics.provider.AmllTtmlDbLyricsProvider
+import com.amplayer.navidrome.core.lyrics.provider.LrcLibLyricsProvider
+import com.amplayer.navidrome.core.lyrics.provider.LyricsFetchOptions
+import com.amplayer.navidrome.core.lyrics.provider.OpenSubsonicLyricsProvider
+import com.amplayer.navidrome.core.model.Album
+import com.amplayer.navidrome.core.model.Artist
+import com.amplayer.navidrome.core.model.Genre
+import com.amplayer.navidrome.core.model.LyricLine
+import com.amplayer.navidrome.core.model.LyricsSource
+import com.amplayer.navidrome.core.model.LyricsTrack
+import com.amplayer.navidrome.core.model.MusicFolder
+import com.amplayer.navidrome.core.model.OpenSubsonicCapabilities
+import com.amplayer.navidrome.core.model.Playlist
+import com.amplayer.navidrome.core.model.ServerConfig
+import com.amplayer.navidrome.core.model.ServerId
+import com.amplayer.navidrome.core.model.Song
+import com.amplayer.navidrome.core.model.VoiceAgent
+import com.amplayer.navidrome.core.subsonic.SubsonicApiClient
+import com.amplayer.navidrome.core.subsonic.model.AlbumListType
+import com.amplayer.navidrome.core.subsonic.model.AlbumWithSongs
+import com.amplayer.navidrome.core.subsonic.model.ArtistWithAlbums
+import com.amplayer.navidrome.core.subsonic.model.IndexesResult
+import com.amplayer.navidrome.core.subsonic.model.PingResult
+import com.amplayer.navidrome.core.subsonic.model.PlaylistWithSongs
+import com.amplayer.navidrome.core.subsonic.model.SearchResults
+import com.amplayer.navidrome.core.subsonic.model.StarredItems
+import com.amplayer.navidrome.core.subsonic.model.SubsonicLegacyLyrics
+import com.amplayer.navidrome.core.subsonic.model.SubsonicLyricLine
+import com.amplayer.navidrome.core.subsonic.model.SubsonicLyricWord
+import com.amplayer.navidrome.core.subsonic.model.SubsonicStructuredLyrics
+import com.amplayer.navidrome.core.subsonic.tls.SharedOkHttpClientFactory
+import com.amplayer.navidrome.core.subsonic.tls.TofuCertificateRegistry
+import kotlinx.collections.immutable.ImmutableList
+import kotlinx.collections.immutable.persistentListOf
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.test.runTest
+import okhttp3.OkHttpClient
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.util.concurrent.TimeUnit
+
+class LyricsRepositoryChainTest {
+
+    private val serverId = ServerId("srv-main")
+    private val testSong = Song(
+        id = "song-42",
+        serverId = serverId,
+        title = "Midnight City",
+        displayArtist = "M83",
+        albumTitle = "Hurry Up",
+        durationMs = 243_000L,
+    )
+
+    @Test
+    fun cacheHitServesImmediatelyWithoutCallingProvidersAndPersistsOffset() = runTest {
+        val cache = FakeLyricsCacheRepository()
+        val prefs = FakeLyricsPreferencesRepository()
+        val api = FakeSubsonicApiClient()
+
+        val cachedTrack = LyricsTrack(
+            songId = testSong.id,
+            serverId = serverId,
+            lines = persistentListOf(LyricLine(startTimeMs = 1_000L, endTimeMs = 4_000L, text = "Cached line")),
+            source = LyricsSource.OPEN_SUBSONIC_STRUCTURED,
+            isSynced = true,
+        )
+        cache.saveCachedLyrics(
+            CachedLyricsRecord(
+                serverId = serverId,
+                songId = testSong.id,
+                source = LyricsSource.OPEN_SUBSONIC_STRUCTURED,
+                userOffsetMs = 300L,
+                isSynced = true,
+                payloadJson = LyricsTrackSerializer.encode(cachedTrack),
+                cachedAtEpochMs = 1_000L,
+            ),
+        )
+
+        val repository = DefaultLyricsRepository(
+            cacheRepository = cache,
+            preferencesRepository = prefs,
+            providers = setOf(OpenSubsonicLyricsProvider(api)),
+            clockMs = { 5_000L },
+        )
+
+        val initial = repository.observeLyrics(testSong).first { !it.isLoading }
+        assertEquals(0, api.getLyricsBySongIdCalls)
+        assertEquals(300L, initial.userOffsetMs)
+        assertEquals(300L, initial.track?.offsetMs)
+        assertEquals("Cached line", initial.track?.lines?.first()?.text)
+
+        // Update offset beyond +2000ms -> clamped to +2000ms
+        repository.updateUserOffsetMs(serverId, testSong.id, 3_500L)
+        val updated = repository.observeLyrics(testSong).first { it.userOffsetMs == 2_000L }
+        assertEquals(2_000L, updated.userOffsetMs)
+        assertEquals(2_000L, updated.track?.offsetMs)
+    }
+
+    @Test
+    fun openSubsonicStructuredV2WinsOverExternalProvidersAndMergesTranslation() = runTest {
+        val cache = FakeLyricsCacheRepository()
+        val prefs = FakeLyricsPreferencesRepository(
+            LyricsPreferences(enableLrcLib = true, enableAmllTtmlDb = true),
+        )
+        val api = FakeSubsonicApiClient(
+            structuredResult = persistentListOf(
+                SubsonicStructuredLyrics(
+                    lang = "en",
+                    synced = true,
+                    lines = persistentListOf(
+                        SubsonicLyricLine(
+                            value = "Waiting in a car",
+                            startMs = 6_000L,
+                            endMs = 9_000L,
+                            agent = "v1",
+                            words = persistentListOf(
+                                SubsonicLyricWord("Waiting ", 6_000L, 7_000L),
+                                SubsonicLyricWord("in ", 7_000L, 7_500L),
+                                SubsonicLyricWord("a ", 7_500L, 8_000L),
+                                SubsonicLyricWord("car", 8_000L, 9_000L),
+                            ),
+                        ),
+                        SubsonicLyricLine(
+                            value = "Waiting for a ride",
+                            startMs = 16_000L,
+                            endMs = 19_000L,
+                            agent = "v2",
+                        ),
+                    ),
+                ),
+                SubsonicStructuredLyrics(
+                    lang = "zh",
+                    synced = true,
+                    lines = persistentListOf(
+                        SubsonicLyricLine(value = "在车里等待", startMs = 6_000L),
+                        SubsonicLyricLine(value = "等待搭车", startMs = 16_000L),
+                    ),
+                ),
+            ),
+        )
+
+        val lrcLibServer = MockWebServer()
+        lrcLibServer.start()
+        try {
+            val repository = DefaultLyricsRepository(
+                cacheRepository = cache,
+                preferencesRepository = prefs,
+                providers = setOf(
+                    LrcLibLyricsProvider(OkHttpClient(), LyricsParserRegistry(), lrcLibServer.url("").toString().trimEnd('/')),
+                    OpenSubsonicLyricsProvider(api),
+                ),
+                clockMs = { 9_000L },
+            )
+
+            val result = repository.observeLyrics(testSong).first { !it.isLoading && it.track != null }
+            val track = result.track!!
+            assertEquals(LyricsSource.OPEN_SUBSONIC_STRUCTURED, track.source)
+            assertEquals(0, lrcLibServer.requestCount)
+            assertTrue(track.isWordByWord)
+            assertTrue(track.hasDuet)
+            assertTrue(track.hasTranslation)
+            // Intro interlude (0..6000) + line1 + gap interlude (9000..16000) + line2
+            assertEquals(4, track.lines.size)
+            assertTrue(track.lines[0].isInterlude)
+            assertEquals("在车里等待", track.lines[1].translation)
+            assertTrue(track.lines[2].isInterlude)
+            assertEquals(VoiceAgent.SECONDARY, track.lines[3].voiceAgent)
+        } finally {
+            lrcLibServer.shutdown()
+        }
+    }
+
+    @Test
+    fun externalProvidersRespectFeatureTogglesAndFallbackCleanly() = runTest {
+        val cache = FakeLyricsCacheRepository()
+        val prefs = FakeLyricsPreferencesRepository(
+            LyricsPreferences(enableLrcLib = false, enableAmllTtmlDb = false),
+        )
+        val api = FakeSubsonicApiClient()
+
+        val lrcServer = MockWebServer()
+        val amllServer = MockWebServer()
+        lrcServer.start()
+        amllServer.start()
+        try {
+            val sharedClient = SharedOkHttpClientFactory.create(TofuCertificateRegistry(), "2.7.13-test")
+            val lrcProvider = LrcLibLyricsProvider(
+                okHttpClient = sharedClient,
+                baseUrl = lrcServer.url("").toString().trimEnd('/'),
+            )
+            val amllProvider = AmllTtmlDbLyricsProvider(
+                okHttpClient = sharedClient,
+                baseUrl = amllServer.url("").toString().trimEnd('/'),
+            )
+            val repository = DefaultLyricsRepository(
+                cacheRepository = cache,
+                preferencesRepository = prefs,
+                providers = setOf(OpenSubsonicLyricsProvider(api), amllProvider, lrcProvider),
+            )
+
+            // Both toggles OFF -> returns null and makes 0 external HTTP calls
+            assertNull(repository.refreshLyrics(testSong))
+            assertEquals(0, lrcServer.requestCount)
+            assertEquals(0, amllServer.requestCount)
+
+            // Enable LRCLIB -> falls back to LRCLIB and caches result
+            prefs.setEnableLrcLib(true)
+            lrcServer.enqueue(
+                MockResponse().setBody(
+                    """
+                    {
+                      "trackName": "Midnight City",
+                      "artistName": "M83",
+                      "instrumental": false,
+                      "syncedLyrics": "[00:02.00]Waiting in a car\n[00:06.00]Waiting for a ride"
+                    }
+                    """.trimIndent(),
+                ),
+            )
+
+            val fetched = repository.refreshLyrics(testSong)
+            assertNotNull(fetched)
+            assertEquals(LyricsSource.LRCLIB, fetched!!.source)
+            assertEquals(2, fetched.lines.size)
+            assertEquals(1, lrcServer.requestCount)
+            assertExternalRequest(lrcServer, "/api/get")
+            assertEquals(0, amllServer.requestCount)
+            assertNotNull(cache.getCachedLyrics(serverId, testSong.id))
+
+            // Enable AMLL TTML DB (priority 30 < LRCLIB priority 40) -> AMLL wins and preserves userOffsetMs
+            repository.updateUserOffsetMs(serverId, testSong.id, -400L)
+            prefs.setEnableAmllTtmlDb(true)
+            amllServer.enqueue(
+                MockResponse().setBody(
+                    """{"rawLyricFile":"midnight.ttml","metadata":[["musicName","Midnight City"],["artists","M83"]]}""",
+                ),
+            )
+            amllServer.enqueue(
+                MockResponse().setBody(
+                    """
+                    <tt xmlns="http://www.w3.org/ns/ttml" xml:lang="en">
+                      <body><div>
+                        <p begin="00:01.000" end="00:04.000"><span begin="00:01.000" end="00:02.500">Wait</span><span begin="00:02.500" end="00:04.000">ing</span></p>
+                      </div></body>
+                    </tt>
+                    """.trimIndent(),
+                ),
+            )
+
+            val refreshed = repository.refreshLyrics(testSong)
+            assertNotNull(refreshed)
+            assertEquals(LyricsSource.AMLL_TTML_DB, refreshed!!.source)
+            assertTrue(refreshed.isWordByWord)
+            assertEquals(-400L, refreshed.offsetMs)
+            assertEquals(2, amllServer.requestCount)
+            assertExternalRequest(amllServer, "/metadata/raw-lyrics-index.jsonl")
+            assertExternalRequest(amllServer, "/raw-lyrics/midnight.ttml")
+        } finally {
+            lrcServer.shutdown()
+            amllServer.shutdown()
+        }
+    }
+
+    private fun assertExternalRequest(server: MockWebServer, path: String) {
+        val request = requireNotNull(server.takeRequest(2, TimeUnit.SECONDS))
+        assertEquals("GET", request.method)
+        assertEquals(path, request.requestUrl?.encodedPath)
+        assertEquals("WeiloX/2.7.13-test (Android)", request.getHeader("User-Agent"))
+        assertEquals("WeiloX", request.getHeader("X-Client"))
+        assertNull(request.requestUrl?.queryParameter("c"))
+    }
+
+    @Test
+    fun legacySubsonicFallbackWorksWhenStructuredLyricsEmpty() = runTest {
+        val cache = FakeLyricsCacheRepository()
+        val prefs = FakeLyricsPreferencesRepository()
+        val api = FakeSubsonicApiClient(
+            structuredResult = persistentListOf(),
+            legacyResult = SubsonicLegacyLyrics(
+                artist = "M83",
+                title = "Midnight City",
+                value = "Legacy plain line 1\nLegacy plain line 2",
+            ),
+        )
+        val repository = DefaultLyricsRepository(
+            cacheRepository = cache,
+            preferencesRepository = prefs,
+            providers = setOf(OpenSubsonicLyricsProvider(api)),
+        )
+
+        val fetched = repository.refreshLyrics(testSong)
+        assertNotNull(fetched)
+        assertEquals(LyricsSource.OPEN_SUBSONIC_LEGACY, fetched!!.source)
+        assertEquals(2, fetched.lines.size)
+    }
+
+    @Test
+    fun openSubsonicLyricsProviderSkipsLocalFolderSongs() = runTest {
+        val api = FakeSubsonicApiClient(
+            legacyResult = SubsonicLegacyLyrics(
+                artist = "M83",
+                title = "Midnight City",
+                value = "Should never be returned",
+            ),
+        )
+        val provider = OpenSubsonicLyricsProvider(api)
+        val localSong = testSong.copy(serverId = ServerId("${ServerId.LOCAL_PREFIX}music"))
+
+        assertNull(provider.fetch(localSong, LyricsFetchOptions()))
+        assertEquals(0, api.getLyricsBySongIdCalls)
+    }
+}
+
+private class FakeLyricsCacheRepository : LyricsCacheRepository {
+    private val store = MutableStateFlow<Map<Pair<ServerId, String>, CachedLyricsRecord>>(emptyMap())
+
+    override fun observeCachedLyrics(serverId: ServerId, songId: String): Flow<CachedLyricsRecord?> =
+        store.map { it[serverId to songId] }
+
+    override suspend fun getCachedLyrics(serverId: ServerId, songId: String): CachedLyricsRecord? =
+        store.value[serverId to songId]
+
+    override suspend fun saveCachedLyrics(record: CachedLyricsRecord) {
+        store.value = store.value + ((record.serverId to record.songId) to record)
+    }
+
+    override suspend fun updateUserOffsetMs(serverId: ServerId, songId: String, userOffsetMs: Long) {
+        val current = store.value[serverId to songId] ?: return
+        val clamped = CachedLyricsRecord.clampUserOffsetMs(userOffsetMs)
+        store.value = store.value + ((serverId to songId) to current.copy(userOffsetMs = clamped))
+    }
+
+    override suspend fun deleteCachedLyrics(serverId: ServerId, songId: String) {
+        store.value = store.value - (serverId to songId)
+    }
+}
+
+private class FakeLyricsPreferencesRepository(
+    initial: LyricsPreferences = LyricsPreferences(),
+) : LyricsPreferencesRepository {
+    private val state = MutableStateFlow(initial)
+    override val preferences: Flow<LyricsPreferences> = state
+    override suspend fun currentPreferences(): LyricsPreferences = state.value
+    override suspend fun setEnableLrcLib(enabled: Boolean) { state.value = state.value.copy(enableLrcLib = enabled) }
+    override suspend fun setEnableAmllTtmlDb(enabled: Boolean) { state.value = state.value.copy(enableAmllTtmlDb = enabled) }
+    override suspend fun setShowTranslation(show: Boolean) { state.value = state.value.copy(showTranslation = show) }
+    override suspend fun setShowRomanization(show: Boolean) { state.value = state.value.copy(showRomanization = show) }
+}
+
+private class FakeSubsonicApiClient(
+    private val structuredResult: ImmutableList<SubsonicStructuredLyrics> = persistentListOf(),
+    private val legacyResult: SubsonicLegacyLyrics? = null,
+) : SubsonicApiClient {
+    var getLyricsBySongIdCalls: Int = 0
+
+    override suspend fun getLyricsBySongId(
+        serverId: ServerId,
+        songId: String,
+    ): ImmutableList<SubsonicStructuredLyrics> {
+        getLyricsBySongIdCalls++
+        return structuredResult
+    }
+
+    override suspend fun getLyrics(
+        serverId: ServerId,
+        artist: String?,
+        title: String?,
+    ): SubsonicLegacyLyrics? = legacyResult
+
+    override suspend fun getOpenSubsonicExtensions(
+        baseUrl: String,
+        fallbackUrl: String?,
+        allowInsecureHttp: Boolean,
+        pinnedCertSha256: String?,
+    ): OpenSubsonicCapabilities = error("unused")
+
+    override suspend fun ping(server: ServerConfig, secret: String): PingResult = error("unused")
+    override suspend fun ping(serverId: ServerId): PingResult = error("unused")
+    override suspend fun getAlbumList2(serverId: ServerId, type: AlbumListType, size: Int, offset: Int, genre: String?, musicFolderId: String?, fromYear: Int?, toYear: Int?): ImmutableList<Album> = error("unused")
+    override suspend fun getAlbum(serverId: ServerId, albumId: String): AlbumWithSongs = error("unused")
+    override suspend fun getArtists(serverId: ServerId, musicFolderId: String?): ImmutableList<Artist> = error("unused")
+    override suspend fun getArtist(serverId: ServerId, artistId: String): ArtistWithAlbums = error("unused")
+    override suspend fun getPlaylists(serverId: ServerId, username: String?): ImmutableList<Playlist> = error("unused")
+    override suspend fun getPlaylist(serverId: ServerId, playlistId: String): PlaylistWithSongs = error("unused")
+    override suspend fun getGenres(serverId: ServerId): ImmutableList<Genre> = error("unused")
+    override suspend fun getStarred2(serverId: ServerId, musicFolderId: String?): StarredItems = error("unused")
+    override suspend fun getMusicFolders(serverId: ServerId): ImmutableList<MusicFolder> = error("unused")
+    override suspend fun getIndexes(serverId: ServerId, musicFolderId: String?, ifModifiedSince: Long?): IndexesResult = error("unused")
+    override suspend fun search3(serverId: ServerId, query: String, artistCount: Int, artistOffset: Int, albumCount: Int, albumOffset: Int, songCount: Int, songOffset: Int, musicFolderId: String?): SearchResults = error("unused")
+    override suspend fun getSimilarSongs2(serverId: ServerId, songId: String, count: Int): ImmutableList<Song> = error("unused")
+    override suspend fun getRandomSongs(serverId: ServerId, size: Int, genre: String?, musicFolderId: String?): ImmutableList<Song> = error("unused")
+    override suspend fun star(serverId: ServerId, songId: String?, albumId: String?, artistId: String?) = error("unused")
+    override suspend fun unstar(serverId: ServerId, songId: String?, albumId: String?, artistId: String?) = error("unused")
+}

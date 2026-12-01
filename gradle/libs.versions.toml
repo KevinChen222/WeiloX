@@ -1,0 +1,186 @@
+[versions]
+# Core toolchain (JDK 17 compatible)
+agp = "8.13.2"
+kotlin = "2.3.21"
+ksp = "2.3.14"
+
+# KotlinX
+kotlinxCollectionsImmutable = "0.4.0"
+kotlinxSerializationJson = "1.10.0"
+kotlinxCoroutines = "1.10.2"
+
+# AndroidX Core & Lifecycle
+androidxCoreKtx = "1.18.0"
+androidxActivityCompose = "1.13.0"
+androidxLifecycle = "2.10.0"
+androidxDatastore = "1.3.0"
+androidxWork = "2.11.2"
+androidxMetricsPerformance = "1.0.0"
+androidxPalette = "1.0.0"
+androidxProfileinstaller = "1.4.1"
+
+# Compose (2026.05.01 -> Compose 1.11.2, compatible with AGP 8.13.2 & compileSdk 36)
+androidxComposeBom = "2026.05.01"
+
+# Media3
+androidxMedia3 = "1.11.1"
+
+# Database & Paging
+androidxRoom = "2.8.5"
+androidxPaging = "3.4.2"
+
+# Network & Image (Coil 3.5.0 is the latest compileSdk 36 compatible release; 3.6+ requires API 37)
+okhttp = "5.3.2"
+retrofit = "3.0.0"
+ktor = "3.4.4"
+coil3 = "3.5.0"
+
+# DI (Hilt 2.58 is the latest AGP 8.x compatible release; 2.59+ requires AGP 9.0+)
+hilt = "2.58"
+androidxHilt = "1.3.0"
+
+# Glance & Benchmark & Instrumentation Testing
+androidxGlance = "1.2.0"
+androidxBenchmark = "1.5.0"
+androidxTestExtJunit = "1.3.0"
+androidxTestRunner = "1.7.0"
+androidxTestUiautomator = "2.4.0"
+
+# Apple Music UI, Liquid Glass & Lyrics
+# Note: backdrop 2.x and lyrics-ui 2.0.0-rc.4 require compileSdk 37 + AGP 9.1.0;
+# pinned to the latest compileSdk 36 + AGP 8.13.2 + JDK 17 compatible releases below.
+kyantCapsule = "2.1.3"
+kyantBackdrop = "1.0.6"
+accompanistLyricsCore = "0.5.1"
+accompanistLyricsUi = "1.0.19"
+
+# Licensing & Diagnostics
+aboutlibraries = "13.2.1"
+leakcanary = "2.14"
+
+# Testing
+junit = "4.13.2"
+
+[libraries]
+# KotlinX
+kotlinx-collections-immutable = { group = "org.jetbrains.kotlinx", name = "kotlinx-collections-immutable", version.ref = "kotlinxCollectionsImmutable" }
+kotlinx-serialization-json = { group = "org.jetbrains.kotlinx", name = "kotlinx-serialization-json", version.ref = "kotlinxSerializationJson" }
+kotlinx-coroutines-core = { group = "org.jetbrains.kotlinx", name = "kotlinx-coroutines-core", version.ref = "kotlinxCoroutines" }
+kotlinx-coroutines-android = { group = "org.jetbrains.kotlinx", name = "kotlinx-coroutines-android", version.ref = "kotlinxCoroutines" }
+kotlinx-coroutines-test = { group = "org.jetbrains.kotlinx", name = "kotlinx-coroutines-test", version.ref = "kotlinxCoroutines" }
+
+# AndroidX Core & Lifecycle
+androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = "androidxCoreKtx" }
+androidx-activity-compose = { group = "androidx.activity", name = "activity-compose", version.ref = "androidxActivityCompose" }
+androidx-lifecycle-runtime-compose = { group = "androidx.lifecycle", name = "lifecycle-runtime-compose", version.ref = "androidxLifecycle" }
+androidx-lifecycle-viewmodel-compose = { group = "androidx.lifecycle", name = "lifecycle-viewmodel-compose", version.ref = "androidxLifecycle" }
+androidx-datastore-preferences = { group = "androidx.datastore", name = "datastore-preferences", version.ref = "androidxDatastore" }
+androidx-work-runtime-ktx = { group = "androidx.work", name = "work-runtime-ktx", version.ref = "androidxWork" }
+androidx-metrics-performance = { group = "androidx.metrics", name = "metrics-performance", version.ref = "androidxMetricsPerformance" }
+androidx-palette-ktx = { group = "androidx.palette", name = "palette-ktx", version.ref = "androidxPalette" }
+androidx-profileinstaller = { group = "androidx.profileinstaller", name = "profileinstaller", version.ref = "androidxProfileinstaller" }
+
+# Jetpack Compose (BOM managed)
+androidx-compose-bom = { group = "androidx.compose", name = "compose-bom", version.ref = "androidxComposeBom" }
+androidx-compose-ui = { group = "androidx.compose.ui", name = "ui" }
+androidx-compose-ui-graphics = { group = "androidx.compose.ui", name = "ui-graphics" }
+androidx-compose-ui-tooling = { group = "androidx.compose.ui", name = "ui-tooling" }
+androidx-compose-ui-tooling-preview = { group = "androidx.compose.ui", name = "ui-tooling-preview" }
+androidx-compose-ui-test-junit4 = { group = "androidx.compose.ui", name = "ui-test-junit4" }
+androidx-compose-ui-test-manifest = { group = "androidx.compose.ui", name = "ui-test-manifest" }
+androidx-compose-foundation = { group = "androidx.compose.foundation", name = "foundation" }
+androidx-compose-material3 = { group = "androidx.compose.material3", name = "material3" }
+androidx-compose-material3-windowsizeclass = { group = "androidx.compose.material3", name = "material3-window-size-class" }
+
+# Media3
+media3-exoplayer = { group = "androidx.media3", name = "media3-exoplayer", version.ref = "androidxMedia3" }
+media3-session = { group = "androidx.media3", name = "media3-session", version.ref = "androidxMedia3" }
+media3-datasource-okhttp = { group = "androidx.media3", name = "media3-datasource-okhttp", version.ref = "androidxMedia3" }
+media3-database = { group = "androidx.media3", name = "media3-database", version.ref = "androidxMedia3" }
+media3-common = { group = "androidx.media3", name = "media3-common", version.ref = "androidxMedia3" }
+
+# Room & Paging 3
+room-runtime = { group = "androidx.room", name = "room-runtime", version.ref = "androidxRoom" }
+room-ktx = { group = "androidx.room", name = "room-ktx", version.ref = "androidxRoom" }
+room-compiler = { group = "androidx.room", name = "room-compiler", version.ref = "androidxRoom" }
+room-paging = { group = "androidx.room", name = "room-paging", version.ref = "androidxRoom" }
+room-testing = { group = "androidx.room", name = "room-testing", version.ref = "androidxRoom" }
+paging-runtime = { group = "androidx.paging", name = "paging-runtime", version.ref = "androidxPaging" }
+paging-compose = { group = "androidx.paging", name = "paging-compose", version.ref = "androidxPaging" }
+paging-testing = { group = "androidx.paging", name = "paging-testing", version.ref = "androidxPaging" }
+
+# Network (Shared OkHttp + Retrofit + Ktor)
+okhttp = { group = "com.squareup.okhttp3", name = "okhttp", version.ref = "okhttp" }
+okhttp-tls = { group = "com.squareup.okhttp3", name = "okhttp-tls", version.ref = "okhttp" }
+okhttp-mockwebserver = { group = "com.squareup.okhttp3", name = "mockwebserver", version.ref = "okhttp" }
+okhttp-mockwebserver3 = { group = "com.squareup.okhttp3", name = "mockwebserver3", version.ref = "okhttp" }
+okhttp-mockwebserver3-junit4 = { group = "com.squareup.okhttp3", name = "mockwebserver3-junit4", version.ref = "okhttp" }
+retrofit = { group = "com.squareup.retrofit2", name = "retrofit", version.ref = "retrofit" }
+retrofit-converter-kotlinx-serialization = { group = "com.squareup.retrofit2", name = "converter-kotlinx-serialization", version.ref = "retrofit" }
+ktor-client-core = { group = "io.ktor", name = "ktor-client-core", version.ref = "ktor" }
+ktor-client-okhttp = { group = "io.ktor", name = "ktor-client-okhttp", version.ref = "ktor" }
+ktor-client-content-negotiation = { group = "io.ktor", name = "ktor-client-content-negotiation", version.ref = "ktor" }
+ktor-serialization-kotlinx-json = { group = "io.ktor", name = "ktor-serialization-kotlinx-json", version.ref = "ktor" }
+
+# Coil 3
+coil-compose = { group = "io.coil-kt.coil3", name = "coil-compose", version.ref = "coil3" }
+coil-network-okhttp = { group = "io.coil-kt.coil3", name = "coil-network-okhttp", version.ref = "coil3" }
+
+# Hilt DI
+hilt-android = { group = "com.google.dagger", name = "hilt-android", version.ref = "hilt" }
+hilt-compiler = { group = "com.google.dagger", name = "hilt-android-compiler", version.ref = "hilt" }
+kotlin-metadata-jvm = { group = "org.jetbrains.kotlin", name = "kotlin-metadata-jvm", version.ref = "kotlin" }
+androidx-hilt-work = { group = "androidx.hilt", name = "hilt-work", version.ref = "androidxHilt" }
+androidx-hilt-compiler = { group = "androidx.hilt", name = "hilt-compiler", version.ref = "androidxHilt" }
+androidx-hilt-navigation-compose = { group = "androidx.hilt", name = "hilt-navigation-compose", version.ref = "androidxHilt" }
+
+# Glance & Macrobenchmark
+androidx-glance-appwidget = { group = "androidx.glance", name = "glance-appwidget", version.ref = "androidxGlance" }
+androidx-glance-material3 = { group = "androidx.glance", name = "glance-material3", version.ref = "androidxGlance" }
+androidx-benchmark-macro-junit4 = { group = "androidx.benchmark", name = "benchmark-macro-junit4", version.ref = "androidxBenchmark" }
+androidx-test-ext-junit = { group = "androidx.test.ext", name = "junit", version.ref = "androidxTestExtJunit" }
+androidx-test-runner = { group = "androidx.test", name = "runner", version.ref = "androidxTestRunner" }
+androidx-test-uiautomator = { group = "androidx.test.uiautomator", name = "uiautomator", version.ref = "androidxTestUiautomator" }
+
+# Apple Music Visual & Lyrics
+kyant-capsule = { group = "io.github.kyant0", name = "capsule", version.ref = "kyantCapsule" }
+kyant-backdrop = { group = "io.github.kyant0", name = "backdrop", version.ref = "kyantBackdrop" }
+accompanist-lyrics-core = { group = "com.mocharealm.accompanist", name = "lyrics-core", version.ref = "accompanistLyricsCore" }
+accompanist-lyrics-ui = { group = "com.mocharealm.accompanist", name = "lyrics-ui", version.ref = "accompanistLyricsUi" }
+
+# Licensing & Diagnostics
+aboutlibraries-core = { group = "com.mikepenz", name = "aboutlibraries-core", version.ref = "aboutlibraries" }
+aboutlibraries-compose-m3 = { group = "com.mikepenz", name = "aboutlibraries-compose-m3", version.ref = "aboutlibraries" }
+leakcanary-android = { group = "com.squareup.leakcanary", name = "leakcanary-android", version.ref = "leakcanary" }
+
+# Testing
+junit = { group = "junit", name = "junit", version.ref = "junit" }
+
+# Build-logic convention plugin dependencies
+android-gradlePlugin = { group = "com.android.tools.build", name = "gradle", version.ref = "agp" }
+kotlin-gradlePlugin = { group = "org.jetbrains.kotlin", name = "kotlin-gradle-plugin", version.ref = "kotlin" }
+compose-gradlePlugin = { group = "org.jetbrains.kotlin", name = "compose-compiler-gradle-plugin", version.ref = "kotlin" }
+ksp-gradlePlugin = { group = "com.google.devtools.ksp", name = "symbol-processing-gradle-plugin", version.ref = "ksp" }
+hilt-gradlePlugin = { group = "com.google.dagger", name = "hilt-android-gradle-plugin", version.ref = "hilt" }
+
+[plugins]
+android-application = { id = "com.android.application", version.ref = "agp" }
+android-library = { id = "com.android.library", version.ref = "agp" }
+android-test = { id = "com.android.test", version.ref = "agp" }
+kotlin-android = { id = "org.jetbrains.kotlin.android", version.ref = "kotlin" }
+kotlin-jvm = { id = "org.jetbrains.kotlin.jvm", version.ref = "kotlin" }
+kotlin-compose = { id = "org.jetbrains.kotlin.plugin.compose", version.ref = "kotlin" }
+kotlin-serialization = { id = "org.jetbrains.kotlin.plugin.serialization", version.ref = "kotlin" }
+ksp = { id = "com.google.devtools.ksp", version.ref = "ksp" }
+hilt = { id = "com.google.dagger.hilt.android", version.ref = "hilt" }
+room = { id = "androidx.room", version.ref = "androidxRoom" }
+aboutlibraries = { id = "com.mikepenz.aboutlibraries.plugin.android", version.ref = "aboutlibraries" }
+androidx-baselineprofile = { id = "androidx.baselineprofile", version.ref = "androidxBenchmark" }
+
+# Local build-logic convention plugins
+amplayer-android-application = { id = "amplayer.android.application" }
+amplayer-android-application-compose = { id = "amplayer.android.application.compose" }
+amplayer-android-library = { id = "amplayer.android.library" }
+amplayer-android-library-compose = { id = "amplayer.android.library.compose" }
+amplayer-android-hilt = { id = "amplayer.android.hilt" }
+amplayer-jvm-library = { id = "amplayer.jvm.library" }

@@ -1,0 +1,417 @@
+package com.amplayer.navidrome.ui
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.rememberVectorPainter
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.amplayer.navidrome.core.contextmenu.LocalAmContextMenuState
+import com.amplayer.navidrome.core.designsystem.components.AmHairlineDivider
+import com.amplayer.navidrome.core.designsystem.components.AmIcons
+import com.amplayer.navidrome.core.designsystem.components.AmNowPlayingEqualizerBars
+import com.amplayer.navidrome.core.designsystem.components.AmPinnedGlassTopBar
+import com.amplayer.navidrome.core.designsystem.components.LocalAmBottomChromePadding
+import com.amplayer.navidrome.core.designsystem.components.amTrackRowPressIndication
+import com.amplayer.navidrome.core.designsystem.components.rememberLargeTitleCollapseState
+import com.amplayer.navidrome.core.designsystem.cover.AmCoverArtwork
+import com.amplayer.navidrome.core.designsystem.cover.CoverArtTier
+import com.amplayer.navidrome.core.designsystem.cover.SubsonicCoverRequest
+import com.amplayer.navidrome.core.designsystem.motion.amElasticPullStretch
+import com.amplayer.navidrome.core.designsystem.theme.AmShapes
+import com.amplayer.navidrome.core.designsystem.theme.AmTheme
+import com.amplayer.navidrome.core.designsystem.theme.tabularNumbers
+import com.amplayer.navidrome.core.liquidglass.components.LiquidGlassButton
+import com.amplayer.navidrome.core.liquidglass.components.LiquidGlassStyle
+import com.amplayer.navidrome.core.liquidglass.optics.LocalLiquidBackdrop
+import com.amplayer.navidrome.core.liquidglass.optics.liquidGlassSource
+import com.amplayer.navidrome.core.liquidglass.optics.rememberLiquidBackdrop
+import com.amplayer.navidrome.core.liquidglass.tokens.LocalLiquidGlassPalette
+import com.amplayer.navidrome.core.liquidglass.tokens.LocalLiquidGlassTier
+import com.amplayer.navidrome.core.model.ArtistRef
+import com.amplayer.navidrome.core.model.Playlist
+import com.amplayer.navidrome.core.model.ServerId
+import com.amplayer.navidrome.core.model.Song
+import com.amplayer.navidrome.core.subsonic.model.PlaylistWithSongs
+import com.amplayer.navidrome.ui.navigation.BindDockScrollMinimization
+import com.amplayer.navidrome.ui.navigation.LocalIsNavTransitioning
+import com.amplayer.navidrome.ui.playlists.LocalPlaylistActions
+import com.amplayer.navidrome.ui.playlists.storageLabel
+import kotlinx.collections.immutable.ImmutableList
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+fun PlaylistDetailScreen(
+    playlistSummary: Playlist?,
+    playlistDetail: PlaylistWithSongs?,
+    isLoading: Boolean,
+    currentPlayingSongId: String?,
+    isPlaying: Boolean,
+    onBack: () -> Unit,
+    onPlayPlaylist: (Playlist, List<Song>, startIndex: Int, shuffle: Boolean) -> Unit,
+    onPlayNext: (Song) -> Unit,
+    onPlayLater: (Song) -> Unit,
+    onToggleStar: (Song) -> Unit,
+    onGoToAlbum: (ServerId, String) -> Unit,
+    onGoToArtists: (ServerId, ImmutableList<ArtistRef>) -> Unit,
+    onShowMediaInfo: (Song) -> Unit,
+    onScrollMinimizedChanged: (Boolean) -> Unit = {},
+    handleSystemBack: Boolean = true,
+    modifier: Modifier = Modifier,
+) {
+    if (handleSystemBack) {
+        BackHandler(onBack = onBack)
+    }
+
+    val colors = AmTheme.colors
+    val glassTier = LocalLiquidGlassTier.current
+    val isNavTransitioning = LocalIsNavTransitioning.current
+    val bottomClearance = LocalAmBottomChromePadding.current
+    val contextMenu = LocalAmContextMenuState.current
+    val playlistActions = LocalPlaylistActions.current
+    val listState = rememberLazyListState()
+    BindDockScrollMinimization(
+        listState = listState,
+        onScrollMinimizedChanged = onScrollMinimizedChanged,
+        allowUpwardExpand = false,
+    )
+    val collapseState = rememberLargeTitleCollapseState(
+        listState = listState,
+        collapseStartDp = 150.dp,
+        collapseEndDp = 230.dp,
+        pinThresholdDp = 200.dp,
+    )
+    val playlistBgBackdrop = rememberLiquidBackdrop()
+    val playlistScrollBackdrop = rememberLiquidBackdrop()
+
+    val playlist = playlistDetail?.playlist ?: playlistSummary
+    val songs = playlistDetail?.songs.orEmpty()
+
+    CompositionLocalProvider(
+        LocalLiquidGlassPalette provides null,
+    ) {
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .testTag("playlist_detail_screen")
+            .nestedScroll(collapseState.overscrollConnection),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .liquidGlassSource(playlistScrollBackdrop),
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .liquidGlassSource(playlistBgBackdrop)
+                    .background(colors.bgCanvas),
+            )
+
+            LazyColumn(
+                state = listState,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .amElasticPullStretch(collapseState.pullOverscrollPx),
+                contentPadding = PaddingValues(
+                    start = 20.dp,
+                    end = 20.dp,
+                    bottom = bottomClearance + 24.dp,
+                ),
+            ) {
+                if (playlist != null) {
+                    item(key = "playlist_hero") {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .statusBarsPadding()
+                                .padding(top = AmTheme.spacing.pinnedTopBarHeight + 10.dp, bottom = 14.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            AmCoverArtwork(
+                                request = playlist.coverArtId?.let {
+                                    SubsonicCoverRequest(playlist.serverId, it, CoverArtTier.DETAIL_640)
+                                },
+                                contentDescription = playlist.name,
+                                shape = AmShapes.ArtworkHero,
+                                modifier = Modifier.size(220.dp),
+                                placeholderContent = {
+                                    Text(text = "♫", fontSize = 52.sp, color = colors.labelTertiary)
+                                },
+                            )
+
+                            Spacer(modifier = Modifier.height(4.dp))
+
+                            Text(
+                                text = playlist.name,
+                                style = AmTheme.typography.title2,
+                                color = colors.labelPrimary,
+                                textAlign = TextAlign.Center,
+                            )
+
+                            Text(
+                                text = "${playlist.storageLabel} · ${playlist.songCount} 首曲目",
+                                style = AmTheme.typography.subhead,
+                                color = colors.labelSecondary,
+                            )
+
+                            if (!playlist.comment.isNullOrBlank()) {
+                                Text(
+                                    text = playlist.comment!!,
+                                    style = AmTheme.typography.subhead,
+                                    color = colors.labelSecondary,
+                                    textAlign = TextAlign.Center,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 6.dp),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                LiquidGlassButton(
+                                    onClick = { onPlayPlaylist(playlist, songs, 0, false) },
+                                    enabled = songs.isNotEmpty(),
+                                    shape = AmShapes.Pill,
+                                    style = LiquidGlassStyle.PROMINENT_TINTED,
+                                    tintColor = colors.brandPrimary,
+                                    backdrop = playlistBgBackdrop,
+                                    glassTier = glassTier,
+                                    allowVerticalScrollYield = true,
+                                    contentDescription = "播放",
+                                    minHeight = 48.dp,
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Image(
+                                        painter = rememberVectorPainter(AmIcons.Play),
+                                        contentDescription = null,
+                                        colorFilter = ColorFilter.tint(Color.White),
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = "播放",
+                                        style = AmTheme.typography.headline,
+                                        color = Color.White,
+                                    )
+                                }
+
+                                LiquidGlassButton(
+                                    onClick = { onPlayPlaylist(playlist, songs, 0, true) },
+                                    enabled = songs.isNotEmpty(),
+                                    shape = AmShapes.Pill,
+                                    style = LiquidGlassStyle.CLEAR,
+                                    tintColor = colors.brandContainer,
+                                    backdrop = playlistBgBackdrop,
+                                    glassTier = glassTier,
+                                    allowVerticalScrollYield = true,
+                                    contentDescription = "随机播放",
+                                    minHeight = 48.dp,
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Image(
+                                        painter = rememberVectorPainter(AmIcons.Shuffle),
+                                        contentDescription = null,
+                                        colorFilter = ColorFilter.tint(colors.brandPrimary),
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = "随机播放",
+                                        style = AmTheme.typography.headline,
+                                        color = colors.brandPrimary,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (isLoading && songs.isEmpty()) {
+                    item(key = "playlist_loading") {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 24.dp),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                strokeWidth = 2.dp,
+                                color = colors.brandPrimary,
+                            )
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Text(
+                                text = "正在加载歌单曲目…",
+                                style = AmTheme.typography.subhead,
+                                color = colors.labelSecondary,
+                            )
+                        }
+                    }
+                } else if (songs.isNotEmpty() && playlist != null) {
+                    itemsIndexed(
+                        items = songs,
+                        key = { index, song -> "${index}_${song.id}" },
+                    ) { index, song ->
+                        val isCurrent = song.id == currentPlayingSongId
+                        val view = LocalView.current
+                        var centerYFraction by remember { mutableFloatStateOf(0.45f) }
+                        val rowInteraction = remember { MutableInteractionSource() }
+                        val rowIndication = amTrackRowPressIndication()
+                        val menuInteraction = remember { MutableInteractionSource() }
+                        val openMenu: (Float) -> Unit = { anchorY ->
+                            contextMenu?.showSongMenu(
+                                song = song,
+                                anchorYFraction = anchorY,
+                                onPlayNext = onPlayNext,
+                                onPlayLater = onPlayLater,
+                                showQueueActions = true,
+                                onToggleStar = onToggleStar,
+                                onAddToPlaylist = { playlistActions.add(listOf(it)) },
+                                onGoToAlbum = onGoToAlbum,
+                                onGoToArtists = onGoToArtists,
+                                onShowMediaInfo = onShowMediaInfo,
+                            )
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .onGloballyPositioned { coords ->
+                                    val rootHeight = view.height.coerceAtLeast(1).toFloat()
+                                    val centerY = coords.positionInRoot().y + coords.size.height * 0.5f
+                                    centerYFraction = (centerY / rootHeight).coerceIn(0.05f, 0.95f)
+                                }
+                                .clip(AmShapes.SearchField)
+                                .combinedClickable(
+                                    interactionSource = rowInteraction,
+                                    indication = rowIndication,
+                                    onClick = { onPlayPlaylist(playlist, songs, index, false) },
+                                    onLongClick = { openMenu(centerYFraction) },
+                                )
+                                .padding(vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            AmCoverArtwork(
+                                request = song.coverArtId?.let {
+                                    SubsonicCoverRequest(song.serverId, it, CoverArtTier.THUMBNAIL_240)
+                                },
+                                contentDescription = song.title,
+                                shape = AmShapes.ArtworkThumb,
+                                modifier = Modifier.size(44.dp),
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = song.title,
+                                    style = AmTheme.typography.body.copy(
+                                        fontWeight = if (isCurrent) FontWeight.Medium else FontWeight.Normal,
+                                    ),
+                                    color = if (isCurrent) colors.brandPrimary else colors.labelPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = song.displayArtist,
+                                    style = AmTheme.typography.caption1,
+                                    color = colors.labelSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            if (isCurrent) {
+                                AmNowPlayingEqualizerBars(isPlaying = isPlaying)
+                            }
+                            Text(
+                                text = "•••",
+                                style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.Bold),
+                                color = colors.labelSecondary,
+                                modifier = Modifier
+                                    .clip(AmShapes.SearchField)
+                                    .clickable(
+                                        interactionSource = menuInteraction,
+                                        indication = rowIndication,
+                                        onClick = { openMenu(0.5f) },
+                                    )
+                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                            )
+                        }
+                        if (index < songs.lastIndex) {
+                            AmHairlineDivider(startIndent = 54.dp)
+                        }
+                    }
+
+                    item(key = "playlist_footer") {
+                        val totalMin = (songs.sumOf { it.durationMs } / 60_000L).coerceAtLeast(1L)
+                        Column(modifier = Modifier.padding(top = 14.dp)) {
+                            AmHairlineDivider()
+                            Spacer(modifier = Modifier.height(12.dp))
+                            Text(
+                                text = "${songs.size} 首歌曲 · 约 $totalMin 分钟",
+                                style = AmTheme.typography.caption1.tabularNumbers,
+                                color = colors.labelSecondary,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        CompositionLocalProvider(LocalLiquidBackdrop provides playlistScrollBackdrop) {
+            AmPinnedGlassTopBar(
+                title = playlist?.name ?: "播放列表",
+                visible = collapseState.isPinned,
+                onBackClick = onBack,
+                backLabel = "返回",
+            )
+        }
+    }
+    }
+}

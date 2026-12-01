@@ -1,0 +1,252 @@
+package com.amplayer.navidrome.core.playback.download
+
+import android.net.Uri
+import androidx.media3.common.C
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.BaseDataSource
+import androidx.media3.datasource.DataSource
+import androidx.media3.datasource.DataSpec
+import androidx.media3.datasource.FileDataSource
+import androidx.media3.datasource.TransferListener
+import androidx.media3.datasource.cache.Cache
+import androidx.media3.datasource.cache.CacheDataSource
+import androidx.media3.datasource.cache.CacheKeyFactory
+import com.amplayer.navidrome.core.model.ServerId
+import com.amplayer.navidrome.core.playback.cache.AudioCacheKeyFactory
+import com.amplayer.navidrome.core.playback.cache.PlaybackStreamUri
+import java.io.File
+import java.io.IOException
+import java.net.URI
+
+/**
+ * Thrown immediately (with zero network probing) when `PlaybackSettings.offlineMode == true`
+ * and the requested track is neither permanently downloaded nor present in `SimpleCache` (M6.2).
+ */
+class OfflineModeUnavailableException(
+    val songId: String? = null,
+    message: String = DEFAULT_MESSAGE,
+) : IOException(message) {
+    companion object {
+        const val DEFAULT_MESSAGE: String = "当前处于纯离线模式，该曲目尚未离线下载或缓存"
+    }
+}
+
+/**
+ * Deterministic routing tier resolved by [UnifiedAudioDataSourceFactory].
+ */
+enum class AudioRouteTarget {
+    LOCAL_CONTENT_URI,
+    LOCAL_OFFLINE_FILE,
+    STREAM_CACHE_ONLY_OFFLINE,
+    STREAM_CACHE_WITH_NETWORK,
+    DIRECT_NETWORK,
+}
+
+/**
+ * Resolved route plan for a logical stream URI (pure-Kotlin, JVM unit-testable).
+ */
+data class AudioRoutePlan(
+    val target: AudioRouteTarget,
+    val localFile: File? = null,
+    val songId: String? = null,
+    val localUri: String? = null,
+    val isSourceOriginal: Boolean? = null,
+)
+
+/**
+ * Strict 3-tier audio routing [DataSource.Factory] (M6.2 & M6.3):
+ *
+ * 1. **Local content URI (`ContentDataSource`) / local permanent offline file (`FileDataSource`)** —
+ *    instant local playback (`< 100ms`), checked first regardless of online/offline mode.
+ * 2. **Stream-while-listening `SimpleCache` (`CacheDataSource`)** — when `offlineMode == true`,
+ *    reads strictly from cache with zero network probes (throws [OfflineModeUnavailableException]
+ *    immediately on cache miss so UI never hangs spinning).
+ * 3. **Remote network (`@StreamingOkHttpClient`)** — used only when `offlineMode == false` on
+ *    cache miss (or directly when `timeOffset > 0` / stream cache quota == 0 MB).
+ */
+@UnstableApi
+class UnifiedAudioDataSourceFactory(
+    private val simpleCache: Cache,
+    private val remoteUpstreamFactory: DataSource.Factory,
+    private val cacheKeyFactory: CacheKeyFactory = AudioCacheKeyFactory(),
+    private val offlineFileLookup: (ServerId, String) -> File?,
+    private val isOfflineMode: () -> Boolean,
+    private val isStreamCacheEnabled: () -> Boolean = { true },
+    private val contentDataSourceFactory: DataSource.Factory? = null,
+    private val offlineFileIsOriginal: (ServerId, String, File) -> Boolean? = { _, _, _ -> null },
+) : DataSource.Factory {
+
+    private val offlineBlockedFactory = DataSource.Factory { OfflineBlockedDataSource() }
+
+    private val onlineCacheDataSourceFactory: DataSource.Factory = CacheDataSource.Factory()
+        .setCache(simpleCache)
+        .setUpstreamDataSourceFactory(remoteUpstreamFactory)
+        .setCacheKeyFactory(cacheKeyFactory)
+        .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+
+    private val offlineOnlyCacheDataSourceFactory: DataSource.Factory = CacheDataSource.Factory()
+        .setCache(simpleCache)
+        .setUpstreamDataSourceFactory(offlineBlockedFactory)
+        .setCacheWriteDataSinkFactory(null)
+        .setCacheKeyFactory(cacheKeyFactory)
+
+    override fun createDataSource(): DataSource = createDataSource(onOpened = null)
+
+    internal fun createDataSource(onOpened: ((AudioRoutePlan) -> Unit)?): DataSource = UnifiedRoutingDataSource(
+        contentDataSourceFactory = contentDataSourceFactory,
+        fileDataSourceFactory = FileDataSource.Factory(),
+        onlineCacheFactory = onlineCacheDataSourceFactory,
+        offlineOnlyCacheFactory = offlineOnlyCacheDataSourceFactory,
+        directNetworkFactory = remoteUpstreamFactory,
+        planResolver = ::resolvePlan,
+        onOpened = onOpened,
+    )
+
+    /**
+     * Resolves the exact routing plan for [rawUri] without performing any network I/O.
+     */
+    fun resolvePlan(rawUri: String): AudioRoutePlan {
+        if (rawUri.startsWith("content://", ignoreCase = true)) {
+            return AudioRoutePlan(
+                target = AudioRouteTarget.LOCAL_CONTENT_URI,
+                localUri = rawUri,
+                isSourceOriginal = true,
+            )
+        }
+        if (rawUri.startsWith("file:", ignoreCase = true)) {
+            val file = runCatching { File(URI(rawUri)) }.getOrNull()
+                ?: File(rawUri.removePrefix("file://").removePrefix("file:"))
+            return AudioRoutePlan(
+                target = AudioRouteTarget.LOCAL_OFFLINE_FILE,
+                localFile = file,
+                localUri = rawUri,
+                isSourceOriginal = true,
+            )
+        }
+        val request = PlaybackStreamUri.decode(rawUri)
+        val localFile = request?.let { offlineFileLookup(it.serverId, it.songId) }
+            ?.takeIf { it.exists() && it.isFile && it.length() > 0L }
+        val target = resolveRouteTarget(
+            hasLocalOfflineFile = localFile != null,
+            isOfflineMode = isOfflineMode(),
+            isOffsetStream = request?.isOffsetStream == true,
+            isStreamCacheEnabled = isStreamCacheEnabled(),
+        )
+        return AudioRoutePlan(
+            target = target,
+            localFile = localFile,
+            songId = request?.songId,
+            isSourceOriginal = request?.let {
+                if (localFile == null) it.transcodeProfile.isOriginalStream
+                else offlineFileIsOriginal(it.serverId, it.songId, localFile)
+            },
+        )
+    }
+
+    companion object {
+        /**
+         * Pure-Kotlin routing decision helper for deterministic unit tests and diagnostics.
+         */
+        fun resolveRouteTarget(
+            hasLocalOfflineFile: Boolean,
+            isOfflineMode: Boolean,
+            isOffsetStream: Boolean,
+            isStreamCacheEnabled: Boolean,
+        ): AudioRouteTarget = when {
+            hasLocalOfflineFile -> AudioRouteTarget.LOCAL_OFFLINE_FILE
+            isOfflineMode -> AudioRouteTarget.STREAM_CACHE_ONLY_OFFLINE
+            isOffsetStream || !isStreamCacheEnabled -> AudioRouteTarget.DIRECT_NETWORK
+            else -> AudioRouteTarget.STREAM_CACHE_WITH_NETWORK
+        }
+    }
+}
+
+@UnstableApi
+private class UnifiedRoutingDataSource(
+    private val contentDataSourceFactory: DataSource.Factory?,
+    private val fileDataSourceFactory: DataSource.Factory,
+    private val onlineCacheFactory: DataSource.Factory,
+    private val offlineOnlyCacheFactory: DataSource.Factory,
+    private val directNetworkFactory: DataSource.Factory,
+    private val planResolver: (String) -> AudioRoutePlan,
+    private val onOpened: ((AudioRoutePlan) -> Unit)?,
+) : DataSource {
+
+    private val transferListeners = mutableListOf<TransferListener>()
+    private var activeDelegate: DataSource? = null
+
+    override fun addTransferListener(transferListener: TransferListener) {
+        transferListeners.add(transferListener)
+        activeDelegate?.addTransferListener(transferListener)
+    }
+
+    override fun open(dataSpec: DataSpec): Long {
+        val plan = planResolver(dataSpec.uri.toString())
+
+        val (delegate, effectiveSpec) = when (plan.target) {
+            AudioRouteTarget.LOCAL_CONTENT_URI -> {
+                val factory = contentDataSourceFactory
+                    ?: throw IOException("ContentDataSource factory is not configured for ${dataSpec.uri}")
+                val contentSpec = dataSpec.buildUpon()
+                    .setKey(null)
+                    .build()
+                factory.createDataSource() to contentSpec
+            }
+
+            AudioRouteTarget.LOCAL_OFFLINE_FILE -> {
+                val fileUri = Uri.fromFile(requireNotNull(plan.localFile))
+                val fileSpec = dataSpec.buildUpon()
+                    .setUri(fileUri)
+                    .setKey(null)
+                    .build()
+                fileDataSourceFactory.createDataSource() to fileSpec
+            }
+
+            AudioRouteTarget.STREAM_CACHE_ONLY_OFFLINE -> {
+                offlineOnlyCacheFactory.createDataSource() to dataSpec
+            }
+
+            AudioRouteTarget.STREAM_CACHE_WITH_NETWORK -> {
+                onlineCacheFactory.createDataSource() to dataSpec
+            }
+
+            AudioRouteTarget.DIRECT_NETWORK -> {
+                directNetworkFactory.createDataSource() to dataSpec
+            }
+        }
+
+        transferListeners.forEach { delegate.addTransferListener(it) }
+        activeDelegate = delegate
+        return delegate.open(effectiveSpec).also { onOpened?.invoke(plan) }
+    }
+
+    override fun read(buffer: ByteArray, offset: Int, length: Int): Int =
+        activeDelegate?.read(buffer, offset, length) ?: C.RESULT_END_OF_INPUT
+
+    override fun getUri(): Uri? = activeDelegate?.uri
+
+    override fun getResponseHeaders(): Map<String, List<String>> =
+        activeDelegate?.responseHeaders ?: emptyMap()
+
+    override fun close() {
+        try {
+            activeDelegate?.close()
+        } finally {
+            activeDelegate = null
+        }
+    }
+}
+
+@UnstableApi
+private class OfflineBlockedDataSource : BaseDataSource(/* isNetwork = */ false) {
+    override fun open(dataSpec: DataSpec): Long {
+        val songId = PlaybackStreamUri.decode(dataSpec.uri.toString())?.songId
+        throw OfflineModeUnavailableException(songId = songId)
+    }
+
+    override fun read(buffer: ByteArray, offset: Int, length: Int): Int = C.RESULT_END_OF_INPUT
+
+    override fun getUri(): Uri? = null
+
+    override fun close() = Unit
+}

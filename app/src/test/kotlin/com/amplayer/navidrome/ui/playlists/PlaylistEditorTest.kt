@@ -1,0 +1,200 @@
+package com.amplayer.navidrome.ui.playlists
+
+import com.amplayer.navidrome.core.database.LibraryRepository
+import com.amplayer.navidrome.core.database.OnlinePlaylistSyncException
+import com.amplayer.navidrome.core.database.PlaylistAddResult
+import com.amplayer.navidrome.core.model.Album
+import com.amplayer.navidrome.core.model.Playlist
+import com.amplayer.navidrome.core.model.ServerId
+import com.amplayer.navidrome.core.model.Song
+import com.amplayer.navidrome.core.subsonic.PrivatePlaylistCreationUnsupportedException
+import com.amplayer.navidrome.core.subsonic.SubsonicApiException
+import com.amplayer.navidrome.core.subsonic.model.AlbumWithSongs
+import com.amplayer.navidrome.core.subsonic.model.PlaylistWithSongs
+import java.lang.reflect.Proxy
+import kotlinx.collections.immutable.toImmutableList
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.*
+import org.junit.Test
+
+class PlaylistEditorTest {
+    private val online = ServerId("remote-a")
+    private val local = ServerId("local:library")
+    private val library = RecordingLibrary()
+    private val editor = PlaylistEditor(CoroutineScope(Dispatchers.Unconfined), library)
+    private val songs = listOf(song("b"), song("a"))
+    private fun song(id: String, server: ServerId = online) = Song(id, server, id, displayArtist = "Artist")
+    private fun target(id: String = "playlist", server: ServerId = online) = Playlist(id, server, "Roadtrip")
+
+    @Test fun blankNameIsRejectedAndPrivateIsTheOnlineDefault() {
+        editor.setServer(online)
+        editor.create(online)
+        assertFalse(editor.draft.value!!.deviceOnly)
+        editor.createNamed("  ")
+        assertTrue(library.calls.isEmpty())
+        assertNotNull(editor.draft.value!!.error)
+        editor.createNamed("  Roadtrip  ")
+        assertEquals(listOf(Call("createRemote", online, "Roadtrip", emptyList())), library.calls)
+        assertNull(editor.draft.value)
+    }
+
+    @Test fun explicitDeviceSaveAndLocalModeDispatchOnlyToDeviceStorage() {
+        for (server in listOf(online, local)) {
+            val track = song("a", server)
+            editor.setServer(server)
+            editor.add(listOf(track))
+            editor.newWithSongs()
+            editor.chooseDevice(server == online)
+            assertTrue(editor.draft.value!!.deviceOnly)
+            editor.createNamed("Roadtrip")
+            editor.add(listOf(track))
+            editor.select(target("device-playlist:example", server))
+            assertEquals(listOf("createDevice", "appendDevice"), library.calls.takeLast(2).map { it.action })
+            assertTrue(library.calls.takeLast(2).all { it.server == server && it.songs == listOf(track) })
+        }
+    }
+
+    @Test fun denialOffersExplicitDeviceFallbackWithOriginalTracksAndName() {
+        library.remoteError = SubsonicApiException(50, "Forbidden")
+        editor.setServer(online)
+        editor.add(songs)
+        editor.newWithSongs()
+        editor.createNamed("Roadtrip")
+        assertEquals("Roadtrip", editor.draft.value!!.fallbackName)
+        assertEquals(listOf("createRemote"), library.calls.map { it.action })
+        editor.saveFallback()
+        assertEquals(Call("createDevice", online, "Roadtrip", songs), library.calls.last())
+        assertNull(editor.draft.value)
+    }
+
+    @Test fun localFallbackKeepsTheEditedNameAndStorageScopeOnRetry() {
+        editor.setServer(online)
+        editor.create(online)
+        library.remoteError = SubsonicApiException(50, "Denied")
+        editor.createNamed("First name")
+        library.deviceError = java.io.IOException("device full")
+        editor.saveFallback("  Roadtrip  ")
+        assertTrue(editor.draft.value!!.deviceOnly)
+        assertEquals("Roadtrip", editor.draft.value!!.initialName)
+        library.deviceError = null
+        editor.createNamed("Roadtrip")
+        assertNull(editor.draft.value)
+        assertEquals(listOf("createRemote", "createDevice", "createDevice"), library.calls.map { it.action })
+        assertEquals("Roadtrip", library.calls.last().target)
+    }
+
+    @Test fun appendDeniedCanSaveJustThePendingSongsLocally() {
+        library.remoteError = SubsonicApiException(50, "Forbidden")
+        editor.setServer(online)
+        editor.add(songs)
+        editor.select(target())
+        assertEquals("Roadtrip", editor.draft.value!!.fallbackName)
+        editor.saveFallback()
+        assertEquals(listOf("appendRemote", "createDevice"), library.calls.map { it.action })
+        assertEquals(songs, library.calls.last().songs)
+    }
+
+    @Test fun unknownPrivacyCanSaveOnDeviceWhileNetworkFailureRemainsRetryable() {
+        editor.setServer(online)
+        editor.create(online)
+        library.remoteError = java.io.IOException("offline")
+        editor.createNamed("Roadtrip")
+        assertNull(editor.draft.value!!.fallbackName)
+        assertNotNull(editor.draft.value!!.error)
+        library.remoteError = PrivatePlaylistCreationUnsupportedException()
+        editor.createNamed("Roadtrip")
+        assertEquals("Roadtrip", editor.draft.value!!.fallbackName)
+    }
+
+    @Test fun noRetryOrFallbackAfterAcknowledgedRemoteCommit() = runBlocking {
+        library.remoteError = OnlinePlaylistSyncException("p", java.io.IOException())
+        editor.setServer(online)
+        editor.create(online)
+        editor.createNamed("Roadtrip")
+        assertNull(editor.draft.value)
+        assertTrue(editor.messages.first().contains("服务器已保存"))
+    }
+
+    @Test fun duplicateResponseHasFriendlyFeedback() = runBlocking {
+        library.addResult = PlaylistAddResult(0, 2)
+        editor.setServer(online)
+        editor.add(songs)
+        editor.select(target())
+        assertEquals("歌曲已在「Roadtrip」中", editor.messages.first())
+    }
+
+    @Test fun partialAlbumCacheLoadsAllTracksInAlbumOrder() {
+        val album = Album("album", online, "Album", displayArtist = "Artist", songCount = 2)
+        library.cached = AlbumWithSongs(album, songs.take(1).toImmutableList())
+        library.complete = AlbumWithSongs(album, songs.toImmutableList())
+        editor.setServer(online)
+        editor.addAlbum(album)
+        assertEquals(1, library.refreshes)
+        assertEquals(songs, editor.draft.value!!.songs)
+        editor.select(target())
+        assertEquals(songs, library.calls.single().songs)
+    }
+
+    @Test fun rejectsMixedLibrariesAndStaleTargetsAndIgnoresRepeatedSubmit() {
+        editor.setServer(online)
+        editor.add(listOf(song("a"), song("a", local)))
+        assertNull(editor.draft.value)
+        editor.add(songs)
+        editor.select(target(server = local))
+        assertTrue(library.calls.isEmpty())
+        library.barrier = CompletableDeferred()
+        editor.select(target())
+        editor.select(target())
+        assertEquals(1, library.calls.size)
+        editor.setServer(local)
+        editor.create(local)
+        library.barrier!!.complete(Unit)
+        assertEquals(local, editor.draft.value!!.serverId)
+    }
+
+    private data class Call(val action: String, val server: ServerId, val target: String, val songs: List<Song>)
+
+    private class RecordingLibrary : LibraryRepository by unusedMethods() {
+        val calls = mutableListOf<Call>()
+        var remoteError: Exception? = null
+        var deviceError: Exception? = null
+        var barrier: CompletableDeferred<Unit>? = null
+        var addResult = PlaylistAddResult(1, 0)
+        var cached: AlbumWithSongs? = null
+        lateinit var complete: AlbumWithSongs
+        var refreshes = 0
+
+        override fun observeAlbumDetail(serverId: ServerId, albumId: String) = flowOf(cached)
+        override suspend fun refreshAlbumDetail(serverId: ServerId, albumId: String): Result<AlbumWithSongs> {
+            refreshes++
+            return Result.success(complete)
+        }
+
+        override suspend fun createOnlinePlaylist(serverId: ServerId, name: String, songs: List<Song>) = create("createRemote", serverId, name, songs, remoteError)
+        override suspend fun createDevicePlaylist(serverId: ServerId, name: String, songs: List<Song>) = create("createDevice", serverId, name, songs, deviceError)
+        override suspend fun addSongsToOnlinePlaylist(serverId: ServerId, playlistId: String, songs: List<Song>) = append("appendRemote", serverId, playlistId, songs, remoteError)
+        override suspend fun addSongsToDevicePlaylist(serverId: ServerId, playlistId: String, songs: List<Song>) = append("appendDevice", serverId, playlistId, songs, null)
+
+        private fun create(action: String, server: ServerId, name: String, songs: List<Song>, failure: Exception?): Result<PlaylistWithSongs> {
+            calls += Call(action, server, name, songs)
+            return failure?.let { Result.failure(it) } ?: Result.success(PlaylistWithSongs(Playlist("id", server, name), songs.toImmutableList()))
+        }
+
+        private suspend fun append(action: String, server: ServerId, id: String, songs: List<Song>, failure: Exception?): Result<PlaylistAddResult> {
+            calls += Call(action, server, id, songs)
+            barrier?.await()
+            return failure?.let { Result.failure(it) } ?: Result.success(addResult)
+        }
+    }
+
+    companion object {
+        private fun unusedMethods(): LibraryRepository = Proxy.newProxyInstance(
+            LibraryRepository::class.java.classLoader, arrayOf(LibraryRepository::class.java),
+        ) { _, method, _ -> error("Unexpected library access: ${method.name}") } as LibraryRepository
+    }
+}

@@ -1,0 +1,170 @@
+# =============================================================================
+# AmPlayer for Navidrome — Production Baseline Profile Rules (ART HRF)
+# =============================================================================
+# Compiled by AGP into assets/dexopt/baseline.prof in Release APKs and AABs.
+# Covers cold startup, 120Hz Compose UI & Liquid Glass rendering, Media3
+# playback & audio DSP, Room + Paging 3 library queries, OkHttp/Subsonic
+# networking, Coil 3 artwork decoding, and word-by-word live lyrics.
+#
+# Regenerate from a live device trace via:
+#   ./gradlew :app:generateBaselineProfile
+# =============================================================================
+
+# -----------------------------------------------------------------------------
+# 1. AmPlayer Application, Shell, Navigation, Player Sheet & UI Hot Paths
+# -----------------------------------------------------------------------------
+Lcom/amplayer/navidrome/AmPlayerApp;
+HSPLcom/amplayer/navidrome/AmPlayerApp;->**(**)**
+Lcom/amplayer/navidrome/MainActivity;
+HSPLcom/amplayer/navidrome/MainActivity;->**(**)**
+Lcom/amplayer/navidrome/data/**;
+HSPLcom/amplayer/navidrome/data/**;->**(**)**
+Lcom/amplayer/navidrome/local/**;
+HSPLcom/amplayer/navidrome/local/**;->**(**)**
+Lcom/amplayer/navidrome/ui/**;
+HSPLcom/amplayer/navidrome/ui/**;->**(**)**
+
+# -----------------------------------------------------------------------------
+# 2. AmPlayer Core Modules (Model, Jelly, DesignSystem, LiquidGlass, MiniPlayer, ContextMenu, Subsonic, Database, Playback, Lyrics)
+# -----------------------------------------------------------------------------
+Lcom/amplayer/navidrome/core/model/**;
+HSPLcom/amplayer/navidrome/core/model/**;->**(**)**
+
+Lcom/amplayer/navidrome/core/jelly/**;
+HSPLcom/amplayer/navidrome/core/jelly/**;->**(**)**
+
+Lcom/amplayer/navidrome/core/designsystem/**;
+HSPLcom/amplayer/navidrome/core/designsystem/**;->**(**)**
+
+Lcom/amplayer/navidrome/core/liquidglass/**;
+HSPLcom/amplayer/navidrome/core/liquidglass/**;->**(**)**
+
+Lcom/amplayer/navidrome/core/liquidmenu/**;
+HSPLcom/amplayer/navidrome/core/liquidmenu/**;->**(**)**
+
+Lcom/amplayer/navidrome/core/miniplayer/**;
+HSPLcom/amplayer/navidrome/core/miniplayer/**;->**(**)**
+
+Lcom/amplayer/navidrome/core/contextmenu/**;
+HSPLcom/amplayer/navidrome/core/contextmenu/**;->**(**)**
+
+Lcom/amplayer/navidrome/core/subsonic/**;
+HSPLcom/amplayer/navidrome/core/subsonic/**;->**(**)**
+
+Lcom/amplayer/navidrome/core/database/**;
+HSPLcom/amplayer/navidrome/core/database/**;->**(**)**
+
+Lcom/amplayer/navidrome/core/playback/**;
+HSPLcom/amplayer/navidrome/core/playback/**;->**(**)**
+
+Lcom/amplayer/navidrome/core/lyrics/**;
+HSPLcom/amplayer/navidrome/core/lyrics/**;->**(**)**
+
+# -----------------------------------------------------------------------------
+# 3. Jetpack Compose Runtime, UI, Animation & Foundation (120Hz Hot Paths)
+# -----------------------------------------------------------------------------
+Landroidx/compose/runtime/**;
+HSPLandroidx/compose/runtime/**;->**(**)**
+Landroidx/compose/runtime/snapshots/**;
+HSPLandroidx/compose/runtime/snapshots/**;->**(**)**
+
+Landroidx/compose/ui/node/**;
+HSPLandroidx/compose/ui/node/**;->**(**)**
+Landroidx/compose/ui/layout/**;
+HSPLandroidx/compose/ui/layout/**;->**(**)**
+Landroidx/compose/ui/graphics/**;
+HSPLandroidx/compose/ui/graphics/**;->**(**)**
+Landroidx/compose/ui/platform/**;
+HSPLandroidx/compose/ui/platform/**;->**(**)**
+Landroidx/compose/ui/input/pointer/**;
+HSPLandroidx/compose/ui/input/pointer/**;->**(**)**
+Landroidx/compose/ui/semantics/**;
+HSPLandroidx/compose/ui/semantics/**;->**(**)**
+Landroidx/compose/ui/text/**;
+HSPLandroidx/compose/ui/text/**;->**(**)**
+
+Landroidx/compose/animation/core/**;
+HSPLandroidx/compose/animation/core/**;->**(**)**
+Landroidx/compose/animation/**;
+HSPLandroidx/compose/animation/**;->**(**)**
+
+Landroidx/compose/foundation/lazy/**;
+HSPLandroidx/compose/foundation/lazy/**;->**(**)**
+Landroidx/compose/foundation/gestures/**;
+HSPLandroidx/compose/foundation/gestures/**;->**(**)**
+Landroidx/compose/foundation/layout/**;
+HSPLandroidx/compose/foundation/layout/**;->**(**)**
+Landroidx/compose/material3/**;
+HSPLandroidx/compose/material3/**;->**(**)**
+
+# -----------------------------------------------------------------------------
+# 4. Media3 ExoPlayer, MediaSession & Streaming DataSource
+# -----------------------------------------------------------------------------
+Landroidx/media3/exoplayer/**;
+HSPLandroidx/media3/exoplayer/**;->**(**)**
+Landroidx/media3/session/**;
+HSPLandroidx/media3/session/**;->**(**)**
+Landroidx/media3/datasource/**;
+HSPLandroidx/media3/datasource/**;->**(**)**
+Landroidx/media3/common/**;
+HSPLandroidx/media3/common/**;->**(**)**
+
+# -----------------------------------------------------------------------------
+# 5. Room, SQLite, Paging 3 & DataStore
+# -----------------------------------------------------------------------------
+Landroidx/room/**;
+HSPLandroidx/room/**;->**(**)**
+Landroidx/sqlite/db/**;
+HSPLandroidx/sqlite/db/**;->**(**)**
+Landroidx/paging/**;
+HSPLandroidx/paging/**;->**(**)**
+Landroidx/datastore/**;
+HSPLandroidx/datastore/**;->**(**)**
+
+# -----------------------------------------------------------------------------
+# 6. Networking, Serialization & Coroutines (OkHttp 5, Retrofit, KotlinX)
+# -----------------------------------------------------------------------------
+Lokhttp3/**;
+HSPLokhttp3/**;->**(**)**
+Lokio/**;
+HSPLokio/**;->**(**)**
+Lretrofit2/**;
+HSPLretrofit2/**;->**(**)**
+Lkotlinx/serialization/json/**;
+HSPLkotlinx/serialization/json/**;->**(**)**
+Lkotlinx/coroutines/flow/**;
+HSPLkotlinx/coroutines/flow/**;->**(**)**
+Lkotlinx/coroutines/android/**;
+HSPLkotlinx/coroutines/android/**;->**(**)**
+Lkotlinx/collections/immutable/**;
+HSPLkotlinx/collections/immutable/**;->**(**)**
+
+# -----------------------------------------------------------------------------
+# 7. Coil 3 Artwork Decoding & Caching
+# -----------------------------------------------------------------------------
+Lcoil3/**;
+HSPLcoil3/**;->**(**)**
+
+# -----------------------------------------------------------------------------
+# 8. Apple Music Visual Effects (Kyant Capsule & Backdrop) & Lyrics UI
+# -----------------------------------------------------------------------------
+Lcom/kyant/capsule/**;
+HSPLcom/kyant/capsule/**;->**(**)**
+Lcom/kyant/shapes/**;
+HSPLcom/kyant/shapes/**;->**(**)**
+Lcom/kyant/backdrop/**;
+HSPLcom/kyant/backdrop/**;->**(**)**
+Lcom/mocharealm/accompanist/lyrics/**;
+HSPLcom/mocharealm/accompanist/lyrics/**;->**(**)**
+
+# -----------------------------------------------------------------------------
+# 9. DI, Lifecycle & ProfileInstaller Startup Infrastructure
+# -----------------------------------------------------------------------------
+Ldagger/hilt/**;
+HSPLdagger/hilt/**;->**(**)**
+Landroidx/lifecycle/**;
+HSPLandroidx/lifecycle/**;->**(**)**
+Landroidx/activity/**;
+HSPLandroidx/activity/**;->**(**)**
+Landroidx/profileinstaller/**;
+HSPLandroidx/profileinstaller/**;->**(**)**

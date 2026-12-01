@@ -1,0 +1,8 @@
+{
+  "uniqueId": "androidx.media3:media3-decoder-ffmpeg",
+  "artifactVersion": "1.11.1",
+  "name": "AndroidX Media3 FFmpeg Decoder",
+  "description": "Java audio renderer and JNI bridge. Copyright The Android Open Source Project.",
+  "website": "https://github.com/androidx/media/tree/8c6678b657ede1e7883fc164ef73ed483c7796c3/libraries/decoder_ffmpeg",
+  "licenses": ["media3-decoder-ffmpeg-apache-2.0"]
+}

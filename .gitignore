@@ -1,0 +1,66 @@
+# Gradle
+.gradle/
+**/.gradle/
+build/
+*/build/
+**/build/
+!gradle/wrapper/gradle-wrapper.jar
+
+# Kotlin
+.kotlin/
+**/.kotlin/
+
+# Local environment & private configuration
+local.properties
+*.local.properties
+.env
+.env.*
+
+# Android Studio / IntelliJ / VS Code
+.idea/
+*.iml
+.navigation/
+captures/
+.cxx/
+**/.cxx/
+.externalNativeBuild/
+**/.externalNativeBuild/
+.vscode/
+
+# Signing keystores, credentials & build outputs
+*.jks
+*.keystore
+*.p12
+*.pfx
+*.pem
+*.key
+keystore.properties
+signing.properties
+google-services.json
+*.apk
+*.aab
+*.ap_
+*.dex
+*.class
+
+# Diagnostics, logs & temporary files
+*.hprof
+*.log
+hs_err_pid*.log
+replay_pid*.log
+*.tmp
+*.bak
+*.swp
+*~
+
+# OS metadata
+.DS_Store
+._*
+Thumbs.db
+Desktop.ini
+
+# Internal historical planning docs & duplicate asset archives (kept locally, excluded from public repo)
+/APPLE_MUSIC_UI_SPEC.md
+/DEVELOPMENT_PLAN.md
+/TODOLIST.md
+/assets/WeiloX-8MAN-Icon-Pack.zip

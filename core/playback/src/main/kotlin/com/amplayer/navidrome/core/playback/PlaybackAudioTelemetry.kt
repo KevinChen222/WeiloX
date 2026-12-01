@@ -1,0 +1,59 @@
+package com.amplayer.navidrome.core.playback
+
+/** Observations from the primary player for one queue entry. Null fields have no confirmed value. */
+data class PlaybackAudioTelemetry(
+    val queueItemId: String,
+    val input: PlaybackAudioInput? = null,
+    val decoderName: String? = null,
+    /** Decoder or direct audio path confirmed during playback. */
+    val decoderMode: PlaybackAudioDecoderMode? = null,
+    val output: PlaybackAudioOutput? = null,
+    /** Original-file status from the opened source's request or completed download record. */
+    val isSourceOriginal: Boolean? = null,
+)
+
+data class PlaybackAudioInput(
+    val mimeType: String? = null,
+    /** Codec string reported by the input format, if present. */
+    val codecs: String? = null,
+    /** Average audio track bitrate from the input format, in bits per second, when reported. */
+    val bitrateBps: Int? = null,
+    val sampleRateHz: Int? = null,
+    val channelCount: Int? = null,
+    val formatId: String? = null,
+    val containerMimeType: String? = null,
+    val pcmEncoding: PlaybackPcmEncoding? = null,
+    val bitDepth: Int? = pcmEncoding?.bitDepth,
+)
+
+enum class PlaybackAudioDecoderMode {
+    /** A MediaCodec component whose acceleration type is unavailable. */
+    MEDIA_CODEC,
+    MEDIA_CODEC_HARDWARE,
+    MEDIA_CODEC_SOFTWARE,
+    FFMPEG,
+    PCM,
+    PASSTHROUGH,
+    OFFLOAD,
+}
+
+/** Format reported when the player's audio sink initializes its output. */
+data class PlaybackAudioOutput(
+    val sampleRateHz: Int?,
+    val channelCount: Int?,
+    val pcmEncoding: PlaybackPcmEncoding?,
+)
+
+enum class PlaybackPcmEncoding(val bitDepth: Int) {
+    PCM_8_BIT(8),
+    PCM_16_BIT(16),
+    PCM_24_BIT(24),
+    PCM_32_BIT(32),
+    PCM_FLOAT(32),
+    PCM_16_BIT_BIG_ENDIAN(16),
+    PCM_24_BIT_BIG_ENDIAN(24),
+    PCM_32_BIT_BIG_ENDIAN(32),
+    PCM_FLOAT_BIG_ENDIAN(32),
+    PCM_DOUBLE(64),
+    PCM_DOUBLE_BIG_ENDIAN(64),
+}

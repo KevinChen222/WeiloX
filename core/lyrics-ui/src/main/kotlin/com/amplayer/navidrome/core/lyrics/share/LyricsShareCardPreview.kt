@@ -1,0 +1,210 @@
+package com.amplayer.navidrome.core.lyrics.share
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.amplayer.navidrome.core.designsystem.cover.AmCoverArtwork
+import com.amplayer.navidrome.core.designsystem.cover.SubsonicCoverRequest
+import com.amplayer.navidrome.core.lyrics.ui.LyricsUiContract
+import com.amplayer.navidrome.core.model.LyricLine
+import com.kyant.capsule.ContinuousRoundedRectangle
+import kotlinx.collections.immutable.ImmutableList
+
+/**
+ * Live Apple Music poster card preview rendered inside [LyricsShareCardSheet].
+ */
+@Composable
+internal fun LyricsShareCardPreview(
+    model: LyricsShareCardModel,
+    coverRequest: SubsonicCoverRequest?,
+    modifier: Modifier = Modifier,
+) {
+    val isLight = model.theme == LyricsShareCardTheme.FLUID_LIGHT
+    val primaryColor = if (isLight) Color(0xFF121216) else Color.White
+    val secondaryColor = if (isLight) Color(0xB3121216) else Color.White.copy(alpha = 0.72f)
+    val anchors = model.palette.fluidAnchors
+    val bgBrush = when (model.theme) {
+        LyricsShareCardTheme.FLUID_DARK -> Brush.linearGradient(
+            listOf(
+                anchors.getOrElse(0) { Color(0xFF2B1D26) },
+                anchors.getOrElse(1) { Color(0xFF1F1C2A) },
+                anchors.getOrElse(2) { Color(0xFF332028) },
+            ),
+        )
+        LyricsShareCardTheme.FLUID_LIGHT -> Brush.linearGradient(
+            listOf(Color(0xFFF3EEF5), Color(0xFFEAEFF7), Color(0xFFF6ECF1)),
+        )
+        LyricsShareCardTheme.OBSIDIAN -> Brush.linearGradient(
+            listOf(Color(0xFF16161B), Color(0xFF0A0A0D)),
+        )
+    }
+
+    Column(
+        modifier = modifier
+            .clip(ContinuousRoundedRectangle(20.dp))
+            .background(bgBrush)
+            .border(0.5.dp, Color.White.copy(alpha = 0.22f), ContinuousRoundedRectangle(20.dp))
+            .padding(18.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            AmCoverArtwork(
+                request = coverRequest,
+                contentDescription = model.songTitle,
+                cornerRadius = 8.dp,
+                modifier = Modifier.size(44.dp),
+            )
+            Spacer(modifier = Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = model.songTitle,
+                    color = primaryColor,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = model.artistName,
+                    color = secondaryColor,
+                    fontSize = 12.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(14.dp))
+
+        for (line in model.selectedLines.take(4)) {
+            Text(
+                text = line.text,
+                color = primaryColor,
+                fontSize = 18.sp,
+                lineHeight = 24.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (model.includeTranslation && !line.translation.isNullOrBlank()) {
+                Text(
+                    text = line.translation!!,
+                    color = secondaryColor,
+                    fontSize = 12.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Spacer(modifier = Modifier.height(6.dp))
+        }
+        if (model.selectedLines.size > 4) {
+            Text(
+                text = "… 等共 ${model.selectedLines.size} 行歌词",
+                color = secondaryColor,
+                fontSize = 11.sp,
+            )
+        }
+    }
+}
+
+/**
+ * Scrollable contiguous 1..6 lyric line selector list for [LyricsShareCardSheet].
+ */
+@Composable
+internal fun LyricsShareLineSelectorList(
+    lines: ImmutableList<LyricLine>,
+    selectionStart: Int,
+    selectionEnd: Int,
+    includeTranslation: Boolean,
+    onLineTap: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    LazyColumn(
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("lyrics_share_selector_list"),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        itemsIndexed(
+            items = lines,
+            key = { idx, line -> "share_${idx}_${line.startTimeMs}" },
+        ) { index, line ->
+            val isSelected = index in selectionStart..selectionEnd
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(ContinuousRoundedRectangle(12.dp))
+                    .background(if (isSelected) Color.White.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.06f))
+                    .border(
+                        width = if (isSelected) 1.dp else 0.5.dp,
+                        color = if (isSelected) Color.White.copy(alpha = 0.55f) else Color.White.copy(alpha = 0.10f),
+                        shape = ContinuousRoundedRectangle(12.dp),
+                    )
+                    .clickable { onLineTap(index) }
+                    .padding(horizontal = 14.dp, vertical = 10.dp)
+                    .testTag("lyrics_share_line_$index"),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = line.text,
+                        color = if (isSelected) Color.White else Color.White.copy(alpha = 0.72f),
+                        fontSize = 15.sp,
+                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (includeTranslation && !line.translation.isNullOrBlank()) {
+                        Text(
+                            text = line.translation!!,
+                            color = Color.White.copy(alpha = 0.50f),
+                            fontSize = 12.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Pure contiguous 1..[maxLines] selection state transition for share card lines.
+ */
+internal fun updateContiguousSelection(
+    start: Int,
+    end: Int,
+    tapped: Int,
+    maxLines: Int = LyricsUiContract.MAX_SHARE_LINES,
+): Pair<Int, Int> {
+    if (start < 0 || end < start) return tapped to tapped
+    if (tapped == start && start == end) return start to end
+    if (tapped == start) return (start + 1) to end
+    if (tapped == end) return start to (end - 1)
+    if (tapped == start - 1 && (end - tapped + 1) <= maxLines) return tapped to end
+    if (tapped == end + 1 && (tapped - start + 1) <= maxLines) return start to tapped
+    return tapped to tapped
+}

@@ -1,0 +1,385 @@
+package com.amplayer.navidrome.ui.navigation
+
+import android.os.SystemClock
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshots.SnapshotStateList
+import androidx.compose.ui.geometry.Rect
+import com.amplayer.navidrome.core.designsystem.components.AmTabDestination
+import com.amplayer.navidrome.core.model.ArtistAlbumSortOrder
+import com.amplayer.navidrome.core.model.ServerId
+import com.amplayer.navidrome.debug.DebugEventRecorder
+
+enum class AppShellModalOverlay {
+    NONE,
+    SETTINGS,
+    SERVERS,
+    DOWNLOADS,
+    LICENSES,
+}
+
+/**
+ * Snapshot-backed geometry & anchor flags shared between the Bottom Dock MiniPlayer and
+ * Full-Screen Now Playing sheet. Held outside the root composition read scope so layout
+ * measurement updates only recompose [com.amplayer.navidrome.ui.AppShellPlayerOverlayHost].
+ */
+@Stable
+class PlayerMorphAnchorState {
+    var miniArtworkBounds by mutableStateOf<Rect?>(null)
+    var miniContainerBounds by mutableStateOf<Rect?>(null)
+    var isMiniPlayerCompact by mutableStateOf(false)
+    var heroArtworkBounds by mutableStateOf<Rect?>(null)
+    var compactArtworkBounds by mutableStateOf<Rect?>(null)
+    var isNowPlayingSubViewActive by mutableStateOf(false)
+    var isNowPlayingCompactArtworkActive by mutableStateOf(false)
+}
+
+/**
+ * Dedicated navigation, modal overlay, and dock-minimization state holder extracted from
+ * `AppleMusicAppShell` so tab switches, back-stack pushes/pops, modal transitions, and
+ * scroll-driven dock minimization only recompose the specific child hosts reading those fields.
+ */
+@Stable
+class AppShellNavigationState(
+    initialSelectedTab: AmTabDestination = AmTabDestination.LISTEN_NOW,
+    initialClearSearchQueryOnNextOpen: Boolean = false,
+    initialModalOverlay: AppShellModalOverlay = AppShellModalOverlay.NONE,
+    initialDownloadsReturnTarget: AppShellModalOverlay = AppShellModalOverlay.NONE,
+    initialServersReturnTarget: AppShellModalOverlay = AppShellModalOverlay.SETTINGS,
+    initialDockMinimized: Boolean = false,
+    private val uptimeMsProvider: () -> Long = SystemClock::uptimeMillis,
+    private val eventLogger: (tag: String, message: String) -> Unit = { tag, msg ->
+        DebugEventRecorder.log(tag, msg)
+    },
+) {
+    var selectedTab by mutableStateOf(initialSelectedTab)
+        private set
+
+    var searchAutoFocusToken by mutableIntStateOf(0)
+        private set
+
+    var clearSearchQueryOnNextOpen by mutableStateOf(initialClearSearchQueryOnNextOpen)
+        private set
+
+    var modalOverlay by mutableStateOf(initialModalOverlay)
+        private set
+
+    var downloadsReturnTarget by mutableStateOf(initialDownloadsReturnTarget)
+        private set
+
+    var serversReturnTarget by mutableStateOf(initialServersReturnTarget)
+        private set
+
+    var modalNavForward by mutableStateOf(true)
+        private set
+
+    var renderedModalOverlay by mutableStateOf(AppShellModalOverlay.NONE)
+        internal set
+
+    var isDockMinimized by mutableStateOf(initialDockMinimized)
+        private set
+
+    val backStack: SnapshotStateList<NavStackEntry> = mutableStateListOf(
+        NavStackEntry(0L, BrowseRoute.TabRoot),
+    )
+
+    private var nextNavEntryId by mutableLongStateOf(1L)
+    private var lastPushUptimeMs by mutableLongStateOf(0L)
+
+    var lastNavForward by mutableStateOf(true)
+        private set
+
+    var lastNavWasRootSwitch by mutableStateOf(true)
+        private set
+
+    val currentEntry: NavStackEntry
+        get() = backStack.lastOrNull() ?: NavStackEntry(0L, BrowseRoute.TabRoot)
+
+    val currentRoute: BrowseRoute
+        get() = currentEntry.route
+
+    val canPopBrowseRoute: Boolean
+        get() = backStack.size > 1
+
+    val isModalOpen: Boolean
+        get() = modalOverlay != AppShellModalOverlay.NONE
+
+    fun updateDockMinimized(minimized: Boolean) {
+        if (isDockMinimized != minimized) {
+            isDockMinimized = minimized
+        }
+    }
+
+    fun onSearchQueryEdited() {
+        clearSearchQueryOnNextOpen = false
+    }
+
+    fun markClearSearchOnNextOpen() {
+        clearSearchQueryOnNextOpen = true
+    }
+
+    fun selectTab(
+        tab: AmTabDestination,
+        onClearSearchQuery: () -> Unit,
+    ) {
+        eventLogger("TAB", "Select -> ${tab.name}")
+        if (tab == AmTabDestination.SEARCH) {
+            if (clearSearchQueryOnNextOpen) {
+                clearSearchQueryOnNextOpen = false
+                onClearSearchQuery()
+            }
+            searchAutoFocusToken += 1
+        }
+        selectedTab = tab
+        isDockMinimized = false
+        lastNavWasRootSwitch = true
+        resetBackStackToRoot()
+    }
+
+    fun openSearchFromShortcut(onClearSearchQuery: () -> Unit) {
+        if (clearSearchQueryOnNextOpen) {
+            clearSearchQueryOnNextOpen = false
+            onClearSearchQuery()
+        }
+        searchAutoFocusToken += 1
+        selectedTab = AmTabDestination.SEARCH
+        resetBackStackToRoot()
+    }
+
+    fun pushRoute(
+        route: BrowseRoute,
+        onSyncRoute: (BrowseRoute) -> Unit = {},
+    ): Boolean {
+        val nowMs = uptimeMsProvider()
+        val topRoute = backStack.lastOrNull()?.route
+        val isAccidentalDoublePush = topRoute == route && (nowMs - lastPushUptimeMs) < DOUBLE_PUSH_DEBOUNCE_MS
+        if (isAccidentalDoublePush) return false
+
+        val outcome = BrowseBackStackLogic.push(
+            backStack = backStack,
+            route = route,
+            nextEntryId = nextNavEntryId,
+        )
+        if (!outcome.changed) return false
+
+        nextNavEntryId = outcome.nextEntryId
+        lastNavForward = outcome.isForward
+        lastNavWasRootSwitch = false
+        lastPushUptimeMs = nowMs
+        if (!outcome.isForward) {
+            backStack.lastOrNull()?.route?.let(onSyncRoute)
+        }
+        eventLogger("NAV", "Push -> $route (forward=${outcome.isForward}, depth=${backStack.size})")
+        return true
+    }
+
+    fun popRoute(onSyncRoute: (BrowseRoute) -> Unit = {}): Boolean {
+        if (backStack.size <= 1) return false
+        lastNavForward = false
+        lastNavWasRootSwitch = false
+        val popped = backStack.removeAt(backStack.lastIndex)
+        backStack.lastOrNull()?.route?.let(onSyncRoute)
+        eventLogger("NAV", "Pop <- ${popped.route} (depth=${backStack.size})")
+        return true
+    }
+
+    fun openModal(
+        target: AppShellModalOverlay,
+        forward: Boolean,
+        onRefreshStorageStats: () -> Unit = {},
+    ) {
+        if (target == AppShellModalOverlay.SETTINGS || target == AppShellModalOverlay.DOWNLOADS) {
+            onRefreshStorageStats()
+        }
+        modalNavForward = forward
+        modalOverlay = target
+    }
+
+    fun openDownloadsFrom(
+        returnTarget: AppShellModalOverlay,
+        onRefreshStorageStats: () -> Unit = {},
+    ) {
+        downloadsReturnTarget = returnTarget
+        openModal(
+            target = AppShellModalOverlay.DOWNLOADS,
+            forward = true,
+            onRefreshStorageStats = onRefreshStorageStats,
+        )
+    }
+
+    fun openServersFrom(returnTarget: AppShellModalOverlay) {
+        serversReturnTarget = returnTarget
+        openModal(
+            target = AppShellModalOverlay.SERVERS,
+            forward = true,
+        )
+    }
+
+    fun closeModal() {
+        openModal(AppShellModalOverlay.NONE, forward = false)
+    }
+
+    fun resetForServerSwitch(
+        nextServerId: ServerId?,
+        onCollapseSheet: () -> Unit,
+    ) {
+        isDockMinimized = false
+        onCollapseSheet()
+        resetBackStackToRoot()
+        if (nextServerId == null && modalOverlay != AppShellModalOverlay.LICENSES) {
+            modalOverlay = AppShellModalOverlay.NONE
+        }
+    }
+
+    private fun resetBackStackToRoot() {
+        if (backStack.size == 1 && backStack[0].id == 0L && backStack[0].route == BrowseRoute.TabRoot) {
+            return
+        }
+        backStack.clear()
+        backStack.add(NavStackEntry(0L, BrowseRoute.TabRoot))
+    }
+
+    companion object {
+        const val DOUBLE_PUSH_DEBOUNCE_MS: Long = 280L
+
+        val Saver: Saver<AppShellNavigationState, Any> = listSaver(
+            save = { state ->
+                listOf(
+                    state.selectedTab.name,
+                    state.clearSearchQueryOnNextOpen,
+                    state.modalOverlay.name,
+                    state.downloadsReturnTarget.name,
+                    state.isDockMinimized,
+                    state.serversReturnTarget.name,
+                )
+            },
+            restore = { saved ->
+                AppShellNavigationState(
+                    initialSelectedTab = runCatching {
+                        AmTabDestination.valueOf(saved.getOrNull(0) as String)
+                    }.getOrDefault(AmTabDestination.LISTEN_NOW),
+                    initialClearSearchQueryOnNextOpen = saved.getOrNull(1) as? Boolean ?: false,
+                    initialModalOverlay = runCatching {
+                        AppShellModalOverlay.valueOf(saved.getOrNull(2) as String)
+                    }.getOrDefault(AppShellModalOverlay.NONE),
+                    initialDownloadsReturnTarget = runCatching {
+                        AppShellModalOverlay.valueOf(saved.getOrNull(3) as String)
+                    }.getOrDefault(AppShellModalOverlay.NONE),
+                    initialServersReturnTarget = runCatching {
+                        AppShellModalOverlay.valueOf(saved.getOrNull(5) as String)
+                    }.getOrDefault(AppShellModalOverlay.SETTINGS),
+                    initialDockMinimized = saved.getOrNull(4) as? Boolean ?: false,
+                )
+            },
+        )
+    }
+}
+
+@Composable
+fun rememberAppShellNavigationState(): AppShellNavigationState = rememberSaveable(
+    saver = AppShellNavigationState.Saver,
+) {
+    AppShellNavigationState()
+}
+
+@Composable
+fun rememberPlayerMorphAnchorState(): PlayerMorphAnchorState = remember {
+    PlayerMorphAnchorState()
+}
+
+/**
+ * Bounded per-entry scroll & sort state store for pushed detail routes (e.g. [BrowseRoute.ArtistDetail])
+ * hoisted above `IosParallaxNavHost` so pushing an album or other route and returning ALWAYS resumes
+ * at the exact prior scroll offset without leaking state after entries are popped off [AppShellNavigationState.backStack].
+ */
+@Stable
+class BrowseDetailScrollStates(
+    private val maxEntries: Int = MAX_ENTRIES,
+) {
+    private val listStates = LinkedHashMap<Long, LazyListState>(maxEntries, 0.75f, true)
+    private val artistSortOrders = LinkedHashMap<Long, ArtistAlbumSortOrder>(maxEntries, 0.75f, true)
+
+    fun listStateFor(entryId: Long): LazyListState =
+        listStates.getOrPut(entryId) { LazyListState() }.also { trimOverflow(keepKey = entryId) }
+
+    fun artistSortOrderFor(
+        entryId: Long,
+        defaultOrder: ArtistAlbumSortOrder = ArtistAlbumSortOrder.Default,
+    ): ArtistAlbumSortOrder = artistSortOrders[entryId] ?: defaultOrder
+
+    fun updateArtistSortOrder(entryId: Long, order: ArtistAlbumSortOrder) {
+        artistSortOrders[entryId] = order
+        trimOverflow(keepKey = entryId)
+    }
+
+    fun remove(entryId: Long) {
+        listStates.remove(entryId)
+        artistSortOrders.remove(entryId)
+    }
+
+    /**
+     * Keeps only entries still live on the navigation back-stack (plus an optional [protectedEntryId]
+     * that is currently sliding out during a transition), preventing unbounded growth over long sessions.
+     */
+    fun retainEntries(
+        activeEntryIds: Set<Long>,
+        protectedEntryId: Long? = null,
+    ) {
+        val listIter = listStates.entries.iterator()
+        while (listIter.hasNext()) {
+            val id = listIter.next().key
+            if (id !in activeEntryIds && id != protectedEntryId) {
+                listIter.remove()
+            }
+        }
+        val sortIter = artistSortOrders.entries.iterator()
+        while (sortIter.hasNext()) {
+            val id = sortIter.next().key
+            if (id !in activeEntryIds && id != protectedEntryId) {
+                sortIter.remove()
+            }
+        }
+    }
+
+    fun clear() {
+        listStates.clear()
+        artistSortOrders.clear()
+    }
+
+    internal val trackedListStateCount: Int
+        get() = listStates.size
+
+    internal val trackedSortOrderCount: Int
+        get() = artistSortOrders.size
+
+    private fun trimOverflow(keepKey: Long) {
+        while (listStates.size > maxEntries) {
+            val eldest = listStates.keys.firstOrNull { it != keepKey } ?: break
+            listStates.remove(eldest)
+        }
+        while (artistSortOrders.size > maxEntries) {
+            val eldest = artistSortOrders.keys.firstOrNull { it != keepKey } ?: break
+            artistSortOrders.remove(eldest)
+        }
+    }
+
+    companion object {
+        const val MAX_ENTRIES: Int = 16
+    }
+}
+
+@Composable
+fun rememberBrowseDetailScrollStates(): BrowseDetailScrollStates = remember {
+    BrowseDetailScrollStates()
+}

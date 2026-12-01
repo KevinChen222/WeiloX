@@ -1,0 +1,156 @@
+# WeiloX
+
+<p align="left">
+  <img alt="Platform" src="https://img.shields.io/badge/Platform-Android%2010%2B%20(API%2029%2B)-3DDC84?style=flat-square&logo=android&logoColor=white" />
+  <img alt="Kotlin" src="https://img.shields.io/badge/Kotlin-2.3.21-7F52FF?style=flat-square&logo=kotlin&logoColor=white" />
+  <img alt="Compose" src="https://img.shields.io/badge/Jetpack%20Compose-Material%203-4285F4?style=flat-square&logo=jetpackcompose&logoColor=white" />
+  <img alt="Media3" src="https://img.shields.io/badge/Media3-ExoPlayer%201.11.1-0F9D58?style=flat-square" />
+  <img alt="License" src="https://img.shields.io/badge/License-GPLv3%2B-blue?style=flat-square" />
+</p>
+
+**WeiloX** 是一款原生 Android 平台的 **Navidrome / OpenSubsonic** 与**本地无损音乐客户端**，采用 **Kotlin + Jetpack Compose + Material 3 + AndroidX Media3** 构建，面向 120Hz 高刷新率屏幕、Liquid Glass 液态玻璃动效交互与离线优先（Offline-First）日常主力听歌体验。
+
+---
+
+## 核心特性
+
+### 1. Navidrome / OpenSubsonic 完整支持
+- **OpenSubsonic REST 协议与双鉴权**：支持传统随机盐 MD5 (`u` / `t` / `s`) 与 OpenSubsonic `apiKey` 鉴权，敏感凭据通过 Android Keystore AES-GCM 本地加密存储。
+- **家庭 NAS 与反代友好**：支持局域网 HTTP、自签 HTTPS 证书首次信任指纹钉扎（TOFU TLS）、反向代理子路径规范化，以及「内网直连 + 外网备选」双地址自动故障转移。
+- **多服务器与可靠同步**：支持多服务器数据隔离、歌单读写与权限校验（远端只读或 403/50 时自动降级为设备本地歌单兜底）、星标同步，以及持久化优先的 Scrobble / Now Playing 断网补发队列。
+
+### 2. 离线优先曲库与全文检索
+- **Room v4 单一可信源（SSOT）**：结合 **Paging 3 (`RemoteMediator`)** 分页加载与 **FTS4** 本地全文检索，曲库浏览与搜索即时响应。
+- **双层缓存隔离**：严格区分「边听边存 `SimpleCache`」与「永久离线下载文件」，避免临时流媒体缓存挤占离线曲目。
+
+### 3. 本地无损曲库扫描器
+- **独立 0-Compose 扫描引擎**：支持多文件夹扫描、4 路并行元数据解析与增量缓存复用。
+- **Poweramp 风格扫描规则**：支持多值艺人词边界分隔符、`UnSplit` 艺人白名单、非 Unicode 旧标签编码自动/手动切换，以及散落单曲归类与封面回退。
+- **无损与分轨支持**：支持 `.cue` 虚拟分轨专辑切片与 `.m3u` 歌单；内置基于 **Media3 `decoder_ffmpeg` + FFmpeg 8.1.2 (LGPL-2.1-or-later)** 的软件音频回退解码器，覆盖 FLAC、ALAC、Opus、Vorbis、AAC、MP3、AC-3 / E-AC-3、DTS 与 TrueHD 等格式，并分别通过本地 MediaCodec 桥接支持 APE、通过 Media3 原生 PCM 管线支持 WAV。
+
+### 4. Media3 独立音频播放引擎
+- 前台 `MediaLibraryService` 与 Compose UI 严格解耦，保障后台稳定播放与低内存占用。
+- 支持 **Gapless 无缝播放**、**ReplayGain** 响度平衡、**Crossfade** 淡入淡出、倍速/变调、均衡器、睡眠定时器、可持久化恢复的播放队列与 **Android Auto** 车载媒体浏览。
+
+### 5. 120Hz 动态逐字歌词
+- 支持 **TTML / ELRC / LRC** 及 OpenSubsonic `songLyrics` v2 逐字/多声部歌词（主唱、和声、背景人声分离），并支持用户按需开启外部在线歌词源（仅运行时拉取，不内置歌词资产）。
+- 120Hz 弹簧滚动物理、逐字高亮、长音节柔和辉光、焦点行平滑去模糊过渡、单曲时间偏移微调、自动隐藏控件焦点模式与歌词分享卡片。
+- 可选状态栏歌词广播（默认关闭，支持 Lyricon / Lyric-Getter / SuperLyricApi）。
+
+### 6. Liquid Glass 与流畅动效体系
+- 100% Jetpack Compose + Material 3 独立实现，内置连续 G2 超椭圆圆角（`Kyant0/Capsule`）、Android 13+ 实时光学液态玻璃折射透镜（Android 10–12 自动回退静态磨砂）、AGSL 封面流体渐变背景、独立果冻弹性物理底座、液态玻璃浮层菜单与单容器连续形变 MiniPlayer。
+
+### 7. 桌面小组件、图标切换与备份
+- 提供 **Glance 2×2 / 4×2** 桌面小组件、App Shortcuts、双桌面图标切换（8MAN / Red），以及基于系统存储访问框架（SAF）的本地备份与恢复。
+
+---
+
+## 模块架构（15 个 Gradle 模块）
+
+项目按领域与依赖方向严格分层，音视频播放、歌词解析、本地扫描与底层物理引擎均保持清晰的边界隔离：
+
+| 模块 | 职责说明 |
+| :--- | :--- |
+| `:app` | 应用主壳、导航与页面、ViewModel、Glance 小组件、App Shortcuts、SAF 备份与 Debug 调试工具 |
+| `:core:model` | 纯 Kotlin JVM 领域模型（0 Android 依赖），包含曲库、服务器配置、音质、播放队列与歌词值对象 |
+| `:core:subsonic` | OpenSubsonic REST 客户端、动态鉴权、Keystore 凭据加密、TOFU TLS、双地址容灾与共享 OkHttp 池 |
+| `:core:database` | Room v4 本地数据库（SSOT）、Paging 3 `RemoteMediator`、FTS4 全文检索、迁移脚本与本地歌单兜底 |
+| `:core:playback` | 0-Compose 的 Media3 `MediaLibraryService`、双缓存、离线下载、Scrobble 补发、DSP、CUE/APE 与 FFmpeg 解码回退 |
+| `:core:local-scanner` | 0-Compose 本地多文件夹扫描、4 路并行元数据解析、Poweramp 风格分隔/编码规则与 `.cue`/`.m3u` 解析 |
+| `:core:lyrics` | 0-Compose 歌词解析器（TTML/ELRC/LRC）、多源提供者链路与 Room 歌词缓存 |
+| `:core:jelly` | Layer-0 纯果冻弹簧物理、时间缩放与弹性散开数学内核（无业务与 UI 框架依赖） |
+| `:core:liquidglass` | 底层液态玻璃光学折射透镜、量化模糊池与触控物理封装（统一隔离外部 backdrop 实现） |
+| `:core:liquidmenu` | 独立可复用液态玻璃浮层菜单引擎（触发泛光、水滴形变、拖拽滑动胶囊与橡皮筋回弹） |
+| `:core:designsystem-am` | 主题色板、自定义字体、AGSL 流体背景、分体底栏、Coil 3 去盐封面管线与动效配置 |
+| `:core:miniplayer` | 独立迷你播放器与单容器连续形变展开宿主 |
+| `:core:contextmenu` | 面向 WeiloX 的上下文液态玻璃菜单薄适配层与顶部快捷操作栏 |
+| `:core:lyrics-ui` | 独立 60Hz/120Hz 动态逐字歌词渲染界面、焦点模式与歌词分享卡片 |
+| `:benchmark` | 自插桩 Macrobenchmark 与 Baseline Profile 生成模块（不进入正式 APK） |
+
+---
+
+## 技术栈与构建要求
+
+| 项目 | 版本 / 要求 |
+| :--- | :--- |
+| **JDK** | JDK 17（推荐 Eclipse Temurin 17） |
+| **Android SDK** | `compileSdk = 36` · `targetSdk = 35` · `minSdk = 29`（Android 10+） |
+| **Gradle / AGP** | Gradle `8.13` · AGP `8.13.2`（已启用 R8 Full Mode） |
+| **Kotlin / KSP** | Kotlin `2.3.21` · KSP `2.3.14` |
+| **UI 框架** | Jetpack Compose BOM `2026.05.01` · Material 3 · Glance `1.2.0` |
+| **音频与网络** | Media3 `1.11.1` · FFmpeg `8.1.2` · OkHttp `5.3.2` · Retrofit `3.0.0` · Ktor `3.4.4` · Coil `3.5.0` |
+| **数据与注入** | Room `2.8.5` · Paging `3.4.2` · DataStore `1.3.0` · WorkManager `2.11.2` · Dagger Hilt `2.58` |
+
+---
+
+## 本地构建指南
+
+1. 克隆仓库并准备 **JDK 17** 与 **Android SDK（含 API 36）**，设置环境变量 `JAVA_HOME` 与 `ANDROID_HOME`（或在根目录创建本地 `local.properties` 指定 `sdk.dir=...`）。
+2. 为 Gradle Wrapper 赋予执行权限（Linux / macOS）：
+   ```bash
+   chmod +x ./gradlew
+   ```
+3. 运行全模块 JVM 单元测试：
+   ```bash
+   ./gradlew \
+     :core:model:test \
+     :core:jelly:testDebugUnitTest \
+     :core:subsonic:testDebugUnitTest \
+     :core:database:testDebugUnitTest \
+     :core:playback:testDebugUnitTest \
+     :core:liquidglass:testDebugUnitTest \
+     :core:liquidmenu:testDebugUnitTest \
+     :core:designsystem-am:testDebugUnitTest \
+     :core:miniplayer:testDebugUnitTest \
+     :core:contextmenu:testDebugUnitTest \
+     :core:local-scanner:testDebugUnitTest \
+     :core:lyrics:testDebugUnitTest \
+     :core:lyrics-ui:testDebugUnitTest \
+     :app:testDebugUnitTest \
+     --no-daemon
+   ```
+4. 构建 APK（默认按 ABI 拆分为 `arm64-v8a` 与 `x86_64`）：
+   ```bash
+   # 构建 Debug APK
+   ./gradlew :app:assembleDebug --no-daemon
+
+   # 构建 Release APK（已启用 R8 Full Mode 与资源压缩）
+   ./gradlew :app:assembleRelease --no-daemon
+   ```
+   构建产物位于：
+   - Debug：`app/build/outputs/apk/debug/app-arm64-v8a-debug.apk`、`app-x86_64-debug.apk`
+   - Release：`app/build/outputs/apk/release/app-arm64-v8a-release.apk`、`app-x86_64-release.apk`
+
+> 如需校验或从对应源码重新编译内置 LGPL-2.1 FFmpeg 音频解码器 `.so`，请参阅 [`core/playback/third_party/ffmpeg/README.md`](./core/playback/third_party/ffmpeg/README.md) 与 `scripts/build-ffmpeg-android.sh`。
+
+---
+
+## GitHub Actions 手动构建
+
+本仓库配置的 `.github/workflows/android-build.yml` **仅支持手动触发（`workflow_dispatch`）**，不会在每次 commit、push 或 PR 后自动运行。
+
+### 触发步骤
+1. 打开 GitHub 仓库页面，点击顶部的 **Actions** 标签页。
+2. 在左侧工作流列表中选择 **Build APK**。
+3. 点击右侧的 **Run workflow** 按钮，按需选择参数：
+   - **Build variant to assemble**：选择 `release`、`debug` 或 `both`（默认 `release`）。
+   - **Run all-module JVM unit tests before building APKs**：是否在打包前执行全模块 JVM 单元测试（默认勾选）。
+   - **Run `:app:lintVitalRelease` when building release APKs**：是否在构建 Release 时运行关键 Lint 检查（默认不勾选）。
+4. 构建完成后，在对应运行记录页面的 **Artifacts** 区域下载 `weilox-apks-<variant>`（含各 ABI APK 与 `SHA256SUMS.txt`）。
+
+### 可选：配置自定义 Release 签名
+若未配置签名 Secrets，工作流会保留 `assembleRelease` 默认调试签名以便直接安装测试。若需使用自有正式签名证书，可在仓库 **Settings → Secrets and variables → Actions** 中添加以下 4 个 Secrets：
+- `SIGNING_KEYSTORE_BASE64`：Base64 编码后的 `.jks` / `.keystore` 文件内容
+- `SIGNING_KEYSTORE_PASSWORD`：Keystore 密码
+- `SIGNING_KEY_ALIAS`：密钥别名
+- `SIGNING_KEY_PASSWORD`：密钥密码
+
+当以上 4 项全部配置后，工作流会自动使用 Android SDK `apksigner` 对 Release APK 执行正式签名与验签。
+
+---
+
+## 开源许可与第三方致谢
+
+- 本项目基于 **GNU General Public License v3.0 or later (`GPL-3.0-or-later`)** 开源，完整许可文本见 [`LICENSE`](./LICENSE)。
+- 第三方依赖许可、上游项目致谢与合规边界详见 [`NOTICE.md`](./NOTICE.md)，同时亦可在应用内「设置 → 开源许可与致谢」页面中直接查看（由 `AboutLibraries` 生成）。
+- 内置 **FFmpeg 8.1.2** 音频解码动态库采用 **LGPL-2.1-or-later** 许可，对应完整上游源码、签名校验及重新构建/替换指南位于 [`core/playback/third_party/ffmpeg/README.md`](./core/playback/third_party/ffmpeg/README.md)。

@@ -1,0 +1,147 @@
+package com.amplayer.navidrome.core.playback.autoplay
+
+import com.amplayer.navidrome.core.model.PlaybackQueueSnapshot
+import com.amplayer.navidrome.core.model.RepeatMode
+import com.amplayer.navidrome.core.model.Song
+import com.amplayer.navidrome.core.subsonic.SubsonicApiClient
+import kotlinx.collections.immutable.ImmutableList
+import kotlinx.collections.immutable.persistentListOf
+import kotlinx.collections.immutable.toImmutableList
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+
+/**
+ * Infinite radio (`∞`) autoplay controller (M2.10).
+ *
+ * When autoplay is enabled, repeat mode is not [RepeatMode.ALL], and remaining tracks fall
+ * to `<= 2`, fetches similar tracks via `getSimilarSongs2(count = 20)`. If the server returns
+ * no eligible candidates (or fails), gracefully falls back to `getRandomSongs(genre = ...)`,
+ * deduplicating against the entire active queue and recent session history.
+ */
+class AutoplayRadioController(
+    private val subsonicApiClient: SubsonicApiClient,
+    private val triggerRemainingThreshold: Int = DEFAULT_TRIGGER_REMAINING_THRESHOLD,
+    private val defaultBatchSize: Int = DEFAULT_BATCH_SIZE,
+) {
+    private val fetchMutex = Mutex()
+    private val recentSessionSongIds = LinkedHashSet<String>()
+
+    fun shouldFetchMore(snapshot: PlaybackQueueSnapshot): Boolean {
+        if (!snapshot.isAutoplayEnabled) return false
+        if (snapshot.repeatMode == RepeatMode.ALL) return false
+        if (snapshot.currentIndex < 0 || snapshot.items.isEmpty()) return false
+        val remaining = (snapshot.items.size - 1 - snapshot.currentIndex).coerceAtLeast(0)
+        return remaining <= triggerRemainingThreshold
+    }
+
+    fun recordPlayedSong(songId: String) {
+        if (songId.isBlank()) return
+        synchronized(recentSessionSongIds) {
+            recentSessionSongIds.add(songId)
+            while (recentSessionSongIds.size > MAX_SESSION_HISTORY) {
+                val iterator = recentSessionSongIds.iterator()
+                if (iterator.hasNext()) {
+                    iterator.next()
+                    iterator.remove()
+                }
+            }
+        }
+    }
+
+    fun clearSessionHistory() {
+        synchronized(recentSessionSongIds) {
+            recentSessionSongIds.clear()
+        }
+    }
+
+    /**
+     * Fetches the next deduplicated batch of autoplay songs for [snapshot], returning an empty
+     * list if autoplay should not trigger or no candidates are available.
+     */
+    suspend fun fetchNextAutoplayTracks(
+        snapshot: PlaybackQueueSnapshot,
+        count: Int = defaultBatchSize,
+    ): ImmutableList<Song> {
+        if (!shouldFetchMore(snapshot)) return persistentListOf()
+        val seedSong = snapshot.currentItem?.song ?: snapshot.items.lastOrNull()?.song
+            ?: return persistentListOf()
+
+        return fetchMutex.withLock {
+            val excludedIds = buildExcludedIds(snapshot)
+
+            val similar = runCatching {
+                subsonicApiClient.getSimilarSongs2(
+                    serverId = seedSong.serverId,
+                    songId = seedSong.id,
+                    count = count,
+                )
+            }.getOrDefault(persistentListOf())
+
+            val filteredSimilar = filterAndDeduplicate(similar, excludedIds)
+            if (filteredSimilar.isNotEmpty()) {
+                return@withLock filteredSimilar
+            }
+
+            // Graceful degradation to getRandomSongs (same genre first, then global random).
+            val genre = seedSong.primaryGenre?.takeIf { it.isNotBlank() }
+            val genreRandom = if (genre != null) {
+                runCatching {
+                    subsonicApiClient.getRandomSongs(
+                        serverId = seedSong.serverId,
+                        size = count,
+                        genre = genre,
+                        musicFolderId = seedSong.musicFolderId,
+                    )
+                }.getOrDefault(persistentListOf())
+            } else {
+                persistentListOf()
+            }
+
+            val filteredGenreRandom = filterAndDeduplicate(genreRandom, excludedIds)
+            if (filteredGenreRandom.isNotEmpty()) {
+                return@withLock filteredGenreRandom
+            }
+
+            val fallbackRandom = runCatching {
+                subsonicApiClient.getRandomSongs(
+                    serverId = seedSong.serverId,
+                    size = count,
+                    genre = null,
+                    musicFolderId = seedSong.musicFolderId,
+                )
+            }.getOrDefault(persistentListOf())
+
+            filterAndDeduplicate(fallbackRandom, excludedIds)
+        }
+    }
+
+    private fun buildExcludedIds(snapshot: PlaybackQueueSnapshot): Set<String> {
+        val excluded = HashSet<String>(snapshot.items.size + MAX_SESSION_HISTORY)
+        snapshot.items.forEach { excluded.add(it.song.id) }
+        synchronized(recentSessionSongIds) {
+            excluded.addAll(recentSessionSongIds)
+        }
+        return excluded
+    }
+
+    private fun filterAndDeduplicate(
+        candidates: List<Song>,
+        excludedIds: Set<String>,
+    ): ImmutableList<Song> {
+        if (candidates.isEmpty()) return persistentListOf()
+        val seen = HashSet<String>(excludedIds)
+        val result = ArrayList<Song>(candidates.size)
+        for (song in candidates) {
+            if (seen.add(song.id)) {
+                result.add(song)
+            }
+        }
+        return result.toImmutableList()
+    }
+
+    companion object {
+        const val DEFAULT_TRIGGER_REMAINING_THRESHOLD: Int = 2
+        const val DEFAULT_BATCH_SIZE: Int = 20
+        private const val MAX_SESSION_HISTORY: Int = 200
+    }
+}

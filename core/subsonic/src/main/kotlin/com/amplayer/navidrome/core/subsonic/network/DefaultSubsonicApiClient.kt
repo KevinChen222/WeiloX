@@ -1,0 +1,621 @@
+package com.amplayer.navidrome.core.subsonic.network
+
+import com.amplayer.navidrome.core.model.Album
+import com.amplayer.navidrome.core.model.Artist
+import com.amplayer.navidrome.core.model.AuthMode
+import com.amplayer.navidrome.core.model.Genre
+import com.amplayer.navidrome.core.model.MusicFolder
+import com.amplayer.navidrome.core.model.OpenSubsonicCapabilities
+import com.amplayer.navidrome.core.model.Playlist
+import com.amplayer.navidrome.core.model.ServerConfig
+import com.amplayer.navidrome.core.model.ServerId
+import com.amplayer.navidrome.core.model.Song
+import com.amplayer.navidrome.core.subsonic.PlaylistPrivacyException
+import com.amplayer.navidrome.core.subsonic.PrivatePlaylistCreationUnsupportedException
+import com.amplayer.navidrome.core.subsonic.ServerRepository
+import com.amplayer.navidrome.core.subsonic.SubsonicApiClient
+import com.amplayer.navidrome.core.subsonic.SubsonicApiException
+import com.amplayer.navidrome.core.subsonic.supportsPrivatePlaylistCreation
+import com.amplayer.navidrome.core.subsonic.writeRestriction
+import com.amplayer.navidrome.core.subsonic.dto.SubsonicLyricsMapper
+import com.amplayer.navidrome.core.subsonic.dto.SubsonicMappers
+import com.amplayer.navidrome.core.subsonic.model.AlbumListType
+import com.amplayer.navidrome.core.subsonic.model.AlbumWithSongs
+import com.amplayer.navidrome.core.subsonic.model.ArtistWithAlbums
+import com.amplayer.navidrome.core.subsonic.model.IndexesResult
+import com.amplayer.navidrome.core.subsonic.model.PingResult
+import com.amplayer.navidrome.core.subsonic.model.PlaylistWithSongs
+import com.amplayer.navidrome.core.subsonic.model.SearchResults
+import com.amplayer.navidrome.core.subsonic.model.StarredItems
+import com.amplayer.navidrome.core.subsonic.model.SubsonicLegacyLyrics
+import com.amplayer.navidrome.core.subsonic.model.SubsonicStructuredLyrics
+import kotlinx.collections.immutable.ImmutableList
+import kotlinx.collections.immutable.toImmutableList
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.contentOrNull
+import java.util.concurrent.ConcurrentHashMap
+
+internal class DefaultSubsonicApiClient(
+    private val serverRepository: ServerRepository,
+    private val httpExecutor: SubsonicHttpExecutor,
+) : SubsonicApiClient {
+
+    private val capabilitiesRefreshedServerIds = ConcurrentHashMap.newKeySet<ServerId>()
+
+    override suspend fun getOpenSubsonicExtensions(
+        baseUrl: String,
+        fallbackUrl: String?,
+        allowInsecureHttp: Boolean,
+        pinnedCertSha256: String?,
+    ): OpenSubsonicCapabilities = httpExecutor.probeOpenSubsonicExtensions(
+        baseUrl = baseUrl,
+        fallbackUrl = fallbackUrl,
+        allowInsecureHttp = allowInsecureHttp,
+        pinnedCertSha256 = pinnedCertSha256,
+        serverId = null,
+        gracefulOnLegacyServer = false,
+    )
+
+    override suspend fun ping(server: ServerConfig, secret: String): PingResult =
+        httpExecutor.ping(server = server, secret = secret, useTemporaryPin = true)
+
+    override suspend fun ping(serverId: ServerId): PingResult {
+        val (server, secret) = requireServerAndSecret(serverId)
+        return httpExecutor.ping(server = server, secret = secret, useTemporaryPin = false)
+    }
+
+    override suspend fun getAlbumList2(
+        serverId: ServerId,
+        type: AlbumListType,
+        size: Int,
+        offset: Int,
+        genre: String?,
+        musicFolderId: String?,
+        fromYear: Int?,
+        toYear: Int?,
+    ): ImmutableList<Album> {
+        val (server, secret) = requireServerAndSecret(serverId)
+        val params = buildList {
+            add("type" to type.apiValue)
+            add("size" to size.coerceAtLeast(1).toString())
+            add("offset" to offset.coerceAtLeast(0).toString())
+            genre?.takeIf { it.isNotBlank() }?.let { add("genre" to it) }
+            (musicFolderId ?: server.musicFolderId)?.takeIf { it.isNotBlank() }
+                ?.let { add("musicFolderId" to it) }
+            fromYear?.let { add("fromYear" to it.toString()) }
+            toYear?.let { add("toYear" to it.toString()) }
+        }
+        val response = httpExecutor.executeAuthenticated(
+            server = server,
+            secret = secret,
+            endpoint = "getAlbumList2",
+            endpointParams = params,
+        )
+        return response.albumList2?.album.orEmpty()
+            .mapNotNull { SubsonicMappers.toAlbum(it, serverId) }
+            .toImmutableList()
+    }
+
+    override suspend fun getAlbum(
+        serverId: ServerId,
+        albumId: String,
+    ): AlbumWithSongs {
+        val (server, secret) = requireServerAndSecret(serverId)
+        val response = httpExecutor.executeAuthenticated(
+            server = server,
+            secret = secret,
+            endpoint = "getAlbum",
+            endpointParams = listOf("id" to albumId),
+        )
+        val albumDto = response.album
+            ?: throw IllegalStateException("Subsonic getAlbum response missing 'album' payload")
+        return SubsonicMappers.toAlbumWithSongs(albumDto, serverId)
+    }
+
+    override suspend fun getArtists(
+        serverId: ServerId,
+        musicFolderId: String?,
+    ): ImmutableList<Artist> {
+        val (server, secret) = requireServerAndSecret(serverId)
+        val params = buildList {
+            (musicFolderId ?: server.musicFolderId)?.takeIf { it.isNotBlank() }
+                ?.let { add("musicFolderId" to it) }
+        }
+        val response = httpExecutor.executeAuthenticated(
+            server = server,
+            secret = secret,
+            endpoint = "getArtists",
+            endpointParams = params,
+        )
+        return response.artists?.index.orEmpty()
+            .flatMap { it.artist }
+            .mapNotNull { SubsonicMappers.toArtist(it, serverId) }
+            .toImmutableList()
+    }
+
+    override suspend fun getArtist(
+        serverId: ServerId,
+        artistId: String,
+    ): ArtistWithAlbums {
+        val (server, secret) = requireServerAndSecret(serverId)
+        val response = httpExecutor.executeAuthenticated(
+            server = server,
+            secret = secret,
+            endpoint = "getArtist",
+            endpointParams = listOf("id" to artistId),
+        )
+        val artistDto = response.artist
+            ?: throw IllegalStateException("Subsonic getArtist response missing 'artist' payload")
+        return SubsonicMappers.toArtistWithAlbums(artistDto, serverId)
+    }
+
+    override suspend fun getPlaylists(
+        serverId: ServerId,
+        username: String?,
+    ): ImmutableList<Playlist> {
+        val (server, secret) = requireServerAndSecret(serverId)
+        val params = buildList {
+            username?.takeIf { it.isNotBlank() }?.let { add("username" to it) }
+        }
+        val response = httpExecutor.executeAuthenticated(
+            server = server,
+            secret = secret,
+            endpoint = "getPlaylists",
+            endpointParams = params,
+        )
+        return response.playlists?.playlist.orEmpty()
+            .mapNotNull { SubsonicMappers.toPlaylist(it, serverId) }
+            .toImmutableList()
+    }
+
+    override suspend fun getPlaylist(
+        serverId: ServerId,
+        playlistId: String,
+    ): PlaylistWithSongs {
+        val (server, secret) = requireServerAndSecret(serverId)
+        val response = httpExecutor.executeAuthenticated(
+            server = server,
+            secret = secret,
+            endpoint = "getPlaylist",
+            endpointParams = listOf("id" to playlistId),
+        )
+        val playlistDto = response.playlist
+            ?: throw IllegalStateException("Subsonic getPlaylist response missing 'playlist' payload")
+        return SubsonicMappers.toPlaylistWithSongs(playlistDto, serverId)
+    }
+
+    override suspend fun getPlaylistUsername(serverId: ServerId): String? {
+        val server = findServer(serverId) ?: return null
+        if (server.isLocalFolder || serverId.isLocalFolderId) return null
+        return resolvePlaylistUsername(server)
+    }
+
+    override suspend fun createPlaylist(
+        serverId: ServerId,
+        name: String,
+        songIds: List<String>,
+    ): PlaylistWithSongs {
+        require(name.isNotBlank()) { "name must not be blank" }
+        require(songIds.all { it.isNotBlank() }) { "songIds must not contain blank IDs" }
+        val server = requireServer(serverId)
+        if (!server.supportsPrivatePlaylistCreation) throw PrivatePlaylistCreationUnsupportedException()
+
+        val secret = requireSecret(serverId)
+        val baseUrl = httpExecutor.preferredBaseUrl(server)
+        val response = httpExecutor.executeAuthenticated(
+            server = server,
+            secret = secret,
+            endpoint = "createPlaylist",
+            endpointParams = buildList {
+                add("name" to name)
+                add("public" to "false")
+                songIds.forEach { add("songId" to it) }
+            },
+            singleAttemptBaseUrl = baseUrl,
+        )
+        val dto = response.playlist
+        val playlistId = dto?.id?.contentOrNull?.takeIf { it.isNotBlank() }
+        if (dto == null || playlistId == null) {
+            throw PlaylistPrivacyException(null, "Create response did not identify the remote playlist")
+        }
+
+        // Navidrome versions with `public,omitempty` omit false from JSON.
+        val expectedServer = response.type == null || response.type.equals("navidrome", ignoreCase = true)
+        if (dto.public == true || (dto.public == null && !expectedServer)) {
+            val cleanup = withContext(NonCancellable) {
+                runCatching {
+                    httpExecutor.executeAuthenticated(
+                        server = server,
+                        secret = secret,
+                        endpoint = "deletePlaylist",
+                        endpointParams = listOf("id" to playlistId),
+                        singleAttemptBaseUrl = baseUrl,
+                    )
+                }
+            }
+            throw PlaylistPrivacyException(
+                playlistId = playlistId,
+                message = if (cleanup.isSuccess) "Playlist privacy could not be confirmed. The remote playlist was deleted."
+                else "Playlist privacy could not be confirmed. The remote playlist could not be deleted.",
+                cause = cleanup.exceptionOrNull(),
+            )
+        }
+        return SubsonicMappers.toPlaylistWithSongs(dto, serverId)
+    }
+
+    override suspend fun updatePlaylist(
+        serverId: ServerId,
+        playlistId: String,
+        name: String?,
+        comment: String?,
+        isPublic: Boolean?,
+        songIdsToAdd: List<String>,
+        songIndexesToRemove: List<Int>,
+    ) {
+        require(playlistId.isNotBlank()) { "playlistId must not be blank" }
+        require(name == null || name.isNotBlank()) { "name must not be blank" }
+        require(songIdsToAdd.all { it.isNotBlank() }) { "songIdsToAdd must not contain blank IDs" }
+        require(songIndexesToRemove.all { it >= 0 }) { "song indexes must be nonnegative" }
+        val changes = buildList {
+            name?.let { add("name" to it) }
+            comment?.let { add("comment" to it) }
+            isPublic?.let { add("public" to it.toString()) }
+            songIdsToAdd.forEach { add("songIdToAdd" to it) }
+            songIndexesToRemove.forEach { add("songIndexToRemove" to it.toString()) }
+        }
+        if (changes.isEmpty()) return
+
+        val (server, secret) = requireServerAndSecret(serverId)
+        val baseUrl = httpExecutor.preferredBaseUrl(server)
+        val username = resolvePlaylistUsername(server, secret = secret, baseUrl = baseUrl)
+            ?: throw SubsonicApiException(
+                SubsonicApiException.ERROR_NOT_AUTHORIZED,
+                "Could not verify the playlist account",
+            )
+        val metadata = httpExecutor.executeAuthenticated(
+            server = server,
+            secret = secret,
+            endpoint = "getPlaylist",
+            endpointParams = listOf("id" to playlistId),
+            singleAttemptBaseUrl = baseUrl,
+        ).playlist?.let { SubsonicMappers.toPlaylist(it, serverId) }
+        check(metadata != null && metadata.id == playlistId) { "Subsonic getPlaylist did not return the requested playlist" }
+        val restriction = metadata.writeRestriction(username)
+        if (restriction != null) {
+            throw SubsonicApiException(SubsonicApiException.ERROR_NOT_AUTHORIZED, "Playlist is not writable: $restriction")
+        }
+        httpExecutor.executeAuthenticated(
+            server = server,
+            secret = secret,
+            endpoint = "updatePlaylist",
+            endpointParams = listOf("playlistId" to playlistId) + changes,
+            singleAttemptBaseUrl = baseUrl,
+        )
+    }
+
+    override suspend fun getGenres(serverId: ServerId): ImmutableList<Genre> {
+        val (server, secret) = requireServerAndSecret(serverId)
+        val response = httpExecutor.executeAuthenticated(
+            server = server,
+            secret = secret,
+            endpoint = "getGenres",
+            endpointParams = emptyList(),
+        )
+        return response.genres?.genre.orEmpty()
+            .mapNotNull { SubsonicMappers.toGenre(it, serverId) }
+            .toImmutableList()
+    }
+
+    override suspend fun getStarred2(
+        serverId: ServerId,
+        musicFolderId: String?,
+    ): StarredItems {
+        val (server, secret) = requireServerAndSecret(serverId)
+        val params = buildList {
+            (musicFolderId ?: server.musicFolderId)?.takeIf { it.isNotBlank() }
+                ?.let { add("musicFolderId" to it) }
+        }
+        val response = httpExecutor.executeAuthenticated(
+            server = server,
+            secret = secret,
+            endpoint = "getStarred2",
+            endpointParams = params,
+        )
+        return SubsonicMappers.toStarredItems(response.starred2, serverId)
+    }
+
+    override suspend fun getMusicFolders(serverId: ServerId): ImmutableList<MusicFolder> {
+        val (server, secret) = requireServerAndSecret(serverId)
+        val response = httpExecutor.executeAuthenticated(
+            server = server,
+            secret = secret,
+            endpoint = "getMusicFolders",
+            endpointParams = emptyList(),
+        )
+        return response.musicFolders?.musicFolder.orEmpty()
+            .mapNotNull { SubsonicMappers.toMusicFolder(it, serverId) }
+            .toImmutableList()
+    }
+
+    override suspend fun getIndexes(
+        serverId: ServerId,
+        musicFolderId: String?,
+        ifModifiedSince: Long?,
+    ): IndexesResult {
+        val (server, secret) = requireServerAndSecret(serverId)
+        val params = buildList {
+            (musicFolderId ?: server.musicFolderId)?.takeIf { it.isNotBlank() }
+                ?.let { add("musicFolderId" to it) }
+            ifModifiedSince?.let { add("ifModifiedSince" to it.toString()) }
+        }
+        val response = httpExecutor.executeAuthenticated(
+            server = server,
+            secret = secret,
+            endpoint = "getIndexes",
+            endpointParams = params,
+        )
+        return SubsonicMappers.toIndexesResult(response.indexes, serverId)
+    }
+
+    override suspend fun search3(
+        serverId: ServerId,
+        query: String,
+        artistCount: Int,
+        artistOffset: Int,
+        albumCount: Int,
+        albumOffset: Int,
+        songCount: Int,
+        songOffset: Int,
+        musicFolderId: String?,
+    ): SearchResults {
+        val (server, secret) = requireServerAndSecret(serverId)
+        val params = buildList {
+            add("query" to query)
+            add("artistCount" to artistCount.coerceAtLeast(0).toString())
+            add("artistOffset" to artistOffset.coerceAtLeast(0).toString())
+            add("albumCount" to albumCount.coerceAtLeast(0).toString())
+            add("albumOffset" to albumOffset.coerceAtLeast(0).toString())
+            add("songCount" to songCount.coerceAtLeast(0).toString())
+            add("songOffset" to songOffset.coerceAtLeast(0).toString())
+            (musicFolderId ?: server.musicFolderId)?.takeIf { it.isNotBlank() }
+                ?.let { add("musicFolderId" to it) }
+        }
+        val response = httpExecutor.executeAuthenticated(
+            server = server,
+            secret = secret,
+            endpoint = "search3",
+            endpointParams = params,
+        )
+        return SubsonicMappers.toSearchResults(response.searchResult3, serverId)
+    }
+
+    override suspend fun getSimilarSongs2(
+        serverId: ServerId,
+        songId: String,
+        count: Int,
+    ): ImmutableList<Song> {
+        require(songId.isNotBlank()) { "songId must not be blank" }
+        val (server, secret) = requireServerAndSecret(serverId)
+        val response = httpExecutor.executeAuthenticated(
+            server = server,
+            secret = secret,
+            endpoint = "getSimilarSongs2",
+            endpointParams = listOf(
+                "id" to songId,
+                "count" to count.coerceAtLeast(1).toString(),
+            ),
+        )
+        return response.similarSongs2?.song.orEmpty()
+            .mapNotNull { SubsonicMappers.toSong(it, serverId) }
+            .toImmutableList()
+    }
+
+    override suspend fun getRandomSongs(
+        serverId: ServerId,
+        size: Int,
+        genre: String?,
+        musicFolderId: String?,
+    ): ImmutableList<Song> {
+        val (server, secret) = requireServerAndSecret(serverId)
+        val params = buildList {
+            add("size" to size.coerceAtLeast(1).toString())
+            genre?.takeIf { it.isNotBlank() }?.let { add("genre" to it) }
+            (musicFolderId ?: server.musicFolderId)?.takeIf { it.isNotBlank() }
+                ?.let { add("musicFolderId" to it) }
+        }
+        val response = httpExecutor.executeAuthenticated(
+            server = server,
+            secret = secret,
+            endpoint = "getRandomSongs",
+            endpointParams = params,
+        )
+        return response.randomSongs?.song.orEmpty()
+            .mapNotNull { SubsonicMappers.toSong(it, serverId) }
+            .toImmutableList()
+    }
+
+    override suspend fun star(
+        serverId: ServerId,
+        songId: String?,
+        albumId: String?,
+        artistId: String?,
+    ) {
+        val params = buildStarParams(songId = songId, albumId = albumId, artistId = artistId)
+        val (server, secret) = requireServerAndSecret(serverId)
+        httpExecutor.executeAuthenticated(
+            server = server,
+            secret = secret,
+            endpoint = "star",
+            endpointParams = params,
+        )
+    }
+
+    override suspend fun unstar(
+        serverId: ServerId,
+        songId: String?,
+        albumId: String?,
+        artistId: String?,
+    ) {
+        val params = buildStarParams(songId = songId, albumId = albumId, artistId = artistId)
+        val (server, secret) = requireServerAndSecret(serverId)
+        httpExecutor.executeAuthenticated(
+            server = server,
+            secret = secret,
+            endpoint = "unstar",
+            endpointParams = params,
+        )
+    }
+
+    override suspend fun scrobble(
+        serverId: ServerId,
+        songIds: List<String>,
+        timesEpochMs: List<Long>,
+        submission: Boolean,
+    ) {
+        if (serverId.isLocalFolderId) return
+        require(songIds.isNotEmpty()) { "songIds must not be empty" }
+        require(songIds.all { it.isNotBlank() }) { "songIds must not contain blank ids" }
+        require(timesEpochMs.isEmpty() || timesEpochMs.size == songIds.size) {
+            "timesEpochMs must be empty or match songIds size (${songIds.size}), got ${timesEpochMs.size}"
+        }
+        val (server, secret) = requireServerAndSecret(serverId)
+        val params = buildList {
+            songIds.forEach { songId -> add("id" to songId) }
+            timesEpochMs.forEach { epochMs -> add("time" to epochMs.toString()) }
+            add("submission" to submission.toString())
+        }
+        httpExecutor.executeScrobble(server, secret, params)
+    }
+
+    override suspend fun getLyricsBySongId(
+        serverId: ServerId,
+        songId: String,
+    ): ImmutableList<SubsonicStructuredLyrics> {
+        require(songId.isNotBlank()) { "songId must not be blank" }
+        val (initialServer, secret) = requireServerAndSecret(serverId)
+        val server = refreshCapabilitiesIfStaleForLyrics(initialServer)
+        val params = buildList {
+            add("id" to songId)
+            if (server.capabilities.supportsEnhancedSongLyrics) {
+                add("enhanced" to "true")
+            }
+        }
+        val response = httpExecutor.executeAuthenticated(
+            server = server,
+            secret = secret,
+            endpoint = "getLyricsBySongId",
+            endpointParams = params,
+        )
+        return SubsonicLyricsMapper.toStructuredLyricsList(response.lyricsList)
+    }
+
+    private suspend fun refreshCapabilitiesIfStaleForLyrics(server: ServerConfig): ServerConfig {
+        if (server.capabilities.supportsEnhancedSongLyrics) return server
+        if (serverRepository.hasProbedCapabilitiesInSession(server.id)) return server
+        if (!capabilitiesRefreshedServerIds.add(server.id)) return server
+
+        val probed = try {
+            httpExecutor.probeOpenSubsonicExtensions(
+                baseUrl = server.primaryUrl,
+                fallbackUrl = server.fallbackUrl,
+                allowInsecureHttp = server.allowInsecureHttp,
+                pinnedCertSha256 = server.pinnedCertSha256,
+                serverId = server.id,
+                gracefulOnLegacyServer = true,
+            )
+        } catch (e: CancellationException) {
+            capabilitiesRefreshedServerIds.remove(server.id)
+            throw e
+        } catch (_: Throwable) {
+            return server
+        }
+
+        if (!probed.isOpenSubsonic && probed.supportedExtensions.isEmpty()) return server
+
+        val existing = server.capabilities
+        val merged = probed.copy(
+            isOpenSubsonic = probed.isOpenSubsonic || existing.isOpenSubsonic,
+            serverType = probed.serverType ?: existing.serverType,
+            serverVersion = probed.serverVersion ?: existing.serverVersion,
+            apiVersion = probed.apiVersion.ifBlank { existing.apiVersion },
+        )
+        if (merged != existing) {
+            runCatching { serverRepository.updateCapabilities(server.id, merged) }
+        }
+        return server.copy(capabilities = merged)
+    }
+
+    override suspend fun getLyrics(
+        serverId: ServerId,
+        artist: String?,
+        title: String?,
+    ): SubsonicLegacyLyrics? {
+        val (server, secret) = requireServerAndSecret(serverId)
+        val params = buildList {
+            artist?.takeIf { it.isNotBlank() }?.let { add("artist" to it) }
+            title?.takeIf { it.isNotBlank() }?.let { add("title" to it) }
+        }
+        val response = httpExecutor.executeAuthenticated(
+            server = server,
+            secret = secret,
+            endpoint = "getLyrics",
+            endpointParams = params,
+        )
+        return SubsonicLyricsMapper.toLegacyLyrics(response.lyrics)
+    }
+
+    private fun buildStarParams(
+        songId: String?,
+        albumId: String?,
+        artistId: String?,
+    ): List<Pair<String, String>> {
+        val params = buildList {
+            songId?.takeIf { it.isNotBlank() }?.let { add("id" to it) }
+            albumId?.takeIf { it.isNotBlank() }?.let { add("albumId" to it) }
+            artistId?.takeIf { it.isNotBlank() }?.let { add("artistId" to it) }
+        }
+        require(params.isNotEmpty()) {
+            "At least one of songId, albumId, or artistId must be provided"
+        }
+        return params
+    }
+
+    private suspend fun requireServerAndSecret(serverId: ServerId): Pair<ServerConfig, String> =
+        requireServer(serverId) to requireSecret(serverId)
+
+    private suspend fun resolvePlaylistUsername(
+        server: ServerConfig,
+        secret: String? = null,
+        baseUrl: String? = null,
+    ): String? {
+        if (server.authMode == AuthMode.SUBSONIC_TOKEN_SALT) return server.username
+
+        return try {
+            val apiKey = (secret ?: serverRepository.getDecryptedSecret(server.id))
+                ?.takeIf { it.isNotBlank() } ?: return null
+            httpExecutor.executeAuthenticated(
+                server = server,
+                secret = apiKey,
+                endpoint = "tokenInfo",
+                singleAttemptBaseUrl = baseUrl ?: httpExecutor.preferredBaseUrl(server),
+            ).tokenInfo?.username?.takeIf { it.isString }?.content?.takeIf { it.isNotBlank() }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private suspend fun requireServer(serverId: ServerId): ServerConfig =
+        findServer(serverId) ?: throw IllegalStateException("Server not found: ${serverId.value}")
+
+    private suspend fun findServer(serverId: ServerId): ServerConfig? =
+        serverRepository.servers.first().firstOrNull { it.id == serverId }
+
+    private suspend fun requireSecret(serverId: ServerId): String =
+        serverRepository.getDecryptedSecret(serverId)
+            ?: throw IllegalStateException("Missing credentials for server: ${serverId.value}")
+}

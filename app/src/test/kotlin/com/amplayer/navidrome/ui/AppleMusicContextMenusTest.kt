@@ -1,0 +1,575 @@
+package com.amplayer.navidrome.ui
+
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Color
+import com.amplayer.navidrome.core.contextmenu.AmContextMenuState
+import com.amplayer.navidrome.core.designsystem.components.AmIcons
+import com.amplayer.navidrome.core.liquidmenu.LiquidMenuVerticalPreference
+import com.amplayer.navidrome.core.lyrics.ui.LyricsUiState
+import com.amplayer.navidrome.core.model.Album
+import com.amplayer.navidrome.core.model.ArtistRef
+import com.amplayer.navidrome.core.model.LocalCuePlaybackPath
+import com.amplayer.navidrome.core.model.LyricLine
+import com.amplayer.navidrome.core.model.LyricsSource
+import com.amplayer.navidrome.core.model.LyricsTrack
+import com.amplayer.navidrome.core.model.ServerId
+import com.amplayer.navidrome.core.model.Song
+import com.amplayer.navidrome.ui.player.NOW_PLAYING_CONTROLS_GOTO_ANCHOR_ID
+import com.amplayer.navidrome.ui.player.NOW_PLAYING_GOTO_MENU_ANCHOR_GAP_DP
+import com.amplayer.navidrome.ui.player.NOW_PLAYING_GOTO_MENU_WIDTH_DP
+import com.amplayer.navidrome.ui.player.NOW_PLAYING_GOTO_PANEL_TEST_TAG
+import com.amplayer.navidrome.ui.player.showNowPlayingGoToMenu
+import kotlinx.collections.immutable.persistentListOf
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class AppleMusicContextMenusTest {
+
+    private val srv = ServerId("srv-test")
+    private val accent = Color(0xFFFA233B)
+
+    private fun sampleSong(
+        isStarred: Boolean = false,
+        albumTitle: String? = "说到爱",
+    ): Song = Song(
+        id = "song-1",
+        serverId = srv,
+        title = "可爱",
+        albumId = "album-1",
+        albumTitle = albumTitle,
+        displayArtist = "蔡健雅",
+        artistId = "artist-1",
+        artists = persistentListOf(ArtistRef("artist-1", "蔡健雅")),
+        coverArtId = "cov-1",
+        isStarred = isStarred,
+    )
+
+    private fun sampleAlbum(
+        isStarred: Boolean = false,
+    ): Album = Album(
+        id = "album-1",
+        serverId = srv,
+        title = "说到爱",
+        displayArtist = "蔡健雅",
+        artistId = "artist-1",
+        artists = persistentListOf(ArtistRef("artist-1", "蔡健雅")),
+        coverArtId = "cov-1",
+        isStarred = isStarred,
+    )
+
+    @Test
+    fun `buildSongMoreMenuSpec produces exact video items without radio or suggest-less`() {
+        val song = sampleSong(isStarred = true)
+        val spec = buildSongMoreMenuSpec(
+            song = song,
+            isDownloaded = true,
+            accentColor = accent,
+        )
+
+        // Top 3-column quick-action row
+        assertEquals(
+            listOf("add_to_library", "favorite", "share"),
+            spec.quickActions.map { it.id },
+        )
+        assertEquals(
+            listOf("添加", "喜爱", "共享"),
+            spec.quickActions.map { it.label },
+        )
+        assertEquals(
+            listOf(AmIcons.AddCircleFilled, AmIcons.StarFilled, AmIcons.ShareSquareFilled),
+            spec.quickActions.map { it.icon },
+        )
+        assertTrue(spec.quickActions[0].isActive)
+        assertEquals(accent, spec.quickActions[0].activeTint)
+        assertTrue(spec.quickActions[1].isActive)
+        assertEquals(accent, spec.quickActions[1].activeTint)
+        assertFalse(spec.quickActions[2].isActive)
+
+        // Vertical action list (Group 1 + Group 2)
+        assertEquals(
+            listOf("add_to_playlist", "go_to_album", "go_to_artist", "media_info", "share_lyrics"),
+            spec.actions.map { it.id },
+        )
+        assertEquals(
+            listOf("添加到播放列表", "前往专辑", "前往艺人", "查看制作人员", "分享歌词"),
+            spec.actions.map { it.label },
+        )
+        assertEquals(
+            listOf(1, 2, 2, 2, 2),
+            spec.actions.map { it.groupId },
+        )
+        assertEquals("说到爱", spec.actions[1].subtitle)
+        assertEquals("蔡健雅", spec.actions[2].subtitle)
+        assertNull(spec.actions[0].subtitle)
+        assertNull(spec.actions[3].subtitle)
+        assertNull(spec.actions[4].subtitle)
+        assertTrue(spec.actions.none { it.showChevron })
+
+        val allLabels = (spec.quickActions + spec.actions).map { it.label }
+        assertFalse("Must exclude 创建电台", "创建电台" in allLabels)
+        assertFalse("Must exclude 减少推荐", "减少推荐" in allLabels)
+    }
+
+    @Test
+    fun `buildSongMoreMenuSpec uses albumSubtitleFallback when song albumTitle is blank`() {
+        val song = sampleSong(albumTitle = "   ")
+        val spec = buildSongMoreMenuSpec(
+            song = song,
+            albumSubtitleFallback = "说到爱",
+        )
+        val goToAlbum = spec.actions.first { it.id == "go_to_album" }
+        assertEquals("说到爱", goToAlbum.subtitle)
+    }
+
+    @Test
+    fun `buildAlbumMoreMenuSpec produces exact video items without suggest-less`() {
+        val album = sampleAlbum(isStarred = true)
+        val spec = buildAlbumMoreMenuSpec(
+            album = album,
+            isDownloaded = false,
+            accentColor = accent,
+        )
+
+        // Top 3-column quick-action row
+        assertEquals(
+            listOf("add_to_library", "favorite", "share"),
+            spec.quickActions.map { it.id },
+        )
+        assertEquals(
+            listOf("添加", "喜爱", "共享"),
+            spec.quickActions.map { it.label },
+        )
+        assertEquals(
+            listOf(AmIcons.AddCircleFilled, AmIcons.StarFilled, AmIcons.ShareSquareFilled),
+            spec.quickActions.map { it.icon },
+        )
+        assertFalse(spec.quickActions[0].isActive)
+        assertTrue(spec.quickActions[1].isActive)
+        assertEquals(accent, spec.quickActions[1].activeTint)
+
+        // Vertical action list (Group 1 + Group 2)
+        assertEquals(
+            listOf("add_to_playlist", "play_next", "play_later"),
+            spec.actions.map { it.id },
+        )
+        assertEquals(
+            listOf("添加到播放列表", "插播", "随后播放"),
+            spec.actions.map { it.label },
+        )
+        assertEquals(
+            listOf(1, 2, 2),
+            spec.actions.map { it.groupId },
+        )
+        assertEquals(
+            listOf(AmIcons.PlaylistAdd, AmIcons.PlayNextQueue, AmIcons.PlayLaterQueue),
+            spec.actions.map { it.icon },
+        )
+        assertEquals("说到爱", spec.actions[2].subtitle)
+        assertTrue(spec.actions.none { it.showChevron })
+
+        val allLabels = (spec.quickActions + spec.actions).map { it.label }
+        assertFalse("Must exclude 减少推荐", "减少推荐" in allLabels)
+    }
+
+    @Test
+    fun `showSongMenu opens with null header, anchor bounds, and dispatches every action`() {
+        val state = AmContextMenuState()
+        val song = sampleSong()
+        val anchor = Rect(left = 900f, top = 1400f, right = 1008f, bottom = 1508f)
+        val events = mutableListOf<String>()
+
+        state.showSongMenu(
+            song = song,
+            anchorBoundsInRoot = anchor,
+            anchorId = "now_playing_more_portrait",
+            onToggleStar = { events += "favorite:${it.id}" },
+            onDownload = { events += "download:${it.id}" },
+            onShare = { events += "share:${it.id}" },
+            onAddToPlaylist = { events += "playlist:${it.id}" },
+            onGoToAlbum = { _, id -> events += "album:$id" },
+            onGoToArtists = { _, refs -> events += "artist:${refs.first().id}" },
+            onShowMediaInfo = { events += "info:${it.id}" },
+            onShareLyrics = { events += "lyrics" },
+            mediaInfoLabel = "查看媒体信息",
+        )
+
+        val request = requireNotNull(state.currentRequest)
+        assertNull("Song menu must have no album cover header", request.header)
+        assertEquals(anchor, request.anchorBoundsInRoot)
+        assertEquals("now_playing_more_portrait", request.anchorId)
+        assertEquals("查看媒体信息", request.actions.single { it.id == "media_info" }.label)
+        val liquidAnchor = request.toLiquidMenuAnchor()
+        assertEquals("now_playing_more_portrait", liquidAnchor.anchorId)
+        assertEquals(0f, liquidAnchor.anchorGapDp, 1e-4f)
+        assertEquals(244f, liquidAnchor.preferredWidthDp, 1e-4f)
+
+        (request.quickActions + request.actions).forEach { request.onAction(it) }
+        assertEquals(
+            listOf(
+                "download:song-1",
+                "favorite:song-1",
+                "share:song-1",
+                "playlist:song-1",
+                "album:album-1",
+                "artist:artist-1",
+                "info:song-1",
+                "lyrics",
+            ),
+            events,
+        )
+    }
+
+    @Test
+    fun `media info rows include available song metadata without playback metrics`() {
+        val song = sampleSong().copy(
+            artists = persistentListOf(ArtistRef("artist-1", "蔡健雅"), ArtistRef("artist-2", "合作艺人")),
+            albumArtists = persistentListOf(ArtistRef("artist-1", "蔡健雅")),
+            composers = persistentListOf("作曲甲", "作曲乙"),
+            genres = persistentListOf("流行", "民谣"),
+            year = 2011,
+            trackNumber = 3,
+            discNumber = 2,
+            durationMs = 185_200L,
+            sizeBytes = 2_097_152L,
+            path = "音乐/说到爱/可爱.flac",
+            bitRateKbps = 960,
+            samplingRateHz = 48_000,
+        )
+
+        assertEquals(
+            listOf(
+                "曲目" to "可爱",
+                "艺人" to "蔡健雅、合作艺人",
+                "专辑" to "说到爱",
+                "专辑艺人" to "蔡健雅",
+                "作曲" to "作曲甲、作曲乙",
+                "流派" to "流行、民谣",
+                "年份" to "2011",
+                "轨号" to "3",
+                "碟号" to "2",
+                "时长" to "3:05",
+                "文件大小" to "2.00 MB",
+                "路径" to "音乐/说到爱/可爱.flac",
+                "来源" to "服务器曲库",
+            ),
+            buildMediaInfoRows(song),
+        )
+    }
+
+    @Test
+    fun `media info rows use display artist fallbacks and the local cue source path`() {
+        val sourceUri = "content://library/album.flac"
+        val song = sampleSong(albumTitle = null).copy(
+            serverId = ServerId("local:test"),
+            artists = persistentListOf(),
+            displayAlbumArtist = "专辑主艺人",
+            path = LocalCuePlaybackPath(sourceUri, startMs = 5_000L, endMs = null).encode(),
+        )
+
+        assertEquals(
+            listOf(
+                "曲目" to "可爱",
+                "艺人" to "蔡健雅",
+                "专辑艺人" to "专辑主艺人",
+                "碟号" to "1",
+                "路径" to sourceUri,
+                "来源" to "本地文件夹",
+            ),
+            buildMediaInfoRows(song),
+        )
+    }
+
+    @Test
+    fun `showAlbumMenu opens with null header, anchor bounds, and dispatches every action`() {
+        val state = AmContextMenuState()
+        val album = sampleAlbum()
+        val anchor = Rect(left = 920f, top = 120f, right = 1040f, bottom = 240f)
+        val events = mutableListOf<String>()
+
+        state.showAlbumMenu(
+            album = album,
+            anchorBoundsInRoot = anchor,
+            anchorId = "album_detail_more",
+            onDownloadAlbum = { events += "download:${it.id}" },
+            onToggleFavorite = { events += "favorite:${it.id}" },
+            onShare = { events += "share:${it.id}" },
+            onAddToPlaylist = { events += "playlist:${it.id}" },
+            onPlayNext = { events += "play_next:${it.id}" },
+            onPlayLater = { events += "play_later:${it.id}" },
+        )
+
+        val request = requireNotNull(state.currentRequest)
+        assertNull("Album menu must have no album cover header", request.header)
+        assertEquals(anchor, request.anchorBoundsInRoot)
+        assertEquals("album_detail_more", request.anchorId)
+        val liquidAnchor = request.toLiquidMenuAnchor()
+        assertEquals("album_detail_more", liquidAnchor.anchorId)
+        assertEquals(0f, liquidAnchor.anchorGapDp, 1e-4f)
+        assertEquals(244f, liquidAnchor.preferredWidthDp, 1e-4f)
+
+        (request.quickActions + request.actions).forEach { request.onAction(it) }
+        assertEquals(
+            listOf(
+                "download:album-1",
+                "favorite:album-1",
+                "share:album-1",
+                "playlist:album-1",
+                "play_next:album-1",
+                "play_later:album-1",
+            ),
+            events,
+        )
+    }
+
+    @Test
+    fun `showNowPlayingGoToMenu configures press-slide LiquidMenu anchor and dispatches album and multi-artist actions`() {
+        val state = AmContextMenuState()
+        val multiArtistSong = sampleSong().copy(
+            artists = persistentListOf(
+                ArtistRef("artist-1", "蔡健雅"),
+                ArtistRef("artist-2", "张震岳"),
+            ),
+        )
+        val anchor = Rect(left = 78f, top = 1480f, right = 810f, bottom = 1620f)
+        val events = mutableListOf<String>()
+
+        val shown = state.showNowPlayingGoToMenu(
+            song = multiArtistSong,
+            anchorBoundsInRoot = anchor,
+            anchorYFraction = 0.64f,
+            anchorId = NOW_PLAYING_CONTROLS_GOTO_ANCHOR_ID,
+            onGoToAlbum = { _, albumId -> events += "album:$albumId" },
+            onGoToArtist = { _, artistRef -> events += "artist:${artistRef.id}:${artistRef.name}" },
+        )
+
+        assertTrue(shown)
+        val request = requireNotNull(state.currentRequest)
+        assertNull(request.header)
+        assertEquals(anchor, request.anchorBoundsInRoot)
+        assertEquals(0.64f, request.anchorYFraction, 1e-4f)
+        assertEquals(NOW_PLAYING_CONTROLS_GOTO_ANCHOR_ID, request.anchorId)
+        assertEquals(NOW_PLAYING_GOTO_PANEL_TEST_TAG, request.panelTestTag)
+        assertFalse("Title/artist text must remain visible under Go-To popover", request.hideTriggerSource)
+
+        val liquidAnchor = request.toLiquidMenuAnchor()
+        assertEquals(LiquidMenuVerticalPreference.PREFER_ABOVE, liquidAnchor.verticalPreference)
+        assertEquals(NOW_PLAYING_GOTO_MENU_WIDTH_DP, liquidAnchor.preferredWidthDp, 1e-4f)
+        assertEquals(NOW_PLAYING_GOTO_MENU_ANCHOR_GAP_DP, liquidAnchor.anchorGapDp, 1e-4f)
+        assertFalse(liquidAnchor.hideTriggerSource)
+
+        assertEquals(listOf("前往专辑", "前往艺人", "前往艺人"), request.actions.map { it.label })
+        assertEquals(listOf("说到爱", "蔡健雅", "张震岳"), request.actions.map { it.subtitle })
+        request.actions.forEach { request.onAction(it) }
+        assertEquals(
+            listOf(
+                "album:album-1",
+                "artist:artist-1:蔡健雅",
+                "artist:artist-2:张震岳",
+            ),
+            events,
+        )
+
+        // Song with no albumId and no artists returns false cleanly without opening an empty menu
+        val emptyState = AmContextMenuState()
+        val unnavigable = sampleSong().copy(albumId = null, artistId = null, artists = persistentListOf())
+        assertFalse(
+            emptyState.showNowPlayingGoToMenu(
+                song = unnavigable,
+                anchorBoundsInRoot = anchor,
+                onGoToAlbum = { _, _ -> },
+                onGoToArtist = { _, _ -> },
+            ),
+        )
+        assertNull(emptyState.currentRequest)
+    }
+
+    @Test
+    fun `buildSongMoreMenuSpec includes lyrics_controls in group 2 only when showLyricsControls is true`() {
+        val song = sampleSong()
+
+        val defaultSpec = buildSongMoreMenuSpec(song = song)
+        assertFalse(defaultSpec.actions.any { it.id == "lyrics_controls" })
+
+        val lyricsSpec = buildSongMoreMenuSpec(
+            song = song,
+            showLyricsControls = true,
+            lyricsControlsSubtitle = "译 · 音 · +0.2s",
+        )
+        assertEquals(
+            listOf(
+                "add_to_playlist",
+                "go_to_album",
+                "go_to_artist",
+                "media_info",
+                "share_lyrics",
+                "lyrics_controls",
+            ),
+            lyricsSpec.actions.map { it.id },
+        )
+        val lyricsControlsAction = lyricsSpec.actions.last()
+        assertEquals("歌词控件", lyricsControlsAction.label)
+        assertEquals("译 · 音 · +0.2s", lyricsControlsAction.subtitle)
+        assertEquals(AmIcons.AudioTune, lyricsControlsAction.icon)
+        assertEquals(2, lyricsControlsAction.groupId)
+        assertFalse(lyricsControlsAction.showChevron)
+
+        val blankSubtitleSpec = buildSongMoreMenuSpec(
+            song = song,
+            showLyricsControls = true,
+            lyricsControlsSubtitle = "   ",
+        )
+        assertNull(blankSubtitleSpec.actions.last().subtitle)
+    }
+
+    @Test
+    fun `showSongMenu dispatches lyrics_controls to onOpenLyricsControls`() {
+        val state = AmContextMenuState()
+        val song = sampleSong()
+        var openedLyricsControls = 0
+
+        state.showSongMenu(
+            song = song,
+            onAddToPlaylist = {},
+            showLyricsControls = true,
+            lyricsControlsSubtitle = "译 · +0.1s",
+            onOpenLyricsControls = { openedLyricsControls += 1 },
+        )
+
+        val request = requireNotNull(state.currentRequest)
+        val action = request.actions.single { it.id == "lyrics_controls" }
+        assertEquals("歌词控件", action.label)
+        assertEquals("译 · +0.1s", action.subtitle)
+        assertEquals(2, action.groupId)
+
+        request.onAction(action)
+        assertEquals(1, openedLyricsControls)
+    }
+
+    @Test
+    fun `formatLyricsControlsSubtitle summarizes active translation, romanization, and offset`() {
+        assertNull(formatLyricsControlsSubtitle(LyricsUiState()))
+
+        val plainSyncedTrack = LyricsTrack(
+            songId = "song-1",
+            serverId = srv,
+            lines = persistentListOf(LyricLine(startTimeMs = 1_000L, text = "Hello")),
+            source = LyricsSource.OPEN_SUBSONIC_STRUCTURED,
+            isSynced = true,
+        )
+        assertNull(
+            formatLyricsControlsSubtitle(
+                LyricsUiState(
+                    track = plainSyncedTrack,
+                    showTranslation = true,
+                    showRomanization = false,
+                    userOffsetMs = 0L,
+                ),
+            ),
+        )
+        assertEquals(
+            "-0.3s",
+            formatLyricsControlsSubtitle(
+                LyricsUiState(
+                    track = plainSyncedTrack,
+                    showTranslation = true,
+                    showRomanization = false,
+                    userOffsetMs = -300L,
+                ),
+            ),
+        )
+
+        val bilingualTrack = plainSyncedTrack.copy(
+            lines = persistentListOf(
+                LyricLine(
+                    startTimeMs = 1_000L,
+                    text = "こんにちは",
+                    translation = "你好",
+                    romanization = "Konnichiwa",
+                ),
+            ),
+        )
+        assertEquals(
+            "译 · 音 · +0.2s",
+            formatLyricsControlsSubtitle(
+                LyricsUiState(
+                    track = bilingualTrack,
+                    showTranslation = true,
+                    showRomanization = true,
+                    userOffsetMs = 200L,
+                ),
+            ),
+        )
+        assertNull(
+            formatLyricsControlsSubtitle(
+                LyricsUiState(
+                    track = bilingualTrack,
+                    showTranslation = false,
+                    showRomanization = false,
+                    userOffsetMs = 0L,
+                ),
+            ),
+        )
+    }
+
+    @Test
+    fun `showNowPlayingGoToMenu tears down menu immediately on album or artist navigation while normal dismiss stays animated`() {
+        val state = AmContextMenuState()
+        val song = sampleSong()
+        val anchor = Rect(left = 78f, top = 1480f, right = 810f, bottom = 1620f)
+        val navigated = mutableListOf<String>()
+
+        assertTrue(
+            state.showNowPlayingGoToMenu(
+                song = song,
+                anchorBoundsInRoot = anchor,
+                anchorId = NOW_PLAYING_CONTROLS_GOTO_ANCHOR_ID,
+                onGoToAlbum = { _, albumId -> navigated += "album:$albumId" },
+                onGoToArtist = { _, artistRef -> navigated += "artist:${artistRef.id}" },
+            ),
+        )
+
+        // Normal dismiss (tapping outside): keeps overlay mounted for absorb-back animation
+        state.dismiss()
+        assertFalse(state.isVisible)
+        assertTrue(state.isOverlayActive)
+        assertEquals(0L, state.immediateDismissEpoch)
+
+        // Re-open and commit "前往专辑": must immediately tear down overlay (no stray capsule over Homepage)
+        assertTrue(
+            state.showNowPlayingGoToMenu(
+                song = song,
+                anchorBoundsInRoot = anchor,
+                anchorId = NOW_PLAYING_CONTROLS_GOTO_ANCHOR_ID,
+                onGoToAlbum = { _, albumId -> navigated += "album:$albumId" },
+                onGoToArtist = { _, artistRef -> navigated += "artist:${artistRef.id}" },
+            ),
+        )
+        val albumRequest = requireNotNull(state.currentRequest)
+        albumRequest.onAction(albumRequest.actions.first { it.id == "goto_album" })
+        assertEquals(listOf("album:album-1"), navigated)
+        assertNull(state.currentRequest)
+        assertFalse(state.isVisible)
+        assertFalse(state.isOverlayActive)
+        assertEquals(1L, state.immediateDismissEpoch)
+
+        // Re-open and commit "前往艺人": also immediately tears down overlay
+        assertTrue(
+            state.showNowPlayingGoToMenu(
+                song = song,
+                anchorBoundsInRoot = anchor,
+                anchorId = NOW_PLAYING_CONTROLS_GOTO_ANCHOR_ID,
+                onGoToAlbum = { _, albumId -> navigated += "album:$albumId" },
+                onGoToArtist = { _, artistRef -> navigated += "artist:${artistRef.id}" },
+            ),
+        )
+        val artistRequest = requireNotNull(state.currentRequest)
+        artistRequest.onAction(artistRequest.actions.first { it.id.startsWith("goto_artist_") })
+        assertEquals(listOf("album:album-1", "artist:artist-1"), navigated)
+        assertNull(state.currentRequest)
+        assertFalse(state.isOverlayActive)
+        assertEquals(2L, state.immediateDismissEpoch)
+    }
+}

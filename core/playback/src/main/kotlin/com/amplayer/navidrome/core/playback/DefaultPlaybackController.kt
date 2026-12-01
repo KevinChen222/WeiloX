@@ -1,0 +1,236 @@
+package com.amplayer.navidrome.core.playback
+
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import androidx.core.content.ContextCompat
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.session.MediaController
+import androidx.media3.session.SessionToken
+import com.amplayer.navidrome.core.database.OfflineDownloadRecord
+import com.amplayer.navidrome.core.model.Album
+import com.amplayer.navidrome.core.model.Artist
+import com.amplayer.navidrome.core.model.Playlist
+import com.amplayer.navidrome.core.model.QueueSourceContext
+import com.amplayer.navidrome.core.model.ServerId
+import com.amplayer.navidrome.core.model.Song
+import com.amplayer.navidrome.core.playback.dsp.EqPreset
+import com.amplayer.navidrome.core.playback.dsp.EqualizerState
+import com.amplayer.navidrome.core.playback.timer.SleepTimerState
+import com.google.common.util.concurrent.ListenableFuture
+import kotlinx.collections.immutable.ImmutableList
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.StateFlow
+
+/**
+ * Default [PlaybackController] implementation managing a lifecycle-safe Media3 [MediaController]
+ * connection to [PlaybackService] using only `applicationContext` (M2.1 & M6).
+ *
+ * Never retains any Activity, Window, or View reference.
+ */
+@UnstableApi
+internal class DefaultPlaybackController(
+    context: Context,
+    private val playbackEngine: PlaybackEngine,
+) : PlaybackController {
+
+    private val appContext: Context = context.applicationContext
+    private var controllerFuture: ListenableFuture<MediaController>? = null
+    private var mediaController: MediaController? = null
+
+    override val playbackState: StateFlow<PlaybackUiState>
+        get() = playbackEngine.uiState
+
+    override val sleepTimerState: StateFlow<SleepTimerState>
+        get() = playbackEngine.sleepTimerState
+
+    override val eqState: StateFlow<EqualizerState>
+        get() = playbackEngine.eqState
+
+    override fun currentInterpolatedPositionMs(): Long = playbackEngine.currentInterpolatedPositionMs()
+
+    override fun connect() {
+        if (controllerFuture != null) return
+        val sessionToken = SessionToken(
+            appContext,
+            ComponentName(appContext, PlaybackService::class.java),
+        )
+        val future = MediaController.Builder(appContext, sessionToken).buildAsync()
+        controllerFuture = future
+        future.addListener(
+            {
+                if (controllerFuture !== future) return@addListener
+                val controller = runCatching { future.get() }.getOrNull()
+                mediaController = controller
+                playbackEngine.onUiConnectedChanged(controller != null)
+            },
+            ContextCompat.getMainExecutor(appContext),
+        )
+    }
+
+    override fun disconnect() {
+        val future = controllerFuture
+        controllerFuture = null
+        mediaController = null
+        if (future != null) {
+            MediaController.releaseFuture(future)
+        }
+        playbackEngine.onUiConnectedChanged(false)
+    }
+
+    override fun playSongs(
+        songs: List<Song>,
+        startIndex: Int,
+        sourceContext: QueueSourceContext?,
+        shuffle: Boolean,
+    ) {
+        ensureConnectedForPlayback()
+        playbackEngine.playSongs(songs, startIndex, sourceContext, shuffle)
+    }
+
+    override fun playAlbum(
+        album: Album,
+        songs: List<Song>,
+        startIndex: Int,
+        shuffle: Boolean,
+    ) {
+        ensureConnectedForPlayback()
+        playbackEngine.playAlbum(album, songs, startIndex, shuffle)
+    }
+
+    override fun playNext(song: Song) = playNext(listOf(song))
+
+    override fun playNext(songs: List<Song>) {
+        ensureConnectedForPlayback()
+        playbackEngine.playNext(songs)
+    }
+
+    override fun playLater(song: Song) = playLater(listOf(song))
+
+    override fun playLater(songs: List<Song>) {
+        ensureConnectedForPlayback()
+        playbackEngine.playLater(songs)
+    }
+
+    override fun removeQueueItem(queueItemId: String) = playbackEngine.removeQueueItem(queueItemId)
+
+    override fun moveQueueItem(fromIndex: Int, toIndex: Int) =
+        playbackEngine.moveQueueItem(fromIndex, toIndex)
+
+    override fun skipToQueueIndex(index: Int) {
+        ensureConnectedForPlayback()
+        playbackEngine.skipToQueueIndex(index)
+    }
+
+    override fun togglePlayPause() {
+        ensureConnectedForPlayback()
+        playbackEngine.togglePlayPause()
+    }
+
+    override fun play() {
+        ensureConnectedForPlayback()
+        playbackEngine.play()
+    }
+
+    override fun pause() = playbackEngine.pause()
+
+    override fun stopAndClearQueue() = playbackEngine.stopAndClearQueue()
+
+    override fun seekTo(positionMs: Long) = playbackEngine.seekTo(positionMs)
+
+    override fun skipToNext() = playbackEngine.skipToNext()
+
+    override fun skipToPrevious() = playbackEngine.skipToPrevious()
+
+    override fun toggleShuffle() = playbackEngine.toggleShuffle()
+
+    override fun cycleRepeatMode() = playbackEngine.cycleRepeatMode()
+
+    override fun toggleAutoplay() = playbackEngine.toggleAutoplay()
+
+    override fun toggleFavoriteCurrent() = playbackEngine.toggleFavoriteCurrent()
+
+    override fun toggleFavorite(song: Song) = playbackEngine.toggleFavorite(song)
+
+    override fun toggleFavoriteAlbum(album: Album) = playbackEngine.toggleFavoriteAlbum(album)
+
+    override fun toggleFavoriteArtist(artist: Artist) = playbackEngine.toggleFavoriteArtist(artist)
+
+    override fun clearError() = playbackEngine.clearError()
+
+    override fun startSleepTimer(minutes: Int) = playbackEngine.startSleepTimer(minutes)
+
+    override fun startSleepTimerEndOfTrack() = playbackEngine.startSleepTimerEndOfTrack()
+
+    override fun cancelSleepTimer() = playbackEngine.cancelSleepTimer()
+
+    override fun setPlaybackSpeed(speed: Float) = playbackEngine.setPlaybackSpeed(speed)
+
+    override fun setLockPitch(lockPitch: Boolean) = playbackEngine.setLockPitch(lockPitch)
+
+    override fun setEqEnabled(enabled: Boolean) = playbackEngine.setEqEnabled(enabled)
+
+    override fun selectEqPreset(preset: EqPreset) = playbackEngine.selectEqPreset(preset)
+
+    override fun setEqBandLevel(bandIndex: Int, levelMb: Int) =
+        playbackEngine.setEqBandLevel(bandIndex, levelMb)
+
+    override fun createSystemEqualizerIntent(): Intent =
+        playbackEngine.createSystemEqualizerIntent(appContext.packageName)
+
+    override fun setOfflineMode(enabled: Boolean) = playbackEngine.setOfflineMode(enabled)
+
+    override fun observeDownloads(serverId: ServerId): Flow<ImmutableList<OfflineDownloadRecord>> =
+        playbackEngine.observeDownloads(serverId)
+
+    override fun observeDownloadedSongIds(serverId: ServerId): Flow<Set<String>> =
+        playbackEngine.observeDownloadedSongIds(serverId)
+
+    override fun downloadSong(song: Song, quality: OfflineDownloadQuality?) =
+        playbackEngine.downloadSong(song, quality)
+
+    override fun downloadAlbum(album: Album, songs: List<Song>, quality: OfflineDownloadQuality?) =
+        playbackEngine.downloadAlbum(album, songs, quality)
+
+    override fun downloadPlaylist(
+        playlist: Playlist,
+        songs: List<Song>,
+        quality: OfflineDownloadQuality?,
+    ) = playbackEngine.downloadPlaylist(playlist, songs, quality)
+
+    override fun pauseDownload(serverId: ServerId, songId: String) =
+        playbackEngine.pauseDownload(serverId, songId)
+
+    override fun resumeDownload(serverId: ServerId, songId: String) =
+        playbackEngine.resumeDownload(serverId, songId)
+
+    override fun retryDownload(serverId: ServerId, songId: String) =
+        playbackEngine.retryDownload(serverId, songId)
+
+    override fun deleteDownload(serverId: ServerId, songId: String) =
+        playbackEngine.deleteDownload(serverId, songId)
+
+    override fun deleteAllDownloads(serverId: ServerId) = playbackEngine.deleteAllDownloads(serverId)
+
+    override fun getStreamCacheUsedBytes(): Long = playbackEngine.getStreamCacheUsedBytes()
+
+    override fun getOfflineDownloadsUsedBytes(): Long = playbackEngine.getOfflineDownloadsUsedBytes()
+
+    override fun clearStreamCache() = playbackEngine.clearStreamCache()
+
+    override fun updateStreamCacheQuotaMb(limitMb: Int) =
+        playbackEngine.updateStreamCacheQuotaMb(limitMb)
+
+    override fun triggerOfflineSync() = playbackEngine.triggerOfflineSync()
+
+    override fun setStatusBarLyricsEnabled(enabled: Boolean) =
+        playbackEngine.setStatusBarLyricsEnabled(enabled)
+
+    override fun updateLiveLyricLine(text: String?) = playbackEngine.updateLiveLyricLine(text)
+
+    private fun ensureConnectedForPlayback() {
+        if (controllerFuture == null) {
+            connect()
+        }
+    }
+}

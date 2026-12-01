@@ -1,0 +1,471 @@
+package com.amplayer.navidrome.ui.player
+
+import androidx.compose.ui.graphics.PathFillType
+import androidx.compose.ui.graphics.vector.VectorGroup
+import androidx.compose.ui.graphics.vector.VectorPath
+import androidx.compose.ui.unit.dp
+import com.amplayer.navidrome.core.model.AudioFormat
+import com.amplayer.navidrome.core.model.LocalCuePlaybackPath
+import com.amplayer.navidrome.core.model.ServerId
+import com.amplayer.navidrome.core.model.Song
+import com.amplayer.navidrome.core.model.TranscodeProfile
+import com.amplayer.navidrome.core.playback.PlaybackAudioDecoderMode
+import com.amplayer.navidrome.core.playback.PlaybackAudioInput
+import com.amplayer.navidrome.core.playback.PlaybackAudioTelemetry
+import com.amplayer.navidrome.core.playback.media.probe.AudioCodec
+import com.amplayer.navidrome.core.playback.media.probe.AudioTrackInfo
+import com.amplayer.navidrome.core.playback.media.probe.AudioTrackProfile
+import com.amplayer.navidrome.core.playback.timer.SleepTimerMode
+import com.amplayer.navidrome.core.playback.timer.SleepTimerState
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.yield
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class NowPlayingIconsAndMetricsTest {
+
+    @Test
+    fun `NowPlayingIcons build cleanly and match calibrated reference proportions`() {
+        val squareIcons = listOf(
+            NowPlayingIcons.SkipTriangle,
+            NowPlayingIcons.SkipNext,
+            NowPlayingIcons.SkipPrevious,
+            NowPlayingIcons.Pause,
+            NowPlayingIcons.Play,
+            NowPlayingIcons.StarOutline,
+            NowPlayingIcons.StarFilled,
+            NowPlayingIcons.MoreHorizontal,
+            NowPlayingIcons.LyricsBubble,
+            NowPlayingIcons.LyricsBubbleFilled,
+            NowPlayingIcons.AirPlayOutput,
+            NowPlayingIcons.QueueList,
+        )
+        squareIcons.forEach { icon ->
+            assertEquals(24f, icon.viewportWidth, 1e-4f)
+            assertEquals(24f, icon.viewportHeight, 1e-4f)
+            assertTrue(collectPaths(icon.root).isNotEmpty())
+        }
+
+        // Double-triangle skip ratio W:H = (11.30 + 10.95) / 13.25 = 1.679 matching screenshot (47/28)
+        val combinedSkipWidth = NowPlayingIcons.SKIP_TRIANGLE_WIDTH + NowPlayingIcons.SKIP_TRIANGLE_SPACING
+        val skipAspect = combinedSkipWidth / NowPlayingIcons.SKIP_TRIANGLE_HEIGHT
+        assertEquals(47f / 28f, skipAspect, 0.01f)
+        assertEquals(
+            NowPlayingIcons.SKIP_TRIANGLE_SPACING / 24f,
+            NowPlayingIcons.SKIP_RIBBON_SPACING_FRACTION,
+            1e-6f,
+        )
+
+        // Lossless triple-wave emblem
+        assertEquals(24f, NowPlayingIcons.Lossless.viewportWidth, 1e-4f)
+        assertEquals(14f, NowPlayingIcons.Lossless.viewportHeight, 1e-4f)
+        assertEquals(3, collectPaths(NowPlayingIcons.Lossless.root).size)
+
+        // Volume low (speaker body) & high (speaker body + 3 waves)
+        assertEquals(14f, NowPlayingIcons.VolumeLow.viewportWidth, 1e-4f)
+        assertEquals(18f, NowPlayingIcons.VolumeLow.viewportHeight, 1e-4f)
+        assertEquals(26f, NowPlayingIcons.VolumeHigh.viewportWidth, 1e-4f)
+        assertEquals(18f, NowPlayingIcons.VolumeHigh.viewportHeight, 1e-4f)
+        assertEquals(2, collectPaths(NowPlayingIcons.VolumeHigh.root).size)
+
+        // Bottom dock icons
+        val lyricsFilled = collectPaths(NowPlayingIcons.LyricsBubbleFilled.root).single()
+        assertEquals(PathFillType.EvenOdd, lyricsFilled.pathFillType)
+        assertEquals(2, collectPaths(NowPlayingIcons.AirPlayOutput.root).size)
+        assertEquals(2, collectPaths(NowPlayingIcons.QueueList.root).size)
+    }
+
+    @Test
+    fun `NowPlayingConsoleMetrics scales monotonically and sums exactly to reservedHeight`() {
+        val heights = listOf(520.dp, 580.dp, 635.dp, 690.dp, 820.dp)
+        var prevReserved = 0f
+        heights.forEach { h ->
+            val m = NowPlayingConsoleMetrics.forPortraitStageHeight(h)
+            val expectedSum = 46f +
+                m.progressToTransportGap.value +
+                68f +
+                m.transportToVolumeGap.value +
+                28f +
+                m.volumeToDockGap.value +
+                44f +
+                m.dockBottomPadding.value
+            assertEquals("reservedHeight must equal exact mounted console sum at $h", expectedSum, m.reservedHeight.value, 1e-3f)
+            assertTrue("reservedHeight must be monotonic", m.reservedHeight.value >= prevReserved - 1e-3f)
+            prevReserved = m.reservedHeight.value
+        }
+
+        val standard = NowPlayingConsoleMetrics.forPortraitStageHeight(760.dp)
+        assertEquals(NowPlayingConsoleMetrics.Standard.reservedHeight.value, standard.reservedHeight.value, 1e-3f)
+
+        val compact = NowPlayingConsoleMetrics.forPortraitStageHeight(560.dp)
+        assertEquals(NowPlayingConsoleMetrics.Compact.reservedHeight.value, compact.reservedHeight.value, 1e-3f)
+    }
+
+    @Test
+    fun `cold start paused lossless and hi-res lossless tracks resolve waveform badges without telemetry`() {
+        val srv = ServerId("srv")
+        val flacCd = Song(
+            id = "flac-cd",
+            serverId = srv,
+            title = "反方向的钟",
+            displayArtist = "周杰伦",
+            suffix = "flac",
+            contentType = "audio/flac",
+            bitDepth = 16,
+            samplingRateHz = 44_100,
+            bitRateKbps = 920,
+        )
+        val flacCdInfo = playerMediaInfo(flacCd, track = null, sourceInput = null, telemetry = null)
+        assertEquals("FLAC", flacCdInfo.badgeLabel)
+        assertFalse(flacCdInfo.isAtmos)
+        assertNotEquals("技术详情", flacCdInfo.badgeLabel)
+        assertEquals("等待起播", flacCdInfo.decoderRows.toMap()["解码状态"])
+        assertEquals("原始音轨", flacCdInfo.decoderRows.toMap()["预计播放输入"])
+        assertEquals("920 kb/s", flacCdInfo.sourceRows.toMap()["参考码率"])
+
+        val flacHiRes = flacCd.copy(id = "flac-hires", bitDepth = 24, samplingRateHz = 96_000)
+        val flacHiResInfo = playerMediaInfo(flacHiRes, track = null, sourceInput = null, telemetry = null)
+        assertEquals("FLAC", flacHiResInfo.badgeLabel)
+        assertFalse(flacHiResInfo.isAtmos)
+
+        val alacExplicit = Song(
+            id = "alac-cd",
+            serverId = srv,
+            title = "Automatic",
+            displayArtist = "宇多田ヒカル",
+            suffix = "alac",
+            contentType = "audio/alac",
+            bitDepth = 16,
+            samplingRateHz = 44_100,
+        )
+        val alacInfo = playerMediaInfo(alacExplicit, track = null, sourceInput = null, telemetry = null)
+        assertEquals("ALAC", alacInfo.badgeLabel)
+        assertFalse(alacInfo.isAtmos)
+
+        // Unprobed .m4a container stays honestly "M4A" even if server reports bitDepth >= 16
+        // (avoids falsely claiming ALAC on Dolby Atmos or AAC .m4a files before probing).
+        val unprobedM4aWithDepth = Song(
+            id = "alac-m4a",
+            serverId = srv,
+            title = "Automatic",
+            displayArtist = "宇多田ヒカル",
+            suffix = "m4a",
+            contentType = "audio/mp4",
+            bitDepth = 24,
+            samplingRateHz = 96_000,
+            bitRateKbps = 2400,
+        )
+        val unprobedM4aInfo = playerMediaInfo(unprobedM4aWithDepth, track = null, sourceInput = null, telemetry = null)
+        assertEquals("M4A", unprobedM4aInfo.badgeLabel)
+        assertEquals("待起播确认", unprobedM4aInfo.sourceRows.toMap()["音频编码"])
+
+        val probedAlacM4aInfo = playerMediaInfo(
+            unprobedM4aWithDepth,
+            track = AudioTrackInfo(codec = AudioCodec.ALAC, bitDepth = 24, sampleRateHz = 96_000),
+            sourceInput = null,
+            telemetry = null,
+        )
+        assertEquals("ALAC", probedAlacM4aInfo.badgeLabel)
+        assertEquals("ALAC", probedAlacM4aInfo.sourceRows.toMap()["音频编码"])
+
+        val wavCd = Song(
+            id = "wav-cd",
+            serverId = srv,
+            title = "Wave Track",
+            displayArtist = "Artist",
+            suffix = "wav",
+            contentType = "audio/wav",
+            bitDepth = 16,
+            samplingRateHz = 44_100,
+        )
+        val wavCdInfo = playerMediaInfo(wavCd, track = null, sourceInput = null, telemetry = null)
+        assertEquals("WAV", wavCdInfo.badgeLabel)
+        assertEquals("PCM (WAV)", wavCdInfo.sourceRows.toMap()["音频编码"])
+
+        val wavHiRes = wavCd.copy(id = "wav-hires", bitDepth = 24, samplingRateHz = 192_000)
+        val wavHiResInfo = playerMediaInfo(wavHiRes, track = null, sourceInput = null, telemetry = null)
+        assertEquals("WAV", wavHiResInfo.badgeLabel)
+
+        val dsd = Song(
+            id = "dsd",
+            serverId = srv,
+            title = "DSD Track",
+            displayArtist = "Artist",
+            suffix = "dsf",
+            samplingRateHz = 2_822_400,
+        )
+        val dsdInfo = playerMediaInfo(dsd, track = null, sourceInput = null, telemetry = null)
+        assertEquals("DSD", dsdInfo.badgeLabel)
+    }
+
+    @Test
+    fun `cold start paused m4a atmos lossy transcode and missing metadata show english codec names or dolby atmos`() {
+        val srv = ServerId("srv")
+        val m4aNoDepth = Song(
+            id = "1",
+            serverId = srv,
+            title = "Automatic",
+            displayArtist = "宇多田ヒカル",
+            suffix = "m4a",
+            contentType = "audio/mp4",
+            bitRateKbps = 890,
+        )
+        val noInput = playerMediaInfo(m4aNoDepth, track = null, sourceInput = null, telemetry = null)
+        assertEquals("M4A", noInput.badgeLabel)
+        assertFalse(noInput.isAtmos)
+        assertNotEquals("技术详情", noInput.badgeLabel)
+        assertEquals("待起播确认", noInput.sourceRows.toMap()["音频编码"])
+        assertEquals("890 kb/s", noInput.sourceRows.toMap()["参考码率"])
+        assertEquals("等待起播", noInput.decoderRows.toMap()["解码状态"])
+
+        // Once live ALAC input arrives, updates cleanly to concrete English codec name ALAC
+        val alacCd = playerMediaInfo(
+            m4aNoDepth,
+            track = null,
+            sourceInput = PlaybackAudioInput(mimeType = "audio/alac", sampleRateHz = 44_100, bitDepth = 16),
+            telemetry = PlaybackAudioTelemetry(
+                queueItemId = "q1",
+                input = PlaybackAudioInput(mimeType = "audio/alac", sampleRateHz = 44_100, bitDepth = 16),
+                decoderMode = PlaybackAudioDecoderMode.MEDIA_CODEC_SOFTWARE,
+                isSourceOriginal = true,
+            ),
+        )
+        assertEquals("ALAC", alacCd.badgeLabel)
+        assertFalse(alacCd.isAtmos)
+
+        val aacProbed = playerMediaInfo(
+            m4aNoDepth,
+            track = AudioTrackInfo(codec = AudioCodec.AAC, profile = AudioTrackProfile.AAC_LC),
+            sourceInput = null,
+            telemetry = null,
+        )
+        assertEquals("AAC", aacProbed.badgeLabel)
+        assertFalse(aacProbed.isAtmos)
+
+        // Dolby Atmos from MIME even without telemetry/probe, plus all 3 probed profiles (bold Dolby + light Atmos)
+        val atmosByMime = m4aNoDepth.copy(id = "atmos-mime", contentType = "audio/eac3-joc")
+        val atmosMimeInfo = playerMediaInfo(atmosByMime, track = null, sourceInput = null, telemetry = null)
+        assertTrue(atmosMimeInfo.isAtmos)
+        assertEquals(DOLBY_ATMOS_BADGE_LABEL, atmosMimeInfo.badgeLabel)
+        val atmosAnnotated = buildQualityBadgeLabel(atmosMimeInfo)
+        assertEquals("Dolby Atmos", atmosAnnotated.text)
+        assertEquals(2, atmosAnnotated.spanStyles.size)
+        assertEquals(androidx.compose.ui.text.font.FontWeight.Bold, atmosAnnotated.spanStyles[0].item.fontWeight)
+        assertEquals(androidx.compose.ui.text.font.FontWeight.Light, atmosAnnotated.spanStyles[1].item.fontWeight)
+
+        for (profile in listOf(AudioTrackProfile.EAC3_JOC, AudioTrackProfile.AC4_IMS, AudioTrackProfile.AC4_A_JOC)) {
+            val track = AudioTrackInfo(
+                codec = if (profile == AudioTrackProfile.EAC3_JOC) AudioCodec.EAC3 else AudioCodec.AC4,
+                profile = profile,
+                averageBitrateBps = 640_000,
+            )
+            val info = playerMediaInfo(m4aNoDepth, track = track, sourceInput = null, telemetry = null)
+            assertTrue(info.isAtmos)
+            assertEquals(DOLBY_ATMOS_BADGE_LABEL, info.badgeLabel)
+            assertEquals("640 kb/s", info.sourceRows.toMap()["平均音频码率"])
+        }
+
+        // Live ExoPlayer codec-string Atmos signaling (AC-4 IMS / AC-4 A-JOC / E-AC-3 JOC) before track probe
+        for ((codecMime, codecId) in listOf(
+            "audio/eac3" to "ec+3",
+            "audio/ac4" to "ac-4.02.02.00",
+            "audio/ac4" to "ac-4.02.01.00",
+        )) {
+            val signaledInput = PlaybackAudioInput(mimeType = codecMime, codecs = codecId)
+            val info = playerMediaInfo(
+                m4aNoDepth,
+                track = null,
+                sourceInput = signaledInput,
+                telemetry = PlaybackAudioTelemetry(
+                    queueItemId = "q-atmos",
+                    input = signaledInput,
+                    decoderMode = PlaybackAudioDecoderMode.MEDIA_CODEC_HARDWARE,
+                    isSourceOriginal = true,
+                ),
+            )
+            assertTrue("Expected Dolby Atmos for $codecMime / $codecId", info.isAtmos)
+            assertEquals(DOLBY_ATMOS_BADGE_LABEL, info.badgeLabel)
+        }
+
+        // Lossy formats in cold-start paused state show clean English codec names
+        val mp3Info = playerMediaInfo(
+            Song(id = "mp3", serverId = srv, title = "Track", displayArtist = "Artist", suffix = "mp3", bitRateKbps = 320),
+            track = null,
+            sourceInput = null,
+            telemetry = null,
+        )
+        assertEquals("MP3", mp3Info.badgeLabel)
+
+        val aacInfo = playerMediaInfo(
+            Song(id = "aac", serverId = srv, title = "Track", displayArtist = "Artist", suffix = "aac", bitRateKbps = 256),
+            track = null,
+            sourceInput = null,
+            telemetry = null,
+        )
+        assertEquals("AAC", aacInfo.badgeLabel)
+
+        val oggInfo = playerMediaInfo(
+            Song(id = "ogg", serverId = srv, title = "Track", displayArtist = "Artist", suffix = "ogg", bitRateKbps = 192),
+            track = null,
+            sourceInput = null,
+            telemetry = null,
+        )
+        assertEquals("Vorbis", oggInfo.badgeLabel)
+
+        // Active transcode on cold-start paused state vs local folder / downloaded original override
+        val hiResFlac = Song(
+            id = "flac-tx",
+            serverId = srv,
+            title = "Track",
+            displayArtist = "Artist",
+            suffix = "flac",
+            bitDepth = 24,
+            samplingRateHz = 96_000,
+        )
+        val transcodedPaused = playerMediaInfo(
+            song = hiResFlac,
+            track = null,
+            sourceInput = null,
+            telemetry = null,
+            activeTranscodeProfile = TranscodeProfile.DataSaver,
+        )
+        assertEquals("Opus", transcodedPaused.badgeLabel)
+        assertEquals("转码音轨（Opus 96k）", transcodedPaused.decoderRows.toMap()["预计播放输入"])
+
+        val localHiRes = hiResFlac.copy(serverId = ServerId("${ServerId.LOCAL_PREFIX}music"))
+        val localPaused = playerMediaInfo(
+            song = localHiRes,
+            track = null,
+            sourceInput = null,
+            telemetry = null,
+            activeTranscodeProfile = TranscodeProfile.DataSaver,
+        )
+        assertEquals("FLAC", localPaused.badgeLabel)
+        assertEquals("本地原始文件", localPaused.decoderRows.toMap()["预计播放输入"])
+
+        val downloadedOriginalPlaying = playerMediaInfo(
+            song = hiResFlac,
+            track = null,
+            sourceInput = PlaybackAudioInput(mimeType = "audio/flac", sampleRateHz = 96_000, bitDepth = 24),
+            telemetry = PlaybackAudioTelemetry(
+                queueItemId = "q-dl",
+                input = PlaybackAudioInput(mimeType = "audio/flac", sampleRateHz = 96_000, bitDepth = 24),
+                decoderMode = PlaybackAudioDecoderMode.MEDIA_CODEC_SOFTWARE,
+                isSourceOriginal = true,
+            ),
+            activeTranscodeProfile = TranscodeProfile.DataSaver,
+        )
+        assertEquals("FLAC", downloadedOriginalPlaying.badgeLabel)
+
+        val liveTranscodedPlaying = playerMediaInfo(
+            song = hiResFlac,
+            track = null,
+            sourceInput = null,
+            telemetry = PlaybackAudioTelemetry(
+                queueItemId = "q-tx",
+                input = PlaybackAudioInput(mimeType = "audio/opus", bitrateBps = 160_000),
+                decoderMode = PlaybackAudioDecoderMode.MEDIA_CODEC_SOFTWARE,
+                isSourceOriginal = false,
+            ),
+            activeTranscodeProfile = TranscodeProfile(AudioFormat.OPUS, 160),
+        )
+        assertEquals("Opus", liveTranscodedPlaying.badgeLabel)
+
+        // Path extension recovery when suffix & contentType are missing (including CUE path)
+        val cueFlac = Song(
+            id = "cue-1",
+            serverId = ServerId("${ServerId.LOCAL_PREFIX}music"),
+            title = "Cue Track",
+            displayArtist = "Artist",
+            path = LocalCuePlaybackPath("file:///music/disc.flac", 0L, 180_000L).encode(),
+        )
+        val cueInfo = playerMediaInfo(cueFlac, track = null, sourceInput = null, telemetry = null)
+        assertEquals("FLAC", cueInfo.badgeLabel)
+
+        // Extreme missing metadata fallbacks: English "Audio", never blank and never "技术详情"
+        val emptyMeta = Song(id = "empty", serverId = srv, title = "Track", displayArtist = "Artist")
+        val emptyMetaInfo = playerMediaInfo(emptyMeta, track = null, sourceInput = null, telemetry = null)
+        assertEquals(DEFAULT_QUALITY_BADGE_LABEL, emptyMetaInfo.badgeLabel)
+        assertNotEquals("技术详情", emptyMetaInfo.badgeLabel)
+        assertEquals(DEFAULT_QUALITY_BADGE_LABEL, buildQualityBadgeLabel(emptyMetaInfo).text)
+        assertTrue(emptyMetaInfo.sourceRows.all { (k, v) -> k.isNotBlank() && v.isNotBlank() })
+        assertTrue(emptyMetaInfo.decoderRows.all { (k, v) -> k.isNotBlank() && v.isNotBlank() })
+    }
+
+    @Test
+    fun `computeScrubberFraction and computeDisplayedTimeSeconds isolate sub-second ticks and guard boundaries`() {
+        // Zero duration and negative positions clamp safely
+        assertEquals(0f, computeScrubberFraction(0L, 1_000L, isScrubbing = false, scrubFraction = 0.5f), 1e-6f)
+        assertEquals(0f, computeScrubberFraction(180_000L, -500L, isScrubbing = false, scrubFraction = 0f), 1e-6f)
+        assertEquals(1f, computeScrubberFraction(180_000L, 250_000L, isScrubbing = false, scrubFraction = 0f), 1e-6f)
+        assertEquals(0f, computeScrubberFraction(180_000L, 10_000L, isScrubbing = true, scrubFraction = Float.NaN), 1e-6f)
+        assertEquals(0.45f, computeScrubberFraction(180_000L, 10_000L, isScrubbing = true, scrubFraction = 0.45f), 1e-6f)
+
+        // Sub-second ticks within the same second yield identical DisplayedTimeSeconds (prevents 4Hz text recomposition)
+        val t1 = computeDisplayedTimeSeconds(durationMs = 200_000L, positionMs = 12_100L, isScrubbing = false, scrubFraction = 0f)
+        val t2 = computeDisplayedTimeSeconds(durationMs = 200_000L, positionMs = 12_350L, isScrubbing = false, scrubFraction = 0f)
+        val t3 = computeDisplayedTimeSeconds(durationMs = 200_000L, positionMs = 12_900L, isScrubbing = false, scrubFraction = 0f)
+        assertEquals(DisplayedTimeSeconds(elapsedSeconds = 12L, remainingSeconds = 187L), t1)
+        assertEquals(t1, t2)
+        assertEquals(t1, t3)
+
+        // Crossing a whole-second boundary updates both elapsed and remaining cleanly
+        val tNext = computeDisplayedTimeSeconds(durationMs = 200_000L, positionMs = 13_050L, isScrubbing = false, scrubFraction = 0f)
+        assertEquals(DisplayedTimeSeconds(elapsedSeconds = 13L, remainingSeconds = 186L), tNext)
+
+        // Scrubbing overrides positionMs immediately and clamps NaN / out-of-range
+        val scrubbed = computeDisplayedTimeSeconds(durationMs = 200_000L, positionMs = 13_050L, isScrubbing = true, scrubFraction = 0.5f)
+        assertEquals(DisplayedTimeSeconds(elapsedSeconds = 100L, remainingSeconds = 100L), scrubbed)
+        val scrubbedNan = computeDisplayedTimeSeconds(durationMs = 200_000L, positionMs = 13_050L, isScrubbing = true, scrubFraction = Float.NaN)
+        assertEquals(DisplayedTimeSeconds(elapsedSeconds = 0L, remainingSeconds = 200L), scrubbedNan)
+    }
+
+    @Test
+    fun `sleep timer active slice emits only on on-off transitions despite 200ms countdown ticks`() = runBlocking {
+        val rawFlow = MutableStateFlow(SleepTimerState())
+        val source = SleepTimerSource(rawFlow)
+        val activeEmissions = mutableListOf<Boolean>()
+
+        val collectJob = launch(start = CoroutineStart.UNDISPATCHED) {
+            source.sleepTimerFlow
+                .map { it.isActive }
+                .distinctUntilChanged()
+                .collect { activeEmissions += it }
+        }
+
+        // Start 15m timer and emit multiple 200ms countdown ticks
+        rawFlow.value = SleepTimerState(mode = SleepTimerMode.FIXED_DURATION, remainingMs = 900_000L, totalDurationMs = 900_000L)
+        yield()
+        rawFlow.value = SleepTimerState(mode = SleepTimerMode.FIXED_DURATION, remainingMs = 899_800L, totalDurationMs = 900_000L)
+        yield()
+        rawFlow.value = SleepTimerState(mode = SleepTimerMode.FIXED_DURATION, remainingMs = 899_600L, totalDurationMs = 900_000L)
+        yield()
+        rawFlow.value = SleepTimerState(mode = SleepTimerMode.FIXED_DURATION, remainingMs = 9_800L, totalDurationMs = 900_000L, isFadingOut = true)
+        yield()
+        // Cancel timer
+        rawFlow.value = SleepTimerState()
+        yield()
+
+        collectJob.cancel()
+        assertEquals(listOf(false, true, false), activeEmissions)
+    }
+
+    private fun collectPaths(group: VectorGroup): List<VectorPath> {
+        val result = mutableListOf<VectorPath>()
+        for (i in 0 until group.size) {
+            when (val node = group[i]) {
+                is VectorPath -> result += node
+                is VectorGroup -> result += collectPaths(node)
+            }
+        }
+        return result
+    }
+}

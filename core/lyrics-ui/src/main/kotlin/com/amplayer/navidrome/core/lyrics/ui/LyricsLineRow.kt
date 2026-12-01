@@ -1,0 +1,507 @@
+package com.amplayer.navidrome.core.lyrics.ui
+
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.EaseInOut
+import androidx.compose.animation.core.LinearOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextMotion
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
+import androidx.compose.ui.unit.sp
+import com.amplayer.navidrome.core.designsystem.components.rememberAmHaptics
+import com.amplayer.navidrome.core.designsystem.theme.LocalAmCustomFontFamily
+import com.amplayer.navidrome.core.lyrics.physics.LyricsDepthBlurPool
+import com.amplayer.navidrome.core.lyrics.physics.LyricsPhysicsMath
+import com.amplayer.navidrome.core.model.LyricLine
+import com.amplayer.navidrome.core.model.VoiceAgent
+
+/**
+ * Single Live Lyrics line row:
+ * - Scale `0.975f <-> 1.00f`, strictly left-anchored (`TransformOrigin(0f, 0.5f)`) for LTR or
+ *   right-anchored (`TransformOrigin(1f, 0.5f)`) for secondary duet / RTL lines.
+ * - Density-scaled depth-of-field blur (`0.5px` quantized `TileMode.Decal` pool up to `48px` / 96
+ *   lazy slots) and calibrated `BlendMode.Plus` hollow-to-solid alpha ladder with asymmetric timing:
+ *   focus-slot arrival sharpens smoothly (`320ms EaseInOut`), exiting active dims & blurs rapidly
+ *   (`150ms`), and manual drag clears blur to `0dp` immediately while lifting inactive lines uniformly
+ *   to `0.42f`.
+ * - Internal `28dp` horizontal and `14dp` vertical padding inside the row layer (with zero outer
+ *   shape clipping) ensures sustained syllable optical blooms and hardware blur RenderNodes never
+ *   encounter hard rectangular edges.
+ * - Animated background vocals (`~64%` font scale, `260ms` expand / `200ms` collapse, `0dp` blur
+ *   when parent active, subordinate `0.18 -> 0.56` Plus luminance), plus expandable romanization &
+ *   bilingual translation, tap-to-seek and long-press share.
+ */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+fun LyricsLineRow(
+    rowIndex: Int,
+    isFocused: Boolean,
+    distanceFromFocus: Int,
+    line: LyricLine,
+    isSynced: Boolean,
+    isPlaying: Boolean,
+    isBrowsing: Boolean,
+    isManualScrolling: Boolean,
+    animationsDisabled: Boolean,
+    showTranslation: Boolean,
+    showRomanization: Boolean,
+    offsetMs: Long,
+    positionProvider: PositionProvider,
+    redrawSignal: Long,
+    blurPool: LyricsDepthBlurPool,
+    onLineClick: (LyricLine) -> Unit,
+    onLineLongClick: (Int, LyricLine) -> Unit,
+    modifier: Modifier = Modifier,
+    isExpandedLayout: Boolean = false,
+    signedDistanceFromFocus: Int = distanceFromFocus,
+    redrawSignalProvider: (() -> Long)? = null,
+) {
+    if (line.isInterlude) {
+        InterludeDotsRow(
+            line = line,
+            isActive = isSynced && isFocused,
+            isPlaying = isPlaying,
+            positionProvider = positionProvider,
+            offsetMs = offsetMs,
+            redrawSignalProvider = redrawSignalProvider,
+            modifier = modifier.padding(
+                horizontal = (LyricsPhysicsMath.LYRICS_ROW_HORIZONTAL_PADDING_DP + 4f).dp,
+            ),
+        )
+        return
+    }
+
+    val density = LocalDensity.current
+    val haptics = rememberAmHaptics()
+    val interactionSource = remember { MutableInteractionSource() }
+
+    val isSecondary = line.voiceAgent == VoiceAgent.SECONDARY
+    val isLineRtl = remember(line) {
+        containsRtlCharacters(line.text) || line.words.any { containsRtlCharacters(it.text) }
+    }
+    val isVisualRightAligned = remember(isSecondary, isLineRtl) {
+        if (isSecondary) !isLineRtl else isLineRtl
+    }
+    val horizontalAlignment = if (isVisualRightAligned) Alignment.End else Alignment.Start
+    val textAlign = if (isVisualRightAligned) TextAlign.End else TextAlign.Start
+    val rowTransformOrigin = if (isVisualRightAligned) {
+        TransformOrigin(1f, 0.5f)
+    } else {
+        TransformOrigin(0f, 0.5f)
+    }
+
+    var previousFocused by remember { mutableStateOf(isFocused) }
+    val wasFocused = previousFocused
+    SideEffect {
+        previousFocused = isFocused
+    }
+
+    val effectiveFocused = !isSynced || isFocused
+    val targetScale = LyricsPhysicsMath.targetLineScale(effectiveFocused)
+    val animatedScale by animateFloatAsState(
+        targetValue = targetScale,
+        animationSpec = when {
+            animationsDisabled -> snap()
+            effectiveFocused -> tween(
+                durationMillis = LyricsPhysicsMath.FOCUS_IN_SCALE_DURATION_MS,
+                easing = LinearOutSlowInEasing,
+            )
+            else -> tween(
+                durationMillis = LyricsPhysicsMath.FOCUS_OUT_SCALE_DURATION_MS,
+                easing = EaseInOut,
+            )
+        },
+        label = "lyricsRowScale",
+    )
+
+    val clearBlurImmediately = isBrowsing || isManualScrolling
+    val targetBlurRadiusPx = LyricsPhysicsMath.targetBlurRadiusPx(
+        isSynced = isSynced,
+        isFocused = isFocused,
+        clearBlurImmediately = clearBlurImmediately,
+        signedDistance = signedDistanceFromFocus,
+        density = density.density,
+    )
+    val blurDurationMs = LyricsPhysicsMath.blurTransitionDurationMs(
+        wasFocused = wasFocused,
+        isFocused = isFocused,
+        isBrowsing = clearBlurImmediately,
+        signedDistance = signedDistanceFromFocus,
+    )
+    val animatedBlurRadiusPx by animateFloatAsState(
+        targetValue = targetBlurRadiusPx,
+        animationSpec = if (animationsDisabled || blurDurationMs <= 0) {
+            snap()
+        } else {
+            tween(
+                durationMillis = blurDurationMs,
+                easing = EaseInOut,
+            )
+        },
+        label = "lyricsRowBlur",
+    )
+
+    val targetDistanceAlpha = if (!isSynced) {
+        LyricsPhysicsMath.ACTIVE_LINE_LUMINANCE
+    } else {
+        LyricsPhysicsMath.targetRowDepthAlpha(
+            isFocused = isFocused,
+            isBrowsing = isBrowsing,
+            signedDistance = signedDistanceFromFocus,
+        )
+    }
+    val alphaDurationMs = LyricsPhysicsMath.alphaTransitionDurationMs(
+        wasFocused = wasFocused,
+        isFocused = isFocused,
+        isBrowsing = isBrowsing,
+        signedDistance = signedDistanceFromFocus,
+    )
+    val animatedDistanceAlpha by animateFloatAsState(
+        targetValue = targetDistanceAlpha,
+        animationSpec = if (animationsDisabled || alphaDurationMs <= 0) {
+            snap()
+        } else {
+            tween(
+                durationMillis = alphaDurationMs,
+                easing = EaseInOut,
+            )
+        },
+        label = "lyricsRowDistanceAlpha",
+    )
+
+    val targetInactiveBaseAlpha = when {
+        !isSynced -> LyricsPhysicsMath.ACTIVE_LINE_LUMINANCE
+        isBrowsing -> LyricsPhysicsMath.BROWSING_INACTIVE_LINE_LUMINANCE
+        else -> LyricsPhysicsMath.KARAOKE_INACTIVE_ALPHA
+    }
+    val animatedInactiveBaseAlpha by animateFloatAsState(
+        targetValue = targetInactiveBaseAlpha,
+        animationSpec = if (animationsDisabled) {
+            snap()
+        } else {
+            tween(
+                durationMillis = LyricsPhysicsMath.BLUR_EXIT_DURATION_MS,
+                easing = EaseInOut,
+            )
+        },
+        label = "lyricsRowInactiveBaseAlpha",
+    )
+
+    val isPastLine = isSynced && !isFocused && signedDistanceFromFocus < 0
+    val animatedExitSungFade by animateFloatAsState(
+        targetValue = if (isSynced && isFocused) 1f else 0f,
+        animationSpec = when {
+            animationsDisabled -> snap()
+            isSynced && isFocused -> snap()
+            isPastLine -> tween(
+                durationMillis = LyricsPhysicsMath.BLUR_EXIT_DURATION_MS,
+                easing = EaseInOut,
+            )
+            else -> snap()
+        },
+        label = "lyricsRowExitSungFade",
+    )
+
+    val animatedLineSyncHighlight by animateFloatAsState(
+        targetValue = if (!isSynced || isFocused) 1f else 0f,
+        animationSpec = when {
+            animationsDisabled || !isSynced -> snap()
+            isFocused -> tween(
+                durationMillis = LyricsPhysicsMath.BLUR_SHARPEN_DURATION_MS,
+                easing = EaseInOut,
+            )
+            isPastLine || wasFocused -> tween(
+                durationMillis = LyricsPhysicsMath.BLUR_EXIT_DURATION_MS,
+                easing = EaseInOut,
+            )
+            else -> snap()
+        },
+        label = "lyricsRowLineSyncHighlight",
+    )
+
+    val targetRomanAlpha = when {
+        !isSynced -> 0.56f
+        isFocused -> 0.46f
+        isBrowsing -> 0.32f
+        else -> 0.20f
+    }
+    val animatedRomanAlpha by animateFloatAsState(
+        targetValue = targetRomanAlpha,
+        animationSpec = if (animationsDisabled) {
+            snap()
+        } else {
+            tween(
+                durationMillis = if (isFocused) {
+                    LyricsPhysicsMath.BLUR_SHARPEN_DURATION_MS
+                } else {
+                    LyricsPhysicsMath.BLUR_EXIT_DURATION_MS
+                },
+                easing = if (isFocused) LinearOutSlowInEasing else EaseInOut,
+            )
+        },
+        label = "lyricsRowRomanAlpha",
+    )
+    val targetTranslationAlpha = when {
+        !isSynced -> 0.52f
+        isFocused -> 0.44f
+        isBrowsing -> 0.30f
+        else -> 0.20f
+    }
+    val animatedTranslationAlpha by animateFloatAsState(
+        targetValue = targetTranslationAlpha,
+        animationSpec = if (animationsDisabled) {
+            snap()
+        } else {
+            tween(
+                durationMillis = if (isFocused) {
+                    LyricsPhysicsMath.BLUR_SHARPEN_DURATION_MS
+                } else {
+                    LyricsPhysicsMath.BLUR_EXIT_DURATION_MS
+                },
+                easing = if (isFocused) LinearOutSlowInEasing else EaseInOut,
+            )
+        },
+        label = "lyricsRowTranslationAlpha",
+    )
+
+    val lyricsFontFamily = LocalAmCustomFontFamily.current ?: FontFamily.Default
+    val mainFontSize = if (isExpandedLayout) 34.sp else 29.sp
+    val bgFontSize = (mainFontSize.value * LyricsPhysicsMath.BG_VOCAL_FONT_SCALE).sp
+    val mainStyle = remember(mainFontSize, textAlign, lyricsFontFamily) {
+        TextStyle(
+            fontFamily = lyricsFontFamily,
+            fontWeight = FontWeight.Bold,
+            fontSize = mainFontSize,
+            lineHeight = 1.22.em,
+            letterSpacing = (-0.2).sp,
+            textAlign = textAlign,
+            textMotion = TextMotion.Animated,
+        )
+    }
+    val bgStyle = remember(bgFontSize, textAlign, lyricsFontFamily) {
+        TextStyle(
+            fontFamily = lyricsFontFamily,
+            fontWeight = FontWeight.SemiBold,
+            fontSize = bgFontSize,
+            lineHeight = 1.22.em,
+            letterSpacing = (-0.15).sp,
+            textAlign = textAlign,
+            textMotion = TextMotion.Animated,
+        )
+    }
+
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .graphicsLayer {
+                transformOrigin = rowTransformOrigin
+                scaleX = animatedScale
+                scaleY = animatedScale
+                alpha = animatedDistanceAlpha
+                // Parent LazyColumn already blends the entire lyrics layer onto the fluid
+                // background with Offscreen + BlendMode.Plus; using Auto + SrcOver here avoids
+                // allocating a redundant per-frame offscreen FBO on the active sweeping line
+                // while preserving HWUI cached blurred RenderNodes on inactive depth-blurred rows.
+                blendMode = BlendMode.SrcOver
+                compositingStrategy = CompositingStrategy.Auto
+                renderEffect = blurPool.blurEffectForRadiusPx(animatedBlurRadiusPx)
+            }
+            .combinedClickable(
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = {
+                    if (isSynced) {
+                        haptics.segmentTick()
+                        onLineClick(line)
+                    }
+                },
+                onLongClick = {
+                    haptics.longPress()
+                    onLineLongClick(rowIndex, line)
+                },
+            )
+            .padding(
+                horizontal = LyricsPhysicsMath.LYRICS_ROW_HORIZONTAL_PADDING_DP.dp,
+                vertical = LyricsPhysicsMath.LYRICS_ROW_VERTICAL_PADDING_DP.dp,
+            )
+            .semantics {
+                stateDescription = if (isSynced && isFocused) "active" else "inactive"
+            }
+            .testTag("lyrics_line_$rowIndex"),
+        contentAlignment = if (isVisualRightAligned) Alignment.CenterEnd else Alignment.CenterStart,
+    ) {
+        BoxWithConstraints(
+            modifier = Modifier.fillMaxWidth(if (isSecondary) 0.86f else 0.92f),
+        ) {
+            val maxWidthPx = with(density) { maxWidth.roundToPx() }
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalAlignment = horizontalAlignment,
+            ) {
+                AnimatedVisibility(
+                    visible = showRomanization && !line.romanization.isNullOrBlank(),
+                    enter = expandVertically(animationSpec = spring(dampingRatio = 0.85f, stiffness = 300f)) + fadeIn(),
+                    exit = shrinkVertically(animationSpec = spring(dampingRatio = 0.85f, stiffness = 300f)) + fadeOut(),
+                ) {
+                    Text(
+                        text = line.romanization.orEmpty(),
+                        style = TextStyle(
+                            fontFamily = lyricsFontFamily,
+                            fontWeight = FontWeight.Medium,
+                            fontSize = 13.sp,
+                            lineHeight = 1.2.em,
+                            textAlign = textAlign,
+                            textMotion = TextMotion.Animated,
+                        ),
+                        color = Color.White.copy(alpha = animatedRomanAlpha),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 4.dp)
+                            .testTag("lyrics_roman_$rowIndex"),
+                    )
+                }
+
+                KaraokeWordText(
+                    line = line,
+                    isActive = isSynced && isFocused,
+                    isPlaying = isPlaying,
+                    positionProvider = positionProvider,
+                    offsetMs = offsetMs,
+                    textStyle = mainStyle,
+                    inactiveColor = Color.White.copy(alpha = animatedInactiveBaseAlpha),
+                    exitSungFadeFraction = animatedExitSungFade,
+                    lineSyncHighlightFraction = animatedLineSyncHighlight,
+                    maxWidthPx = maxWidthPx,
+                    isRightAligned = isVisualRightAligned,
+                    redrawSignal = redrawSignal,
+                    redrawSignalProvider = redrawSignalProvider,
+                )
+
+                if (line.backgroundLines.isNotEmpty()) {
+                    AnimatedVisibility(
+                        visible = !isSynced || isFocused,
+                        enter = if (animationsDisabled) {
+                            expandVertically(animationSpec = snap()) + fadeIn(animationSpec = snap())
+                        } else {
+                            expandVertically(
+                                animationSpec = tween(
+                                    durationMillis = LyricsPhysicsMath.BG_VOCAL_EXPAND_DURATION_MS,
+                                    easing = LinearOutSlowInEasing,
+                                ),
+                            ) + fadeIn(
+                                animationSpec = tween(
+                                    durationMillis = LyricsPhysicsMath.BG_VOCAL_EXPAND_DURATION_MS,
+                                    easing = LinearOutSlowInEasing,
+                                ),
+                            )
+                        },
+                        exit = if (animationsDisabled) {
+                            shrinkVertically(animationSpec = snap()) + fadeOut(animationSpec = snap())
+                        } else {
+                            shrinkVertically(
+                                animationSpec = tween(
+                                    durationMillis = LyricsPhysicsMath.BG_VOCAL_COLLAPSE_DURATION_MS,
+                                    easing = EaseInOut,
+                                ),
+                            ) + fadeOut(
+                                animationSpec = tween(
+                                    durationMillis = LyricsPhysicsMath.BG_VOCAL_COLLAPSE_DURATION_MS,
+                                    easing = EaseInOut,
+                                ),
+                            )
+                        },
+                    ) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalAlignment = horizontalAlignment,
+                        ) {
+                            Spacer(modifier = Modifier.height(12.dp))
+                            for (bgLine in line.backgroundLines) {
+                                KaraokeWordText(
+                                    line = bgLine,
+                                    isActive = isSynced && isFocused,
+                                    isPlaying = isPlaying,
+                                    positionProvider = positionProvider,
+                                    offsetMs = offsetMs,
+                                    textStyle = bgStyle,
+                                    sungColor = Color.White.copy(alpha = LyricsPhysicsMath.BG_VOCAL_SUNG_ALPHA),
+                                    unsungColor = Color.White.copy(alpha = LyricsPhysicsMath.BG_VOCAL_UNSUNG_ALPHA),
+                                    inactiveColor = Color.White.copy(alpha = LyricsPhysicsMath.BG_VOCAL_UNSUNG_ALPHA),
+                                    isTimedSubLine = isSynced,
+                                    maxWidthPx = maxWidthPx,
+                                    isRightAligned = isVisualRightAligned,
+                                    redrawSignal = redrawSignal,
+                                    redrawSignalProvider = redrawSignalProvider,
+                                    liftScale = LyricsPhysicsMath.BG_VOCAL_LIFT_SCALE,
+                                    glowEnabled = false,
+                                )
+                            }
+                        }
+                    }
+                }
+
+                AnimatedVisibility(
+                    visible = showTranslation && !line.translation.isNullOrBlank(),
+                    enter = expandVertically(animationSpec = spring(dampingRatio = 0.85f, stiffness = 300f)) + fadeIn(),
+                    exit = shrinkVertically(animationSpec = spring(dampingRatio = 0.85f, stiffness = 300f)) + fadeOut(),
+                ) {
+                    Text(
+                        text = line.translation.orEmpty(),
+                        style = TextStyle(
+                            fontFamily = lyricsFontFamily,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 17.sp,
+                            lineHeight = 1.25.em,
+                            textAlign = textAlign,
+                            textMotion = TextMotion.Animated,
+                        ),
+                        color = Color.White.copy(alpha = animatedTranslationAlpha),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 8.dp)
+                            .testTag("lyrics_translation_$rowIndex"),
+                    )
+                }
+            }
+        }
+    }
+}

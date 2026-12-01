@@ -1,0 +1,149 @@
+package com.amplayer.navidrome.core.model
+
+import kotlinx.collections.immutable.ImmutableList
+import kotlinx.collections.immutable.persistentListOf
+
+/**
+ * Vocalist role used for Apple Music duet alignment and background vocal styling.
+ */
+enum class VoiceAgent {
+    /** Main vocalist, left-aligned. */
+    PRIMARY,
+
+    /** Duet / secondary vocalist (`ttm:agent="v2"`), right-aligned. */
+    SECONDARY,
+
+    /** Background / ad-lib vocals rendered subtly below the primary line. */
+    BACKGROUND,
+
+    /** Chorus / multiple vocalists singing together. */
+    GROUP,
+}
+
+/**
+ * Provenance of a resolved [LyricsTrack], ordered by client lookup priority.
+ */
+enum class LyricsSource {
+    /** Navidrome OpenSubsonic `getLyricsBySongId` (v1/v2 `structuredLyrics`). */
+    OPEN_SUBSONIC_STRUCTURED,
+
+    /** Legacy Subsonic `getLyrics` fallback. */
+    OPEN_SUBSONIC_LEGACY,
+
+    /** Embedded tag extracted from a downloaded local audio file. */
+    EMBEDDED_TAG,
+
+    /** Optional online TTML fetch from `amll-dev/amll-ttml-db` (CC0-1.0, never bundled). */
+    AMLL_TTML_DB,
+
+    /** Optional online fallback from LRCLIB. */
+    LRCLIB,
+
+    /** Previously cached lyrics loaded from local Room storage. */
+    LOCAL_CACHE,
+}
+
+/**
+ * Single timed syllable or word span inside a word-synced [LyricLine].
+ */
+data class LyricWord(
+    val text: String,
+    val startTimeMs: Long,
+    val endTimeMs: Long,
+    val isTrailingSpace: Boolean = false,
+) {
+    init {
+        require(startTimeMs >= 0L) { "LyricWord startTimeMs must be >= 0" }
+        require(endTimeMs >= startTimeMs) { "LyricWord endTimeMs ($endTimeMs) must be >= startTimeMs ($startTimeMs)" }
+    }
+
+    val durationMs: Long
+        get() = endTimeMs - startTimeMs
+}
+
+/**
+ * Single lyric line supporting both line-level sync and syllable/word-level sweep sync,
+ * plus optional bilingual translation, romanization, duet agent, and background lines.
+ */
+data class LyricLine(
+    val startTimeMs: Long,
+    val endTimeMs: Long? = null,
+    val text: String,
+    val words: ImmutableList<LyricWord> = persistentListOf(),
+    val translation: String? = null,
+    val romanization: String? = null,
+    val voiceAgent: VoiceAgent = VoiceAgent.PRIMARY,
+    val backgroundLines: ImmutableList<LyricLine> = persistentListOf(),
+) {
+    init {
+        require(startTimeMs >= 0L) { "LyricLine startTimeMs must be >= 0" }
+        require(endTimeMs == null || endTimeMs >= startTimeMs) {
+            "LyricLine endTimeMs ($endTimeMs) must be null or >= startTimeMs ($startTimeMs)"
+        }
+    }
+
+    val isWordSynced: Boolean
+        get() = words.isNotEmpty()
+
+    val isInterlude: Boolean
+        get() = text.isBlank() && words.isEmpty()
+}
+
+/**
+ * Complete normalized lyrics track for a [Song], ready for `:core:lyrics` rendering.
+ */
+data class LyricsTrack(
+    val songId: String,
+    val serverId: ServerId,
+    val lines: ImmutableList<LyricLine> = persistentListOf(),
+    val source: LyricsSource,
+    val language: String? = null,
+    val displayTitle: String? = null,
+    val displayArtist: String? = null,
+    val offsetMs: Long = 0L,
+    val isSynced: Boolean = false,
+) {
+    init {
+        require(songId.isNotBlank()) { "LyricsTrack songId must not be blank" }
+    }
+
+    val isEmpty: Boolean
+        get() = lines.isEmpty()
+
+    val isWordByWord: Boolean
+        get() = isSynced && lines.any { it.isWordSynced }
+
+    val hasDuet: Boolean
+        get() = lines.any { it.voiceAgent == VoiceAgent.SECONDARY }
+
+    val hasTranslation: Boolean
+        get() = lines.any { !it.translation.isNullOrBlank() }
+
+    val hasRomanization: Boolean
+        get() = lines.any { !it.romanization.isNullOrBlank() }
+
+    /**
+     * Finds the active line index for a playback position (in ms) using binary search on
+     * chronologically ordered [lines], applying [offsetMs]. Returns `-1` when unsynced,
+     * empty, or before the first lyric timestamp.
+     */
+    fun activeLineIndexAt(positionMs: Long): Int {
+        if (!isSynced || lines.isEmpty()) return -1
+        val adjustedPositionMs = positionMs + offsetMs
+        if (adjustedPositionMs < lines.first().startTimeMs) return -1
+
+        var low = 0
+        var high = lines.lastIndex
+        var result = -1
+        while (low <= high) {
+            val mid = (low + high) ushr 1
+            if (lines[mid].startTimeMs <= adjustedPositionMs) {
+                result = mid
+                low = mid + 1
+            } else {
+                high = mid - 1
+            }
+        }
+        return result
+    }
+}

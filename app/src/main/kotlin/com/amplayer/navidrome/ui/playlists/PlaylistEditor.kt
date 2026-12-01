@@ -1,0 +1,192 @@
+package com.amplayer.navidrome.ui.playlists
+
+import com.amplayer.navidrome.core.database.LibraryRepository
+import com.amplayer.navidrome.core.database.OnlinePlaylistSyncException
+import com.amplayer.navidrome.core.database.isDevicePlaylist
+import com.amplayer.navidrome.core.model.Album
+import com.amplayer.navidrome.core.model.Playlist
+import com.amplayer.navidrome.core.model.ServerId
+import com.amplayer.navidrome.core.model.Song
+import com.amplayer.navidrome.core.subsonic.PlaylistPrivacyException
+import com.amplayer.navidrome.core.subsonic.PrivatePlaylistCreationUnsupportedException
+import com.amplayer.navidrome.core.subsonic.isPlaylistPermissionDenied
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.receiveAsFlow
+import kotlinx.coroutines.launch
+
+internal interface PlaylistActions {
+    fun create(serverId: ServerId)
+    fun add(songs: List<Song>)
+    fun addAlbum(album: Album)
+}
+
+internal data class PlaylistDraft(
+    val serverId: ServerId,
+    val songs: List<Song>,
+    val creating: Boolean,
+    val deviceOnly: Boolean = serverId.isLocalFolderId,
+    val busy: Boolean = false,
+    val error: String? = null,
+    val fallbackName: String? = null,
+    val initialName: String = "",
+)
+
+/** Main-thread editor shared by library, album, track and Now Playing actions. */
+internal class PlaylistEditor(
+    private val scope: CoroutineScope,
+    private val library: LibraryRepository,
+) : PlaylistActions {
+    private val mutableDraft = MutableStateFlow<PlaylistDraft?>(null)
+    val draft = mutableDraft.asStateFlow()
+    private val feedback = Channel<String>(Channel.BUFFERED)
+    val messages = feedback.receiveAsFlow()
+    private var activeServer: ServerId? = null
+
+    fun setServer(id: ServerId?) {
+        if (activeServer == id) return
+        activeServer = id
+        mutableDraft.value = null
+    }
+
+    override fun create(serverId: ServerId) {
+        if (canOpen(serverId)) mutableDraft.value = PlaylistDraft(serverId, emptyList(), creating = true)
+    }
+
+    override fun add(songs: List<Song>) {
+        val id = songs.firstOrNull()?.serverId ?: return notify("没有可添加的歌曲")
+        if (!canOpen(id)) return
+        if (songs.any { it.serverId != id }) return notify("请选择同一音乐库的歌曲")
+        mutableDraft.value = PlaylistDraft(id, songs.toList(), creating = false)
+    }
+
+    override fun addAlbum(album: Album) {
+        if (!canOpen(album.serverId)) return
+        val loading = PlaylistDraft(album.serverId, emptyList(), creating = false, busy = true)
+        mutableDraft.value = loading
+        scope.launch {
+            try {
+                val cached = library.observeAlbumDetail(album.serverId, album.id).first()
+                // An album summary or partially cached search result is not the entire track list.
+                val cachedComplete = cached != null && cached.songs.isNotEmpty() &&
+                    cached.songs.size == cached.album.songCount && cached.songs.size == album.songCount
+                val detail = cached?.takeIf { album.serverId.isLocalFolderId || cachedComplete }
+                    ?: library.refreshAlbumDetail(album.serverId, album.id).getOrThrow()
+                if (mutableDraft.value !== loading) return@launch
+                mutableDraft.value = null
+                if (detail.album.id == album.id && detail.songs.all { it.serverId == album.serverId }) add(detail.songs)
+                else notify("专辑曲目与当前音乐库不匹配")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                if (mutableDraft.value === loading) {
+                    mutableDraft.value = null
+                    notify("无法读取专辑曲目，请稍后重试")
+                }
+            }
+        }
+    }
+
+    fun newWithSongs() = edit { it.copy(creating = true, error = null, fallbackName = null) }
+
+    fun chooseDevice(only: Boolean) = edit {
+        it.copy(deviceOnly = it.serverId.isLocalFolderId || only, error = null, fallbackName = null)
+    }
+
+    fun dismiss() { if (mutableDraft.value?.busy != true) mutableDraft.value = null }
+
+    fun createNamed(input: String) {
+        val current = mutableDraft.value?.takeIf { it.creating && !it.busy } ?: return
+        val name = input.trim()
+        if (name.isEmpty()) return edit { it.copy(error = "请输入歌单名称") }
+        createNamed(current, name, current.deviceOnly)
+    }
+
+    fun saveFallback(input: String? = null) {
+        val current = mutableDraft.value?.takeUnless { it.busy } ?: return
+        val previousName = current.fallbackName ?: return
+        val name = if (current.creating && input != null) input.trim() else previousName
+        if (name.isEmpty()) return edit { it.copy(error = "请输入歌单名称") }
+        createNamed(current.copy(creating = true, deviceOnly = true, initialName = name), name, deviceOnly = true)
+    }
+
+    private fun createNamed(current: PlaylistDraft, name: String, deviceOnly: Boolean) {
+        submit(current, name, deviceOnly) {
+            if (deviceOnly) library.createDevicePlaylist(current.serverId, name, current.songs).getOrThrow()
+            else library.createOnlinePlaylist(current.serverId, name, current.songs).getOrThrow()
+            val where = if (deviceOnly) "本设备歌单" else "私有歌单"
+            "已创建${where}「$name」"
+        }
+    }
+
+    fun select(playlist: Playlist) {
+        val current = mutableDraft.value?.takeIf { !it.creating && !it.busy } ?: return
+        if (playlist.serverId != current.serverId || current.songs.isEmpty()) return
+        val device = playlist.isDevicePlaylist
+        if (current.serverId.isLocalFolderId && !device) return
+        submit(current, playlist.name, device) {
+            val result = if (device) library.addSongsToDevicePlaylist(current.serverId, playlist.id, current.songs)
+            else library.addSongsToOnlinePlaylist(current.serverId, playlist.id, current.songs)
+            val (added, skipped) = result.getOrThrow()
+            when {
+                added == 0 -> "歌曲已在「${playlist.name}」中"
+                skipped > 0 -> "已添加 $added 首到「${playlist.name}」，已跳过 $skipped 首重复歌曲"
+                else -> "已添加到「${playlist.name}」"
+            }
+        }
+    }
+
+    private fun submit(current: PlaylistDraft, name: String, deviceOnly: Boolean, write: suspend () -> String) {
+        val pending = current.copy(busy = true, error = null, fallbackName = null)
+        mutableDraft.value = pending
+        scope.launch {
+            try {
+                val message = write()
+                if (mutableDraft.value === pending) {
+                    mutableDraft.value = null
+                    notify(message)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (mutableDraft.value !== pending) return@launch
+                if (e is OnlinePlaylistSyncException) {
+                    mutableDraft.value = null
+                    notify("服务器已保存，请刷新资料库查看")
+                } else {
+                    val reason = when {
+                        deviceOnly -> null
+                        e.isPlaylistPermissionDenied() -> "服务器限制写入。"
+                        e is PrivatePlaylistCreationUnsupportedException -> "无法确认服务器会将新歌单设为私有。"
+                        e is PlaylistPrivacyException && (e.cause != null || e.playlistId == null) ->
+                            "无法确认远端歌单的可见性，请在服务器上检查。"
+                        e is PlaylistPrivacyException -> "服务器未确认私有，新建的远端歌单已撤销。"
+                        else -> null
+                    }
+                    mutableDraft.value = current.copy(
+                        error = reason?.let {
+                            if (current.creating) "${it}可改存为仅本设备歌单。"
+                            else "${it}可将所选歌曲另存为仅本设备歌单「$name」。"
+                        } ?: if (deviceOnly) "本设备保存失败，请稍后重试" else "保存失败，请检查连接或稍后重试",
+                        fallbackName = name.takeIf { reason != null },
+                    )
+                }
+            }
+        }
+    }
+
+    private fun edit(transform: (PlaylistDraft) -> PlaylistDraft) {
+        mutableDraft.value?.takeUnless { it.busy }?.let { mutableDraft.value = transform(it) }
+    }
+
+    private fun canOpen(serverId: ServerId): Boolean {
+        if (serverId != activeServer) notify("请切换到歌曲所属的音乐库")
+        return serverId == activeServer && mutableDraft.value?.busy != true
+    }
+
+    private fun notify(message: String) { feedback.trySend(message) }
+}

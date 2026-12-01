@@ -1,0 +1,273 @@
+package com.amplayer.navidrome.core.playback.download
+
+import android.net.Uri
+import androidx.media3.common.C
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.BaseDataSource
+import androidx.media3.datasource.DataSource
+import androidx.media3.datasource.DataSpec
+import androidx.media3.datasource.cache.Cache
+import androidx.media3.datasource.cache.CacheSpan
+import androidx.media3.datasource.cache.ContentMetadata
+import androidx.media3.datasource.cache.ContentMetadataMutations
+import androidx.media3.datasource.cache.DefaultContentMetadata
+import com.amplayer.navidrome.core.model.ServerId
+import com.amplayer.navidrome.core.model.TranscodeProfile
+import com.amplayer.navidrome.core.playback.cache.PlaybackStreamRequest
+import com.amplayer.navidrome.core.playback.cache.PlaybackStreamUri
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.File
+import java.util.NavigableSet
+import java.util.TreeSet
+
+@UnstableApi
+class OfflineRoutingTest {
+
+    @get:Rule
+    val tempFolder = TemporaryFolder()
+
+    @Test
+    fun routingPriority_prefersLocalOfflineFileOverCacheAndNetwork() {
+        assertEquals(
+            AudioRouteTarget.LOCAL_OFFLINE_FILE,
+            UnifiedAudioDataSourceFactory.resolveRouteTarget(
+                hasLocalOfflineFile = true,
+                isOfflineMode = false,
+                isOffsetStream = false,
+                isStreamCacheEnabled = true,
+            ),
+        )
+        assertEquals(
+            AudioRouteTarget.LOCAL_OFFLINE_FILE,
+            UnifiedAudioDataSourceFactory.resolveRouteTarget(
+                hasLocalOfflineFile = true,
+                isOfflineMode = true,
+                isOffsetStream = false,
+                isStreamCacheEnabled = false,
+            ),
+        )
+        assertEquals(
+            AudioRouteTarget.STREAM_CACHE_ONLY_OFFLINE,
+            UnifiedAudioDataSourceFactory.resolveRouteTarget(
+                hasLocalOfflineFile = false,
+                isOfflineMode = true,
+                isOffsetStream = false,
+                isStreamCacheEnabled = true,
+            ),
+        )
+        assertEquals(
+            AudioRouteTarget.STREAM_CACHE_WITH_NETWORK,
+            UnifiedAudioDataSourceFactory.resolveRouteTarget(
+                hasLocalOfflineFile = false,
+                isOfflineMode = false,
+                isOffsetStream = false,
+                isStreamCacheEnabled = true,
+            ),
+        )
+        assertEquals(
+            AudioRouteTarget.DIRECT_NETWORK,
+            UnifiedAudioDataSourceFactory.resolveRouteTarget(
+                hasLocalOfflineFile = false,
+                isOfflineMode = false,
+                isOffsetStream = false,
+                isStreamCacheEnabled = false,
+            ),
+        )
+    }
+
+    @Test
+    fun offlineModeRoutesUncachedTrackToCacheOnlyWithZeroNetworkProbes() {
+        var upstreamOpenCount = 0
+        val countingUpstream = DataSource.Factory {
+            object : BaseDataSource(true) {
+                override fun open(dataSpec: DataSpec): Long {
+                    upstreamOpenCount++
+                    return 0L
+                }
+                override fun read(buffer: ByteArray, offset: Int, length: Int): Int = C.RESULT_END_OF_INPUT
+                override fun getUri(): Uri? = null
+                override fun close() = Unit
+            }
+        }
+
+        val factory = UnifiedAudioDataSourceFactory(
+            simpleCache = EmptyInMemoryCache(),
+            remoteUpstreamFactory = countingUpstream,
+            offlineFileLookup = { _, _ -> null },
+            isOfflineMode = { true },
+            isStreamCacheEnabled = { true },
+        )
+
+        val request = PlaybackStreamRequest(
+            serverId = ServerId("srv-1"),
+            songId = "song-uncached",
+            transcodeProfile = TranscodeProfile.WiFiDefault,
+        )
+        val plan = factory.resolvePlan(PlaybackStreamUri.encode(request))
+
+        assertEquals(AudioRouteTarget.STREAM_CACHE_ONLY_OFFLINE, plan.target)
+        assertNull(plan.localFile)
+        assertEquals("song-uncached", plan.songId)
+        assertEquals("Offline mode must perform 0 network probes", 0, upstreamOpenCount)
+    }
+
+    @Test
+    fun localOfflineFile_resolvesDirectLocalFileWithZeroNetworkCalls() {
+        val offlineDir = tempFolder.newFolder("offline_downloads")
+        val streamDir = tempFolder.newFolder("audio_stream_cache")
+        val dirs = OfflineStorageDirs(offlineDir, streamDir)
+        val songFile = dirs.targetFileFor(ServerId("srv-1"), "song-42", "flac")
+        val payload = "FLAC_LOCAL_OFFLINE_AUDIO_BYTES".toByteArray()
+        songFile.writeBytes(payload)
+
+        var upstreamOpenCount = 0
+        val countingUpstream = DataSource.Factory {
+            object : BaseDataSource(true) {
+                override fun open(dataSpec: DataSpec): Long {
+                    upstreamOpenCount++
+                    return 0L
+                }
+                override fun read(buffer: ByteArray, offset: Int, length: Int): Int = C.RESULT_END_OF_INPUT
+                override fun getUri(): Uri? = null
+                override fun close() = Unit
+            }
+        }
+
+        val factory = UnifiedAudioDataSourceFactory(
+            simpleCache = EmptyInMemoryCache(),
+            remoteUpstreamFactory = countingUpstream,
+            offlineFileLookup = { serverId, songId ->
+                if (serverId.value == "srv-1" && songId == "song-42") songFile else null
+            },
+            isOfflineMode = { true },
+        )
+
+        val request = PlaybackStreamRequest(
+            serverId = ServerId("srv-1"),
+            songId = "song-42",
+        )
+        val plan = factory.resolvePlan(PlaybackStreamUri.encode(request))
+
+        assertEquals(AudioRouteTarget.LOCAL_OFFLINE_FILE, plan.target)
+        assertEquals(songFile.absolutePath, plan.localFile?.absolutePath)
+        assertArrayEquals(payload, plan.localFile!!.readBytes())
+        assertEquals("Local offline playback must never hit network", 0, upstreamOpenCount)
+    }
+
+    @Test
+    fun originalQualityUsesTheSelectedOfflineFileOrTheActualRequest() {
+        val serverId = ServerId("srv-1")
+        val file = tempFolder.newFile("song.opus").apply { writeBytes(byteArrayOf(1)) }
+        val upstream = DataSource.Factory { error("Resolving the route performs no network I/O") }
+        val factory = UnifiedAudioDataSourceFactory(
+            simpleCache = EmptyInMemoryCache(),
+            remoteUpstreamFactory = upstream,
+            offlineFileLookup = { _, songId -> file.takeIf { songId != "remote-only" } },
+            isOfflineMode = { false },
+            offlineFileIsOriginal = { _, songId, routedFile ->
+                assertEquals(file, routedFile)
+                when (songId) {
+                    "download-original" -> true
+                    "download-transcoded" -> false
+                    else -> null
+                }
+            },
+        )
+        fun plan(songId: String, profile: TranscodeProfile) = factory.resolvePlan(
+            PlaybackStreamUri.encode(PlaybackStreamRequest(serverId, songId, profile)),
+        )
+
+        assertEquals(true, plan("download-original", TranscodeProfile.DataSaver).isSourceOriginal)
+        assertEquals(false, plan("download-transcoded", TranscodeProfile.WiFiDefault).isSourceOriginal)
+        assertNull(plan("download-unknown", TranscodeProfile.WiFiDefault).isSourceOriginal)
+        assertEquals(true, plan("remote-only", TranscodeProfile.WiFiDefault).isSourceOriginal)
+        assertEquals(false, plan("remote-only", TranscodeProfile.DataSaver).isSourceOriginal)
+    }
+
+    @Test
+    fun localContentAndFileUris_routeDirectlyWithoutNetwork() {
+        val localFile = tempFolder.newFile("track.flac").apply {
+            writeBytes("LOCAL_FLAC".toByteArray())
+        }
+        val factory = UnifiedAudioDataSourceFactory(
+            simpleCache = EmptyInMemoryCache(),
+            remoteUpstreamFactory = DataSource.Factory {
+                throw AssertionError("Network upstream must not be invoked for local URIs")
+            },
+            offlineFileLookup = { _, _ -> null },
+            isOfflineMode = { false },
+        )
+
+        val contentUri = "content://com.android.externalstorage.documents/document/primary%3AMusic%2Ftrack.flac"
+        val contentPlan = factory.resolvePlan(contentUri)
+        assertEquals(AudioRouteTarget.LOCAL_CONTENT_URI, contentPlan.target)
+        assertEquals(contentUri, contentPlan.localUri)
+
+        val fileUri = localFile.toURI().toString()
+        val filePlan = factory.resolvePlan(fileUri)
+        assertEquals(AudioRouteTarget.LOCAL_OFFLINE_FILE, filePlan.target)
+        assertEquals(localFile.absolutePath, filePlan.localFile?.absolutePath)
+        assertEquals(fileUri, filePlan.localUri)
+    }
+
+    @Test
+    fun streamCacheClear_neverDeletesPermanentOfflineDownloads() = runTest {
+        val offlineDir = tempFolder.newFolder("offline_downloads")
+        val streamDir = tempFolder.newFolder("audio_stream_cache")
+        val dirs = OfflineStorageDirs(offlineDir, streamDir)
+
+        val offlineTrack = dirs.targetFileFor(ServerId("srv-1"), "song-perm", "flac")
+        offlineTrack.writeBytes(ByteArray(4096) { 7 })
+
+        val cache = EmptyInMemoryCache(initialKeys = mutableSetOf("audio:srv-1:temp:raw"))
+        val evictor = DynamicLruCacheEvictor(512L * 1024L * 1024L)
+        val controller = StreamCacheController(cache, evictor, dirs)
+
+        assertEquals(4096L, controller.getOfflineDownloadsUsedBytes())
+        controller.clearStreamCache()
+
+        assertTrue("Stream cache keys must be cleared", cache.keys.isEmpty())
+        assertTrue("Permanent offline download file must remain intact", offlineTrack.exists())
+        assertEquals(4096L, offlineTrack.length())
+
+        controller.updateQuotaMb(0)
+        assertFalse(controller.isStreamCacheEnabled)
+        assertTrue("Quota=0 must never affect permanent offline downloads", offlineTrack.exists())
+    }
+
+    private class EmptyInMemoryCache(
+        private val initialKeys: MutableSet<String> = mutableSetOf(),
+    ) : Cache {
+        override fun getUid(): Long = 1L
+        override fun release() = Unit
+        override fun addListener(key: String, listener: Cache.Listener): NavigableSet<CacheSpan> = TreeSet()
+        override fun removeListener(key: String, listener: Cache.Listener) = Unit
+        override fun getCachedSpans(key: String): NavigableSet<CacheSpan> = TreeSet()
+        override fun getKeys(): MutableSet<String> = initialKeys
+        override fun getCacheSpace(): Long = 0L
+        override fun startReadWrite(key: String, position: Long, length: Long): CacheSpan =
+            throw UnsupportedOperationException()
+        override fun startReadWriteNonBlocking(key: String, position: Long, length: Long): CacheSpan? = null
+        override fun startFile(key: String, position: Long, length: Long): File =
+            throw UnsupportedOperationException()
+        override fun commitFile(file: File, length: Long) = Unit
+        override fun releaseHoleSpan(holeSpan: CacheSpan) = Unit
+        override fun removeResource(key: String) {
+            initialKeys.remove(key)
+        }
+        override fun removeSpan(span: CacheSpan) = Unit
+        override fun isCached(key: String, position: Long, length: Long): Boolean = false
+        override fun getCachedLength(key: String, position: Long, length: Long): Long = -length
+        override fun getCachedBytes(key: String, position: Long, length: Long): Long = 0L
+        override fun applyContentMetadataMutations(key: String, mutations: ContentMetadataMutations) = Unit
+        override fun getContentMetadata(key: String): ContentMetadata = DefaultContentMetadata.EMPTY
+    }
+}

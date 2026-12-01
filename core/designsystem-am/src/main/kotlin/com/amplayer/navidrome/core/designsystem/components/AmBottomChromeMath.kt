@@ -1,0 +1,681 @@
+package com.amplayer.navidrome.core.designsystem.components
+
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.ProvidableCompositionLocal
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp as lerpColor
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.util.lerp
+import com.amplayer.navidrome.core.designsystem.cover.CoverArtTier
+import com.amplayer.navidrome.core.designsystem.cover.SubsonicCoverRequest
+import com.amplayer.navidrome.core.designsystem.motion.AmJellyPhysics
+import com.amplayer.navidrome.core.designsystem.motion.AmSheetReboundPhysics
+import com.amplayer.navidrome.core.designsystem.motion.MiniPlayerLandingRebound
+import kotlin.math.abs
+import kotlin.math.exp
+import kotlin.math.max
+import kotlin.math.roundToInt
+import kotlin.math.tanh
+
+/**
+ * Propagates the exact bottom safe-clearance height occupied by the floating TabBar + optional
+ * floating MiniPlayer + system navigation bar insets so inner scrolling lists pad their last item
+ * cleanly above the frosted glass bottom chrome (`APPLE_MUSIC_UI_SPEC.md` §1.4).
+ */
+val LocalAmBottomChromePadding: ProvidableCompositionLocal<Dp> = compositionLocalOf { 0.dp }
+
+/**
+ * Primary top-level Apple Music navigation tabs (iOS 26 split layout: left pill hosts
+ * [LISTEN_NOW] & [LIBRARY]; right standalone glass circle hosts [SEARCH]).
+ */
+@Immutable
+enum class AmTabDestination(
+    val label: String,
+    val testTag: String,
+) {
+    LISTEN_NOW(label = "主页", testTag = "tab_listen_now"),
+    LIBRARY(label = "资料库", testTag = "tab_library"),
+    SEARCH(label = "搜索", testTag = "tab_search"),
+}
+
+/**
+ * Immutable render state snapshot for floating MiniPlayer chrome.
+ */
+@Immutable
+data class AmMiniPlayerState(
+    val title: String,
+    val artist: String,
+    val coverRequest: SubsonicCoverRequest? = null,
+    val isPlaying: Boolean = false,
+    val isBuffering: Boolean = false,
+    val hasNext: Boolean = true,
+)
+
+/**
+ * Real-time liquid lens deformation output computed by [AmTabLensMath.computeLiquidDeformation].
+ */
+@Immutable
+data class AmTabLensDeformation(
+    val scaleX: Float,
+    val scaleY: Float,
+    val highlightBoost: Float,
+)
+
+/**
+ * Elastic omnidirectional response output for the outer tab capsule container computed by
+ * [AmTabLensMath.computeContainerCoupling] when the user presses or drags in any direction.
+ */
+@Immutable
+data class AmTabContainerDeformation(
+    val translationXPx: Float,
+    val scaleX: Float,
+    val scaleY: Float,
+    val translationYPx: Float = 0f,
+)
+
+/**
+ * Calibrated active tab lens & resting mask fill tokens adapting to both theme polarity and the
+ * live luminance/color-depth of the real content behind the dock:
+ * - Over bright/white backgrounds (`backdropDarkness -> 0f`), renders a crisp dark-neutral
+ *   translucent mask pill so the active indicator maintains clean contrast without glare.
+ * - Over dark/colorful imagery (`backdropDarkness -> 1f`), lifts smoothly to a luminous translucent
+ *   mask pill so the indicator never disappears into dark artwork showing through the glass.
+ */
+@Immutable
+data class AmTabLensSurfaceTokens(
+    val fillColor: Color,
+    val liveFillAlpha: Float,
+    val fallbackTopAlpha: Float,
+    val fallbackBottomAlpha: Float,
+    val brandTintAlpha: Float,
+    val restingBorderColor: Color = Color.Transparent,
+)
+
+fun resolveTabLensSurfaceTokens(
+    isDark: Boolean,
+    liquidIntensity: Float,
+    backdropDarkness: Float = if (isDark) 1f else 0f,
+): AmTabLensSurfaceTokens {
+    val liquid = if (liquidIntensity.isFinite()) liquidIntensity.coerceIn(0f, 1f) else 0f
+    val darkness = if (backdropDarkness.isFinite()) {
+        backdropDarkness.coerceIn(0f, 1f)
+    } else if (isDark) {
+        1f
+    } else {
+        0f
+    }
+    return if (isDark) {
+        // Dark theme over dark content (darkness = 1f) vs bright/white artwork (darkness = 0f).
+        // Resting mask is pure neutral translucent lift; active lens clears to crystal glass.
+        val overDark = AmTabLensSurfaceTokens(
+            fillColor = Color(0xFFE5E5EA),
+            liveFillAlpha = lerp(0.16f, 0.04f, liquid),
+            fallbackTopAlpha = lerp(0.17f, 0.22f, liquid),
+            fallbackBottomAlpha = lerp(0.10f, 0.14f, liquid),
+            brandTintAlpha = 0f,
+            restingBorderColor = Color.White.copy(alpha = 0.04f),
+        )
+        val overBright = AmTabLensSurfaceTokens(
+            fillColor = Color(0xFF0E0E12),
+            liveFillAlpha = lerp(0.24f, 0.08f, liquid),
+            fallbackTopAlpha = lerp(0.26f, 0.18f, liquid),
+            fallbackBottomAlpha = lerp(0.20f, 0.12f, liquid),
+            brandTintAlpha = 0f,
+            restingBorderColor = Color.White.copy(alpha = 0.10f),
+        )
+        if (darkness >= 0.999f) overDark
+        else if (darkness <= 0.001f) overBright
+        else lerpTabLensSurfaceTokens(overBright, overDark, darkness)
+    } else {
+        // Light theme over bright/white page (darkness = 0f) vs dark/colorful imagery (darkness = 1f)
+        val overBright = AmTabLensSurfaceTokens(
+            fillColor = Color(0xFF1C1C22),
+            liveFillAlpha = lerp(0.115f, 0.045f, liquid),
+            fallbackTopAlpha = lerp(0.105f, 0.135f, liquid),
+            fallbackBottomAlpha = lerp(0.135f, 0.165f, liquid),
+            brandTintAlpha = 0f,
+            restingBorderColor = Color.Black.copy(alpha = 0.03f),
+        )
+        val overDark = AmTabLensSurfaceTokens(
+            fillColor = Color(0xFFFFFFFF),
+            liveFillAlpha = lerp(0.24f, 0.06f, liquid),
+            fallbackTopAlpha = lerp(0.26f, 0.20f, liquid),
+            fallbackBottomAlpha = lerp(0.18f, 0.12f, liquid),
+            brandTintAlpha = 0f,
+            restingBorderColor = Color.White.copy(alpha = 0.14f),
+        )
+        if (darkness <= 0.001f) overBright
+        else if (darkness >= 0.999f) overDark
+        else lerpTabLensSurfaceTokens(overBright, overDark, darkness)
+    }
+}
+
+private fun lerpTabLensSurfaceTokens(
+    start: AmTabLensSurfaceTokens,
+    stop: AmTabLensSurfaceTokens,
+    fraction: Float,
+): AmTabLensSurfaceTokens = AmTabLensSurfaceTokens(
+    fillColor = lerpColor(start.fillColor, stop.fillColor, fraction),
+    liveFillAlpha = lerp(start.liveFillAlpha, stop.liveFillAlpha, fraction),
+    fallbackTopAlpha = lerp(start.fallbackTopAlpha, stop.fallbackTopAlpha, fraction),
+    fallbackBottomAlpha = lerp(start.fallbackBottomAlpha, stop.fallbackBottomAlpha, fraction),
+    brandTintAlpha = lerp(start.brandTintAlpha, stop.brandTintAlpha, fraction),
+    restingBorderColor = lerpColor(start.restingBorderColor, stop.restingBorderColor, fraction),
+)
+
+/**
+ * Frame-accurate melt state for MiniPlayer text, controls, and artwork as the Now Playing sheet
+ * begins expanding from the bottom dock.
+ */
+@Immutable
+data class AmMiniPlayerExpandMelt(
+    val alpha: Float,
+    val blurDp: Float,
+    val hideArtwork: Boolean,
+)
+
+/**
+ * Sheet expand progress threshold above which the MiniPlayer's permanent thumbnail hides so the
+ * pixel-aligned shared morphing cover takes over cleanly. Keeping the MiniPlayer cover visible
+ * down to `p <= 0.003f` while the overlay shared cover stays mounted down to `p > 0.001f` provides
+ * a zero-flash overlap handoff on collapse completion and avoids 1-frame composition lag.
+ */
+const val MINI_ARTWORK_HIDE_PROGRESS_THRESHOLD: Float = 0.003f
+
+/**
+ * Normalizes any MiniPlayer cover request to [CoverArtTier.THUMBNAIL_240] so it hits the exact
+ * shared memory cache key without re-decoding.
+ */
+fun resolveMiniPlayerCoverRequest(request: SubsonicCoverRequest?): SubsonicCoverRequest? =
+    request?.let { if (it.tier == CoverArtTier.THUMBNAIL_240) it else it.copy(tier = CoverArtTier.THUMBNAIL_240) }
+
+fun computeMiniPlayerExpandMelt(
+    sheetExpandProgress: Float,
+    hideMiniArtworkForSharedTransition: Boolean = false,
+    fadeEndProgress: Float = 0.18f,
+    maxBlurDp: Float = 10f,
+): AmMiniPlayerExpandMelt {
+    val safeP = if (sheetExpandProgress.isFinite()) sheetExpandProgress.coerceIn(0f, 1f) else 0f
+    // Drive thumbnail visibility strictly from the live draw-phase sheet expand progress with a
+    // tiny safe overlap band (`<= 0.003f`), ignoring composition-lagged visibility booleans at rest.
+    val hideArtwork = safeP > MINI_ARTWORK_HIDE_PROGRESS_THRESHOLD
+    if (safeP <= 0.0001f) {
+        return AmMiniPlayerExpandMelt(
+            alpha = 1f,
+            blurDp = 0f,
+            hideArtwork = hideArtwork,
+        )
+    }
+    val t = (safeP / fadeEndProgress.coerceAtLeast(0.01f)).coerceIn(0f, 1f)
+    return AmMiniPlayerExpandMelt(
+        alpha = (1f - t).coerceIn(0f, 1f),
+        blurDp = t * maxBlurDp.coerceAtLeast(0f),
+        hideArtwork = hideArtwork,
+    )
+}
+
+/**
+ * Pure Kotlin math backing the iOS 26 Liquid Glass TabBar sliding lens indicator and outer capsule
+ * omnidirectional elastic coupling:
+ * - Maps pointer coordinates to continuous progress with subtle logarithmic edge rubber-banding.
+ * - Resolves midpoint threshold crossings to discrete tab indices.
+ * - Computes press magnification (`~1.07f`) + velocity-driven liquid horizontal stretch.
+ * - Couples the outer capsule container with generous omnidirectional press swell (`~1.085f`),
+ *   damped X + Y translation toward the finger, and directional stretch along the drag vector.
+ */
+@Immutable
+object AmTabLensMath {
+    const val DEFAULT_PRESS_SCALE: Float = 1.07f
+    const val DEFAULT_MAX_STRETCH: Float = 0.11f
+    const val DEFAULT_MAX_OVERSCROLL: Float = 0.08f
+    const val DEFAULT_CONTAINER_PRESS_SCALE: Float = 1.085f
+    const val DEFAULT_CONTAINER_MAX_DRAG_STRETCH: Float = 0.045f
+
+    /**
+     * Computes omnidirectional elastic coupling for the outer tab capsule bar so pressing swells
+     * it generously in all directions and dragging along X, Y, or diagonally pulls and stretches
+     * the capsule smoothly toward the finger.
+     */
+    fun computeContainerCoupling(
+        dragDeltaPx: Float,
+        containerWidthPx: Float,
+        pressFraction: Float,
+        maxTranslationXPx: Float,
+        pressScale: Float = DEFAULT_CONTAINER_PRESS_SCALE,
+        maxDragStretch: Float = DEFAULT_CONTAINER_MAX_DRAG_STRETCH,
+        dragDyPx: Float = 0f,
+        containerHeightPx: Float = containerWidthPx * 0.25f,
+        maxTranslationYPx: Float = maxTranslationXPx * 0.6f,
+    ): AmTabContainerDeformation {
+        val safePress = if (pressFraction.isFinite()) pressFraction.coerceIn(0f, 1.15f) else 0f
+        val safeDx = if (dragDeltaPx.isFinite()) dragDeltaPx else 0f
+        val safeDy = if (dragDyPx.isFinite()) dragDyPx else 0f
+        val safeMaxTx = if (maxTranslationXPx.isFinite()) maxTranslationXPx.coerceAtLeast(0f) else 0f
+        val safeMaxTy = if (maxTranslationYPx.isFinite()) maxTranslationYPx.coerceAtLeast(0f) else 0f
+        val safeWidth = if (containerWidthPx.isFinite() && containerWidthPx > 1f) containerWidthPx else 0f
+        val safeHeight = if (containerHeightPx.isFinite() && containerHeightPx > 1f) {
+            containerHeightPx
+        } else {
+            safeWidth * 0.25f
+        }
+
+        val normalizedPullX = if (safeWidth > 0f && abs(safeDx) > 0.01f) {
+            tanh((safeDx / (safeWidth * 0.40f)).toDouble()).toFloat().coerceIn(-1f, 1f)
+        } else {
+            0f
+        }
+        val normalizedPullY = if (safeHeight > 0f && abs(safeDy) > 0.01f) {
+            tanh((safeDy / (safeHeight * 1.15f)).toDouble()).toFloat().coerceIn(-1f, 1f)
+        } else {
+            0f
+        }
+        val translationXPx = safeMaxTx * normalizedPullX
+        val translationYPx = safeMaxTy * normalizedPullY
+        val pullX = abs(normalizedPullX)
+        val pullY = abs(normalizedPullY)
+        val baseScale = 1f + (pressScale - 1f) * safePress
+        val safeStretch = maxDragStretch.coerceAtLeast(0f)
+        val stretchX = safeStretch * (pullX - 0.25f * pullY * (1f - pullX))
+        val stretchY = safeStretch * (pullY - 0.30f * pullX * (1f - pullY))
+        val scaleX = baseScale * (1f + stretchX)
+        val scaleY = baseScale * (1f + stretchY)
+        return AmTabContainerDeformation(
+            translationXPx = translationXPx,
+            scaleX = scaleX,
+            scaleY = scaleY,
+            translationYPx = translationYPx,
+        )
+    }
+
+    /**
+     * Resolves continuous lens progress (e.g., `0f` = first tab, `1f` = second tab) to the
+     * nearest discrete index in `0 until tabCount`.
+     */
+    fun resolveTargetIndex(progress: Float, tabCount: Int): Int {
+        if (tabCount <= 1 || !progress.isFinite()) return 0
+        return progress.roundToInt().coerceIn(0, tabCount - 1)
+    }
+
+    /**
+     * Maps horizontal pointer X inside the tab capsule to continuous lens progress where each tab
+     * slot center maps cleanly to its integer index (`0f`, `1f`, ...) and dragging past either end
+     * yields bounded logarithmic overscroll within `[-maxOverscroll, (tabCount - 1) + maxOverscroll]`.
+     */
+    fun computeDragProgress(
+        pointerX: Float,
+        containerWidthPx: Float,
+        tabCount: Int,
+        horizontalPaddingPx: Float = 0f,
+        maxOverscroll: Float = DEFAULT_MAX_OVERSCROLL,
+    ): Float {
+        if (tabCount <= 1 || !pointerX.isFinite() || !containerWidthPx.isFinite()) return 0f
+        val safePadding = horizontalPaddingPx.coerceAtLeast(0f)
+        val usableWidth = containerWidthPx - safePadding * 2f
+        if (usableWidth <= 1f) return 0f
+
+        val slotWidth = usableWidth / tabCount.toFloat()
+        val firstCenter = safePadding + slotWidth * 0.5f
+        val raw = (pointerX - firstCenter) / slotWidth
+        val maxIndex = (tabCount - 1).toFloat()
+        if (raw in 0f..maxIndex) return raw
+
+        val safeOverscroll = maxOverscroll.coerceAtLeast(0f)
+        if (safeOverscroll == 0f) return raw.coerceIn(0f, maxIndex)
+
+        return if (raw < 0f) {
+            val over = -raw
+            val damped = safeOverscroll * (1.0 - exp((-over / 0.5f).toDouble())).toFloat()
+            -damped
+        } else {
+            val over = raw - maxIndex
+            val damped = safeOverscroll * (1.0 - exp((-over / 0.5f).toDouble())).toFloat()
+            maxIndex + damped
+        }
+    }
+
+    /**
+     * Computes organic horizontal liquid elongation & press swell for the sliding lens indicator.
+     */
+    fun computeLiquidDeformation(
+        velocityTabsPerSec: Float,
+        pressFraction: Float,
+        maxStretch: Float = DEFAULT_MAX_STRETCH,
+        pressScale: Float = DEFAULT_PRESS_SCALE,
+        pressScaleY: Float = pressScale,
+    ): AmTabLensDeformation {
+        val safePress = if (pressFraction.isFinite()) pressFraction.coerceIn(0f, 1.18f) else 0f
+        val safeVelocity = if (velocityTabsPerSec.isFinite()) abs(velocityTabsPerSec) else 0f
+        val normalizedVel = (1.0 - exp((-safeVelocity / 5.5f).toDouble())).toFloat().coerceIn(0f, 1f)
+        val stretch = maxStretch.coerceAtLeast(0f) * normalizedVel
+        val baseScaleX = 1f + (pressScale - 1f) * safePress
+        val baseScaleY = 1f + (pressScaleY - 1f) * safePress
+        val scaleX = baseScaleX * (1f + stretch)
+        val scaleY = baseScaleY * (1f - stretch * 0.42f)
+        val highlightBoost = (safePress * 0.72f + normalizedVel * 0.28f).coerceIn(0f, 1f)
+        return AmTabLensDeformation(
+            scaleX = scaleX,
+            scaleY = scaleY,
+            highlightBoost = highlightBoost,
+        )
+    }
+}
+
+/** Hold duration on the minimized left tab circle before expanding into live lens scrubbing. */
+const val HOLD_TO_EXPAND_DELAY_MS: Long = 160L
+
+/** Rightward slide threshold (dp) on the minimized left tab circle to expand immediately. */
+const val SLIDE_TO_EXPAND_THRESHOLD_DP: Float = 10f
+
+/** Calm, graceful spring parameters for expanding the minimized tab circle into the full capsule. */
+const val DOCK_CAPSULE_EXPAND_DAMPING: Float = 0.84f
+const val DOCK_CAPSULE_EXPAND_STIFFNESS: Float = 145f
+
+/**
+ * Critically damped release spring for the tab lens `pressProgress` channel (`1f -> 0f`) so
+ * finger release settles monotonically (~220ms) with zero negative undershoot and zero delayed
+ * positive bounce back across the optical lens rest threshold.
+ */
+const val DOCK_PRESS_RELEASE_DAMPING: Float = 1.0f
+const val DOCK_PRESS_RELEASE_STIFFNESS: Float = 220f
+
+/** Calibrated subtle outer dock capsule press swell (193/185 = 1.043x in reference video). */
+const val DOCK_CONTAINER_PRESS_SCALE: Float = 1.045f
+
+/**
+ * Computes the optical liquid-lens intensity `[0f, 1f]` for the bottom dock indicator.
+ *
+ * While the pointer is active, both press swell and drag velocity engage full optical refraction.
+ * After release (`!isPointerActive`), velocity contribution is smoothly gated by distance to the
+ * destination tab and a low-speed floor so spring settle micro-velocities can never re-ignite the
+ * optical glass lens once it begins dissolving back into the resting mask.
+ */
+fun computeDockLensOpticalIntensity(
+    pressProgress: Float,
+    velocityTabsPerSec: Float,
+    distanceToTarget: Float,
+    isPointerActive: Boolean,
+): Float {
+    val press = if (pressProgress.isFinite()) pressProgress.coerceIn(0f, 1f) else 0f
+    val safeVel = if (velocityTabsPerSec.isFinite()) abs(velocityTabsPerSec) else 0f
+    val rawGlide = (1.0 - exp((-safeVel / 3.8f).toDouble())).toFloat().coerceIn(0f, 1f)
+    val glide = if (isPointerActive) {
+        rawGlide * 0.82f
+    } else {
+        val safeDist = if (distanceToTarget.isFinite()) abs(distanceToTarget) else 0f
+        val distGate = AmJellyPhysics.smoothstep((safeDist / 0.10f).coerceIn(0f, 1f))
+        val velGate = AmJellyPhysics.smoothstep(((safeVel - 0.35f) / 1.15f).coerceIn(0f, 1f))
+        rawGlide * 0.72f * distGate * velGate
+    }
+    return max(press, glide).coerceIn(0f, 1f)
+}
+
+/**
+ * Reference-calibrated Dock & Split-Row geometry tokens shared across expanded (`54dp`) and
+ * inline collapsed (`44dp`) states (proportional to 1260px reference @ typical 360–390dp Android).
+ */
+const val DOCK_COMPACT_ROW_HEIGHT_DP: Float = 44f
+const val DOCK_HORIZONTAL_GAP_DP: Float = 7f
+const val DOCK_STACKED_EXTRA_HORIZONTAL_INSET_DP: Float = 3f
+const val DOCK_COMPACT_EXTRA_HORIZONTAL_INSET_DP: Float = 8f
+const val DOCK_ACTIVE_PILL_HORIZONTAL_INSET_DP: Float = 3.5f
+const val DOCK_ACTIVE_PILL_VERTICAL_INSET_DP: Float = 3.5f
+const val DOCK_TAB_ICON_SIZE_DP: Float = 22f
+const val DOCK_TAB_ICON_LABEL_GAP_DP: Float = 2f
+const val DOCK_TAB_LABEL_FONT_SIZE_SP: Float = 9f
+const val DOCK_TAB_LABEL_LINE_HEIGHT_SP: Float = 10.5f
+const val DOCK_COLLAPSED_ACTIVE_ICON_SIZE_DP: Float = 21.5f
+const val DOCK_SEARCH_ICON_EXPANDED_SIZE_DP: Float = 21f
+const val DOCK_SEARCH_ICON_COLLAPSED_SIZE_DP: Float = 20f
+
+/**
+ * Snapshot-backed browse scroll & discrete-navigation signal consumed by the floating Bottom Dock
+ * to gate behind-dock luminance sampling strictly to post-scroll and discrete UI settles without
+ * recomposing the root app shell.
+ */
+@Stable
+class AmDockBackdropScrollSignal {
+    private val activeScrollSources = LinkedHashSet<Any>()
+
+    var isScrolling: Boolean by mutableStateOf(false)
+        private set
+
+    var sampleTriggerEpoch: Int by mutableIntStateOf(0)
+        private set
+
+    fun setSourceScrolling(sourceKey: Any, scrolling: Boolean) {
+        val changed = if (scrolling) {
+            activeScrollSources.add(sourceKey)
+        } else {
+            activeScrollSources.remove(sourceKey)
+        }
+        if (changed) {
+            isScrolling = activeScrollSources.isNotEmpty()
+        }
+    }
+
+    fun clearSource(sourceKey: Any) {
+        if (activeScrollSources.remove(sourceKey)) {
+            isScrolling = activeScrollSources.isNotEmpty()
+        }
+    }
+
+    fun requestSettledSample() {
+        sampleTriggerEpoch += 1
+    }
+}
+
+/**
+ * Optional CompositionLocal supplying [AmDockBackdropScrollSignal] from the app browse stage to
+ * [AmSplitGlassBottomDock] and [AmFloatingGlassTabBar].
+ */
+val LocalAmDockBackdropScrollSignal: ProvidableCompositionLocal<AmDockBackdropScrollSignal?> =
+    compositionLocalOf { null }
+
+/**
+ * Crossfade alphas governing the continuous morph between the minimized single-icon circle
+ * (`expandFraction = 0f`) and the expanded multi-tab capsule (`expandFraction = 1f`).
+ */
+@Immutable
+data class AmTabCapsuleMorphAlphas(
+    val collapsedIconAlpha: Float,
+    val expandedTabsAlpha: Float,
+    val lensVisibilityAlpha: Float,
+)
+
+fun computeTabCapsuleMorphAlphas(expandFraction: Float): AmTabCapsuleMorphAlphas {
+    val p = if (expandFraction.isFinite()) expandFraction.coerceIn(0f, 1f) else 1f
+    val collapsedAlpha = (1f - ((p - 0.20f) / 0.35f)).coerceIn(0f, 1f)
+    val expandedAlpha = ((p - 0.55f) / 0.37f).coerceIn(0f, 1f)
+    val lensAlpha = ((p - 0.35f) / 0.40f).coerceIn(0f, 1f)
+    return AmTabCapsuleMorphAlphas(
+        collapsedIconAlpha = collapsedAlpha,
+        expandedTabsAlpha = expandedAlpha,
+        lensVisibilityAlpha = lensAlpha,
+    )
+}
+
+/**
+ * Returns `true` when a finger pressing the minimized left tab circle slides rightward past
+ * [slideThresholdPx] without moving predominantly vertically.
+ */
+fun shouldTriggerMinimizedSlideExpand(
+    totalDxPx: Float,
+    totalDyPx: Float,
+    slideThresholdPx: Float,
+): Boolean {
+    if (!totalDxPx.isFinite() || !totalDyPx.isFinite() || !slideThresholdPx.isFinite()) return false
+    val threshold = slideThresholdPx.coerceAtLeast(1f)
+    return totalDxPx > threshold && abs(totalDyPx) <= totalDxPx * 1.15f
+}
+
+/**
+ * Returns `true` when a finger pressing the minimized left tab circle drags predominantly vertically
+ * past [cancelThresholdPx], cancelling the hold-to-expand timer.
+ */
+fun shouldCancelMinimizedHold(
+    totalDxPx: Float,
+    totalDyPx: Float,
+    cancelThresholdPx: Float,
+): Boolean {
+    if (!totalDxPx.isFinite() || !totalDyPx.isFinite() || !cancelThresholdPx.isFinite()) return false
+    val threshold = cancelThresholdPx.coerceAtLeast(1f)
+    return abs(totalDyPx) > threshold && abs(totalDyPx) > abs(totalDxPx) * 1.35f
+}
+
+/**
+ * Subtle sympathetic landing cushion for the bottom tab bar when the Now Playing sheet collapses
+ * into the MiniPlayer (`rawSheetProgress < 0f`).
+ */
+fun computeTabBarSympathyCushion(rawSheetProgress: Float): MiniPlayerLandingRebound =
+    AmSheetReboundPhysics.computeDockSympathyRebound(rawSheetProgress)
+
+/**
+ * Computes exact bottom clearance padding for [LocalAmBottomChromePadding].
+ */
+fun amBottomChromeHeight(
+    showMiniPlayer: Boolean,
+    navigationBarBottom: Dp,
+    tabBarHeight: Dp = 54.dp,
+    miniPlayerHeight: Dp = 44.dp,
+    gap: Dp = 7.dp,
+    bottomMargin: Dp = 10.dp,
+    extraScrollBreathingRoom: Dp = 12.dp,
+    isMinimizedOnScroll: Boolean = false,
+): Dp {
+    val chrome = when {
+        isMinimizedOnScroll -> miniPlayerHeight
+        showMiniPlayer -> tabBarHeight + gap + miniPlayerHeight
+        else -> tabBarHeight
+    }
+    return navigationBarBottom + bottomMargin + chrome + extraScrollBreathingRoom
+}
+
+/**
+ * Content- and theme-aware vertical gradient stops for the soft bottom-edge shadow/veil rendered
+ * beneath [AmSplitGlassBottomDock] (covering both the regular TabBar dock and compact inline dock).
+ *
+ * Calibrated against the iOS 26 Apple Music bottom gradient curve:
+ * - Light theme over bright/white backgrounds (`backdropDarkness = 0f`): clean canvas-white mist
+ *   that softly dissolves scrolling text without leaving a muddy gray smudge.
+ * - Light theme over dark/colorful imagery (`backdropDarkness = 1f`): smooth translucent black
+ *   shadow peaking near `0.30f` alpha so dark thumbnails anchor the floating glass pills cleanly.
+ * - Dark theme: matches the same directional tone law — deeper black vignette (`~0.72f` over dark
+ *   content, relaxing subtly on pitch-black canvases) softening cleanly to `~0.38f` over bright covers.
+ */
+@Immutable
+data class AmBottomDockEdgeScrimTokens(
+    val stop0Color: Color,
+    val stop1Color: Color,
+    val stop2Color: Color,
+    val stop3Color: Color,
+)
+
+/**
+ * Vertical top/bottom bounds (in px) for the bottom gradient shadow so the falloff begins gently
+ * above the dock row (`~0.45 * barRowHeight` in dark mode, `~0.12 * barRowHeight` in light mode)
+ * with zero horizontal seam.
+ */
+@Immutable
+data class AmBottomDockEdgeScrimBounds(
+    val topY: Float,
+    val bottomY: Float,
+)
+
+fun computeBottomDockEdgeScrimBounds(
+    containerHeightPx: Float,
+    barRowHeightPx: Float,
+    navBarBottomPx: Float,
+    extraBottomBleedPx: Float,
+    isDark: Boolean = true,
+): AmBottomDockEdgeScrimBounds {
+    val safeContainer = if (containerHeightPx.isFinite()) containerHeightPx.coerceAtLeast(1f) else 1f
+    val safeRow = if (barRowHeightPx.isFinite()) barRowHeightPx.coerceAtLeast(1f) else 1f
+    val safeNav = if (navBarBottomPx.isFinite()) navBarBottomPx.coerceAtLeast(0f) else 0f
+    val safeBleed = if (extraBottomBleedPx.isFinite()) extraBottomBleedPx.coerceAtLeast(0f) else 0f
+    val topExtentMultiplier = if (isDark) 1.45f else 1.12f
+    val topY = safeContainer - safeRow * topExtentMultiplier
+    val bottomY = (safeContainer + safeNav + safeBleed).coerceAtLeast(topY + 1f)
+    return AmBottomDockEdgeScrimBounds(topY = topY, bottomY = bottomY)
+}
+
+fun resolveBottomDockEdgeScrimTokens(
+    isDark: Boolean,
+    canvasColor: Color = if (isDark) Color.Black else Color.White,
+    backdropDarkness: Float = if (isDark) 1f else 0f,
+    contentBrightness: Float? = null,
+): AmBottomDockEdgeScrimTokens {
+    val darkness = if (backdropDarkness.isFinite()) {
+        backdropDarkness.coerceIn(0f, 1f)
+    } else if (isDark) {
+        1f
+    } else {
+        0f
+    }
+    return if (isDark) {
+        // Dark theme matches the same directional law as light theme (reference video):
+        // dark content behind the dock gets a deeper dark vignette, while bright/white artwork
+        // behind the dock softens cleanly so bright covers are never crushed under a heavier slab.
+        val pitchBlackEase = if (contentBrightness != null && contentBrightness.isFinite()) {
+            lerp(0.86f, 1.0f, (contentBrightness / 0.10f).coerceIn(0f, 1f))
+        } else {
+            1f
+        }
+        val overDark = AmBottomDockEdgeScrimTokens(
+            stop0Color = Color.Transparent,
+            stop1Color = Color.Black.copy(alpha = 0.20f * pitchBlackEase),
+            stop2Color = Color.Black.copy(alpha = 0.52f * pitchBlackEase),
+            stop3Color = Color.Black.copy(alpha = 0.72f * pitchBlackEase),
+        )
+        val overBright = AmBottomDockEdgeScrimTokens(
+            stop0Color = Color.Transparent,
+            stop1Color = Color.Black.copy(alpha = 0.08f),
+            stop2Color = Color.Black.copy(alpha = 0.24f),
+            stop3Color = Color.Black.copy(alpha = 0.38f),
+        )
+        if (darkness >= 0.999f) overDark
+        else if (darkness <= 0.001f) overBright
+        else lerpBottomDockEdgeScrimTokens(overBright, overDark, darkness)
+    } else {
+        // Light theme: restrained cool-neutral mist over bright canvases (keeps covers vivid without
+        // glaring white wash), smoothly shifting to translucent black shadow over dark imagery.
+        val overBright = AmBottomDockEdgeScrimTokens(
+            stop0Color = Color.Transparent,
+            stop1Color = Color(0xFFEEEEF3).copy(alpha = 0.12f),
+            stop2Color = Color(0xFFEBEBF0).copy(alpha = 0.36f),
+            stop3Color = Color(0xFFE8E8EE).copy(alpha = 0.58f),
+        )
+        val overDark = AmBottomDockEdgeScrimTokens(
+            stop0Color = Color.Transparent,
+            stop1Color = Color.Black.copy(alpha = 0.06f),
+            stop2Color = Color.Black.copy(alpha = 0.20f),
+            stop3Color = Color.Black.copy(alpha = 0.30f),
+        )
+        if (darkness <= 0.001f) overBright
+        else if (darkness >= 0.999f) overDark
+        else lerpBottomDockEdgeScrimTokens(overBright, overDark, darkness)
+    }
+}
+
+private fun lerpBottomDockEdgeScrimTokens(
+    start: AmBottomDockEdgeScrimTokens,
+    stop: AmBottomDockEdgeScrimTokens,
+    fraction: Float,
+): AmBottomDockEdgeScrimTokens = AmBottomDockEdgeScrimTokens(
+    stop0Color = lerpColor(start.stop0Color, stop.stop0Color, fraction),
+    stop1Color = lerpColor(start.stop1Color, stop.stop1Color, fraction),
+    stop2Color = lerpColor(start.stop2Color, stop.stop2Color, fraction),
+    stop3Color = lerpColor(start.stop3Color, stop.stop3Color, fraction),
+)
+
+fun computeBottomDockEdgeScrimAlpha(sheetExpandProgress: Float): Float {
+    if (!sheetExpandProgress.isFinite()) return 1f
+    val p = sheetExpandProgress.coerceIn(0f, 1f)
+    return (1f - AmJellyPhysics.smoothstep((p / 0.35f).coerceIn(0f, 1f))).coerceIn(0f, 1f)
+}

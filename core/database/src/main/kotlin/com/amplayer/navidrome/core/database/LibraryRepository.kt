@@ -1,0 +1,187 @@
+package com.amplayer.navidrome.core.database
+
+import androidx.paging.PagingData
+import com.amplayer.navidrome.core.model.Album
+import com.amplayer.navidrome.core.model.Artist
+import com.amplayer.navidrome.core.model.Genre
+import com.amplayer.navidrome.core.model.LibraryAlbumSortOrder
+import com.amplayer.navidrome.core.model.MusicFolder
+import com.amplayer.navidrome.core.model.Playlist
+import com.amplayer.navidrome.core.model.ServerId
+import com.amplayer.navidrome.core.model.Song
+import com.amplayer.navidrome.core.subsonic.model.AlbumListType
+import com.amplayer.navidrome.core.subsonic.model.AlbumWithSongs
+import com.amplayer.navidrome.core.subsonic.model.ArtistWithAlbums
+import com.amplayer.navidrome.core.subsonic.model.PlaylistWithSongs
+import com.amplayer.navidrome.core.subsonic.model.StarredItems
+import kotlinx.collections.immutable.ImmutableList
+import kotlinx.collections.immutable.persistentListOf
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flowOf
+
+/**
+ * Offline-first SSOT repository coordinating Room storage, Paging 3 incremental sync,
+ * and debounced `search3` with seamless Room FTS4 offline fallback.
+ */
+interface LibraryRepository {
+
+    fun pagedAlbums(
+        serverId: ServerId,
+        type: AlbumListType,
+        genre: String? = null,
+        musicFolderId: String? = null,
+    ): Flow<PagingData<Album>>
+
+    fun pagedAlbumsByReleaseYear(
+        serverId: ServerId,
+        descending: Boolean = true,
+        musicFolderId: String? = null,
+    ): Flow<PagingData<Album>> = pagedAlbums(
+        serverId = serverId,
+        type = AlbumListType.NEWEST,
+        musicFolderId = musicFolderId,
+    )
+
+    fun pagedAlbums(
+        serverId: ServerId,
+        sortOrder: LibraryAlbumSortOrder,
+        musicFolderId: String? = null,
+    ): Flow<PagingData<Album>> = when (sortOrder) {
+        LibraryAlbumSortOrder.RECENTLY_ADDED ->
+            pagedAlbums(serverId = serverId, type = AlbumListType.NEWEST, musicFolderId = musicFolderId)
+        LibraryAlbumSortOrder.RELEASE_YEAR_DESC ->
+            pagedAlbumsByReleaseYear(serverId = serverId, descending = true, musicFolderId = musicFolderId)
+        LibraryAlbumSortOrder.RELEASE_YEAR_ASC ->
+            pagedAlbumsByReleaseYear(serverId = serverId, descending = false, musicFolderId = musicFolderId)
+        LibraryAlbumSortOrder.ALPHABETICAL_BY_NAME ->
+            pagedAlbums(serverId = serverId, type = AlbumListType.ALPHABETICAL_BY_NAME, musicFolderId = musicFolderId)
+        LibraryAlbumSortOrder.FREQUENT ->
+            pagedAlbums(serverId = serverId, type = AlbumListType.FREQUENT, musicFolderId = musicFolderId)
+        LibraryAlbumSortOrder.RECENT ->
+            pagedAlbums(serverId = serverId, type = AlbumListType.RECENT, musicFolderId = musicFolderId)
+        LibraryAlbumSortOrder.STARRED ->
+            pagedAlbums(serverId = serverId, type = AlbumListType.STARRED, musicFolderId = musicFolderId)
+        LibraryAlbumSortOrder.RANDOM ->
+            pagedAlbums(serverId = serverId, type = AlbumListType.RANDOM, musicFolderId = musicFolderId)
+    }
+
+    fun observeAlbumDetail(
+        serverId: ServerId,
+        albumId: String,
+    ): Flow<AlbumWithSongs?>
+
+    suspend fun refreshAlbumDetail(
+        serverId: ServerId,
+        albumId: String,
+    ): Result<AlbumWithSongs>
+
+    fun observeArtists(serverId: ServerId): Flow<ImmutableList<Artist>>
+
+    suspend fun refreshArtists(
+        serverId: ServerId,
+        musicFolderId: String? = null,
+    ): Result<Unit>
+
+    fun observeArtistDetail(
+        serverId: ServerId,
+        artistId: String,
+    ): Flow<ArtistWithAlbums?>
+
+    suspend fun refreshArtistDetail(
+        serverId: ServerId,
+        artistId: String,
+    ): Result<ArtistWithAlbums>
+
+    fun observePlaylists(serverId: ServerId): Flow<ImmutableList<Playlist>>
+
+    suspend fun refreshPlaylists(serverId: ServerId): Result<Unit>
+
+    fun observePlaylistDetail(
+        serverId: ServerId,
+        playlistId: String,
+    ): Flow<PlaylistWithSongs?>
+
+    suspend fun refreshPlaylistDetail(
+        serverId: ServerId,
+        playlistId: String,
+    ): Result<PlaylistWithSongs>
+
+    /** Device playlists and the online playlists writable by the configured account. */
+    fun observeWritablePlaylists(serverId: ServerId): Flow<ImmutableList<Playlist>> =
+        flowOf(persistentListOf())
+
+    /** Creates a server playlist, optionally seeded with same-server songs. */
+    suspend fun createOnlinePlaylist(
+        serverId: ServerId,
+        name: String,
+        songs: List<Song> = emptyList(),
+    ): Result<PlaylistWithSongs> = Result.failure(UnsupportedOperationException("Online playlist writes unavailable"))
+
+    /** Appends only songs missing from the current server playlist. */
+    suspend fun addSongsToOnlinePlaylist(
+        serverId: ServerId,
+        playlistId: String,
+        songs: List<Song>,
+    ): Result<PlaylistAddResult> = Result.failure(UnsupportedOperationException("Online playlist writes unavailable"))
+
+    /** Creates a Room-only playlist scoped to the specified local or online server. */
+    suspend fun createDevicePlaylist(
+        serverId: ServerId,
+        name: String,
+        songs: List<Song> = emptyList(),
+    ): Result<PlaylistWithSongs> = Result.failure(UnsupportedOperationException("Device playlist writes unavailable"))
+
+    /** Appends to a Room-only playlist. Scanned and remote playlists are not device targets. */
+    suspend fun addSongsToDevicePlaylist(
+        serverId: ServerId,
+        playlistId: String,
+        songs: List<Song>,
+    ): Result<PlaylistAddResult> = Result.failure(UnsupportedOperationException("Device playlist writes unavailable"))
+
+    fun observeGenres(serverId: ServerId): Flow<ImmutableList<Genre>>
+
+    suspend fun refreshGenres(serverId: ServerId): Result<Unit>
+
+    fun observeStarred(serverId: ServerId): Flow<StarredItems>
+
+    suspend fun refreshStarred(
+        serverId: ServerId,
+        musicFolderId: String? = null,
+    ): Result<Unit>
+
+    fun observeMusicFolders(serverId: ServerId): Flow<ImmutableList<MusicFolder>>
+
+    suspend fun refreshMusicFolders(serverId: ServerId): Result<Unit>
+
+    fun search(
+        serverId: ServerId,
+        queryFlow: Flow<String>,
+        offlineOnly: Boolean = false,
+        musicFolderId: String? = null,
+    ): Flow<SearchUiResult>
+
+    suspend fun clearServerData(serverId: ServerId)
+
+    /**
+     * Atomically replaces the indexed catalog for an on-device local music folder server while
+     * preserving existing user favorites (`isStarred`/`starredAtEpochMs`) and `playCount` on
+     * matching IDs, and populates `album_list_entries` across standard & genre lists.
+     */
+    suspend fun replaceLocalFolderLibrary(
+        serverId: ServerId,
+        songs: List<Song>,
+        albums: List<Album>,
+        artists: List<Artist>,
+        genres: List<Genre>,
+        playlists: List<PlaylistWithSongs> = emptyList(),
+    )
+
+    /**
+     * Loads up to [limit] albums from `album_list_entries` for a local folder server in list order.
+     */
+    suspend fun loadLocalAlbums(
+        serverId: ServerId,
+        listType: AlbumListType,
+        limit: Int = 12,
+    ): ImmutableList<Album>
+}

@@ -1,0 +1,935 @@
+package com.amplayer.navidrome.ui.player
+
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentWidth
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.State
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.rememberVectorPainter
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.util.lerp
+import com.amplayer.navidrome.core.designsystem.components.AmElasticSlider
+import com.amplayer.navidrome.core.designsystem.components.AmFadingMarqueeText
+import com.amplayer.navidrome.core.designsystem.components.AmNowPlayingArtwork
+import com.amplayer.navidrome.core.designsystem.components.AmPlayPauseMorphIcon
+import com.amplayer.navidrome.core.designsystem.components.AmSkipRibbonIcon
+import com.amplayer.navidrome.core.designsystem.components.rememberAmHaptics
+import com.amplayer.navidrome.core.designsystem.components.rememberFavoritePopScale
+import com.amplayer.navidrome.core.designsystem.cover.CoverArtTier
+import com.amplayer.navidrome.core.designsystem.cover.SubsonicCoverRequest
+import com.amplayer.navidrome.core.designsystem.theme.AmTheme
+import com.amplayer.navidrome.core.designsystem.theme.tabularNumbers
+import com.amplayer.navidrome.core.liquidglass.components.liquidInteractiveGlass
+import com.amplayer.navidrome.core.liquidmenu.liquidMenuTrigger
+import com.amplayer.navidrome.core.miniplayer.LocalMiniPlayerContentRevealProvider
+import com.amplayer.navidrome.core.model.Song
+import com.amplayer.navidrome.core.playback.PlaybackUiState
+import com.amplayer.navidrome.ui.PlayerSheetMotionMath
+import com.kyant.capsule.ContinuousRoundedRectangle
+import kotlin.math.roundToLong
+import kotlinx.coroutines.flow.StateFlow
+
+/**
+ * Reference-stable Compose wrapper around the high-frequency playback position stream so
+ * intermediate Now Playing composables remain skippable and only the scrubber / timestamp leaf
+ * subscribes to position ticks.
+ */
+@Immutable
+data class PlaybackPositionSource(
+    val positionMsFlow: StateFlow<Long>,
+)
+
+@Immutable
+internal data class DisplayedTimeSeconds(
+    val elapsedSeconds: Long,
+    val remainingSeconds: Long,
+)
+
+internal fun computeScrubberFraction(
+    durationMs: Long,
+    positionMs: Long,
+    isScrubbing: Boolean,
+    scrubFraction: Float,
+): Float {
+    if (isScrubbing) {
+        return if (scrubFraction.isFinite()) scrubFraction.coerceIn(0f, 1f) else 0f
+    }
+    if (durationMs <= 0L) return 0f
+    return (positionMs.coerceAtLeast(0L).toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+}
+
+internal fun computeDisplayedTimeSeconds(
+    durationMs: Long,
+    positionMs: Long,
+    isScrubbing: Boolean,
+    scrubFraction: Float,
+): DisplayedTimeSeconds {
+    val safeDurationMs = durationMs.coerceAtLeast(0L)
+    val displayedPositionMs = if (isScrubbing && safeDurationMs > 0L) {
+        val safeFraction = if (scrubFraction.isFinite()) scrubFraction.coerceIn(0f, 1f) else 0f
+        (safeFraction * safeDurationMs).roundToLong()
+    } else {
+        positionMs.coerceAtLeast(0L)
+    }
+    val remainingMs = (safeDurationMs - displayedPositionMs).coerceAtLeast(0L)
+    return DisplayedTimeSeconds(
+        elapsedSeconds = displayedPositionMs / 1_000L,
+        remainingSeconds = remainingMs / 1_000L,
+    )
+}
+
+/**
+ * Calibrated vertical spacing metrics for the persistent portrait playback console + bottom dock.
+ * Shared across Controls, Lyrics, and Queue so sub-view switches exhibit zero vertical jump while
+ * compact devices gracefully compress spacing without clipping.
+ */
+@Immutable
+internal data class NowPlayingConsoleMetrics(
+    val progressToTransportGap: Dp,
+    val transportToVolumeGap: Dp,
+    val volumeToDockGap: Dp,
+    val dockBottomPadding: Dp,
+    val reservedHeight: Dp,
+    val trackInfoBottomGap: Dp,
+) {
+    companion object {
+        val Standard = NowPlayingConsoleMetrics(
+            progressToTransportGap = 24.dp,
+            transportToVolumeGap = 32.dp,
+            volumeToDockGap = 8.dp,
+            dockBottomPadding = 8.dp,
+            reservedHeight = 258.dp,
+            trackInfoBottomGap = 24.dp,
+        )
+
+        val Compact = NowPlayingConsoleMetrics(
+            progressToTransportGap = 12.dp,
+            transportToVolumeGap = 16.dp,
+            volumeToDockGap = 4.dp,
+            dockBottomPadding = 4.dp,
+            reservedHeight = 222.dp,
+            trackInfoBottomGap = 14.dp,
+        )
+
+        val Wide = NowPlayingConsoleMetrics(
+            progressToTransportGap = 14.dp,
+            transportToVolumeGap = 16.dp,
+            volumeToDockGap = 0.dp,
+            dockBottomPadding = 0.dp,
+            reservedHeight = 172.dp,
+            trackInfoBottomGap = 12.dp,
+        )
+
+        /**
+         * Computes portrait console metrics from available stage height (excluding status/nav bars
+         * and the top drag handle). Standard phones (`>= 680dp`) receive full Apple Music spacing;
+         * shorter displays smoothly scale down to avoid artwork/controls clipping.
+         */
+        fun forPortraitStageHeight(stageHeight: Dp): NowPlayingConsoleMetrics {
+            val t = ((stageHeight.value - 580f) / (690f - 580f)).coerceIn(0f, 1f)
+            val progressToTransport = lerp(Compact.progressToTransportGap.value, Standard.progressToTransportGap.value, t)
+            val transportToVolume = lerp(Compact.transportToVolumeGap.value, Standard.transportToVolumeGap.value, t)
+            val volumeToDock = lerp(Compact.volumeToDockGap.value, Standard.volumeToDockGap.value, t)
+            val dockBottom = lerp(Compact.dockBottomPadding.value, Standard.dockBottomPadding.value, t)
+            val trackInfoBottom = lerp(Compact.trackInfoBottomGap.value, Standard.trackInfoBottomGap.value, t)
+            // Exact sum of mounted console heights:
+            // Progress (26 + 20 = 46) + gap + Transport (68) + gap + Volume (28) + gap + Dock (44 + dockBottom)
+            val totalHeight = 46f + progressToTransport + 68f + transportToVolume + 28f + volumeToDock + 44f + dockBottom
+            return NowPlayingConsoleMetrics(
+                progressToTransportGap = progressToTransport.dp,
+                transportToVolumeGap = transportToVolume.dp,
+                volumeToDockGap = volumeToDock.dp,
+                dockBottomPadding = dockBottom.dp,
+                reservedHeight = totalHeight.dp,
+                trackInfoBottomGap = trackInfoBottom.dp,
+            )
+        }
+    }
+}
+
+internal fun computeRevealStage1(reveal: Float): Float =
+    ((reveal.coerceIn(0f, 1f) - 0.0f) / 0.78f).coerceIn(0f, 1f)
+
+internal fun computeRevealStage2(reveal: Float): Float =
+    ((reveal.coerceIn(0f, 1f) - 0.14f) / 0.86f).coerceIn(0f, 1f)
+
+/**
+ * Computes the untransformed steady-state bounds of [targetCoords] in root coordinates even while
+ * the ancestor `PlayerSheetOverlay` container is translating/scaling (`expandProgress < 1f`).
+ * This eliminates first-expand hero cover target mismatch and completion flash.
+ */
+internal fun computeSteadyStateBoundsInRoot(
+    targetCoords: LayoutCoordinates,
+    containerRootCoords: LayoutCoordinates?,
+    expandProgress: Float,
+): Rect? {
+    if (!targetCoords.isAttached || targetCoords.size.width <= 0 || targetCoords.size.height <= 0) {
+        return null
+    }
+    if (expandProgress >= 0.999f) {
+        return targetCoords.boundsInRoot()
+    }
+    val root = containerRootCoords?.takeIf { it.isAttached }
+    if (root != null) {
+        val localRect = root.localBoundingBoxOf(targetCoords, clipBounds = false)
+        if (localRect.width > 0f && localRect.height > 0f) {
+            // root's parent is the animated graphicsLayer Box in PlayerSheetOverlay;
+            // its grandparent is the untransformed overlay BoxWithConstraints root.
+            val overlayRoot = root.parentLayoutCoordinates?.parentLayoutCoordinates
+            val overlayOrigin = if (overlayRoot != null && overlayRoot.isAttached) {
+                overlayRoot.positionInRoot()
+            } else {
+                Offset.Zero
+            }
+            return localRect.translate(overlayOrigin)
+        }
+    }
+    return if (expandProgress >= PlayerSheetMotionMath.HERO_ARTWORK_REVEAL_PROGRESS) {
+        targetCoords.boundsInRoot()
+    } else {
+        null
+    }
+}
+
+/**
+ * Primary MeiloX-calibrated Now Playing artwork + fading-edge marquee metadata + elastic
+ * flat-clipped progress & volume sliders + morphing transport controls (`M4.2`–`M4.6`).
+ */
+@Composable
+internal fun NowPlayingControlsView(
+    currentSong: Song?,
+    playbackState: PlaybackUiState,
+    mediaInfo: PlayerMediaInfo,
+    shadowColor: Color,
+    expandProgress: () -> Float,
+    positionSource: PlaybackPositionSource?,
+    volumeLevel: Float,
+    onSeekTo: (Long) -> Unit,
+    onScrubInteraction: () -> Unit = {},
+    onVolumeChange: (Float) -> Unit,
+    onQualityBadgeClick: () -> Unit,
+    onTogglePlayPause: () -> Unit,
+    onSkipPrevious: () -> Unit,
+    onSkipNext: () -> Unit,
+    onToggleFavoriteCurrent: () -> Unit,
+    onOpenMoreMenu: (Rect, String) -> Unit,
+    onArtistClick: () -> Unit,
+    compactSpacing: Boolean,
+    showEmbeddedPlaybackConsole: Boolean = true,
+    consoleMetrics: NowPlayingConsoleMetrics = if (compactSpacing) {
+        NowPlayingConsoleMetrics.Wide
+    } else {
+        NowPlayingConsoleMetrics.Standard
+    },
+    moreMenuAnchorId: String = "now_playing_more_portrait",
+    onOpenGoToMenu: ((Rect, String) -> Unit)? = null,
+    goToMenuAnchorId: String = NOW_PLAYING_CONTROLS_GOTO_ANCHOR_ID,
+    onHeroArtworkBoundsChanged: ((Rect) -> Unit)? = null,
+    rootCoordinatesProvider: (() -> LayoutCoordinates?)? = null,
+    onGoToAnchorBoundsChanged: ((Rect) -> Unit)? = null,
+    hideArtworkForSubViewMorph: Boolean = false,
+    modifier: Modifier = Modifier,
+) {
+    val revealProvider = LocalMiniPlayerContentRevealProvider.current
+
+    Column(
+        modifier = modifier,
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Spacer(modifier = Modifier.height(if (compactSpacing) 4.dp else 10.dp))
+
+        BoxWithConstraints(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth(),
+            contentAlignment = if (compactSpacing) Alignment.Center else Alignment.TopCenter,
+        ) {
+            val widthCap = if (compactSpacing) {
+                minOf(maxWidth * 0.78f, 340.dp)
+            } else {
+                minOf(maxWidth, 420.dp)
+            }
+            val artworkSide = minOf(widthCap, maxHeight).coerceAtLeast(120.dp)
+            val verticalSlack = (maxHeight - artworkSide).coerceAtLeast(0.dp)
+            // Anchor portrait artwork near the top handle (~20dp total top gap) so generous
+            // breathing room (~46dp) opens cleanly between artwork bottom and title row.
+            val topOffset = if (compactSpacing) {
+                0.dp
+            } else {
+                (verticalSlack * 0.18f).coerceAtMost(20.dp)
+            }
+
+            AmNowPlayingArtwork(
+                coverRequest = currentSong?.coverArtId?.let {
+                    SubsonicCoverRequest(currentSong.serverId, it, CoverArtTier.DETAIL_640)
+                },
+                contentDescription = currentSong?.title,
+                isPlaying = playbackState.isPlaying,
+                shadowColor = shadowColor,
+                expandProgress = expandProgress,
+                artworkFrameAlpha = {
+                    // Overlap handoff strictly on the clipped artwork frame (NOT on the outer ambient
+                    // shadow container) so the diffuse shadow ramps smoothly across expand [0.45..0.95]
+                    // while the cover itself reveals underneath the shared morph layer at p >= 0.990f.
+                    if (
+                        PlayerSheetMotionMath.isHeroArtworkVisible(
+                            progress = expandProgress(),
+                            hideForSubViewMorph = hideArtworkForSubViewMorph,
+                        )
+                    ) {
+                        1f
+                    } else {
+                        0f
+                    }
+                },
+                modifier = Modifier
+                    .padding(top = topOffset)
+                    .size(artworkSide)
+                    .onGloballyPositioned { coords ->
+                        val steadyRect = computeSteadyStateBoundsInRoot(
+                            targetCoords = coords,
+                            containerRootCoords = rootCoordinatesProvider?.invoke(),
+                            expandProgress = expandProgress(),
+                        )
+                        if (steadyRect != null) {
+                            onHeroArtworkBoundsChanged?.invoke(steadyRect)
+                        }
+                    }
+                    .testTag("now_playing_artwork"),
+            )
+        }
+
+        Spacer(modifier = Modifier.height(if (compactSpacing) 10.dp else 12.dp))
+
+        if (showEmbeddedPlaybackConsole) {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(consoleMetrics.trackInfoBottomGap),
+            ) {
+                NowPlayingTrackInfoRow(
+                    currentSong = currentSong,
+                    isStarred = playbackState.isCurrentSongStarred,
+                    onToggleFavoriteCurrent = onToggleFavoriteCurrent,
+                    onOpenMoreMenu = onOpenMoreMenu,
+                    moreMenuAnchorId = moreMenuAnchorId,
+                    onOpenGoToMenu = onOpenGoToMenu,
+                    goToMenuAnchorId = goToMenuAnchorId,
+                    onArtistClick = onArtistClick,
+                    onGoToAnchorBoundsChanged = onGoToAnchorBoundsChanged,
+                    modifier = Modifier.graphicsLayer {
+                        val t1 = computeRevealStage1(revealProvider())
+                        alpha = PlayerSheetMotionMath.smoothstep(t1)
+                        translationY = (1f - PlayerSheetMotionMath.easeOutCubic(t1)) * 14.dp.toPx()
+                    },
+                )
+
+                NowPlayingPlaybackConsole(
+                    currentSong = currentSong,
+                    playbackState = playbackState,
+                    mediaInfo = mediaInfo,
+                    positionSource = positionSource,
+                    volumeLevel = volumeLevel,
+                    onSeekTo = onSeekTo,
+                    onScrubInteraction = onScrubInteraction,
+                    onVolumeChange = onVolumeChange,
+                    onQualityBadgeClick = onQualityBadgeClick,
+                    onTogglePlayPause = onTogglePlayPause,
+                    onSkipPrevious = onSkipPrevious,
+                    onSkipNext = onSkipNext,
+                    metrics = consoleMetrics,
+                    testTagPrefix = "now_playing",
+                    modifier = Modifier.graphicsLayer {
+                        val t2 = computeRevealStage2(revealProvider())
+                        alpha = PlayerSheetMotionMath.smoothstep(t2)
+                        translationY = (1f - PlayerSheetMotionMath.easeOutCubic(t2)) * 20.dp.toPx()
+                    },
+                )
+            }
+        } else {
+            NowPlayingTrackInfoRow(
+                currentSong = currentSong,
+                isStarred = playbackState.isCurrentSongStarred,
+                onToggleFavoriteCurrent = onToggleFavoriteCurrent,
+                onOpenMoreMenu = onOpenMoreMenu,
+                moreMenuAnchorId = moreMenuAnchorId,
+                onOpenGoToMenu = onOpenGoToMenu,
+                goToMenuAnchorId = goToMenuAnchorId,
+                onArtistClick = onArtistClick,
+                onGoToAnchorBoundsChanged = onGoToAnchorBoundsChanged,
+                modifier = Modifier
+                    .padding(bottom = consoleMetrics.trackInfoBottomGap)
+                    .graphicsLayer {
+                        val t1 = computeRevealStage1(revealProvider())
+                        alpha = PlayerSheetMotionMath.smoothstep(t1)
+                        translationY = (1f - PlayerSheetMotionMath.easeOutCubic(t1)) * 14.dp.toPx()
+                    },
+            )
+        }
+    }
+}
+
+@Composable
+private fun NowPlayingTrackInfoRow(
+    currentSong: Song?,
+    isStarred: Boolean,
+    onToggleFavoriteCurrent: () -> Unit,
+    onOpenMoreMenu: (Rect, String) -> Unit,
+    moreMenuAnchorId: String,
+    onOpenGoToMenu: ((Rect, String) -> Unit)?,
+    goToMenuAnchorId: String,
+    onArtistClick: () -> Unit,
+    onGoToAnchorBoundsChanged: ((Rect) -> Unit)?,
+    modifier: Modifier = Modifier,
+) {
+    val haptics = rememberAmHaptics()
+    val favoriteScale = rememberFavoritePopScale(
+        isFavorite = isStarred,
+        trackKey = currentSong?.id,
+    )
+    val hasGoToTargets = remember(currentSong) {
+        resolveGoToTargets(currentSong).hasAnyTarget
+    }
+
+    Row(
+        modifier = modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        // Unified press+slide & quick-tap Liquid Menu trigger covering both song title and artist
+        // name with borderless text-only press feedback (no capsule bloom or halo).
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .onGloballyPositioned { coords ->
+                    if (coords.isAttached && coords.size.width > 0 && coords.size.height > 0) {
+                        onGoToAnchorBoundsChanged?.invoke(coords.boundsInRoot())
+                    }
+                }
+                .semantics {
+                    role = Role.Button
+                    contentDescription = "前往专辑或艺人"
+                }
+                .liquidMenuTrigger(
+                    enabled = hasGoToTargets,
+                    isInScrollableContainer = false,
+                    drawBuiltInBloom = false,
+                    bloomLiftScale = NOW_PLAYING_GOTO_TEXT_PRESSED_SCALE,
+                    pressedAlpha = NOW_PLAYING_GOTO_TEXT_PRESSED_ALPHA,
+                    pressTransformOrigin = TransformOrigin(0f, 0.5f),
+                    anchorId = goToMenuAnchorId,
+                    onOpen = { bounds ->
+                        if (onOpenGoToMenu != null) {
+                            onOpenGoToMenu(bounds, goToMenuAnchorId)
+                        } else {
+                            onArtistClick()
+                        }
+                    },
+                ),
+        ) {
+            AmFadingMarqueeText(
+                text = currentSong?.title ?: "未在播放",
+                style = AmTheme.typography.title2.copy(
+                    fontSize = 21.sp,
+                    fontWeight = FontWeight.Bold,
+                ),
+                color = Color.White,
+                edgeFadeWidth = 18.dp,
+                modifier = Modifier.testTag("now_playing_title"),
+            )
+            Spacer(modifier = Modifier.height(2.dp))
+            AmFadingMarqueeText(
+                text = currentSong?.displayArtist ?: "从资料库选择一首歌曲",
+                style = AmTheme.typography.body.copy(fontSize = 17.sp),
+                color = Color.White.copy(alpha = 0.68f),
+                edgeFadeWidth = 18.dp,
+                modifier = Modifier.testTag("now_playing_artist"),
+            )
+        }
+
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(NOW_PLAYING_CIRCLE_BUTTON_GAP),
+        ) {
+            CircularArtworkPillButton(
+                icon = if (isStarred) NowPlayingIcons.StarFilled else NowPlayingIcons.StarOutline,
+                contentDescription = if (isStarred) "取消收藏" else "喜爱",
+                tint = if (isStarred) Color.White else Color.White.copy(alpha = 0.92f),
+                activeBg = isStarred,
+                extraScaleProvider = favoriteScale,
+                testTag = "now_playing_favorite",
+                onClick = {
+                    haptics.tick()
+                    onToggleFavoriteCurrent()
+                },
+            )
+
+            CircularArtworkMenuTriggerButton(
+                contentDescription = "更多操作",
+                testTag = "now_playing_more",
+                anchorId = moreMenuAnchorId,
+                enabled = currentSong != null,
+                onOpenMenu = onOpenMoreMenu,
+            )
+        }
+    }
+}
+
+/**
+ * Unified playback console shared across portrait Controls / Lyrics / Queue sub-views and
+ * wide-layout left pane: progress scrubber, transport controls, and system volume slider with
+ * identical spacing and icon geometry across all states.
+ */
+@Composable
+internal fun NowPlayingPlaybackConsole(
+    currentSong: Song?,
+    playbackState: PlaybackUiState,
+    mediaInfo: PlayerMediaInfo,
+    positionSource: PlaybackPositionSource?,
+    volumeLevel: Float,
+    onSeekTo: (Long) -> Unit,
+    onScrubInteraction: () -> Unit = {},
+    onVolumeChange: (Float) -> Unit,
+    onQualityBadgeClick: () -> Unit,
+    onTogglePlayPause: () -> Unit,
+    onSkipPrevious: () -> Unit,
+    onSkipNext: () -> Unit,
+    modifier: Modifier = Modifier,
+    metrics: NowPlayingConsoleMetrics = NowPlayingConsoleMetrics.Standard,
+    testTagPrefix: String = "now_playing",
+) {
+    Column(
+        modifier = modifier.fillMaxWidth(),
+    ) {
+        NowPlayingProgressSection(
+            currentSong = currentSong,
+            playbackState = playbackState,
+            mediaInfo = mediaInfo,
+            positionSource = positionSource,
+            onSeekTo = onSeekTo,
+            onScrubInteraction = onScrubInteraction,
+            onQualityBadgeClick = onQualityBadgeClick,
+            testTagPrefix = testTagPrefix,
+        )
+
+        Spacer(modifier = Modifier.height(metrics.progressToTransportGap))
+
+        NowPlayingTransportRow(
+            isPlaying = playbackState.isPlaying,
+            onSkipPrevious = onSkipPrevious,
+            onTogglePlayPause = onTogglePlayPause,
+            onSkipNext = onSkipNext,
+            testTagPrefix = testTagPrefix,
+        )
+
+        Spacer(modifier = Modifier.height(metrics.transportToVolumeGap))
+
+        NowPlayingVolumeRow(
+            volumeLevel = volumeLevel,
+            onVolumeChange = onVolumeChange,
+            testTag = "${testTagPrefix}_volume_slider",
+        )
+    }
+}
+
+/**
+ * Unified elastic volume slider row with flush-aligned compact low speaker and 3-wave high
+ * speaker matching the reference Apple Music Now Playing layout.
+ */
+@Composable
+internal fun NowPlayingVolumeRow(
+    volumeLevel: Float,
+    onVolumeChange: (Float) -> Unit,
+    modifier: Modifier = Modifier,
+    testTag: String = "now_playing_volume_slider",
+) {
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(28.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Image(
+            painter = rememberVectorPainter(NowPlayingIcons.VolumeLow),
+            contentDescription = "减小音量",
+            colorFilter = ColorFilter.tint(Color.White.copy(alpha = 0.62f)),
+            modifier = Modifier.size(width = 11.dp, height = 15.dp),
+        )
+        Spacer(modifier = Modifier.width(13.dp))
+        AmElasticSlider(
+            value = { volumeLevel },
+            onValueChange = onVolumeChange,
+            inactiveTrackHeight = 7.dp,
+            activeTrackHeight = 12.dp,
+            touchTargetHeight = 28.dp,
+            modifier = Modifier
+                .weight(1f)
+                .testTag(testTag),
+        )
+        Spacer(modifier = Modifier.width(12.dp))
+        Image(
+            painter = rememberVectorPainter(NowPlayingIcons.VolumeHigh),
+            contentDescription = "增大音量",
+            colorFilter = ColorFilter.tint(Color.White.copy(alpha = 0.72f)),
+            modifier = Modifier.size(width = 21.dp, height = 15.dp),
+        )
+    }
+}
+
+/**
+ * Reusable progress scrubber + synchronized scaling timestamps + compact lossless waveform pill,
+ * shared between Controls, Lyrics, and Queue.
+ *
+ * Isolates high-frequency `positionMs` ticks strictly to:
+ * - [AmElasticSlider]'s draw/semantics lambda (0 recompositions on ticks), and
+ * - [NowPlayingTimestampRow]'s second-quantized `derivedStateOf` leaf (at most 1 Hz recomposition
+ *   of the two tiny timestamp `Text` nodes, zero recompositions of ancestor Now Playing subtrees).
+ */
+@Composable
+internal fun NowPlayingProgressSection(
+    currentSong: Song?,
+    playbackState: PlaybackUiState,
+    mediaInfo: PlayerMediaInfo,
+    positionSource: PlaybackPositionSource?,
+    onSeekTo: (Long) -> Unit,
+    onScrubInteraction: () -> Unit = {},
+    onQualityBadgeClick: () -> Unit,
+    testTagPrefix: String,
+    modifier: Modifier = Modifier,
+) {
+    val haptics = rememberAmHaptics()
+    val durationMs = playbackState.durationMs
+    val positionMsState: State<Long> = positionSource?.positionMsFlow?.collectAsStateWithLifecycle()
+        ?: rememberUpdatedState(playbackState.positionMs)
+    val isScrubbingState = remember(currentSong?.id) { mutableStateOf(false) }
+    val scrubFractionState = remember(currentSong?.id) { mutableFloatStateOf(0f) }
+
+    var scrubberActive by remember { mutableStateOf(false) }
+    val timeScaleState = animateFloatAsState(
+        targetValue = if (scrubberActive) 1.045f else 1f,
+        animationSpec = spring(dampingRatio = 0.60f, stiffness = 220f),
+        label = "np_time_scale",
+    )
+    val timeAlphaState = animateFloatAsState(
+        targetValue = if (scrubberActive) 0.90f else 0.56f,
+        animationSpec = spring(dampingRatio = 0.60f, stiffness = 220f),
+        label = "np_time_alpha",
+    )
+    val badgeShape = remember { ContinuousRoundedRectangle(5.dp) }
+
+    Column(modifier = modifier.fillMaxWidth()) {
+        AmElasticSlider(
+            value = {
+                computeScrubberFraction(
+                    durationMs = durationMs,
+                    positionMs = positionMsState.value,
+                    isScrubbing = isScrubbingState.value,
+                    scrubFraction = scrubFractionState.floatValue,
+                )
+            },
+            onValueChange = { frac ->
+                onScrubInteraction()
+                isScrubbingState.value = true
+                scrubFractionState.floatValue = frac
+            },
+            onValueChangeFinished = { frac ->
+                onScrubInteraction()
+                isScrubbingState.value = false
+                if (durationMs > 0L) {
+                    onSeekTo((frac.coerceIn(0f, 1f) * durationMs).roundToLong())
+                }
+            },
+            enabled = durationMs > 0L,
+            inactiveTrackHeight = 7.dp,
+            activeTrackHeight = 13.dp,
+            touchTargetHeight = 26.dp,
+            onActiveStateChanged = { active ->
+                scrubberActive = active
+                if (!active) {
+                    isScrubbingState.value = false
+                }
+            },
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("${testTagPrefix}_scrubber"),
+        )
+
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(20.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            NowPlayingTimestampRow(
+                durationMs = durationMs,
+                positionMsState = positionMsState,
+                isScrubbingState = isScrubbingState,
+                scrubFractionState = scrubFractionState,
+                timeScale = { timeScaleState.value },
+                timeAlpha = { timeAlphaState.value },
+                testTagPrefix = testTagPrefix,
+            )
+
+            if (currentSong != null) {
+                val badgeLabel = remember(mediaInfo.isAtmos, mediaInfo.badgeLabel) {
+                    buildQualityBadgeLabel(mediaInfo)
+                }
+                val badgeTint = Color.White.copy(alpha = 0.78f)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth(0.64f)
+                        .wrapContentWidth()
+                        .height(20.dp)
+                        .testTag("${testTagPrefix}_quality_badge")
+                        .liquidInteractiveGlass(
+                            onClick = {
+                                haptics.tick()
+                                onQualityBadgeClick()
+                            },
+                            shape = badgeShape,
+                            allowVerticalScrollYield = false,
+                            role = Role.Button,
+                            highlightColor = Color.White,
+                            isLightSurface = false,
+                        )
+                        .clip(badgeShape)
+                        .background(Color.White.copy(alpha = 0.13f), badgeShape)
+                        .padding(horizontal = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    if (mediaInfo.isAtmos) {
+                        Image(
+                            painter = rememberVectorPainter(NowPlayingIcons.DolbyDoubleD),
+                            contentDescription = null,
+                            colorFilter = ColorFilter.tint(badgeTint),
+                            modifier = Modifier.size(width = 12.65.dp, height = 9.dp),
+                        )
+                    }
+                    Text(
+                        text = badgeLabel,
+                        style = AmTheme.typography.badgeMicro.copy(
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            lineHeight = 13.sp,
+                        ),
+                        color = badgeTint,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun NowPlayingTimestampRow(
+    durationMs: Long,
+    positionMsState: State<Long>,
+    isScrubbingState: State<Boolean>,
+    scrubFractionState: State<Float>,
+    timeScale: () -> Float,
+    timeAlpha: () -> Float,
+    testTagPrefix: String,
+) {
+    val displayedSeconds by remember(durationMs, positionMsState, isScrubbingState, scrubFractionState) {
+        derivedStateOf {
+            computeDisplayedTimeSeconds(
+                durationMs = durationMs,
+                positionMs = positionMsState.value,
+                isScrubbing = isScrubbingState.value,
+                scrubFraction = scrubFractionState.value,
+            )
+        }
+    }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .graphicsLayer {
+                val scale = timeScale()
+                scaleX = scale
+                scaleY = scale
+                alpha = timeAlpha()
+            },
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = formatPlayerTime(displayedSeconds.elapsedSeconds * 1_000L),
+            style = AmTheme.typography.caption1.tabularNumbers.copy(
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.SemiBold,
+            ),
+            color = Color.White,
+            modifier = Modifier.testTag("${testTagPrefix}_position"),
+        )
+        Text(
+            text = "-${formatPlayerTime(displayedSeconds.remainingSeconds * 1_000L)}",
+            style = AmTheme.typography.caption1.tabularNumbers.copy(
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.SemiBold,
+            ),
+            color = Color.White,
+            modifier = Modifier.testTag("${testTagPrefix}_remaining"),
+        )
+    }
+}
+
+/**
+ * Reusable transport bar with 3-triangle ribbon skip icons and reversible play/pause morph.
+ * Uses calibrated icon geometry (`42.dp` skip / `46.dp` play-pause) matching the reference
+ * double-triangle and bold pause proportions across Controls, Lyrics, and Queue.
+ */
+@Composable
+internal fun NowPlayingTransportRow(
+    isPlaying: Boolean,
+    onSkipPrevious: () -> Unit,
+    onTogglePlayPause: () -> Unit,
+    onSkipNext: () -> Unit,
+    modifier: Modifier = Modifier,
+    testTagPrefix: String = "now_playing",
+) {
+    val haptics = rememberAmHaptics()
+    var prevClicks by remember { mutableIntStateOf(0) }
+    var nextClicks by remember { mutableIntStateOf(0) }
+
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(68.dp),
+        horizontalArrangement = Arrangement.SpaceEvenly,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        TransportSpringContainer(
+            contentDescription = "上一曲",
+            testTag = "${testTagPrefix}_prev",
+            onClick = {
+                haptics.tick()
+                prevClicks += 1
+                onSkipPrevious()
+            },
+        ) {
+            AmSkipRibbonIcon(
+                forward = false,
+                triggerCount = prevClicks,
+                size = 42.dp,
+                tint = Color.White,
+                contentDescription = "上一曲",
+                triangleIcon = NowPlayingIcons.SkipTriangle,
+                spacingFraction = NowPlayingIcons.SKIP_RIBBON_SPACING_FRACTION,
+            )
+        }
+
+        TransportSpringContainer(
+            contentDescription = if (isPlaying) "暂停" else "播放",
+            testTag = "${testTagPrefix}_play_pause",
+            onClick = {
+                haptics.tick()
+                onTogglePlayPause()
+            },
+        ) {
+            AmPlayPauseMorphIcon(
+                isPlaying = isPlaying,
+                size = 46.dp,
+                tint = Color.White,
+                contentDescription = if (isPlaying) "暂停" else "播放",
+                playIcon = NowPlayingIcons.Play,
+                pauseIcon = NowPlayingIcons.Pause,
+            )
+        }
+
+        TransportSpringContainer(
+            contentDescription = "下一曲",
+            testTag = "${testTagPrefix}_next",
+            onClick = {
+                haptics.tick()
+                nextClicks += 1
+                onSkipNext()
+            },
+        ) {
+            AmSkipRibbonIcon(
+                forward = true,
+                triggerCount = nextClicks,
+                size = 42.dp,
+                tint = Color.White,
+                contentDescription = "下一曲",
+                triangleIcon = NowPlayingIcons.SkipTriangle,
+                spacingFraction = NowPlayingIcons.SKIP_RIBBON_SPACING_FRACTION,
+            )
+        }
+    }
+}
+
+@Composable
+private fun TransportSpringContainer(
+    contentDescription: String,
+    testTag: String,
+    onClick: () -> Unit,
+    content: @Composable () -> Unit,
+) {
+    Box(
+        modifier = Modifier
+            .size(68.dp)
+            .testTag(testTag)
+            .liquidInteractiveGlass(
+                onClick = onClick,
+                shape = CircleShape,
+                allowVerticalScrollYield = false,
+                role = Role.Button,
+                highlightColor = Color.White,
+                isLightSurface = false,
+                contentDescription = contentDescription,
+            )
+            .clip(CircleShape),
+        contentAlignment = Alignment.Center,
+    ) {
+        content()
+    }
+}

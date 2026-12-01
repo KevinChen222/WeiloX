@@ -1,0 +1,104 @@
+package com.amplayer.navidrome.core.playback
+
+import com.amplayer.navidrome.core.model.ReplayGainMode
+import com.amplayer.navidrome.core.model.TranscodeProfile
+import com.amplayer.navidrome.core.playback.dsp.PlaybackSpeedConfig
+import kotlinx.coroutines.flow.Flow
+
+/**
+ * Offline download audio quality mode (M6.1).
+ */
+enum class OfflineDownloadQuality {
+    /** Downloads the untouched source file via Subsonic `/rest/download`. */
+    ORIGINAL_LOSSLESS,
+
+    /** Downloads a space-saving 128 kbps Opus stream via `/rest/stream`. */
+    OPUS_SPACE_SAVER,
+}
+
+/**
+ * User-configurable audio streaming, loudness normalization, crossfade, cache,
+ * offline mode, playback speed, and status bar lyrics settings.
+ */
+data class PlaybackSettings(
+    val wifiProfile: TranscodeProfile = TranscodeProfile.WiFiDefault,
+    val cellularProfile: TranscodeProfile = TranscodeProfile.CellularDefault,
+    val replayGainMode: ReplayGainMode = ReplayGainMode.AUTO,
+    val replayGainPreAmpDb: Double = DEFAULT_PRE_AMP_DB,
+    val crossfadeDurationSec: Int = DEFAULT_CROSSFADE_DURATION_SEC,
+    val cacheSizeLimitMb: Int = DEFAULT_CACHE_SIZE_LIMIT_MB,
+    val offlineMode: Boolean = false,
+    val wifiOnlyDownloads: Boolean = true,
+    val offlineDownloadQuality: OfflineDownloadQuality = OfflineDownloadQuality.ORIGINAL_LOSSLESS,
+    val playbackSpeed: Float = PlaybackSpeedConfig.DEFAULT_SPEED,
+    val lockPitch: Boolean = true,
+    val statusBarLyricsEnabled: Boolean = false,
+) {
+    init {
+        require(replayGainPreAmpDb.isFinite() && replayGainPreAmpDb in MIN_PRE_AMP_DB..MAX_PRE_AMP_DB) {
+            "replayGainPreAmpDb must be in $MIN_PRE_AMP_DB..$MAX_PRE_AMP_DB"
+        }
+        require(crossfadeDurationSec in MIN_CROSSFADE_DURATION_SEC..MAX_CROSSFADE_DURATION_SEC) {
+            "crossfadeDurationSec must be in $MIN_CROSSFADE_DURATION_SEC..$MAX_CROSSFADE_DURATION_SEC"
+        }
+        require(cacheSizeLimitMb in MIN_CACHE_SIZE_LIMIT_MB..MAX_CACHE_SIZE_LIMIT_MB) {
+            "cacheSizeLimitMb must be in $MIN_CACHE_SIZE_LIMIT_MB..$MAX_CACHE_SIZE_LIMIT_MB"
+        }
+        require(playbackSpeed.isFinite() && playbackSpeed in PlaybackSpeedConfig.MIN_SPEED..PlaybackSpeedConfig.MAX_SPEED) {
+            "playbackSpeed must be in ${PlaybackSpeedConfig.MIN_SPEED}..${PlaybackSpeedConfig.MAX_SPEED}"
+        }
+    }
+
+    val cacheSizeLimitBytes: Long
+        get() = cacheSizeLimitMb.toLong() * 1024L * 1024L
+
+    val speedConfig: PlaybackSpeedConfig
+        get() = PlaybackSpeedConfig(speed = playbackSpeed, lockPitch = lockPitch)
+
+    companion object {
+        const val MIN_PRE_AMP_DB: Double = -12.0
+        const val MAX_PRE_AMP_DB: Double = 12.0
+        const val DEFAULT_PRE_AMP_DB: Double = 0.0
+
+        const val MIN_CROSSFADE_DURATION_SEC: Int = 0
+        const val MAX_CROSSFADE_DURATION_SEC: Int = 12
+        const val DEFAULT_CROSSFADE_DURATION_SEC: Int = 0
+
+        const val MIN_CACHE_SIZE_LIMIT_MB: Int = 0
+        const val MAX_CACHE_SIZE_LIMIT_MB: Int = 16_384
+        const val DEFAULT_CACHE_SIZE_LIMIT_MB: Int = 1024
+    }
+}
+
+/**
+ * Persistent store for [PlaybackSettings] backed by DataStore Preferences.
+ */
+interface PlaybackSettingsRepository {
+    val settings: Flow<PlaybackSettings>
+
+    suspend fun updateWifiProfile(profile: TranscodeProfile)
+
+    suspend fun updateCellularProfile(profile: TranscodeProfile)
+
+    suspend fun updateReplayGainMode(mode: ReplayGainMode)
+
+    suspend fun updateReplayGainPreAmpDb(preAmpDb: Double)
+
+    suspend fun updateCrossfadeDurationSec(seconds: Int)
+
+    suspend fun updateCacheSizeLimitMb(limitMb: Int)
+
+    suspend fun updateOfflineMode(enabled: Boolean)
+
+    suspend fun updateWifiOnlyDownloads(wifiOnly: Boolean)
+
+    suspend fun updateOfflineDownloadQuality(quality: OfflineDownloadQuality)
+
+    suspend fun updatePlaybackSpeed(speed: Float)
+
+    suspend fun updateLockPitch(lockPitch: Boolean)
+
+    suspend fun updateStatusBarLyricsEnabled(enabled: Boolean)
+
+    suspend fun updateSettings(transform: (PlaybackSettings) -> PlaybackSettings)
+}

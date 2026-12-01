@@ -1,0 +1,298 @@
+package com.amplayer.navidrome.ui
+
+import android.net.Uri
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.amplayer.navidrome.core.designsystem.theme.AmThemeMode
+import com.amplayer.navidrome.core.liquidglass.tokens.LiquidGlassTier
+import com.amplayer.navidrome.core.model.ReplayGainMode
+import com.amplayer.navidrome.core.model.TranscodeProfile
+import com.amplayer.navidrome.core.playback.PlaybackSettings
+import com.amplayer.navidrome.core.playback.PlaybackSettingsRepository
+import com.amplayer.navidrome.data.AppUiPreferencesRepository
+import com.amplayer.navidrome.data.AppUiPrefsSnapshot
+import com.amplayer.navidrome.data.CustomFontImportResult
+import com.amplayer.navidrome.data.CustomFontManager
+import com.amplayer.navidrome.data.LibraryCategoryKey
+import dagger.hilt.android.lifecycle.HiltViewModel
+import javax.inject.Inject
+import kotlinx.collections.immutable.ImmutableList
+import kotlinx.collections.immutable.ImmutableSet
+import kotlinx.collections.immutable.persistentListOf
+import kotlinx.collections.immutable.persistentSetOf
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+
+/**
+ * Dedicated domain ViewModel for appearance, custom font, blur/backdrop preferences,
+ * library category visibility, recent search history, and playback audio settings.
+ *
+ * Exposes narrow `distinctUntilChanged` slices (e.g. [customFontPath], [bottomBarBlurRadiusDp],
+ * [offlineMode]) so root and child Compose hosts only subscribe to the fields they render.
+ */
+@HiltViewModel
+class UiSettingsViewModel internal constructor(
+    private val uiPreferencesRepository: AppUiPreferencesRepository,
+    private val playbackSettingsRepository: PlaybackSettingsRepository,
+    scopeOverride: CoroutineScope?,
+    private val fontManager: CustomFontManager? = null,
+) : ViewModel() {
+
+    @Inject
+    constructor(
+        uiPreferencesRepository: AppUiPreferencesRepository,
+        playbackSettingsRepository: PlaybackSettingsRepository,
+        fontManager: CustomFontManager,
+    ) : this(
+        uiPreferencesRepository = uiPreferencesRepository,
+        playbackSettingsRepository = playbackSettingsRepository,
+        scopeOverride = null,
+        fontManager = fontManager,
+    )
+
+    private val scope: CoroutineScope = scopeOverride ?: viewModelScope
+    private val fontOperations = CustomFontOperations(scope)
+    internal val customFontOperation = fontOperations.state
+
+    val uiPrefs: StateFlow<AppUiPrefsSnapshot> = uiPreferencesRepository.preferences
+        .stateIn(
+            scope = scope,
+            started = SharingStarted.WhileSubscribed(5_000L),
+            initialValue = AppUiPrefsSnapshot(),
+        )
+
+    val themeMode: StateFlow<AmThemeMode> = uiPrefs
+        .map { snapshot ->
+            runCatching { AmThemeMode.valueOf(snapshot.themeModeName) }
+                .getOrDefault(AmThemeMode.SYSTEM)
+        }
+        .distinctUntilChanged()
+        .stateIn(
+            scope = scope,
+            started = SharingStarted.WhileSubscribed(5_000L),
+            initialValue = AmThemeMode.SYSTEM,
+        )
+
+    val glassTier: StateFlow<LiquidGlassTier> = uiPrefs
+        .map { LiquidGlassTier.ULTRA_LIQUID_GLASS }
+        .distinctUntilChanged()
+        .stateIn(
+            scope = scope,
+            started = SharingStarted.WhileSubscribed(5_000L),
+            initialValue = LiquidGlassTier.ULTRA_LIQUID_GLASS,
+        )
+
+    val customFontPath: StateFlow<String?> = uiPrefs
+        .map { it.customFontPath }
+        .distinctUntilChanged()
+        .stateIn(
+            scope = scope,
+            started = SharingStarted.WhileSubscribed(5_000L),
+            initialValue = null,
+        )
+
+    val bottomBarBlurRadiusDp: StateFlow<Float> = uiPrefs
+        .map { it.bottomBarBlurRadiusDp }
+        .distinctUntilChanged()
+        .stateIn(
+            scope = scope,
+            started = SharingStarted.WhileSubscribed(5_000L),
+            initialValue = AppUiPrefsSnapshot.DEFAULT_BOTTOM_BAR_BLUR_RADIUS_DP,
+        )
+
+    val hiddenLibraryCategories: StateFlow<ImmutableSet<LibraryCategoryKey>> = uiPrefs
+        .map { it.hiddenLibraryCategories }
+        .distinctUntilChanged()
+        .stateIn(
+            scope = scope,
+            started = SharingStarted.WhileSubscribed(5_000L),
+            initialValue = persistentSetOf(),
+        )
+
+    val recentSearches: StateFlow<ImmutableList<String>> = uiPrefs
+        .map { it.recentSearches }
+        .distinctUntilChanged()
+        .stateIn(
+            scope = scope,
+            started = SharingStarted.WhileSubscribed(5_000L),
+            initialValue = persistentListOf(),
+        )
+
+    val playbackSettings: StateFlow<PlaybackSettings> = playbackSettingsRepository.settings
+        .stateIn(
+            scope = scope,
+            started = SharingStarted.WhileSubscribed(5_000L),
+            initialValue = PlaybackSettings(),
+        )
+
+    val offlineMode: StateFlow<Boolean> = playbackSettings
+        .map { it.offlineMode }
+        .distinctUntilChanged()
+        .stateIn(
+            scope = scope,
+            started = SharingStarted.WhileSubscribed(5_000L),
+            initialValue = false,
+        )
+
+    fun setThemeMode(mode: AmThemeMode) {
+        scope.launch {
+            uiPreferencesRepository.setThemeModeName(mode.name)
+        }
+    }
+
+    @Suppress("UNUSED_PARAMETER")
+    fun setGlassTier(tier: LiquidGlassTier) {
+        scope.launch {
+            uiPreferencesRepository.setGlassTierName(AppUiPrefsSnapshot.DEFAULT_GLASS_TIER_NAME)
+        }
+    }
+
+    fun setBottomBarBlurRadiusDp(radiusDp: Float) {
+        scope.launch {
+            uiPreferencesRepository.setBottomBarBlurRadiusDp(radiusDp)
+        }
+    }
+
+    fun importCustomFont(uri: Uri) {
+        fontOperations.importFont {
+            checkNotNull(fontManager).importFont(uri) { result ->
+                uiPreferencesRepository.setCustomFont(result.filePath, result.displayName)
+            }
+        }
+    }
+
+    fun setCustomFont(path: String, displayName: String) {
+        if (path.isBlank()) {
+            clearCustomFont()
+        } else {
+            fontOperations.setFont(displayName.trim()) {
+                uiPreferencesRepository.setCustomFont(path, displayName)
+            }
+        }
+    }
+
+    fun clearCustomFont() {
+        fontOperations.reset {
+            if (fontManager == null) {
+                uiPreferencesRepository.clearCustomFont()
+            } else {
+                fontManager.clearCustomFont(uiPreferencesRepository::clearCustomFont)
+            }
+        }
+    }
+
+    fun setImageCacheLimitMb(limitMb: Int) {
+        scope.launch {
+            uiPreferencesRepository.setImageCacheLimitMb(limitMb)
+        }
+    }
+
+    fun toggleLibraryCategory(category: LibraryCategoryKey) {
+        scope.launch {
+            uiPreferencesRepository.toggleLibraryCategoryVisible(category)
+        }
+    }
+
+    fun recordRecentSearch(query: String) {
+        scope.launch {
+            uiPreferencesRepository.recordRecentSearch(query)
+        }
+    }
+
+    fun clearRecentSearches() {
+        scope.launch {
+            uiPreferencesRepository.clearRecentSearches()
+        }
+    }
+
+    fun updateWifiProfile(profile: TranscodeProfile) {
+        scope.launch { playbackSettingsRepository.updateWifiProfile(profile) }
+    }
+
+    fun updateCellularProfile(profile: TranscodeProfile) {
+        scope.launch { playbackSettingsRepository.updateCellularProfile(profile) }
+    }
+
+    fun updateReplayGainMode(mode: ReplayGainMode) {
+        scope.launch { playbackSettingsRepository.updateReplayGainMode(mode) }
+    }
+
+    fun updateReplayGainPreAmpDb(preAmpDb: Double) {
+        scope.launch { playbackSettingsRepository.updateReplayGainPreAmpDb(preAmpDb) }
+    }
+
+    fun updateCrossfadeDurationSec(seconds: Int) {
+        scope.launch { playbackSettingsRepository.updateCrossfadeDurationSec(seconds) }
+    }
+}
+
+internal enum class CustomFontOperation { IMPORT, RESET }
+
+internal data class CustomFontFeedback(val text: String, val isError: Boolean = false)
+
+internal data class CustomFontOperationState(
+    val busy: CustomFontOperation? = null,
+    val feedback: CustomFontFeedback? = null,
+)
+
+internal class CustomFontOperations(private val scope: CoroutineScope) {
+    private val mutableState = MutableStateFlow(CustomFontOperationState())
+    val state = mutableState.asStateFlow()
+
+    fun importFont(performImport: suspend () -> CustomFontImportResult) = start(CustomFontOperation.IMPORT) {
+        when (val result = performImport()) {
+            is CustomFontImportResult.Failure -> CustomFontFeedback(result.message, isError = true)
+            is CustomFontImportResult.Success -> importedFeedback(result.displayName)
+        }
+    }
+
+    fun setFont(displayName: String, saveFont: suspend () -> Unit) = start(CustomFontOperation.IMPORT) {
+        saveFont()
+        importedFeedback(displayName)
+    }
+
+    fun reset(clearFont: suspend () -> Unit) = start(CustomFontOperation.RESET) {
+        clearFont()
+        CustomFontFeedback("已恢复系统默认字体")
+    }
+
+    private fun importedFeedback(displayName: String) = CustomFontFeedback(
+        if (displayName.isBlank()) "已应用自定义字体" else "已应用字体：$displayName",
+    )
+
+    private fun start(operation: CustomFontOperation, run: suspend () -> CustomFontFeedback) {
+        val previous = state.value
+        val inProgress = CustomFontOperationState(busy = operation)
+        if (previous.busy != null || !mutableState.compareAndSet(previous, inProgress)) return
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            var feedback: CustomFontFeedback? = null
+            try {
+                currentCoroutineContext().ensureActive()
+                feedback = run()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                feedback = CustomFontFeedback(
+                    text = when (operation) {
+                        CustomFontOperation.IMPORT -> "无法应用字体，请重试"
+                        CustomFontOperation.RESET -> "无法恢复默认字体，请重试"
+                    },
+                    isError = true,
+                )
+            } finally {
+                mutableState.value = CustomFontOperationState(feedback = feedback)
+            }
+        }
+    }
+}

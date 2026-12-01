@@ -1,0 +1,520 @@
+package com.amplayer.navidrome.core.liquidglass.components
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.isSpecified
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.util.lerp
+import com.amplayer.navidrome.core.liquidglass.optics.LiquidBackdrop
+import com.amplayer.navidrome.core.liquidglass.optics.LiquidBackdropEffects
+import com.amplayer.navidrome.core.liquidglass.optics.LiquidBackdropHighlight
+import com.amplayer.navidrome.core.liquidglass.optics.LiquidBackdropShadow
+import com.amplayer.navidrome.core.liquidglass.optics.LocalLiquidBackdrop
+import com.amplayer.navidrome.core.liquidglass.optics.isLiquidGlassLensSupportedShape
+import com.amplayer.navidrome.core.liquidglass.optics.liquidBackdropSurface
+import com.amplayer.navidrome.core.liquidglass.physics.LiquidButtonState
+import com.amplayer.navidrome.core.liquidglass.physics.drawDualContrastGlassContour
+import com.amplayer.navidrome.core.liquidglass.physics.drawLiquidInteractiveHighlight
+import com.amplayer.navidrome.core.liquidglass.physics.liquidButtonGesture
+import com.amplayer.navidrome.core.liquidglass.physics.rememberLiquidButtonState
+import com.amplayer.navidrome.core.liquidglass.physics.rememberReducedMotion
+import com.amplayer.navidrome.core.liquidglass.tokens.DynamicGlassTint
+import com.amplayer.navidrome.core.liquidglass.tokens.GlassSurfaceRole
+import com.amplayer.navidrome.core.liquidglass.tokens.LiquidGlassPalette
+import com.amplayer.navidrome.core.liquidglass.tokens.LiquidGlassTier
+import com.amplayer.navidrome.core.liquidglass.tokens.LocalLiquidGlassEnvironment
+import com.amplayer.navidrome.core.liquidglass.tokens.LocalLiquidGlassPalette
+import com.amplayer.navidrome.core.liquidglass.tokens.LocalLiquidGlassTier
+import com.amplayer.navidrome.core.liquidglass.tuning.LocalLiquidGlassTuning
+import com.kyant.capsule.ContinuousCapsule
+import kotlin.math.atan2
+import kotlin.math.hypot
+
+/**
+ * Optical surface recipes for [LiquidGlassButton] and [LiquidGlassCircleButton], each calibrated
+ * with dual-contrast edge definition so the glass contour & foreground remain crisp across both
+ * bright white and pitch-black backdrops.
+ */
+enum class LiquidGlassStyle {
+    /** Clear adaptive Liquid Glass: high backdrop color clarity + crisp edge refraction. */
+    CLEAR,
+    /** Luminous frosted-white primary CTA glass (e.g. Album Detail Play pill) with dark ink. */
+    PROMINENT_LIGHT,
+    /** Brand-tinted Liquid Glass pill with translucent hue refraction. */
+    PROMINENT_TINTED,
+    /** Translucent luminous glass over rich artwork (e.g. `<`, `•••`, `⇄`, `+`, Now Playing pills). */
+    ON_ARTWORK,
+}
+
+/**
+ * Interactive Liquid Glass pill/rounded button built on [Modifier.liquidBackdropSurface] and
+ * [LiquidButtonState]:
+ * - Live background sampling + optical edge lens refraction on API 33+ (with translucent fallback
+ *   on API 29-32 or when no [LiquidBackdrop] is attached).
+ * - Zero-lag fingertip radial highlight compensated for button shift & stretch.
+ * - Directional glass silhouette elongation + damped body shift + soft spring rebound.
+ * - Crisp foreground slot with `<= 0.24x` parallax offset and zero anisotropic text distortion.
+ * - Seamless vertical scroll coexistence inside `LazyColumn` and guaranteed single-fire `onClick`.
+ */
+@Composable
+fun LiquidGlassButton(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    shape: Shape = ContinuousCapsule,
+    style: LiquidGlassStyle = LiquidGlassStyle.CLEAR,
+    tintColor: Color = Color.Unspecified,
+    backdrop: LiquidBackdrop? = LocalLiquidBackdrop.current,
+    glassTier: LiquidGlassTier = LocalLiquidGlassTier.current,
+    blurRadius: Dp = LocalLiquidGlassTuning.current.optics.buttonDefault.blurRadius,
+    refractionHeight: Dp = LocalLiquidGlassTuning.current.optics.buttonDefault.refractionHeight,
+    refractionAmount: Dp = LocalLiquidGlassTuning.current.optics.buttonDefault.refractionAmount,
+    allowVerticalScrollYield: Boolean = true,
+    role: Role = Role.Button,
+    contentDescription: String? = null,
+    contentPadding: PaddingValues = PaddingValues(horizontal = 20.dp, vertical = 4.dp),
+    minHeight: Dp = 48.dp,
+    state: LiquidButtonState = rememberLiquidButtonState(),
+    content: @Composable RowScope.() -> Unit,
+) {
+    LiquidGlassButtonScaffold(
+        onClick = onClick,
+        containerModifier = modifier.defaultMinSize(minHeight = minHeight),
+        enabled = enabled,
+        shape = shape,
+        style = style,
+        tintColor = tintColor,
+        backdrop = backdrop,
+        glassTier = glassTier,
+        blurRadius = blurRadius,
+        refractionHeight = refractionHeight,
+        refractionAmount = refractionAmount,
+        allowVerticalScrollYield = allowVerticalScrollYield,
+        role = role,
+        contentDescription = contentDescription,
+        state = state,
+    ) { foregroundModifier ->
+        Row(
+            modifier = foregroundModifier.padding(contentPadding),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center,
+            content = content,
+        )
+    }
+}
+
+/**
+ * Interactive circular Liquid Glass icon button (48dp default; ideal for `<`, `•••`, `⇄`, `+`,
+ * Search, and Now Playing circular controls).
+ *
+ * Visual fill, refraction, and dual-contrast specular border are rendered inside the deformed
+ * glass layer (`layerBlock`). Do not attach `.border(...)` or `.background(...)` to [modifier],
+ * as [modifier] sits on the stationary outer hit-test container.
+ */
+@Composable
+fun LiquidGlassCircleButton(
+    onClick: () -> Unit,
+    contentDescription: String,
+    modifier: Modifier = Modifier,
+    size: Dp = 48.dp,
+    enabled: Boolean = true,
+    style: LiquidGlassStyle = LiquidGlassStyle.ON_ARTWORK,
+    tintColor: Color = Color.Unspecified,
+    backdrop: LiquidBackdrop? = LocalLiquidBackdrop.current,
+    glassTier: LiquidGlassTier = LocalLiquidGlassTier.current,
+    blurRadius: Dp = LocalLiquidGlassTuning.current.optics.circleButtonDefault.blurRadius,
+    refractionHeight: Dp = LocalLiquidGlassTuning.current.optics.circleButtonDefault.refractionHeight,
+    refractionAmount: Dp = LocalLiquidGlassTuning.current.optics.circleButtonDefault.refractionAmount,
+    allowVerticalScrollYield: Boolean = true,
+    role: Role = Role.Button,
+    state: LiquidButtonState = rememberLiquidButtonState(),
+    content: @Composable BoxScope.() -> Unit,
+) {
+    LiquidGlassButtonScaffold(
+        onClick = onClick,
+        containerModifier = modifier.size(size),
+        enabled = enabled,
+        shape = CircleShape,
+        style = style,
+        tintColor = tintColor,
+        backdrop = backdrop,
+        glassTier = glassTier,
+        blurRadius = blurRadius,
+        refractionHeight = refractionHeight,
+        refractionAmount = refractionAmount,
+        allowVerticalScrollYield = allowVerticalScrollYield,
+        role = role,
+        contentDescription = contentDescription,
+        state = state,
+    ) { foregroundModifier ->
+        Box(
+            modifier = foregroundModifier,
+            contentAlignment = Alignment.Center,
+            content = content,
+        )
+    }
+}
+
+/**
+ * Lightweight interactive Liquid Glass physics modifier for custom existing buttons and pills
+ * (Now Playing controls, Queue mode pills, Quality badges, etc.) that adds directional stretch,
+ * damped shift, zero-lag fingertip radial specular glow, directional rim brightness, spring
+ * rebound, and scroll-safe single-fire click without requiring a structural wrapper rewrite.
+ */
+@Composable
+fun Modifier.liquidInteractiveGlass(
+    onClick: () -> Unit,
+    shape: Shape = ContinuousCapsule,
+    enabled: Boolean = true,
+    allowVerticalScrollYield: Boolean = true,
+    role: Role = Role.Button,
+    highlightColor: Color = Color.White,
+    isLightSurface: Boolean = false,
+    contentDescription: String? = null,
+    state: LiquidButtonState = rememberLiquidButtonState(),
+): Modifier {
+    val density = LocalDensity.current
+    val reducedMotion = rememberReducedMotion()
+    val highlightTuning = LocalLiquidGlassTuning.current.pressHighlight
+
+    return this
+        .liquidButtonGesture(
+            state = state,
+            enabled = enabled,
+            allowVerticalScrollYield = allowVerticalScrollYield,
+            role = role,
+            contentDescription = contentDescription,
+            onClick = onClick,
+        )
+        .graphicsLayer {
+            val def = state.currentDeformation(size, density, reducedMotion)
+            translationX = def.translationX
+            translationY = def.translationY
+            scaleX = def.scaleX
+            scaleY = def.scaleY
+            transformOrigin = TransformOrigin(def.pivotX, def.pivotY)
+        }
+        .drawWithContent {
+            drawContent()
+            val def = state.currentDeformation(size, density, reducedMotion)
+            drawLiquidInteractiveHighlight(
+                deformation = def,
+                shape = shape,
+                highlightColor = highlightColor,
+                isLightSurface = isLightSurface,
+                tuning = highlightTuning,
+            )
+        }
+}
+
+@Composable
+private fun LiquidGlassButtonScaffold(
+    onClick: () -> Unit,
+    containerModifier: Modifier,
+    enabled: Boolean,
+    shape: Shape,
+    style: LiquidGlassStyle,
+    tintColor: Color,
+    backdrop: LiquidBackdrop?,
+    glassTier: LiquidGlassTier,
+    blurRadius: Dp,
+    refractionHeight: Dp,
+    refractionAmount: Dp,
+    allowVerticalScrollYield: Boolean,
+    role: Role,
+    contentDescription: String?,
+    state: LiquidButtonState,
+    foregroundSlot: @Composable (Modifier) -> Unit,
+) {
+    val density = LocalDensity.current
+    val reducedMotion = rememberReducedMotion()
+
+    Box(
+        modifier = containerModifier.liquidButtonGesture(
+            state = state,
+            enabled = enabled,
+            allowVerticalScrollYield = allowVerticalScrollYield,
+            role = role,
+            contentDescription = contentDescription,
+            onClick = onClick,
+        ),
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            modifier = Modifier
+                .matchParentSize()
+                .liquidGlassButtonVisualLayer(
+                    state = state,
+                    shape = shape,
+                    style = style,
+                    tintColor = tintColor,
+                    backdrop = backdrop,
+                    glassTier = glassTier,
+                    blurRadius = blurRadius,
+                    refractionHeight = refractionHeight,
+                    refractionAmount = refractionAmount,
+                    enabled = enabled,
+                    reducedMotion = reducedMotion,
+                ),
+        )
+
+        val foregroundModifier = Modifier.graphicsLayer {
+            val def = state.currentDeformation(size, density, reducedMotion)
+            translationX = def.contentOffsetX
+            translationY = def.contentOffsetY
+            val subtleScale = (1f + (def.scaleX + def.scaleY - 2f) * 0.10f).coerceIn(0.985f, 1.025f)
+            scaleX = subtleScale
+            scaleY = subtleScale
+        }
+        foregroundSlot(foregroundModifier)
+    }
+}
+
+@Composable
+private fun Modifier.liquidGlassButtonVisualLayer(
+    state: LiquidButtonState,
+    shape: Shape,
+    style: LiquidGlassStyle,
+    tintColor: Color,
+    backdrop: LiquidBackdrop?,
+    glassTier: LiquidGlassTier,
+    blurRadius: Dp,
+    refractionHeight: Dp,
+    refractionAmount: Dp,
+    enabled: Boolean,
+    reducedMotion: Boolean,
+): Modifier {
+    val env = LocalLiquidGlassEnvironment.current
+    val tuning = LocalLiquidGlassTuning.current
+    val highlightTuning = tuning.pressHighlight
+    val optics = tuning.optics
+    val density = LocalDensity.current
+    val dynamicPalette = LocalLiquidGlassPalette.current
+    val isLightSurface = style == LiquidGlassStyle.PROMINENT_LIGHT
+    val disabledFactor = if (enabled) 1f else 0.55f
+
+    val liveTints = resolveDynamicButtonTints(
+        style = style,
+        tintColor = tintColor,
+        palette = dynamicPalette,
+        isDark = env.isDark,
+        disabledFactor = disabledFactor,
+        defaultBrandAccent = env.defaultBrandAccent,
+    )
+    val lensSupported = isLiquidGlassLensSupportedShape(shape)
+
+    return this.liquidBackdropSurface(
+        backdrop = backdrop,
+        shape = { shape },
+        glassTier = glassTier,
+        effects = { _ ->
+            val pressBoost = state.pressProgress.coerceIn(0f, 1.15f)
+            LiquidBackdropEffects(
+                blurRadiusPx = blurRadius.toPx(),
+                refractionHeightPx = refractionHeight.toPx() * (1f + pressBoost * optics.buttonPressRefractionHeightBoost),
+                refractionAmountPx = refractionAmount.toPx() * (1f + pressBoost * optics.buttonPressRefractionAmountBoost),
+                depthEffect = true,
+                chromaticAberration = true,
+            )
+        },
+        highlight = {
+            if (!lensSupported) {
+                null
+            } else {
+                val boost = state.pressProgress.coerceIn(0f, 1f)
+                val delta = state.dragDelta
+                val dragMag = hypot(delta.x.toDouble(), delta.y.toDouble()).toFloat()
+                val targetAngle = if (dragMag > 4f) {
+                    Math.toDegrees(atan2(delta.y.toDouble(), delta.x.toDouble())).toFloat()
+                } else {
+                    45f
+                }
+                val baseAlpha = if (isLightSurface) {
+                    highlightTuning.backdropHighlightBaseAlphaLight
+                } else {
+                    highlightTuning.backdropHighlightBaseAlphaDark
+                }
+                val peakAlpha = if (isLightSurface) {
+                    highlightTuning.backdropHighlightPeakAlphaLight
+                } else {
+                    highlightTuning.backdropHighlightPeakAlphaDark
+                }
+                val colorAlpha = if (isLightSurface) {
+                    highlightTuning.backdropHighlightColorAlphaLight
+                } else {
+                    highlightTuning.backdropHighlightColorAlphaDark
+                }
+                LiquidBackdropHighlight(
+                    width = lerp(0.65f, 1.45f, boost).dp,
+                    blurRadius = lerp(0.6f, 1.4f, boost).dp,
+                    alpha = highlightTuning.scaledAlpha(lerp(baseAlpha, peakAlpha, boost)),
+                    color = Color.White.copy(alpha = colorAlpha),
+                    angle = targetAngle,
+                    falloff = 1.15f,
+                )
+            }
+        },
+        shadow = {
+            val boost = state.pressProgress.coerceIn(0f, 1f)
+            LiquidBackdropShadow(
+                radius = lerp(8f, 14f, boost).dp,
+                color = Color.Black.copy(alpha = lerp(if (isLightSurface) 0.16f else 0.14f, 0.24f, boost)),
+                alpha = 1f,
+            )
+        },
+        layerBlock = {
+            val def = state.currentDeformation(size, density, reducedMotion)
+            translationX = def.translationX
+            translationY = def.translationY
+            scaleX = def.scaleX
+            scaleY = def.scaleY
+            transformOrigin = TransformOrigin(def.pivotX, def.pivotY)
+        },
+        onDrawSurface = {
+            if (style == LiquidGlassStyle.PROMINENT_TINTED && tintColor.isSpecified) {
+                drawRect(tintColor, blendMode = BlendMode.Hue)
+                drawRect(liveTints.primaryFill)
+            } else if (style == LiquidGlassStyle.ON_ARTWORK) {
+                if (liveTints.secondaryScrim.alpha > 0.001f) {
+                    drawRect(liveTints.secondaryScrim)
+                }
+                drawRect(liveTints.primaryFill)
+            } else {
+                drawRect(liveTints.primaryFill)
+            }
+        },
+        onDrawFront = {
+            val def = state.currentDeformation(size, density, reducedMotion)
+            drawDualContrastGlassContour(
+                shape = shape,
+                isLightSurface = isLightSurface,
+                edgeBoost = def.edgeBoost,
+                tuning = highlightTuning,
+            )
+            drawLiquidInteractiveHighlight(
+                deformation = def,
+                shape = shape,
+                highlightColor = Color.White,
+                isLightSurface = isLightSurface,
+                tuning = highlightTuning,
+            )
+        },
+        fallback = {
+            this
+                .graphicsLayer {
+                    val def = state.currentDeformation(size, density, reducedMotion)
+                    translationX = def.translationX
+                    translationY = def.translationY
+                    scaleX = def.scaleX
+                    scaleY = def.scaleY
+                    transformOrigin = TransformOrigin(def.pivotX, def.pivotY)
+                }
+                .clip(shape)
+                .drawWithContent {
+                    val def = state.currentDeformation(size, density, reducedMotion)
+                    if (liveTints.secondaryScrim.alpha > 0.001f) {
+                        drawRect(color = liveTints.secondaryScrim)
+                    }
+                    drawRect(color = liveTints.primaryFill)
+                    drawContent()
+                    drawDualContrastGlassContour(
+                        shape = shape,
+                        isLightSurface = isLightSurface,
+                        edgeBoost = def.edgeBoost,
+                        tuning = highlightTuning,
+                    )
+                    drawLiquidInteractiveHighlight(
+                        deformation = def,
+                        shape = shape,
+                        highlightColor = Color.White,
+                        isLightSurface = isLightSurface,
+                        tuning = highlightTuning,
+                    )
+                }
+        },
+    )
+}
+
+@Immutable
+data class LiquidButtonResolvedTints(
+    val primaryFill: Color,
+    val secondaryScrim: Color,
+)
+
+fun resolveDynamicButtonTints(
+    style: LiquidGlassStyle,
+    tintColor: Color,
+    palette: LiquidGlassPalette?,
+    isDark: Boolean,
+    disabledFactor: Float = 1f,
+    defaultBrandAccent: Color = Color(0xFFFA233B),
+): LiquidButtonResolvedTints {
+    val scale = disabledFactor.coerceIn(0f, 1f)
+    return when (style) {
+        LiquidGlassStyle.ON_ARTWORK -> {
+            val dynamic = DynamicGlassTint.resolve(
+                role = GlassSurfaceRole.ON_ARTWORK_BUTTON,
+                palette = palette,
+                isDarkSurface = isDark,
+            )
+            val primaryBase = if (tintColor.isSpecified) tintColor else dynamic.primaryFill
+            LiquidButtonResolvedTints(
+                primaryFill = primaryBase.copy(alpha = (primaryBase.alpha * scale).coerceIn(0f, 1f)),
+                secondaryScrim = dynamic.secondaryFill.copy(
+                    alpha = (dynamic.secondaryFill.alpha * scale).coerceIn(0f, 1f),
+                ),
+            )
+        }
+
+        LiquidGlassStyle.CLEAR -> {
+            val dynamic = DynamicGlassTint.resolve(
+                role = GlassSurfaceRole.CLEAR_CONTROL,
+                palette = palette,
+                isDarkSurface = isDark,
+            )
+            val primaryBase = if (tintColor.isSpecified) tintColor else dynamic.primaryFill
+            LiquidButtonResolvedTints(
+                primaryFill = primaryBase.copy(alpha = (primaryBase.alpha * scale).coerceIn(0f, 1f)),
+                secondaryScrim = Color.Transparent,
+            )
+        }
+
+        LiquidGlassStyle.PROMINENT_LIGHT -> {
+            val baseColor = if (tintColor.isSpecified) tintColor else Color.White
+            LiquidButtonResolvedTints(
+                primaryFill = baseColor.copy(alpha = (0.66f * scale).coerceIn(0f, 1f)),
+                secondaryScrim = Color.Transparent,
+            )
+        }
+
+        LiquidGlassStyle.PROMINENT_TINTED -> {
+            val baseColor = if (tintColor.isSpecified) tintColor else defaultBrandAccent
+            LiquidButtonResolvedTints(
+                primaryFill = baseColor.copy(alpha = (0.62f * scale).coerceIn(0f, 1f)),
+                secondaryScrim = Color.Transparent,
+            )
+        }
+    }
+}

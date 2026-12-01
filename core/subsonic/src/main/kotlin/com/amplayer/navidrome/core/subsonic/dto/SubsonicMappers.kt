@@ -1,0 +1,306 @@
+package com.amplayer.navidrome.core.subsonic.dto
+
+import com.amplayer.navidrome.core.model.Album
+import com.amplayer.navidrome.core.model.Artist
+import com.amplayer.navidrome.core.model.ArtistRef
+import com.amplayer.navidrome.core.model.Genre
+import com.amplayer.navidrome.core.model.MusicFolder
+import com.amplayer.navidrome.core.model.OpenSubsonicCapabilities
+import com.amplayer.navidrome.core.model.Playlist
+import com.amplayer.navidrome.core.model.ReplayGainInfo
+import com.amplayer.navidrome.core.model.ServerId
+import com.amplayer.navidrome.core.model.Song
+import com.amplayer.navidrome.core.subsonic.model.AlbumWithSongs
+import com.amplayer.navidrome.core.subsonic.model.ArtistWithAlbums
+import com.amplayer.navidrome.core.subsonic.model.IndexesResult
+import com.amplayer.navidrome.core.subsonic.model.MusicDirectoryIndex
+import com.amplayer.navidrome.core.subsonic.model.PingResult
+import com.amplayer.navidrome.core.subsonic.model.PlaylistWithSongs
+import com.amplayer.navidrome.core.subsonic.model.SearchResults
+import com.amplayer.navidrome.core.subsonic.model.StarredItems
+import kotlinx.collections.immutable.ImmutableList
+import kotlinx.collections.immutable.toImmutableList
+import kotlinx.collections.immutable.toImmutableMap
+import java.time.Instant
+import java.time.LocalDateTime
+import java.time.OffsetDateTime
+import java.time.ZoneOffset
+
+internal object SubsonicMappers {
+
+    fun toCapabilities(response: SubsonicResponseDto): OpenSubsonicCapabilities {
+        val extMap = LinkedHashMap<String, ImmutableList<Int>>()
+        response.openSubsonicExtensions
+            .filter { it.name.isNotBlank() }
+            .forEach { ext ->
+                extMap[ext.name] = ext.versions.sorted().toImmutableList()
+            }
+        return OpenSubsonicCapabilities(
+            isOpenSubsonic = response.openSubsonic || extMap.isNotEmpty(),
+            serverType = response.type?.takeIf { it.isNotBlank() },
+            serverVersion = response.serverVersion?.takeIf { it.isNotBlank() },
+            apiVersion = response.version.ifBlank { OpenSubsonicCapabilities.DEFAULT_SUBSONIC_API_VERSION },
+            formPostVersion = extMap[OpenSubsonicCapabilities.EXT_FORM_POST]?.maxOrNull(),
+            transcodeOffsetVersion = extMap[OpenSubsonicCapabilities.EXT_TRANSCODE_OFFSET]?.maxOrNull(),
+            songLyricsVersion = extMap[OpenSubsonicCapabilities.EXT_SONG_LYRICS]?.maxOrNull(),
+            apiKeyAuthenticationVersion = extMap[OpenSubsonicCapabilities.EXT_API_KEY_AUTH]?.maxOrNull(),
+            supportedExtensions = extMap.toImmutableMap(),
+        )
+    }
+
+    fun mergeCapabilitiesWithPing(
+        probed: OpenSubsonicCapabilities,
+        ping: PingResult,
+    ): OpenSubsonicCapabilities = probed.copy(
+        isOpenSubsonic = probed.isOpenSubsonic || ping.isOpenSubsonic,
+        serverType = ping.type ?: probed.serverType,
+        serverVersion = ping.serverVersion ?: probed.serverVersion,
+        apiVersion = ping.apiVersion.ifBlank { probed.apiVersion },
+    )
+
+    fun toPingResult(response: SubsonicResponseDto): PingResult = PingResult(
+        isOpenSubsonic = response.openSubsonic,
+        type = response.type?.takeIf { it.isNotBlank() },
+        serverVersion = response.serverVersion?.takeIf { it.isNotBlank() },
+        apiVersion = response.version.ifBlank { OpenSubsonicCapabilities.DEFAULT_SUBSONIC_API_VERSION },
+    )
+
+    fun toArtist(dto: ArtistId3Dto, serverId: ServerId): Artist? {
+        val id = dto.id.stringOrNull() ?: return null
+        val name = dto.name?.takeIf { it.isNotBlank() } ?: "Unknown Artist"
+        return Artist(
+            id = id,
+            serverId = serverId,
+            name = name,
+            sortName = dto.sortName?.takeIf { it.isNotBlank() },
+            albumCount = (dto.albumCount ?: 0).coerceAtLeast(0),
+            coverArtId = dto.coverArt.stringOrNull(),
+            artistImageUrl = dto.artistImageUrl?.takeIf { it.isNotBlank() },
+            isStarred = !dto.starred.isNullOrBlank(),
+            starredAtEpochMs = parseIsoTimestampMs(dto.starred),
+            roles = dto.roles.mapNotNull { it.trim().takeIf(String::isNotEmpty) }.toImmutableList(),
+        )
+    }
+
+    fun toArtistWithAlbums(dto: ArtistId3Dto, serverId: ServerId): ArtistWithAlbums {
+        val artist = toArtist(dto, serverId)
+            ?: throw IllegalStateException("Artist response missing required id")
+        val albums = dto.album.mapNotNull { toAlbum(it, serverId) }.toImmutableList()
+        return ArtistWithAlbums(artist = artist, albums = albums)
+    }
+
+    fun toAlbum(dto: AlbumId3Dto, serverId: ServerId): Album? {
+        val id = dto.id.stringOrNull() ?: return null
+        val title = dto.name?.takeIf { it.isNotBlank() }
+            ?: dto.title?.takeIf { it.isNotBlank() }
+            ?: "Unknown Album"
+        val artists = dto.artists.mapNotNull(::toArtistRef).toImmutableList()
+        val albumArtists = dto.albumArtists.mapNotNull(::toArtistRef).toImmutableList()
+        val displayArtist = dto.displayArtist?.takeIf { it.isNotBlank() }
+            ?: dto.artist?.takeIf { it.isNotBlank() }
+            ?: albumArtists.joinToString(", ") { it.name }.takeIf { it.isNotBlank() }
+            ?: artists.joinToString(", ") { it.name }.takeIf { it.isNotBlank() }
+            ?: "Unknown Artist"
+
+        val genres = resolveGenres(dto.genres, dto.genre)
+        val discTitles = dto.discTitles
+            .mapNotNull { entry ->
+                val disc = entry.disc?.takeIf { it >= 1 } ?: return@mapNotNull null
+                val discTitle = entry.title?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                disc to discTitle
+            }
+            .toMap()
+            .toImmutableMap()
+
+        return Album(
+            id = id,
+            serverId = serverId,
+            title = title,
+            sortName = dto.sortName?.takeIf { it.isNotBlank() },
+            displayArtist = displayArtist,
+            artistId = dto.artistId.stringOrNull() ?: albumArtists.firstOrNull()?.id ?: artists.firstOrNull()?.id,
+            artists = artists,
+            albumArtists = albumArtists,
+            coverArtId = dto.coverArt.stringOrNull(),
+            year = dto.year?.takeIf { it > 0 },
+            genres = genres,
+            songCount = (dto.songCount ?: dto.song.size).coerceAtLeast(0),
+            durationSec = (dto.duration ?: 0).coerceAtLeast(0),
+            playCount = (dto.playCount ?: 0L).coerceAtLeast(0L),
+            isStarred = !dto.starred.isNullOrBlank(),
+            starredAtEpochMs = parseIsoTimestampMs(dto.starred),
+            createdAtEpochMs = parseIsoTimestampMs(dto.created),
+            isCompilation = dto.isCompilation == true,
+            discTitles = discTitles,
+            musicFolderId = dto.musicFolderId.stringOrNull(),
+        )
+    }
+
+    fun toAlbumWithSongs(dto: AlbumId3Dto, serverId: ServerId): AlbumWithSongs {
+        val album = toAlbum(dto, serverId)
+            ?: throw IllegalStateException("Album response missing required id")
+        val songs = dto.song.mapNotNull { toSong(it, serverId) }.toImmutableList()
+        return AlbumWithSongs(album = album, songs = songs)
+    }
+
+    fun toSong(dto: ChildDto, serverId: ServerId): Song? {
+        val id = dto.id.stringOrNull() ?: return null
+        val title = dto.title?.takeIf { it.isNotBlank() } ?: "Untitled"
+        val artists = dto.artists.mapNotNull(::toArtistRef).toImmutableList()
+        val albumArtists = dto.albumArtists.mapNotNull(::toArtistRef).toImmutableList()
+        val displayArtist = dto.displayArtist?.takeIf { it.isNotBlank() }
+            ?: dto.artist?.takeIf { it.isNotBlank() }
+            ?: artists.joinToString(", ") { it.name }.takeIf { it.isNotBlank() }
+            ?: albumArtists.joinToString(", ") { it.name }.takeIf { it.isNotBlank() }
+            ?: "Unknown Artist"
+
+        return Song(
+            id = id,
+            serverId = serverId,
+            title = title,
+            albumId = dto.albumId.stringOrNull(),
+            albumTitle = dto.album?.takeIf { it.isNotBlank() },
+            displayArtist = displayArtist,
+            artistId = dto.artistId.stringOrNull() ?: artists.firstOrNull()?.id ?: albumArtists.firstOrNull()?.id,
+            artists = artists,
+            albumArtists = albumArtists,
+            displayAlbumArtist = dto.displayAlbumArtist?.takeIf { it.isNotBlank() },
+            genres = resolveGenres(dto.genres, dto.genre),
+            coverArtId = dto.coverArt.stringOrNull(),
+            trackNumber = dto.track?.takeIf { it > 0 },
+            discNumber = (dto.discNumber ?: 1).coerceAtLeast(1),
+            year = dto.year?.takeIf { it > 0 },
+            durationMs = (dto.duration ?: 0L).coerceAtLeast(0L) * 1_000L,
+            sizeBytes = (dto.size ?: 0L).coerceAtLeast(0L),
+            suffix = dto.suffix?.takeIf { it.isNotBlank() },
+            contentType = dto.contentType?.takeIf { it.isNotBlank() },
+            bitRateKbps = dto.bitRate?.takeIf { it > 0 },
+            bitDepth = dto.bitDepth?.takeIf { it > 0 },
+            samplingRateHz = dto.samplingRate?.takeIf { it > 0 },
+            channelCount = dto.channelCount?.takeIf { it > 0 },
+            replayGain = dto.replayGain?.let(::toReplayGain),
+            playCount = (dto.playCount ?: 0L).coerceAtLeast(0L),
+            isStarred = !dto.starred.isNullOrBlank(),
+            starredAtEpochMs = parseIsoTimestampMs(dto.starred),
+            userRating = dto.userRating?.takeIf { it in 1..5 },
+            path = dto.path?.takeIf { it.isNotBlank() },
+            musicFolderId = dto.musicFolderId.stringOrNull(),
+            isExplicit = dto.explicitStatus.equals("explicit", ignoreCase = true),
+        )
+    }
+
+    fun toPlaylist(dto: PlaylistDto, serverId: ServerId): Playlist? {
+        val id = dto.id.stringOrNull() ?: return null
+        val name = dto.name?.takeIf { it.isNotBlank() } ?: "Untitled Playlist"
+        return Playlist(
+            id = id,
+            serverId = serverId,
+            name = name,
+            comment = dto.comment?.takeIf { it.isNotBlank() },
+            owner = dto.owner?.takeIf { it.isNotBlank() },
+            isPublic = dto.public == true,
+            songCount = (dto.songCount ?: dto.entry.size).coerceAtLeast(0),
+            durationSec = (dto.duration ?: 0).coerceAtLeast(0),
+            coverArtId = dto.coverArt.stringOrNull(),
+            createdAtEpochMs = parseIsoTimestampMs(dto.created),
+            changedAtEpochMs = parseIsoTimestampMs(dto.changed),
+            isSmart = dto.isSmart == true,
+            isReadOnly = dto.isReadOnly == true,
+        )
+    }
+
+    fun toPlaylistWithSongs(dto: PlaylistDto, serverId: ServerId): PlaylistWithSongs {
+        val playlist = toPlaylist(dto, serverId)
+            ?: throw IllegalStateException("Playlist response missing required id")
+        val songs = dto.entry.mapNotNull { toSong(it, serverId) }.toImmutableList()
+        return PlaylistWithSongs(playlist = playlist, songs = songs)
+    }
+
+    fun toGenre(dto: GenreDto, serverId: ServerId): Genre? {
+        val name = dto.value?.trim()?.takeIf { it.isNotEmpty() }
+            ?: dto.name?.trim()?.takeIf { it.isNotEmpty() }
+            ?: return null
+        return Genre(
+            name = name,
+            serverId = serverId,
+            songCount = (dto.songCount ?: 0).coerceAtLeast(0),
+            albumCount = (dto.albumCount ?: 0).coerceAtLeast(0),
+        )
+    }
+
+    fun toMusicFolder(dto: MusicFolderDto, serverId: ServerId): MusicFolder? {
+        val id = dto.id.stringOrNull() ?: return null
+        val name = dto.name?.takeIf { it.isNotBlank() } ?: "Folder $id"
+        return MusicFolder(id = id, serverId = serverId, name = name)
+    }
+
+    fun toStarredItems(dto: Starred2Dto?, serverId: ServerId): StarredItems = StarredItems(
+        artists = dto?.artist.orEmpty().mapNotNull { toArtist(it, serverId) }.toImmutableList(),
+        albums = dto?.album.orEmpty().mapNotNull { toAlbum(it, serverId) }.toImmutableList(),
+        songs = dto?.song.orEmpty().mapNotNull { toSong(it, serverId) }.toImmutableList(),
+    )
+
+    fun toSearchResults(dto: SearchResult3Dto?, serverId: ServerId): SearchResults = SearchResults(
+        artists = dto?.artist.orEmpty().mapNotNull { toArtist(it, serverId) }.toImmutableList(),
+        albums = dto?.album.orEmpty().mapNotNull { toAlbum(it, serverId) }.toImmutableList(),
+        songs = dto?.song.orEmpty().mapNotNull { toSong(it, serverId) }.toImmutableList(),
+    )
+
+    fun toIndexesResult(dto: IndexesDto?, serverId: ServerId): IndexesResult {
+        if (dto == null) return IndexesResult()
+        return IndexesResult(
+            lastModifiedEpochMs = dto.lastModified,
+            ignoredArticles = dto.ignoredArticles?.takeIf { it.isNotBlank() },
+            shortcuts = dto.shortcut.mapNotNull { toArtist(it, serverId) }.toImmutableList(),
+            indexes = dto.index.map { section ->
+                MusicDirectoryIndex(
+                    name = section.name,
+                    artists = section.artist.mapNotNull { toArtist(it, serverId) }.toImmutableList(),
+                )
+            }.toImmutableList(),
+            children = dto.child.mapNotNull { toSong(it, serverId) }.toImmutableList(),
+        )
+    }
+
+    private fun toArtistRef(dto: ArtistRefDto): ArtistRef? {
+        val id = dto.id.stringOrNull() ?: return null
+        val name = dto.name?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        return ArtistRef(id = id, name = name)
+    }
+
+    private fun resolveGenres(
+        multiGenres: List<ItemGenreDto>,
+        legacyGenre: String?,
+    ): ImmutableList<String> {
+        val result = LinkedHashSet<String>()
+        multiGenres.forEach { item ->
+            item.name?.trim()?.takeIf { it.isNotEmpty() }?.let(result::add)
+        }
+        if (result.isEmpty()) {
+            legacyGenre?.trim()?.takeIf { it.isNotEmpty() }?.let(result::add)
+        }
+        return result.toImmutableList()
+    }
+
+    private fun toReplayGain(dto: ReplayGainDto): ReplayGainInfo? {
+        val info = ReplayGainInfo(
+            trackGainDb = dto.trackGain?.takeIf(Double::isFinite),
+            albumGainDb = dto.albumGain?.takeIf(Double::isFinite),
+            trackPeak = dto.trackPeak?.takeIf(Double::isFinite),
+            albumPeak = dto.albumPeak?.takeIf(Double::isFinite),
+            baseGainDb = dto.baseGain?.takeIf(Double::isFinite),
+            fallbackGainDb = dto.fallbackGain?.takeIf(Double::isFinite),
+        )
+        return info.takeIf {
+            it.hasData || it.trackPeak != null || it.albumPeak != null || it.baseGainDb != null
+        }
+    }
+
+    internal fun parseIsoTimestampMs(raw: String?): Long? {
+        val trimmed = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        return runCatching { Instant.parse(trimmed).toEpochMilli() }
+            .recoverCatching { OffsetDateTime.parse(trimmed).toInstant().toEpochMilli() }
+            .recoverCatching { LocalDateTime.parse(trimmed).toInstant(ZoneOffset.UTC).toEpochMilli() }
+            .getOrNull()
+    }
+}

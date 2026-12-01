@@ -1,0 +1,58 @@
+package com.amplayer.navidrome.core.playback
+
+import com.amplayer.navidrome.core.model.AudioStreamSpec
+import com.amplayer.navidrome.core.model.PlaybackQueueSnapshot
+import com.amplayer.navidrome.core.model.RepeatMode
+import com.amplayer.navidrome.core.model.Song
+import com.amplayer.navidrome.core.model.TranscodeProfile
+import com.amplayer.navidrome.core.playback.dsp.EqualizerState
+import com.amplayer.navidrome.core.playback.dsp.PlaybackSpeedConfig
+import com.amplayer.navidrome.core.playback.timer.SleepTimerState
+
+/**
+ * Immutable UI-facing playback state emitted by [PlaybackController.playbackState].
+ *
+ * Strictly free of Android / Compose / ExoPlayer types so any UI layer can observe it cleanly.
+ */
+data class PlaybackUiState(
+    val currentSong: Song? = null,
+    val isPlaying: Boolean = false,
+    val isBuffering: Boolean = false,
+    val positionMs: Long = 0L,
+    val durationMs: Long = 0L,
+    val queueSnapshot: PlaybackQueueSnapshot = PlaybackQueueSnapshot(),
+    val activeStreamSpec: AudioStreamSpec? = null,
+    val errorMessage: String? = null,
+    val isConnected: Boolean = false,
+    val isMeteredNetwork: Boolean = false,
+    val activeTranscodeProfile: TranscodeProfile = TranscodeProfile.WiFiDefault,
+    val sleepTimerState: SleepTimerState = SleepTimerState(),
+    val playbackSpeed: Float = PlaybackSpeedConfig.DEFAULT_SPEED,
+    val lockPitch: Boolean = true,
+    val eqState: EqualizerState = EqualizerState(),
+    val offlineMode: Boolean = false,
+    val statusBarLyricsEnabled: Boolean = false,
+    val audioTelemetry: PlaybackAudioTelemetry? = null,
+) {
+    val hasQueue: Boolean
+        get() = queueSnapshot.items.isNotEmpty()
+
+    val repeatMode: RepeatMode
+        get() = queueSnapshot.repeatMode
+
+    val isShuffleEnabled: Boolean
+        get() = queueSnapshot.isShuffleEnabled
+
+    val isAutoplayEnabled: Boolean
+        get() = queueSnapshot.isAutoplayEnabled
+
+    val isCurrentSongStarred: Boolean
+        get() = currentSong?.isStarred == true
+
+    val progressFraction: Float
+        get() = if (durationMs > 0L) {
+            (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+        } else {
+            0f
+        }
+}

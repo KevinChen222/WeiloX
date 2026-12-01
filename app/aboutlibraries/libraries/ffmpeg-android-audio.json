@@ -1,0 +1,9 @@
+{
+  "uniqueId": "ffmpeg.org:ffmpeg-android-audio",
+  "artifactVersion": "8.1.2",
+  "name": "FFmpeg",
+  "description": "Shared audio decoding libraries libavcodec, libavutil, and libswresample. Copyright the FFmpeg developers. Corresponding source and build scripts are included with the application source release.",
+  "website": "https://ffmpeg.org/",
+  "scm": {"url": "https://ffmpeg.org/releases/ffmpeg-8.1.2.tar.xz"},
+  "licenses": ["LGPL-2.1-or-later"]
+}

@@ -1,0 +1,134 @@
+package com.amplayer.navidrome.core.playback
+
+import androidx.media3.common.C
+import androidx.media3.common.Format
+import androidx.media3.common.util.UnstableApi
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+@UnstableApi
+class AudioTelemetryTest {
+    private val tracker = AudioTelemetryTracker<Int>()
+    private val first = AudioPeriodKey("queue-1", 1)
+    private val next = AudioPeriodKey("queue-2", 2)
+    private val aac = PlaybackAudioInput(mimeType = "audio/mp4a-latm", codecs = "mp4a.40.2", bitrateBps = 192_000)
+    private val flac = PlaybackAudioInput(mimeType = "audio/flac")
+    private val output = PlaybackAudioOutput(48_000, 2, PlaybackPcmEncoding.PCM_16_BIT)
+    private val codec = ObservedAudioDecoder("c2.vendor.aac.decoder", PlaybackAudioDecoderMode.MEDIA_CODEC_HARDWARE)
+    private val ffmpeg = ObservedAudioDecoder("ffmpeg6.0-flac", PlaybackAudioDecoderMode.FFMPEG)
+
+    @Test
+    fun readingAheadAndLateEventsStayWithTheirOwnPeriod() {
+        tracker.onDecoderInitialized(first, codec)
+        tracker.onInput(first, aac, null, null)
+        tracker.onOutput(first, output, null)
+        tracker.onDecoderInitialized(next, ffmpeg)
+        tracker.onInput(next, flac, null, null)
+
+        assertEquals(PlaybackAudioTelemetry("queue-1", aac, codec.name, codec.mode, output), tracker.snapshot(first))
+        assertEquals(PlaybackAudioTelemetry("queue-2", flac, ffmpeg.name, ffmpeg.mode), tracker.snapshot(next))
+
+        tracker.onDecoderReleased(first, codec.name)
+        tracker.onOutput(first, output, null)
+        assertEquals(PlaybackAudioTelemetry("queue-2", flac, ffmpeg.name, ffmpeg.mode), tracker.snapshot(next))
+    }
+
+    @Test
+    fun sameQueueEntryWithRecreatedSourceDoesNotInheritDecoderOrSink() {
+        tracker.onDecoderInitialized(first, codec)
+        tracker.onInput(first, aac, null, null)
+        tracker.onOutput(first, output, null)
+        val rebuilt = AudioPeriodKey(first.queueItemId, 3)
+
+        assertEquals(PlaybackAudioTelemetry(first.queueItemId, flac), tracker.snapshot(rebuilt, flac))
+        tracker.clear()
+        assertNull(tracker.snapshot(first))
+    }
+
+    @Test
+    fun platformReuseMustBeReportedToCarryDecoderAcrossPeriods() {
+        tracker.onDecoderInitialized(first, codec)
+        tracker.onInput(first, aac, null, null)
+        tracker.onOutput(first, output, null)
+        tracker.onInput(next, aac, null, codec)
+
+        assertEquals(codec.mode, tracker.snapshot(next)?.decoderMode)
+        assertEquals(codec.name, tracker.snapshot(next)?.decoderName)
+        assertNull(tracker.snapshot(next)?.output)
+    }
+
+    @Test
+    fun changedInputInvalidatesPreviousDecoderAndOutput() {
+        tracker.onDecoderInitialized(first, codec)
+        tracker.onInput(first, aac, null, null)
+        tracker.onOutput(first, output, null)
+        tracker.onInput(first, flac, null, null)
+
+        assertEquals(PlaybackAudioTelemetry(first.queueItemId, flac), tracker.snapshot(first))
+        tracker.onDecoderInitialized(first, ffmpeg)
+        tracker.onDecoderReleased(first, codec.name)
+        tracker.onOutput(first, output, null)
+        assertEquals(PlaybackAudioTelemetry(first.queueItemId, flac, ffmpeg.name, ffmpeg.mode, output), tracker.snapshot(first))
+    }
+
+    @Test
+    fun localApeKeepsOriginalTrackObservationFromItsPlatformDecoder() {
+        val pcm = PlaybackAudioInput(mimeType = "audio/raw", formatId = "ape-track")
+        val ape = PlaybackAudioInput(mimeType = "audio/x-ape", bitrateBps = 535_000)
+        val apeCodec = ObservedAudioDecoder("c2.vendor.ape.decoder", PlaybackAudioDecoderMode.MEDIA_CODEC_SOFTWARE)
+        tracker.onInput(first, pcm, ApeDecoderObservation(ape, apeCodec), null)
+        tracker.onOutput(first, output, null)
+
+        assertEquals(
+            PlaybackAudioTelemetry(first.queueItemId, ape.copy(formatId = "ape-track"), apeCodec.name, apeCodec.mode, output),
+            tracker.snapshot(first),
+        )
+    }
+
+    @Test
+    fun trackFormatUsesAverageBitrateAndExposesPcmDepthWhenReported() {
+        val format = Format.Builder()
+            .setId("2")
+            .setContainerMimeType("audio/wav")
+            .setSampleMimeType("audio/raw")
+            .setCodecs("test-codec")
+            .setAverageBitrate(2_304_000)
+            .setPeakBitrate(2_500_000)
+            .setSampleRate(48_000)
+            .setChannelCount(2)
+            .setPcmEncoding(C.ENCODING_PCM_24BIT)
+            .build()
+        assertEquals(
+            PlaybackAudioInput("audio/raw", "test-codec", 2_304_000, 48_000, 2, "2", "audio/wav", PlaybackPcmEncoding.PCM_24_BIT),
+            format.toAudioInput(),
+        )
+        assertEquals(24, format.toAudioInput().bitDepth)
+        assertEquals(PlaybackAudioInput(), Format.Builder().setPeakBitrate(200_000).build().toAudioInput())
+    }
+
+    @Test
+    fun decoderModeComesFromDecoderIdentityAndPlatformFlags() {
+        assertEquals(ffmpeg, ObservedAudioDecoder.fromRenderer(ffmpeg.name) { error("FFmpeg is not a platform codec") })
+        assertEquals(codec, ObservedAudioDecoder.fromRenderer(codec.name) { mediaCodecDecoderMode(false, true) })
+        assertEquals(PlaybackAudioDecoderMode.MEDIA_CODEC_SOFTWARE, mediaCodecDecoderMode(true, false))
+        assertEquals(PlaybackAudioDecoderMode.MEDIA_CODEC, mediaCodecDecoderMode(false, false))
+    }
+
+    @Test
+    fun sourceObservationIsScopedAndOnlyReportsConsistentOpenedQuality() {
+        val outgoing = PlaybackAudioSourceObservation()
+        val upcoming = PlaybackAudioSourceObservation()
+        assertNull(outgoing.isSourceOriginal)
+        outgoing.onOpened(original = true, stream = true)
+        upcoming.onOpened(original = false, stream = false)
+        assertTrue(outgoing.isSourceOriginal == true)
+        assertFalse(upcoming.isSourceOriginal!!)
+        outgoing.onOpened(original = false, stream = false)
+        outgoing.onOpened(original = false, stream = false)
+        assertNull(outgoing.isSourceOriginal)
+        assertNull(outgoing.routedToStream)
+    }
+}

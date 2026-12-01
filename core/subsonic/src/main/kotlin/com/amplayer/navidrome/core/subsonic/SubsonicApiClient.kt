@@ -1,0 +1,189 @@
+package com.amplayer.navidrome.core.subsonic
+
+import com.amplayer.navidrome.core.model.Album
+import com.amplayer.navidrome.core.model.Artist
+import com.amplayer.navidrome.core.model.Genre
+import com.amplayer.navidrome.core.model.MusicFolder
+import com.amplayer.navidrome.core.model.OpenSubsonicCapabilities
+import com.amplayer.navidrome.core.model.Playlist
+import com.amplayer.navidrome.core.model.ServerConfig
+import com.amplayer.navidrome.core.model.ServerId
+import com.amplayer.navidrome.core.model.Song
+import com.amplayer.navidrome.core.subsonic.model.AlbumListType
+import com.amplayer.navidrome.core.subsonic.model.AlbumWithSongs
+import com.amplayer.navidrome.core.subsonic.model.ArtistWithAlbums
+import com.amplayer.navidrome.core.subsonic.model.IndexesResult
+import com.amplayer.navidrome.core.subsonic.model.PingResult
+import com.amplayer.navidrome.core.subsonic.model.PlaylistWithSongs
+import com.amplayer.navidrome.core.subsonic.model.SearchResults
+import com.amplayer.navidrome.core.subsonic.model.StarredItems
+import com.amplayer.navidrome.core.subsonic.model.SubsonicLegacyLyrics
+import com.amplayer.navidrome.core.subsonic.model.SubsonicStructuredLyrics
+import kotlinx.collections.immutable.ImmutableList
+import kotlinx.collections.immutable.persistentListOf
+
+/**
+ * Full OpenSubsonic / Navidrome REST client backed by the shared `@Singleton` OkHttp pool,
+ * dynamic MD5 salt / API Key auth, `formPost` negotiation, and dual-URL automatic failover.
+ */
+interface SubsonicApiClient {
+    suspend fun getOpenSubsonicExtensions(
+        baseUrl: String,
+        fallbackUrl: String? = null,
+        allowInsecureHttp: Boolean = false,
+        pinnedCertSha256: String? = null,
+    ): OpenSubsonicCapabilities
+
+    suspend fun ping(
+        server: ServerConfig,
+        secret: String,
+    ): PingResult
+
+    suspend fun ping(serverId: ServerId): PingResult
+
+    suspend fun getAlbumList2(
+        serverId: ServerId,
+        type: AlbumListType,
+        size: Int = 50,
+        offset: Int = 0,
+        genre: String? = null,
+        musicFolderId: String? = null,
+        fromYear: Int? = null,
+        toYear: Int? = null,
+    ): ImmutableList<Album>
+
+    suspend fun getAlbum(
+        serverId: ServerId,
+        albumId: String,
+    ): AlbumWithSongs
+
+    suspend fun getArtists(
+        serverId: ServerId,
+        musicFolderId: String? = null,
+    ): ImmutableList<Artist>
+
+    suspend fun getArtist(
+        serverId: ServerId,
+        artistId: String,
+    ): ArtistWithAlbums
+
+    suspend fun getPlaylists(
+        serverId: ServerId,
+        username: String? = null,
+    ): ImmutableList<Playlist>
+
+    suspend fun getPlaylist(
+        serverId: ServerId,
+        playlistId: String,
+    ): PlaylistWithSongs
+
+    /** Resolves the account used for playlist ownership checks, or null if it cannot be verified. */
+    suspend fun getPlaylistUsername(serverId: ServerId): String? = null
+
+    /** Creates a private playlist. An unsupported server fails before any write. */
+    suspend fun createPlaylist(
+        serverId: ServerId,
+        name: String,
+        songIds: List<String> = emptyList(),
+    ): PlaylistWithSongs = throw PrivatePlaylistCreationUnsupportedException()
+
+    /** Updates a writable playlist. Omitted metadata and empty track lists leave those fields unchanged. */
+    suspend fun updatePlaylist(
+        serverId: ServerId,
+        playlistId: String,
+        name: String? = null,
+        comment: String? = null,
+        isPublic: Boolean? = null,
+        songIdsToAdd: List<String> = emptyList(),
+        songIndexesToRemove: List<Int> = emptyList(),
+    ): Unit = throw UnsupportedOperationException("Playlist updates are not supported by this client")
+
+    suspend fun getGenres(
+        serverId: ServerId,
+    ): ImmutableList<Genre>
+
+    suspend fun getStarred2(
+        serverId: ServerId,
+        musicFolderId: String? = null,
+    ): StarredItems
+
+    suspend fun getMusicFolders(
+        serverId: ServerId,
+    ): ImmutableList<MusicFolder>
+
+    suspend fun getIndexes(
+        serverId: ServerId,
+        musicFolderId: String? = null,
+        ifModifiedSince: Long? = null,
+    ): IndexesResult
+
+    suspend fun search3(
+        serverId: ServerId,
+        query: String,
+        artistCount: Int = 20,
+        artistOffset: Int = 0,
+        albumCount: Int = 20,
+        albumOffset: Int = 0,
+        songCount: Int = 50,
+        songOffset: Int = 0,
+        musicFolderId: String? = null,
+    ): SearchResults
+
+    suspend fun getSimilarSongs2(
+        serverId: ServerId,
+        songId: String,
+        count: Int = 20,
+    ): ImmutableList<Song>
+
+    suspend fun getRandomSongs(
+        serverId: ServerId,
+        size: Int = 20,
+        genre: String? = null,
+        musicFolderId: String? = null,
+    ): ImmutableList<Song>
+
+    suspend fun star(
+        serverId: ServerId,
+        songId: String? = null,
+        albumId: String? = null,
+        artistId: String? = null,
+    )
+
+    suspend fun unstar(
+        serverId: ServerId,
+        songId: String? = null,
+        albumId: String? = null,
+        artistId: String? = null,
+    )
+
+    /**
+     * Reports playback (`submission = false` for Now Playing, `submission = true` for completed
+     * plays or offline batch replay) via `/rest/scrobble`, using `formPost` when supported.
+     * Local libraries are skipped. Each call sends at most once. A reachability failure can
+     * change the endpoint selected for a later call.
+     */
+    suspend fun scrobble(
+        serverId: ServerId,
+        songIds: List<String>,
+        timesEpochMs: List<Long> = emptyList(),
+        submission: Boolean = true,
+    ) {}
+
+    /**
+     * OpenSubsonic `getLyricsBySongId` (v1 line-synced and v2 `enhanced=true` word-synced).
+     * Automatically appends `enhanced=true` when the server advertises `songLyrics >= 2`.
+     */
+    suspend fun getLyricsBySongId(
+        serverId: ServerId,
+        songId: String,
+    ): ImmutableList<SubsonicStructuredLyrics> = persistentListOf()
+
+    /**
+     * Legacy Subsonic `getLyrics` fallback by artist and title.
+     */
+    suspend fun getLyrics(
+        serverId: ServerId,
+        artist: String? = null,
+        title: String? = null,
+    ): SubsonicLegacyLyrics? = null
+}

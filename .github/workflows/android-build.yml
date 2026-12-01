@@ -1,0 +1,173 @@
+name: Build APK
+
+on:
+  workflow_dispatch:
+    inputs:
+      build_variant:
+        description: 'Build variant to assemble'
+        required: true
+        default: 'release'
+        type: choice
+        options:
+          - release
+          - debug
+          - both
+      run_unit_tests:
+        description: 'Run all-module JVM unit tests before building APKs'
+        required: true
+        default: true
+        type: boolean
+      run_lint_vital:
+        description: 'Run :app:lintVitalRelease when building release APKs'
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build Android APK (${{ inputs.build_variant }})
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Accept Android SDK licenses
+        run: |
+          if [ -n "${ANDROID_HOME:-}" ] && [ -x "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" ]; then
+            yes | "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
+          fi
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Grant execute permission for gradlew
+        run: chmod +x ./gradlew
+
+      - name: Run all-module JVM unit tests
+        if: ${{ inputs.run_unit_tests }}
+        run: |
+          ./gradlew \
+            :core:model:test \
+            :core:jelly:testDebugUnitTest \
+            :core:subsonic:testDebugUnitTest \
+            :core:database:testDebugUnitTest \
+            :core:playback:testDebugUnitTest \
+            :core:liquidglass:testDebugUnitTest \
+            :core:liquidmenu:testDebugUnitTest \
+            :core:designsystem-am:testDebugUnitTest \
+            :core:miniplayer:testDebugUnitTest \
+            :core:contextmenu:testDebugUnitTest \
+            :core:local-scanner:testDebugUnitTest \
+            :core:lyrics:testDebugUnitTest \
+            :core:lyrics-ui:testDebugUnitTest \
+            :app:testDebugUnitTest \
+            --no-daemon --stacktrace
+
+      - name: Build Debug APKs
+        if: ${{ inputs.build_variant == 'debug' || inputs.build_variant == 'both' }}
+        run: ./gradlew :app:assembleDebug --no-daemon --stacktrace
+
+      - name: Build Release APKs
+        if: ${{ inputs.build_variant == 'release' || inputs.build_variant == 'both' }}
+        run: ./gradlew :app:assembleRelease --no-daemon --stacktrace
+
+      - name: Run lintVitalRelease
+        if: ${{ inputs.run_lint_vital && (inputs.build_variant == 'release' || inputs.build_variant == 'both') }}
+        run: ./gradlew :app:lintVitalRelease --no-daemon --stacktrace
+
+      - name: Re-sign Release APKs with repository keystore (optional)
+        id: sign_release
+        if: ${{ inputs.build_variant == 'release' || inputs.build_variant == 'both' }}
+        env:
+          SIGNING_KEYSTORE_BASE64: ${{ secrets.SIGNING_KEYSTORE_BASE64 }}
+          SIGNING_KEYSTORE_PASSWORD: ${{ secrets.SIGNING_KEYSTORE_PASSWORD }}
+          SIGNING_KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS }}
+          SIGNING_KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -n "${SIGNING_KEYSTORE_BASE64}" ] && \
+             [ -n "${SIGNING_KEYSTORE_PASSWORD}" ] && \
+             [ -n "${SIGNING_KEY_ALIAS}" ] && \
+             [ -n "${SIGNING_KEY_PASSWORD}" ]; then
+            KEYSTORE_FILE="${RUNNER_TEMP}/release.keystore"
+            trap 'rm -f "${KEYSTORE_FILE}"' EXIT
+            printf '%s' "${SIGNING_KEYSTORE_BASE64}" | base64 --decode > "${KEYSTORE_FILE}"
+
+            APKSIGNER="$(find "${ANDROID_HOME}/build-tools" -maxdepth 2 -type f -name apksigner | sort -V | tail -n 1)"
+            if [ -z "${APKSIGNER}" ]; then
+              echo "ERROR: apksigner not found under ${ANDROID_HOME}/build-tools" >&2
+              exit 1
+            fi
+
+            shopt -s nullglob
+            for apk in app/build/outputs/apk/release/*.apk; do
+              "${APKSIGNER}" sign \
+                --ks "${KEYSTORE_FILE}" \
+                --ks-key-alias "${SIGNING_KEY_ALIAS}" \
+                --ks-pass "env:SIGNING_KEYSTORE_PASSWORD" \
+                --key-pass "env:SIGNING_KEY_PASSWORD" \
+                --out "${apk}.signed" \
+                "${apk}"
+              mv -f "${apk}.signed" "${apk}"
+              "${APKSIGNER}" verify --verbose "${apk}"
+            done
+            echo "signed_with_release_key=true" >> "${GITHUB_OUTPUT}"
+            echo "Release APKs signed with configured repository keystore."
+          else
+            echo "signed_with_release_key=false" >> "${GITHUB_OUTPUT}"
+            echo "Signing secrets not configured; keeping default assembleRelease debug-signed APKs."
+          fi
+
+      - name: Collect APKs and generate SHA-256 checksums
+        run: |
+          set -euo pipefail
+          mkdir -p dist/apk
+          shopt -s nullglob
+          if [ "${{ inputs.build_variant }}" = "debug" ] || [ "${{ inputs.build_variant }}" = "both" ]; then
+            cp app/build/outputs/apk/debug/*.apk dist/apk/
+          fi
+          if [ "${{ inputs.build_variant }}" = "release" ] || [ "${{ inputs.build_variant }}" = "both" ]; then
+            cp app/build/outputs/apk/release/*.apk dist/apk/
+          fi
+
+          (cd dist/apk && sha256sum *.apk > SHA256SUMS.txt)
+          ls -lh dist/apk
+
+          {
+            echo "## WeiloX Manual Build Summary"
+            echo ""
+            echo "- **Variant**: \`${{ inputs.build_variant }}\`"
+            echo "- **Unit Tests**: \`${{ inputs.run_unit_tests }}\`"
+            if [ "${{ inputs.build_variant }}" = "release" ] || [ "${{ inputs.build_variant }}" = "both" ]; then
+              if [ "${{ steps.sign_release.outputs.signed_with_release_key }}" = "true" ]; then
+                echo "- **Release Signing**: Custom repository keystore (\`apksigner\` verified)"
+              else
+                echo "- **Release Signing**: Fallback debug key (configure \`SIGNING_KEYSTORE_*\` secrets for custom release signing)"
+              fi
+            fi
+            echo ""
+            echo "### Artifacts (SHA-256)"
+            echo '```text'
+            cat dist/apk/SHA256SUMS.txt
+            echo '```'
+          } >> "${GITHUB_STEP_SUMMARY}"
+
+      - name: Upload APK artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: weilox-apks-${{ inputs.build_variant }}
+          path: |
+            dist/apk/*.apk
+            dist/apk/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 14

@@ -1,0 +1,89 @@
+package com.amplayer.navidrome.core.database
+
+import androidx.room.Database
+import androidx.room.RoomDatabase
+import androidx.room.TypeConverters
+import com.amplayer.navidrome.core.database.converter.DatabaseConverters
+import com.amplayer.navidrome.core.database.dao.AlbumDao
+import com.amplayer.navidrome.core.database.dao.ArtistDao
+import com.amplayer.navidrome.core.database.dao.GenreDao
+import com.amplayer.navidrome.core.database.dao.LyricsCacheDao
+import com.amplayer.navidrome.core.database.dao.MusicFolderDao
+import com.amplayer.navidrome.core.database.dao.OfflineDownloadDao
+import com.amplayer.navidrome.core.database.dao.PlaybackPersistenceDao
+import com.amplayer.navidrome.core.database.dao.PlaylistDao
+import com.amplayer.navidrome.core.database.dao.RemoteKeyDao
+import com.amplayer.navidrome.core.database.dao.SearchDao
+import com.amplayer.navidrome.core.database.dao.SongDao
+import com.amplayer.navidrome.core.database.dao.SyncMutationDao
+import com.amplayer.navidrome.core.database.entity.AlbumArtistCrossRef
+import com.amplayer.navidrome.core.database.entity.AlbumEntity
+import com.amplayer.navidrome.core.database.entity.AlbumFtsEntity
+import com.amplayer.navidrome.core.database.entity.AlbumListEntryEntity
+import com.amplayer.navidrome.core.database.entity.ArtistEntity
+import com.amplayer.navidrome.core.database.entity.ArtistFtsEntity
+import com.amplayer.navidrome.core.database.entity.GenreEntity
+import com.amplayer.navidrome.core.database.entity.ListeningHistoryEntity
+import com.amplayer.navidrome.core.database.entity.MusicFolderEntity
+import com.amplayer.navidrome.core.database.entity.OfflineDownloadEntity
+import com.amplayer.navidrome.core.database.entity.PendingScrobbleEntity
+import com.amplayer.navidrome.core.database.entity.PendingStarMutationEntity
+import com.amplayer.navidrome.core.database.entity.PlaybackQueueItemEntity
+import com.amplayer.navidrome.core.database.entity.PlaybackQueueStateEntity
+import com.amplayer.navidrome.core.database.entity.PlaylistEntity
+import com.amplayer.navidrome.core.database.entity.PlaylistSongCrossRef
+import com.amplayer.navidrome.core.database.entity.RemoteKeyEntity
+import com.amplayer.navidrome.core.database.entity.SongArtistCrossRef
+import com.amplayer.navidrome.core.database.entity.SongEntity
+import com.amplayer.navidrome.core.database.entity.SongFtsEntity
+import com.amplayer.navidrome.core.database.entity.SongGenreCrossRef
+import com.amplayer.navidrome.core.database.entity.SongLyricsCacheEntity
+
+/**
+ * Offline-first Room SSOT database for multi-server Navidrome / OpenSubsonic metadata,
+ * Paging 3 remote keys, FTS4 full-text indexes, lazy-loaded lyrics cache, playback
+ * queue/history persistence, offline downloads, and offline sync queues.
+ */
+@Database(
+    entities = [
+        AlbumEntity::class,
+        AlbumFtsEntity::class,
+        AlbumArtistCrossRef::class,
+        AlbumListEntryEntity::class,
+        SongEntity::class,
+        SongFtsEntity::class,
+        SongArtistCrossRef::class,
+        SongGenreCrossRef::class,
+        ArtistEntity::class,
+        ArtistFtsEntity::class,
+        PlaylistEntity::class,
+        PlaylistSongCrossRef::class,
+        GenreEntity::class,
+        MusicFolderEntity::class,
+        RemoteKeyEntity::class,
+        SongLyricsCacheEntity::class,
+        PlaybackQueueStateEntity::class,
+        PlaybackQueueItemEntity::class,
+        ListeningHistoryEntity::class,
+        OfflineDownloadEntity::class,
+        PendingScrobbleEntity::class,
+        PendingStarMutationEntity::class,
+    ],
+    version = 6,
+    exportSchema = true,
+)
+@TypeConverters(DatabaseConverters::class)
+abstract class AmPlayerDatabase : RoomDatabase() {
+    abstract fun albumDao(): AlbumDao
+    abstract fun songDao(): SongDao
+    abstract fun artistDao(): ArtistDao
+    abstract fun playlistDao(): PlaylistDao
+    abstract fun genreDao(): GenreDao
+    abstract fun musicFolderDao(): MusicFolderDao
+    abstract fun remoteKeyDao(): RemoteKeyDao
+    abstract fun lyricsCacheDao(): LyricsCacheDao
+    abstract fun searchDao(): SearchDao
+    abstract fun playbackPersistenceDao(): PlaybackPersistenceDao
+    abstract fun offlineDownloadDao(): OfflineDownloadDao
+    abstract fun syncMutationDao(): SyncMutationDao
+}

@@ -1,0 +1,168 @@
+package com.amplayer.navidrome.core.model
+
+import java.util.Locale
+
+/**
+ * Canonical sort orders for the Library Albums grid (`ALL_ALBUMS`).
+ *
+ * Includes release-year ordering alongside the Subsonic server list modes so UI, ViewModels,
+ * and Room queries share a single sort contract.
+ */
+enum class LibraryAlbumSortOrder(
+    val label: String,
+) {
+    RECENTLY_ADDED("最近添加"),
+    RELEASE_YEAR_DESC("发行时间"),
+    RELEASE_YEAR_ASC("发行时间"),
+    ALPHABETICAL_BY_NAME("名称 A-Z"),
+    FREQUENT("常听"),
+    RECENT("最近播放"),
+    STARRED("收藏"),
+    RANDOM("随机"),
+    ;
+
+    val isReleaseYearSort: Boolean
+        get() = this == RELEASE_YEAR_DESC || this == RELEASE_YEAR_ASC
+
+    fun pillLabel(selected: Boolean): String = when (this) {
+        RELEASE_YEAR_DESC -> if (selected) "发行时间 ↓" else label
+        RELEASE_YEAR_ASC -> if (selected) "发行时间 ↑" else label
+        else -> label
+    }
+
+    fun toggledReleaseYearOrder(): LibraryAlbumSortOrder = when (this) {
+        RELEASE_YEAR_DESC -> RELEASE_YEAR_ASC
+        else -> RELEASE_YEAR_DESC
+    }
+}
+
+/**
+ * Sort orders for an artist's discography on the Artist Detail screen.
+ *
+ * Defaults to [RELEASE_YEAR_DESC] (newest release first, missing/zero years last).
+ */
+enum class ArtistAlbumSortOrder(
+    val label: String,
+    val compactLabel: String,
+    val menuGroupId: Int,
+) {
+    RELEASE_YEAR_DESC(
+        label = "发行时间（从新到旧）",
+        compactLabel = "发行时间 ↓",
+        menuGroupId = 0,
+    ),
+    RELEASE_YEAR_ASC(
+        label = "发行时间（从旧到新）",
+        compactLabel = "发行时间 ↑",
+        menuGroupId = 0,
+    ),
+    TITLE_ASC(
+        label = "名称（A–Z）",
+        compactLabel = "名称 A-Z",
+        menuGroupId = 1,
+    ),
+    RECENTLY_ADDED(
+        label = "最近添加",
+        compactLabel = "最近添加",
+        menuGroupId = 1,
+    ),
+    SONG_COUNT_DESC(
+        label = "曲目数量",
+        compactLabel = "曲目数量",
+        menuGroupId = 1,
+    ),
+    ;
+
+    companion object {
+        val Default: ArtistAlbumSortOrder = RELEASE_YEAR_DESC
+    }
+}
+
+/**
+ * Deterministic album comparators whose semantics mirror the Room SQL queries in `:core:database`.
+ *
+ * Missing (`null`) or non-positive (`<= 0`) release years always sort at the end regardless of
+ * ascending/descending direction, with stable secondary tie-breaking by sortName/title and id.
+ */
+object AlbumSortComparators {
+
+    val ReleaseYearDescending: Comparator<Album> = Comparator { a, b ->
+        val missingCmp = yearMissingRank(a.year).compareTo(yearMissingRank(b.year))
+        if (missingCmp != 0) return@Comparator missingCmp
+        val yearCmp = effectiveYear(b.year).compareTo(effectiveYear(a.year))
+        if (yearCmp != 0) return@Comparator yearCmp
+        compareTitleAndId(a, b)
+    }
+
+    val ReleaseYearAscending: Comparator<Album> = Comparator { a, b ->
+        val missingCmp = yearMissingRank(a.year).compareTo(yearMissingRank(b.year))
+        if (missingCmp != 0) return@Comparator missingCmp
+        val yearCmp = effectiveYear(a.year).compareTo(effectiveYear(b.year))
+        if (yearCmp != 0) return@Comparator yearCmp
+        compareTitleAndId(a, b)
+    }
+
+    val TitleAscending: Comparator<Album> = Comparator { a, b ->
+        compareTitleAndId(a, b)
+    }
+
+    val RecentlyAddedDescending: Comparator<Album> = Comparator { a, b ->
+        val missingCmp = timestampMissingRank(a.createdAtEpochMs)
+            .compareTo(timestampMissingRank(b.createdAtEpochMs))
+        if (missingCmp != 0) return@Comparator missingCmp
+        val createdCmp = (b.createdAtEpochMs ?: 0L).compareTo(a.createdAtEpochMs ?: 0L)
+        if (createdCmp != 0) return@Comparator createdCmp
+        ReleaseYearDescending.compare(a, b)
+    }
+
+    val SongCountDescending: Comparator<Album> = Comparator { a, b ->
+        val countCmp = b.songCount.compareTo(a.songCount)
+        if (countCmp != 0) return@Comparator countCmp
+        ReleaseYearDescending.compare(a, b)
+    }
+
+    fun comparatorFor(order: ArtistAlbumSortOrder): Comparator<Album> = when (order) {
+        ArtistAlbumSortOrder.RELEASE_YEAR_DESC -> ReleaseYearDescending
+        ArtistAlbumSortOrder.RELEASE_YEAR_ASC -> ReleaseYearAscending
+        ArtistAlbumSortOrder.TITLE_ASC -> TitleAscending
+        ArtistAlbumSortOrder.RECENTLY_ADDED -> RecentlyAddedDescending
+        ArtistAlbumSortOrder.SONG_COUNT_DESC -> SongCountDescending
+    }
+
+    fun sortArtistAlbums(
+        albums: List<Album>,
+        order: ArtistAlbumSortOrder = ArtistAlbumSortOrder.Default,
+    ): List<Album> {
+        if (albums.size <= 1) return albums
+        return albums.sortedWith(comparatorFor(order))
+    }
+
+    fun sortByReleaseYear(
+        albums: List<Album>,
+        descending: Boolean = true,
+    ): List<Album> {
+        if (albums.size <= 1) return albums
+        val comparator = if (descending) ReleaseYearDescending else ReleaseYearAscending
+        return albums.sortedWith(comparator)
+    }
+
+    private fun yearMissingRank(year: Int?): Int =
+        if (year != null && year > 0) 0 else 1
+
+    private fun effectiveYear(year: Int?): Int =
+        if (year != null && year > 0) year else 0
+
+    private fun timestampMissingRank(epochMs: Long?): Int =
+        if (epochMs != null && epochMs > 0L) 0 else 1
+
+    private fun compareTitleAndId(a: Album, b: Album): Int {
+        val sortKeyCmp = effectiveSortTitle(a).compareTo(effectiveSortTitle(b))
+        if (sortKeyCmp != 0) return sortKeyCmp
+        val titleCmp = a.title.lowercase(Locale.ROOT).compareTo(b.title.lowercase(Locale.ROOT))
+        if (titleCmp != 0) return titleCmp
+        return a.id.compareTo(b.id)
+    }
+
+    private fun effectiveSortTitle(album: Album): String =
+        (album.sortName?.takeIf { it.isNotEmpty() } ?: album.title).lowercase(Locale.ROOT)
+}

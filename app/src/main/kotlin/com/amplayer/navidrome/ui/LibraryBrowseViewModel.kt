@@ -1,0 +1,1275 @@
+package com.amplayer.navidrome.ui
+
+import androidx.compose.runtime.Immutable
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import androidx.paging.PagingData
+import androidx.paging.cachedIn
+import com.amplayer.navidrome.core.database.LibraryRepository
+import com.amplayer.navidrome.core.database.PlaybackPersistenceRepository
+import com.amplayer.navidrome.core.database.SearchSource
+import com.amplayer.navidrome.core.database.SearchUiResult
+import com.amplayer.navidrome.core.model.Album
+import com.amplayer.navidrome.core.model.Artist
+import com.amplayer.navidrome.core.model.ArtistRef
+import com.amplayer.navidrome.core.model.Genre
+import com.amplayer.navidrome.core.model.LibraryAlbumSortOrder
+import com.amplayer.navidrome.core.model.MusicFolder
+import com.amplayer.navidrome.core.model.Playlist
+import com.amplayer.navidrome.core.model.QueueSourceContext
+import com.amplayer.navidrome.core.model.QueueSourceType
+import com.amplayer.navidrome.core.model.RepeatMode
+import com.amplayer.navidrome.core.model.ServerConfig
+import com.amplayer.navidrome.core.model.ServerId
+import com.amplayer.navidrome.core.model.ServerKind
+import com.amplayer.navidrome.core.model.Song
+import com.amplayer.navidrome.core.playback.PlaybackController
+import com.amplayer.navidrome.core.playback.PlaybackUiState
+import com.amplayer.navidrome.core.playback.timer.SleepTimerState
+import com.amplayer.navidrome.core.subsonic.ServerRepository
+import com.amplayer.navidrome.core.subsonic.SubsonicApiClient
+import com.amplayer.navidrome.core.subsonic.model.AlbumListType
+import com.amplayer.navidrome.core.subsonic.model.AlbumWithSongs
+import com.amplayer.navidrome.core.subsonic.model.ArtistWithAlbums
+import com.amplayer.navidrome.core.subsonic.model.PlaylistWithSongs
+import com.amplayer.navidrome.core.subsonic.model.StarredItems
+import com.amplayer.navidrome.local.LocalFolderLibraryManager
+import dagger.hilt.android.lifecycle.HiltViewModel
+import java.util.concurrent.atomic.AtomicLong
+import javax.inject.Inject
+import kotlinx.collections.immutable.ImmutableList
+import kotlinx.collections.immutable.persistentListOf
+import kotlinx.collections.immutable.toImmutableList
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.distinctUntilChangedBy
+import kotlinx.coroutines.flow.firstOrNull
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+
+@Immutable
+data class LibraryOverviewState(
+    val artists: ImmutableList<Artist> = persistentListOf(),
+    val playlists: ImmutableList<Playlist> = persistentListOf(),
+    val genres: ImmutableList<Genre> = persistentListOf(),
+    val starred: StarredItems = StarredItems(),
+    val musicFolders: ImmutableList<MusicFolder> = persistentListOf(),
+)
+
+@Immutable
+data class ListenNowSectionsState(
+    val heroAlbums: ImmutableList<Album> = persistentListOf(),
+    val recentAlbums: ImmutableList<Album> = persistentListOf(),
+    val newestAlbums: ImmutableList<Album> = persistentListOf(),
+    val frequentAlbums: ImmutableList<Album> = persistentListOf(),
+    val starredAlbums: ImmutableList<Album> = persistentListOf(),
+    val randomAlbums: ImmutableList<Album> = persistentListOf(),
+)
+
+/**
+ * Strips high-frequency ticking fields (`positionMs`, `queueSnapshot.positionMs`, and
+ * `sleepTimerState`, which Now Playing observes separately) so [LibraryBrowseViewModel.nowPlayingPlaybackState]
+ * remains invariant across periodic playback ticks.
+ */
+internal fun PlaybackUiState.withoutTickingPosition(): PlaybackUiState = copy(
+    positionMs = 0L,
+    queueSnapshot = queueSnapshot.copy(positionMs = 0L),
+    sleepTimerState = SleepTimerState(),
+)
+
+/**
+ * Narrow, `positionMs`-free active track indicator so browse/detail rows never recompose
+ * on playback position ticks.
+ */
+@Immutable
+data class ActiveTrackIndicator(
+    val songId: String? = null,
+    val isPlaying: Boolean = false,
+)
+
+/**
+ * Narrow, `positionMs`-free snapshot for MiniPlayer chrome and PlayerSheetOverlay pre-warming.
+ */
+@Immutable
+data class MiniPlayerSnapshot(
+    val songId: String,
+    val serverId: ServerId,
+    val title: String,
+    val displayArtist: String,
+    val coverArtId: String?,
+    val isPlaying: Boolean,
+    val isBuffering: Boolean,
+    val hasNext: Boolean,
+)
+
+internal fun resolveMiniPlayerHasNext(state: PlaybackUiState): Boolean {
+    val queue = state.queueSnapshot
+    if (queue.items.isEmpty()) return false
+    return queue.items.size > 1 ||
+        queue.repeatMode == RepeatMode.ALL ||
+        queue.isAutoplayEnabled ||
+        queue.currentIndex in 0 until queue.items.lastIndex
+}
+
+/**
+ * Narrow, `positionMs`-free snapshot for Glance widget & dynamic shortcuts updates.
+ */
+@Immutable
+data class GlanceWidgetTrackSnapshot(
+    val songId: String? = null,
+    val title: String? = null,
+    val artist: String? = null,
+    val isPlaying: Boolean = false,
+)
+
+/**
+ * Dedicated domain ViewModel for browsing the active music library:
+ * - Listen Now staged online refresh (`<= 4` concurrent cap) & local folder scanning/watching
+ * - Room-backed overview, Paging 3 albums & genre albums, local+remote search
+ * - Route-scoped detail state caching ([RouteDetailStateCache]) for Album / Artist / Playlist
+ * - Playback delegation actions & narrow `positionMs`-free playback slices for UI hosts
+ * - Global media-info & multi-artist picker dialog states
+ */
+@OptIn(ExperimentalCoroutinesApi::class)
+@HiltViewModel
+class LibraryBrowseViewModel internal constructor(
+    private val serverRepository: ServerRepository,
+    private val subsonicApiClient: SubsonicApiClient,
+    private val libraryRepository: LibraryRepository,
+    private val playbackPersistenceRepository: PlaybackPersistenceRepository,
+    private val playbackController: PlaybackController,
+    private val localFolderLibraryManager: LocalFolderSessionBridge,
+    private val sessionCoordinator: ServerSessionCoordinator,
+    scopeOverride: CoroutineScope?,
+) : ViewModel() {
+
+    @Inject
+    constructor(
+        serverRepository: ServerRepository,
+        subsonicApiClient: SubsonicApiClient,
+        libraryRepository: LibraryRepository,
+        playbackPersistenceRepository: PlaybackPersistenceRepository,
+        playbackController: PlaybackController,
+        localFolderLibraryManager: LocalFolderLibraryManager,
+        sessionCoordinator: ServerSessionCoordinator,
+    ) : this(
+        serverRepository = serverRepository,
+        subsonicApiClient = subsonicApiClient,
+        libraryRepository = libraryRepository,
+        playbackPersistenceRepository = playbackPersistenceRepository,
+        playbackController = playbackController,
+        localFolderLibraryManager = DefaultLocalFolderSessionBridge(localFolderLibraryManager),
+        sessionCoordinator = sessionCoordinator,
+        scopeOverride = null,
+    )
+
+    private val scope: CoroutineScope = scopeOverride ?: viewModelScope
+
+    private data class ServerSessionKey(
+        val id: ServerId,
+        val musicFolderId: String?,
+        val primaryUrl: String,
+        val kind: ServerKind,
+    )
+
+    private var activeRefreshJob: Job? = null
+    private var unregisterIsolationListener: (() -> Unit)? = null
+
+    private val activeServer: StateFlow<ServerConfig?> = serverRepository.activeServer
+        .stateIn(
+            scope = scope,
+            started = SharingStarted.Eagerly,
+            initialValue = null,
+        )
+
+    val playbackState: StateFlow<PlaybackUiState> = playbackController.playbackState
+
+    /**
+     * `positionMs`-free playback slice for [com.amplayer.navidrome.ui.player.NowPlayingFullScreen]
+     * so periodic playback position ticks and queue-position flushes never recompose the root
+     * Now Playing tree (including during MiniPlayer second-half expand transitions).
+     */
+    val nowPlayingPlaybackState: StateFlow<PlaybackUiState> = playbackState
+        .map { it.withoutTickingPosition() }
+        .distinctUntilChanged()
+        .stateIn(
+            scope = scope,
+            started = SharingStarted.WhileSubscribed(5_000L),
+            initialValue = playbackState.value.withoutTickingPosition(),
+        )
+
+    /**
+     * Dedicated high-frequency playback position stream collected exclusively inside the
+     * scrubber / timestamp leaf subtree of Now Playing.
+     */
+    val playbackPositionMs: StateFlow<Long> = playbackState
+        .map { it.positionMs }
+        .distinctUntilChanged()
+        .stateIn(
+            scope = scope,
+            started = SharingStarted.WhileSubscribed(5_000L),
+            initialValue = playbackState.value.positionMs,
+        )
+
+    val hasCurrentSong: StateFlow<Boolean> = playbackState
+        .map { it.currentSong != null }
+        .distinctUntilChanged()
+        .stateIn(
+            scope = scope,
+            started = SharingStarted.WhileSubscribed(5_000L),
+            initialValue = playbackState.value.currentSong != null,
+        )
+
+    val activeTrackIndicator: StateFlow<ActiveTrackIndicator> = playbackState
+        .map { state ->
+            ActiveTrackIndicator(
+                songId = state.currentSong?.id,
+                isPlaying = state.isPlaying,
+            )
+        }
+        .distinctUntilChanged()
+        .stateIn(
+            scope = scope,
+            started = SharingStarted.WhileSubscribed(5_000L),
+            initialValue = ActiveTrackIndicator(
+                songId = playbackState.value.currentSong?.id,
+                isPlaying = playbackState.value.isPlaying,
+            ),
+        )
+
+    val miniPlayerSnapshot: StateFlow<MiniPlayerSnapshot?> = playbackState
+        .map { state ->
+            state.currentSong?.let { song ->
+                MiniPlayerSnapshot(
+                    songId = song.id,
+                    serverId = song.serverId,
+                    title = song.title,
+                    displayArtist = song.displayArtist,
+                    coverArtId = song.coverArtId,
+                    isPlaying = state.isPlaying,
+                    isBuffering = state.isBuffering,
+                    hasNext = resolveMiniPlayerHasNext(state),
+                )
+            }
+        }
+        .distinctUntilChanged()
+        .stateIn(
+            scope = scope,
+            started = SharingStarted.WhileSubscribed(5_000L),
+            initialValue = playbackState.value.currentSong?.let { song ->
+                MiniPlayerSnapshot(
+                    songId = song.id,
+                    serverId = song.serverId,
+                    title = song.title,
+                    displayArtist = song.displayArtist,
+                    coverArtId = song.coverArtId,
+                    isPlaying = playbackState.value.isPlaying,
+                    isBuffering = playbackState.value.isBuffering,
+                    hasNext = resolveMiniPlayerHasNext(playbackState.value),
+                )
+            },
+        )
+
+    val glanceTrackSnapshot: StateFlow<GlanceWidgetTrackSnapshot> = playbackState
+        .map { state ->
+            GlanceWidgetTrackSnapshot(
+                songId = state.currentSong?.id,
+                title = state.currentSong?.title,
+                artist = state.currentSong?.displayArtist,
+                isPlaying = state.isPlaying,
+            )
+        }
+        .distinctUntilChanged()
+        .stateIn(
+            scope = scope,
+            started = SharingStarted.WhileSubscribed(5_000L),
+            initialValue = GlanceWidgetTrackSnapshot(
+                songId = playbackState.value.currentSong?.id,
+                title = playbackState.value.currentSong?.title,
+                artist = playbackState.value.currentSong?.displayArtist,
+                isPlaying = playbackState.value.isPlaying,
+            ),
+        )
+
+    private val _selectedAlbumListType = MutableStateFlow(AlbumListType.NEWEST)
+    val selectedAlbumListType: StateFlow<AlbumListType> = _selectedAlbumListType.asStateFlow()
+
+    private val _selectedAlbumSortOrder = MutableStateFlow(LibraryAlbumSortOrder.RECENTLY_ADDED)
+    val selectedAlbumSortOrder: StateFlow<LibraryAlbumSortOrder> = _selectedAlbumSortOrder.asStateFlow()
+
+    private val _selectedGenre = MutableStateFlow<String?>(null)
+    val selectedGenre: StateFlow<String?> = _selectedGenre.asStateFlow()
+
+    private val _searchQuery = MutableStateFlow("")
+    val searchQuery: StateFlow<String> = _searchQuery.asStateFlow()
+
+    private val _isRefreshing = MutableStateFlow(false)
+    val isRefreshing: StateFlow<Boolean> = _isRefreshing.asStateFlow()
+
+    private val _localScanStatus = MutableStateFlow<String?>(null)
+    val localScanStatus: StateFlow<String?> = _localScanStatus.asStateFlow()
+
+    private val _listenNowSections = MutableStateFlow(ListenNowSectionsState())
+    val listenNowSections: StateFlow<ListenNowSectionsState> = _listenNowSections.asStateFlow()
+
+    // Route-scoped detail states (isolated by DetailRouteKey so concurrent transition layers
+    // such as outgoing Album A and incoming Album B never overwrite each other)
+    private val detailLoadGeneration = AtomicLong(0L)
+    private val albumDetailCache = RouteDetailStateCache<Album, AlbumWithSongs>(maxEntries = DETAIL_CACHE_LIMIT)
+    private val artistDetailCache = RouteDetailStateCache<Artist, ArtistWithAlbums>(maxEntries = DETAIL_CACHE_LIMIT)
+    private val playlistDetailCache = RouteDetailStateCache<Playlist, PlaylistWithSongs>(maxEntries = DETAIL_CACHE_LIMIT)
+    private val detailRefreshJobsLock = Any()
+    private val albumRefreshJobs = mutableMapOf<DetailRouteKey, Job>()
+    private val artistRefreshJobs = mutableMapOf<DetailRouteKey, Job>()
+    private val playlistRefreshJobs = mutableMapOf<DetailRouteKey, Job>()
+
+    // Global dialog states
+    private val _mediaInfoSong = MutableStateFlow<Song?>(null)
+    val mediaInfoSong: StateFlow<Song?> = _mediaInfoSong.asStateFlow()
+
+    private val _artistPickerTargets = MutableStateFlow<ImmutableList<ArtistRef>>(persistentListOf())
+    val artistPickerTargets: StateFlow<ImmutableList<ArtistRef>> = _artistPickerTargets.asStateFlow()
+
+    val recentHistory: StateFlow<ImmutableList<Song>> = activeServer
+        .map { it?.id }
+        .distinctUntilChanged()
+        .flatMapLatest { serverId ->
+            if (serverId == null) flowOf(persistentListOf())
+            else playbackPersistenceRepository.observeRecentHistory(serverId)
+        }
+        .stateIn(
+            scope = scope,
+            started = SharingStarted.WhileSubscribed(5_000L),
+            initialValue = persistentListOf(),
+        )
+
+    val libraryOverview: StateFlow<LibraryOverviewState> = activeServer
+        .map { it?.id }
+        .distinctUntilChanged()
+        .flatMapLatest { serverId ->
+            if (serverId == null) {
+                flowOf(LibraryOverviewState())
+            } else {
+                combine(
+                    libraryRepository.observeArtists(serverId),
+                    libraryRepository.observePlaylists(serverId),
+                    libraryRepository.observeGenres(serverId),
+                    libraryRepository.observeStarred(serverId),
+                    libraryRepository.observeMusicFolders(serverId),
+                ) { artists, playlists, genres, starred, folders ->
+                    LibraryOverviewState(
+                        artists = artists,
+                        playlists = playlists,
+                        genres = genres,
+                        starred = starred,
+                        musicFolders = folders,
+                    )
+                }
+            }
+        }
+        .stateIn(
+            scope = scope,
+            started = SharingStarted.WhileSubscribed(5_000L),
+            initialValue = LibraryOverviewState(),
+        )
+
+    val pagedAlbums: Flow<PagingData<Album>> = combine(
+        activeServer.map { server -> server?.let { it.id to it.musicFolderId } }.distinctUntilChanged(),
+        _selectedAlbumSortOrder,
+    ) { serverPair, sortOrder ->
+        serverPair to sortOrder
+    }.flatMapLatest { (serverPair, sortOrder) ->
+        if (serverPair == null) {
+            flowOf(PagingData.empty())
+        } else {
+            libraryRepository.pagedAlbums(
+                serverId = serverPair.first,
+                sortOrder = sortOrder,
+                musicFolderId = serverPair.second,
+            )
+        }
+    }.cachedIn(scope)
+
+    val pagedGenreAlbums: Flow<PagingData<Album>> = combine(
+        activeServer.map { server -> server?.let { it.id to it.musicFolderId } }.distinctUntilChanged(),
+        _selectedGenre,
+    ) { serverPair, genre ->
+        serverPair to genre
+    }.flatMapLatest { (serverPair, genre) ->
+        if (serverPair == null || genre.isNullOrBlank()) {
+            flowOf(PagingData.empty())
+        } else {
+            libraryRepository.pagedAlbums(
+                serverId = serverPair.first,
+                type = AlbumListType.BY_GENRE,
+                genre = genre,
+                musicFolderId = serverPair.second,
+            )
+        }
+    }.cachedIn(scope)
+
+    val searchState: StateFlow<SearchUiResult> = activeServer
+        .map { server -> server?.let { it.id to it.musicFolderId } }
+        .distinctUntilChanged()
+        .flatMapLatest { serverPair ->
+            if (serverPair == null) {
+                flowOf(SearchUiResult(query = "", source = SearchSource.OFFLINE_FTS))
+            } else {
+                libraryRepository.search(
+                    serverId = serverPair.first,
+                    queryFlow = _searchQuery,
+                    musicFolderId = serverPair.second,
+                )
+            }
+        }
+        .stateIn(
+            scope = scope,
+            started = SharingStarted.WhileSubscribed(5_000L),
+            initialValue = SearchUiResult(query = "", source = SearchSource.OFFLINE_FTS),
+        )
+
+    init {
+        unregisterIsolationListener = sessionCoordinator.registerIsolationListener {
+            clearSessionBrowseState()
+        }
+
+        scope.launch {
+            serverRepository.activeServer
+                .distinctUntilChangedBy { server ->
+                    server?.let { ServerSessionKey(it.id, it.musicFolderId, it.primaryUrl, it.kind) }
+                }
+                .collectLatest { server ->
+                    val epoch = sessionCoordinator.activateServerSession(
+                        nextServerId = server?.id,
+                        isLocalFolder = server?.isLocalFolder == true,
+                        onSameServerRefreshReset = {
+                            activeRefreshJob?.cancel()
+                            activeRefreshJob = null
+                        },
+                    )
+
+                    if (server == null) {
+                        _listenNowSections.value = ListenNowSectionsState()
+                        _localScanStatus.value = null
+                        _isRefreshing.value = false
+                        return@collectLatest
+                    }
+
+                    if (server.isLocalFolder) {
+                        activateLocalFolderSession(server, epoch)
+                    } else {
+                        val job = scope.launch {
+                            refreshMetadataAndListenNow(
+                                serverId = server.id,
+                                musicFolderId = server.musicFolderId,
+                                epoch = epoch,
+                            )
+                        }
+                        activeRefreshJob = job
+                    }
+                }
+        }
+    }
+
+    override fun onCleared() {
+        unregisterIsolationListener?.invoke()
+        unregisterIsolationListener = null
+        localFolderLibraryManager.stopWatching()
+        activeRefreshJob?.cancel()
+        cancelDetailRefreshJobs()
+        super.onCleared()
+    }
+
+    fun selectAlbumSortOrder(sortOrder: LibraryAlbumSortOrder) {
+        _selectedAlbumSortOrder.value = sortOrder
+        val mappedListType = when (sortOrder) {
+            LibraryAlbumSortOrder.RECENTLY_ADDED -> AlbumListType.NEWEST
+            LibraryAlbumSortOrder.ALPHABETICAL_BY_NAME -> AlbumListType.ALPHABETICAL_BY_NAME
+            LibraryAlbumSortOrder.FREQUENT -> AlbumListType.FREQUENT
+            LibraryAlbumSortOrder.RECENT -> AlbumListType.RECENT
+            LibraryAlbumSortOrder.STARRED -> AlbumListType.STARRED
+            LibraryAlbumSortOrder.RANDOM -> AlbumListType.RANDOM
+            LibraryAlbumSortOrder.RELEASE_YEAR_DESC,
+            LibraryAlbumSortOrder.RELEASE_YEAR_ASC,
+            -> null
+        }
+        if (mappedListType != null) {
+            _selectedAlbumListType.value = mappedListType
+        }
+    }
+
+    fun selectAlbumListType(type: AlbumListType) {
+        _selectedAlbumListType.value = type
+        _selectedAlbumSortOrder.value = type.toLibraryAlbumSortOrder()
+    }
+
+    fun selectGenre(genre: String) {
+        _selectedGenre.value = genre
+    }
+
+    fun updateSearchQuery(query: String) {
+        _searchQuery.value = query
+    }
+
+    // Route-scoped detail observers & loaders
+    fun observeAlbumRouteState(
+        serverId: ServerId,
+        albumId: String,
+    ): StateFlow<RouteScopedDetailState<Album, AlbumWithSongs>> {
+        val key = DetailRouteKey(serverId = serverId, entityId = albumId)
+        return albumDetailCache.observe(
+            key = key,
+            scope = scope,
+            upstreamDetail = { libraryRepository.observeAlbumDetail(serverId, albumId) },
+            extractSummary = { it.album },
+        )
+    }
+
+    fun observeArtistRouteState(
+        serverId: ServerId,
+        artistId: String,
+    ): StateFlow<RouteScopedDetailState<Artist, ArtistWithAlbums>> {
+        val key = DetailRouteKey(serverId = serverId, entityId = artistId)
+        return artistDetailCache.observe(
+            key = key,
+            scope = scope,
+            upstreamDetail = { libraryRepository.observeArtistDetail(serverId, artistId) },
+            extractSummary = { it.artist },
+        )
+    }
+
+    fun observePlaylistRouteState(
+        serverId: ServerId,
+        playlistId: String,
+    ): StateFlow<RouteScopedDetailState<Playlist, PlaylistWithSongs>> {
+        val key = DetailRouteKey(serverId = serverId, entityId = playlistId)
+        return playlistDetailCache.observe(
+            key = key,
+            scope = scope,
+            upstreamDetail = { libraryRepository.observePlaylistDetail(serverId, playlistId) },
+            extractSummary = { it.playlist },
+        )
+    }
+
+    fun openAlbum(album: Album) {
+        val key = DetailRouteKey(serverId = album.serverId, entityId = album.id)
+        albumDetailCache.seedSummary(key = key, summary = album, overwrite = true)
+        launchAlbumRefresh(key = key)
+    }
+
+    fun openAlbumById(serverId: ServerId, albumId: String) {
+        prepareAlbumById(serverId = serverId, albumId = albumId, fallbackSummary = null)
+    }
+
+    fun prepareAlbumById(
+        serverId: ServerId,
+        albumId: String,
+        fallbackSummary: Album? = null,
+    ) {
+        val key = DetailRouteKey(serverId = serverId, entityId = albumId)
+        if (fallbackSummary != null) {
+            albumDetailCache.seedSummary(key = key, summary = fallbackSummary, overwrite = false)
+        }
+        launchAlbumRefresh(key = key)
+    }
+
+    fun ensureAlbumPrepared(
+        serverId: ServerId,
+        albumId: String,
+        fallbackSummary: Album? = null,
+    ) {
+        val key = DetailRouteKey(serverId = serverId, entityId = albumId)
+        if (fallbackSummary != null) {
+            albumDetailCache.seedSummary(key = key, summary = fallbackSummary, overwrite = false)
+        }
+        val alreadyRunning = synchronized(detailRefreshJobsLock) {
+            albumRefreshJobs[key]?.isActive == true
+        }
+        if (!albumDetailCache.hasDetail(key) && !alreadyRunning) {
+            launchAlbumRefresh(key = key)
+        }
+    }
+
+    fun openArtist(artist: Artist) {
+        val key = DetailRouteKey(serverId = artist.serverId, entityId = artist.id)
+        artistDetailCache.seedSummary(key = key, summary = artist, overwrite = true)
+        launchArtistRefresh(key = key)
+    }
+
+    fun openArtistByRef(serverId: ServerId, artistRef: ArtistRef) {
+        prepareArtistByRef(serverId = serverId, artistRef = artistRef)
+    }
+
+    fun prepareArtistByRef(serverId: ServerId, artistRef: ArtistRef) {
+        val key = DetailRouteKey(serverId = serverId, entityId = artistRef.id)
+        artistDetailCache.seedSummary(
+            key = key,
+            summary = Artist(
+                id = artistRef.id,
+                serverId = serverId,
+                name = artistRef.name,
+            ),
+            overwrite = false,
+        )
+        launchArtistRefresh(key = key)
+    }
+
+    fun ensureArtistPrepared(serverId: ServerId, artistRef: ArtistRef) {
+        val key = DetailRouteKey(serverId = serverId, entityId = artistRef.id)
+        artistDetailCache.seedSummary(
+            key = key,
+            summary = Artist(
+                id = artistRef.id,
+                serverId = serverId,
+                name = artistRef.name,
+            ),
+            overwrite = false,
+        )
+        val alreadyRunning = synchronized(detailRefreshJobsLock) {
+            artistRefreshJobs[key]?.isActive == true
+        }
+        if (!artistDetailCache.hasDetail(key) && !alreadyRunning) {
+            launchArtistRefresh(key = key)
+        }
+    }
+
+    fun openPlaylist(playlist: Playlist) {
+        val key = DetailRouteKey(serverId = playlist.serverId, entityId = playlist.id)
+        playlistDetailCache.seedSummary(key = key, summary = playlist, overwrite = true)
+        launchPlaylistRefresh(key = key)
+    }
+
+    fun ensurePlaylistPrepared(serverId: ServerId, playlistId: String) {
+        val key = DetailRouteKey(serverId = serverId, entityId = playlistId)
+        val alreadyRunning = synchronized(detailRefreshJobsLock) {
+            playlistRefreshJobs[key]?.isActive == true
+        }
+        if (!playlistDetailCache.hasDetail(key) && !alreadyRunning) {
+            launchPlaylistRefresh(key = key)
+        }
+    }
+
+    // Dialog helpers
+    fun showMediaInfo(song: Song) {
+        _mediaInfoSong.value = song
+    }
+
+    fun dismissMediaInfo() {
+        _mediaInfoSong.value = null
+    }
+
+    fun showArtistPicker(artists: ImmutableList<ArtistRef>) {
+        _artistPickerTargets.value = artists
+    }
+
+    fun dismissArtistPicker() {
+        _artistPickerTargets.value = persistentListOf()
+    }
+
+    // Playback Controller actions
+    fun playAlbum(album: Album, songs: List<Song>, startIndex: Int = 0, shuffle: Boolean = false) {
+        playbackController.playAlbum(
+            album = album,
+            songs = songs,
+            startIndex = startIndex,
+            shuffle = shuffle,
+        )
+    }
+
+    fun playAlbumByFetch(album: Album, shuffle: Boolean = false, playNextOnly: Boolean = false) {
+        val epoch = sessionCoordinator.currentEpoch()
+        scope.launch {
+            val detail = libraryRepository.refreshAlbumDetail(album.serverId, album.id).getOrNull()
+                ?: libraryRepository.observeAlbumDetail(album.serverId, album.id).firstOrNull()
+            if (!sessionCoordinator.isSessionCurrent(epoch, album.serverId)) return@launch
+            val songs = detail?.songs.orEmpty()
+            if (songs.isNotEmpty()) {
+                if (playNextOnly) {
+                    playbackController.playNext(songs)
+                } else {
+                    playbackController.playAlbum(album, songs, startIndex = 0, shuffle = shuffle)
+                }
+            }
+        }
+    }
+
+    fun playPlaylist(playlist: Playlist, songs: List<Song>, startIndex: Int = 0, shuffle: Boolean = false) {
+        if (songs.isEmpty()) return
+        playbackController.playSongs(
+            songs = songs,
+            startIndex = startIndex,
+            sourceContext = QueueSourceContext(
+                title = playlist.name,
+                type = QueueSourceType.PLAYLIST,
+                sourceId = playlist.id,
+            ),
+            shuffle = shuffle,
+        )
+    }
+
+    fun playPlaylistByFetch(playlist: Playlist, shuffle: Boolean = false) {
+        val epoch = sessionCoordinator.currentEpoch()
+        scope.launch {
+            val detail = libraryRepository.refreshPlaylistDetail(playlist.serverId, playlist.id).getOrNull()
+                ?: libraryRepository.observePlaylistDetail(playlist.serverId, playlist.id).firstOrNull()
+            if (!sessionCoordinator.isSessionCurrent(epoch, playlist.serverId)) return@launch
+            val songs = detail?.songs.orEmpty()
+            if (songs.isNotEmpty()) {
+                playPlaylist(playlist, songs, startIndex = 0, shuffle = shuffle)
+            }
+        }
+    }
+
+    /**
+     * Queries starred songs directly from Room for the active server (does not require
+     * [libraryOverview] to have an active UI collector on the current tab) and starts shuffled playback.
+     */
+    suspend fun shuffleFavoriteSongs(serverId: ServerId): Boolean {
+        val epoch = sessionCoordinator.currentEpoch()
+        val starredSongs = libraryRepository.observeStarred(serverId).firstOrNull()?.songs.orEmpty()
+        if (starredSongs.isEmpty() || !sessionCoordinator.isSessionCurrent(epoch, serverId)) {
+            return false
+        }
+        playSongs(starredSongs, shuffle = true)
+        return true
+    }
+
+    fun playSongs(
+        songs: List<Song>,
+        startIndex: Int = 0,
+        sourceContext: QueueSourceContext? = null,
+        shuffle: Boolean = false,
+    ) {
+        if (songs.isEmpty()) return
+        playbackController.playSongs(
+            songs = songs,
+            startIndex = startIndex,
+            sourceContext = sourceContext,
+            shuffle = shuffle,
+        )
+    }
+
+    fun playNext(song: Song) = playbackController.playNext(song)
+
+    fun playLater(song: Song) = playbackController.playLater(song)
+
+    fun playAlbumNext(songs: List<Song>) {
+        if (songs.isEmpty()) return
+        playbackController.playNext(songs)
+    }
+
+    fun playAlbumLater(songs: List<Song>) {
+        if (songs.isEmpty()) return
+        playbackController.playLater(songs)
+    }
+
+    fun togglePlayPause() = playbackController.togglePlayPause()
+
+    fun skipToNext() = playbackController.skipToNext()
+
+    fun skipToPrevious() = playbackController.skipToPrevious()
+
+    fun seekTo(positionMs: Long) = playbackController.seekTo(positionMs)
+
+    fun toggleShuffle() = playbackController.toggleShuffle()
+
+    fun cycleRepeatMode() = playbackController.cycleRepeatMode()
+
+    fun toggleAutoplay() = playbackController.toggleAutoplay()
+
+    fun toggleFavoriteCurrent() = playbackController.toggleFavoriteCurrent()
+
+    fun toggleFavorite(song: Song) = playbackController.toggleFavorite(song)
+
+    fun toggleFavoriteAlbum(album: Album) {
+        val nextStarred = !album.isStarred
+        val key = DetailRouteKey(serverId = album.serverId, entityId = album.id)
+        albumDetailCache.updateSummaryIfPresent(key) { current ->
+            current.copy(isStarred = nextStarred)
+        }
+        albumDetailCache.updateDetailIfPresent(key) { current ->
+            current.copy(album = current.album.copy(isStarred = nextStarred))
+        }
+        playbackController.toggleFavoriteAlbum(album)
+    }
+
+    fun toggleFavoriteArtist(artist: Artist) {
+        val nextStarred = !artist.isStarred
+        val key = DetailRouteKey(serverId = artist.serverId, entityId = artist.id)
+        artistDetailCache.updateSummaryIfPresent(key) { current ->
+            current.copy(isStarred = nextStarred)
+        }
+        artistDetailCache.updateDetailIfPresent(key) { current ->
+            current.copy(artist = current.artist.copy(isStarred = nextStarred))
+        }
+        playbackController.toggleFavoriteArtist(artist)
+    }
+
+    fun skipToQueueIndex(index: Int) = playbackController.skipToQueueIndex(index)
+
+    fun removeQueueItem(queueItemId: String) = playbackController.removeQueueItem(queueItemId)
+
+    fun moveQueueItem(fromIndex: Int, toIndex: Int) = playbackController.moveQueueItem(fromIndex, toIndex)
+
+    fun clearPlaybackError() = playbackController.clearError()
+
+    fun refreshActiveLibrary() {
+        val server = activeServer.value ?: return
+        val epoch = sessionCoordinator.currentEpoch()
+        activeRefreshJob?.cancel()
+        activeRefreshJob = scope.launch {
+            if (server.isLocalFolder) {
+                scanAndLoadLocalFolder(server = server, epoch = epoch, force = true)
+            } else {
+                refreshMetadataAndListenNow(
+                    serverId = server.id,
+                    musicFolderId = server.musicFolderId,
+                    epoch = epoch,
+                )
+            }
+        }
+    }
+
+    fun onAppForegrounded() {
+        val server = activeServer.value ?: return
+        if (!server.isLocalFolder) return
+        val epoch = sessionCoordinator.currentEpoch()
+        scope.launch {
+            val summary = localFolderLibraryManager.scanFolder(server, force = false).getOrNull()
+            if (summary != null && summary.changed && sessionCoordinator.isSessionCurrent(epoch, server.id)) {
+                loadLocalListenNowSections(server.id, epoch)
+            }
+        }
+    }
+
+    fun rescanActiveLocalFolder() {
+        val server = activeServer.value?.takeIf { it.isLocalFolder } ?: return
+        rescanLocalFolder(server)
+    }
+
+    fun rescanLocalFolder(server: ServerConfig) {
+        if (!server.isLocalFolder) return
+        if (activeServer.value?.id == server.id) {
+            val epoch = sessionCoordinator.currentEpoch()
+            activeRefreshJob?.cancel()
+            activeRefreshJob = scope.launch {
+                scanAndLoadLocalFolder(server = server, epoch = epoch, force = true)
+            }
+        } else {
+            scope.launch {
+                localFolderLibraryManager.scanFolder(server, force = true)
+            }
+        }
+    }
+
+    private fun clearSessionBrowseState() {
+        activeRefreshJob?.cancel()
+        activeRefreshJob = null
+        cancelDetailRefreshJobs()
+
+        _isRefreshing.value = false
+        _localScanStatus.value = null
+        _listenNowSections.value = ListenNowSectionsState()
+        albumDetailCache.clear()
+        artistDetailCache.clear()
+        playlistDetailCache.clear()
+        _selectedGenre.value = null
+        _searchQuery.value = ""
+        _mediaInfoSong.value = null
+        _artistPickerTargets.value = persistentListOf()
+    }
+
+    private fun launchAlbumRefresh(key: DetailRouteKey) {
+        val epoch = sessionCoordinator.currentEpoch()
+        val generation = detailLoadGeneration.incrementAndGet()
+        synchronized(detailRefreshJobsLock) {
+            albumRefreshJobs.remove(key)?.cancel()
+        }
+        val launchedJob = scope.launch {
+            val selfJob = coroutineContext[Job]
+            albumDetailCache.markLoading(key, generation)
+            try {
+                if (!albumDetailCache.hasDetail(key)) {
+                    val cached = libraryRepository.observeAlbumDetail(key.serverId, key.entityId)
+                        .firstOrNull()
+                    if (cached != null && sessionCoordinator.isSessionCurrent(epoch, key.serverId)) {
+                        albumDetailCache.putDetail(key, cached) { it.album }
+                    }
+                }
+                val refreshed = libraryRepository.refreshAlbumDetail(key.serverId, key.entityId)
+                    .getOrNull()
+                if (refreshed != null && sessionCoordinator.isSessionCurrent(epoch, key.serverId)) {
+                    albumDetailCache.putDetail(key, refreshed) { it.album }
+                }
+            } finally {
+                albumDetailCache.clearLoading(key, generation)
+                synchronized(detailRefreshJobsLock) {
+                    if (albumRefreshJobs[key] === selfJob) {
+                        albumRefreshJobs.remove(key)
+                    }
+                }
+            }
+        }
+        synchronized(detailRefreshJobsLock) {
+            if (launchedJob.isActive) {
+                albumRefreshJobs[key] = launchedJob
+            }
+        }
+    }
+
+    private fun launchArtistRefresh(key: DetailRouteKey) {
+        val epoch = sessionCoordinator.currentEpoch()
+        val generation = detailLoadGeneration.incrementAndGet()
+        synchronized(detailRefreshJobsLock) {
+            artistRefreshJobs.remove(key)?.cancel()
+        }
+        val launchedJob = scope.launch {
+            val selfJob = coroutineContext[Job]
+            artistDetailCache.markLoading(key, generation)
+            try {
+                if (!artistDetailCache.hasDetail(key)) {
+                    val cached = libraryRepository.observeArtistDetail(key.serverId, key.entityId)
+                        .firstOrNull()
+                    if (cached != null && sessionCoordinator.isSessionCurrent(epoch, key.serverId)) {
+                        artistDetailCache.putDetail(key, cached) { it.artist }
+                    }
+                }
+                val refreshed = libraryRepository.refreshArtistDetail(key.serverId, key.entityId)
+                    .getOrNull()
+                if (refreshed != null && sessionCoordinator.isSessionCurrent(epoch, key.serverId)) {
+                    artistDetailCache.putDetail(key, refreshed) { it.artist }
+                }
+            } finally {
+                artistDetailCache.clearLoading(key, generation)
+                synchronized(detailRefreshJobsLock) {
+                    if (artistRefreshJobs[key] === selfJob) {
+                        artistRefreshJobs.remove(key)
+                    }
+                }
+            }
+        }
+        synchronized(detailRefreshJobsLock) {
+            if (launchedJob.isActive) {
+                artistRefreshJobs[key] = launchedJob
+            }
+        }
+    }
+
+    private fun launchPlaylistRefresh(key: DetailRouteKey) {
+        val epoch = sessionCoordinator.currentEpoch()
+        val generation = detailLoadGeneration.incrementAndGet()
+        synchronized(detailRefreshJobsLock) {
+            playlistRefreshJobs.remove(key)?.cancel()
+        }
+        val launchedJob = scope.launch {
+            val selfJob = coroutineContext[Job]
+            playlistDetailCache.markLoading(key, generation)
+            try {
+                if (!playlistDetailCache.hasDetail(key)) {
+                    val cached = libraryRepository.observePlaylistDetail(key.serverId, key.entityId)
+                        .firstOrNull()
+                    if (cached != null && sessionCoordinator.isSessionCurrent(epoch, key.serverId)) {
+                        playlistDetailCache.putDetail(key, cached) { it.playlist }
+                    }
+                }
+                val refreshed = libraryRepository.refreshPlaylistDetail(key.serverId, key.entityId)
+                    .getOrNull()
+                if (refreshed != null && sessionCoordinator.isSessionCurrent(epoch, key.serverId)) {
+                    playlistDetailCache.putDetail(key, refreshed) { it.playlist }
+                }
+            } finally {
+                playlistDetailCache.clearLoading(key, generation)
+                synchronized(detailRefreshJobsLock) {
+                    if (playlistRefreshJobs[key] === selfJob) {
+                        playlistRefreshJobs.remove(key)
+                    }
+                }
+            }
+        }
+        synchronized(detailRefreshJobsLock) {
+            if (launchedJob.isActive) {
+                playlistRefreshJobs[key] = launchedJob
+            }
+        }
+    }
+
+    private fun cancelDetailRefreshJobs() {
+        synchronized(detailRefreshJobsLock) {
+            albumRefreshJobs.values.forEach { it.cancel() }
+            albumRefreshJobs.clear()
+            artistRefreshJobs.values.forEach { it.cancel() }
+            artistRefreshJobs.clear()
+            playlistRefreshJobs.values.forEach { it.cancel() }
+            playlistRefreshJobs.clear()
+        }
+    }
+
+    private fun activateLocalFolderSession(server: ServerConfig, epoch: Long) {
+        activeRefreshJob = scope.launch {
+            loadLocalListenNowSections(server.id, epoch)
+            scanAndLoadLocalFolder(server = server, epoch = epoch, force = false)
+            if (sessionCoordinator.isSessionCurrent(epoch, server.id)) {
+                localFolderLibraryManager.startWatching(server) {
+                    if (sessionCoordinator.isSessionCurrent(epoch, server.id)) {
+                        loadLocalListenNowSections(server.id, epoch)
+                    }
+                }
+            }
+        }
+    }
+
+    private suspend fun scanAndLoadLocalFolder(
+        server: ServerConfig,
+        epoch: Long,
+        force: Boolean,
+    ) {
+        if (!sessionCoordinator.isSessionCurrent(epoch, server.id)) return
+        _isRefreshing.value = true
+        _localScanStatus.value = "正在扫描本地曲库…"
+        try {
+            localFolderLibraryManager.scanFolder(server, force = force)
+            if (sessionCoordinator.isSessionCurrent(epoch, server.id)) {
+                loadLocalListenNowSections(server.id, epoch)
+            }
+        } finally {
+            if (sessionCoordinator.isSessionCurrent(epoch, server.id)) {
+                _isRefreshing.value = false
+                _localScanStatus.value = null
+            }
+        }
+    }
+
+    private suspend fun loadLocalListenNowSections(serverId: ServerId, epoch: Long) {
+        val newest = libraryRepository.loadLocalAlbums(serverId, AlbumListType.NEWEST, limit = 12)
+        val recent = libraryRepository.loadLocalAlbums(serverId, AlbumListType.RECENT, limit = 12)
+        val frequent = libraryRepository.loadLocalAlbums(serverId, AlbumListType.FREQUENT, limit = 12)
+        val random = libraryRepository.loadLocalAlbums(serverId, AlbumListType.RANDOM, limit = 12)
+        val starred = newest.filter { it.isStarred }.toImmutableList()
+        val hero = (newest + frequent + recent)
+            .distinctBy { it.id }
+            .take(HOME_HERO_LIMIT)
+            .toImmutableList()
+
+        if (!sessionCoordinator.isSessionCurrent(epoch, serverId)) return
+        _listenNowSections.update { current ->
+            val resolvedHero = when {
+                hero.isEmpty() -> current.heroAlbums
+                hero.map { it.id } == current.heroAlbums.map { it.id } -> current.heroAlbums
+                else -> hero
+            }
+            val next = ListenNowSectionsState(
+                heroAlbums = resolvedHero,
+                recentAlbums = if (recent == current.recentAlbums) current.recentAlbums else recent,
+                newestAlbums = if (newest == current.newestAlbums) current.newestAlbums else newest,
+                frequentAlbums = if (frequent == current.frequentAlbums) current.frequentAlbums else frequent,
+                starredAlbums = if (starred == current.starredAlbums) current.starredAlbums else starred,
+                randomAlbums = if (random == current.randomAlbums) current.randomAlbums else random,
+            )
+            if (next == current) current else next
+        }
+    }
+
+    /**
+     * Gentle staged server refresh respecting the global `<= 4` online sync concurrency cap:
+     * - Stage 1 (Priority Home, 2 concurrent): `NEWEST` + `RECENT` (`size = 12`), emitted immediately.
+     * - Stage 2 (Secondary Home, 3 concurrent): `FREQUENT` + `STARRED` + `RANDOM` (`size = 12`), merged into Home.
+     * - Stage 3 (Gentle background directory indexes, max 2 concurrent then sequential):
+     *   `musicFolders` & `genres`, then `playlists`, then `starred`, then `artists`.
+     */
+    private suspend fun refreshMetadataAndListenNow(
+        serverId: ServerId,
+        musicFolderId: String?,
+        epoch: Long,
+    ) {
+        if (!sessionCoordinator.isSessionCurrent(epoch, serverId)) return
+        _isRefreshing.value = true
+        try {
+            // Stage 1: Priority Home (2 concurrent calls)
+            val (newest, recent) = coroutineScope {
+                val newestDeferred = async {
+                    runCancellableCatching {
+                        subsonicApiClient.getAlbumList2(
+                            serverId = serverId,
+                            type = AlbumListType.NEWEST,
+                            size = HOME_SECTION_PAGE_SIZE,
+                            musicFolderId = musicFolderId,
+                        )
+                    }.getOrDefault(persistentListOf())
+                }
+                val recentDeferred = async {
+                    runCancellableCatching {
+                        subsonicApiClient.getAlbumList2(
+                            serverId = serverId,
+                            type = AlbumListType.RECENT,
+                            size = HOME_SECTION_PAGE_SIZE,
+                            musicFolderId = musicFolderId,
+                        )
+                    }.getOrDefault(persistentListOf())
+                }
+                newestDeferred.await() to recentDeferred.await()
+            }
+
+            if (!sessionCoordinator.isSessionCurrent(epoch, serverId)) return
+            _listenNowSections.update { current ->
+                mergeStage1ListenNow(current = current, newest = newest, recent = recent)
+            }
+
+            // Stage 2: Secondary Home (3 concurrent calls, within <= 4 online sync cap)
+            val (frequent, starred, random) = coroutineScope {
+                val frequentDeferred = async {
+                    runCancellableCatching {
+                        subsonicApiClient.getAlbumList2(
+                            serverId = serverId,
+                            type = AlbumListType.FREQUENT,
+                            size = HOME_SECTION_PAGE_SIZE,
+                            musicFolderId = musicFolderId,
+                        )
+                    }.getOrDefault(persistentListOf())
+                }
+                val starredDeferred = async {
+                    runCancellableCatching {
+                        subsonicApiClient.getAlbumList2(
+                            serverId = serverId,
+                            type = AlbumListType.STARRED,
+                            size = HOME_SECTION_PAGE_SIZE,
+                            musicFolderId = musicFolderId,
+                        )
+                    }.getOrDefault(persistentListOf())
+                }
+                val randomDeferred = async {
+                    runCancellableCatching {
+                        subsonicApiClient.getAlbumList2(
+                            serverId = serverId,
+                            type = AlbumListType.RANDOM,
+                            size = HOME_SECTION_PAGE_SIZE,
+                            musicFolderId = musicFolderId,
+                        )
+                    }.getOrDefault(persistentListOf())
+                }
+                Triple(
+                    frequentDeferred.await(),
+                    starredDeferred.await(),
+                    randomDeferred.await(),
+                )
+            }
+
+            if (!sessionCoordinator.isSessionCurrent(epoch, serverId)) return
+            _listenNowSections.update { current ->
+                mergeStage2ListenNow(
+                    current = current,
+                    newest = newest,
+                    recent = recent,
+                    frequent = frequent,
+                    starred = starred,
+                    random = random,
+                )
+            }
+
+            // Stage 3: Gentle background directory indexes (max 2 concurrent, then sequential)
+            if (!sessionCoordinator.isSessionCurrent(epoch, serverId)) return
+            coroutineScope {
+                launch { runCancellableCatching { libraryRepository.refreshMusicFolders(serverId) } }
+                launch { runCancellableCatching { libraryRepository.refreshGenres(serverId) } }
+            }
+
+            if (!sessionCoordinator.isSessionCurrent(epoch, serverId)) return
+            runCancellableCatching { libraryRepository.refreshPlaylists(serverId) }
+
+            if (!sessionCoordinator.isSessionCurrent(epoch, serverId)) return
+            runCancellableCatching { libraryRepository.refreshStarred(serverId, musicFolderId) }
+
+            if (!sessionCoordinator.isSessionCurrent(epoch, serverId)) return
+            runCancellableCatching { libraryRepository.refreshArtists(serverId, musicFolderId) }
+        } catch (ce: CancellationException) {
+            throw ce
+        } finally {
+            if (sessionCoordinator.isSessionCurrent(epoch, serverId)) {
+                _isRefreshing.value = false
+            }
+        }
+    }
+
+    private inline fun <T> runCancellableCatching(block: () -> T): Result<T> =
+        try {
+            Result.success(block())
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            Result.failure(t)
+        }
+
+    companion object {
+        const val HOME_SECTION_PAGE_SIZE: Int = 12
+        const val HOME_HERO_LIMIT: Int = 6
+        private const val DETAIL_CACHE_LIMIT: Int = 16
+
+        internal fun mergeStage1ListenNow(
+            current: ListenNowSectionsState,
+            newest: ImmutableList<Album>,
+            recent: ImmutableList<Album>,
+        ): ListenNowSectionsState {
+            // Preserve existing hero carousel during Stage 1 pull-to-refresh so covers never
+            // swap to `newest + recent` and then swap back 200ms later when Stage 2 arrives.
+            val hero = if (current.heroAlbums.isNotEmpty()) {
+                current.heroAlbums
+            } else {
+                (newest + recent)
+                    .distinctBy { it.id }
+                    .take(HOME_HERO_LIMIT)
+                    .toImmutableList()
+            }
+            val nextNewest = if (newest == current.newestAlbums) current.newestAlbums else newest
+            val nextRecent = if (recent == current.recentAlbums) current.recentAlbums else recent
+            val next = current.copy(
+                heroAlbums = hero,
+                newestAlbums = nextNewest,
+                recentAlbums = nextRecent,
+            )
+            return if (next == current) current else next
+        }
+
+        internal fun mergeStage2ListenNow(
+            current: ListenNowSectionsState,
+            newest: ImmutableList<Album>,
+            recent: ImmutableList<Album>,
+            frequent: ImmutableList<Album>,
+            starred: ImmutableList<Album>,
+            random: ImmutableList<Album>,
+        ): ListenNowSectionsState {
+            val nextHero = (frequent + newest + recent)
+                .distinctBy { it.id }
+                .take(HOME_HERO_LIMIT)
+                .toImmutableList()
+            val resolvedHero = when {
+                nextHero.isEmpty() -> current.heroAlbums
+                nextHero.map { it.id } == current.heroAlbums.map { it.id } -> current.heroAlbums
+                else -> nextHero
+            }
+            val next = current.copy(
+                heroAlbums = resolvedHero,
+                newestAlbums = if (newest == current.newestAlbums) current.newestAlbums else newest,
+                recentAlbums = if (recent == current.recentAlbums) current.recentAlbums else recent,
+                frequentAlbums = if (frequent == current.frequentAlbums) current.frequentAlbums else frequent,
+                starredAlbums = if (starred == current.starredAlbums) current.starredAlbums else starred,
+                randomAlbums = if (random == current.randomAlbums) current.randomAlbums else random,
+            )
+            return if (next == current) current else next
+        }
+    }
+}

@@ -1,0 +1,499 @@
+package com.amplayer.navidrome.core.database.repository
+
+import androidx.paging.PagingSource
+import com.amplayer.navidrome.core.database.CachedLyricsRecord
+import com.amplayer.navidrome.core.database.DownloadStatus
+import com.amplayer.navidrome.core.database.OfflineDownloadRecord
+import com.amplayer.navidrome.core.database.StarTargetType
+import com.amplayer.navidrome.core.database.dao.AlbumDao
+import com.amplayer.navidrome.core.database.dao.ArtistDao
+import com.amplayer.navidrome.core.database.dao.LyricsCacheDao
+import com.amplayer.navidrome.core.database.dao.OfflineDownloadDao
+import com.amplayer.navidrome.core.database.dao.SongLyricsOffsetProjection
+import com.amplayer.navidrome.core.database.dao.SyncMutationDao
+import com.amplayer.navidrome.core.database.entity.AlbumArtistCrossRef
+import com.amplayer.navidrome.core.database.entity.AlbumEntity
+import com.amplayer.navidrome.core.database.entity.AlbumListEntryEntity
+import com.amplayer.navidrome.core.database.entity.AlbumWithRelations
+import com.amplayer.navidrome.core.database.entity.ArtistEntity
+import com.amplayer.navidrome.core.database.entity.OfflineDownloadEntity
+import com.amplayer.navidrome.core.database.entity.PendingScrobbleEntity
+import com.amplayer.navidrome.core.database.entity.PendingStarMutationEntity
+import com.amplayer.navidrome.core.database.entity.SongLyricsCacheEntity
+import com.amplayer.navidrome.core.model.ServerId
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.util.concurrent.atomic.AtomicLong
+
+class RoomOfflineDownloadAndSyncRepositoryTest {
+
+    private val serverA = ServerId("srv-a")
+    private val serverB = ServerId("srv-b")
+
+    @Test
+    fun `offline download store lifecycle, completed ids, and server isolation work as expected`() = runTest {
+        val dao = InMemoryOfflineDownloadDao()
+        val store = RoomOfflineDownloadStore(dao)
+
+        val recordA1 = OfflineDownloadRecord(
+            serverId = serverA,
+            songId = "song-1",
+            localFilePath = "/files/offline_downloads/srv-a/song-1.flac",
+            format = "raw",
+            maxBitRateKbps = 0,
+            status = DownloadStatus.QUEUED,
+            bytesDownloaded = 0L,
+            totalBytes = 24_000_000L,
+            albumId = "alb-1",
+            createdAtEpochMs = 1_000L,
+        )
+        val recordA2 = OfflineDownloadRecord(
+            serverId = serverA,
+            songId = "song-2",
+            localFilePath = "/files/offline_downloads/srv-a/song-2.opus",
+            format = "opus",
+            maxBitRateKbps = 192,
+            status = DownloadStatus.QUEUED,
+            bytesDownloaded = 0L,
+            totalBytes = 4_000_000L,
+            playlistId = "pl-1",
+            createdAtEpochMs = 2_000L,
+        )
+        val recordB1 = recordA1.copy(
+            serverId = serverB,
+            status = DownloadStatus.COMPLETED,
+            bytesDownloaded = 24_000_000L,
+            completedAtEpochMs = 2_500L,
+        )
+
+        store.upsert(recordA1)
+        store.upsert(recordA2)
+        store.upsert(recordB1)
+
+        assertEquals(listOf("song-2", "song-1"), store.observeAll(serverA).first().map { it.songId })
+        assertTrue(store.observeCompletedSongIds(serverA).first().isEmpty())
+        assertEquals(setOf("song-1"), store.observeCompletedSongIds(serverB).first())
+
+        store.updateProgress(serverA, "song-1", bytesDownloaded = 12_000_000L, totalBytes = 24_000_000L)
+        val downloading = store.getDownload(serverA, "song-1")
+        assertEquals(DownloadStatus.DOWNLOADING, downloading?.status)
+        assertEquals(12_000_000L, downloading?.bytesDownloaded)
+
+        store.markStatus(serverA, "song-2", DownloadStatus.FAILED, errorMessage = "Wi-Fi required")
+        val failed = store.getDownload(serverA, "song-2")
+        assertEquals(DownloadStatus.FAILED, failed?.status)
+        assertEquals("Wi-Fi required", failed?.errorMessage)
+
+        store.markCompleted(
+            serverId = serverA,
+            songId = "song-1",
+            localFilePath = "/files/offline_downloads/srv-a/song-1.flac",
+            totalBytes = 24_500_000L,
+            completedAtEpochMs = 5_000L,
+        )
+        val completed = store.getDownload(serverA, "song-1")
+        assertEquals(DownloadStatus.COMPLETED, completed?.status)
+        assertEquals(24_500_000L, completed?.bytesDownloaded)
+        assertEquals(24_500_000L, completed?.totalBytes)
+        assertEquals(5_000L, completed?.completedAtEpochMs)
+        assertNull(completed?.errorMessage)
+        assertEquals(setOf("song-1"), store.observeCompletedSongIds(serverA).first())
+
+        store.delete(serverA, "song-2")
+        assertEquals(listOf("song-1"), store.observeAll(serverA).first().map { it.songId })
+
+        store.deleteAll(serverA)
+        assertTrue(store.observeAll(serverA).first().isEmpty())
+        assertEquals(setOf("song-1"), store.observeCompletedSongIds(serverB).first())
+    }
+
+    @Test
+    fun `unknown download status safely falls back to FAILED`() {
+        val entity = OfflineDownloadEntity(
+            serverId = "srv-a",
+            songId = "song-x",
+            localFilePath = "/tmp/x",
+            format = "raw",
+            maxBitRateKbps = 0,
+            status = "UNKNOWN_STATUS",
+            bytesDownloaded = 10L,
+            totalBytes = 100L,
+            createdAtEpochMs = 1L,
+        )
+        assertEquals(DownloadStatus.FAILED, entity.toDomain().status)
+    }
+
+    @Test
+    fun `sync mutation repository manages scrobbles, star mutations, optimistic flags, and lyrics offsets`() = runTest {
+        val syncDao = InMemorySyncMutationDao()
+        val albumDao = FakeAlbumDao()
+        val artistDao = FakeArtistDao()
+        val lyricsDao = InMemoryLyricsCacheDaoForSync()
+        val repo = RoomSyncMutationRepository(
+            syncMutationDao = syncDao,
+            albumDao = albumDao,
+            artistDao = artistDao,
+            lyricsCacheDao = lyricsDao,
+        )
+
+        // 1. Scrobbles ordered chronologically with retry and delete
+        val sc2 = repo.enqueueScrobble(serverA, "song-late", playedAtEpochMs = 20_000L)
+        val sc1 = repo.enqueueScrobble(serverA, "song-early", playedAtEpochMs = 10_000L)
+        assertEquals(sc1, repo.enqueueScrobble(serverA, "song-early", playedAtEpochMs = 10_000L))
+        repo.enqueueScrobble(serverB, "song-early", playedAtEpochMs = 10_000L)
+
+        val pendingA = repo.getPendingScrobbles(serverA)
+        assertEquals(listOf(sc1, sc2), pendingA.map { it.id })
+        assertEquals(listOf("song-early", "song-late"), pendingA.map { it.songId })
+
+        // A duplicate does not reset retry state, and a failed old play does not block newer events.
+        repo.incrementScrobbleRetry(listOf(sc1))
+        assertEquals(sc1, repo.enqueueScrobble(serverA, "song-early", playedAtEpochMs = 10_000L))
+        assertEquals(listOf(sc2, sc1), repo.getPendingScrobbles(serverA).map { it.id })
+        assertEquals(0, repo.getPendingScrobbles(serverA).first { it.id == sc2 }.retryCount)
+
+        repo.deleteScrobbles(listOf(sc1))
+        assertEquals(listOf(sc2), repo.getPendingScrobbles(serverA).map { it.id })
+        assertEquals(1, repo.getPendingScrobbles(serverB).size)
+
+        // 2. Star mutations ordered by createdAtEpochMs
+        val m1 = repo.enqueueStarMutation(serverA, StarTargetType.ALBUM, "alb-1", isStarred = true, createdAtEpochMs = 100L)
+        val m2 = repo.enqueueStarMutation(serverA, StarTargetType.ARTIST, "art-1", isStarred = false, createdAtEpochMs = 200L)
+        val m3 = repo.enqueueStarMutation(serverA, StarTargetType.SONG, "song-1", isStarred = true, createdAtEpochMs = 150L)
+
+        val pendingStars = repo.getPendingStarMutations(serverA)
+        assertEquals(listOf(m1, m3, m2), pendingStars.map { it.id })
+        assertEquals(
+            listOf(StarTargetType.ALBUM, StarTargetType.SONG, StarTargetType.ARTIST),
+            pendingStars.map { it.targetType },
+        )
+        repo.deleteStarMutations(listOf(m1, m3))
+        assertEquals(listOf(m2), repo.getPendingStarMutations(serverA).map { it.id })
+
+        // 3. Optimistic local album and artist star updates
+        albumDao.seed(AlbumEntity(serverId = serverA.value, id = "alb-1", title = "Discovery", displayArtist = "Daft Punk"))
+        artistDao.seed(ArtistEntity(serverId = serverA.value, id = "art-1", name = "Daft Punk"))
+
+        repo.setAlbumStarredLocal(serverA, "alb-1", isStarred = true, starredAtEpochMs = 999L)
+        assertTrue(albumDao.get(serverA.value, "alb-1")!!.isStarred)
+        assertEquals(999L, albumDao.get(serverA.value, "alb-1")!!.starredAtEpochMs)
+
+        repo.setAlbumStarredLocal(serverA, "alb-1", isStarred = false, starredAtEpochMs = 1234L)
+        assertFalse(albumDao.get(serverA.value, "alb-1")!!.isStarred)
+        assertNull(albumDao.get(serverA.value, "alb-1")!!.starredAtEpochMs)
+
+        repo.setArtistStarredLocal(serverA, "art-1", isStarred = true, starredAtEpochMs = 888L)
+        assertTrue(artistDao.get(serverA.value, "art-1")!!.isStarred)
+        assertEquals(888L, artistDao.get(serverA.value, "art-1")!!.starredAtEpochMs)
+
+        // 4. Lyrics offsets export & restore (existing cached row + cold stub row + clamping)
+        lyricsDao.upsert(
+            SongLyricsCacheEntity(
+                serverId = serverA.value,
+                songId = "song-cached",
+                source = "OPEN_SUBSONIC_STRUCTURED",
+                rawPayload = """{"lines":[]}""",
+                cachedAtEpochMs = 100L,
+                userOffsetMs = 0L,
+                formatVersion = 1,
+            ),
+        )
+        repo.restoreLyricsOffsets(
+            serverId = serverA,
+            offsetsBySongId = mapOf(
+                "song-cached" to 5_000L,
+                "song-cold" to -350L,
+                "song-zero" to 0L,
+            ),
+        )
+
+        val observedOffsets = repo.observeAllLyricsOffsets(serverA).first()
+        assertEquals(
+            mapOf(
+                "song-cached" to CachedLyricsRecord.MAX_USER_OFFSET_MS,
+                "song-cold" to -350L,
+            ),
+            observedOffsets,
+        )
+        // Cached row payload and formatVersion preserved
+        val cachedRow = lyricsDao.getBySongId(serverA.value, "song-cached")!!
+        assertEquals("""{"lines":[]}""", cachedRow.rawPayload)
+        assertEquals(1, cachedRow.formatVersion)
+        // Cold stub row has formatVersion=0 so remote lyrics lookup still triggers
+        val coldStub = lyricsDao.getBySongId(serverA.value, "song-cold")!!
+        assertEquals(0, coldStub.formatVersion)
+        assertEquals(-350L, coldStub.userOffsetMs)
+        assertNull(lyricsDao.getBySongId(serverA.value, "song-zero"))
+    }
+
+    private class InMemoryOfflineDownloadDao : OfflineDownloadDao {
+        private val store = MutableStateFlow<Map<Pair<String, String>, OfflineDownloadEntity>>(emptyMap())
+
+        override fun observeAll(serverId: String): Flow<List<OfflineDownloadEntity>> = store.map { map ->
+            map.values
+                .filter { it.serverId == serverId }
+                .sortedWith(compareByDescending<OfflineDownloadEntity> { it.createdAtEpochMs }.thenBy { it.songId })
+        }
+
+        override fun observeSongIdsByStatus(serverId: String, completedStatus: String): Flow<List<String>> =
+            store.map { map ->
+                map.values
+                    .filter { it.serverId == serverId && it.status == completedStatus }
+                    .map { it.songId }
+            }
+
+        override suspend fun getDownload(serverId: String, songId: String): OfflineDownloadEntity? =
+            store.value[serverId to songId]
+
+        override suspend fun upsert(entity: OfflineDownloadEntity) {
+            store.value = store.value + ((entity.serverId to entity.songId) to entity)
+        }
+
+        override suspend fun updateProgress(
+            serverId: String,
+            songId: String,
+            bytesDownloaded: Long,
+            totalBytes: Long,
+            status: String,
+        ) {
+            val current = store.value[serverId to songId] ?: return
+            store.value = store.value + (
+                (serverId to songId) to current.copy(
+                    bytesDownloaded = bytesDownloaded,
+                    totalBytes = totalBytes,
+                    status = status,
+                    errorMessage = null,
+                )
+            )
+        }
+
+        override suspend fun markCompleted(
+            serverId: String,
+            songId: String,
+            localFilePath: String,
+            totalBytes: Long,
+            completedStatus: String,
+            completedAtEpochMs: Long,
+        ) {
+            val current = store.value[serverId to songId] ?: return
+            store.value = store.value + (
+                (serverId to songId) to current.copy(
+                    localFilePath = localFilePath,
+                    bytesDownloaded = totalBytes,
+                    totalBytes = totalBytes,
+                    status = completedStatus,
+                    completedAtEpochMs = completedAtEpochMs,
+                    errorMessage = null,
+                )
+            )
+        }
+
+        override suspend fun markStatus(
+            serverId: String,
+            songId: String,
+            status: String,
+            errorMessage: String?,
+        ) {
+            val current = store.value[serverId to songId] ?: return
+            store.value = store.value + (
+                (serverId to songId) to current.copy(
+                    status = status,
+                    errorMessage = errorMessage,
+                )
+            )
+        }
+
+        override suspend fun delete(serverId: String, songId: String) {
+            store.value = store.value - (serverId to songId)
+        }
+
+        override suspend fun deleteAllByServer(serverId: String) {
+            store.value = store.value.filterKeys { it.first != serverId }
+        }
+    }
+
+    private class InMemorySyncMutationDao : SyncMutationDao {
+        private val scrobbleIdGen = AtomicLong(1L)
+        private val starIdGen = AtomicLong(1L)
+        private val scrobbles = LinkedHashMap<Long, PendingScrobbleEntity>()
+        private val stars = LinkedHashMap<Long, PendingStarMutationEntity>()
+
+        override suspend fun insertScrobble(entity: PendingScrobbleEntity): Long {
+            val id = scrobbleIdGen.getAndIncrement()
+            scrobbles[id] = entity.copy(id = id)
+            return id
+        }
+
+        override suspend fun findPendingScrobbleId(serverId: String, songId: String, playedAtEpochMs: Long): Long? =
+            scrobbles.values.firstOrNull {
+                it.serverId == serverId && it.songId == songId && it.playedAtEpochMs == playedAtEpochMs
+            }?.id
+
+        override suspend fun getPendingScrobbles(serverId: String, limit: Int): List<PendingScrobbleEntity> =
+            scrobbles.values
+                .filter { it.serverId == serverId }
+                .sortedWith(compareBy({ it.retryCount }, { it.playedAtEpochMs }, { it.id }))
+                .take(limit)
+
+        override suspend fun deleteScrobbles(ids: List<Long>) {
+            ids.forEach { scrobbles.remove(it) }
+        }
+
+        override suspend fun incrementScrobbleRetry(ids: List<Long>) {
+            ids.forEach { id ->
+                scrobbles[id]?.let { scrobbles[id] = it.copy(retryCount = it.retryCount + 1) }
+            }
+        }
+
+        override suspend fun deleteScrobblesByServer(serverId: String) {
+            scrobbles.entries.removeIf { it.value.serverId == serverId }
+        }
+
+        override suspend fun insertStarMutation(entity: PendingStarMutationEntity): Long {
+            val id = starIdGen.getAndIncrement()
+            stars[id] = entity.copy(id = id)
+            return id
+        }
+
+        override suspend fun getPendingStarMutations(serverId: String, limit: Int): List<PendingStarMutationEntity> =
+            stars.values
+                .filter { it.serverId == serverId }
+                .sortedWith(compareBy<PendingStarMutationEntity> { it.createdAtEpochMs }.thenBy { it.id })
+                .take(limit)
+
+        override suspend fun deleteStarMutations(ids: List<Long>) {
+            ids.forEach { stars.remove(it) }
+        }
+
+        override suspend fun deleteStarMutationsByServer(serverId: String) {
+            stars.entries.removeIf { it.value.serverId == serverId }
+        }
+    }
+
+    private class FakeAlbumDao : AlbumDao {
+        private val albums = LinkedHashMap<Pair<String, String>, AlbumEntity>()
+
+        fun seed(album: AlbumEntity) {
+            albums[album.serverId to album.id] = album
+        }
+
+        fun get(serverId: String, albumId: String): AlbumEntity? = albums[serverId to albumId]
+
+        override suspend fun setAlbumStarred(
+            serverId: String,
+            albumId: String,
+            isStarred: Boolean,
+            starredAtEpochMs: Long?,
+        ) {
+            val current = albums[serverId to albumId] ?: return
+            albums[serverId to albumId] = current.copy(
+                isStarred = isStarred,
+                starredAtEpochMs = starredAtEpochMs,
+            )
+        }
+
+        override suspend fun upsertAlbums(albums: List<AlbumEntity>) = Unit
+        override suspend fun upsertAlbum(album: AlbumEntity) = Unit
+        override suspend fun deleteArtistCrossRefsForAlbums(serverId: String, albumIds: List<String>) = Unit
+        override suspend fun upsertArtistCrossRefs(refs: List<AlbumArtistCrossRef>) = Unit
+        override suspend fun upsertListEntries(entries: List<AlbumListEntryEntity>) = Unit
+        override suspend fun clearListEntries(serverId: String, listType: String, filterKey: String) = Unit
+        override suspend fun deleteAllListEntriesByServer(serverId: String) = Unit
+        override fun pagingSourceForList(serverId: String, listType: String, filterKey: String): PagingSource<Int, AlbumWithRelations> =
+            error("Not used")
+        override fun pagingSourceByReleaseYearDesc(serverId: String, musicFolderId: String?): PagingSource<Int, AlbumWithRelations> =
+            error("Not used")
+        override fun pagingSourceByReleaseYearAsc(serverId: String, musicFolderId: String?): PagingSource<Int, AlbumWithRelations> =
+            error("Not used")
+        override suspend fun getAlbumsForList(serverId: String, listType: String, filterKey: String, limit: Int): List<AlbumWithRelations> =
+            emptyList()
+        override fun observeAlbum(serverId: String, albumId: String): Flow<AlbumWithRelations?> = error("Not used")
+        override suspend fun getAlbum(serverId: String, albumId: String): AlbumWithRelations? = null
+        override fun observeAlbumsByArtist(serverId: String, artistId: String): Flow<List<AlbumWithRelations>> = error("Not used")
+        override suspend fun getAlbumsByArtist(serverId: String, artistId: String): List<AlbumWithRelations> = emptyList()
+        override suspend fun getAllByServer(serverId: String): List<AlbumEntity> =
+            albums.values.filter { it.serverId == serverId }
+        override fun observeStarredAlbums(serverId: String): Flow<List<AlbumWithRelations>> = error("Not used")
+        override suspend fun clearStarredFlags(serverId: String) = Unit
+        override suspend fun countByServer(serverId: String): Int = 0
+        override suspend fun deleteByServer(serverId: String) = Unit
+    }
+
+    private class FakeArtistDao : ArtistDao {
+        private val artists = LinkedHashMap<Pair<String, String>, ArtistEntity>()
+
+        fun seed(artist: ArtistEntity) {
+            artists[artist.serverId to artist.id] = artist
+        }
+
+        fun get(serverId: String, artistId: String): ArtistEntity? = artists[serverId to artistId]
+
+        override suspend fun setArtistStarred(
+            serverId: String,
+            artistId: String,
+            isStarred: Boolean,
+            starredAtEpochMs: Long?,
+        ) {
+            val current = artists[serverId to artistId] ?: return
+            artists[serverId to artistId] = current.copy(
+                isStarred = isStarred,
+                starredAtEpochMs = starredAtEpochMs,
+            )
+        }
+
+        override suspend fun upsertArtists(artists: List<ArtistEntity>) = Unit
+        override suspend fun upsertArtist(artist: ArtistEntity) = Unit
+        override suspend fun getArtist(serverId: String, artistId: String): ArtistEntity? = artists[serverId to artistId]
+        override suspend fun getAllByServer(serverId: String): List<ArtistEntity> =
+            artists.values.filter { it.serverId == serverId }
+        override fun observeArtists(serverId: String): Flow<List<ArtistEntity>> = error("Not used")
+        override fun observeArtist(serverId: String, artistId: String): Flow<ArtistEntity?> = error("Not used")
+        override fun observeStarredArtists(serverId: String): Flow<List<ArtistEntity>> = error("Not used")
+        override suspend fun clearStarredFlags(serverId: String) = Unit
+        override suspend fun deleteByServer(serverId: String) = Unit
+    }
+
+    private class InMemoryLyricsCacheDaoForSync : LyricsCacheDao {
+        private val store = MutableStateFlow<Map<Pair<String, String>, SongLyricsCacheEntity>>(emptyMap())
+
+        override suspend fun upsert(entry: SongLyricsCacheEntity) {
+            store.value = store.value + ((entry.serverId to entry.songId) to entry)
+        }
+
+        override suspend fun getBySongId(serverId: String, songId: String): SongLyricsCacheEntity? =
+            store.value[serverId to songId]
+
+        override fun observeBySongId(serverId: String, songId: String): Flow<SongLyricsCacheEntity?> =
+            store.map { it[serverId to songId] }
+
+        override fun observeNonZeroUserOffsets(serverId: String): Flow<List<SongLyricsOffsetProjection>> =
+            store.map { map ->
+                map.values
+                    .filter { it.serverId == serverId && it.userOffsetMs != 0L }
+                    .map { SongLyricsOffsetProjection(songId = it.songId, userOffsetMs = it.userOffsetMs) }
+            }
+
+        override suspend fun updateUserOffsetMs(serverId: String, songId: String, userOffsetMs: Long): Int {
+            val key = serverId to songId
+            val current = store.value[key] ?: return 0
+            store.value = store.value + (key to current.copy(userOffsetMs = userOffsetMs))
+            return 1
+        }
+
+        override suspend fun deleteBySongId(serverId: String, songId: String) {
+            store.value = store.value - (serverId to songId)
+        }
+
+        override suspend fun deleteByServer(serverId: String) {
+            store.value = store.value.filterKeys { it.first != serverId }
+        }
+    }
+}

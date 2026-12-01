@@ -1,0 +1,214 @@
+package com.amplayer.navidrome.core.miniplayer
+
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.ProvidableCompositionLocal
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Color
+import com.amplayer.navidrome.core.designsystem.cover.SubsonicCoverRequest
+import com.amplayer.navidrome.core.designsystem.motion.AmJellyDeformation
+
+/**
+ * Zero-recomposition reveal progress provider (`0f..1f`) for full-screen Now Playing content
+ * during MiniPlayer <-> Now Playing morph transitions:
+ * - `EXPANDING`: smoothly ramps `0f -> 1f` across mid-expansion (`p in [0.42f, 0.88f]`).
+ * - `COLLAPSING`: cleanly exits `1f -> 0f` during the first half (`p in [0.94f, 0.52f]`).
+ * - Settled expanded (non-morphing): always returns `1f`.
+ */
+val LocalMiniPlayerContentRevealProvider: ProvidableCompositionLocal<() -> Float> =
+    staticCompositionLocalOf { { 1f } }
+
+/**
+ * 1:1 calibrated layout, typography, icon-size, and tint invariants shared across
+ * [MiniPlayerBar] (expanded & collapsed inline pill) and [UnifiedMiniPlayerHost].
+ */
+@Immutable
+object MiniPlayerChromeSpec {
+    /** Compact inline MiniPlayer pill height matching expanded MiniPlayer & side Dock circles (`44dp`). */
+    const val COMPACT_BAR_HEIGHT_DP: Float = 44f
+
+    /** Cover art square size (`30dp`) shared across both expanded & collapsed MiniPlayer states. */
+    const val ARTWORK_SIZE_DP: Float = 30f
+
+    /** Concentric leading horizontal padding (`12dp`) inside the full capsule endcap. */
+    const val HORIZONTAL_START_PADDING_DP: Float = 12f
+
+    /** Trailing horizontal padding (`12dp`) inside the full capsule endcap. */
+    const val HORIZONTAL_END_PADDING_DP: Float = 12f
+
+    /** Gap between cover artwork and title/artist column in expanded mode (`9.5dp`). */
+    const val EXPANDED_ARTWORK_TEXT_GAP_DP: Float = 9.5f
+
+    /** Gap between cover artwork and title/artist column in collapsed inline mode (`8.5dp`). */
+    const val COMPACT_ARTWORK_TEXT_GAP_DP: Float = 8.5f
+
+    /** Vertical spacing between title and artist lines (`1dp`). */
+    const val TITLE_ARTIST_GAP_DP: Float = 1f
+
+    /** Title font size (`13sp`) and line height (`15sp`). */
+    const val TITLE_FONT_SIZE_SP: Float = 13f
+    const val TITLE_LINE_HEIGHT_SP: Float = 15f
+
+    /** Artist font size (`11.5sp`) and line height (`13.5sp`). */
+    const val ARTIST_FONT_SIZE_SP: Float = 11.5f
+    const val ARTIST_LINE_HEIGHT_SP: Float = 13.5f
+
+    /** Fading marquee edge width in expanded (`10dp`) and collapsed inline (`12dp`) modes. */
+    const val EXPANDED_EDGE_FADE_DP: Float = 10f
+    const val COMPACT_EDGE_FADE_DP: Float = 12f
+
+    /** Action button hit-target square (`34dp`), Play/Pause icon (`20dp`), Skip Next icon (`24dp`). */
+    const val ACTION_BUTTON_SIZE_DP: Float = 34f
+    const val PLAY_PAUSE_ICON_SIZE_DP: Float = 20f
+    const val SKIP_NEXT_ICON_SIZE_DP: Float = 24f
+
+    /** Gap between text column and Play/Pause button (`4dp`). */
+    const val TEXT_TO_CONTROLS_GAP_DP: Float = 4f
+
+    /** Gap between Play/Pause and Skip Next buttons in expanded mode (`5dp`). */
+    const val PLAY_TO_NEXT_GAP_DP: Float = 5f
+
+    fun artworkToTextGapDp(compactMode: Boolean): Float =
+        if (compactMode) COMPACT_ARTWORK_TEXT_GAP_DP else EXPANDED_ARTWORK_TEXT_GAP_DP
+
+    fun edgeFadeWidthDp(compactMode: Boolean): Float =
+        if (compactMode) COMPACT_EDGE_FADE_DP else EXPANDED_EDGE_FADE_DP
+
+    /** Both expanded and collapsed MiniPlayer render artist text whenever non-blank. */
+    fun shouldShowArtist(artist: String, compactMode: Boolean): Boolean {
+        @Suppress("UNUSED_VARIABLE")
+        val keepModeParam = compactMode
+        return artist.isNotBlank()
+    }
+
+    /** Collapsed inline MiniPlayer hides the Skip Next button to keep a single Play/Pause control. */
+    fun shouldShowNextButton(compactMode: Boolean): Boolean = !compactMode
+
+    /**
+     * Resolves the tint for the rightmost Skip Next (`>>`) icon.
+     *
+     * Always uses full [labelPrimary] regardless of [hasNext] so playing a single-track queue
+     * or standalone song never fades the rightmost icon to dim quaternary gray.
+     */
+    fun resolveNextIconTint(labelPrimary: Color, hasNext: Boolean): Color {
+        @Suppress("UNUSED_VARIABLE")
+        val keepHasNextParam = hasNext
+        return labelPrimary
+    }
+
+    /**
+     * Keeps the Skip Next button enabled across all queue lengths (matching Now Playing transport
+     * controls; the playback controller safely handles single-track / Repeat / Autoplay semantics).
+     */
+    fun isNextButtonEnabled(hasNext: Boolean): Boolean {
+        @Suppress("UNUSED_VARIABLE")
+        val keepHasNextParam = hasNext
+        return true
+    }
+}
+
+/**
+ * Immutable render payload for [MiniPlayerBar] and [UnifiedMiniPlayerHost].
+ */
+@Immutable
+data class MiniPlayerUiData(
+    val title: String,
+    val artist: String,
+    val coverRequest: SubsonicCoverRequest?,
+    val isPlaying: Boolean,
+    val isBuffering: Boolean = false,
+    val hasNext: Boolean = true,
+)
+
+/**
+ * Active morph direction governing asymmetric Expand vs Collapse curves.
+ */
+enum class MiniPlayerMorphDirection {
+    EXPANDING,
+    COLLAPSING,
+}
+
+/**
+ * Resolved target artwork anchor in full-screen Now Playing (Hero cover or Lyrics/Queue compact cover).
+ */
+@Immutable
+data class MiniPlayerSharedTarget(
+    val rect: Rect,
+    val settledScale: Float,
+    val settledVisualCornerDp: Float,
+)
+
+/**
+ * Immutable 120Hz geometry & visual cross-fade state for a single frame of the unified
+ * MiniPlayer <-> Full-Screen Now Playing container morph.
+ */
+@Immutable
+data class MiniPlayerMorphFrame(
+    /** Clipped unified container rectangle in overlay root coordinates. */
+    val containerRect: Rect,
+    /** Hardware rounded-corner radius (px) of the unified morphing container. */
+    val containerCornerRadiusPx: Float,
+    /** Outer boundary jelly cue (NEVER applied to HeroArtwork or NowPlaying content). */
+    val containerJelly: AmJellyDeformation,
+    /** Album cover artwork rectangle in overlay root coordinates, strictly INSIDE [containerRect]. */
+    val artworkRect: Rect,
+    /** Visual corner radius (dp) of the morphing artwork. */
+    val artworkCornerDp: Float,
+    /** Soft shadow elevation (dp) under the morphing artwork. */
+    val artworkShadowDp: Float,
+    /** Alpha `[0f, 1f]` of the backdrop dim scrim behind the expanding player. */
+    val scrimAlpha: Float,
+    /** Alpha `[0f, 1f]` of the morph container's own glass/gradient veil (crossfades out cleanly at rest). */
+    val morphSurfaceAlpha: Float,
+    /** Alpha `[0f, 1f]` of the MiniPlayer header chrome inside the morphing container. */
+    val miniChromeAlpha: Float,
+    /** Alpha `[0f, 1f]` of the full-screen Now Playing background inside the container. */
+    val fullBackgroundAlpha: Float,
+    /** Alpha `[0f, 1f]` of the full-screen Now Playing foreground controls. */
+    val fullContentAlpha: Float,
+    /** Whether the unified morph artwork should be painted on this frame. */
+    val isMorphArtworkVisible: Boolean,
+    /** Whether the settled Hero artwork underneath is ready to reveal on this frame. */
+    val isHeroArtworkVisible: Boolean,
+    /** Whether the unified container should clip to [containerRect] + [containerCornerRadiusPx]. */
+    val clipContainer: Boolean,
+)
+
+/**
+ * Per-frame optical state for [UnifiedMiniPlayerHost]'s Liquid Glass vessel layer.
+ *
+ * Invariant: [sampleBackdrop] is `true` and [vesselLayerAlpha] is `1f` for every frame where
+ * [MiniPlayerMorphFrame.fullBackgroundAlpha] is `< 1f`, ensuring live backdrop sampling, blur, and
+ * vibrancy are already engaged behind the opaque Now Playing layer before the crossfade begins.
+ */
+@Immutable
+data class MiniPlayerVesselOpticalState(
+    val sampleBackdrop: Boolean,
+    val vesselLayerAlpha: Float,
+    val lensWeight: Float,
+    val highlightWeight: Float,
+)
+
+/**
+ * Shared resting Liquid Glass fill and fallback tokens used identically by [MiniPlayerBar] and
+ * [UnifiedMiniPlayerHost] so the `p = 0f` handoff is pixel-identical on both hardware backdrop
+ * (API 33+) and fallback (API 29–32 / no-backdrop) pipelines.
+ */
+@Immutable
+data class MiniPlayerRestingGlassTokens(
+    val backdropFill: Color,
+    val fallbackBaseTint: Color,
+    val fallbackFill: Color,
+    val fallbackBorderTop: Color,
+    val fallbackBorderBottom: Color,
+)
+
+/**
+ * Expand-melt visual feedback on the resting [MiniPlayerBar] when interactive drag begins.
+ */
+@Immutable
+data class MiniPlayerExpandMelt(
+    val alpha: Float,
+    val blurDp: Float,
+    val hideArtwork: Boolean,
+)

@@ -1,0 +1,952 @@
+package com.amplayer.navidrome.ui
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import com.amplayer.navidrome.ui.settings.CustomFontSettingsSection
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.util.lerp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.amplayer.navidrome.core.contextmenu.AmContextMenuState
+import com.amplayer.navidrome.core.contextmenu.LocalAmContextMenuState
+import com.amplayer.navidrome.core.designsystem.components.AmSplitGlassBottomDock
+import com.amplayer.navidrome.core.designsystem.components.AmTabDestination
+import com.amplayer.navidrome.core.designsystem.cover.CoverArtTier
+import com.amplayer.navidrome.core.designsystem.cover.SubsonicCoverRequest
+import com.amplayer.navidrome.core.designsystem.theme.AmTheme
+import com.amplayer.navidrome.core.jelly.JellyZoomPhase
+import com.amplayer.navidrome.core.liquidglass.optics.LiquidBackdrop
+import com.amplayer.navidrome.core.liquidglass.tokens.LiquidGlassTier
+import com.amplayer.navidrome.core.lyrics.ui.PositionProvider
+import com.amplayer.navidrome.core.miniplayer.MiniPlayerBar
+import com.amplayer.navidrome.core.miniplayer.MiniPlayerMorphDirection
+import com.amplayer.navidrome.core.miniplayer.MiniPlayerUiData
+import com.amplayer.navidrome.core.model.ServerId
+import com.amplayer.navidrome.debug.DebugEventRecorder
+import com.amplayer.navidrome.shortcuts.AmAppShortcuts
+import com.amplayer.navidrome.ui.downloads.DownloadsScreen
+import com.amplayer.navidrome.ui.downloads.DownloadsViewModel
+import com.amplayer.navidrome.ui.lyrics.LyricsViewModel
+import com.amplayer.navidrome.ui.navigation.AlbumZoomController
+import com.amplayer.navidrome.ui.navigation.AppShellModalOverlay
+import com.amplayer.navidrome.ui.navigation.AppShellNavigationState
+import com.amplayer.navidrome.ui.navigation.BrowseRoute
+import com.amplayer.navidrome.ui.navigation.IosParallaxNavHost
+import com.amplayer.navidrome.ui.navigation.PlayerMorphAnchorState
+import com.amplayer.navidrome.ui.player.NowPlayingFullScreen
+import com.amplayer.navidrome.ui.player.PlaybackPositionSource
+import com.amplayer.navidrome.ui.player.SleepTimerSource
+import com.amplayer.navidrome.widget.AmGlanceWidget
+
+internal fun MiniPlayerSnapshot.toMiniPlayerUiData(): MiniPlayerUiData = MiniPlayerUiData(
+    title = title,
+    artist = displayArtist,
+    coverRequest = coverArtId?.let {
+        SubsonicCoverRequest(
+            serverId = serverId,
+            coverArtId = it,
+            tier = CoverArtTier.THUMBNAIL_240,
+        )
+    },
+    isPlaying = isPlaying,
+    isBuffering = isBuffering,
+    hasNext = hasNext,
+)
+
+/**
+ * Isolates system bar light/dark contrast reads (`playerSheetState.isExpanded`, `modalOverlay`,
+ * `currentRoute`) away from the root `AppleMusicAppShell`.
+ */
+@Composable
+internal fun AppShellSystemBarEffect(
+    isDark: Boolean,
+    isSignedIn: Boolean,
+    navState: AppShellNavigationState,
+    playerSheetState: PlayerSheetState,
+    albumZoomController: AlbumZoomController? = null,
+    onDarkModeResolved: (Boolean) -> Unit,
+) {
+    val isZoomControllingStatusBar = albumZoomController?.isActive == true &&
+        albumZoomController.phase != JellyZoomPhase.CLOSING
+    val effectiveDarkSystemBars = isDark || playerSheetState.isExpanded ||
+        (isSignedIn && !navState.isModalOpen &&
+            (isZoomControllingStatusBar ||
+                navState.currentRoute is BrowseRoute.AlbumDetail))
+
+    DisposableEffect(effectiveDarkSystemBars) {
+        onDarkModeResolved(effectiveDarkSystemBars)
+        onDispose {}
+    }
+}
+
+/**
+ * Isolates lifecycle foreground rescans, server-switch navigation reset, Glance widget updates,
+ * and App Shortcut routing away from the root `AppleMusicAppShell`.
+ */
+@Composable
+internal fun AppShellLifecycleAndEffectsHost(
+    activeServerId: ServerId?,
+    initialShortcutAction: String?,
+    serverSessionViewModel: ServerSessionViewModel,
+    libraryBrowseViewModel: LibraryBrowseViewModel,
+    navState: AppShellNavigationState,
+    playerSheetState: PlayerSheetState,
+    albumZoomController: AlbumZoomController? = null,
+) {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val isSessionReady by serverSessionViewModel.isSessionReady.collectAsStateWithLifecycle()
+
+    // Re-check watched local folder incrementally whenever returning to foreground
+    DisposableEffect(lifecycleOwner, libraryBrowseViewModel) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                libraryBrowseViewModel.onAppForegrounded()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    // Reset navigation and collapse sheet ONLY on an actual server switch or sign-out
+    // (never on cold start, screen rotation, or DataStore warmup after process death).
+    var lastObservedServerIdValue by rememberSaveable { mutableStateOf(activeServerId?.value) }
+    LaunchedEffect(activeServerId, isSessionReady) {
+        if (!isSessionReady) return@LaunchedEffect
+        val nextId = activeServerId?.value
+        val previousId = lastObservedServerIdValue
+        if (previousId != null && previousId != nextId) {
+            albumZoomController?.dismissImmediately()
+            navState.resetForServerSwitch(
+                nextServerId = activeServerId,
+                onCollapseSheet = {
+                    if (playerSheetState.isExpanded) {
+                        playerSheetState.collapse()
+                    }
+                },
+            )
+        }
+        lastObservedServerIdValue = nextId
+    }
+
+    // Event-driven Glance Widget & Dynamic Shortcuts update (subscribes to positionMs-free slice)
+    val glanceTrack by libraryBrowseViewModel.glanceTrackSnapshot.collectAsStateWithLifecycle()
+    LaunchedEffect(glanceTrack) {
+        AmGlanceWidget.updateAllFromPlayback(
+            context = context,
+            title = glanceTrack.title,
+            artist = glanceTrack.artist,
+            isPlaying = glanceTrack.isPlaying,
+        )
+    }
+
+    // Handle App Shortcut launch actions at most once per launch (persisted across rotation / server switches)
+    var handledShortcutAction by rememberSaveable { mutableStateOf<String?>(null) }
+    LaunchedEffect(initialShortcutAction, activeServerId) {
+        if (
+            activeServerId != null &&
+            initialShortcutAction != null &&
+            handledShortcutAction != initialShortcutAction
+        ) {
+            handledShortcutAction = initialShortcutAction
+            when (initialShortcutAction) {
+                AmAppShortcuts.ACTION_SEARCH -> {
+                    albumZoomController?.dismissImmediately()
+                    navState.openSearchFromShortcut(
+                        onClearSearchQuery = { libraryBrowseViewModel.updateSearchQuery("") },
+                    )
+                }
+                AmAppShortcuts.ACTION_SHUFFLE_FAVORITES -> {
+                    libraryBrowseViewModel.shuffleFavoriteSongs(activeServerId)
+                }
+                AmAppShortcuts.ACTION_RESUME -> {
+                    val playback = libraryBrowseViewModel.playbackState.value
+                    if (playback.currentSong != null && !playback.isPlaying) {
+                        libraryBrowseViewModel.togglePlayPause()
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Layer 1 Split Liquid Glass Dynamic Bottom Dock host.
+ *
+ * Isolates `WindowInsets.ime` keyboard animations, dock scroll-minimization state, and
+ * `positionMs`-free [MiniPlayerSnapshot] updates from the root shell and browse stage.
+ */
+@Composable
+internal fun BoxScope.AppShellBottomDockHost(
+    libraryBrowseViewModel: LibraryBrowseViewModel,
+    navState: AppShellNavigationState,
+    playerSheetState: PlayerSheetState,
+    albumZoomController: AlbumZoomController? = null,
+    morphAnchors: PlayerMorphAnchorState,
+    glassTier: LiquidGlassTier,
+    liquidBackdrop: LiquidBackdrop,
+) {
+    val context = LocalContext.current
+    val density = LocalDensity.current
+    val miniSnapshot by libraryBrowseViewModel.miniPlayerSnapshot.collectAsStateWithLifecycle()
+    val currentMiniPlayerData = remember(miniSnapshot) { miniSnapshot?.toMiniPlayerUiData() }
+
+    val sheetDragTravelPx = remember(context) {
+        (context.resources.displayMetrics.heightPixels * 0.76f).coerceAtLeast(1f)
+    }
+    val sheetSettleVelocityPx = with(density) { 580.dp.toPx() }
+
+    val imeInsets = WindowInsets.ime
+    val imeThresholdPx = with(density) { 48.dp.toPx() }
+    val isSearchImeOpen by remember(navState, density, imeInsets, imeThresholdPx) {
+        derivedStateOf {
+            navState.selectedTab == AmTabDestination.SEARCH &&
+                navState.currentRoute == BrowseRoute.TabRoot &&
+                !navState.isModalOpen &&
+                imeInsets.getBottom(density) > imeThresholdPx
+        }
+    }
+    val dockImeVisibility by animateFloatAsState(
+        targetValue = if (isSearchImeOpen) 0f else 1f,
+        animationSpec = tween(durationMillis = 180),
+        label = "dock_ime_visibility",
+    )
+
+    val dockPointerGuard = if (isSearchImeOpen) {
+        Modifier.pointerInput(Unit) {
+            awaitPointerEventScope {
+                while (true) {
+                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                    event.changes.forEach { it.consume() }
+                }
+            }
+        }
+    } else {
+        Modifier
+    }
+
+    AmSplitGlassBottomDock(
+        selectedTab = navState.selectedTab,
+        onSelectTab = { tab ->
+            albumZoomController?.dismissImmediately()
+            navState.selectTab(
+                tab = tab,
+                onClearSearchQuery = { libraryBrowseViewModel.updateSearchQuery("") },
+            )
+        },
+        miniPlayerSlot = currentMiniPlayerData?.let { data ->
+            { compactMode, slotModifier ->
+                SideEffect {
+                    if (morphAnchors.isMiniPlayerCompact != compactMode) {
+                        morphAnchors.isMiniPlayerCompact = compactMode
+                    }
+                }
+                MiniPlayerBar(
+                    state = data,
+                    onPlayPauseClick = {
+                        DebugEventRecorder.log("PLAYBACK", "MiniPlayer togglePlayPause")
+                        libraryBrowseViewModel.togglePlayPause()
+                    },
+                    onNextClick = {
+                        DebugEventRecorder.log("PLAYBACK", "MiniPlayer skipNext")
+                        libraryBrowseViewModel.skipToNext()
+                    },
+                    onPreviousClick = {
+                        DebugEventRecorder.log("PLAYBACK", "MiniPlayer skipPrevious")
+                        libraryBrowseViewModel.skipToPrevious()
+                    },
+                    onClick = { playerSheetState.expand() },
+                    onDragStart = {
+                        playerSheetState.beginInteractiveDrag(fromExpanded = false)
+                    },
+                    onDragDelta = { deltaY ->
+                        playerSheetState.dragBy(
+                            deltaYPx = deltaY,
+                            travelDistancePx = sheetDragTravelPx,
+                        )
+                    },
+                    onDragEnd = { velocityY ->
+                        playerSheetState.settleInteractiveDrag(
+                            velocityYPxPerSec = velocityY,
+                            velocityThresholdPxPerSec = sheetSettleVelocityPx,
+                        )
+                    },
+                    blurEnabled = true,
+                    glassTier = glassTier,
+                    backdrop = liquidBackdrop,
+                    compactMode = compactMode,
+                    sheetExpandProgress = { playerSheetState.progress },
+                    hideMiniArtworkForSharedTransition = playerSheetState.hideRestingMiniPlayer,
+                    hideMiniPlayerForUnifiedMorph = { playerSheetState.hideRestingMiniPlayer },
+                    marqueeResetKey = playerSheetState.marqueeResetEpoch,
+                    onMiniArtworkBoundsChanged = { morphAnchors.miniArtworkBounds = it },
+                    onMiniContainerBoundsChanged = { morphAnchors.miniContainerBounds = it },
+                    modifier = slotModifier,
+                )
+            }
+        },
+        isMinimizedOnScroll = navState.isDockMinimized,
+        onExpandFromMinimized = { navState.updateDockMinimized(false) },
+        isDragging = false,
+        glassTier = glassTier,
+        backdrop = liquidBackdrop,
+        sheetExpandProgress = { playerSheetState.progress },
+        modifier = Modifier
+            .align(Alignment.BottomCenter)
+            .fillMaxWidth()
+            .navigationBarsPadding()
+            .padding(horizontal = 16.dp)
+            .padding(bottom = 4.dp)
+            .graphicsLayer {
+                alpha = dockImeVisibility
+                translationY = (1f - dockImeVisibility) * 32.dp.toPx()
+            }
+            .then(dockPointerGuard),
+    )
+}
+
+/**
+ * Layer 1.5 GPU-cheap modal overlay host (Settings / Downloads / Servers / Licenses).
+ *
+ * Stays mounted so list scroll states survive modal dismissal/re-entry pixel-for-pixel, while
+ * keeping all Settings/Downloads/Servers ViewModel subscriptions strictly inside their own modal
+ * child hosts so background download progress ticks never recompose the browse tree.
+ */
+@Composable
+internal fun AppShellModalOverlayHost(
+    isSignedIn: Boolean,
+    serverSessionViewModel: ServerSessionViewModel,
+    libraryBrowseViewModel: LibraryBrowseViewModel,
+    uiSettingsViewModel: UiSettingsViewModel,
+    lyricsViewModel: LyricsViewModel,
+    downloadsViewModel: DownloadsViewModel,
+    navState: AppShellNavigationState,
+) {
+    // Remembered outside the conditional branch so closing & reopening Settings/Downloads/Servers
+    // preserves exact scroll offset.
+    val settingsListState = rememberLazyListState()
+    val serverListState = rememberLazyListState()
+    val downloadsListState = rememberLazyListState()
+    val licensesListState = rememberLazyListState()
+    val modalProgress = remember { Animatable(0f) }
+
+    LaunchedEffect(navState.modalOverlay) {
+        if (navState.modalOverlay != AppShellModalOverlay.NONE) {
+            val wasClosed = navState.renderedModalOverlay == AppShellModalOverlay.NONE
+            navState.renderedModalOverlay = navState.modalOverlay
+            if (wasClosed) {
+                // Allow 1 frame for initial Settings/Downloads layout measurement before starting
+                // the GPU translationY/alpha glide so opening never drops frame 0.
+                withFrameNanos { }
+            }
+            modalProgress.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(
+                    durationMillis = 360,
+                    easing = CubicBezierEasing(0.18f, 0.96f, 0.28f, 1.0f),
+                ),
+            )
+        } else if (navState.renderedModalOverlay != AppShellModalOverlay.NONE) {
+            modalProgress.animateTo(
+                targetValue = 0f,
+                animationSpec = tween(
+                    durationMillis = 280,
+                    easing = CubicBezierEasing(0.32f, 0.0f, 0.24f, 1.0f),
+                ),
+            )
+            navState.renderedModalOverlay = AppShellModalOverlay.NONE
+        }
+    }
+
+    if (navState.renderedModalOverlay == AppShellModalOverlay.NONE) return
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .graphicsLayer {
+                alpha = (modalProgress.value.coerceIn(0f, 1f) * 0.24f)
+            }
+            .background(Color.Black),
+    )
+
+    val activeModalToRender = if (navState.modalOverlay != AppShellModalOverlay.NONE) {
+        navState.modalOverlay
+    } else {
+        navState.renderedModalOverlay
+    }
+    val modalDismissPointerGuard = if (navState.modalOverlay == AppShellModalOverlay.NONE) {
+        Modifier.pointerInput(Unit) {
+            awaitPointerEventScope {
+                while (true) {
+                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                    event.changes.forEach { it.consume() }
+                }
+            }
+        }
+    } else {
+        Modifier
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .graphicsLayer {
+                val p = modalProgress.value.coerceIn(0f, 1f)
+                translationY = lerp(size.height * 0.08f, 0f, p)
+                alpha = (p * 1.6f).coerceIn(0f, 1f)
+            }
+            .then(modalDismissPointerGuard),
+    ) {
+        IosParallaxNavHost(
+            targetState = activeModalToRender,
+            isRootSwitch = false,
+            isForward = navState.modalNavForward,
+            contentKey = { it.name },
+        ) { modalScreen ->
+            when (modalScreen) {
+                AppShellModalOverlay.SETTINGS -> {
+                    SettingsModalHost(
+                        serverSessionViewModel = serverSessionViewModel,
+                        libraryBrowseViewModel = libraryBrowseViewModel,
+                        uiSettingsViewModel = uiSettingsViewModel,
+                        lyricsViewModel = lyricsViewModel,
+                        downloadsViewModel = downloadsViewModel,
+                        navState = navState,
+                        listState = settingsListState,
+                    )
+                }
+
+                AppShellModalOverlay.DOWNLOADS -> {
+                    DownloadsModalHost(
+                        serverSessionViewModel = serverSessionViewModel,
+                        uiSettingsViewModel = uiSettingsViewModel,
+                        downloadsViewModel = downloadsViewModel,
+                        navState = navState,
+                        listState = downloadsListState,
+                    )
+                }
+
+                AppShellModalOverlay.SERVERS -> {
+                    ServersModalHost(
+                        serverSessionViewModel = serverSessionViewModel,
+                        libraryBrowseViewModel = libraryBrowseViewModel,
+                        navState = navState,
+                        listState = serverListState,
+                    )
+                }
+
+                AppShellModalOverlay.LICENSES -> {
+                    OpenSourceLicensesScreen(
+                        onBack = {
+                            val backTarget = if (isSignedIn) {
+                                AppShellModalOverlay.SETTINGS
+                            } else {
+                                AppShellModalOverlay.NONE
+                            }
+                            navState.openModal(backTarget, forward = false)
+                        },
+                        listState = licensesListState,
+                    )
+                }
+
+                AppShellModalOverlay.NONE -> Unit
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingsModalHost(
+    serverSessionViewModel: ServerSessionViewModel,
+    libraryBrowseViewModel: LibraryBrowseViewModel,
+    uiSettingsViewModel: UiSettingsViewModel,
+    lyricsViewModel: LyricsViewModel,
+    downloadsViewModel: DownloadsViewModel,
+    navState: AppShellNavigationState,
+    listState: LazyListState,
+) {
+    val activeServer by serverSessionViewModel.activeServer.collectAsStateWithLifecycle()
+    val servers by serverSessionViewModel.servers.collectAsStateWithLifecycle()
+    val localFolders by serverSessionViewModel.activeLocalFolders.collectAsStateWithLifecycle()
+    val isRefreshing by libraryBrowseViewModel.isRefreshing.collectAsStateWithLifecycle()
+    val uiPrefs by uiSettingsViewModel.uiPrefs.collectAsStateWithLifecycle()
+    val themeMode by uiSettingsViewModel.themeMode.collectAsStateWithLifecycle()
+    val glassTier by uiSettingsViewModel.glassTier.collectAsStateWithLifecycle()
+    val playbackSettings by uiSettingsViewModel.playbackSettings.collectAsStateWithLifecycle()
+    val lyricsPreferences by lyricsViewModel.preferences.collectAsStateWithLifecycle()
+    val storageStats by downloadsViewModel.storageStats.collectAsStateWithLifecycle()
+
+    LaunchedEffect(downloadsViewModel) { downloadsViewModel.refreshStorageStats() }
+    SettingsCenterScreen(
+        onRefreshStorageStats = downloadsViewModel::refreshStorageStats,
+        activeServer = activeServer,
+        serverCount = servers.size,
+        themeMode = themeMode,
+        glassTier = glassTier,
+        bottomBarBlurRadiusDp = uiPrefs.bottomBarBlurRadiusDp,
+        fontSection = { CustomFontSettingsSection(viewModel = uiSettingsViewModel) },
+        playbackSettings = playbackSettings,
+        lyricsPreferences = lyricsPreferences,
+        storageStats = storageStats,
+        imageCacheLimitMb = uiPrefs.imageCacheLimitMb,
+        onBack = { navState.closeModal() },
+        onSelectThemeMode = uiSettingsViewModel::setThemeMode,
+        onSelectGlassTier = uiSettingsViewModel::setGlassTier,
+        onSetBottomBarBlurRadiusDp = uiSettingsViewModel::setBottomBarBlurRadiusDp,
+        onUpdateWifiProfile = uiSettingsViewModel::updateWifiProfile,
+        onUpdateCellularProfile = uiSettingsViewModel::updateCellularProfile,
+        onUpdateReplayGainMode = uiSettingsViewModel::updateReplayGainMode,
+        onUpdateReplayGainPreAmpDb = uiSettingsViewModel::updateReplayGainPreAmpDb,
+        onUpdateCrossfadeDurationSec = uiSettingsViewModel::updateCrossfadeDurationSec,
+        onSetLyricsShowTranslation = lyricsViewModel::setShowTranslation,
+        onSetLyricsShowRomanization = lyricsViewModel::setShowRomanization,
+        onSetLyricsEnableLrcLib = lyricsViewModel::setEnableLrcLib,
+        onSetLyricsEnableAmllTtmlDb = lyricsViewModel::setEnableAmllTtmlDb,
+        onSetOfflineMode = downloadsViewModel::setOfflineMode,
+        onSetStatusBarLyricsEnabled = downloadsViewModel::setStatusBarLyricsEnabled,
+        onUpdateStreamCacheQuotaMb = downloadsViewModel::updateStreamCacheQuotaMb,
+        onClearStreamCache = downloadsViewModel::clearStreamCache,
+        onUpdateImageCacheQuotaMb = downloadsViewModel::updateImageCacheQuotaMb,
+        onClearImageCache = downloadsViewModel::clearImageCache,
+        onOpenDownloads = {
+            navState.openDownloadsFrom(
+                returnTarget = AppShellModalOverlay.SETTINGS,
+                onRefreshStorageStats = downloadsViewModel::refreshStorageStats,
+            )
+        },
+        onBuildBackupPayload = {
+            downloadsViewModel.buildBackupPayload(
+                themeMode = themeMode,
+                glassTier = glassTier,
+                servers = servers,
+                lyricsPrefs = lyricsPreferences,
+            )
+        },
+        onRestoreBackupPayload = { payload ->
+            downloadsViewModel.applyImportedBackup(
+                payload = payload,
+                onApplyTheme = uiSettingsViewModel::setThemeMode,
+                onApplyGlass = uiSettingsViewModel::setGlassTier,
+                onApplyLyricsPrefs = { trans, rom, lrclib, amll ->
+                    lyricsViewModel.setShowTranslation(trans)
+                    lyricsViewModel.setShowRomanization(rom)
+                    lyricsViewModel.setEnableLrcLib(lrclib)
+                    lyricsViewModel.setEnableAmllTtmlDb(amll)
+                },
+            )
+        },
+        localFolders = localFolders,
+        isLocalScanning = isRefreshing,
+        onAddLocalFolder = { folderUri -> serverSessionViewModel.appendLocalFolder(folderUri) },
+        onToggleLocalFolderEnabled = serverSessionViewModel::setLocalFolderEnabled,
+        onRemoveLocalFolder = serverSessionViewModel::removeLocalFolder,
+        onRescanActiveLocalFolder = libraryBrowseViewModel::rescanActiveLocalFolder,
+        onOpenServerManager = { navState.openServersFrom(AppShellModalOverlay.SETTINGS) },
+        onOpenLicenses = { navState.openModal(AppShellModalOverlay.LICENSES, forward = true) },
+        onSignOut = {
+            navState.closeModal()
+            serverSessionViewModel.signOutActiveServer()
+        },
+        listState = listState,
+    )
+}
+
+@Composable
+private fun DownloadsModalHost(
+    serverSessionViewModel: ServerSessionViewModel,
+    uiSettingsViewModel: UiSettingsViewModel,
+    downloadsViewModel: DownloadsViewModel,
+    navState: AppShellNavigationState,
+    listState: LazyListState,
+) {
+    val activeServerId by serverSessionViewModel.activeServerId.collectAsStateWithLifecycle()
+    val downloads by downloadsViewModel.downloads.collectAsStateWithLifecycle()
+    val storageStats by downloadsViewModel.storageStats.collectAsStateWithLifecycle()
+    val playbackSettings by uiSettingsViewModel.playbackSettings.collectAsStateWithLifecycle()
+
+    DownloadsScreen(
+        activeServerId = activeServerId,
+        downloads = downloads,
+        storageStats = storageStats,
+        playbackSettings = playbackSettings,
+        onBack = {
+            navState.openModal(
+                target = navState.downloadsReturnTarget,
+                forward = false,
+                onRefreshStorageStats = downloadsViewModel::refreshStorageStats,
+            )
+        },
+        onSetOfflineMode = downloadsViewModel::setOfflineMode,
+        onSetWifiOnlyDownloads = downloadsViewModel::setWifiOnlyDownloads,
+        onSetOfflineQuality = downloadsViewModel::setOfflineDownloadQuality,
+        onUpdateCacheQuotaMb = downloadsViewModel::updateStreamCacheQuotaMb,
+        onClearStreamCache = downloadsViewModel::clearStreamCache,
+        onPauseDownload = downloadsViewModel::pauseDownload,
+        onResumeDownload = downloadsViewModel::resumeDownload,
+        onRetryDownload = downloadsViewModel::retryDownload,
+        onDeleteDownload = downloadsViewModel::deleteDownload,
+        onDeleteAllDownloads = downloadsViewModel::deleteAllDownloads,
+        listState = listState,
+    )
+}
+
+@Composable
+private fun ServersModalHost(
+    serverSessionViewModel: ServerSessionViewModel,
+    libraryBrowseViewModel: LibraryBrowseViewModel,
+    navState: AppShellNavigationState,
+    listState: LazyListState,
+) {
+    val servers by serverSessionViewModel.servers.collectAsStateWithLifecycle()
+    val activeServerId by serverSessionViewModel.activeServerId.collectAsStateWithLifecycle()
+    val formState by serverSessionViewModel.formState.collectAsStateWithLifecycle()
+
+    ServerManagementScreen(
+        servers = servers,
+        activeServerId = activeServerId,
+        formState = formState,
+        onBack = {
+            navState.openModal(
+                target = navState.serversReturnTarget,
+                forward = false,
+            )
+        },
+        onSubmitDraft = { draft ->
+            serverSessionViewModel.submitServerDraft(draft) {
+                navState.closeModal()
+            }
+        },
+        onConfirmTofuCert = {
+            serverSessionViewModel.confirmPendingTofuCert {
+                navState.closeModal()
+            }
+        },
+        onDismissTofuCert = serverSessionViewModel::dismissPendingTofuCert,
+        onSelectServer = { serverId ->
+            serverSessionViewModel.selectServer(serverId)
+            navState.closeModal()
+        },
+        onDeleteServer = serverSessionViewModel::deleteServer,
+        onSelectLocalFolder = { folderUri, existingId ->
+            serverSessionViewModel.addOrUpdateLocalFolder(
+                folderUri = folderUri,
+                existingId = existingId,
+            ) {
+                navState.closeModal()
+            }
+        },
+        onAppendLocalFolder = { folderUri, targetId ->
+            serverSessionViewModel.appendLocalFolder(
+                folderUri = folderUri,
+                targetServerId = targetId,
+            )
+        },
+        onRescanLocalFolder = { server ->
+            libraryBrowseViewModel.rescanLocalFolder(server)
+            navState.closeModal()
+        },
+        listState = listState,
+    )
+}
+
+/**
+ * Layer 2 Full-Screen Fluid Now Playing Sheet host.
+ *
+ * Pre-warms [rememberAmbientArtwork] using only the `positionMs`-free [MiniPlayerSnapshot],
+ * while deferring high-frequency subscriptions (`playbackState`, `lyricsState`, `sleepTimerState`,
+ * `eqState`) into [NowPlayingFullScreenHost] inside [PlayerSheetOverlay]'s content lambda.
+ */
+@Composable
+internal fun AppShellPlayerOverlayHost(
+    activeServerId: ServerId?,
+    libraryBrowseViewModel: LibraryBrowseViewModel,
+    uiSettingsViewModel: UiSettingsViewModel,
+    lyricsViewModel: LyricsViewModel,
+    downloadsViewModel: DownloadsViewModel,
+    navState: AppShellNavigationState,
+    playerSheetState: PlayerSheetState,
+    albumZoomController: AlbumZoomController? = null,
+    morphAnchors: PlayerMorphAnchorState,
+    isWideLayout: Boolean,
+) {
+    val amColors = AmTheme.colors
+    val contextMenu = LocalAmContextMenuState.current
+    val miniSnapshot by libraryBrowseViewModel.miniPlayerSnapshot.collectAsStateWithLifecycle()
+    val currentMiniPlayerData = remember(miniSnapshot) { miniSnapshot?.toMiniPlayerUiData() }
+
+    // If Now Playing transitions into an active collapse (e.g. swipe-down or predictive back while
+    // a menu was already closing), tear down any active context menu overlay immediately so no
+    // orphaned droplet/capsule lingers over the revealed Homepage at stale Now Playing coordinates.
+    LaunchedEffect(playerSheetState.isVisible, playerSheetState.morphDirection) {
+        if (playerSheetState.isVisible &&
+            playerSheetState.morphDirection == MiniPlayerMorphDirection.COLLAPSING
+        ) {
+            contextMenu?.dismissImmediately()
+        }
+    }
+
+    // Pre-warm ambient palette + 64px bitmap + 48x48 Light/Dark fluid texture before MiniPlayer expands
+    val nowPlayingAmbient = rememberAmbientArtwork(
+        serverId = miniSnapshot?.serverId,
+        coverArtId = miniSnapshot?.coverArtId,
+        isOledMode = amColors.isOled,
+        isDarkTheme = amColors.isDark,
+    )
+
+    PlayerSheetOverlay(
+        sheetState = playerSheetState,
+        enabled = activeServerId != null && miniSnapshot != null,
+        sharedCoverRequest = miniSnapshot?.let { snap ->
+            snap.coverArtId?.let { coverId ->
+                SubsonicCoverRequest(snap.serverId, coverId, CoverArtTier.DETAIL_640)
+            }
+        },
+        sharedCoverTitle = miniSnapshot?.title,
+        miniPlayerArtworkBounds = morphAnchors.miniArtworkBounds,
+        miniContainerBounds = morphAnchors.miniContainerBounds,
+        miniPlayerArtist = miniSnapshot?.displayArtist,
+        ambientPalette = nowPlayingAmbient.palette,
+        heroArtworkBounds = morphAnchors.heroArtworkBounds,
+        isPlaying = miniSnapshot?.isPlaying ?: false,
+        compactArtworkBounds = morphAnchors.compactArtworkBounds,
+        useCompactArtworkAnchor = morphAnchors.isNowPlayingCompactArtworkActive,
+        interceptBackForSubView = morphAnchors.isNowPlayingSubViewActive,
+        miniPlayerData = currentMiniPlayerData,
+        compactMode = morphAnchors.isMiniPlayerCompact,
+    ) { expandProgress, isExpanded ->
+        NowPlayingFullScreenHost(
+            activeServerId = activeServerId,
+            libraryBrowseViewModel = libraryBrowseViewModel,
+            uiSettingsViewModel = uiSettingsViewModel,
+            lyricsViewModel = lyricsViewModel,
+            downloadsViewModel = downloadsViewModel,
+            navState = navState,
+            playerSheetState = playerSheetState,
+            albumZoomController = albumZoomController,
+            morphAnchors = morphAnchors,
+            nowPlayingAmbient = nowPlayingAmbient,
+            expandProgress = expandProgress,
+            isExpanded = isExpanded,
+            isWideLayout = isWideLayout,
+        )
+    }
+}
+
+@Composable
+private fun NowPlayingFullScreenHost(
+    activeServerId: ServerId?,
+    libraryBrowseViewModel: LibraryBrowseViewModel,
+    uiSettingsViewModel: UiSettingsViewModel,
+    lyricsViewModel: LyricsViewModel,
+    downloadsViewModel: DownloadsViewModel,
+    navState: AppShellNavigationState,
+    playerSheetState: PlayerSheetState,
+    albumZoomController: AlbumZoomController? = null,
+    morphAnchors: PlayerMorphAnchorState,
+    nowPlayingAmbient: AmbientArtworkState,
+    expandProgress: () -> Float,
+    isExpanded: Boolean,
+    isWideLayout: Boolean,
+) {
+    val playbackState by libraryBrowseViewModel.nowPlayingPlaybackState.collectAsStateWithLifecycle()
+    val positionSource = remember(libraryBrowseViewModel) {
+        PlaybackPositionSource(libraryBrowseViewModel.playbackPositionMs)
+    }
+    val playbackSettings by uiSettingsViewModel.playbackSettings.collectAsStateWithLifecycle()
+    val lyricsState by lyricsViewModel.lyricsState.collectAsStateWithLifecycle()
+    val positionProvider: PositionProvider = remember(lyricsViewModel) { lyricsViewModel::currentPositionMs }
+    val recentHistory by libraryBrowseViewModel.recentHistory.collectAsStateWithLifecycle()
+    val downloadedSongIds by downloadsViewModel.downloadedSongIds.collectAsStateWithLifecycle()
+    val hasActiveSleepTimer by downloadsViewModel.hasActiveSleepTimer.collectAsStateWithLifecycle()
+    val sleepTimerSource = remember(downloadsViewModel) {
+        SleepTimerSource(downloadsViewModel.sleepTimerState)
+    }
+    val eqState by downloadsViewModel.eqState.collectAsStateWithLifecycle()
+
+    val contextMenu = LocalAmContextMenuState.current
+    val syncRoute = remember(libraryBrowseViewModel) {
+        { route: BrowseRoute -> syncBrowseViewModelToRoute(libraryBrowseViewModel, route) }
+    }
+
+    NowPlayingFullScreen(
+        playbackState = playbackState,
+        playbackSettings = playbackSettings,
+        lyricsState = lyricsState,
+        positionProvider = positionProvider,
+        positionSource = positionSource,
+        recentHistory = recentHistory,
+        ambient = nowPlayingAmbient,
+        downloadedSongIds = downloadedSongIds,
+        onDownloadSong = downloadsViewModel::downloadSong,
+        expandProgress = expandProgress,
+        isExpanded = isExpanded,
+        isMorphSettled = playerSheetState.isSettledExpanded,
+        isWideLayout = isWideLayout,
+        onCollapse = {
+            contextMenu?.dismissImmediately()
+            playerSheetState.collapse()
+        },
+        onTogglePlayPause = libraryBrowseViewModel::togglePlayPause,
+        onSkipPrevious = libraryBrowseViewModel::skipToPrevious,
+        onSkipNext = libraryBrowseViewModel::skipToNext,
+        onSeekTo = libraryBrowseViewModel::seekTo,
+        onToggleShuffle = libraryBrowseViewModel::toggleShuffle,
+        onCycleRepeatMode = libraryBrowseViewModel::cycleRepeatMode,
+        onToggleAutoplay = libraryBrowseViewModel::toggleAutoplay,
+        onToggleFavoriteCurrent = libraryBrowseViewModel::toggleFavoriteCurrent,
+        onToggleFavoriteSong = libraryBrowseViewModel::toggleFavorite,
+        onPlayNextSong = libraryBrowseViewModel::playNext,
+        onPlayLaterSong = libraryBrowseViewModel::playLater,
+        onSkipToQueueIndex = libraryBrowseViewModel::skipToQueueIndex,
+        onRemoveQueueItem = libraryBrowseViewModel::removeQueueItem,
+        onMoveQueueItem = libraryBrowseViewModel::moveQueueItem,
+        onUpdateCrossfadeDurationSec = uiSettingsViewModel::updateCrossfadeDurationSec,
+        onToggleLyricsTranslation = lyricsViewModel::toggleTranslation,
+        onToggleLyricsRomanization = lyricsViewModel::toggleRomanization,
+        onAdjustLyricsOffsetMs = lyricsViewModel::adjustOffsetMs,
+        onResetLyricsOffsetMs = lyricsViewModel::resetOffsetMs,
+        onRetryLyricsFetch = lyricsViewModel::refreshLyrics,
+        onPrepareGoToAlbum = { srv, albumId, fallbackSummary ->
+            if (activeServerId == srv) {
+                libraryBrowseViewModel.prepareAlbumById(
+                    serverId = srv,
+                    albumId = albumId,
+                    fallbackSummary = fallbackSummary,
+                )
+            }
+        },
+        onPrepareGoToArtists = { srv, refs ->
+            if (activeServerId == srv && refs.size == 1) {
+                libraryBrowseViewModel.prepareArtistByRef(srv, refs.first())
+            }
+        },
+        onGoToAlbum = { srv, albumId ->
+            if (activeServerId == srv) {
+                albumZoomController?.dismissImmediately()
+                libraryBrowseViewModel.ensureAlbumPrepared(srv, albumId)
+                navState.pushRoute(BrowseRoute.AlbumDetail(srv, albumId), onSyncRoute = syncRoute)
+            }
+        },
+        onGoToArtists = { srv, refs ->
+            if (activeServerId == srv) {
+                when {
+                    refs.size == 1 -> {
+                        val ref = refs.first()
+                        albumZoomController?.dismissImmediately()
+                        libraryBrowseViewModel.ensureArtistPrepared(srv, ref)
+                        navState.pushRoute(
+                            BrowseRoute.ArtistDetail(srv, ref.id, ref.name),
+                            onSyncRoute = syncRoute,
+                        )
+                    }
+                    refs.size > 1 -> libraryBrowseViewModel.showArtistPicker(refs)
+                }
+            }
+        },
+        onShowMediaInfo = libraryBrowseViewModel::showMediaInfo,
+        onDismissError = libraryBrowseViewModel::clearPlaybackError,
+        hasActiveSleepTimer = hasActiveSleepTimer,
+        sleepTimerSource = sleepTimerSource,
+        eqState = eqState,
+        onStartSleepTimer = downloadsViewModel::startSleepTimer,
+        onStartSleepTimerEndOfTrack = downloadsViewModel::startSleepTimerEndOfTrack,
+        onCancelSleepTimer = downloadsViewModel::cancelSleepTimer,
+        onSetPlaybackSpeed = downloadsViewModel::setPlaybackSpeed,
+        onSetLockPitch = downloadsViewModel::setLockPitch,
+        onSetEqEnabled = downloadsViewModel::setEqEnabled,
+        onSelectEqPreset = downloadsViewModel::selectEqPreset,
+        onSetEqBandLevel = downloadsViewModel::setEqBandLevel,
+        onCreateSystemEqIntent = downloadsViewModel::createSystemEqualizerIntent,
+        onHeroArtworkBoundsChanged = { morphAnchors.heroArtworkBounds = it },
+        onCompactArtworkBoundsChanged = { morphAnchors.compactArtworkBounds = it },
+        onSubViewActiveChanged = { morphAnchors.isNowPlayingSubViewActive = it },
+        onCompactArtworkAnchorActiveChanged = { morphAnchors.isNowPlayingCompactArtworkActive = it },
+    )
+}
+
+/**
+ * Isolates global MediaInfo and MultiArtistPicker dialog subscriptions away from the root shell.
+ */
+@Composable
+internal fun AppShellGlobalDialogsHost(
+    activeServerId: ServerId?,
+    libraryBrowseViewModel: LibraryBrowseViewModel,
+    navState: AppShellNavigationState,
+    albumZoomController: AlbumZoomController? = null,
+) {
+    val mediaInfoSong by libraryBrowseViewModel.mediaInfoSong.collectAsStateWithLifecycle()
+    val artistPickerTargets by libraryBrowseViewModel.artistPickerTargets.collectAsStateWithLifecycle()
+
+    mediaInfoSong?.let { song ->
+        MediaInfoDialog(
+            song = song,
+            onDismiss = libraryBrowseViewModel::dismissMediaInfo,
+        )
+    }
+
+    if (artistPickerTargets.isNotEmpty() && activeServerId != null) {
+        val syncRoute = remember(libraryBrowseViewModel) {
+            { route: BrowseRoute -> syncBrowseViewModelToRoute(libraryBrowseViewModel, route) }
+        }
+        MultiArtistPickerDialog(
+            artists = artistPickerTargets,
+            onSelectArtist = { ref ->
+                albumZoomController?.dismissImmediately()
+                libraryBrowseViewModel.openArtistByRef(activeServerId, ref)
+                navState.pushRoute(
+                    BrowseRoute.ArtistDetail(activeServerId, ref.id, ref.name),
+                    onSyncRoute = syncRoute,
+                )
+            },
+            onDismiss = libraryBrowseViewModel::dismissArtistPicker,
+        )
+    }
+}
+
+/**
+ * Isolates Context Menu back-button handling so opening/closing any context menu never
+ * recomposes the root `AppleMusicAppShell`, while registering last for top BackHandler priority.
+ */
+@Composable
+internal fun AppShellContextMenuBackHandler(
+    contextMenuState: AmContextMenuState,
+) {
+    BackHandler(enabled = contextMenuState.isVisible) {
+        contextMenuState.dismiss()
+    }
+}

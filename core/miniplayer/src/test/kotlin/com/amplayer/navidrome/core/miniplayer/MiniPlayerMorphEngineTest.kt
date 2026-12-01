@@ -1,0 +1,830 @@
+package com.amplayer.navidrome.core.miniplayer
+
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
+import com.amplayer.navidrome.core.designsystem.motion.AmJellyPhysics
+import com.amplayer.navidrome.core.designsystem.theme.AmDarkColors
+import com.amplayer.navidrome.core.designsystem.theme.AmLightColors
+import com.amplayer.navidrome.core.designsystem.theme.AmOledBlackColors
+import com.amplayer.navidrome.core.liquidglass.components.resolveLiquidGlassSurfaceAppearance
+import com.amplayer.navidrome.core.liquidglass.tokens.DynamicGlassTint
+import com.amplayer.navidrome.core.liquidglass.tokens.GlassSurfaceRole
+import com.amplayer.navidrome.core.liquidglass.tokens.LiquidGlassPalette
+import kotlin.math.abs
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class MiniPlayerMorphEngineTest {
+
+    // 1080x2400 @ 2.625x density (pixel-accurate smartphone reference)
+    private val density = 2.625f
+    private val fullRect = Rect(0f, 0f, 1080f, 2400f)
+    private val miniContainer = Rect(42f, 2040f, 1038f, 2176f)
+    private val miniArtwork = Rect(68f, 2060f, 162f, 2154f)
+    private val heroArtwork = Rect(84f, 300f, 996f, 1212f)
+
+    @Test
+    fun `expand handoff at p=0_990 matches HeroArtwork within 1px horizontally, vertically, and in size`() {
+        // Test BOTH playing (1.0x) and paused (0.78x) scales to prove zero rightward/upward jump!
+        for (targetScale in listOf(1.0f, 0.78f)) {
+            val frame = MiniPlayerMorphEngine.computeFrame(
+                rawProgress = MiniPlayerMorphEngine.HERO_ARTWORK_REVEAL_PROGRESS,
+                direction = MiniPlayerMorphDirection.EXPANDING,
+                miniContainerRect = miniContainer,
+                miniArtworkRect = miniArtwork,
+                fullContainerRect = fullRect,
+                targetArtworkRect = heroArtwork,
+                miniCornerRadiusPx = 68f,
+                screenCornerRadiusPx = 96f,
+                targetArtworkScale = targetScale,
+                targetArtworkCornerDp = 12f * targetScale,
+                densityPxPerDp = density,
+                isDragging = false,
+                expandedHandoffLatched = false,
+            )
+            val expectedW = heroArtwork.width * targetScale
+            val dxPx = abs(frame.artworkRect.center.x - heroArtwork.center.x)
+            val dyPx = abs(frame.artworkRect.center.y - heroArtwork.center.y)
+            val dwPx = abs(frame.artworkRect.width - expectedW)
+
+            assertTrue("Expand handoff X error must be <= 1.0px (scale=$targetScale, dx=${dxPx}px)", dxPx <= 1.0f)
+            assertTrue("Expand handoff Y error must be <= 1.5px (scale=$targetScale, dy=${dyPx}px)", dyPx <= 1.5f)
+            assertTrue("Expand handoff width error must be <= 1.5px (scale=$targetScale, dw=${dwPx}px)", dwPx <= 1.5f)
+        }
+    }
+
+    @Test
+    fun `tap expand uses graceful jelly cadence (not under 200ms) with non-zero boundary jelly and zero post-latch shake`() {
+        val vTraj = AmJellyPhysics.simulateSpringTrajectory(
+            start = 0f,
+            target = 1f,
+            profile = MiniPlayerMorphEngine.ExpandVerticalProfile,
+            durationSeconds = 0.90f,
+            fps = 120,
+        )
+
+        var latched = false
+        var mainExpandFrame = -1
+        var latchFrame = -1
+        var passedOne = false
+        var reTriggeredAfterLatch = false
+        var minProgressAfterOne = Float.MAX_VALUE
+        var prevCenterX = -1f
+        var maxExpandJellyScaleY = 1f
+
+        for (i in vTraj.indices) {
+            val rawP = vTraj[i]
+            if (mainExpandFrame < 0 && rawP >= 0.95f) {
+                mainExpandFrame = i
+            }
+            if (!latched && rawP >= MiniPlayerMorphEngine.SETTLED_HANDOFF_PROGRESS) {
+                latched = true
+                latchFrame = i
+            }
+            if (rawP >= 1.0f) passedOne = true
+            if (passedOne && rawP < minProgressAfterOne) {
+                minProgressAfterOne = rawP
+            }
+
+            // Probe unlatched frame to verify upperBreach produces live non-zero containerJelly
+            if (rawP > 1.001f) {
+                val probeFrame = MiniPlayerMorphEngine.computeFrame(
+                    rawProgress = rawP,
+                    direction = MiniPlayerMorphDirection.EXPANDING,
+                    miniContainerRect = miniContainer,
+                    miniArtworkRect = miniArtwork,
+                    fullContainerRect = fullRect,
+                    targetArtworkRect = heroArtwork,
+                    miniCornerRadiusPx = 68f,
+                    screenCornerRadiusPx = 96f,
+                    targetArtworkScale = 1f,
+                    targetArtworkCornerDp = 12f,
+                    densityPxPerDp = density,
+                    isDragging = false,
+                    expandedHandoffLatched = false,
+                )
+                if (probeFrame.containerJelly.scaleY > maxExpandJellyScaleY) {
+                    maxExpandJellyScaleY = probeFrame.containerJelly.scaleY
+                }
+            }
+
+            val frame = MiniPlayerMorphEngine.computeFrame(
+                rawProgress = rawP,
+                direction = MiniPlayerMorphDirection.EXPANDING,
+                miniContainerRect = miniContainer,
+                miniArtworkRect = miniArtwork,
+                fullContainerRect = fullRect,
+                targetArtworkRect = heroArtwork,
+                miniCornerRadiusPx = 68f,
+                screenCornerRadiusPx = 96f,
+                targetArtworkScale = 1f,
+                targetArtworkCornerDp = 12f,
+                densityPxPerDp = density,
+                isDragging = false,
+                expandedHandoffLatched = latched,
+            )
+
+            // Strict containment invariant on EVERY frame
+            assertTrue(
+                "Artwork top breached container top at frame $i",
+                frame.artworkRect.top >= frame.containerRect.top - 0.5f,
+            )
+            assertTrue(
+                "Artwork bottom breached container bottom at frame $i",
+                frame.artworkRect.bottom <= frame.containerRect.bottom + 0.5f,
+            )
+            assertTrue(
+                "Artwork left breached container left at frame $i",
+                frame.artworkRect.left >= frame.containerRect.left - 0.5f,
+            )
+            assertTrue(
+                "Artwork right breached container right at frame $i",
+                frame.artworkRect.right <= frame.containerRect.right + 0.5f,
+            )
+
+            if (!latched && prevCenterX >= 0f) {
+                assertTrue(
+                    "Expand cover centerX must move monotonically right without jitter",
+                    frame.artworkRect.center.x >= prevCenterX - 0.5f,
+                )
+            }
+            prevCenterX = frame.artworkRect.center.x
+
+            if (latched) {
+                if (frame.isMorphArtworkVisible || frame.clipContainer) {
+                    reTriggeredAfterLatch = true
+                }
+                assertTrue("Hero artwork must stay visible once latched", frame.isHeroArtworkVisible)
+                assertEquals(1f, frame.fullContentAlpha, 1e-5f)
+                assertEquals(1f, frame.containerJelly.scaleX, 1e-5f)
+                assertEquals(1f, frame.containerJelly.scaleY, 1e-5f)
+            }
+        }
+
+        assertTrue("Expand must reach 95% main expansion", mainExpandFrame > 0)
+        assertTrue("Expand must latch settled handoff", latchFrame > 0)
+        val mainExpandMs = mainExpandFrame * (1000f / 120f)
+        val latchMs = latchFrame * (1000f / 120f)
+        assertTrue(
+            "Main jelly expand must be graceful in 260..370ms (not <200ms slam; actual=${mainExpandMs}ms)",
+            mainExpandMs in 260f..370f,
+        )
+        assertTrue(
+            "Tap expand latch must arrive gracefully in 310..460ms (actual=${latchMs}ms)",
+            latchMs in 310f..460f,
+        )
+        assertTrue(
+            "Expand upper breach must emit non-zero containerJelly (maxScaleY=$maxExpandJellyScaleY)",
+            maxExpandJellyScaleY > 1.0002f,
+        )
+        assertFalse("Morph artwork/clip must NEVER flip back on after Expand latches", reTriggeredAfterLatch)
+        assertTrue(
+            "Expand spring must not dip noticeably below 1.0 after reaching 1.0 (min=$minProgressAfterOne)",
+            minProgressAfterOne >= 0.996f,
+        )
+    }
+
+    @Test
+    fun `tap collapse uses graceful jelly descent with active containerJelly cushion and crisp handoff`() {
+        val profiles = MiniPlayerMorphEngine.selectCollapseProfiles(
+            startProgress = 1f,
+            initialVerticalVelocity = 0f,
+        )
+        assertTrue("Full-height tap collapse uses gentle cohesive landing cushion", profiles.usesCushionRebound)
+
+        val vTraj = AmJellyPhysics.simulateSpringTrajectory(
+            start = 1f,
+            target = 0f,
+            profile = profiles.vertical,
+            durationSeconds = 0.85f,
+            fps = 120,
+        )
+
+        var firstZeroFrame = -1
+        var maxCoverDipDp = 0f
+        var maxDxDuringCushionDp = 0f
+        var maxCollapseJellyScaleX = 1f
+        var maxCollapseJellyYDp = 0f
+        var crossedZero = false
+        var earlyHandoffFrame = -1
+        var prevArtworkCenterX = Float.MAX_VALUE
+
+        for (i in vTraj.indices) {
+            val rawP = vTraj[i]
+            val vVel = if (i > 0) (vTraj[i] - vTraj[i - 1]) * 120f else 0f
+
+            if (rawP <= 0f) {
+                if (firstZeroFrame < 0) firstZeroFrame = i
+                crossedZero = true
+            }
+            if (
+                earlyHandoffFrame < 0 &&
+                crossedZero &&
+                MiniPlayerMorphEngine.isCollapseReadyForEarlyHandoff(rawP, vVel, usesCushionRebound = true)
+            ) {
+                earlyHandoffFrame = i
+            }
+
+            val frame = MiniPlayerMorphEngine.computeFrame(
+                rawProgress = rawP,
+                direction = MiniPlayerMorphDirection.COLLAPSING,
+                miniContainerRect = miniContainer,
+                miniArtworkRect = miniArtwork,
+                fullContainerRect = fullRect,
+                targetArtworkRect = heroArtwork,
+                miniCornerRadiusPx = 68f,
+                screenCornerRadiusPx = 96f,
+                targetArtworkScale = 1f,
+                targetArtworkCornerDp = 12f,
+                densityPxPerDp = density,
+                isDragging = false,
+            )
+
+            assertTrue(
+                "Collapse artwork top breached container top at frame $i",
+                frame.artworkRect.top >= frame.containerRect.top - 0.5f,
+            )
+            assertTrue(
+                "Collapse artwork bottom breached container bottom at frame $i",
+                frame.artworkRect.bottom <= frame.containerRect.bottom + 0.5f,
+            )
+
+            // Monotonic horizontal X straight into MiniPlayer thumbnail slot
+            assertTrue(
+                "Collapse artwork centerX must move monotonically left (frame $i)",
+                frame.artworkRect.center.x <= prevArtworkCenterX + 0.5f,
+            )
+            prevArtworkCenterX = frame.artworkRect.center.x
+
+            if (rawP <= 0f) {
+                val dxDp = abs(frame.artworkRect.center.x - miniArtwork.center.x) / density
+                if (dxDp > maxDxDuringCushionDp) maxDxDuringCushionDp = dxDp
+                val dipDp = (frame.artworkRect.center.y - miniArtwork.center.y) / density
+                if (dipDp > maxCoverDipDp) maxCoverDipDp = dipDp
+                if (frame.containerJelly.scaleX > maxCollapseJellyScaleX) {
+                    maxCollapseJellyScaleX = frame.containerJelly.scaleX
+                }
+                if (frame.containerJelly.translationYDp > maxCollapseJellyYDp) {
+                    maxCollapseJellyYDp = frame.containerJelly.translationYDp
+                }
+            }
+        }
+
+        assertTrue("Tap collapse must reach zero", firstZeroFrame > 0)
+        assertTrue("Tap collapse must trigger crisp handoff after cushion", earlyHandoffFrame > firstZeroFrame)
+        val mainFallMs = firstZeroFrame * (1000f / 120f)
+        val settleMs = earlyHandoffFrame * (1000f / 120f)
+        val cushionTailMs = settleMs - mainFallMs
+
+        assertTrue(
+            "Main collapse fall must be graceful in 280..360ms (not <200ms slam; actual=${mainFallMs}ms)",
+            mainFallMs in 280f..360f,
+        )
+        assertTrue(
+            "Total collapse settle with jelly cushion must finish in 440..620ms (actual=${settleMs}ms)",
+            settleMs in 440f..620f,
+        )
+        assertTrue(
+            "Collapse bottom cushion tail must be concise (<= 240ms, actual=${cushionTailMs}ms)",
+            cushionTailMs <= 240f,
+        )
+        assertTrue(
+            "Collapse lower breach must emit non-zero containerJelly (scaleX=$maxCollapseJellyScaleX, ty=${maxCollapseJellyYDp}dp)",
+            maxCollapseJellyScaleX > 1.001f && maxCollapseJellyYDp > 0.5f,
+        )
+        assertTrue("Zero sideways J-hook detour when landing (maxDx=${maxDxDuringCushionDp}dp)", maxDxDuringCushionDp <= 0.5f)
+        assertTrue("Refined gentle cushion dip in 1.5dp..8.0dp (actual=${maxCoverDipDp}dp)", maxCoverDipDp in 1.5f..8.0f)
+    }
+
+    @Test
+    fun `mid-flight progressive reveal choreography works symmetrically for expand and collapse`() {
+        fun frameAt(p: Float, dir: MiniPlayerMorphDirection) = MiniPlayerMorphEngine.computeFrame(
+            rawProgress = p,
+            direction = dir,
+            miniContainerRect = miniContainer,
+            miniArtworkRect = miniArtwork,
+            fullContainerRect = fullRect,
+            targetArtworkRect = heroArtwork,
+            miniCornerRadiusPx = 68f,
+            screenCornerRadiusPx = 96f,
+            targetArtworkScale = 1f,
+            targetArtworkCornerDp = 12f,
+            densityPxPerDp = density,
+            isDragging = false,
+            expandedHandoffLatched = false,
+        )
+
+        // EXPANDING: miniChrome fades over [0.00, 0.24], background over [0.16, 0.68],
+        // fullContent begins revealing mid-expand over [0.42, 0.88] -> already active at p=0.50!
+        val expEarly = frameAt(0.24f, MiniPlayerMorphDirection.EXPANDING)
+        assertEquals(0f, expEarly.miniChromeAlpha, 1e-4f)
+        assertEquals(0f, expEarly.fullContentAlpha, 1e-4f)
+
+        val expMid = frameAt(0.50f, MiniPlayerMorphDirection.EXPANDING)
+        assertTrue(
+            "Expand fullContentAlpha must already be revealing at p=0.50 (actual=${expMid.fullContentAlpha})",
+            expMid.fullContentAlpha > 0.01f && expMid.fullContentAlpha < 0.8f,
+        )
+        assertTrue(
+            "Expand fullBackgroundAlpha must be well underway at p=0.50 (actual=${expMid.fullBackgroundAlpha})",
+            expMid.fullBackgroundAlpha > 0.5f,
+        )
+
+        val expDone = frameAt(0.88f, MiniPlayerMorphDirection.EXPANDING)
+        assertEquals(1f, expDone.fullContentAlpha, 1e-4f)
+        assertEquals(1f, expDone.fullBackgroundAlpha, 1e-4f)
+
+        // COLLAPSING: fullContent cleanly exits over [0.94, 0.52], background fades over [0.72, 0.18],
+        // miniChrome begins revealing past mid-collapse at p=0.54 (visible at p=0.45) and reaches 1.0f at p=0.14!
+        val colHalf = frameAt(0.52f, MiniPlayerMorphDirection.COLLAPSING)
+        assertEquals(0f, colHalf.fullContentAlpha, 1e-4f)
+
+        val colMid = frameAt(0.45f, MiniPlayerMorphDirection.COLLAPSING)
+        assertTrue(
+            "Collapse miniChromeAlpha must already be revealing at p=0.45 (actual=${colMid.miniChromeAlpha})",
+            colMid.miniChromeAlpha > 0.01f && colMid.miniChromeAlpha < 0.8f,
+        )
+
+        val colLanding = frameAt(0.14f, MiniPlayerMorphDirection.COLLAPSING)
+        assertEquals(1f, colLanding.miniChromeAlpha, 1e-4f)
+        assertEquals(0f, colLanding.fullBackgroundAlpha, 1e-4f)
+        assertEquals(0f, colLanding.fullContentAlpha, 1e-4f)
+    }
+
+    @Test
+    fun `slow drag release near bottom settles briskly with quick-settle profile`() {
+        val profiles = MiniPlayerMorphEngine.selectCollapseProfiles(
+            startProgress = 0.08f,
+            initialVerticalVelocity = -0.20f,
+        )
+        assertFalse(profiles.usesCushionRebound)
+
+        val vTraj = AmJellyPhysics.simulateSpringTrajectory(
+            start = 0.08f,
+            target = 0f,
+            profile = profiles.vertical,
+            initialVelocity = -0.20f,
+            durationSeconds = 0.35f,
+            fps = 120,
+        )
+
+        var handoffFrame = -1
+        for (i in 1 until vTraj.size) {
+            val vVel = (vTraj[i] - vTraj[i - 1]) * 120f
+            if (MiniPlayerMorphEngine.isCollapseReadyForEarlyHandoff(vTraj[i], vVel, usesCushionRebound = false)) {
+                handoffFrame = i
+                break
+            }
+        }
+        assertTrue(handoffFrame > 0)
+        val settleMs = handoffFrame * (1000f / 120f)
+        assertTrue("Slow drag release near bottom must finish in < 180ms (actual=${settleMs}ms)", settleMs < 180f)
+    }
+
+    @Test
+    fun `half-drag expand abort from 0_28 settles briskly with zero dead wait`() {
+        val profiles = MiniPlayerMorphEngine.selectCollapseProfiles(
+            startProgress = 0.28f,
+            initialVerticalVelocity = 0f,
+        )
+        assertFalse(profiles.usesCushionRebound)
+
+        val vTraj = AmJellyPhysics.simulateSpringTrajectory(
+            start = 0.28f,
+            target = 0f,
+            profile = profiles.vertical,
+            durationSeconds = 0.40f,
+            fps = 120,
+        )
+
+        var handoffFrame = -1
+        for (i in 1 until vTraj.size) {
+            val vVel = (vTraj[i] - vTraj[i - 1]) * 120f
+            if (MiniPlayerMorphEngine.isCollapseReadyForEarlyHandoff(vTraj[i], vVel, usesCushionRebound = false)) {
+                handoffFrame = i
+                break
+            }
+        }
+        assertTrue(handoffFrame > 0)
+        val settleMs = handoffFrame * (1000f / 120f)
+        assertTrue("Half-drag abort must finish in < 240ms (actual=${settleMs}ms)", settleMs < 240f)
+    }
+
+    @Test
+    fun `expand horizontal-first curve advances X ahead of Y without overshoot`() {
+        val early = MiniPlayerMorphEngine.computeFrame(
+            rawProgress = 0.25f,
+            direction = MiniPlayerMorphDirection.EXPANDING,
+            miniContainerRect = miniContainer,
+            miniArtworkRect = miniArtwork,
+            fullContainerRect = fullRect,
+            targetArtworkRect = heroArtwork,
+            miniCornerRadiusPx = 68f,
+            screenCornerRadiusPx = 96f,
+            targetArtworkScale = 1f,
+            targetArtworkCornerDp = 12f,
+            densityPxPerDp = density,
+            isDragging = true,
+        )
+        val xFrac = (early.artworkRect.center.x - miniArtwork.center.x) / (heroArtwork.center.x - miniArtwork.center.x)
+        val yFrac = (miniArtwork.center.y - early.artworkRect.center.y) / (miniArtwork.center.y - heroArtwork.center.y)
+        assertTrue("Expand must move cover horizontally first (xFrac=$xFrac > yFrac=$yFrac)", xFrac > yFrac + 0.15f)
+        assertTrue("No X overshoot", xFrac <= 1f)
+        assertTrue("No Y overshoot", yFrac <= 1f)
+    }
+
+    @Test
+    fun `resting p=0 matches full pill container radius and 6_5dp soft G2 mini artwork corner radius`() {
+        assertEquals(6.5f, MiniPlayerMorphEngine.MINI_ARTWORK_CORNER_DP, 1e-4f)
+        val exactPillRadiusPx = miniContainer.height * 0.5f
+        for (dir in listOf(MiniPlayerMorphDirection.EXPANDING, MiniPlayerMorphDirection.COLLAPSING)) {
+            val restFrame = MiniPlayerMorphEngine.computeFrame(
+                rawProgress = 0f,
+                direction = dir,
+                miniContainerRect = miniContainer,
+                miniArtworkRect = miniArtwork,
+                fullContainerRect = fullRect,
+                targetArtworkRect = heroArtwork,
+                miniCornerRadiusPx = exactPillRadiusPx,
+                screenCornerRadiusPx = 96f,
+                targetArtworkScale = 1f,
+                targetArtworkCornerDp = 12f,
+                densityPxPerDp = density,
+                isDragging = false,
+            )
+            assertEquals(exactPillRadiusPx, restFrame.containerCornerRadiusPx, 0.01f)
+            assertEquals(MiniPlayerMorphEngine.MINI_ARTWORK_CORNER_DP, restFrame.artworkCornerDp, 0.01f)
+        }
+    }
+
+    @Test
+    fun `collapse engages backdrop before fullBackground fades so luminance transitions monotonically with zero jump`() {
+        val steps = 500
+        val darkNowPlayingBg = Color(0xFF462A0D)
+        val lightRestingGlass = Color(0xFFF2F2F5)
+
+        var prevBgAlpha = 1f
+        var prevAlphaStep = 0f
+        var prevVesselAlpha = 0f
+        var prevLensWeight = 0f
+        var prevHighlightWeight = 0f
+        var prevScrimAlpha = 0.54f
+        var prevCompositeLuma = darkNowPlayingBg.luminance()
+        var maxLumaStep = 0f
+        var maxAlphaStep = 0f
+        var maxAlphaSecondDiff = 0f
+
+        for (i in 0..steps) {
+            val p = 1f - i.toFloat() / steps.toFloat()
+            val frame = MiniPlayerMorphEngine.computeFrame(
+                rawProgress = p,
+                direction = MiniPlayerMorphDirection.COLLAPSING,
+                miniContainerRect = miniContainer,
+                miniArtworkRect = miniArtwork,
+                fullContainerRect = fullRect,
+                targetArtworkRect = heroArtwork,
+                miniCornerRadiusPx = 68f,
+                screenCornerRadiusPx = 96f,
+                targetArtworkScale = 1f,
+                targetArtworkCornerDp = 12f,
+                densityPxPerDp = density,
+                isDragging = true,
+            )
+            val optical = MiniPlayerMorphEngine.computeVesselOpticalState(
+                progress = p,
+                clipContainer = frame.clipContainer,
+                activeOwner = true,
+            )
+
+            // Critical anti-jump invariant: whenever fullBackgroundAlpha drops below 1f, live
+            // backdrop sampling + full blur + vibrancy must ALREADY be engaged at vesselLayerAlpha = 1f.
+            if (frame.fullBackgroundAlpha < 0.9999f) {
+                assertTrue(
+                    "Backdrop sampling must already be active before fullBackground fades at p=$p",
+                    optical.sampleBackdrop,
+                )
+                assertEquals(
+                    "Vessel layer alpha must already be 1f before fullBackground fades at p=$p",
+                    1f,
+                    optical.vesselLayerAlpha,
+                    1e-5f,
+                )
+            }
+
+            // Monotonic continuity across collapse (p: 1 -> 0)
+            assertTrue("fullBackgroundAlpha must decrease monotonically at p=$p", frame.fullBackgroundAlpha <= prevBgAlpha + 1e-5f)
+            assertTrue("scrimAlpha must decrease monotonically at p=$p", frame.scrimAlpha <= prevScrimAlpha + 1e-5f)
+            if (frame.clipContainer) {
+                assertTrue("vesselLayerAlpha must increase monotonically at p=$p", optical.vesselLayerAlpha >= prevVesselAlpha - 1e-5f)
+                assertTrue("lensWeight must increase monotonically at p=$p", optical.lensWeight >= prevLensWeight - 1e-5f)
+                assertTrue("highlightWeight must increase monotonically at p=$p", optical.highlightWeight >= prevHighlightWeight - 1e-5f)
+            }
+
+            // Simulated SrcOver pixel composite inside vessel (dark NowPlaying over bright Light glass)
+            val a = frame.fullBackgroundAlpha
+            val compColor = Color(
+                red = darkNowPlayingBg.red * a + lightRestingGlass.red * (1f - a),
+                green = darkNowPlayingBg.green * a + lightRestingGlass.green * (1f - a),
+                blue = darkNowPlayingBg.blue * a + lightRestingGlass.blue * (1f - a),
+                alpha = 1f,
+            )
+            val compLuma = compColor.luminance()
+            assertTrue(
+                "Composite luminance must rise monotonically with zero dip/jump at p=$p ($prevCompositeLuma -> $compLuma)",
+                compLuma >= prevCompositeLuma - 1e-5f,
+            )
+            val lumaStep = abs(compLuma - prevCompositeLuma)
+            if (lumaStep > maxLumaStep) maxLumaStep = lumaStep
+
+            val alphaStep = abs(frame.fullBackgroundAlpha - prevBgAlpha)
+            if (alphaStep > maxAlphaStep) maxAlphaStep = alphaStep
+            if (i > 1) {
+                val alphaSecondDiff = abs(alphaStep - prevAlphaStep)
+                if (alphaSecondDiff > maxAlphaSecondDiff) maxAlphaSecondDiff = alphaSecondDiff
+            }
+            prevAlphaStep = alphaStep
+
+            prevBgAlpha = frame.fullBackgroundAlpha
+            if (frame.clipContainer) {
+                prevVesselAlpha = optical.vesselLayerAlpha
+                prevLensWeight = optical.lensWeight
+                prevHighlightWeight = optical.highlightWeight
+            }
+            prevScrimAlpha = frame.scrimAlpha
+            prevCompositeLuma = compLuma
+        }
+
+        assertTrue("Max per-step fullBackgroundAlpha delta must be smooth (actual=$maxAlphaStep)", maxAlphaStep <= 0.01f)
+        assertTrue(
+            "fullBackgroundAlpha must be C2 smooth with zero kink/jump (maxAlphaSecondDiff=$maxAlphaSecondDiff)",
+            maxAlphaSecondDiff <= 0.0002f,
+        )
+        assertTrue("Max per-step luminance delta must be smooth (actual=$maxLumaStep)", maxLumaStep <= 0.012f)
+    }
+
+    @Test
+    fun `mid-drag direction reversal between EXPANDING and COLLAPSING has zero background or optical jump`() {
+        for (i in 0..100) {
+            val p = i / 100f
+            val expFrame = MiniPlayerMorphEngine.computeFrame(
+                rawProgress = p,
+                direction = MiniPlayerMorphDirection.EXPANDING,
+                miniContainerRect = miniContainer,
+                miniArtworkRect = miniArtwork,
+                fullContainerRect = fullRect,
+                targetArtworkRect = heroArtwork,
+                miniCornerRadiusPx = 68f,
+                screenCornerRadiusPx = 96f,
+                targetArtworkScale = 1f,
+                targetArtworkCornerDp = 12f,
+                densityPxPerDp = density,
+                isDragging = true,
+            )
+            val colFrame = MiniPlayerMorphEngine.computeFrame(
+                rawProgress = p,
+                direction = MiniPlayerMorphDirection.COLLAPSING,
+                miniContainerRect = miniContainer,
+                miniArtworkRect = miniArtwork,
+                fullContainerRect = fullRect,
+                targetArtworkRect = heroArtwork,
+                miniCornerRadiusPx = 68f,
+                screenCornerRadiusPx = 96f,
+                targetArtworkScale = 1f,
+                targetArtworkCornerDp = 12f,
+                densityPxPerDp = density,
+                isDragging = true,
+            )
+            assertEquals(
+                "fullBackgroundAlpha must match across direction flip at p=$p",
+                expFrame.fullBackgroundAlpha,
+                colFrame.fullBackgroundAlpha,
+                1e-6f,
+            )
+            assertEquals(
+                "scrimAlpha must match across direction flip at p=$p",
+                expFrame.scrimAlpha,
+                colFrame.scrimAlpha,
+                1e-6f,
+            )
+            val expOpt = MiniPlayerMorphEngine.computeVesselOpticalState(p, expFrame.clipContainer, activeOwner = true)
+            val colOpt = MiniPlayerMorphEngine.computeVesselOpticalState(p, colFrame.clipContainer, activeOwner = true)
+            assertEquals("Optical state must match across direction flip at p=$p", expOpt, colOpt)
+        }
+    }
+
+    @Test
+    fun `resting p=0 and bottom cushion maintain exact MiniPlayerBar optical and glass token parity`() {
+        for (rawP in listOf(0f, -0.025f, -0.05f)) {
+            val frame = MiniPlayerMorphEngine.computeFrame(
+                rawProgress = rawP,
+                direction = MiniPlayerMorphDirection.COLLAPSING,
+                miniContainerRect = miniContainer,
+                miniArtworkRect = miniArtwork,
+                fullContainerRect = fullRect,
+                targetArtworkRect = heroArtwork,
+                miniCornerRadiusPx = 68f,
+                screenCornerRadiusPx = 96f,
+                targetArtworkScale = 1f,
+                targetArtworkCornerDp = 12f,
+                densityPxPerDp = density,
+                isDragging = false,
+            )
+            val optical = MiniPlayerMorphEngine.computeVesselOpticalState(
+                progress = rawP,
+                clipContainer = frame.clipContainer,
+                activeOwner = true,
+            )
+            assertEquals(0f, frame.fullBackgroundAlpha, 1e-6f)
+            assertEquals(0f, frame.scrimAlpha, 1e-6f)
+            assertEquals(1f, frame.miniChromeAlpha, 1e-6f)
+            assertTrue(optical.sampleBackdrop)
+            assertEquals(1f, optical.vesselLayerAlpha, 1e-6f)
+            assertEquals(1f, optical.lensWeight, 1e-6f)
+            assertEquals(1f, optical.highlightWeight, 1e-6f)
+        }
+
+        val samplePalette = LiquidGlassPalette(
+            anchorColor = Color(0xFF4A3520),
+            accentColorLight = Color(0xFFFA2D48),
+            accentColorDark = Color(0xFFFF375F),
+        )
+        for (isDark in listOf(false, true)) {
+            val glassTintBar = if (isDark) Color(0xCC1C1C1E) else Color(0xD9F9F9FB)
+            val borderHighlight = if (isDark) Color.White.copy(alpha = 0.16f) else Color.White.copy(alpha = 0.48f)
+            val defaultSurfaceTint = if (isDark) Color(0xAA222328) else Color(0xCCFAFAFC)
+            for (palette in listOf(null, samplePalette)) {
+                val resolved = MiniPlayerMorphEngine.resolveRestingGlassTokens(
+                    dynamicPalette = palette,
+                    isDarkSurface = isDark,
+                    glassTintBar = glassTintBar,
+                    glassBorderHighlight = borderHighlight,
+                    defaultSurfaceTint = defaultSurfaceTint,
+                )
+                val expectedDynamic = DynamicGlassTint.resolve(
+                    role = GlassSurfaceRole.MINI_PLAYER,
+                    palette = palette,
+                    isDarkSurface = isDark,
+                )
+                assertEquals(expectedDynamic.primaryFill, resolved.backdropFill)
+
+                val expectedAppearance = resolveLiquidGlassSurfaceAppearance(
+                    tintColor = resolved.fallbackBaseTint,
+                    defaultTintBarColor = defaultSurfaceTint,
+                    borderColor = borderHighlight,
+                    palette = palette,
+                    isDarkSurface = isDark,
+                    dynamicRole = null,
+                )
+                val expectedFallbackAlpha = expectedAppearance.tintColor.alpha
+                    .coerceAtMost(if (isDark) 0.42f else 0.36f)
+                assertEquals(
+                    expectedAppearance.tintColor.copy(alpha = expectedFallbackAlpha),
+                    resolved.fallbackFill,
+                )
+                assertEquals(expectedAppearance.borderTop, resolved.fallbackBorderTop)
+                assertEquals(expectedAppearance.borderBottom, resolved.fallbackBorderBottom)
+            }
+        }
+    }
+
+    @Test
+    fun `skip next icon always retains full primary tint and enabled state even when hasNext is false`() {
+        val palettes = listOf(AmLightColors, AmDarkColors, AmOledBlackColors)
+        for (colors in palettes) {
+            for (hasNext in listOf(true, false)) {
+                val resolvedTint = MiniPlayerChromeSpec.resolveNextIconTint(
+                    labelPrimary = colors.labelPrimary,
+                    hasNext = hasNext,
+                )
+                assertEquals(
+                    "Rightmost skip-next icon must stay full labelPrimary (hasNext=$hasNext, dark=${colors.isDark})",
+                    colors.labelPrimary,
+                    resolvedTint,
+                )
+                assertTrue(
+                    "Rightmost skip-next icon must never drop to dimmed labelQuaternary",
+                    resolvedTint != colors.labelQuaternary,
+                )
+                assertTrue(
+                    "Skip-next button must stay enabled (hasNext=$hasNext)",
+                    MiniPlayerChromeSpec.isNextButtonEnabled(hasNext),
+                )
+            }
+        }
+    }
+
+    @Test
+    fun `expanded and collapsed MiniPlayer chrome spec enforces slimmed 44dp proportions and artist visibility`() {
+        // Unified 44dp height & 30dp cover art (r=6.5dp) across expanded & collapsed pills
+        assertEquals(44f, MiniPlayerChromeSpec.COMPACT_BAR_HEIGHT_DP, 1e-4f)
+        assertEquals(30f, MiniPlayerChromeSpec.ARTWORK_SIZE_DP, 1e-4f)
+        assertEquals(6.5f, MiniPlayerMorphEngine.MINI_ARTWORK_CORNER_DP, 1e-4f)
+        assertEquals(12f, MiniPlayerChromeSpec.HORIZONTAL_START_PADDING_DP, 1e-4f)
+        assertEquals(12f, MiniPlayerChromeSpec.HORIZONTAL_END_PADDING_DP, 1e-4f)
+
+        // Cover-to-text gaps and fading marquee edge widths
+        assertEquals(9.5f, MiniPlayerChromeSpec.artworkToTextGapDp(compactMode = false), 1e-4f)
+        assertEquals(8.5f, MiniPlayerChromeSpec.artworkToTextGapDp(compactMode = true), 1e-4f)
+        assertEquals(10f, MiniPlayerChromeSpec.edgeFadeWidthDp(compactMode = false), 1e-4f)
+        assertEquals(12f, MiniPlayerChromeSpec.edgeFadeWidthDp(compactMode = true), 1e-4f)
+
+        // Both expanded & collapsed show artist when non-blank; hide when blank
+        assertTrue(MiniPlayerChromeSpec.shouldShowArtist("Utada", compactMode = false))
+        assertTrue(MiniPlayerChromeSpec.shouldShowArtist("Utada", compactMode = true))
+        assertFalse(MiniPlayerChromeSpec.shouldShowArtist("   ", compactMode = false))
+        assertFalse(MiniPlayerChromeSpec.shouldShowArtist("", compactMode = true))
+
+        // Next button visible in expanded bar, smoothly hidden in collapsed inline pill
+        assertTrue(MiniPlayerChromeSpec.shouldShowNextButton(compactMode = false))
+        assertFalse(MiniPlayerChromeSpec.shouldShowNextButton(compactMode = true))
+
+        // Typography & icon sizing align vertically with the 30dp artwork inside the 44dp capsule
+        val textStackHeightDp = MiniPlayerChromeSpec.TITLE_LINE_HEIGHT_SP +
+            MiniPlayerChromeSpec.TITLE_ARTIST_GAP_DP +
+            MiniPlayerChromeSpec.ARTIST_LINE_HEIGHT_SP
+        assertTrue(
+            "Title + gap + artist ($textStackHeightDp dp) must fit cleanly inside 44dp bar",
+            textStackHeightDp in 28f..32f,
+        )
+        assertEquals(20f, MiniPlayerChromeSpec.PLAY_PAUSE_ICON_SIZE_DP, 1e-4f)
+        assertEquals(24f, MiniPlayerChromeSpec.SKIP_NEXT_ICON_SIZE_DP, 1e-4f)
+        assertEquals(34f, MiniPlayerChromeSpec.ACTION_BUTTON_SIZE_DP, 1e-4f)
+        assertEquals(5f, MiniPlayerChromeSpec.PLAY_TO_NEXT_GAP_DP, 1e-4f)
+    }
+
+    @Test
+    fun `isVesselExpandOccluded gates vessel optics and layer alpha consistently across 0_74 to 0_80`() {
+        // Non-interactive expand: vessel is visible below 0.74f and atomically occluded at >= 0.74f
+        assertFalse(
+            MiniPlayerMorphEngine.isVesselExpandOccluded(
+                progress = 0.739f,
+                direction = MiniPlayerMorphDirection.EXPANDING,
+                isDragging = false,
+            ),
+        )
+        listOf(0.74f, 0.76f, 0.799f, 0.90f, 1.0f).forEach { p ->
+            assertTrue(
+                "Non-interactive expand at p=$p must occlude vessel behind opaque full background",
+                MiniPlayerMorphEngine.isVesselExpandOccluded(
+                    progress = p,
+                    direction = MiniPlayerMorphDirection.EXPANDING,
+                    isDragging = false,
+                ),
+            )
+            val gatedOptical = MiniPlayerMorphEngine.computeVesselOpticalState(
+                progress = p,
+                clipContainer = true,
+                activeOwner = !MiniPlayerMorphEngine.isVesselExpandOccluded(
+                    progress = p,
+                    direction = MiniPlayerMorphDirection.EXPANDING,
+                    isDragging = false,
+                ),
+            )
+            assertFalse("Gated expand vessel must not sample backdrop at p=$p", gatedOptical.sampleBackdrop)
+            assertEquals("Gated expand vessel layer alpha must be 0 at p=$p", 0f, gatedOptical.vesselLayerAlpha, 1e-5f)
+            assertEquals("Gated expand vessel highlight must be 0 at p=$p", 0f, gatedOptical.highlightWeight, 1e-5f)
+        }
+
+        // Interactive drag or collapse in [0.74, 0.80) must NOT be occluded so vessel pre-engages cleanly
+        assertFalse(
+            MiniPlayerMorphEngine.isVesselExpandOccluded(
+                progress = 0.76f,
+                direction = MiniPlayerMorphDirection.EXPANDING,
+                isDragging = true,
+            ),
+        )
+        assertFalse(
+            MiniPlayerMorphEngine.isVesselExpandOccluded(
+                progress = 0.76f,
+                direction = MiniPlayerMorphDirection.COLLAPSING,
+                isDragging = false,
+            ),
+        )
+        val collapsePreEngage = MiniPlayerMorphEngine.computeVesselOpticalState(
+            progress = 0.76f,
+            clipContainer = true,
+            activeOwner = true,
+        )
+        assertTrue("Collapse pre-engage at p=0.76 must sample backdrop", collapsePreEngage.sampleBackdrop)
+        assertTrue("Collapse pre-engage at p=0.76 must ramp vesselLayerAlpha > 0", collapsePreEngage.vesselLayerAlpha > 0f)
+
+        // NaN / negative edge guards
+        assertFalse(
+            MiniPlayerMorphEngine.isVesselExpandOccluded(
+                progress = Float.NaN,
+                direction = MiniPlayerMorphDirection.EXPANDING,
+                isDragging = false,
+            ),
+        )
+        assertFalse(
+            MiniPlayerMorphEngine.isVesselExpandOccluded(
+                progress = -0.1f,
+                direction = MiniPlayerMorphDirection.EXPANDING,
+                isDragging = false,
+            ),
+        )
+    }
+}

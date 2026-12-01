@@ -1,0 +1,728 @@
+package com.amplayer.navidrome.core.miniplayer
+
+import android.os.Build
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawOutline
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.rememberVectorPainter
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.util.VelocityTracker
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import coil3.compose.AsyncImage
+import com.amplayer.navidrome.core.designsystem.components.AmFadingMarqueeText
+import com.amplayer.navidrome.core.designsystem.components.AmIcons
+import com.amplayer.navidrome.core.designsystem.components.AmMiniPlayerChromeMath
+import com.amplayer.navidrome.core.designsystem.components.AmPlayPauseMorphIcon
+import com.amplayer.navidrome.core.designsystem.components.AmSkipRibbonIcon
+import com.amplayer.navidrome.core.designsystem.components.rememberAmHaptics
+import com.amplayer.navidrome.core.designsystem.cover.SubsonicCoverRequest
+import com.amplayer.navidrome.core.designsystem.cover.toCoilImageRequest
+import com.amplayer.navidrome.core.designsystem.theme.AmShapes
+import com.amplayer.navidrome.core.designsystem.theme.AmTheme
+import com.amplayer.navidrome.core.designsystem.theme.LocalAmMotionConfig
+import com.amplayer.navidrome.core.liquidglass.components.liquidGlassSurface
+import com.amplayer.navidrome.core.liquidglass.components.liquidInteractiveGlass
+import com.amplayer.navidrome.core.liquidglass.optics.LiquidBackdrop
+import com.amplayer.navidrome.core.liquidglass.optics.LocalLiquidBackdrop
+import com.amplayer.navidrome.core.liquidglass.optics.rememberQuantizedBlurEffectPool
+import com.amplayer.navidrome.core.liquidglass.tokens.LiquidGlassTier
+import com.amplayer.navidrome.core.liquidglass.tokens.LocalBottomBarBlurRadiusDp
+import com.amplayer.navidrome.core.liquidglass.tokens.LocalLiquidGlassEnvironment
+import com.amplayer.navidrome.core.liquidglass.tokens.LocalLiquidGlassPalette
+import com.amplayer.navidrome.core.liquidglass.tokens.LocalLiquidGlassTier
+import com.amplayer.navidrome.core.liquidglass.tokens.ResolvedGlassEngine
+import com.amplayer.navidrome.core.liquidglass.tokens.resolveGlassEngine
+import com.amplayer.navidrome.core.liquidglass.tuning.BottomBarBlurDefaults
+import com.amplayer.navidrome.core.liquidglass.tuning.LocalLiquidGlassTuning
+import com.kyant.capsule.ContinuousRoundedRectangle
+import kotlin.math.abs
+import kotlin.math.roundToInt
+import kotlinx.coroutines.launch
+
+/**
+ * Standalone floating Liquid Glass MiniPlayer capsule (`48dp` regular & inline compact).
+ *
+ * Geometry stability guarantee:
+ * - Never scales the capsule rect down on press (eliminating the press-to-drag `boundsInRoot()`
+ *   shrink jump that caused initial cover jitter when starting a vertical expand drag).
+ * - Reports container & artwork bounds strictly when resting (`!hideMiniPlayerForUnifiedMorph()`)
+ *   so [UnifiedMiniPlayerHost] always launches from and lands on rock-solid pixel coordinates.
+ */
+@Composable
+fun MiniPlayerBar(
+    state: MiniPlayerUiData,
+    onPlayPauseClick: () -> Unit,
+    onNextClick: () -> Unit,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    onPreviousClick: (() -> Unit)? = null,
+    onSwipeUp: (() -> Unit)? = null,
+    onDragStart: (() -> Unit)? = null,
+    onDragDelta: ((Float) -> Unit)? = null,
+    onDragEnd: ((Float) -> Unit)? = null,
+    blurEnabled: Boolean = true,
+    glassTier: LiquidGlassTier = LocalLiquidGlassTier.current,
+    backdrop: LiquidBackdrop? = LocalLiquidBackdrop.current,
+    compactMode: Boolean = false,
+    sheetExpandProgress: () -> Float = { 0f },
+    hideMiniArtworkForSharedTransition: Boolean = false,
+    hideMiniPlayerForUnifiedMorph: () -> Boolean = { false },
+    marqueeResetKey: Any = Unit,
+    onMiniArtworkBoundsChanged: ((androidx.compose.ui.geometry.Rect) -> Unit)? = null,
+    onMiniContainerBoundsChanged: ((androidx.compose.ui.geometry.Rect) -> Unit)? = null,
+) {
+    val colors = AmTheme.colors
+    val haptics = rememberAmHaptics()
+    val motion = LocalAmMotionConfig.current
+    val scope = rememberCoroutineScope()
+    val density = LocalDensity.current
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+
+    val currentOnSwipeUp by rememberUpdatedState(onSwipeUp)
+    val currentOnDragStart by rememberUpdatedState(onDragStart)
+    val currentOnDragDelta by rememberUpdatedState(onDragDelta)
+    val currentOnDragEnd by rememberUpdatedState(onDragEnd)
+    val currentOnNext by rememberUpdatedState(onNextClick)
+    val currentOnPrev by rememberUpdatedState(onPreviousClick)
+    val currentHasNext by rememberUpdatedState(state.hasNext)
+    val currentSheetExpandProgress by rememberUpdatedState(sheetExpandProgress)
+    val currentHideMiniArtwork by rememberUpdatedState(hideMiniArtworkForSharedTransition)
+    val currentHideMiniPlayer by rememberUpdatedState(hideMiniPlayerForUnifiedMorph)
+    val currentOnMiniArtworkBoundsChanged by rememberUpdatedState(onMiniArtworkBoundsChanged)
+    val currentOnMiniContainerBoundsChanged by rememberUpdatedState(onMiniContainerBoundsChanged)
+    val hasInteractiveDrag = onDragDelta != null
+    val hasLegacySwipe = onSwipeUp != null
+
+    val horizontalSwipeOffset = remember { Animatable(0f) }
+    var textViewportWidthPx by remember { mutableIntStateOf(0) }
+    var nextTriggerCount by remember { mutableIntStateOf(0) }
+    val touchSlopPx = with(density) { 8.dp.toPx() }
+
+    val gestureModifier = Modifier.pointerInput(hasInteractiveDrag, hasLegacySwipe, touchSlopPx) {
+        awaitEachGesture {
+            val down = awaitFirstDown(requireUnconsumed = false)
+            val velocityTracker = VelocityTracker()
+            velocityTracker.addPosition(down.uptimeMillis, down.position)
+            var axis = 0 // 0 = undecided, 1 = horizontal track swipe, 2 = vertical sheet drag
+            var accumulatedUp = 0f
+            var legacyFired = false
+            var thresholdHapticFired = false
+            var lastPosition = down.position
+
+            try {
+                while (true) {
+                    val event = awaitPointerEvent()
+                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                    velocityTracker.addPosition(change.uptimeMillis, change.position)
+
+                    if (!change.pressed) {
+                        if (axis == 1) {
+                            change.consume()
+                            val vx = velocityTracker.calculateVelocity().x
+                            val width = textViewportWidthPx.toFloat().coerceAtLeast(160f)
+                            val dir = AmMiniPlayerChromeMath.resolveSwipeDirection(
+                                offsetPx = horizontalSwipeOffset.value,
+                                widthPx = width,
+                                velocityXPxPerSec = vx,
+                            )
+                            val canCommit = (dir > 0 && currentHasNext) || (dir < 0 && currentOnPrev != null)
+                            if (canCommit) {
+                                haptics.tick()
+                                if (dir > 0) {
+                                    nextTriggerCount += 1
+                                    currentOnNext()
+                                } else {
+                                    currentOnPrev?.invoke()
+                                }
+                                scope.launch {
+                                    horizontalSwipeOffset.animateTo(
+                                        targetValue = -dir * width * 0.45f,
+                                        animationSpec = tween(durationMillis = 120),
+                                    )
+                                    horizontalSwipeOffset.snapTo(0f)
+                                }
+                            } else {
+                                scope.launch {
+                                    horizontalSwipeOffset.animateTo(
+                                        targetValue = 0f,
+                                        animationSpec = motion.tactilePressSpring(),
+                                    )
+                                }
+                            }
+                        } else if (axis == 2 && hasInteractiveDrag) {
+                            change.consume()
+                            val vy = velocityTracker.calculateVelocity().y
+                            currentOnDragEnd?.invoke(vy)
+                        }
+                        break
+                    }
+
+                    val delta = change.position - lastPosition
+                    lastPosition = change.position
+                    val total = change.position - down.position
+
+                    if (axis == 0) {
+                        if (abs(total.x) > touchSlopPx && abs(total.x) > abs(total.y) * 1.15f) {
+                            axis = 1
+                        } else if (abs(total.y) > touchSlopPx && (hasInteractiveDrag || hasLegacySwipe)) {
+                            axis = 2
+                            if (hasInteractiveDrag) {
+                                currentOnDragStart?.invoke()
+                            }
+                        }
+                    }
+
+                    when (axis) {
+                        1 -> {
+                            change.consume()
+                            val width = textViewportWidthPx.toFloat().coerceAtLeast(160f)
+                            val nextOffset = (horizontalSwipeOffset.value + delta.x)
+                                .coerceIn(-width * 0.65f, width * 0.65f)
+                            scope.launch { horizontalSwipeOffset.snapTo(nextOffset) }
+                            val crossed = abs(nextOffset) >= width * 0.42f
+                            if (crossed && !thresholdHapticFired) {
+                                haptics.segmentTick()
+                            }
+                            thresholdHapticFired = crossed
+                        }
+
+                        2 -> {
+                            change.consume()
+                            if (hasInteractiveDrag) {
+                                currentOnDragDelta?.invoke(delta.y)
+                            } else if (hasLegacySwipe && !legacyFired) {
+                                accumulatedUp += -delta.y
+                                if (accumulatedUp >= 48f) {
+                                    legacyFired = true
+                                    currentOnSwipeUp?.invoke()
+                                }
+                            }
+                        }
+                    }
+                }
+            } finally {
+                if (axis == 1 && horizontalSwipeOffset.value != 0f) {
+                    scope.launch {
+                        horizontalSwipeOffset.animateTo(0f, animationSpec = motion.tactilePressSpring())
+                    }
+                }
+            }
+        }
+    }
+
+    val dynamicPalette = LocalLiquidGlassPalette.current
+    val glassEnv = LocalLiquidGlassEnvironment.current
+    val optics = LocalLiquidGlassTuning.current.optics
+    val barHeight = if (compactMode) {
+        MiniPlayerChromeSpec.COMPACT_BAR_HEIGHT_DP.dp
+    } else {
+        AmTheme.spacing.miniPlayerHeight
+    }
+    val miniGlassEngine = resolveGlassEngine(
+        tier = glassTier,
+        sdkInt = Build.VERSION.SDK_INT,
+        blurEnabled = blurEnabled,
+        hasBackdrop = backdrop != null,
+    )
+    val restingGlassTokens = remember(
+        dynamicPalette,
+        colors.isDark,
+        colors.glassTintBar,
+        colors.glassBorderHighlight,
+        glassEnv.defaultSurfaceTint,
+    ) {
+        MiniPlayerMorphEngine.resolveRestingGlassTokens(
+            dynamicPalette = dynamicPalette,
+            isDarkSurface = colors.isDark,
+            glassTintBar = colors.glassTintBar,
+            glassBorderHighlight = colors.glassBorderHighlight,
+            defaultSurfaceTint = glassEnv.defaultSurfaceTint,
+        )
+    }
+    val baseMiniTint = if (miniGlassEngine == ResolvedGlassEngine.LIQUID_GLASS_BACKDROP) {
+        restingGlassTokens.backdropFill
+    } else {
+        restingGlassTokens.fallbackBaseTint
+    }
+    // Subtle luminous specular lift on press (keeps container rect 100% unscaled so drag-start
+    // hands off from exact pixel bounds with zero cover jump!).
+    val targetMiniTint = if (pressed) {
+        baseMiniTint.copy(alpha = (baseMiniTint.alpha + 0.08f).coerceAtMost(0.75f))
+    } else {
+        baseMiniTint
+    }
+    val miniTint by animateColorAsState(
+        targetValue = targetMiniTint,
+        animationSpec = tween(durationMillis = 160),
+        label = "mini_player_bar_tint",
+    )
+    val bottomBarBlurRadiusDp = LocalBottomBarBlurRadiusDp.current
+    val miniBlur = BottomBarBlurDefaults.resolveEffectiveBlurDp(
+        requestedRadiusDp = bottomBarBlurRadiusDp,
+    )
+
+    Row(
+        modifier = modifier
+            .testTag("mini_player_bar")
+            .fillMaxWidth()
+            .height(barHeight)
+            .onGloballyPositioned { coords ->
+                if (coords.size.width > 0 && coords.size.height > 0 && !currentHideMiniPlayer()) {
+                    currentOnMiniContainerBoundsChanged?.invoke(coords.boundsInRoot())
+                }
+            }
+            .graphicsLayer {
+                alpha = if (currentHideMiniPlayer()) 0f else 1f
+            }
+            .liquidGlassSurface(
+                shape = AmShapes.Pill,
+                blurRadius = miniBlur,
+                tintColor = miniTint,
+                borderColor = colors.glassBorderHighlight,
+                blurEnabled = blurEnabled,
+                showBorder = true,
+                glassTier = glassTier,
+                backdrop = backdrop,
+                refractionHeight = optics.miniPlayerCapsule.refractionHeight,
+                refractionAmount = optics.miniPlayerCapsule.refractionAmount,
+            )
+            .then(gestureModifier)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                role = Role.Button,
+                onClick = onClick,
+            )
+            .padding(
+                start = MiniPlayerChromeSpec.HORIZONTAL_START_PADDING_DP.dp,
+                end = MiniPlayerChromeSpec.HORIZONTAL_END_PADDING_DP.dp,
+            ),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        val miniArtworkShape = remember {
+            ContinuousRoundedRectangle(MiniPlayerMorphEngine.MINI_ARTWORK_CORNER_DP.dp)
+        }
+        MiniPlayerZeroCrossfadeArtwork(
+            request = state.coverRequest,
+            contentDescription = state.title,
+            shape = miniArtworkShape,
+            modifier = Modifier
+                .size(MiniPlayerChromeSpec.ARTWORK_SIZE_DP.dp)
+                .onGloballyPositioned { coords ->
+                    if (coords.size.width > 0 && coords.size.height > 0 && !currentHideMiniPlayer()) {
+                        currentOnMiniArtworkBoundsChanged?.invoke(coords.boundsInRoot())
+                    }
+                }
+                .graphicsLayer {
+                    val melt = MiniPlayerMorphEngine.computeMiniPlayerExpandMelt(
+                        sheetExpandProgress = currentSheetExpandProgress(),
+                        hideMiniArtworkForSharedTransition = currentHideMiniArtwork,
+                    )
+                    alpha = if (melt.hideArtwork) 0f else 1f
+                },
+            placeholderContent = {
+                Image(
+                    painter = rememberVectorPainter(AmIcons.MusicNote),
+                    contentDescription = null,
+                    colorFilter = ColorFilter.tint(colors.labelTertiary),
+                    modifier = Modifier.size(16.dp),
+                )
+            },
+        )
+
+        Spacer(modifier = Modifier.width(MiniPlayerChromeSpec.artworkToTextGapDp(compactMode).dp))
+
+        val isRestingHidden = hideMiniPlayerForUnifiedMorph()
+        val meltBlurPool = rememberQuantizedBlurEffectPool(
+            maxEntries = 24,
+            stepPx = 0.5f,
+        )
+        MiniPlayerChromeContent(
+            state = state,
+            compactMode = compactMode,
+            interactive = true,
+            marqueeEnabled = !isRestingHidden && abs(horizontalSwipeOffset.value) < 0.5f,
+            marqueeResetKey = marqueeResetKey,
+            horizontalSwipeOffsetPx = { horizontalSwipeOffset.value },
+            onTextViewportWidthChanged = { textViewportWidthPx = it },
+            nextTriggerCount = nextTriggerCount,
+            onPlayPauseClick = {
+                haptics.tick()
+                onPlayPauseClick()
+            },
+            onNextClick = {
+                haptics.tick()
+                nextTriggerCount += 1
+                onNextClick()
+            },
+            modifier = Modifier
+                .weight(1f)
+                .graphicsLayer {
+                    val melt = MiniPlayerMorphEngine.computeMiniPlayerExpandMelt(
+                        sheetExpandProgress = currentSheetExpandProgress(),
+                        hideMiniArtworkForSharedTransition = currentHideMiniArtwork,
+                    )
+                    alpha = melt.alpha
+                    renderEffect = if (melt.alpha > 0.001f && melt.blurDp > 0.25f) {
+                        meltBlurPool.getOrNullForRadiusPx(
+                            radiusPx = melt.blurDp.dp.toPx(),
+                            minRadiusPx = 0.5f,
+                        )
+                    } else {
+                        null
+                    }
+                },
+        )
+    }
+}
+
+/**
+ * Shared MiniPlayer content chrome (title/artist fading marquee, buffering spinner, morphing
+ * play/pause icon, and optional ribbon skip-next icon) rendered identically by both resting
+ * [MiniPlayerBar] and [UnifiedMiniPlayerHost]'s morph overlay for zero-jump regular & compact
+ * handoffs.
+ */
+@Composable
+internal fun MiniPlayerChromeContent(
+    state: MiniPlayerUiData,
+    compactMode: Boolean,
+    modifier: Modifier = Modifier,
+    interactive: Boolean = true,
+    marqueeEnabled: Boolean = true,
+    marqueeResetKey: Any = Unit,
+    horizontalSwipeOffsetPx: () -> Float = { 0f },
+    onTextViewportWidthChanged: ((Int) -> Unit)? = null,
+    nextTriggerCount: Int = 0,
+    onPlayPauseClick: (() -> Unit)? = null,
+    onNextClick: (() -> Unit)? = null,
+) {
+    val colors = AmTheme.colors
+
+    Row(
+        modifier = modifier,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .let { base ->
+                    if (onTextViewportWidthChanged != null) {
+                        base.onSizeChanged { onTextViewportWidthChanged(it.width) }
+                    } else {
+                        base
+                    }
+                }
+                .graphicsLayer {
+                    val activeSwipe = abs(horizontalSwipeOffsetPx()) > 0.5f
+                    compositingStrategy = if (activeSwipe) CompositingStrategy.Offscreen else CompositingStrategy.Auto
+                    clip = true
+                }
+                .drawWithCache {
+                    val edgePx = 10.dp.toPx()
+                    val edgeFrac = (edgePx / size.width.coerceAtLeast(1f)).coerceIn(0f, 0.3f)
+                    val swipeMask = Brush.horizontalGradient(
+                        0f to Color.Transparent,
+                        edgeFrac to Color.Black,
+                        1f - edgeFrac to Color.Black,
+                        1f to Color.Transparent,
+                    )
+                    onDrawWithContent {
+                        drawContent()
+                        if (abs(horizontalSwipeOffsetPx()) > 0.5f && edgeFrac > 0f) {
+                            drawRect(swipeMask, blendMode = BlendMode.DstIn)
+                        }
+                    }
+                },
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .offset { IntOffset(horizontalSwipeOffsetPx().roundToInt(), 0) },
+                verticalArrangement = Arrangement.spacedBy(
+                    MiniPlayerChromeSpec.TITLE_ARTIST_GAP_DP.dp,
+                    Alignment.CenterVertically,
+                ),
+            ) {
+                val edgeFade = MiniPlayerChromeSpec.edgeFadeWidthDp(compactMode).dp
+                val titleStyle = AmTheme.typography.subhead.copy(
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = MiniPlayerChromeSpec.TITLE_FONT_SIZE_SP.sp,
+                    lineHeight = MiniPlayerChromeSpec.TITLE_LINE_HEIGHT_SP.sp,
+                )
+                AmFadingMarqueeText(
+                    text = state.title,
+                    style = titleStyle,
+                    color = colors.labelPrimary,
+                    edgeFadeWidth = edgeFade,
+                    enabled = marqueeEnabled,
+                    resetKey = marqueeResetKey,
+                )
+                if (MiniPlayerChromeSpec.shouldShowArtist(state.artist, compactMode)) {
+                    val artistStyle = AmTheme.typography.caption1.copy(
+                        fontWeight = FontWeight.Normal,
+                        fontSize = MiniPlayerChromeSpec.ARTIST_FONT_SIZE_SP.sp,
+                        lineHeight = MiniPlayerChromeSpec.ARTIST_LINE_HEIGHT_SP.sp,
+                    )
+                    AmFadingMarqueeText(
+                        text = state.artist,
+                        style = artistStyle,
+                        color = colors.labelSecondary,
+                        edgeFadeWidth = edgeFade,
+                        enabled = marqueeEnabled,
+                        resetKey = marqueeResetKey,
+                    )
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.width(MiniPlayerChromeSpec.TEXT_TO_CONTROLS_GAP_DP.dp))
+
+        val actionButtonSize = MiniPlayerChromeSpec.ACTION_BUTTON_SIZE_DP.dp
+        val playPauseIconSize = MiniPlayerChromeSpec.PLAY_PAUSE_ICON_SIZE_DP.dp
+        val skipNextIconSize = MiniPlayerChromeSpec.SKIP_NEXT_ICON_SIZE_DP.dp
+
+        if (state.isBuffering) {
+            MiniPlayerBufferingSpinner(
+                color = colors.labelPrimary,
+                modifier = Modifier.size(actionButtonSize),
+            )
+        } else if (interactive && onPlayPauseClick != null) {
+            MiniPlayerActionButton(
+                contentDescription = if (state.isPlaying) "暂停" else "播放",
+                onClick = onPlayPauseClick,
+                modifier = Modifier.testTag("mini_player_play_pause"),
+            ) {
+                AmPlayPauseMorphIcon(
+                    isPlaying = state.isPlaying,
+                    size = playPauseIconSize,
+                    tint = colors.labelPrimary,
+                    contentDescription = if (state.isPlaying) "暂停" else "播放",
+                )
+            }
+        } else {
+            Box(
+                modifier = Modifier.size(actionButtonSize),
+                contentAlignment = Alignment.Center,
+            ) {
+                AmPlayPauseMorphIcon(
+                    isPlaying = state.isPlaying,
+                    size = playPauseIconSize,
+                    tint = colors.labelPrimary,
+                    contentDescription = null,
+                )
+            }
+        }
+
+        if (MiniPlayerChromeSpec.shouldShowNextButton(compactMode)) {
+            Spacer(modifier = Modifier.width(MiniPlayerChromeSpec.PLAY_TO_NEXT_GAP_DP.dp))
+            val nextIconTint = MiniPlayerChromeSpec.resolveNextIconTint(
+                labelPrimary = colors.labelPrimary,
+                hasNext = state.hasNext,
+            )
+            if (interactive && onNextClick != null) {
+                MiniPlayerActionButton(
+                    contentDescription = "下一曲",
+                    enabled = MiniPlayerChromeSpec.isNextButtonEnabled(state.hasNext),
+                    onClick = onNextClick,
+                    modifier = Modifier.testTag("mini_player_next"),
+                ) {
+                    AmSkipRibbonIcon(
+                        forward = true,
+                        triggerCount = nextTriggerCount,
+                        size = skipNextIconSize,
+                        tint = nextIconTint,
+                        contentDescription = "下一曲",
+                    )
+                }
+            } else {
+                Box(
+                    modifier = Modifier.size(actionButtonSize),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    AmSkipRibbonIcon(
+                        forward = true,
+                        triggerCount = 0,
+                        size = skipNextIconSize,
+                        tint = nextIconTint,
+                        contentDescription = null,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MiniPlayerZeroCrossfadeArtwork(
+    request: SubsonicCoverRequest?,
+    contentDescription: String?,
+    shape: Shape,
+    modifier: Modifier = Modifier,
+    placeholderContent: (@Composable () -> Unit)? = null,
+) {
+    val context = LocalContext.current
+    val placeholderColor = AmTheme.colors.artworkPlaceholder
+    val borderColor = AmTheme.colors.artworkBorder
+    val thumbRequest = remember(request) { MiniPlayerMorphEngine.resolveMiniPlayerCoverRequest(request) }
+    val imageRequest = remember(context, thumbRequest) {
+        thumbRequest?.toCoilImageRequest(context = context, crossfadeMillis = 0)
+    }
+
+    Box(
+        modifier = modifier
+            .aspectRatio(1f)
+            .clip(shape)
+            .background(placeholderColor, shape)
+            .drawWithContent {
+                drawContent()
+                val outline = shape.createOutline(size, layoutDirection, this)
+                drawOutline(
+                    outline = outline,
+                    color = borderColor,
+                    style = Stroke(width = 1.dp.toPx()),
+                )
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        if (placeholderContent != null) {
+            placeholderContent()
+        }
+        if (imageRequest != null) {
+            AsyncImage(
+                model = imageRequest,
+                contentDescription = contentDescription,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
+    }
+}
+
+@Composable
+private fun MiniPlayerActionButton(
+    contentDescription: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    content: @Composable () -> Unit,
+) {
+    Box(
+        modifier = modifier
+            .size(MiniPlayerChromeSpec.ACTION_BUTTON_SIZE_DP.dp)
+            .clip(AmShapes.Pill)
+            .liquidInteractiveGlass(
+                onClick = onClick,
+                shape = AmShapes.Pill,
+                enabled = enabled,
+                allowVerticalScrollYield = true,
+                role = Role.Button,
+                contentDescription = contentDescription,
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        content()
+    }
+}
+
+@Composable
+private fun MiniPlayerBufferingSpinner(
+    color: Color,
+    modifier: Modifier = Modifier,
+) {
+    val transition = rememberInfiniteTransition(label = "mini_player_buffering")
+    val angle by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 360f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 850, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart,
+        ),
+        label = "mini_player_buffering_angle",
+    )
+
+    Box(
+        modifier = modifier,
+        contentAlignment = Alignment.Center,
+    ) {
+        Canvas(
+            modifier = Modifier
+                .size(18.dp)
+                .graphicsLayer { rotationZ = angle },
+        ) {
+            drawArc(
+                color = color.copy(alpha = 0.25f),
+                startAngle = 0f,
+                sweepAngle = 360f,
+                useCenter = false,
+                style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round),
+            )
+            drawArc(
+                color = color,
+                startAngle = -90f,
+                sweepAngle = 110f,
+                useCenter = false,
+                style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round),
+            )
+        }
+    }
+}

@@ -1,0 +1,921 @@
+package com.amplayer.navidrome.ui
+
+import android.os.Build
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.unit.Velocity
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.paging.compose.LazyPagingItems
+import androidx.paging.compose.collectAsLazyPagingItems
+import com.amplayer.navidrome.core.contextmenu.AmContextMenuState
+import com.amplayer.navidrome.core.designsystem.components.AmTabDestination
+import com.amplayer.navidrome.core.designsystem.components.LocalAmDockBackdropScrollSignal
+import com.amplayer.navidrome.core.designsystem.motion.AmJellyPhysics
+import com.amplayer.navidrome.core.designsystem.theme.AmTheme
+import com.amplayer.navidrome.core.jelly.JellyZoomPhase
+import com.amplayer.navidrome.core.liquidglass.optics.LiquidBackdrop
+import com.amplayer.navidrome.core.liquidglass.optics.liquidGlassSource
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import com.amplayer.navidrome.core.model.Album
+import com.amplayer.navidrome.core.model.ArtistRef
+import com.amplayer.navidrome.core.model.ServerConfig
+import com.amplayer.navidrome.core.model.ServerId
+import com.amplayer.navidrome.data.LibraryCategoryKey
+import com.amplayer.navidrome.ui.downloads.DownloadsViewModel
+import com.amplayer.navidrome.ui.navigation.AlbumZoomAnchor
+import com.amplayer.navidrome.ui.navigation.AlbumZoomController
+import com.amplayer.navidrome.ui.navigation.AlbumZoomTransitionHost
+import com.amplayer.navidrome.ui.navigation.AppShellModalOverlay
+import com.amplayer.navidrome.ui.navigation.AppShellNavigationState
+import com.amplayer.navidrome.ui.navigation.BrowseDetailScrollStates
+import com.amplayer.navidrome.ui.navigation.BrowseRoute
+import com.amplayer.navidrome.ui.navigation.IosParallaxNavHost
+import com.amplayer.navidrome.ui.navigation.rememberBrowseDetailScrollStates
+import kotlinx.collections.immutable.ImmutableList
+
+/**
+ * Layer 0 main browse stage. Keeps onboarding vs signed-in route subscriptions strictly scoped
+ * inside their respective child hosts so tab/route/search/download updates never recompose the
+ * root `AppleMusicAppShell`, Bottom Dock, Modals, or Player Sheet.
+ */
+@Composable
+internal fun AppShellBrowseHost(
+    activeServerId: ServerId?,
+    serverSessionViewModel: ServerSessionViewModel,
+    libraryBrowseViewModel: LibraryBrowseViewModel,
+    uiSettingsViewModel: UiSettingsViewModel,
+    downloadsViewModel: DownloadsViewModel,
+    navState: AppShellNavigationState,
+    playerSheetState: PlayerSheetState,
+    albumZoomController: AlbumZoomController,
+    contextMenuState: AmContextMenuState,
+    liquidBackdrop: LiquidBackdrop,
+) {
+    val scrollSignal = LocalAmDockBackdropScrollSignal.current
+    val browseScope = rememberCoroutineScope()
+    val nestedScrollKey = remember { Any() }
+
+    val browseNestedScrollConnection = remember(scrollSignal, browseScope, nestedScrollKey, albumZoomController) {
+        var idleClearJob: Job? = null
+        fun markScrollingActive() {
+            if (scrollSignal == null) return
+            scrollSignal.setSourceScrolling(nestedScrollKey, true)
+            idleClearJob?.cancel()
+            idleClearJob = browseScope.launch {
+                delay(80L)
+                scrollSignal.setSourceScrolling(nestedScrollKey, false)
+            }
+        }
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (available.x != 0f || available.y != 0f) {
+                    // If the user starts scrolling Home or Artist immediately after a jelly close
+                    // releases touches during its sub-pixel tail, finalize the overlay at once so
+                    // the floating shared cover never lingers frozen over the scrolling list.
+                    if (
+                        albumZoomController.phase == JellyZoomPhase.CLOSING &&
+                        !albumZoomController.shouldBlockUnderlyingTouchesWhileClosing
+                    ) {
+                        albumZoomController.dismissImmediately()
+                    }
+                    markScrollingActive()
+                }
+                return Offset.Zero
+            }
+
+            override fun onPostScroll(
+                consumed: Offset,
+                available: Offset,
+                source: NestedScrollSource,
+            ): Offset {
+                if (consumed.x != 0f || consumed.y != 0f) {
+                    markScrollingActive()
+                }
+                return Offset.Zero
+            }
+
+            override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
+                idleClearJob?.cancel()
+                idleClearJob = null
+                scrollSignal?.setSourceScrolling(nestedScrollKey, false)
+                return Velocity.Zero
+            }
+        }
+    }
+
+    DisposableEffect(scrollSignal, nestedScrollKey) {
+        onDispose { scrollSignal?.clearSource(nestedScrollKey) }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .nestedScroll(browseNestedScrollConnection)
+            .liquidGlassSource(
+                backdrop = liquidBackdrop,
+                enabled = !playerSheetState.isSettledExpanded,
+            )
+            .background(AmTheme.colors.bgCanvas),
+    ) {
+        if (activeServerId == null) {
+            OnboardingServerHost(
+                serverSessionViewModel = serverSessionViewModel,
+                navState = navState,
+            )
+        } else {
+            key(activeServerId) {
+                SignedInBrowseHost(
+                    serverSessionViewModel = serverSessionViewModel,
+                    libraryBrowseViewModel = libraryBrowseViewModel,
+                    uiSettingsViewModel = uiSettingsViewModel,
+                    downloadsViewModel = downloadsViewModel,
+                    navState = navState,
+                    playerSheetState = playerSheetState,
+                    albumZoomController = albumZoomController,
+                    contextMenuState = contextMenuState,
+                )
+            }
+        }
+
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        val p = playerSheetState.progress.coerceIn(0f, 1f)
+                        val frac = AmJellyPhysics.smoothstep(((p - 0.04f) / 0.68f).coerceIn(0f, 1f))
+                        alpha = frac * 0.18f
+                    }
+                    .background(Color.Black),
+            )
+        }
+    }
+}
+
+@Composable
+private fun OnboardingServerHost(
+    serverSessionViewModel: ServerSessionViewModel,
+    navState: AppShellNavigationState,
+) {
+    val servers by serverSessionViewModel.servers.collectAsStateWithLifecycle()
+    val formState by serverSessionViewModel.formState.collectAsStateWithLifecycle()
+
+    OnboardingServerScreen(
+        savedServers = servers,
+        formState = formState,
+        onSubmitDraft = { draft ->
+            serverSessionViewModel.submitServerDraft(draft) {}
+        },
+        onConfirmTofuCert = {
+            serverSessionViewModel.confirmPendingTofuCert {}
+        },
+        onDismissTofuCert = serverSessionViewModel::dismissPendingTofuCert,
+        onSelectSavedServer = serverSessionViewModel::selectServer,
+        onOpenLicenses = { navState.openModal(AppShellModalOverlay.LICENSES, forward = true) },
+        onSelectLocalFolder = { folderUri ->
+            serverSessionViewModel.addOrUpdateLocalFolder(folderUri = folderUri)
+        },
+    )
+}
+
+@Composable
+private fun SignedInBrowseHost(
+    serverSessionViewModel: ServerSessionViewModel,
+    libraryBrowseViewModel: LibraryBrowseViewModel,
+    uiSettingsViewModel: UiSettingsViewModel,
+    downloadsViewModel: DownloadsViewModel,
+    navState: AppShellNavigationState,
+    playerSheetState: PlayerSheetState,
+    albumZoomController: AlbumZoomController,
+    contextMenuState: AmContextMenuState,
+) {
+    val signedInServer = serverSessionViewModel.activeServer.collectAsStateWithLifecycle().value ?: return
+
+    // Remembered at the signed-in browse stage so tab switches and detail push/pop preserve exact
+    // scroll offsets and cached Paging 3 items without resetting lists to index 0.
+    val homeScrollStates = rememberListenNowScrollStates()
+    val libraryListState = rememberLazyListState()
+    val librarySubScrollStates = rememberLibrarySubPageScrollStates()
+    val searchListState = rememberLazyListState()
+    val detailScrollStates = rememberBrowseDetailScrollStates()
+    val pagedAlbums = libraryBrowseViewModel.pagedAlbums.collectAsLazyPagingItems()
+
+    val activeBackStackIds = navState.backStack.mapTo(HashSet()) { it.id }
+    val previousEntryIdRef = remember { mutableStateOf<Long?>(null) }
+    val currentEntryId = navState.currentEntry.id
+    LaunchedEffect(activeBackStackIds, currentEntryId) {
+        detailScrollStates.retainEntries(
+            activeEntryIds = activeBackStackIds,
+            protectedEntryId = previousEntryIdRef.value,
+        )
+        previousEntryIdRef.value = currentEntryId
+    }
+
+    val syncViewModelToRoute = remember(libraryBrowseViewModel) {
+        { route: BrowseRoute ->
+            syncBrowseViewModelToRoute(libraryBrowseViewModel, route)
+        }
+    }
+    val pushRoute = remember(navState, syncViewModelToRoute) {
+        { route: BrowseRoute ->
+            navState.pushRoute(route, onSyncRoute = syncViewModelToRoute)
+            Unit
+        }
+    }
+    val popRoute = remember(navState, syncViewModelToRoute) {
+        {
+            navState.popRoute(onSyncRoute = syncViewModelToRoute)
+            Unit
+        }
+    }
+    val navigateToArtists = remember(libraryBrowseViewModel, pushRoute) {
+        { serverId: ServerId, refs: ImmutableList<ArtistRef> ->
+            when {
+                refs.size == 1 -> {
+                    val ref = refs.first()
+                    libraryBrowseViewModel.openArtistByRef(serverId, ref)
+                    pushRoute(BrowseRoute.ArtistDetail(serverId, ref.id, ref.name))
+                }
+                refs.size > 1 -> libraryBrowseViewModel.showArtistPicker(refs)
+            }
+        }
+    }
+
+    val openAlbumWithZoom = remember(libraryBrowseViewModel, albumZoomController) {
+        { album: Album, anchor: AlbumZoomAnchor ->
+            libraryBrowseViewModel.openAlbum(album)
+            albumZoomController.open(album = album, anchor = anchor)
+        }
+    }
+
+    val navigateToArtistsFromZoom = remember(navState, libraryBrowseViewModel, albumZoomController, pushRoute) {
+        { serverId: ServerId, refs: ImmutableList<ArtistRef> ->
+            when {
+                refs.size == 1 -> {
+                    val ref = refs.first()
+                    val currentRoute = navState.currentRoute
+                    if (
+                        currentRoute is BrowseRoute.ArtistDetail &&
+                        currentRoute.serverId == serverId &&
+                        currentRoute.artistId == ref.id
+                    ) {
+                        // Already sitting directly over this exact artist page -> zoom back smoothly!
+                        albumZoomController.dismissWithSpring()
+                    } else {
+                        albumZoomController.dismissImmediately()
+                        libraryBrowseViewModel.openArtistByRef(serverId, ref)
+                        pushRoute(BrowseRoute.ArtistDetail(serverId, ref.id, ref.name))
+                    }
+                }
+                refs.size > 1 -> libraryBrowseViewModel.showArtistPicker(refs)
+            }
+        }
+    }
+
+    SignedInBrowseBackHandler(
+        navState = navState,
+        contextMenuState = contextMenuState,
+        playerSheetState = playerSheetState,
+        albumZoomController = albumZoomController,
+        onPopRoute = popRoute,
+    )
+
+    val navTransitionKey = navState.selectedTab to navState.currentEntry
+    Box(modifier = Modifier.fillMaxSize()) {
+    IosParallaxNavHost(
+        targetState = navTransitionKey,
+        isRootSwitch = navState.lastNavWasRootSwitch,
+        isForward = navState.lastNavForward,
+        contentKey = { (tab, entry) ->
+            if (entry.route == BrowseRoute.TabRoot) {
+                "tab_${tab.name}"
+            } else {
+                "entry_${entry.id}_${entry.route}"
+            }
+        },
+    ) { (renderedTab, entry) ->
+        when (val route = entry.route) {
+            BrowseRoute.TabRoot -> {
+                when (renderedTab) {
+                    AmTabDestination.LISTEN_NOW -> {
+                        ListenNowTabHost(
+                            activeServer = signedInServer,
+                            pagedAlbums = pagedAlbums,
+                            scrollStates = homeScrollStates,
+                            libraryBrowseViewModel = libraryBrowseViewModel,
+                            uiSettingsViewModel = uiSettingsViewModel,
+                            downloadsViewModel = downloadsViewModel,
+                            navState = navState,
+                            onPushRoute = pushRoute,
+                            onOpenAlbumWithZoom = openAlbumWithZoom,
+                            onGoToArtists = navigateToArtists,
+                        )
+                    }
+
+                    AmTabDestination.LIBRARY -> {
+                        LibraryTabHost(
+                            activeServer = signedInServer,
+                            pagedAlbums = pagedAlbums,
+                            listState = libraryListState,
+                            libraryBrowseViewModel = libraryBrowseViewModel,
+                            uiSettingsViewModel = uiSettingsViewModel,
+                            downloadsViewModel = downloadsViewModel,
+                            navState = navState,
+                            onPushRoute = pushRoute,
+                            onOpenAlbumWithZoom = openAlbumWithZoom,
+                            onGoToArtists = navigateToArtists,
+                        )
+                    }
+
+                    AmTabDestination.SEARCH -> {
+                        SearchTabHost(
+                            activeServer = signedInServer,
+                            listState = searchListState,
+                            libraryBrowseViewModel = libraryBrowseViewModel,
+                            uiSettingsViewModel = uiSettingsViewModel,
+                            downloadsViewModel = downloadsViewModel,
+                            navState = navState,
+                            onPushRoute = pushRoute,
+                            onGoToArtists = navigateToArtists,
+                        )
+                    }
+                }
+            }
+
+            is BrowseRoute.LibrarySub -> {
+                LibrarySubRouteHost(
+                    subPage = route.page,
+                    activeServer = signedInServer,
+                    pagedAlbums = pagedAlbums,
+                    scrollStates = librarySubScrollStates,
+                    serverSessionViewModel = serverSessionViewModel,
+                    libraryBrowseViewModel = libraryBrowseViewModel,
+                    navState = navState,
+                    onBack = popRoute,
+                    onPushRoute = pushRoute,
+                    onOpenAlbumWithZoom = openAlbumWithZoom,
+                    onGoToArtists = navigateToArtists,
+                )
+            }
+
+            is BrowseRoute.AlbumDetail -> {
+                AlbumDetailRouteHost(
+                    serverId = route.serverId,
+                    albumId = route.albumId,
+                    libraryBrowseViewModel = libraryBrowseViewModel,
+                    uiSettingsViewModel = uiSettingsViewModel,
+                    downloadsViewModel = downloadsViewModel,
+                    navState = navState,
+                    onBack = popRoute,
+                    onGoToArtists = navigateToArtists,
+                )
+            }
+
+            is BrowseRoute.ArtistDetail -> {
+                ArtistDetailRouteHost(
+                    entryId = entry.id,
+                    serverId = route.serverId,
+                    artistId = route.artistId,
+                    detailScrollStates = detailScrollStates,
+                    libraryBrowseViewModel = libraryBrowseViewModel,
+                    navState = navState,
+                    onBack = popRoute,
+                    onPushRoute = pushRoute,
+                    onOpenAlbumWithZoom = openAlbumWithZoom,
+                    onGoToArtists = navigateToArtists,
+                )
+            }
+
+            is BrowseRoute.PlaylistDetail -> {
+                PlaylistDetailRouteHost(
+                    serverId = route.serverId,
+                    playlistId = route.playlistId,
+                    libraryBrowseViewModel = libraryBrowseViewModel,
+                    navState = navState,
+                    onBack = popRoute,
+                    onPushRoute = pushRoute,
+                    onGoToArtists = navigateToArtists,
+                )
+            }
+        }
+    }
+
+    // Shared-element Album Zoom overlay mounted directly above IosParallaxNavHost (and beneath
+    // AppShellBottomDockHost) so underlying Home/Artist screens remain alive with 0 remount cost.
+    AlbumZoomTransitionHost(
+        controller = albumZoomController,
+    ) { zoomedAlbum, isZoomTransitioning, hideHeroArtworkProvider, topChromeAlphaProvider, onHeroLocalBounds ->
+        AlbumDetailRouteHost(
+            serverId = zoomedAlbum.serverId,
+            albumId = zoomedAlbum.id,
+            libraryBrowseViewModel = libraryBrowseViewModel,
+            uiSettingsViewModel = uiSettingsViewModel,
+            downloadsViewModel = downloadsViewModel,
+            navState = navState,
+            onBack = { albumZoomController.dismissWithSpring() },
+            onGoToArtists = navigateToArtistsFromZoom,
+            isZoomTransitioning = isZoomTransitioning,
+            hideHeroArtworkProvider = hideHeroArtworkProvider,
+            topChromeAlphaProvider = topChromeAlphaProvider,
+            onHeroArtworkLocalBoundsChanged = onHeroLocalBounds,
+            zoomController = albumZoomController,
+        )
+    }
+    }
+}
+
+@Composable
+private fun ListenNowTabHost(
+    activeServer: ServerConfig,
+    pagedAlbums: LazyPagingItems<Album>,
+    scrollStates: ListenNowScrollStates,
+    libraryBrowseViewModel: LibraryBrowseViewModel,
+    uiSettingsViewModel: UiSettingsViewModel,
+    downloadsViewModel: DownloadsViewModel,
+    navState: AppShellNavigationState,
+    onPushRoute: (BrowseRoute) -> Unit,
+    onOpenAlbumWithZoom: (Album, AlbumZoomAnchor) -> Unit,
+    onGoToArtists: (ServerId, ImmutableList<ArtistRef>) -> Unit,
+) {
+    val listenNowSections by libraryBrowseViewModel.listenNowSections.collectAsStateWithLifecycle()
+    val recentHistory by libraryBrowseViewModel.recentHistory.collectAsStateWithLifecycle()
+    val isRefreshing by libraryBrowseViewModel.isRefreshing.collectAsStateWithLifecycle()
+    val offlineMode by uiSettingsViewModel.offlineMode.collectAsStateWithLifecycle()
+
+    ListenNowScreen(
+        activeServer = activeServer,
+        listenNow = listenNowSections,
+        pagedAlbums = pagedAlbums,
+        recentHistory = recentHistory,
+        onScrollMinimizedChanged = navState::updateDockMinimized,
+        onOpenSettings = {
+            navState.openModal(
+                target = AppShellModalOverlay.SETTINGS,
+                forward = true,
+                onRefreshStorageStats = downloadsViewModel::refreshStorageStats,
+            )
+        },
+        onOpenAlbum = { album ->
+            libraryBrowseViewModel.openAlbum(album)
+            onPushRoute(BrowseRoute.AlbumDetail(album.serverId, album.id))
+        },
+        onOpenAlbumWithAnchor = onOpenAlbumWithZoom,
+        onPlayAlbumQuick = libraryBrowseViewModel::playAlbumByFetch,
+        onPlaySong = { song -> libraryBrowseViewModel.playSongs(listOf(song)) },
+        onPlayNextSong = libraryBrowseViewModel::playNext,
+        onPlayLaterSong = libraryBrowseViewModel::playLater,
+        onToggleStarSong = libraryBrowseViewModel::toggleFavorite,
+        onGoToArtists = onGoToArtists,
+        onShowMediaInfo = libraryBrowseViewModel::showMediaInfo,
+        offlineMode = offlineMode,
+        onOpenDownloads = {
+            navState.openDownloadsFrom(
+                returnTarget = AppShellModalOverlay.NONE,
+                onRefreshStorageStats = downloadsViewModel::refreshStorageStats,
+            )
+        },
+        isRefreshing = isRefreshing,
+        onRefresh = libraryBrowseViewModel::refreshActiveLibrary,
+        scrollStates = scrollStates,
+    )
+}
+
+@Composable
+private fun LibraryTabHost(
+    activeServer: ServerConfig,
+    pagedAlbums: LazyPagingItems<Album>,
+    listState: LazyListState,
+    libraryBrowseViewModel: LibraryBrowseViewModel,
+    uiSettingsViewModel: UiSettingsViewModel,
+    downloadsViewModel: DownloadsViewModel,
+    navState: AppShellNavigationState,
+    onPushRoute: (BrowseRoute) -> Unit,
+    onOpenAlbumWithZoom: (Album, AlbumZoomAnchor) -> Unit,
+    onGoToArtists: (ServerId, ImmutableList<ArtistRef>) -> Unit,
+) {
+    val libraryOverview by libraryBrowseViewModel.libraryOverview.collectAsStateWithLifecycle()
+    val hiddenCategories by uiSettingsViewModel.hiddenLibraryCategories.collectAsStateWithLifecycle()
+    val offlineMode by uiSettingsViewModel.offlineMode.collectAsStateWithLifecycle()
+    val downloadedSongIds by downloadsViewModel.downloadedSongIds.collectAsStateWithLifecycle()
+
+    LibraryRootScreen(
+        activeServer = activeServer,
+        overview = libraryOverview,
+        pagedAlbums = pagedAlbums,
+        hiddenCategories = hiddenCategories,
+        onScrollMinimizedChanged = navState::updateDockMinimized,
+        onOpenSettings = {
+            navState.openModal(
+                target = AppShellModalOverlay.SETTINGS,
+                forward = true,
+                onRefreshStorageStats = downloadsViewModel::refreshStorageStats,
+            )
+        },
+        onToggleCategoryVisible = uiSettingsViewModel::toggleLibraryCategory,
+        onOpenCategory = { key ->
+            val sub = when (key) {
+                LibraryCategoryKey.PLAYLISTS -> LibrarySubPage.ALL_PLAYLISTS
+                LibraryCategoryKey.ARTISTS -> LibrarySubPage.ALL_ARTISTS
+                LibraryCategoryKey.ALBUMS -> LibrarySubPage.ALL_ALBUMS
+                LibraryCategoryKey.GENRES -> LibrarySubPage.ALL_GENRES
+                LibraryCategoryKey.STARRED -> LibrarySubPage.STARRED
+                LibraryCategoryKey.MUSIC_FOLDERS -> LibrarySubPage.MUSIC_FOLDERS
+            }
+            onPushRoute(BrowseRoute.LibrarySub(sub))
+        },
+        onOpenAlbum = { album ->
+            libraryBrowseViewModel.openAlbum(album)
+            onPushRoute(BrowseRoute.AlbumDetail(album.serverId, album.id))
+        },
+        onOpenAlbumWithAnchor = onOpenAlbumWithZoom,
+        onPlayAlbumQuick = libraryBrowseViewModel::playAlbumByFetch,
+        onGoToArtists = onGoToArtists,
+        onOpenServers = { navState.openServersFrom(AppShellModalOverlay.NONE) },
+        offlineMode = offlineMode,
+        downloadedCount = downloadedSongIds.size,
+        onOpenDownloads = {
+            navState.openDownloadsFrom(
+                returnTarget = AppShellModalOverlay.NONE,
+                onRefreshStorageStats = downloadsViewModel::refreshStorageStats,
+            )
+        },
+        listState = listState,
+    )
+}
+
+@Composable
+private fun SearchTabHost(
+    activeServer: ServerConfig,
+    listState: LazyListState,
+    libraryBrowseViewModel: LibraryBrowseViewModel,
+    uiSettingsViewModel: UiSettingsViewModel,
+    downloadsViewModel: DownloadsViewModel,
+    navState: AppShellNavigationState,
+    onPushRoute: (BrowseRoute) -> Unit,
+    onGoToArtists: (ServerId, ImmutableList<ArtistRef>) -> Unit,
+) {
+    val searchQuery by libraryBrowseViewModel.searchQuery.collectAsStateWithLifecycle()
+    val searchState by libraryBrowseViewModel.searchState.collectAsStateWithLifecycle()
+    val recentSearches by uiSettingsViewModel.recentSearches.collectAsStateWithLifecycle()
+    val libraryOverview by libraryBrowseViewModel.libraryOverview.collectAsStateWithLifecycle()
+    val listenNowSections by libraryBrowseViewModel.listenNowSections.collectAsStateWithLifecycle()
+    val trackIndicator by libraryBrowseViewModel.activeTrackIndicator.collectAsStateWithLifecycle()
+
+    SearchScreen(
+        activeServer = activeServer,
+        searchQuery = searchQuery,
+        onSearchQueryChange = { nextQuery ->
+            navState.onSearchQueryEdited()
+            libraryBrowseViewModel.updateSearchQuery(nextQuery)
+        },
+        onCommitSearch = uiSettingsViewModel::recordRecentSearch,
+        recentSearches = recentSearches,
+        onClearRecentSearches = uiSettingsViewModel::clearRecentSearches,
+        searchState = searchState,
+        genres = libraryOverview.genres,
+        sampleAlbums = listenNowSections.newestAlbums,
+        currentPlayingSongId = trackIndicator.songId,
+        isPlaying = trackIndicator.isPlaying,
+        onScrollMinimizedChanged = navState::updateDockMinimized,
+        onOpenSettings = {
+            navState.openModal(
+                target = AppShellModalOverlay.SETTINGS,
+                forward = true,
+                onRefreshStorageStats = downloadsViewModel::refreshStorageStats,
+            )
+        },
+        onOpenGenre = { genreName ->
+            libraryBrowseViewModel.selectGenre(genreName)
+            onPushRoute(BrowseRoute.LibrarySub(LibrarySubPage.GENRE_ALBUMS))
+        },
+        onOpenAlbum = { album ->
+            libraryBrowseViewModel.openAlbum(album)
+            onPushRoute(BrowseRoute.AlbumDetail(album.serverId, album.id))
+        },
+        onOpenArtist = { artist ->
+            libraryBrowseViewModel.openArtist(artist)
+            onPushRoute(BrowseRoute.ArtistDetail(artist.serverId, artist.id, artist.name))
+        },
+        onPlaySong = { song ->
+            navState.markClearSearchOnNextOpen()
+            libraryBrowseViewModel.playSongs(listOf(song))
+        },
+        onPlayAlbumQuick = { album, shuffle, playNext ->
+            navState.markClearSearchOnNextOpen()
+            libraryBrowseViewModel.playAlbumByFetch(album, shuffle, playNext)
+        },
+        onPlayNextSong = { song ->
+            navState.markClearSearchOnNextOpen()
+            libraryBrowseViewModel.playNext(song)
+        },
+        onPlayLaterSong = { song ->
+            navState.markClearSearchOnNextOpen()
+            libraryBrowseViewModel.playLater(song)
+        },
+        onToggleStarSong = libraryBrowseViewModel::toggleFavorite,
+        onGoToAlbum = { srv, albumId ->
+            libraryBrowseViewModel.openAlbumById(srv, albumId)
+            onPushRoute(BrowseRoute.AlbumDetail(srv, albumId))
+        },
+        onGoToArtists = onGoToArtists,
+        onShowMediaInfo = libraryBrowseViewModel::showMediaInfo,
+        listState = listState,
+        autoFocusRequestToken = navState.searchAutoFocusToken,
+    )
+}
+
+@Composable
+private fun LibrarySubRouteHost(
+    subPage: LibrarySubPage,
+    activeServer: ServerConfig,
+    pagedAlbums: LazyPagingItems<Album>,
+    scrollStates: LibrarySubPageScrollStates,
+    serverSessionViewModel: ServerSessionViewModel,
+    libraryBrowseViewModel: LibraryBrowseViewModel,
+    navState: AppShellNavigationState,
+    onBack: () -> Unit,
+    onPushRoute: (BrowseRoute) -> Unit,
+    onOpenAlbumWithZoom: (Album, AlbumZoomAnchor) -> Unit,
+    onGoToArtists: (ServerId, ImmutableList<ArtistRef>) -> Unit,
+) {
+    val selectedGenre by libraryBrowseViewModel.selectedGenre.collectAsStateWithLifecycle()
+    val libraryOverview by libraryBrowseViewModel.libraryOverview.collectAsStateWithLifecycle()
+    val selectedAlbumListType by libraryBrowseViewModel.selectedAlbumListType.collectAsStateWithLifecycle()
+    val selectedAlbumSortOrder by libraryBrowseViewModel.selectedAlbumSortOrder.collectAsStateWithLifecycle()
+    val pagedGenreAlbums = libraryBrowseViewModel.pagedGenreAlbums.collectAsLazyPagingItems()
+    val trackIndicator by libraryBrowseViewModel.activeTrackIndicator.collectAsStateWithLifecycle()
+    val localFolders by serverSessionViewModel.activeLocalFolders.collectAsStateWithLifecycle()
+    val isRefreshing by libraryBrowseViewModel.isRefreshing.collectAsStateWithLifecycle()
+
+    LibrarySubPageScreen(
+        subPage = subPage,
+        selectedGenreName = selectedGenre,
+        activeServer = activeServer,
+        overview = libraryOverview,
+        selectedAlbumListType = selectedAlbumListType,
+        pagedAlbums = pagedAlbums,
+        pagedGenreAlbums = pagedGenreAlbums,
+        currentPlayingSongId = trackIndicator.songId,
+        isPlaying = trackIndicator.isPlaying,
+        onBack = onBack,
+        onSelectAlbumListType = libraryBrowseViewModel::selectAlbumListType,
+        onOpenAlbum = { album ->
+            libraryBrowseViewModel.openAlbum(album)
+            onPushRoute(BrowseRoute.AlbumDetail(album.serverId, album.id))
+        },
+        onOpenAlbumWithAnchor = onOpenAlbumWithZoom,
+        onOpenArtist = { artist ->
+            libraryBrowseViewModel.openArtist(artist)
+            onPushRoute(BrowseRoute.ArtistDetail(artist.serverId, artist.id, artist.name))
+        },
+        onOpenPlaylist = { playlist ->
+            libraryBrowseViewModel.openPlaylist(playlist)
+            onPushRoute(BrowseRoute.PlaylistDetail(playlist.serverId, playlist.id))
+        },
+        onOpenGenre = { genreName ->
+            libraryBrowseViewModel.selectGenre(genreName)
+            onPushRoute(BrowseRoute.LibrarySub(LibrarySubPage.GENRE_ALBUMS))
+        },
+        onSelectMusicFolder = serverSessionViewModel::selectMusicFolder,
+        onPlayAlbumQuick = libraryBrowseViewModel::playAlbumByFetch,
+        onPlayPlaylistQuick = libraryBrowseViewModel::playPlaylistByFetch,
+        onPlaySong = { song -> libraryBrowseViewModel.playSongs(listOf(song)) },
+        onPlayNextSong = libraryBrowseViewModel::playNext,
+        onPlayLaterSong = libraryBrowseViewModel::playLater,
+        onToggleStarSong = libraryBrowseViewModel::toggleFavorite,
+        onGoToAlbum = { srv, albumId ->
+            libraryBrowseViewModel.openAlbumById(srv, albumId)
+            onPushRoute(BrowseRoute.AlbumDetail(srv, albumId))
+        },
+        onGoToArtists = onGoToArtists,
+        onShowMediaInfo = libraryBrowseViewModel::showMediaInfo,
+        localFolders = localFolders,
+        isLocalScanning = isRefreshing,
+        onAddLocalFolder = { folderUri -> serverSessionViewModel.appendLocalFolder(folderUri) },
+        onToggleLocalFolderEnabled = serverSessionViewModel::setLocalFolderEnabled,
+        onRemoveLocalFolder = serverSessionViewModel::removeLocalFolder,
+        onRescanActiveLocalFolder = libraryBrowseViewModel::rescanActiveLocalFolder,
+        onScrollMinimizedChanged = navState::updateDockMinimized,
+        handleSystemBack = false,
+        scrollStates = scrollStates,
+        selectedAlbumSortOrder = selectedAlbumSortOrder,
+        onSelectAlbumSortOrder = libraryBrowseViewModel::selectAlbumSortOrder,
+    )
+}
+
+@Composable
+private fun AlbumDetailRouteHost(
+    serverId: ServerId,
+    albumId: String,
+    libraryBrowseViewModel: LibraryBrowseViewModel,
+    uiSettingsViewModel: UiSettingsViewModel,
+    downloadsViewModel: DownloadsViewModel,
+    navState: AppShellNavigationState,
+    onBack: () -> Unit,
+    onGoToArtists: (ServerId, ImmutableList<ArtistRef>) -> Unit,
+    isZoomTransitioning: Boolean = false,
+    hideHeroArtworkProvider: (() -> Boolean)? = null,
+    topChromeAlphaProvider: (() -> Float)? = null,
+    onHeroArtworkLocalBoundsChanged: ((androidx.compose.ui.geometry.Rect) -> Unit)? = null,
+    zoomController: AlbumZoomController? = null,
+) {
+    val albumStateFlow = remember(libraryBrowseViewModel, serverId, albumId) {
+        libraryBrowseViewModel.observeAlbumRouteState(serverId, albumId)
+    }
+    val albumRouteState by albumStateFlow.collectAsStateWithLifecycle()
+    val trackIndicator by libraryBrowseViewModel.activeTrackIndicator.collectAsStateWithLifecycle()
+    val offlineMode by uiSettingsViewModel.offlineMode.collectAsStateWithLifecycle()
+    val downloadedSongIds by downloadsViewModel.downloadedSongIds.collectAsStateWithLifecycle()
+
+    AlbumDetailScreen(
+        albumSummary = albumRouteState.summary,
+        albumDetail = albumRouteState.detail,
+        isLoading = albumRouteState.isLoading,
+        currentPlayingSongId = trackIndicator.songId,
+        isPlaying = trackIndicator.isPlaying,
+        onBack = onBack,
+        onPlayAlbum = libraryBrowseViewModel::playAlbum,
+        onPlayNext = libraryBrowseViewModel::playNext,
+        onPlayLater = libraryBrowseViewModel::playLater,
+        onToggleStar = libraryBrowseViewModel::toggleFavorite,
+        onGoToArtists = onGoToArtists,
+        onShowMediaInfo = libraryBrowseViewModel::showMediaInfo,
+        offlineMode = offlineMode,
+        downloadedSongIds = downloadedSongIds,
+        onDownloadAlbum = downloadsViewModel::downloadAlbum,
+        onDownloadSong = downloadsViewModel::downloadSong,
+        onToggleFavoriteAlbum = libraryBrowseViewModel::toggleFavoriteAlbum,
+        onPlayAlbumNext = libraryBrowseViewModel::playAlbumNext,
+        onPlayAlbumLater = libraryBrowseViewModel::playAlbumLater,
+        handleSystemBack = false,
+        onScrollMinimizedChanged = navState::updateDockMinimized,
+        isZoomTransitioning = isZoomTransitioning,
+        hideHeroArtworkProvider = hideHeroArtworkProvider,
+        topChromeAlphaProvider = topChromeAlphaProvider,
+        onHeroArtworkLocalBoundsChanged = onHeroArtworkLocalBoundsChanged,
+        zoomController = zoomController,
+    )
+}
+
+@Composable
+private fun ArtistDetailRouteHost(
+    entryId: Long,
+    serverId: ServerId,
+    artistId: String,
+    detailScrollStates: BrowseDetailScrollStates,
+    libraryBrowseViewModel: LibraryBrowseViewModel,
+    navState: AppShellNavigationState,
+    onBack: () -> Unit,
+    onPushRoute: (BrowseRoute) -> Unit,
+    onOpenAlbumWithZoom: (Album, AlbumZoomAnchor) -> Unit,
+    onGoToArtists: (ServerId, ImmutableList<ArtistRef>) -> Unit,
+) {
+    val artistStateFlow = remember(libraryBrowseViewModel, serverId, artistId) {
+        libraryBrowseViewModel.observeArtistRouteState(serverId, artistId)
+    }
+    val artistRouteState by artistStateFlow.collectAsStateWithLifecycle()
+    val listState = remember(entryId) { detailScrollStates.listStateFor(entryId) }
+    var selectedSortOrder by remember(entryId) {
+        mutableStateOf(detailScrollStates.artistSortOrderFor(entryId))
+    }
+
+    DisposableEffect(entryId) {
+        onDispose {
+            if (navState.backStack.none { it.id == entryId }) {
+                detailScrollStates.remove(entryId)
+            }
+        }
+    }
+
+    ArtistDetailScreen(
+        artistSummary = artistRouteState.summary,
+        artistDetail = artistRouteState.detail,
+        isLoading = artistRouteState.isLoading,
+        onBack = onBack,
+        onOpenAlbum = { album ->
+            libraryBrowseViewModel.openAlbum(album)
+            onPushRoute(BrowseRoute.AlbumDetail(album.serverId, album.id))
+        },
+        onOpenAlbumWithAnchor = onOpenAlbumWithZoom,
+        onPlayAlbumQuick = libraryBrowseViewModel::playAlbumByFetch,
+        onGoToArtists = onGoToArtists,
+        onToggleFavoriteArtist = libraryBrowseViewModel::toggleFavoriteArtist,
+        onScrollMinimizedChanged = navState::updateDockMinimized,
+        handleSystemBack = false,
+        listState = listState,
+        selectedSortOrderOverride = selectedSortOrder,
+        onSelectedSortOrderChange = { nextOrder ->
+            selectedSortOrder = nextOrder
+            detailScrollStates.updateArtistSortOrder(entryId, nextOrder)
+        },
+    )
+}
+
+@Composable
+private fun PlaylistDetailRouteHost(
+    serverId: ServerId,
+    playlistId: String,
+    libraryBrowseViewModel: LibraryBrowseViewModel,
+    navState: AppShellNavigationState,
+    onBack: () -> Unit,
+    onPushRoute: (BrowseRoute) -> Unit,
+    onGoToArtists: (ServerId, ImmutableList<ArtistRef>) -> Unit,
+) {
+    val playlistStateFlow = remember(libraryBrowseViewModel, serverId, playlistId) {
+        libraryBrowseViewModel.observePlaylistRouteState(serverId, playlistId)
+    }
+    val playlistRouteState by playlistStateFlow.collectAsStateWithLifecycle()
+    val trackIndicator by libraryBrowseViewModel.activeTrackIndicator.collectAsStateWithLifecycle()
+
+    PlaylistDetailScreen(
+        playlistSummary = playlistRouteState.summary,
+        playlistDetail = playlistRouteState.detail,
+        isLoading = playlistRouteState.isLoading,
+        currentPlayingSongId = trackIndicator.songId,
+        isPlaying = trackIndicator.isPlaying,
+        onBack = onBack,
+        onPlayPlaylist = libraryBrowseViewModel::playPlaylist,
+        onPlayNext = libraryBrowseViewModel::playNext,
+        onPlayLater = libraryBrowseViewModel::playLater,
+        onToggleStar = libraryBrowseViewModel::toggleFavorite,
+        onGoToAlbum = { srv, albumId ->
+            libraryBrowseViewModel.openAlbumById(srv, albumId)
+            onPushRoute(BrowseRoute.AlbumDetail(srv, albumId))
+        },
+        onGoToArtists = onGoToArtists,
+        onShowMediaInfo = libraryBrowseViewModel::showMediaInfo,
+        onScrollMinimizedChanged = navState::updateDockMinimized,
+        handleSystemBack = false,
+    )
+}
+
+@Composable
+private fun SignedInBrowseBackHandler(
+    navState: AppShellNavigationState,
+    contextMenuState: AmContextMenuState,
+    playerSheetState: PlayerSheetState,
+    albumZoomController: AlbumZoomController,
+    onPopRoute: () -> Unit,
+) {
+    BackHandler(
+        enabled = (albumZoomController.isActive || navState.canPopBrowseRoute) &&
+            !navState.isModalOpen &&
+            !contextMenuState.isVisible &&
+            !playerSheetState.isExpanded,
+        onBack = {
+            if (albumZoomController.isActive) {
+                albumZoomController.dismissWithSpring()
+            } else {
+                onPopRoute()
+            }
+        },
+    )
+}
+
+internal fun syncBrowseViewModelToRoute(
+    libraryBrowseViewModel: LibraryBrowseViewModel,
+    route: BrowseRoute,
+) {
+    when (route) {
+        is BrowseRoute.AlbumDetail -> {
+            libraryBrowseViewModel.ensureAlbumPrepared(route.serverId, route.albumId)
+        }
+        is BrowseRoute.ArtistDetail -> {
+            libraryBrowseViewModel.ensureArtistPrepared(
+                route.serverId,
+                ArtistRef(
+                    id = route.artistId,
+                    name = route.artistName.ifBlank { route.artistId },
+                ),
+            )
+        }
+        is BrowseRoute.PlaylistDetail -> {
+            libraryBrowseViewModel.ensurePlaylistPrepared(route.serverId, route.playlistId)
+        }
+        is BrowseRoute.LibrarySub,
+        BrowseRoute.TabRoot,
+        -> Unit
+    }
+}

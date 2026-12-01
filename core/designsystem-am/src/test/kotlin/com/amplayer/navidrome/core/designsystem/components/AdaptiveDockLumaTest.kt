@@ -1,0 +1,350 @@
+package com.amplayer.navidrome.core.designsystem.components
+
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.vector.VectorGroup
+import androidx.compose.ui.graphics.vector.VectorPath
+import androidx.compose.ui.unit.dp
+import com.amplayer.navidrome.core.designsystem.theme.AmDarkColors
+import com.amplayer.navidrome.core.designsystem.theme.AmLightColors
+import com.amplayer.navidrome.core.designsystem.theme.AmSpacing
+import com.amplayer.navidrome.core.liquidglass.tokens.ResolvedGlassEngine
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class AdaptiveDockLumaTest {
+
+    @Test
+    fun `AmIcons ListenNow renders solid filled Apple Music house logo geometry`() {
+        val icon = AmIcons.ListenNow
+        assertEquals("AmListenNow", icon.name)
+        assertEquals(24f, icon.viewportWidth, 1e-4f)
+        assertEquals(24f, icon.viewportHeight, 1e-4f)
+        val paths = collectPaths(icon.root)
+        assertEquals("House logo should be a single continuous filled silhouette", 1, paths.size)
+        val house = paths.single()
+        assertNotNull("House silhouette must be solid-filled", house.fill)
+        assertNull("House silhouette should not use outline stroke", house.stroke)
+        assertTrue("House path should contain roof, walls, and doorway segments", house.pathData.size >= 16)
+    }
+
+    @Test
+    fun `resolveBottomDockEdgeScrimTokens adapts dynamically between bright white mist and dark shadow`() {
+        // Light theme + bright/white background behind dock -> bright canvas mist (no muddy gray)
+        val lightOnBright = resolveBottomDockEdgeScrimTokens(
+            isDark = false,
+            canvasColor = Color.White,
+            backdropDarkness = 0f,
+        )
+        assertEquals(0f, lightOnBright.stop0Color.alpha, 1e-4f)
+        assertTrue("Light-on-bright stays clean neutral off-white", lightOnBright.stop3Color.luminance() > 0.75f)
+        assertTrue("Light-on-bright veil stays restrained (< 0.65)", lightOnBright.stop3Color.alpha in 0.50f..0.64f)
+        assertTrue(lightOnBright.stop1Color.alpha < lightOnBright.stop2Color.alpha)
+        assertTrue(lightOnBright.stop2Color.alpha < lightOnBright.stop3Color.alpha)
+
+        // Light theme + dark/colorful imagery behind dock -> sleek ~32% translucent black shadow
+        val lightOnDark = resolveBottomDockEdgeScrimTokens(
+            isDark = false,
+            canvasColor = Color.White,
+            backdropDarkness = 1f,
+        )
+        assertEquals(0f, lightOnDark.stop0Color.alpha, 1e-4f)
+        assertTrue("Light-on-dark switches to dark shadow pigment", lightOnDark.stop3Color.luminance() < 0.05f)
+        assertTrue("Light-on-dark peak alpha matches ~0.28..0.36 reference", lightOnDark.stop3Color.alpha in 0.28f..0.36f)
+        assertTrue(lightOnDark.stop1Color.alpha < lightOnDark.stop2Color.alpha)
+        assertTrue(lightOnDark.stop2Color.alpha < lightOnDark.stop3Color.alpha)
+
+        // Smooth midpoint interpolation
+        val lightMid = resolveBottomDockEdgeScrimTokens(
+            isDark = false,
+            canvasColor = Color.White,
+            backdropDarkness = 0.5f,
+        )
+        assertTrue(lightMid.stop3Color.luminance() in lightOnDark.stop3Color.luminance()..lightOnBright.stop3Color.luminance())
+        assertTrue(lightMid.stop3Color.alpha in lightOnDark.stop3Color.alpha..lightOnBright.stop3Color.alpha)
+
+        // Dark theme matches the same directional tone law: deeper black vignette over dark content,
+        // softening cleanly over bright covers (and relaxing gently on pitch-black canvas).
+        val darkOnDark = resolveBottomDockEdgeScrimTokens(
+            isDark = true,
+            backdropDarkness = 1f,
+            contentBrightness = 0.25f,
+        )
+        val darkOnPitchBlack = resolveBottomDockEdgeScrimTokens(
+            isDark = true,
+            backdropDarkness = 1f,
+            contentBrightness = 0.0f,
+        )
+        val darkOnBright = resolveBottomDockEdgeScrimTokens(
+            isDark = true,
+            backdropDarkness = 0f,
+            contentBrightness = 0.90f,
+        )
+        assertTrue("Bright cover behind dark dock softens scrim vs dark content", darkOnBright.stop3Color.alpha < darkOnDark.stop3Color.alpha)
+        assertTrue("Pitch-black canvas gently relaxes dark shadow", darkOnPitchBlack.stop3Color.alpha < darkOnDark.stop3Color.alpha)
+    }
+
+    @Test
+    fun `computeBottomDockEdgeScrimBounds starts softly above the dock row for seamless falloff`() {
+        val compact = computeBottomDockEdgeScrimBounds(
+            containerHeightPx = 138f, // 46dp @ 3x
+            barRowHeightPx = 138f,
+            navBarBottomPx = 72f,
+            extraBottomBleedPx = 48f,
+        )
+        assertTrue("Compact mode gradient bleeds smoothly above dock top", compact.topY < 0f)
+        assertEquals(138f + 72f + 48f, compact.bottomY, 1e-3f)
+
+        val expanded = computeBottomDockEdgeScrimBounds(
+            containerHeightPx = 378f, // 126dp @ 3x
+            barRowHeightPx = 180f, // 60dp @ 3x
+            navBarBottomPx = 72f,
+            extraBottomBleedPx = 48f,
+            isDark = true,
+        )
+        assertTrue("Expanded mode gradient starts softly above the 60dp TabBar row", expanded.topY < 378f - 180f)
+        assertTrue(expanded.bottomY > expanded.topY)
+
+        // Light mode presses the vertical veil lower than dark mode while still feathering above dock top
+        val lightCompact = computeBottomDockEdgeScrimBounds(
+            containerHeightPx = 138f,
+            barRowHeightPx = 138f,
+            navBarBottomPx = 72f,
+            extraBottomBleedPx = 48f,
+            isDark = false,
+        )
+        val lightExpanded = computeBottomDockEdgeScrimBounds(
+            containerHeightPx = 378f,
+            barRowHeightPx = 180f,
+            navBarBottomPx = 72f,
+            extraBottomBleedPx = 48f,
+            isDark = false,
+        )
+        assertTrue("Light compact veil still feathers smoothly above dock top", lightCompact.topY < 0f)
+        assertTrue("Light compact topY sits strictly lower than dark mode", lightCompact.topY > compact.topY)
+        assertTrue("Light expanded veil stays gently above TabBar row", lightExpanded.topY < 378f - 180f)
+        assertTrue("Light expanded topY sits strictly lower than dark mode", lightExpanded.topY > expanded.topY)
+    }
+
+    @Test
+    fun `resolveTabLensSurfaceTokens switches resting mask tone between dark and light based on real behind-dock luma`() {
+        // Light theme over bright white page -> dark-tone neutral gray mask
+        val lightOnBright = resolveTabLensSurfaceTokens(isDark = false, liquidIntensity = 0f, backdropDarkness = 0f)
+        // Light theme over dark artwork -> luminous light-tone translucent mask
+        val lightOnDark = resolveTabLensSurfaceTokens(isDark = false, liquidIntensity = 0f, backdropDarkness = 1f)
+        assertTrue("Light theme over white uses dark-tone resting mask", lightOnBright.fillColor.luminance() < 0.08f)
+        assertTrue("Light theme over dark art switches to light-tone resting mask", lightOnDark.fillColor.luminance() > 0.90f)
+        assertTrue("Light-tone mask over dark art has clear translucent lift", lightOnDark.liveFillAlpha in 0.20f..0.30f)
+        assertTrue("Light-tone mask adds subtle white hairline over dark art", lightOnDark.restingBorderColor.alpha > lightOnBright.restingBorderColor.alpha)
+
+        // Dark theme over dark canvas -> refined light silver-charcoal lift mask
+        val darkOnDark = resolveTabLensSurfaceTokens(isDark = true, liquidIntensity = 0f, backdropDarkness = 1f)
+        // Dark theme over bright white cover -> deeper dark-tone mask for contrast
+        val darkOnBright = resolveTabLensSurfaceTokens(isDark = true, liquidIntensity = 0f, backdropDarkness = 0f)
+        assertTrue("Dark theme over dark content uses lifted light mask", darkOnDark.fillColor.luminance() > 0.70f)
+        assertTrue("Dark theme over bright cover switches to dark-tone mask", darkOnBright.fillColor.luminance() < 0.05f)
+        assertTrue(darkOnBright.liveFillAlpha in 0.18f..0.30f)
+
+        // Smooth interpolation midpoint stays valid and finite
+        val mid = resolveTabLensSurfaceTokens(isDark = false, liquidIntensity = 0f, backdropDarkness = 0.5f)
+        assertTrue(mid.fillColor.luminance() in lightOnBright.fillColor.luminance()..lightOnDark.fillColor.luminance())
+        assertTrue(mid.liveFillAlpha in lightOnBright.liveFillAlpha..lightOnDark.liveFillAlpha)
+    }
+
+    @Test
+    fun `resolveDockGlassTint adapts capsule translucency to real behind-dock darkness`() {
+        val lightOverWhite = resolveDockGlassTint(
+            colors = AmLightColors,
+            engine = ResolvedGlassEngine.LIQUID_GLASS_BACKDROP,
+            isMiniPlayer = false,
+            palette = null,
+            backdropDarkness = 0f,
+        )
+        val lightOverDarkArt = resolveDockGlassTint(
+            colors = AmLightColors,
+            engine = ResolvedGlassEngine.LIQUID_GLASS_BACKDROP,
+            isMiniPlayer = false,
+            palette = null,
+            backdropDarkness = 1f,
+        )
+        assertTrue(
+            "Light dock becomes clearer over dark artwork so imagery glows cleanly through",
+            lightOverDarkArt.alpha < lightOverWhite.alpha,
+        )
+
+        val darkOverDark = resolveDockGlassTint(
+            colors = AmDarkColors,
+            engine = ResolvedGlassEngine.LIQUID_GLASS_BACKDROP,
+            isMiniPlayer = false,
+            palette = null,
+            backdropDarkness = 1f,
+        )
+        val darkOverBrightCover = resolveDockGlassTint(
+            colors = AmDarkColors,
+            engine = ResolvedGlassEngine.LIQUID_GLASS_BACKDROP,
+            isMiniPlayer = false,
+            palette = null,
+            backdropDarkness = 0f,
+        )
+        assertTrue(
+            "Dark dock deepens slightly over bright covers to protect white foreground legibility",
+            darkOverBrightCover.alpha > darkOverDark.alpha,
+        )
+    }
+
+    @Test
+    fun `AmDockBackdropScrollSignal tracks overlapping scroll sources and discrete settle epochs`() {
+        val signal = AmDockBackdropScrollSignal()
+        assertFalse(signal.isScrolling)
+        assertEquals(0, signal.sampleTriggerEpoch)
+
+        val listSource = "list"
+        val nestedSource = "nested"
+
+        signal.setSourceScrolling(listSource, true)
+        assertTrue(signal.isScrolling)
+
+        signal.setSourceScrolling(nestedSource, true)
+        assertTrue(signal.isScrolling)
+
+        // Ending one source keeps scrolling active until every source settles
+        signal.setSourceScrolling(nestedSource, false)
+        assertTrue(signal.isScrolling)
+
+        signal.setSourceScrolling(listSource, false)
+        assertFalse(signal.isScrolling)
+
+        // Disposing an active source mid-fling never leaves isScrolling stuck true
+        signal.setSourceScrolling(listSource, true)
+        assertTrue(signal.isScrolling)
+        signal.clearSource(listSource)
+        assertFalse(signal.isScrolling)
+
+        // Discrete triggers bump sampleTriggerEpoch monotonically
+        signal.requestSettledSample()
+        signal.requestSettledSample()
+        assertEquals(2, signal.sampleTriggerEpoch)
+    }
+
+    @Test
+    fun `dock press-release spring is critically damped and velocity tail never re-triggers optical lens`() {
+        assertTrue(
+            "Press release damping must be >= 0.95 (critically damped) so pressProgress decays monotonically without negative undershoot or delayed positive rebound",
+            DOCK_PRESS_RELEASE_DAMPING >= 0.95f,
+        )
+        assertEquals(1.0f, DOCK_PRESS_RELEASE_DAMPING, 1e-4f)
+        assertEquals(220f, DOCK_PRESS_RELEASE_STIFFNESS, 1e-4f)
+        assertEquals(1.045f, DOCK_CONTAINER_PRESS_SCALE, 1e-4f)
+
+        // While dragging actively, velocity contributes directly to optical intensity
+        val activeDrag = computeDockLensOpticalIntensity(
+            pressProgress = 0.2f,
+            velocityTabsPerSec = 4.0f,
+            distanceToTarget = 0.01f,
+            isPointerActive = true,
+        )
+        assertTrue("Active drag velocity engages optical lens", activeDrag > 0.5f)
+
+        // After finger release near destination tab, tiny spring tail oscillation velocity must NOT
+        // re-ignite the optical glass lens once pressProgress has settled to 0.
+        val settledTail = computeDockLensOpticalIntensity(
+            pressProgress = 0f,
+            velocityTabsPerSec = 0.30f,
+            distanceToTarget = 0.02f,
+            isPointerActive = false,
+        )
+        assertEquals(0f, settledTail, 1e-5f)
+
+        // Even higher residual spring overshoot right at target (dist = 0) stays quiet
+        val atTargetOvershoot = computeDockLensOpticalIntensity(
+            pressProgress = 0f,
+            velocityTabsPerSec = 2.0f,
+            distanceToTarget = 0f,
+            isPointerActive = false,
+        )
+        assertEquals(0f, atTargetOvershoot, 1e-5f)
+
+        // Programmatic cross-tab glide far from target still engages optical lens smoothly
+        val midCrossTabGlide = computeDockLensOpticalIntensity(
+            pressProgress = 0f,
+            velocityTabsPerSec = 3.5f,
+            distanceToTarget = 0.5f,
+            isPointerActive = false,
+        )
+        assertTrue("Mid-flight tab glide engages optical lens cleanly", midCrossTabGlide > 0.35f)
+    }
+
+    @Test
+    fun `dock expanded and collapsed proportions match calibrated slimmed reference tokens`() {
+        // Shared spacing tokens (instantiate AmSpacing directly to avoid Kyant Capsule Java-21 class init in JVM 17 unit tests)
+        val spacing = AmSpacing()
+        assertEquals(44.dp, spacing.miniPlayerHeight)
+        assertEquals(54.dp, spacing.tabBarHeight)
+        assertEquals(7.dp, spacing.bottomChromeGap)
+
+        // Expanded & collapsed row height / uniform 7dp horizontal gap
+        assertEquals(44f, DOCK_COMPACT_ROW_HEIGHT_DP, 1e-4f)
+        assertEquals(spacing.miniPlayerHeight.value, DOCK_COMPACT_ROW_HEIGHT_DP, 1e-4f)
+        assertEquals(7f, DOCK_HORIZONTAL_GAP_DP, 1e-4f)
+        assertEquals(3f, DOCK_STACKED_EXTRA_HORIZONTAL_INSET_DP, 1e-4f)
+        assertEquals(8f, DOCK_COMPACT_EXTRA_HORIZONTAL_INSET_DP, 1e-4f)
+
+        // Expanded active pill inset (3.5dp H / 3.5dp V -> 47dp pill inside 54dp capsule)
+        assertEquals(3.5f, DOCK_ACTIVE_PILL_HORIZONTAL_INSET_DP, 1e-4f)
+        assertEquals(3.5f, DOCK_ACTIVE_PILL_VERTICAL_INSET_DP, 1e-4f)
+
+        // Expanded tab icon + compact crisp Chinese label + proportionally balanced Search icon
+        assertEquals(22f, DOCK_TAB_ICON_SIZE_DP, 1e-4f)
+        assertEquals(2f, DOCK_TAB_ICON_LABEL_GAP_DP, 1e-4f)
+        assertEquals(9f, DOCK_TAB_LABEL_FONT_SIZE_SP, 1e-4f)
+        assertEquals(10.5f, DOCK_TAB_LABEL_LINE_HEIGHT_SP, 1e-4f)
+        assertTrue("Chinese tab label must stay compact below 10sp", DOCK_TAB_LABEL_FONT_SIZE_SP < 10f)
+
+        // Collapsed active icon & Search icon sizes
+        assertEquals(21.5f, DOCK_COLLAPSED_ACTIVE_ICON_SIZE_DP, 1e-4f)
+        assertEquals(21f, DOCK_SEARCH_ICON_EXPANDED_SIZE_DP, 1e-4f)
+        assertEquals(20f, DOCK_SEARCH_ICON_COLLAPSED_SIZE_DP, 1e-4f)
+    }
+
+    @Test
+    fun `dock capsule tint, resting mask, and edge gradient scrim morph monotonically from shared backdropDarkness`() {
+        val samples = listOf(0f, 0.25f, 0.50f, 0.75f, 1.0f)
+        val capsuleAlphas = samples.map { d ->
+            resolveDockGlassTint(
+                colors = AmLightColors,
+                engine = ResolvedGlassEngine.LIQUID_GLASS_BACKDROP,
+                isMiniPlayer = false,
+                palette = null,
+                backdropDarkness = d,
+            ).alpha
+        }
+        val maskLumas = samples.map { d ->
+            resolveTabLensSurfaceTokens(isDark = false, liquidIntensity = 0f, backdropDarkness = d)
+                .fillColor.luminance()
+        }
+        val scrimLumas = samples.map { d ->
+            resolveBottomDockEdgeScrimTokens(isDark = false, canvasColor = Color.White, backdropDarkness = d)
+                .stop3Color.luminance()
+        }
+        for (i in 0 until samples.lastIndex) {
+            assertTrue("Capsule tint alpha decreases monotonically in lockstep", capsuleAlphas[i + 1] <= capsuleAlphas[i])
+            assertTrue("Resting mask luminance increases monotonically in lockstep", maskLumas[i + 1] >= maskLumas[i])
+            assertTrue("Edge scrim luminance transitions monotonically in lockstep", scrimLumas[i + 1] <= scrimLumas[i])
+        }
+    }
+
+    private fun collectPaths(group: VectorGroup): List<VectorPath> {
+        val result = mutableListOf<VectorPath>()
+        for (i in 0 until group.size) {
+            when (val node = group[i]) {
+                is VectorPath -> result += node
+                is VectorGroup -> result += collectPaths(node)
+            }
+        }
+        return result
+    }
+}

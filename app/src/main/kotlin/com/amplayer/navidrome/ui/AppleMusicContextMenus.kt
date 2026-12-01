@@ -1,0 +1,659 @@
+package com.amplayer.navidrome.ui
+
+import android.content.Context
+import android.widget.Toast
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import com.amplayer.navidrome.core.contextmenu.AmContextMenuAction
+import com.amplayer.navidrome.core.contextmenu.AmContextMenuHeader
+import com.amplayer.navidrome.core.contextmenu.AmContextMenuState
+import com.amplayer.navidrome.core.designsystem.components.AmHairlineDivider
+import com.amplayer.navidrome.core.designsystem.components.AmIcons
+import com.amplayer.navidrome.core.designsystem.cover.CoverArtTier
+import com.amplayer.navidrome.core.designsystem.cover.SubsonicCoverRequest
+import com.amplayer.navidrome.core.designsystem.theme.AmShapes
+import com.amplayer.navidrome.core.designsystem.theme.AmTheme
+import com.amplayer.navidrome.core.designsystem.theme.ArtworkPalette
+import com.amplayer.navidrome.core.designsystem.theme.tabularNumbers
+import com.amplayer.navidrome.core.jelly.JellyOverlayTransition
+import com.amplayer.navidrome.core.liquidglass.optics.LiquidBackdrop
+import com.amplayer.navidrome.core.lyrics.ui.LyricsUiContract
+import com.amplayer.navidrome.core.lyrics.ui.LyricsUiState
+import com.amplayer.navidrome.core.model.Album
+import com.amplayer.navidrome.core.model.ArtistRef
+import com.amplayer.navidrome.core.model.LocalCuePlaybackPath
+import com.amplayer.navidrome.core.model.Playlist
+import com.amplayer.navidrome.core.model.ServerId
+import com.amplayer.navidrome.core.model.Song
+import com.amplayer.navidrome.core.playback.timer.SleepTimerMode
+import com.amplayer.navidrome.core.playback.timer.SleepTimerState
+import com.amplayer.navidrome.ui.common.ShareMediaHelper
+import com.amplayer.navidrome.ui.player.formatPlayerTime
+import java.util.Locale
+import kotlinx.collections.immutable.ImmutableList
+import kotlinx.collections.immutable.toImmutableList
+import kotlin.math.abs
+import kotlin.math.roundToInt
+
+internal data class BuiltContextMenuSpec(
+    val quickActions: ImmutableList<AmContextMenuAction>,
+    val actions: ImmutableList<AmContextMenuAction>,
+)
+
+internal fun formatPlaybackSpeedSubtitle(speed: Float): String {
+    val safe = if (speed.isFinite() && speed > 0f) speed else 1.0f
+    val roundedTenths = (safe * 10f).roundToInt() / 10f
+    return if (abs(safe - roundedTenths) < 0.015f) {
+        String.format(Locale.US, "%.1fx", roundedTenths)
+    } else {
+        String.format(Locale.US, "%.2fx", safe)
+    }
+}
+
+internal fun formatSleepTimerSubtitle(state: SleepTimerState): String = when (state.mode) {
+    SleepTimerMode.OFF -> "关闭"
+    SleepTimerMode.END_OF_CURRENT_TRACK -> "本曲结束后"
+    SleepTimerMode.FIXED_DURATION -> {
+        val mins = state.remainingMinutesRoundedUp.coerceAtLeast(1)
+        "${mins} 分钟后关闭"
+    }
+}
+
+internal fun formatLyricsControlsSubtitle(lyricsState: LyricsUiState): String? {
+    val track = lyricsState.track ?: return null
+    if (track.isEmpty) return null
+    val parts = buildList {
+        if (track.hasTranslation && lyricsState.showTranslation) {
+            add("译")
+        }
+        if (track.hasRomanization && lyricsState.showRomanization) {
+            add("音")
+        }
+        if (track.isSynced && lyricsState.userOffsetMs != 0L) {
+            val clamped = lyricsState.userOffsetMs.coerceIn(
+                LyricsUiContract.MIN_USER_OFFSET_MS,
+                LyricsUiContract.MAX_USER_OFFSET_MS,
+            )
+            val sign = if (clamped >= 0L) "+" else "-"
+            add(String.format(Locale.US, "%s%.1fs", sign, abs(clamped / 1000.0)))
+        }
+    }
+    return parts.takeIf { it.isNotEmpty() }?.joinToString(" · ")
+}
+
+/**
+ * Pure builder for the iOS 26 Song More Menu (Now Playing `...` & Album Detail track row `...`).
+ * Opens directly on the 3-column quick-action row (`header = null`) and omits radio/suggest-less.
+ */
+internal fun buildSongMoreMenuSpec(
+    song: Song,
+    isDownloaded: Boolean = false,
+    accentColor: Color? = null,
+    albumSubtitleFallback: String? = null,
+    mediaInfoLabel: String = "查看制作人员",
+    showLyricsControls: Boolean = false,
+    lyricsControlsSubtitle: String? = null,
+): BuiltContextMenuSpec {
+    val quickActions = listOf(
+        AmContextMenuAction(
+            id = "add_to_library",
+            label = "添加",
+            icon = AmIcons.AddCircleFilled,
+            isActive = isDownloaded,
+            activeTint = accentColor,
+        ),
+        AmContextMenuAction(
+            id = "favorite",
+            label = "喜爱",
+            icon = AmIcons.StarFilled,
+            isActive = song.isStarred,
+            activeTint = accentColor,
+        ),
+        AmContextMenuAction(
+            id = "share",
+            label = "共享",
+            icon = AmIcons.ShareSquareFilled,
+        ),
+    ).toImmutableList()
+
+    val albumSubtitle = song.albumTitle?.takeIf { it.isNotBlank() }
+        ?: albumSubtitleFallback?.takeIf { it.isNotBlank() }
+    val artistSubtitle = song.displayArtist.takeIf { it.isNotBlank() }
+
+    val actions = buildList {
+        // Group 1
+        add(
+            AmContextMenuAction(
+                id = "add_to_playlist",
+                label = "添加到播放列表",
+                icon = AmIcons.PlaylistAdd,
+                showChevron = false,
+                groupId = 1,
+            ),
+        )
+        // Group 2 (4 items by default, plus optional lyrics controls entry on the Lyrics page)
+        add(
+            AmContextMenuAction(
+                id = "go_to_album",
+                label = "前往专辑",
+                subtitle = albumSubtitle,
+                icon = AmIcons.AlbumNote,
+                showChevron = false,
+                groupId = 2,
+            ),
+        )
+        add(
+            AmContextMenuAction(
+                id = "go_to_artist",
+                label = "前往艺人",
+                subtitle = artistSubtitle,
+                icon = AmIcons.ArtistMic,
+                showChevron = false,
+                groupId = 2,
+            ),
+        )
+        add(
+            AmContextMenuAction(
+                id = "media_info",
+                label = mediaInfoLabel,
+                icon = AmIcons.InfoCircle,
+                showChevron = false,
+                groupId = 2,
+            ),
+        )
+        add(
+            AmContextMenuAction(
+                id = "share_lyrics",
+                label = "分享歌词",
+                icon = AmIcons.ShareLyrics,
+                showChevron = false,
+                groupId = 2,
+            ),
+        )
+        if (showLyricsControls) {
+            add(
+                AmContextMenuAction(
+                    id = "lyrics_controls",
+                    label = "歌词控件",
+                    subtitle = lyricsControlsSubtitle?.takeIf { it.isNotBlank() },
+                    icon = AmIcons.AudioTune,
+                    showChevron = false,
+                    groupId = 2,
+                ),
+            )
+        }
+    }.toImmutableList()
+
+    return BuiltContextMenuSpec(quickActions = quickActions, actions = actions)
+}
+
+/**
+ * Pure builder for the iOS 26 Album More Menu (Album Detail top-right `...`).
+ * Opens directly on the 3-column quick-action row (`header = null`) and omits suggest-less.
+ */
+internal fun buildAlbumMoreMenuSpec(
+    album: Album,
+    isDownloaded: Boolean = false,
+    accentColor: Color? = null,
+): BuiltContextMenuSpec {
+    val quickActions = listOf(
+        AmContextMenuAction(
+            id = "add_to_library",
+            label = "添加",
+            icon = AmIcons.AddCircleFilled,
+            isActive = isDownloaded,
+            activeTint = accentColor,
+        ),
+        AmContextMenuAction(
+            id = "favorite",
+            label = "喜爱",
+            icon = AmIcons.StarFilled,
+            isActive = album.isStarred,
+            activeTint = accentColor,
+        ),
+        AmContextMenuAction(
+            id = "share",
+            label = "共享",
+            icon = AmIcons.ShareSquareFilled,
+        ),
+    ).toImmutableList()
+
+    val actions = listOf(
+        // Group 1
+        AmContextMenuAction(
+            id = "add_to_playlist",
+            label = "添加到播放列表",
+            icon = AmIcons.PlaylistAdd,
+            showChevron = false,
+            groupId = 1,
+        ),
+        // Group 2 (2 items, no divider between them)
+        AmContextMenuAction(
+            id = "play_next",
+            label = "插播",
+            icon = AmIcons.PlayNextQueue,
+            showChevron = false,
+            groupId = 2,
+        ),
+        AmContextMenuAction(
+            id = "play_later",
+            label = "随后播放",
+            subtitle = album.title.takeIf { it.isNotBlank() },
+            icon = AmIcons.PlayLaterQueue,
+            showChevron = false,
+            groupId = 2,
+        ),
+    ).toImmutableList()
+
+    return BuiltContextMenuSpec(quickActions = quickActions, actions = actions)
+}
+
+internal fun AmContextMenuState.showSongMenu(
+    song: Song,
+    anchorYFraction: Float = 0.5f,
+    anchorBoundsInRoot: Rect? = null,
+    anchorId: String? = null,
+    isDarkSurface: Boolean? = null,
+    ambientPalette: ArtworkPalette? = null,
+    backdrop: LiquidBackdrop? = null,
+    transition: JellyOverlayTransition? = null,
+    context: Context? = null,
+    isDownloaded: Boolean = false,
+    accentColor: Color? = null,
+    albumSubtitleFallback: String? = null,
+    onPlayNext: (Song) -> Unit = {},
+    onPlayLater: (Song) -> Unit = {},
+    showQueueActions: Boolean = false,
+    onToggleStar: (Song) -> Unit = {},
+    onDownload: ((Song) -> Unit)? = null,
+    onShare: ((Song) -> Unit)? = null,
+    onAddToPlaylist: (Song) -> Unit,
+    onGoToAlbum: ((ServerId, String) -> Unit)? = null,
+    onGoToArtists: ((ServerId, ImmutableList<ArtistRef>) -> Unit)? = null,
+    onShowMediaInfo: (Song) -> Unit = {},
+    playbackSpeed: Float? = null,
+    sleepTimerState: SleepTimerState? = null,
+    onOpenPlaybackSpeed: (() -> Unit)? = null,
+    onOpenSleepTimer: (() -> Unit)? = null,
+    onShareLyrics: (() -> Unit)? = null,
+    mediaInfoLabel: String = "查看制作人员",
+    showLyricsControls: Boolean = false,
+    lyricsControlsSubtitle: String? = null,
+    onOpenLyricsControls: (() -> Unit)? = null,
+) {
+    val spec = buildSongMoreMenuSpec(
+        song = song,
+        isDownloaded = isDownloaded,
+        accentColor = accentColor,
+        albumSubtitleFallback = albumSubtitleFallback,
+        mediaInfoLabel = mediaInfoLabel,
+        showLyricsControls = showLyricsControls,
+        lyricsControlsSubtitle = lyricsControlsSubtitle,
+    )
+    val actions = if (showQueueActions) {
+        (spec.actions + listOf(
+            AmContextMenuAction("play_next", "插播", AmIcons.PlayNextQueue, groupId = 3),
+            AmContextMenuAction("play_later", "随后播放", AmIcons.PlayLaterQueue, groupId = 3),
+        )).toImmutableList()
+    } else {
+        spec.actions
+    }
+
+    show(
+        header = null,
+        actions = actions,
+        quickActions = spec.quickActions,
+        anchorYFraction = anchorYFraction,
+        anchorBoundsInRoot = anchorBoundsInRoot,
+        anchorId = anchorId,
+        isDarkSurface = isDarkSurface,
+        ambientPalette = ambientPalette,
+        backdrop = backdrop,
+        transition = transition,
+        onAction = { action ->
+            when (action.id) {
+                "add_to_library" -> {
+                    if (onDownload != null) {
+                        onDownload(song)
+                    } else {
+                        onPlayNext(song)
+                    }
+                }
+                "favorite" -> onToggleStar(song)
+                "share" -> {
+                    if (onShare != null) {
+                        onShare(song)
+                    } else if (context != null) {
+                        ShareMediaHelper.shareSong(context, song)
+                    }
+                }
+                "add_to_playlist" -> onAddToPlaylist(song)
+                "play_next" -> onPlayNext(song)
+                "play_later" -> onPlayLater(song)
+                "go_to_album" -> {
+                    val albumId = song.albumId?.takeIf { it.isNotBlank() }
+                    if (albumId != null && onGoToAlbum != null) {
+                        onGoToAlbum(song.serverId, albumId)
+                    } else if (context != null) {
+                        Toast.makeText(context, "暂无可前往的专辑信息", Toast.LENGTH_SHORT).show()
+                    }
+                }
+                "go_to_artist" -> {
+                    if (song.effectiveArtists.isNotEmpty() && onGoToArtists != null) {
+                        onGoToArtists(song.serverId, song.effectiveArtists)
+                    } else if (context != null) {
+                        Toast.makeText(context, "暂无可前往的艺人信息", Toast.LENGTH_SHORT).show()
+                    }
+                }
+                "media_info" -> onShowMediaInfo(song)
+                "share_lyrics" -> {
+                    if (onShareLyrics != null) {
+                        onShareLyrics()
+                    } else if (context != null) {
+                        Toast.makeText(context, "当前歌曲暂无可分享歌词", Toast.LENGTH_SHORT).show()
+                    }
+                }
+                "lyrics_controls" -> onOpenLyricsControls?.invoke()
+            }
+        },
+    )
+}
+
+internal fun AmContextMenuState.showAlbumMenu(
+    album: Album,
+    anchorYFraction: Float = 0.45f,
+    anchorBoundsInRoot: Rect? = null,
+    anchorId: String? = null,
+    isDarkSurface: Boolean? = null,
+    ambientPalette: ArtworkPalette? = null,
+    backdrop: LiquidBackdrop? = null,
+    transition: JellyOverlayTransition? = null,
+    context: Context? = null,
+    isDownloaded: Boolean = false,
+    accentColor: Color? = null,
+    onPlayNow: (Album) -> Unit = {},
+    onShuffle: (Album) -> Unit = {},
+    onPlayNext: (Album) -> Unit = {},
+    onPlayLater: ((Album) -> Unit)? = null,
+    onOpenDetail: (Album) -> Unit = {},
+    onDownloadAlbum: ((Album) -> Unit)? = null,
+    onToggleFavorite: ((Album) -> Unit)? = null,
+    onShare: ((Album) -> Unit)? = null,
+    onAddToPlaylist: (Album) -> Unit,
+    onGoToArtists: ((ServerId, ImmutableList<ArtistRef>) -> Unit)? = null,
+) {
+    val spec = buildAlbumMoreMenuSpec(
+        album = album,
+        isDownloaded = isDownloaded,
+        accentColor = accentColor,
+    )
+
+    show(
+        header = null,
+        actions = spec.actions,
+        quickActions = spec.quickActions,
+        anchorYFraction = anchorYFraction,
+        anchorBoundsInRoot = anchorBoundsInRoot,
+        anchorId = anchorId,
+        isDarkSurface = isDarkSurface,
+        ambientPalette = ambientPalette,
+        backdrop = backdrop,
+        transition = transition,
+        onAction = { action ->
+            when (action.id) {
+                "add_to_library" -> {
+                    if (onDownloadAlbum != null) {
+                        onDownloadAlbum(album)
+                    } else {
+                        onOpenDetail(album)
+                    }
+                }
+                "favorite" -> {
+                    if (onToggleFavorite != null) {
+                        onToggleFavorite(album)
+                    } else if (context != null) {
+                        Toast.makeText(context, "暂不支持收藏此专辑", Toast.LENGTH_SHORT).show()
+                    }
+                }
+                "share" -> {
+                    if (onShare != null) {
+                        onShare(album)
+                    } else if (context != null) {
+                        ShareMediaHelper.shareAlbum(context, album)
+                    }
+                }
+                "add_to_playlist" -> onAddToPlaylist(album)
+                "play_next" -> onPlayNext(album)
+                "play_later" -> {
+                    if (onPlayLater != null) {
+                        onPlayLater(album)
+                    } else {
+                        onPlayNext(album)
+                    }
+                }
+            }
+        },
+    )
+}
+
+internal fun AmContextMenuState.showPlaylistMenu(
+    playlist: Playlist,
+    anchorYFraction: Float = 0.45f,
+    anchorBoundsInRoot: Rect? = null,
+    anchorId: String? = null,
+    ambientPalette: ArtworkPalette? = null,
+    backdrop: LiquidBackdrop? = null,
+    transition: JellyOverlayTransition? = null,
+    onPlayNow: (Playlist) -> Unit,
+    onShuffle: (Playlist) -> Unit,
+    onOpenDetail: (Playlist) -> Unit,
+) {
+    val actions = listOf(
+        AmContextMenuAction(
+            id = "play_playlist",
+            label = "立即播放",
+            icon = AmIcons.Play,
+            groupId = 0,
+        ),
+        AmContextMenuAction(
+            id = "shuffle_playlist",
+            label = "随机播放",
+            icon = AmIcons.Shuffle,
+            groupId = 0,
+        ),
+        AmContextMenuAction(
+            id = "open_playlist",
+            label = "打开歌单详情",
+            subtitle = "${playlist.songCount} 首曲目",
+            icon = AmIcons.AlbumNote,
+            showChevron = true,
+            groupId = 1,
+        ),
+    ).toImmutableList()
+
+    show(
+        header = AmContextMenuHeader(
+            title = playlist.name,
+            subtitle = "${playlist.songCount} 首曲目",
+            coverRequest = playlist.coverArtId?.let {
+                SubsonicCoverRequest(playlist.serverId, it, CoverArtTier.THUMBNAIL_240)
+            },
+        ),
+        actions = actions,
+        anchorYFraction = anchorYFraction,
+        anchorBoundsInRoot = anchorBoundsInRoot,
+        anchorId = anchorId,
+        ambientPalette = ambientPalette,
+        backdrop = backdrop,
+        transition = transition,
+        onAction = { action ->
+            when (action.id) {
+                "play_playlist" -> onPlayNow(playlist)
+                "shuffle_playlist" -> onShuffle(playlist)
+                "open_playlist" -> onOpenDetail(playlist)
+            }
+        },
+    )
+}
+
+internal fun buildMediaInfoRows(song: Song): List<Pair<String, String>> = buildList {
+    add("曲目" to song.title)
+    val artists = song.artists.joinToString("、") { it.name }.ifBlank { song.displayArtist }
+    artists.takeIf { it.isNotBlank() }?.let { add("艺人" to it) }
+    song.albumTitle?.takeIf { it.isNotBlank() }?.let { add("专辑" to it) }
+    val albumArtists = song.albumArtists.joinToString("、") { it.name }.ifBlank { song.displayAlbumArtist.orEmpty() }
+    albumArtists.takeIf { it.isNotBlank() }?.let { add("专辑艺人" to it) }
+    song.composers.filter { it.isNotBlank() }.joinToString("、").takeIf { it.isNotEmpty() }?.let { add("作曲" to it) }
+    song.genres.filter { it.isNotBlank() }.joinToString("、").takeIf { it.isNotEmpty() }?.let { add("流派" to it) }
+    song.year?.takeIf { it > 0 }?.let { add("年份" to it.toString()) }
+    song.trackNumber?.takeIf { it > 0 }?.let { add("轨号" to it.toString()) }
+    add("碟号" to song.discNumber.toString())
+    song.durationMs.takeIf { it > 0L }?.let { add("时长" to formatPlayerTime(it)) }
+    song.sizeBytes.takeIf { it > 0L }?.let { bytes ->
+        add("文件大小" to String.format(Locale.US, "%.2f MB", bytes / (1024.0 * 1024.0)))
+    }
+    val isLocal = song.serverId.isLocalFolderId
+    val path = if (isLocal) LocalCuePlaybackPath.sourceUri(song.path) else song.path
+    path?.takeIf { it.isNotBlank() }?.let { add("路径" to it) }
+    add("来源" to if (isLocal) "本地文件夹" else "服务器曲库")
+}
+
+@Composable
+internal fun MediaInfoDialog(
+    song: Song,
+    onDismiss: () -> Unit,
+) {
+    val colors = AmTheme.colors
+    val rows = buildMediaInfoRows(song)
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = colors.surfaceCard,
+        titleContentColor = colors.labelPrimary,
+        textContentColor = colors.labelSecondary,
+        title = {
+            Text(
+                text = "媒体信息",
+                style = AmTheme.typography.headline,
+                modifier = Modifier.testTag("media_info_dialog_title"),
+            )
+        },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                rows.forEachIndexed { index, (label, value) ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Text(
+                            text = label,
+                            modifier = Modifier.weight(0.4f),
+                            style = AmTheme.typography.subhead,
+                            color = colors.labelSecondary,
+                        )
+                        Text(
+                            text = value,
+                            modifier = Modifier.weight(0.6f),
+                            style = AmTheme.typography.subhead.tabularNumbers.copy(
+                                fontWeight = FontWeight.Medium,
+                            ),
+                            color = colors.labelPrimary,
+                            textAlign = TextAlign.End,
+                        )
+                    }
+                    if (index < rows.lastIndex) {
+                        AmHairlineDivider()
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text("好", color = colors.brandPrimary, fontWeight = FontWeight.SemiBold)
+            }
+        },
+    )
+}
+
+@Composable
+internal fun MultiArtistPickerDialog(
+    artists: ImmutableList<ArtistRef>,
+    onSelectArtist: (ArtistRef) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val colors = AmTheme.colors
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = colors.surfaceCard,
+        titleContentColor = colors.labelPrimary,
+        title = {
+            Text(
+                text = "选择合作艺人",
+                style = AmTheme.typography.headline,
+                modifier = Modifier.testTag("artist_picker_dialog_title"),
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                artists.forEachIndexed { index, ref ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("artist_picker_item_${ref.id}")
+                            .clip(AmShapes.SearchField)
+                            .background(colors.surfaceElevated, AmShapes.SearchField)
+                            .clickable {
+                                onDismiss()
+                                onSelectArtist(ref)
+                            }
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            text = ref.name,
+                            style = AmTheme.typography.body.copy(fontWeight = FontWeight.Medium),
+                            color = colors.labelPrimary,
+                        )
+                        Text(
+                            text = "›",
+                            style = AmTheme.typography.headline,
+                            color = colors.brandPrimary,
+                        )
+                    }
+                    if (index < artists.lastIndex) {
+                        AmHairlineDivider()
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text("取消", color = colors.labelSecondary)
+            }
+        },
+    )
+}

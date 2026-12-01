@@ -1,0 +1,169 @@
+package com.amplayer.navidrome.core.playback
+
+import android.content.Intent
+import com.amplayer.navidrome.core.database.OfflineDownloadRecord
+import com.amplayer.navidrome.core.model.Album
+import com.amplayer.navidrome.core.model.Artist
+import com.amplayer.navidrome.core.model.Playlist
+import com.amplayer.navidrome.core.model.QueueSourceContext
+import com.amplayer.navidrome.core.model.ServerId
+import com.amplayer.navidrome.core.model.Song
+import com.amplayer.navidrome.core.playback.dsp.EqPreset
+import com.amplayer.navidrome.core.playback.dsp.EqualizerState
+import com.amplayer.navidrome.core.playback.timer.SleepTimerState
+import kotlinx.collections.immutable.ImmutableList
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.StateFlow
+
+/**
+ * Activity-decoupled playback controller bound to [PlaybackService] via Media3 [androidx.media3.session.MediaController].
+ *
+ * Call [connect] in Activity `onStart()` and [disconnect] in Activity `onStop()`.
+ * Implementations must never retain any Activity, Window, or View reference.
+ */
+interface PlaybackController {
+    val playbackState: StateFlow<PlaybackUiState>
+    val sleepTimerState: StateFlow<SleepTimerState>
+    val eqState: StateFlow<EqualizerState>
+
+    /**
+     * Returns a smooth, strictly monotonic playback position in milliseconds suitable for
+     * 60Hz–120Hz animations (live lyrics sweep, interlude dots) without increasing background
+     * [playbackState] polling frequency.
+     */
+    fun currentInterpolatedPositionMs(): Long = playbackState.value.positionMs
+
+    /** Connects to the background [PlaybackService] using application context only. */
+    fun connect()
+
+    /** Releases the UI-side MediaController connection without interrupting background playback. */
+    fun disconnect()
+
+    fun playSongs(
+        songs: List<Song>,
+        startIndex: Int = 0,
+        sourceContext: QueueSourceContext? = null,
+        shuffle: Boolean = false,
+    )
+
+    fun playAlbum(
+        album: Album,
+        songs: List<Song>,
+        startIndex: Int = 0,
+        shuffle: Boolean = false,
+    )
+
+    fun playNext(song: Song)
+
+    fun playNext(songs: List<Song>)
+
+    fun playLater(song: Song)
+
+    fun playLater(songs: List<Song>)
+
+    fun removeQueueItem(queueItemId: String)
+
+    fun moveQueueItem(fromIndex: Int, toIndex: Int)
+
+    fun skipToQueueIndex(index: Int)
+
+    fun togglePlayPause()
+
+    fun play()
+
+    fun pause()
+
+    /**
+     * Immediately stops playback, cancels pending jobs/crossfade, clears ExoPlayer items
+     * and the in-memory queue so switching servers starts cleanly with zero stale audio.
+     */
+    fun stopAndClearQueue()
+
+    fun seekTo(positionMs: Long)
+
+    fun skipToNext()
+
+    fun skipToPrevious()
+
+    fun toggleShuffle()
+
+    fun cycleRepeatMode()
+
+    fun toggleAutoplay()
+
+    fun toggleFavoriteCurrent()
+
+    fun toggleFavorite(song: Song)
+
+    fun toggleFavoriteAlbum(album: Album)
+
+    fun toggleFavoriteArtist(artist: Artist)
+
+    fun clearError()
+
+    // --- M6.6 Sleep Timer ---
+
+    fun startSleepTimer(minutes: Int)
+
+    fun startSleepTimerEndOfTrack()
+
+    fun cancelSleepTimer()
+
+    // --- M6.7 Playback Speed & Pitch ---
+
+    fun setPlaybackSpeed(speed: Float)
+
+    fun setLockPitch(lockPitch: Boolean)
+
+    // --- M6.8 Equalizer & Audio Effects ---
+
+    fun setEqEnabled(enabled: Boolean)
+
+    fun selectEqPreset(preset: EqPreset)
+
+    fun setEqBandLevel(bandIndex: Int, levelMb: Int)
+
+    fun createSystemEqualizerIntent(): Intent
+
+    // --- M6.1 ~ M6.3 Offline Downloads, Pure Offline Mode & Stream Cache ---
+
+    fun setOfflineMode(enabled: Boolean)
+
+    fun observeDownloads(serverId: ServerId): Flow<ImmutableList<OfflineDownloadRecord>>
+
+    fun observeDownloadedSongIds(serverId: ServerId): Flow<Set<String>>
+
+    fun downloadSong(song: Song, quality: OfflineDownloadQuality? = null)
+
+    fun downloadAlbum(album: Album, songs: List<Song>, quality: OfflineDownloadQuality? = null)
+
+    fun downloadPlaylist(playlist: Playlist, songs: List<Song>, quality: OfflineDownloadQuality? = null)
+
+    fun pauseDownload(serverId: ServerId, songId: String)
+
+    fun resumeDownload(serverId: ServerId, songId: String)
+
+    fun retryDownload(serverId: ServerId, songId: String)
+
+    fun deleteDownload(serverId: ServerId, songId: String)
+
+    fun deleteAllDownloads(serverId: ServerId)
+
+    fun getStreamCacheUsedBytes(): Long
+
+    fun getOfflineDownloadsUsedBytes(): Long
+
+    fun clearStreamCache()
+
+    fun updateStreamCacheQuotaMb(limitMb: Int)
+
+    // --- M6.4 / M6.5 Offline Sync ---
+
+    fun triggerOfflineSync()
+
+    // --- M6.12 Status Bar / ColorOS Fluid Cloud Lyrics ---
+
+    fun setStatusBarLyricsEnabled(enabled: Boolean)
+
+    fun updateLiveLyricLine(text: String?)
+}

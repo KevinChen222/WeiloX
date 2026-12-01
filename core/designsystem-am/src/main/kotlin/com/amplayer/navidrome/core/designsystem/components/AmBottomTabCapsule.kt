@@ -1,0 +1,1162 @@
+package com.amplayer.navidrome.core.designsystem.components
+
+import android.os.Build
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.systemGestureExclusion
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp as lerpColor
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.vector.rememberVectorPainter
+import androidx.compose.ui.input.pointer.changedToUpIgnoreConsumed
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.PlatformTextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.util.lerp
+import com.amplayer.navidrome.core.designsystem.theme.AmColors
+import com.amplayer.navidrome.core.designsystem.theme.AmShapes
+import com.amplayer.navidrome.core.designsystem.theme.AmTheme
+import com.amplayer.navidrome.core.designsystem.theme.LocalAmMotionConfig
+import com.amplayer.navidrome.core.liquidglass.components.LiquidGlassCircleButton
+import com.amplayer.navidrome.core.liquidglass.components.LiquidGlassStyle
+import com.amplayer.navidrome.core.liquidglass.components.liquidGlassSurface
+import com.amplayer.navidrome.core.liquidglass.optics.LiquidBackdrop
+import com.amplayer.navidrome.core.liquidglass.optics.LiquidSlidingLensFrame
+import com.amplayer.navidrome.core.liquidglass.optics.LiquidSlidingLensStyle
+import com.amplayer.navidrome.core.liquidglass.optics.computeSlidingLensActiveWeight
+import com.amplayer.navidrome.core.liquidglass.optics.computeSlidingLensRestingMaskAlpha
+import com.amplayer.navidrome.core.liquidglass.optics.liquidSlidingLens
+import com.amplayer.navidrome.core.liquidglass.tokens.DynamicGlassTint
+import com.amplayer.navidrome.core.liquidglass.tokens.GlassSurfaceRole
+import com.amplayer.navidrome.core.liquidglass.tokens.LiquidGlassPalette
+import com.amplayer.navidrome.core.liquidglass.tokens.LiquidGlassTier
+import com.amplayer.navidrome.core.liquidglass.tokens.LocalBottomBarBlurRadiusDp
+import com.amplayer.navidrome.core.liquidglass.tokens.LocalLiquidGlassPalette
+import com.amplayer.navidrome.core.liquidglass.tokens.ResolvedGlassEngine
+import com.amplayer.navidrome.core.liquidglass.tokens.resolveGlassEngine
+import com.amplayer.navidrome.core.liquidglass.tuning.BottomBarBlurDefaults
+import com.amplayer.navidrome.core.liquidglass.tuning.LocalLiquidGlassTuning
+import kotlin.math.abs
+import kotlin.math.hypot
+import kotlin.math.max
+import kotlinx.collections.immutable.persistentListOf
+import kotlinx.coroutines.launch
+
+internal fun resolveDockGlassTint(
+    colors: AmColors,
+    engine: ResolvedGlassEngine,
+    isMiniPlayer: Boolean = false,
+    palette: LiquidGlassPalette? = null,
+    backdropDarkness: Float? = null,
+): Color {
+    val role = if (isMiniPlayer) GlassSurfaceRole.MINI_PLAYER else GlassSurfaceRole.BOTTOM_DOCK
+    val dynamicTokens = DynamicGlassTint.resolve(
+        role = role,
+        palette = palette,
+        isDarkSurface = colors.isDark,
+    )
+    val baseFill = when {
+        engine == ResolvedGlassEngine.LIQUID_GLASS_BACKDROP -> dynamicTokens.primaryFill
+        palette != null -> dynamicTokens.primaryFill.copy(
+            alpha = (dynamicTokens.primaryFill.alpha + 0.14f).coerceIn(0.46f, 0.66f),
+        )
+        else -> colors.glassTintBar
+    }
+    if (backdropDarkness == null || !backdropDarkness.isFinite()) {
+        return baseFill
+    }
+    val darkness = backdropDarkness.coerceIn(0f, 1f)
+    if (engine == ResolvedGlassEngine.LIQUID_GLASS_BACKDROP && palette == null) {
+        return if (colors.isDark) {
+            val overBright = Color(0xFF121216).copy(alpha = if (isMiniPlayer) 0.50f else 0.48f)
+            val overDark = Color(0xFF1A1A1E).copy(alpha = if (isMiniPlayer) 0.38f else 0.36f)
+            lerpColor(overBright, overDark, darkness)
+        } else {
+            val overBright = Color(0xFFF3F3F7).copy(alpha = if (isMiniPlayer) 0.46f else 0.44f)
+            val overDark = Color(0xFFEAEAF0).copy(alpha = if (isMiniPlayer) 0.40f else 0.38f)
+            lerpColor(overBright, overDark, darkness)
+        }
+    }
+    val deltaAlpha = if (colors.isDark) {
+        lerp(0.05f, 0f, darkness)
+    } else {
+        lerp(0.02f, -0.05f, darkness)
+    }
+    return baseFill.copy(alpha = (baseFill.alpha + deltaAlpha).coerceIn(0.32f, 0.72f))
+}
+
+private fun resolveDockGlassBlur(
+    requestedRadiusDp: Float = BottomBarBlurDefaults.DEFAULT_RADIUS_DP,
+): Dp = BottomBarBlurDefaults.resolveEffectiveBlurDp(requestedRadiusDp = requestedRadiusDp)
+
+@Composable
+internal fun AmLiquidGlassPrimaryTabCapsule(
+    selectedTab: AmTabDestination,
+    onSelectTab: (AmTabDestination) -> Unit,
+    blurEnabled: Boolean,
+    glassTier: LiquidGlassTier,
+    backdrop: LiquidBackdrop?,
+    modifier: Modifier = Modifier,
+    isMinimized: Boolean = false,
+    expandedMaxWidthPx: Float = 0f,
+    expandFraction: Float = if (isMinimized) 0f else 1f,
+    onExpandFromMinimized: (() -> Unit)? = null,
+    backdropDarkness: Float? = null,
+) {
+    val colors = AmTheme.colors
+    val haptics = rememberAmHaptics()
+    val motion = LocalAmMotionConfig.current
+    val scope = rememberCoroutineScope()
+    val density = LocalDensity.current
+    val dynamicPalette = LocalLiquidGlassPalette.current
+    val glassTuning = LocalLiquidGlassTuning.current
+    val opticsTuning = glassTuning.optics
+    val pressHighlightTuning = glassTuning.pressHighlight
+
+    val primaryTabs = remember {
+        persistentListOf(AmTabDestination.LISTEN_NOW, AmTabDestination.LIBRARY)
+    }
+    val selectedPrimaryIndex = primaryTabs.indexOf(selectedTab)
+    val collapsedTab = if (selectedTab == AmTabDestination.LIBRARY) {
+        AmTabDestination.LIBRARY
+    } else {
+        AmTabDestination.LISTEN_NOW
+    }
+    val collapsedSelected = selectedTab == collapsedTab
+    val initialProgress = if (selectedPrimaryIndex >= 0) selectedPrimaryIndex.toFloat() else 0f
+
+    val lensProgress = remember { Animatable(initialProgress) }
+    val lensAlpha = remember { Animatable(if (selectedPrimaryIndex >= 0) 1f else 0f) }
+    val pressProgress = remember { Animatable(0f) }
+    val dragVelocityAnim = remember { Animatable(0f) }
+    val containerDragOffsetPx = remember { Animatable(0f) }
+    val containerDragOffsetYPx = remember { Animatable(0f) }
+
+    var isPointerActive by remember { mutableStateOf(false) }
+    var isActivelyDragging by remember { mutableStateOf(false) }
+    var activeDragProgress by remember { mutableFloatStateOf(initialProgress) }
+    var activeContainerDragDxPx by remember { mutableFloatStateOf(0f) }
+    var activeContainerDragDyPx by remember { mutableFloatStateOf(0f) }
+    var dragPreviewIndex by remember { mutableIntStateOf(-1) }
+    var dragVelocityTabsPerSec by remember { mutableFloatStateOf(0f) }
+    var fingerPointerX by remember { mutableFloatStateOf(0f) }
+    var fingerPointerY by remember { mutableFloatStateOf(0f) }
+
+    val currentOnSelectTab by rememberUpdatedState(onSelectTab)
+    val currentSelectedPrimaryIndex by rememberUpdatedState(selectedPrimaryIndex)
+    val currentMotion by rememberUpdatedState(motion)
+    val currentIsMinimized by rememberUpdatedState(isMinimized)
+    val currentExpandedWidthPx by rememberUpdatedState(expandedMaxWidthPx)
+    val currentOnExpandFromMinimized by rememberUpdatedState(onExpandFromMinimized)
+
+    // Synchronize external tab changes with graceful TabLensSpring glide
+    LaunchedEffect(selectedPrimaryIndex, isPointerActive, motion) {
+        if (!isPointerActive) {
+            if (selectedPrimaryIndex >= 0) {
+                launch {
+                    lensAlpha.animateTo(
+                        targetValue = 1f,
+                        animationSpec = motion.softFadeSpring(),
+                    )
+                }
+                launch {
+                    lensProgress.animateTo(
+                        targetValue = selectedPrimaryIndex.toFloat(),
+                        animationSpec = motion.tabLensSpring(),
+                    )
+                }
+            } else {
+                launch {
+                    lensAlpha.animateTo(
+                        targetValue = 0f,
+                        animationSpec = motion.softFadeSpring(),
+                    )
+                }
+            }
+        }
+    }
+
+    val capsuleHorizontalPadding = DOCK_ACTIVE_PILL_HORIZONTAL_INSET_DP.dp
+    val capsuleVerticalPadding = DOCK_ACTIVE_PILL_VERTICAL_INSET_DP.dp
+    val capsuleHorizontalPaddingPx = with(density) { capsuleHorizontalPadding.toPx() }
+    val capsuleVerticalPaddingPx = with(density) { capsuleVerticalPadding.toPx() }
+    val dragSlopPx = with(density) { 6.dp.toPx() }
+    val slideExpandThresholdPx = with(density) { SLIDE_TO_EXPAND_THRESHOLD_DP.dp.toPx() }
+    val holdCancelVerticalPx = with(density) { 18.dp.toPx() }
+    val highlightedIndex = if (dragPreviewIndex >= 0) dragPreviewIndex else selectedPrimaryIndex
+    val liveLensEngine = resolveGlassEngine(
+        tier = glassTier,
+        sdkInt = Build.VERSION.SDK_INT,
+        blurEnabled = blurEnabled,
+        hasBackdrop = backdrop != null,
+    )
+    val effectiveBackdropDarkness = backdropDarkness?.coerceIn(0f, 1f) ?: if (colors.isDark) 1f else 0f
+    // Interpolate directly from the single unified animated backdropDarkness so capsule fill,
+    // resting mask/border, and bottom edge gradient scrim transition in 100% visual lockstep.
+    val dockTint = resolveDockGlassTint(
+        colors = colors,
+        engine = liveLensEngine,
+        isMiniPlayer = false,
+        palette = dynamicPalette,
+        backdropDarkness = backdropDarkness,
+    )
+    val bottomBarBlurRadiusDp = LocalBottomBarBlurRadiusDp.current
+    val dockBlur = resolveDockGlassBlur(requestedRadiusDp = bottomBarBlurRadiusDp)
+    val morphAlphas = computeTabCapsuleMorphAlphas(expandFraction)
+
+    BoxWithConstraints(
+        modifier = modifier
+            .systemGestureExclusion()
+            // Keep keys strictly invariant across minimize <-> expand so the same pointer stream
+            // stays alive seamlessly from hold/right-slide expansion into live lens scrubbing.
+            .pointerInput(
+                primaryTabs,
+                capsuleHorizontalPaddingPx,
+                dragSlopPx,
+                slideExpandThresholdPx,
+                holdCancelVerticalPx,
+            ) {
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    val startedMinimized = currentIsMinimized
+                    val initialWidthPx = if (startedMinimized && currentExpandedWidthPx > 1f) {
+                        currentExpandedWidthPx
+                    } else {
+                        size.width.toFloat().coerceAtLeast(1f)
+                    }
+                    val downProgress = AmTabLensMath.computeDragProgress(
+                        pointerX = down.position.x,
+                        containerWidthPx = initialWidthPx,
+                        tabCount = primaryTabs.size,
+                        horizontalPaddingPx = capsuleHorizontalPaddingPx,
+                    )
+                    val downIndex = AmTabLensMath.resolveTargetIndex(downProgress, primaryTabs.size)
+
+                    var hasDragged = false
+                    var hasPulledContainer = false
+                    var expandedDuringThisGesture = false
+                    var holdCancelledByVerticalDrag = false
+                    var lastPreviewIndex = if (currentSelectedPrimaryIndex >= 0) {
+                        currentSelectedPrimaryIndex
+                    } else {
+                        downIndex
+                    }
+                    var lastProgress = if (currentSelectedPrimaryIndex >= 0) {
+                        lensProgress.value
+                    } else {
+                        downIndex.toFloat()
+                    }
+                    var lastReleaseX = down.position.x
+                    var lastDragDxPx = 0f
+                    var lastDragDyPx = 0f
+                    var lastTimeMs = down.uptimeMillis
+                    var releasedCleanly = false
+                    val gestureStartNanos = System.nanoTime()
+
+                    fun resolveScrubWidthPx(): Float =
+                        if (startedMinimized && currentExpandedWidthPx > 1f) {
+                            currentExpandedWidthPx
+                        } else {
+                            size.width.toFloat().coerceAtLeast(1f)
+                        }
+
+                    fun triggerExpandIntoLiveScrub(pointerX: Float, eventTimeMs: Long) {
+                        if (expandedDuringThisGesture) return
+                        expandedDuringThisGesture = true
+                        hasDragged = true
+                        hasPulledContainer = true
+                        isActivelyDragging = true
+                        haptics.tick()
+                        currentOnExpandFromMinimized?.invoke()
+
+                        val liveProgress = AmTabLensMath.computeDragProgress(
+                            pointerX = pointerX,
+                            containerWidthPx = resolveScrubWidthPx(),
+                            tabCount = primaryTabs.size,
+                            horizontalPaddingPx = capsuleHorizontalPaddingPx,
+                        )
+                        lastProgress = liveProgress
+                        activeDragProgress = liveProgress
+                        lastTimeMs = eventTimeMs
+                        val previewIdx = AmTabLensMath.resolveTargetIndex(liveProgress, primaryTabs.size)
+                        dragPreviewIndex = previewIdx
+                        lastPreviewIndex = previewIdx
+                        scope.launch {
+                            lensProgress.snapTo(liveProgress)
+                            lensAlpha.animateTo(1f, currentMotion.softFadeSpring())
+                        }
+                    }
+
+                    isPointerActive = true
+                    isActivelyDragging = false
+                    activeDragProgress = lastProgress
+                    activeContainerDragDxPx = 0f
+                    activeContainerDragDyPx = 0f
+                    dragVelocityTabsPerSec = 0f
+                    fingerPointerX = down.position.x
+                    fingerPointerY = down.position.y
+                    if (!startedMinimized && currentSelectedPrimaryIndex < 0) {
+                        dragPreviewIndex = downIndex
+                        scope.launch {
+                            lensProgress.snapTo(downIndex.toFloat())
+                            lensAlpha.animateTo(1f, currentMotion.softFadeSpring())
+                        }
+                    }
+                    scope.launch {
+                        if (containerDragOffsetPx.value != 0f) {
+                            launch {
+                                containerDragOffsetPx.animateTo(
+                                    targetValue = 0f,
+                                    animationSpec = spring(
+                                        dampingRatio = 0.72f,
+                                        stiffness = currentMotion.effectiveStiffness(360f),
+                                    ),
+                                )
+                            }
+                        }
+                        if (containerDragOffsetYPx.value != 0f) {
+                            launch {
+                                containerDragOffsetYPx.animateTo(
+                                    targetValue = 0f,
+                                    animationSpec = spring(
+                                        dampingRatio = 0.72f,
+                                        stiffness = currentMotion.effectiveStiffness(360f),
+                                    ),
+                                )
+                            }
+                        }
+                        launch {
+                            pressProgress.animateTo(
+                                targetValue = 1f,
+                                animationSpec = spring(
+                                    dampingRatio = 0.54f,
+                                    stiffness = currentMotion.effectiveStiffness(320f),
+                                ),
+                            )
+                        }
+                    }
+
+                    val pointerId = down.id
+                    while (true) {
+                        val event = if (startedMinimized && !expandedDuringThisGesture && !holdCancelledByVerticalDrag) {
+                            val elapsedMs = (System.nanoTime() - gestureStartNanos) / 1_000_000L
+                            val remainingMs = HOLD_TO_EXPAND_DELAY_MS - elapsedMs
+                            if (remainingMs <= 0L) {
+                                triggerExpandIntoLiveScrub(
+                                    pointerX = lastReleaseX,
+                                    eventTimeMs = lastTimeMs + elapsedMs.coerceAtLeast(1L),
+                                )
+                                awaitPointerEvent()
+                            } else {
+                                val timedEvent = withTimeoutOrNull(remainingMs) {
+                                    awaitPointerEvent()
+                                }
+                                if (timedEvent == null) {
+                                    triggerExpandIntoLiveScrub(
+                                        pointerX = lastReleaseX,
+                                        eventTimeMs = lastTimeMs + HOLD_TO_EXPAND_DELAY_MS,
+                                    )
+                                    continue
+                                }
+                                timedEvent
+                            }
+                        } else {
+                            awaitPointerEvent()
+                        }
+
+                        val change = event.changes.firstOrNull { it.id == pointerId } ?: break
+                        lastReleaseX = change.position.x
+                        fingerPointerX = change.position.x
+                        fingerPointerY = change.position.y
+                        if (change.changedToUpIgnoreConsumed() || !change.pressed) {
+                            if (hasDragged || hasPulledContainer || expandedDuringThisGesture) {
+                                change.consume()
+                            }
+                            releasedCleanly = true
+                            break
+                        }
+
+                        val rawDragDx = change.position.x - down.position.x
+                        val rawDragDy = change.position.y - down.position.y
+                        lastDragDxPx = rawDragDx
+                        lastDragDyPx = rawDragDy
+                        activeContainerDragDxPx = rawDragDx
+                        activeContainerDragDyPx = rawDragDy
+
+                        if (startedMinimized && !expandedDuringThisGesture) {
+                            if (shouldTriggerMinimizedSlideExpand(rawDragDx, rawDragDy, slideExpandThresholdPx)) {
+                                change.consume()
+                                triggerExpandIntoLiveScrub(
+                                    pointerX = change.position.x,
+                                    eventTimeMs = change.uptimeMillis,
+                                )
+                            } else if (shouldCancelMinimizedHold(rawDragDx, rawDragDy, holdCancelVerticalPx)) {
+                                holdCancelledByVerticalDrag = true
+                            }
+                            if (!expandedDuringThisGesture) {
+                                val distFromDown = hypot(rawDragDx.toDouble(), rawDragDy.toDouble()).toFloat()
+                                if (!hasPulledContainer && distFromDown >= dragSlopPx) {
+                                    hasPulledContainer = true
+                                }
+                                if (hasPulledContainer) {
+                                    change.consume()
+                                }
+                                continue
+                            }
+                        } else {
+                            val distFromDown = hypot(rawDragDx.toDouble(), rawDragDy.toDouble()).toFloat()
+                            if (!hasPulledContainer && distFromDown >= dragSlopPx) {
+                                hasPulledContainer = true
+                            }
+                            val dxFromDown = abs(rawDragDx)
+                            if (!hasDragged && dxFromDown >= dragSlopPx) {
+                                hasDragged = true
+                                isActivelyDragging = true
+                            }
+
+                            if (hasPulledContainer) {
+                                change.consume()
+                            }
+                        }
+
+                        if (hasDragged) {
+                            val nextProgress = AmTabLensMath.computeDragProgress(
+                                pointerX = change.position.x,
+                                containerWidthPx = resolveScrubWidthPx(),
+                                tabCount = primaryTabs.size,
+                                horizontalPaddingPx = capsuleHorizontalPaddingPx,
+                            )
+                            val dtSec = ((change.uptimeMillis - lastTimeMs).coerceAtLeast(1L)) / 1000f
+                            val instVel = ((nextProgress - lastProgress) / dtSec).coerceIn(-12f, 12f)
+                            dragVelocityTabsPerSec = lerp(dragVelocityTabsPerSec, instVel, 0.35f)
+                            scope.launch {
+                                dragVelocityAnim.snapTo(dragVelocityTabsPerSec)
+                                dragVelocityAnim.animateTo(
+                                    targetValue = 0f,
+                                    animationSpec = spring(
+                                        dampingRatio = 0.85f,
+                                        stiffness = currentMotion.effectiveStiffness(180f),
+                                    ),
+                                )
+                            }
+                            lastProgress = nextProgress
+                            activeDragProgress = nextProgress
+                            lastTimeMs = change.uptimeMillis
+
+                            val previewIdx = AmTabLensMath.resolveTargetIndex(nextProgress, primaryTabs.size)
+                            dragPreviewIndex = previewIdx
+                            if (previewIdx != lastPreviewIndex) {
+                                lastPreviewIndex = previewIdx
+                                haptics.tick()
+                            }
+                        }
+                    }
+
+                    // Resolve synchronously from lastProgress so release never races with async snapTo
+                    val releaseProgress = if (hasDragged) {
+                        lastProgress
+                    } else {
+                        AmTabLensMath.computeDragProgress(
+                            pointerX = lastReleaseX,
+                            containerWidthPx = resolveScrubWidthPx(),
+                            tabCount = primaryTabs.size,
+                            horizontalPaddingPx = capsuleHorizontalPaddingPx,
+                        )
+                    }
+                    val finalIndex = AmTabLensMath.resolveTargetIndex(releaseProgress, primaryTabs.size)
+
+                    isPointerActive = false
+                    isActivelyDragging = false
+                    activeContainerDragDxPx = 0f
+                    activeContainerDragDyPx = 0f
+                    dragPreviewIndex = -1
+                    dragVelocityTabsPerSec = 0f
+
+                    val reboundSpring = spring<Float>(
+                        dampingRatio = 0.58f,
+                        stiffness = currentMotion.effectiveStiffness(260f),
+                    )
+                    // Critically damped release ensures pressProgress settles monotonically 1f -> 0f
+                    // with zero negative undershoot and zero delayed positive bounce past restThreshold.
+                    val pressReleaseSpring = spring<Float>(
+                        dampingRatio = DOCK_PRESS_RELEASE_DAMPING,
+                        stiffness = currentMotion.effectiveStiffness(DOCK_PRESS_RELEASE_STIFFNESS),
+                    )
+                    scope.launch {
+                        launch {
+                            if (releasedCleanly && !hasDragged && pressProgress.value < 0.55f) {
+                                pressProgress.animateTo(
+                                    targetValue = 0.68f,
+                                    animationSpec = tween(durationMillis = 45),
+                                )
+                            }
+                            pressProgress.animateTo(
+                                targetValue = 0f,
+                                animationSpec = pressReleaseSpring,
+                            )
+                        }
+                        launch {
+                            dragVelocityAnim.animateTo(0f, currentMotion.tabLensSpring())
+                        }
+                        launch {
+                            if (abs(lastDragDxPx) > 0.5f) {
+                                containerDragOffsetPx.snapTo(lastDragDxPx)
+                            }
+                            containerDragOffsetPx.animateTo(
+                                targetValue = 0f,
+                                animationSpec = reboundSpring,
+                            )
+                        }
+                        launch {
+                            if (abs(lastDragDyPx) > 0.5f) {
+                                containerDragOffsetYPx.snapTo(lastDragDyPx)
+                            }
+                            containerDragOffsetYPx.animateTo(
+                                targetValue = 0f,
+                                animationSpec = reboundSpring,
+                            )
+                        }
+                    }
+
+                    if (releasedCleanly) {
+                        if (startedMinimized && !expandedDuringThisGesture) {
+                            if (!holdCancelledByVerticalDrag) {
+                                haptics.tick()
+                                currentOnExpandFromMinimized?.invoke()
+                                val collapsedIdx = if (currentSelectedPrimaryIndex == 1) 1 else 0
+                                currentOnSelectTab(primaryTabs[collapsedIdx])
+                                scope.launch {
+                                    launch { lensAlpha.animateTo(1f, currentMotion.softFadeSpring()) }
+                                    launch {
+                                        lensProgress.animateTo(
+                                            targetValue = collapsedIdx.toFloat(),
+                                            animationSpec = currentMotion.tabLensSpring(),
+                                        )
+                                    }
+                                }
+                            }
+                        } else {
+                            if (!hasDragged) {
+                                haptics.tick()
+                            }
+                            val targetTab = primaryTabs[finalIndex]
+                            currentOnSelectTab(targetTab)
+                            val settleSpring = if (hasDragged) {
+                                spring<Float>(
+                                    dampingRatio = 0.92f,
+                                    stiffness = currentMotion.effectiveStiffness(170f),
+                                )
+                            } else {
+                                currentMotion.tabLensSpring()
+                            }
+                            scope.launch {
+                                launch {
+                                    lensAlpha.animateTo(1f, currentMotion.softFadeSpring())
+                                }
+                                launch {
+                                    if (hasDragged) {
+                                        lensProgress.snapTo(lastProgress)
+                                    }
+                                    lensProgress.animateTo(
+                                        targetValue = finalIndex.toFloat(),
+                                        animationSpec = settleSpring,
+                                    )
+                                }
+                            }
+                        }
+                    } else {
+                        val restoreIdx = currentSelectedPrimaryIndex
+                        scope.launch {
+                            if (hasDragged) {
+                                lensProgress.snapTo(lastProgress)
+                            }
+                            if (restoreIdx >= 0) {
+                                lensProgress.animateTo(
+                                    targetValue = restoreIdx.toFloat(),
+                                    animationSpec = currentMotion.tabLensSpring(),
+                                )
+                            } else {
+                                lensAlpha.animateTo(0f, currentMotion.softFadeSpring())
+                            }
+                        }
+                    }
+                }
+            },
+    ) {
+        val innerWidthDp = (maxWidth - capsuleHorizontalPadding * 2).coerceAtLeast(1.dp)
+        val slotWidthDp = innerWidthDp / primaryTabs.size
+        val slotWidthPx = with(density) { slotWidthDp.toPx() }.coerceAtLeast(1f)
+        val maxContainerPullXPx = with(density) { 10.dp.toPx() }
+        val maxContainerPullYPx = with(density) { 6.dp.toPx() }
+
+        // Separate background glass capsule so the magnified Liquid Glass Lens Indicator can
+        // swell and overflow past the top/bottom capsule borders unclipped, while the outer
+        // capsule subtly swells (1.045x) and lifts luminously (+5.5%) on press per reference video.
+        Box(
+            modifier = Modifier
+                .matchParentSize()
+                .graphicsLayer {
+                    val dragDxPx = if (isPointerActive) activeContainerDragDxPx else containerDragOffsetPx.value
+                    val dragDyPx = if (isPointerActive) activeContainerDragDyPx else containerDragOffsetYPx.value
+                    val coupling = AmTabLensMath.computeContainerCoupling(
+                        dragDeltaPx = dragDxPx,
+                        containerWidthPx = size.width,
+                        pressFraction = pressProgress.value,
+                        maxTranslationXPx = maxContainerPullXPx,
+                        pressScale = DOCK_CONTAINER_PRESS_SCALE,
+                        dragDyPx = dragDyPx,
+                        containerHeightPx = size.height,
+                        maxTranslationYPx = maxContainerPullYPx,
+                    )
+                    translationX = coupling.translationXPx
+                    translationY = coupling.translationYPx
+                    scaleX = coupling.scaleX
+                    scaleY = coupling.scaleY
+                }
+                .liquidGlassSurface(
+                    shape = AmShapes.Pill,
+                    blurRadius = dockBlur,
+                    tintColor = dockTint,
+                    borderColor = colors.glassBorderHighlight,
+                    blurEnabled = blurEnabled,
+                    showBorder = true,
+                    glassTier = glassTier,
+                    backdrop = backdrop,
+                    refractionHeight = 12.dp,
+                    refractionAmount = 24.dp,
+                )
+                .clip(AmShapes.Pill)
+                .drawWithContent {
+                    drawContent()
+                    val pressLift = pressProgress.value.coerceIn(0f, 1f)
+                    if (pressLift > 0.002f) {
+                        val liftAlpha = (if (colors.isDark) 0.055f else 0.04f) * pressLift
+                        drawRect(color = Color.White.copy(alpha = liftAlpha))
+                    }
+                },
+        )
+
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    val dragDxPx = if (isPointerActive) activeContainerDragDxPx else containerDragOffsetPx.value
+                    val dragDyPx = if (isPointerActive) activeContainerDragDyPx else containerDragOffsetYPx.value
+                    val coupling = AmTabLensMath.computeContainerCoupling(
+                        dragDeltaPx = dragDxPx,
+                        containerWidthPx = size.width,
+                        pressFraction = pressProgress.value,
+                        maxTranslationXPx = maxContainerPullXPx,
+                        pressScale = DOCK_CONTAINER_PRESS_SCALE,
+                        dragDyPx = dragDyPx,
+                        containerHeightPx = size.height,
+                        maxTranslationYPx = maxContainerPullYPx,
+                    )
+                    translationX = coupling.translationXPx * 0.28f
+                    translationY = coupling.translationYPx * 0.32f
+                }
+                .padding(horizontal = capsuleHorizontalPadding, vertical = capsuleVerticalPadding),
+        ) {
+            fun activeLiquidIntensity(
+                velocityTabsPerSec: Float,
+                currentProgress: Float,
+            ): Float {
+                val targetIndex = if (dragPreviewIndex >= 0) {
+                    dragPreviewIndex
+                } else {
+                    selectedPrimaryIndex.coerceAtLeast(0)
+                }
+                return computeDockLensOpticalIntensity(
+                    pressProgress = pressProgress.value,
+                    velocityTabsPerSec = velocityTabsPerSec,
+                    distanceToTarget = abs(currentProgress - targetIndex.toFloat()),
+                    isPointerActive = isPointerActive,
+                )
+            }
+
+            val restingTabFill = remember(colors.isDark, effectiveBackdropDarkness) {
+                resolveTabLensSurfaceTokens(
+                    isDark = colors.isDark,
+                    liquidIntensity = 0f,
+                    backdropDarkness = effectiveBackdropDarkness,
+                )
+            }
+            val useExternalRestingMask = opticsTuning.gateDockRestingLens
+            val tabLensStyle = remember(opticsTuning.gateDockRestingLens, useExternalRestingMask, restingTabFill) {
+                LiquidSlidingLensStyle.TabBarDefault.copy(
+                    gateRestingLens = opticsTuning.gateDockRestingLens,
+                    externalRestingMask = useExternalRestingMask,
+                    restingFillColor = restingTabFill.fillColor.copy(alpha = restingTabFill.liveFillAlpha),
+                    restingBorderColor = restingTabFill.restingBorderColor,
+                )
+            }
+
+            // Single continuous refractive Liquid Glass Lens Indicator (zero per-frame recompositions)
+            val lensModifier = Modifier
+                .width(slotWidthDp)
+                .fillMaxHeight()
+                .liquidSlidingLens(
+                    shape = AmShapes.Pill,
+                    style = tabLensStyle,
+                    isDarkSurface = colors.isDark,
+                    backdrop = if (blurEnabled) backdrop else null,
+                    glassTier = glassTier,
+                    frameProvider = {
+                        val activeVel = if (isActivelyDragging) dragVelocityAnim.value else lensProgress.velocity
+                        val currentProgress = if (isActivelyDragging) activeDragProgress else lensProgress.value
+                        val liquid = activeLiquidIntensity(activeVel, currentProgress)
+                        val deformation = AmTabLensMath.computeLiquidDeformation(
+                            velocityTabsPerSec = activeVel,
+                            pressFraction = max(pressProgress.value.coerceIn(0f, 1.18f), liquid * 0.78f),
+                            maxStretch = 0.18f,
+                            pressScale = 1.16f,
+                            pressScaleY = 1.34f,
+                        )
+                        val lensBlurDp = BottomBarBlurDefaults.resolveTabLensBlurDp(
+                            requestedRadiusDp = bottomBarBlurRadiusDp,
+                            liquidIntensity = liquid,
+                        )
+                        LiquidSlidingLensFrame(
+                            liquidIntensity = liquid,
+                            highlightBoost = max(deformation.highlightBoost, liquid),
+                            chromaticBoost = liquid,
+                            localFingerX = fingerPointerX - capsuleHorizontalPaddingPx - currentProgress * slotWidthPx,
+                            localFingerY = fingerPointerY - capsuleVerticalPaddingPx,
+                            blurDpOverride = lensBlurDp,
+                        )
+                    },
+                    layerBlock = {
+                        val activeVel = if (isActivelyDragging) dragVelocityAnim.value else lensProgress.velocity
+                        val currentProgress = if (isActivelyDragging) activeDragProgress else lensProgress.value
+                        val liquidPress = max(
+                            pressProgress.value.coerceIn(0f, 1.18f),
+                            activeLiquidIntensity(activeVel, currentProgress) * 0.78f,
+                        )
+                        val deformation = AmTabLensMath.computeLiquidDeformation(
+                            velocityTabsPerSec = activeVel,
+                            pressFraction = liquidPress,
+                            maxStretch = 0.18f,
+                            pressScale = 1.16f,
+                            pressScaleY = 1.34f,
+                        )
+                        val currentAlpha = (lensAlpha.value.coerceIn(0f, 1f) * morphAlphas.lensVisibilityAlpha).coerceIn(0f, 1f)
+                        val presenceScale = lerp(0.92f, 1f, currentAlpha)
+                        translationX = currentProgress * slotWidthPx
+                        scaleX = deformation.scaleX * presenceScale
+                        scaleY = deformation.scaleY * presenceScale
+                        alpha = currentAlpha
+                    },
+                    onDrawSurface = { frame ->
+                        val lensTokens = resolveTabLensSurfaceTokens(
+                            isDark = colors.isDark,
+                            liquidIntensity = frame.liquidIntensity,
+                            backdropDarkness = effectiveBackdropDarkness,
+                        )
+                        drawRect(lensTokens.fillColor.copy(alpha = lensTokens.liveFillAlpha))
+                        if (lensTokens.brandTintAlpha > 0.001f) {
+                            drawRect(color = colors.brandPrimary.copy(alpha = lensTokens.brandTintAlpha))
+                        }
+                    },
+                    onDrawFallbackSurface = { frame ->
+                        val lensTokens = resolveTabLensSurfaceTokens(
+                            isDark = colors.isDark,
+                            liquidIntensity = frame.highlightBoost,
+                            backdropDarkness = effectiveBackdropDarkness,
+                        )
+                        val corner = CornerRadius(size.height * 0.5f, size.height * 0.5f)
+                        drawRoundRect(
+                            brush = Brush.verticalGradient(
+                                colors = listOf(
+                                    lensTokens.fillColor.copy(alpha = lensTokens.fallbackTopAlpha),
+                                    lensTokens.fillColor.copy(alpha = lensTokens.fallbackBottomAlpha),
+                                ),
+                            ),
+                            cornerRadius = corner,
+                        )
+                        if (lensTokens.brandTintAlpha > 0.001f) {
+                            drawRoundRect(
+                                color = colors.brandPrimary.copy(alpha = lensTokens.brandTintAlpha),
+                                cornerRadius = corner,
+                            )
+                        }
+                    },
+                )
+
+            if (morphAlphas.lensVisibilityAlpha > 0.001f) {
+                if (useExternalRestingMask) {
+                    val hasOpaqueBackdrop = liveLensEngine == ResolvedGlassEngine.LIQUID_GLASS_BACKDROP
+                    // Quiet resting capsule mask underneath the active refractive glass layer:
+                    // stays at alpha = 1f across the release crossfade so HWUI composites the
+                    // fading glass layer linearly onto Dock + Mask with zero luminance flash.
+                    Box(
+                        modifier = Modifier
+                            .width(slotWidthDp)
+                            .fillMaxHeight()
+                            .graphicsLayer {
+                                val activeVel = if (isActivelyDragging) dragVelocityAnim.value else lensProgress.velocity
+                                val currentProgress = if (isActivelyDragging) activeDragProgress else lensProgress.value
+                                val liquid = activeLiquidIntensity(activeVel, currentProgress)
+                                val activeWeight = computeSlidingLensActiveWeight(
+                                    liquidIntensity = liquid,
+                                    restThreshold = tabLensStyle.restThreshold,
+                                    gateRestingLens = true,
+                                )
+                                val maskAlpha = computeSlidingLensRestingMaskAlpha(
+                                    activeWeight = activeWeight,
+                                    hasOpaqueBackdrop = hasOpaqueBackdrop,
+                                )
+                                val liquidPress = max(pressProgress.value.coerceIn(0f, 1.18f), liquid * 0.78f)
+                                val deformation = AmTabLensMath.computeLiquidDeformation(
+                                    velocityTabsPerSec = activeVel,
+                                    pressFraction = liquidPress,
+                                    maxStretch = 0.18f,
+                                    pressScale = 1.16f,
+                                    pressScaleY = 1.34f,
+                                )
+                                val currentAlpha = (lensAlpha.value.coerceIn(0f, 1f) * morphAlphas.lensVisibilityAlpha)
+                                    .coerceIn(0f, 1f)
+                                val presenceScale = lerp(0.92f, 1f, currentAlpha)
+                                translationX = currentProgress * slotWidthPx
+                                scaleX = deformation.scaleX * presenceScale
+                                scaleY = deformation.scaleY * presenceScale
+                                alpha = (currentAlpha * maskAlpha).coerceIn(0f, 1f)
+                            }
+                            .clip(AmShapes.Pill)
+                            .drawBehind {
+                                drawRect(restingTabFill.fillColor.copy(alpha = restingTabFill.liveFillAlpha))
+                                if (restingTabFill.restingBorderColor.alpha > 0.001f) {
+                                    val corner = CornerRadius(size.height * 0.5f, size.height * 0.5f)
+                                    drawRoundRect(
+                                        color = restingTabFill.restingBorderColor,
+                                        cornerRadius = corner,
+                                        style = Stroke(width = 0.5.dp.toPx()),
+                                    )
+                                }
+                            },
+                    )
+                }
+                Box(modifier = lensModifier)
+            }
+
+            // Collapsed single-icon circle visual (smoothly crossfades out as capsule expands past 55%)
+            if (morphAlphas.collapsedIconAlpha > 0.001f) {
+                val collapsedTint by animateColorAsState(
+                    targetValue = if (collapsedSelected) colors.brandPrimary else colors.labelPrimary,
+                    animationSpec = tween(durationMillis = 200),
+                    label = "am_collapsed_tab_tint",
+                )
+                val collapsedSemanticsModifier = if (expandFraction <= 0.55f) {
+                    Modifier
+                        .testTag(collapsedTab.testTag)
+                        .semantics(mergeDescendants = true) {
+                            this.selected = collapsedSelected
+                            this.contentDescription = collapsedTab.label
+                            this.role = Role.Tab
+                            onClick(label = collapsedTab.label) {
+                                haptics.tick()
+                                onExpandFromMinimized?.invoke()
+                                onSelectTab(collapsedTab)
+                                true
+                            }
+                        }
+                } else {
+                    Modifier
+                }
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer { alpha = morphAlphas.collapsedIconAlpha }
+                        .drawBehind {
+                            val p = pressProgress.value.coerceIn(0f, 1f)
+                            if (p > 0.01f) {
+                                val coreAlpha = pressHighlightTuning.scaledAlpha(
+                                    (if (colors.isDark) 0.15f else 0.18f) * p,
+                                )
+                                val midAlpha = pressHighlightTuning.scaledAlpha(
+                                    (if (colors.isDark) 0.06f else 0.07f) * p,
+                                )
+                                if (coreAlpha > 0.001f) {
+                                    val radius = (size.maxDimension * 0.82f).coerceAtLeast(24f)
+                                    drawCircle(
+                                        brush = Brush.radialGradient(
+                                            0.0f to Color.White.copy(alpha = coreAlpha),
+                                            0.55f to Color.White.copy(alpha = midAlpha),
+                                            1.0f to Color.Transparent,
+                                            center = center,
+                                            radius = radius,
+                                        ),
+                                        radius = radius,
+                                        center = center,
+                                        blendMode = BlendMode.Plus,
+                                    )
+                                }
+                            }
+                        }
+                        .then(collapsedSemanticsModifier),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Image(
+                        painter = rememberVectorPainter(destinationIcon(collapsedTab)),
+                        contentDescription = null,
+                        colorFilter = ColorFilter.tint(collapsedTint),
+                        modifier = Modifier
+                            .size(DOCK_COLLAPSED_ACTIVE_ICON_SIZE_DP.dp)
+                            .graphicsLayer {
+                                val s = 1f + 0.08f * pressProgress.value.coerceIn(0f, 1.15f)
+                                scaleX = s
+                                scaleY = s
+                            },
+                    )
+                }
+            }
+
+            // Foreground tab icons + labels (fade in cleanly past 55% width expansion)
+            if (morphAlphas.expandedTabsAlpha > 0.001f) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer { alpha = morphAlphas.expandedTabsAlpha },
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    primaryTabs.forEachIndexed { index, destination ->
+                        val isVisualSelected = index == highlightedIndex
+                        AmFloatingTabItem(
+                            destination = destination,
+                            selected = isVisualSelected,
+                            lensProximityProvider = {
+                                val currentProgress = if (isActivelyDragging) activeDragProgress else lensProgress.value
+                                val proximity = (1f - abs(currentProgress - index.toFloat())).coerceIn(0f, 1f)
+                                proximity * pressProgress.value.coerceIn(0f, 1.15f)
+                            },
+                            onSemanticClick = {
+                                haptics.tick()
+                                onSelectTab(destination)
+                            },
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun AmCircularGlassTabButton(
+    destination: AmTabDestination,
+    selected: Boolean,
+    blurEnabled: Boolean,
+    glassTier: LiquidGlassTier,
+    backdrop: LiquidBackdrop?,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    backdropDarkness: Float? = null,
+    iconSize: Dp = DOCK_SEARCH_ICON_EXPANDED_SIZE_DP.dp,
+) {
+    val colors = AmTheme.colors
+    val motion = LocalAmMotionConfig.current
+    val icon = destinationIcon(destination)
+    val animatedTint by animateColorAsState(
+        targetValue = if (selected) colors.brandPrimary else colors.labelPrimary,
+        animationSpec = tween(durationMillis = 220),
+        label = "am_circle_tab_tint",
+    )
+    val selectionProgress by animateFloatAsState(
+        targetValue = if (selected) 1f else 0f,
+        animationSpec = motion.tabLensSpring(),
+        label = "am_circle_tab_selection",
+    )
+    val dynamicPalette = LocalLiquidGlassPalette.current
+    val effectiveTier = if (blurEnabled) glassTier else LiquidGlassTier.FEATHER_STATIC
+    val circleEngine = resolveGlassEngine(
+        tier = effectiveTier,
+        sdkInt = Build.VERSION.SDK_INT,
+        blurEnabled = blurEnabled,
+        hasBackdrop = backdrop != null,
+    )
+    val effectiveBackdropDarkness = backdropDarkness?.coerceIn(0f, 1f) ?: if (colors.isDark) 1f else 0f
+    // Derive directly from unified animated backdropDarkness for frame-exact lockstep with dock & scrim.
+    val circleTint = resolveDockGlassTint(
+        colors = colors,
+        engine = circleEngine,
+        isMiniPlayer = false,
+        palette = dynamicPalette,
+        backdropDarkness = backdropDarkness,
+    )
+    val bottomBarBlurRadiusDp = LocalBottomBarBlurRadiusDp.current
+    val circleBlur = resolveDockGlassBlur(requestedRadiusDp = bottomBarBlurRadiusDp)
+    val activeCircleFill = resolveTabLensSurfaceTokens(
+        isDark = colors.isDark,
+        liquidIntensity = 0f,
+        backdropDarkness = effectiveBackdropDarkness,
+    )
+
+    LiquidGlassCircleButton(
+        onClick = onClick,
+        contentDescription = destination.label,
+        style = LiquidGlassStyle.CLEAR,
+        tintColor = circleTint,
+        backdrop = if (blurEnabled) backdrop else null,
+        glassTier = effectiveTier,
+        blurRadius = circleBlur,
+        refractionHeight = 12.dp,
+        refractionAmount = 24.dp,
+        allowVerticalScrollYield = false,
+        role = Role.Tab,
+        modifier = modifier
+            .testTag(destination.testTag)
+            .semantics {
+                this.selected = selected
+            },
+    ) {
+        Box(
+            modifier = Modifier
+                .padding(DOCK_ACTIVE_PILL_HORIZONTAL_INSET_DP.dp)
+                .matchParentSize()
+                .graphicsLayer {
+                    val p = selectionProgress.coerceIn(0f, 1.08f)
+                    val s = lerp(0.76f, 1f, p)
+                    scaleX = s
+                    scaleY = s
+                    alpha = p.coerceIn(0f, 1f)
+                }
+                .clip(AmShapes.Pill)
+                .background(activeCircleFill.fillColor.copy(alpha = activeCircleFill.liveFillAlpha)),
+        )
+        Image(
+            painter = rememberVectorPainter(icon),
+            contentDescription = null,
+            colorFilter = ColorFilter.tint(animatedTint),
+            modifier = Modifier
+                .size(iconSize)
+                .graphicsLayer {
+                    val s = lerp(1f, 1.08f, selectionProgress.coerceIn(0f, 1.08f))
+                    scaleX = s
+                    scaleY = s
+                },
+        )
+    }
+}
+
+@Composable
+private fun AmFloatingTabItem(
+    destination: AmTabDestination,
+    selected: Boolean,
+    onSemanticClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    lensProximityProvider: () -> Float = { 0f },
+) {
+    val colors = AmTheme.colors
+    val icon = destinationIcon(destination)
+    // Match reference video: crisp high-contrast primary white/black for inactive tabs,
+    // brand red for the active tab (never dimmed to muddy 60% gray).
+    val animatedTint by animateColorAsState(
+        targetValue = if (selected) colors.brandPrimary else colors.labelPrimary,
+        animationSpec = tween(durationMillis = 160),
+        label = "am_floating_tab_tint",
+    )
+
+    Column(
+        modifier = modifier
+            .fillMaxHeight()
+            .padding(horizontal = 8.dp, vertical = 2.dp)
+            .graphicsLayer {
+                val activeBoost = lensProximityProvider().coerceIn(0f, 1.15f)
+                val s = 1f + 0.12f * activeBoost
+                scaleX = s
+                scaleY = s
+            }
+            .testTag(destination.testTag)
+            .semantics(mergeDescendants = true) {
+                this.selected = selected
+                this.contentDescription = destination.label
+                this.role = Role.Tab
+                onClick(label = destination.label) {
+                    onSemanticClick()
+                    true
+                }
+            },
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Image(
+            painter = rememberVectorPainter(icon),
+            contentDescription = null,
+            colorFilter = ColorFilter.tint(animatedTint),
+            modifier = Modifier.size(DOCK_TAB_ICON_SIZE_DP.dp),
+        )
+        Spacer(modifier = Modifier.height(DOCK_TAB_ICON_LABEL_GAP_DP.dp))
+        BasicText(
+            text = destination.label,
+            style = AmTheme.typography.caption1.copy(
+                fontSize = DOCK_TAB_LABEL_FONT_SIZE_SP.sp,
+                lineHeight = DOCK_TAB_LABEL_LINE_HEIGHT_SP.sp,
+                color = animatedTint,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                platformStyle = PlatformTextStyle(includeFontPadding = false),
+            ),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+private fun destinationIcon(destination: AmTabDestination): ImageVector = when (destination) {
+    AmTabDestination.LISTEN_NOW -> AmIcons.ListenNow
+    AmTabDestination.LIBRARY -> AmIcons.Library
+    AmTabDestination.SEARCH -> AmIcons.Search
+}
