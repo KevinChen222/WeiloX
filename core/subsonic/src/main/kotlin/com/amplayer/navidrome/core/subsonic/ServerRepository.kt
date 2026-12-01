@@ -6,9 +6,14 @@ import com.amplayer.navidrome.core.model.ServerId
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.coroutines.flow.Flow
 
+/** A portable server config and its password or API key in memory during a backup transfer. */
+data class ServerBackupEntry(val config: ServerConfig, val credential: String?) {
+    override fun toString(): String = "ServerBackupEntry(id=${config.id}, credential=<redacted>)"
+}
+
 /**
  * Multi-server account store backed by DataStore Preferences and Keystore AES-256-GCM encrypted
- * credentials. Plaintext secrets are never persisted or logged.
+ * credentials. Plaintext secrets are never persisted by the repository or logged.
  */
 interface ServerRepository {
     val servers: Flow<ImmutableList<ServerConfig>>
@@ -44,6 +49,15 @@ interface ServerRepository {
     fun hasProbedCapabilitiesInSession(serverId: ServerId): Boolean = false
 
     suspend fun getDecryptedSecret(serverId: ServerId): String?
+
+    /** Reads every config and its credential from one storage snapshot. */
+    suspend fun exportBackupServers(): List<ServerBackupEntry> =
+        error("Server backup export is unavailable")
+
+    /** Merges by server ID and applies the imported active selection in one offline write. */
+    suspend fun restoreBackupServers(entries: List<ServerBackupEntry>) {
+        error("Server backup restore is unavailable")
+    }
 
     /**
      * Immediately cancels all in-flight HTTP calls and evicts pooled TCP/TLS connections across

@@ -4,19 +4,12 @@ import android.content.Context
 import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.amplayer.navidrome.backup.AmPlayerBackupPayload
-import com.amplayer.navidrome.backup.BackupServerProfile
 import com.amplayer.navidrome.core.database.OfflineDownloadRecord
 import com.amplayer.navidrome.core.database.SyncMutationRepository
 import com.amplayer.navidrome.core.database.dao.SongDao
-import com.amplayer.navidrome.core.liquidglass.tokens.LiquidGlassTier
 import com.amplayer.navidrome.core.designsystem.cover.AmImageLoaderFactory
-import com.amplayer.navidrome.core.designsystem.theme.AmThemeMode
-import com.amplayer.navidrome.core.lyrics.data.LyricsPreferences
 import com.amplayer.navidrome.core.model.Album
 import com.amplayer.navidrome.core.model.Playlist
-import com.amplayer.navidrome.core.model.ReplayGainMode
-import com.amplayer.navidrome.core.model.ServerConfig
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.playback.OfflineDownloadQuality
@@ -69,7 +62,7 @@ data class DownloadItemUi(
 
 /**
  * Dedicated Hilt ViewModel for M6 offline downloads, pure offline mode, storage quotas,
- * sleep timer / speed / EQ extras, status bar lyrics toggle, and backup snapshots.
+ * sleep timer / speed / EQ extras, and status bar lyrics toggle.
  * Strictly separated from [com.amplayer.navidrome.ui.LibraryBrowseViewModel],
  * [com.amplayer.navidrome.ui.ServerSessionViewModel], and [com.amplayer.navidrome.ui.UiSettingsViewModel].
  */
@@ -284,61 +277,5 @@ class DownloadsViewModel @Inject constructor(
         viewModelScope.launch { playbackSettingsRepository.updateStatusBarLyricsEnabled(enabled) }
     }
 
-    // --- Backup Payload Builder & Restore (M6.13) ---
 
-    fun buildBackupPayload(
-        themeMode: AmThemeMode,
-        glassTier: LiquidGlassTier,
-        servers: List<ServerConfig>,
-        lyricsPrefs: LyricsPreferences,
-    ): AmPlayerBackupPayload {
-        val settings = playbackSettings.value
-        return AmPlayerBackupPayload(
-            exportedAtEpochMs = System.currentTimeMillis(),
-            themeModeName = themeMode.name,
-            glassTierName = glassTier.name,
-            wifiProfileKey = settings.wifiProfile.cacheKeySegment,
-            cellularProfileKey = settings.cellularProfile.cacheKeySegment,
-            replayGainModeName = settings.replayGainMode.name,
-            replayGainPreAmpDb = settings.replayGainPreAmpDb,
-            crossfadeDurationSec = settings.crossfadeDurationSec,
-            lyricsShowTranslation = lyricsPrefs.showTranslation,
-            lyricsShowRomanization = lyricsPrefs.showRomanization,
-            lyricsEnableLrcLib = lyricsPrefs.enableLrcLib,
-            lyricsEnableAmllTtmlDb = lyricsPrefs.enableAmllTtmlDb,
-            servers = servers.map { srv ->
-                BackupServerProfile(
-                    name = srv.name,
-                    primaryUrl = srv.primaryUrl,
-                    fallbackUrl = srv.fallbackUrl,
-                    username = srv.username,
-                    authModeName = srv.authMode.name,
-                    allowInsecureHttp = srv.allowInsecureHttp,
-                )
-            },
-        )
-    }
-
-    fun applyImportedBackup(
-        payload: AmPlayerBackupPayload,
-        onApplyTheme: (AmThemeMode) -> Unit,
-        onApplyGlass: (LiquidGlassTier) -> Unit,
-        onApplyLyricsPrefs: (showTrans: Boolean, showRom: Boolean, enableLrcLib: Boolean, enableAmll: Boolean) -> Unit,
-    ) {
-        runCatching { AmThemeMode.valueOf(payload.themeModeName) }.getOrNull()?.let(onApplyTheme)
-        runCatching { LiquidGlassTier.valueOf(payload.glassTierName) }.getOrNull()?.let(onApplyGlass)
-        onApplyLyricsPrefs(
-            payload.lyricsShowTranslation,
-            payload.lyricsShowRomanization,
-            payload.lyricsEnableLrcLib,
-            payload.lyricsEnableAmllTtmlDb,
-        )
-        viewModelScope.launch {
-            runCatching { ReplayGainMode.valueOf(payload.replayGainModeName) }.getOrNull()?.let {
-                playbackSettingsRepository.updateReplayGainMode(it)
-            }
-            playbackSettingsRepository.updateReplayGainPreAmpDb(payload.replayGainPreAmpDb)
-            playbackSettingsRepository.updateCrossfadeDurationSec(payload.crossfadeDurationSec)
-        }
-    }
 }

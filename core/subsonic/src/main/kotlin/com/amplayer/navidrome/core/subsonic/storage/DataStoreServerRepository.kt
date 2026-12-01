@@ -10,9 +10,11 @@ import com.amplayer.navidrome.core.model.ServerConfig
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.ServerKind
 import com.amplayer.navidrome.core.subsonic.CredentialCipher
+import com.amplayer.navidrome.core.subsonic.ServerBackupEntry
 import com.amplayer.navidrome.core.subsonic.ServerDraft
 import com.amplayer.navidrome.core.subsonic.ServerRepository
 import com.amplayer.navidrome.core.subsonic.SubsonicUrlNormalizer
+import com.amplayer.navidrome.core.subsonic.validateServerBackup
 import com.amplayer.navidrome.core.subsonic.dto.SubsonicMappers
 import com.amplayer.navidrome.core.subsonic.network.ServerEndpointResolver
 import com.amplayer.navidrome.core.subsonic.network.SubsonicHttpExecutor
@@ -318,14 +320,66 @@ internal class DataStoreServerRepository(
         return runCatching { credentialCipher.decrypt(encrypted) }.getOrNull()
     }
 
-    private fun decodeServers(rawJson: String?): ImmutableList<ServerConfig> {
-        if (rawJson.isNullOrBlank()) return persistentListOf()
-        val envelope = runCatching {
-            json.decodeFromString<PersistedServersEnvelope>(rawJson)
-        }.getOrNull() ?: return persistentListOf()
+    override suspend fun exportBackupServers(): List<ServerBackupEntry> = withContext(Dispatchers.IO) {
+        val prefs = dataStore.data.first()
+        val configs = decodeServers(prefs[SERVERS_KEY], strict = true)
+        val activeId = (configs.firstOrNull { it.isActive } ?: configs.firstOrNull())?.id
+        configs.map { config ->
+            val credential = if (config.isLocalFolder) {
+                null
+            } else {
+                val encrypted = checkNotNull(prefs[credentialKey(config.id)]) {
+                    "A saved server is missing its credential"
+                }
+                credentialCipher.decrypt(encrypted).also {
+                    check(it.isNotBlank()) { "A saved server has a blank credential" }
+                }
+            }
+            ServerBackupEntry(config.copy(isActive = config.id == activeId), credential)
+        }
+    }
 
+    override suspend fun restoreBackupServers(entries: List<ServerBackupEntry>): Unit = withContext(Dispatchers.IO) {
+        if (entries.isEmpty()) return@withContext
+
+        validateServerBackup(entries)
+        val imported = entries.associateBy { it.config.id }
+        val activeId = entries.single { it.config.isActive }.config.id
+        val encryptedCredentials = imported.mapValues { (_, entry) ->
+            entry.credential?.let(credentialCipher::encrypt)
+        }
+
+        var replacesExistingServer = false
+        dataStore.edit { prefs ->
+            val current = decodeServers(prefs[SERVERS_KEY], strict = true)
+            replacesExistingServer = current.any { it.id in imported }
+            val merged = entries.map { it.config } + current.filterNot { it.id in imported }
+            prefs[SERVERS_KEY] = encodeServers(merged.map { it.copy(isActive = it.id == activeId) })
+            encryptedCredentials.forEach { (id, encrypted) ->
+                val key = credentialKey(id)
+                if (encrypted == null) prefs.remove(key) else prefs[key] = encrypted
+            }
+        }
+
+        imported.forEach { (id, entry) ->
+            endpointResolver.invalidate(id)
+            probedServerIds.remove(id)
+            if (entry.config.isLocalFolder) certificateRegistry.removeServer(id)
+            else certificateRegistry.updateServer(entry.config)
+        }
+        if (replacesExistingServer) disconnectAllConnections()
+    }
+
+    private fun decodeServers(rawJson: String?, strict: Boolean = false): ImmutableList<ServerConfig> {
+        if (rawJson.isNullOrBlank()) return persistentListOf()
+        val envelope = if (strict) {
+            json.decodeFromString<PersistedServersEnvelope>(rawJson)
+        } else {
+            runCatching { json.decodeFromString<PersistedServersEnvelope>(rawJson) }.getOrNull()
+                ?: return persistentListOf()
+        }
         return envelope.servers.mapNotNull { record ->
-            runCatching { record.toDomain() }.getOrNull()
+            if (strict) record.toDomain() else runCatching { record.toDomain() }.getOrNull()
         }.toImmutableList()
     }
 

@@ -22,6 +22,8 @@ class M0LaunchAndLicensesUiTest {
     fun freshLaunchDisplaysMinimalNavidromeOnboarding() {
         composeRule.onNodeWithTag("onboarding_server_screen").assertIsDisplayed()
         composeRule.onNodeWithText("欢迎使用 WeiloX").assertIsDisplayed()
+        composeRule.onNodeWithTag("onboarding_local_folder_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("onboarding_backup_import").assertIsDisplayed()
         composeRule.onNodeWithTag("server_url_input").assertIsDisplayed()
     }
 

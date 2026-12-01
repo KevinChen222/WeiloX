@@ -7,198 +7,129 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
-import com.amplayer.navidrome.backup.AmPlayerBackupPayload
-import com.amplayer.navidrome.backup.BackupManager
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
 import com.amplayer.navidrome.core.designsystem.components.AmCard
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
+import com.amplayer.navidrome.core.model.ServerKind
 import com.amplayer.navidrome.ui.SettingsSectionHeader
 import com.kyant.capsule.ContinuousRoundedRectangle
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
-private sealed interface BackupState {
-    data object Idle : BackupState
-    data object PickingFile : BackupState
-    data class Working(val message: String) : BackupState
-    data class ConfirmImport(val payload: AmPlayerBackupPayload) : BackupState
-    data class Notice(val message: String, val isError: Boolean = false) : BackupState
-
-    val canChooseFile: Boolean get() = this is Idle || this is Notice
-}
-
-/** Call at screen level and render the returned content in the list item. */
+/** Register SAF callbacks at screen level so scrolling the entry off-screen cannot unregister them. */
 @Composable
-internal fun rememberSettingsBackupSection(
-    onBuildBackupPayload: () -> AmPlayerBackupPayload,
-    onRestoreBackupPayload: (AmPlayerBackupPayload) -> Unit,
-): @Composable () -> Unit {
-    val context = LocalContext.current.applicationContext
-    val scope = rememberCoroutineScope()
-    val buildPayload by rememberUpdatedState(onBuildBackupPayload)
-    val restorePayload by rememberUpdatedState(onRestoreBackupPayload)
-    var state by remember { mutableStateOf<BackupState>(BackupState.Idle) }
-
-    fun runOperation(progress: String, failure: String, operation: suspend () -> BackupState) {
-        state = BackupState.Working(progress)
-        scope.launch {
-            state = try {
-                operation()
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: Exception) {
-                BackupState.Notice(failure, isError = true)
-            }
-        }
+internal fun rememberSettingsBackupSection(onboarding: Boolean = false): @Composable () -> Unit {
+    val model: BackupViewModel = viewModel(key = if (onboarding) "onboardingBackup" else "settingsBackup")
+    val state by model.state.collectAsStateWithLifecycle()
+    val colors = AmTheme.colors
+    val exportPicker = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json"), model::exportTo)
+    val importPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument(), model::readFrom)
+    val launchImport = {
+        model.chooseFile { importPicker.launch(arrayOf("application/json", "text/plain", "application/octet-stream")) }
     }
 
-    fun chooseFile(launch: () -> Unit) {
-        if (!state.canChooseFile) return
-        state = BackupState.PickingFile
-        try {
-            launch()
-        } catch (_: Exception) {
-            state = BackupState.Notice("无法打开系统文件选择器，请重试。", isError = true)
-        }
-    }
-
-    val exportPicker = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
-        if (uri == null) {
-            state = BackupState.Idle
-        } else {
-            runOperation("正在导出备份…", "导出失败，无法生成或写入备份。请重试或选择其他保存位置。") {
-                val payload = buildPayload()
-                withContext(Dispatchers.IO) { BackupManager.writeToUri(context, uri, payload).getOrThrow() }
-                BackupState.Notice("备份已导出。")
-            }
-        }
-    }
-    val importPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri == null) {
-            state = BackupState.Idle
-        } else {
-            runOperation("正在读取备份…", "无法读取此文件。请选择有效的 WeiloX JSON 备份。") {
-                val payload = withContext(Dispatchers.IO) { BackupManager.readFromUri(context, uri).getOrThrow() }
-                BackupState.ConfirmImport(payload)
-            }
-        }
+    (state as? BackupState.ConfirmImport)?.let { pending ->
+        val payload = pending.payload
+        val localCount = payload.servers.count { it.kindName == ServerKind.LOCAL_FOLDER.name }
+        AlertDialog(
+            onDismissRequest = model::dismiss,
+            containerColor = colors.surfaceCard,
+            title = { Text("恢复备份", color = colors.labelPrimary) },
+            text = {
+                Text(
+                    if (payload.schemaVersion == 1) {
+                        "这份旧版备份可以恢复偏好设置，但没有服务器密码。请重新添加服务器。"
+                    } else {
+                        buildString {
+                            append("将导入 ${payload.servers.size - localCount} 台在线服务器及其凭据，并应用备份中的偏好设置。相同 ID 的来源将被更新。")
+                            if (localCount > 0) append("另有 $localCount 个本地音乐库，重装后需重新授权文件夹。")
+                        }
+                    },
+                    color = colors.labelSecondary,
+                )
+            },
+            confirmButton = { TextButton(onClick = model::confirmRestore) { Text("恢复", color = colors.brandPrimary) } },
+            dismissButton = { TextButton(onClick = model::dismiss) { Text("取消", color = colors.labelSecondary) } },
+        )
     }
 
     return {
-        SettingsBackupSection(
-            state = state,
-            onExport = { chooseFile { exportPicker.launch("WeiloX_backup.json") } },
-            onImport = {
-                chooseFile { importPicker.launch(arrayOf("application/json", "text/plain", "application/octet-stream")) }
-            },
-            onCancelImport = {
-                if (state is BackupState.ConfirmImport) state = BackupState.Idle
-            },
-            onConfirmImport = {
-                val pending = state as? BackupState.ConfirmImport
-                if (pending != null) {
-                    runOperation("正在提交恢复请求…", "提交恢复失败，部分设置可能已更新。") {
-                        restorePayload(pending.payload)
-                        BackupState.Notice("已提交设置恢复请求。")
-                    }
-                }
-            },
-        )
-    }
-}
-
-@Composable
-private fun SettingsBackupSection(
-    state: BackupState,
-    onExport: () -> Unit,
-    onImport: () -> Unit,
-    onCancelImport: () -> Unit,
-    onConfirmImport: () -> Unit,
-) {
-    val colors = AmTheme.colors
-    val actionColors = ButtonDefaults.textButtonColors(
-        contentColor = colors.brandPrimary,
-        disabledContentColor = colors.labelTertiary,
-    )
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        SettingsSectionHeader("备份与恢复")
-        AmCard(shape = ContinuousRoundedRectangle(18.dp), modifier = Modifier.fillMaxWidth()) {
-            Column(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Text(
-                    "可恢复主题、响度归一化、歌曲交叉淡化和歌词偏好。",
-                    style = AmTheme.typography.caption1,
-                    color = colors.labelSecondary,
-                )
-                Text(
-                    "备份也包含服务器地址、用户名和网络音质，仅供查阅。密码和令牌不会导出。",
-                    style = AmTheme.typography.caption1,
-                    color = colors.labelSecondary,
-                )
-
-                val status = when (state) {
-                    BackupState.Idle -> null
-                    BackupState.PickingFile -> "请在系统文件选择器中选择文件或保存位置。"
-                    is BackupState.Working -> state.message
-                    is BackupState.ConfirmImport -> "要用备份覆盖当前设备上的上述设置吗？"
-                    is BackupState.Notice -> state.message
-                }
-                if (status != null) {
+        if (onboarding) {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                AmCard(
+                    shape = ContinuousRoundedRectangle(20.dp),
+                    modifier = Modifier.fillMaxWidth().testTag("onboarding_backup_import"),
+                    onClick = launchImport,
+                ) {
                     Text(
-                        text = status,
-                        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
-                        style = AmTheme.typography.subhead,
-                        color = if (state is BackupState.Notice && state.isError) colors.destructive else colors.labelPrimary,
+                        "导入备份",
+                        style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.SemiBold),
+                        color = colors.brandPrimary,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 16.dp),
                     )
                 }
-                if (state is BackupState.Working) {
-                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth(), color = colors.brandPrimary)
-                }
-
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (state is BackupState.ConfirmImport) {
-                        TextButton(onClick = onCancelImport, colors = actionColors) { Text("取消") }
-                        TextButton(
-                            onClick = onConfirmImport,
-                            colors = ButtonDefaults.textButtonColors(contentColor = colors.destructive),
-                        ) { Text("确认覆盖") }
-                    } else {
-                        TextButton(
-                            onClick = onExport,
-                            modifier = Modifier.testTag("settings_backup_export"),
-                            enabled = state.canChooseFile,
-                            colors = actionColors,
-                        ) { Text("导出备份") }
-                        TextButton(
-                            onClick = onImport,
-                            modifier = Modifier.testTag("settings_backup_import"),
-                            enabled = state.canChooseFile,
-                            colors = actionColors,
-                        ) { Text("导入备份") }
+                BackupStatus(state)
+            }
+        } else {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                SettingsSectionHeader("备份与恢复")
+                AmCard(shape = ContinuousRoundedRectangle(18.dp), modifier = Modifier.fillMaxWidth()) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Text("迁移音乐来源与偏好设置", style = AmTheme.typography.headline, color = colors.labelPrimary)
+                        Text(
+                            "JSON 文件包含明文密码或 API Key。请保存到私人位置，勿与他人分享。",
+                            style = AmTheme.typography.caption1,
+                            color = colors.labelSecondary,
+                        )
+                        BackupStatus(state)
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            TextButton(
+                                onClick = { model.chooseFile { exportPicker.launch("WeiloX_backup.json") } },
+                                modifier = Modifier.testTag("settings_backup_export"),
+                                enabled = state.canChooseFile,
+                            ) { Text("导出备份", color = colors.brandPrimary) }
+                            TextButton(
+                                onClick = launchImport,
+                                modifier = Modifier.testTag("settings_backup_import"),
+                                enabled = state.canChooseFile,
+                            ) { Text("导入备份", color = colors.brandPrimary) }
+                        }
                     }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun BackupStatus(state: BackupState) {
+    val status = when (state) {
+        is BackupState.Working -> state.message
+        is BackupState.Notice -> state.message
+        else -> return
+    }
+    Text(
+        status,
+        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+        style = AmTheme.typography.subhead,
+        color = if (state is BackupState.Notice && state.isError) AmTheme.colors.destructive else AmTheme.colors.labelPrimary,
+    )
+    if (state is BackupState.Working) {
+        LinearProgressIndicator(modifier = Modifier.fillMaxWidth(), color = AmTheme.colors.brandPrimary)
     }
 }
