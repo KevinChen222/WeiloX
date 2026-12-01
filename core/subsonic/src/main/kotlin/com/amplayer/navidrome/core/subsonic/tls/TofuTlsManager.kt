@@ -19,6 +19,8 @@ import java.security.KeyStore
 import java.security.MessageDigest
 import java.security.cert.CertificateException
 import java.security.cert.X509Certificate
+import java.util.Collections
+import java.util.IdentityHashMap
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
@@ -430,16 +432,32 @@ internal class TofuExceptionUnwrappingInterceptor(
 
     companion object {
         fun unwrapTofuException(throwable: Throwable): IOException? {
-            val visited = HashSet<Throwable>()
-            var current: Throwable? = throwable
-            while (current != null && visited.add(current)) {
+            // Walk both cause and suppressed graphs: OkHttp's FastFallbackExchangeFinder attaches
+            // subsequent route TLS failures (e.g. IPv4 self-signed cert after IPv6 ECONNREFUSED)
+            // as suppressed exceptions on the first IOException.
+            val visited = Collections.newSetFromMap(IdentityHashMap<Throwable, Boolean>())
+            val queue = ArrayDeque<Throwable>()
+            if (visited.add(throwable)) {
+                queue.addLast(throwable)
+            }
+            while (queue.isNotEmpty()) {
+                val current = queue.removeFirst()
                 when (current) {
                     is SelfSignedCertException -> return current
                     is CertificatePinMismatchException -> return current
                     is TofuUntrustedCertificateException -> return current.selfSignedCertException
                     is TofuPinMismatchCertificateException -> return current.mismatchException
                 }
-                current = current.cause
+                current.cause?.let { cause ->
+                    if (visited.add(cause)) {
+                        queue.addLast(cause)
+                    }
+                }
+                current.suppressed.forEach { suppressed ->
+                    if (visited.add(suppressed)) {
+                        queue.addLast(suppressed)
+                    }
+                }
             }
             return null
         }

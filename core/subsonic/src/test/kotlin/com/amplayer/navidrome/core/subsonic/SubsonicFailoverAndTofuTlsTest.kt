@@ -8,9 +8,13 @@ import com.amplayer.navidrome.core.subsonic.storage.DataStoreServerRepository
 import com.amplayer.navidrome.core.subsonic.tls.CertificateFingerprint
 import com.amplayer.navidrome.core.subsonic.tls.SharedOkHttpClientFactory
 import com.amplayer.navidrome.core.subsonic.tls.TofuCertificateRegistry
+import com.amplayer.navidrome.core.subsonic.tls.TofuExceptionUnwrappingInterceptor
+import com.amplayer.navidrome.core.subsonic.tls.TofuPinMismatchCertificateException
+import com.amplayer.navidrome.core.subsonic.tls.TofuUntrustedCertificateException
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
+import okhttp3.Dns
 import okhttp3.Request
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -18,12 +22,15 @@ import okhttp3.tls.HandshakeCertificates
 import okhttp3.tls.HeldCertificate
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import java.net.ConnectException
 import java.net.InetAddress
 import java.net.ServerSocket
+import javax.net.ssl.SSLHandshakeException
 
 class SubsonicFailoverAndTofuTlsTest {
 
@@ -278,6 +285,78 @@ class SubsonicFailoverAndTofuTlsTest {
             }
             assertTrue("Async eviction must run on background dispatcher thread", evictionThreadNames.isNotEmpty())
             assertTrue(evictionThreadNames.all { it != callerThreadName })
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun `unwraps TOFU certificate exceptions buried inside suppressed dual-stack fallback failures`() {
+        val selfSigned = SelfSignedCertException(
+            sha256Fingerprint = "AA:BB",
+            subject = "CN=nas.local",
+            issuer = "CN=nas.local",
+            cause = IllegalStateException("untrusted"),
+        )
+        val suppressedUntrusted = SSLHandshakeException("untrusted").apply {
+            initCause(TofuUntrustedCertificateException(selfSigned))
+        }
+        val connectFailure = ConnectException("Connection refused to ::1").apply {
+            addSuppressed(suppressedUntrusted)
+        }
+        assertSame(selfSigned, TofuExceptionUnwrappingInterceptor.unwrapTofuException(connectFailure))
+
+        val pinMismatch = CertificatePinMismatchException(
+            expectedSha256Fingerprint = "AA:BB",
+            actualSha256Fingerprint = "CC:DD",
+            subject = "CN=nas-rotated.local",
+        )
+        val suppressedMismatch = SSLHandshakeException("pin mismatch").apply {
+            initCause(TofuPinMismatchCertificateException(pinMismatch))
+        }
+        val connectFailure2 = ConnectException("Connection refused to ::1").apply {
+            addSuppressed(suppressedMismatch)
+        }
+        assertSame(pinMismatch, TofuExceptionUnwrappingInterceptor.unwrapTofuException(connectFailure2))
+
+        val cert = HeldCertificate.Builder()
+            .commonName("dual-stack-nas.local")
+            .addSubjectAlternativeName("dual-stack-nas.local")
+            .addSubjectAlternativeName("127.0.0.1")
+            .build()
+        val expectedFingerprint = CertificateFingerprint.sha256ColonHex(cert.certificate)
+        val server = MockWebServer()
+        server.useHttps(
+            HandshakeCertificates.Builder().heldCertificate(cert).build().sslSocketFactory(),
+            false,
+        )
+        server.start(InetAddress.getByAddress(byteArrayOf(127, 0, 0, 1)), 0)
+        try {
+            val registry = TofuCertificateRegistry()
+            val dualStackClient = SharedOkHttpClientFactory.create(registry, TEST_APP_VERSION_NAME)
+                .newBuilder()
+                .dns(
+                    Dns {
+                        listOf(
+                            InetAddress.getByAddress(byteArrayOf(127, 0, 0, 2)),
+                            InetAddress.getByAddress(byteArrayOf(127, 0, 0, 1)),
+                        )
+                    },
+                )
+                .build()
+            val result = runCatching {
+                dualStackClient.newCall(
+                    Request.Builder()
+                        .url("https://dual-stack-nas.local:${server.port}/rest/ping")
+                        .build(),
+                ).execute().close()
+            }
+            val certEx = result.exceptionOrNull() as? SelfSignedCertException
+            assertNotNull(
+                "Expected SelfSignedCertException across multi-address fallback, got ${result.exceptionOrNull()}",
+                certEx,
+            )
+            assertEquals(expectedFingerprint, certEx!!.sha256Fingerprint)
         } finally {
             server.shutdown()
         }
