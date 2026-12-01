@@ -33,6 +33,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -63,6 +64,7 @@ import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.subsonic.ServerDraft
 import com.amplayer.navidrome.debug.DebugEventRecorder
 import com.amplayer.navidrome.local.LocalFolderLibraryManager
+import com.amplayer.navidrome.ui.settings.rememberSettingsBackupSection
 import com.kyant.capsule.ContinuousRoundedRectangle
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
@@ -93,6 +95,7 @@ fun OnboardingServerScreen(
     val cardShape = ContinuousRoundedRectangle(20.dp)
     val buttonShape = ContinuousRoundedRectangle(14.dp)
 
+    val importBackup = rememberSettingsBackupSection(onboarding = true)
     val localFolderLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocumentTree(),
     ) { treeUri ->
@@ -111,7 +114,7 @@ fun OnboardingServerScreen(
     var primaryUrl by rememberSaveable { mutableStateOf("") }
     var fallbackUrl by rememberSaveable { mutableStateOf("") }
     var username by rememberSaveable { mutableStateOf("") }
-    var secret by rememberSaveable { mutableStateOf("") }
+    var secret by remember { mutableStateOf("") }
     var authMode by rememberSaveable { mutableStateOf(AuthMode.SUBSONIC_TOKEN_SALT) }
     var allowInsecureHttp by rememberSaveable { mutableStateOf(false) }
 
@@ -217,12 +220,33 @@ fun OnboardingServerScreen(
                     textAlign = TextAlign.Center,
                 )
                 Text(
-                    text = "连接 Navidrome 或 OpenSubsonic 服务器，或选择本地文件夹开始听歌。",
+                    text = "连接音乐服务器、选择本地文件夹，或从备份恢复。",
                     style = AmTheme.typography.subhead,
                     color = colors.labelSecondary,
                     textAlign = TextAlign.Center,
                     modifier = Modifier.padding(horizontal = 12.dp),
                 )
+            }
+        }
+
+        item(key = "onboarding_local_folder") {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                AmCard(
+                    modifier = Modifier.weight(1f).testTag("onboarding_local_folder_button"),
+                    shape = cardShape,
+                    onClick = { localFolderLauncher.launch(null) },
+                ) {
+                    Text(
+                        "本地音乐模式",
+                        style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.SemiBold),
+                        color = colors.brandPrimary,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 16.dp),
+                    )
+                }
+                Box(modifier = Modifier.weight(1f)) { importBackup() }
             }
         }
 
@@ -359,6 +383,7 @@ fun OnboardingServerScreen(
                     },
                     singleLine = true,
                     shape = AmShapes.SearchField,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                     visualTransformation = PasswordVisualTransformation(),
                     modifier = Modifier
                         .fillMaxWidth()
@@ -467,44 +492,6 @@ fun OnboardingServerScreen(
                             color = Color.White,
                         )
                     }
-                }
-            }
-        }
-
-        item(key = "onboarding_local_folder") {
-            AmCard(
-                shape = cardShape,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("onboarding_local_folder_button")
-                        .clickable { localFolderLauncher.launch(null) }
-                        .padding(horizontal = 18.dp, vertical = 14.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Column(
-                        modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(2.dp),
-                    ) {
-                        Text(
-                            text = "本地音乐模式",
-                            style = AmTheme.typography.headline,
-                            color = colors.labelPrimary,
-                        )
-                        Text(
-                            text = "直接选择并监听设备中的音乐文件夹",
-                            style = AmTheme.typography.caption1,
-                            color = colors.labelSecondary,
-                        )
-                    }
-                    Text(
-                        text = "选择文件夹 ›",
-                        style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.SemiBold),
-                        color = colors.brandPrimary,
-                    )
                 }
             }
         }

@@ -1,14 +1,70 @@
 package com.amplayer.navidrome.backup
 
+import com.amplayer.navidrome.core.model.AuthMode
+import com.amplayer.navidrome.core.model.OpenSubsonicCapabilities
+import com.amplayer.navidrome.core.model.ServerConfig
+import com.amplayer.navidrome.core.model.ServerId
+import com.amplayer.navidrome.core.model.ServerKind
+import com.amplayer.navidrome.core.subsonic.ServerBackupEntry
+import com.amplayer.navidrome.core.subsonic.ServerDraft
+import com.amplayer.navidrome.core.subsonic.ServerRepository
+import java.io.ByteArrayInputStream
+import kotlinx.collections.immutable.ImmutableList
+import kotlinx.collections.immutable.persistentListOf
+import kotlinx.collections.immutable.persistentMapOf
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class BackupManagerTest {
 
     @Test
-    fun roundTripPreservesNonSensitiveSettingsAndServerProfiles() {
-        val original = AmPlayerBackupPayload(
+    fun roundTripPreservesSettingsAndCompleteServerProfiles() = runBlocking {
+        val password = "<password>"
+        val apiKey = "<api-key>"
+        val remote = ServerConfig(
+            id = ServerId("password-server"),
+            name = "Home NAS",
+            primaryUrl = "http://music.example.com:4533/navidrome",
+            fallbackUrl = "https://music.example.com/navidrome",
+            username = "listener",
+            authMode = AuthMode.SUBSONIC_TOKEN_SALT,
+            allowInsecureHttp = true,
+            pinnedCertSha256 = List(32) { "AB" }.joinToString(":"),
+            musicFolderId = "folder-42",
+            capabilities = OpenSubsonicCapabilities(
+                isOpenSubsonic = true,
+                serverType = "navidrome",
+                serverVersion = "0.64.2",
+                apiVersion = "1.16.2",
+                formPostVersion = 1,
+                transcodeOffsetVersion = 1,
+                songLyricsVersion = 2,
+                apiKeyAuthenticationVersion = 1,
+                supportedExtensions = persistentMapOf("formPost" to persistentListOf(1, 2)),
+            ),
+        )
+        val entries = listOf(
+            ServerBackupEntry(remote, password),
+            ServerBackupEntry(
+                remote.copy(id = ServerId("key-server"), authMode = AuthMode.OPEN_SUBSONIC_API_KEY, isActive = true),
+                apiKey,
+            ),
+            ServerBackupEntry(
+                ServerConfig(
+                    id = ServerId("local:library"),
+                    name = "Device music",
+                    primaryUrl = "local-folders-v1:[{\"uri\":\"content://test/tree/music\",\"displayName\":\"Music\"}]",
+                    username = "本地音乐",
+                    kind = ServerKind.LOCAL_FOLDER,
+                ),
+                null,
+            ),
+        )
+        val settings = AmPlayerBackupPayload(
             exportedAtEpochMs = 1_735_000_000_000L,
             themeModeName = "OLED_BLACK",
             glassTierName = "ULTRA_LIQUID_GLASS",
@@ -21,21 +77,22 @@ class BackupManagerTest {
             lyricsShowRomanization = true,
             lyricsEnableLrcLib = true,
             lyricsEnableAmllTtmlDb = false,
-            servers = listOf(
-                BackupServerProfile(
-                    name = "Home NAS",
-                    primaryUrl = "https://nas.local:4533",
-                    username = "listener",
-                    authModeName = "SUBSONIC_TOKEN_SALT",
-                ),
-            ),
         )
 
+        val original = BackupManager.withServers(settings, TestServerRepository(entries))
         val encoded = BackupManager.encode(original)
         val decoded = BackupManager.decode(encoded).getOrThrow()
         assertEquals(original, decoded)
-        assertTrue(!encoded.contains("password", ignoreCase = true))
-        assertTrue(!encoded.contains("secret", ignoreCase = true))
+        assertEquals(settings, decoded.copy(servers = emptyList()))
+        assertEquals(2, decoded.schemaVersion)
+        assertTrue(encoded.contains(password))
+        assertTrue(encoded.contains(apiKey))
+        assertFalse(decoded.toString().contains(password))
+        assertFalse(decoded.toString().contains(apiKey))
+
+        val target = TestServerRepository()
+        BackupManager.restoreServers(decoded, target)
+        assertEquals(entries, target.restored)
     }
 
     @Test
@@ -45,7 +102,7 @@ class BackupManagerTest {
     }
 
     @Test
-    fun legacyBackupWithRemovedCoverBlurKeysDecodesCleanly() {
+    fun legacyBackupAppliesNoServerChangesWithOrWithoutExplicitVersion() = runBlocking {
         val legacyJson = """
             {
               "schemaVersion": 1,
@@ -54,11 +111,143 @@ class BackupManagerTest {
               "glassTierName": "ULTRA_LIQUID_GLASS",
               "backdropStyleName": "COVER_BLUR",
               "albumBackdropBlurEnabled": true,
-              "albumBackdropBlurRadiusDp": 36.0
+              "albumBackdropBlurRadiusDp": 36.0,
+              "servers": [{
+                "name": "Home NAS",
+                "primaryUrl": "https://music.example.com",
+                "username": "listener",
+                "authModeName": "SUBSONIC_TOKEN_SALT"
+              }]
             }
         """.trimIndent()
-        val decoded = BackupManager.decode(legacyJson).getOrThrow()
-        assertEquals("LIGHT", decoded.themeModeName)
-        assertEquals("ULTRA_LIQUID_GLASS", decoded.glassTierName)
+        val target = TestServerRepository()
+        for (json in listOf(legacyJson, legacyJson.replace("\"schemaVersion\": 1,", ""))) {
+            val decoded = BackupManager.decode(json).getOrThrow()
+            assertEquals(1, decoded.schemaVersion)
+            assertEquals("LIGHT", decoded.themeModeName)
+            assertEquals("ULTRA_LIQUID_GLASS", decoded.glassTierName)
+            assertEquals("Home NAS", decoded.servers.single().name)
+            BackupManager.restoreServers(decoded, target)
+        }
+        BackupManager.restoreServers(AmPlayerBackupPayload(), target)
+        assertEquals(0, target.restoreCalls)
+    }
+
+    @Test
+    fun versionTwoRejectsAnIncompleteProfileBeforeCallingTheRepository() = runBlocking {
+        val profile = BackupServerProfile(
+            name = "Home NAS",
+            primaryUrl = "https://music.example.com",
+            username = "listener",
+            authModeName = AuthMode.SUBSONIC_TOKEN_SALT.name,
+            credential = "<password>",
+        )
+        val payload = AmPlayerBackupPayload(servers = listOf(profile.copy(id = "complete"), profile))
+        val target = TestServerRepository()
+
+        assertTrue(runCatching { BackupManager.restoreServers(payload, target) }.isFailure)
+        assertEquals(0, target.restoreCalls)
+    }
+
+    @Test
+    fun unrelatedJsonCannotOverwriteSettingsWithDefaults() {
+        val unrelated = listOf(
+            "{}",
+            """{"title":"unrelated"}""",
+            """{"schemaVersion":1,"title":"unrelated"}""",
+            """{"schemaVersion":2,"servers":[]}""",
+            """{"themeModeName":"LIGHT"}""",
+            """{"exportedAtEpochMs":1,"title":"unrelated"}""",
+        )
+        unrelated.forEach { assertTrue(BackupManager.decode(it).isFailure) }
+    }
+
+    @Test
+    fun readRejectsInvalidServersBeforeProducingAConfirmationPayload() {
+        val profile = BackupServerProfile(
+            name = "Home NAS",
+            primaryUrl = "https://music.example.com",
+            username = "listener",
+            authModeName = AuthMode.SUBSONIC_TOKEN_SALT.name,
+            id = "server",
+            isActive = true,
+            credential = "<password>",
+        )
+        val invalid = listOf(
+            listOf(profile.copy(id = null)),
+            listOf(profile.copy(name = "")),
+            listOf(profile.copy(authModeName = "unsupported")),
+            listOf(profile.copy(kindName = "unsupported")),
+            listOf(profile.copy(credential = null)),
+            listOf(profile.copy(credential = " ")),
+            listOf(profile.copy(isActive = false)),
+            listOf(profile, profile.copy(id = "other")),
+            listOf(profile, profile.copy(isActive = false)),
+            listOf(profile.copy(primaryUrl = "http://music.example.com")),
+            listOf(profile.copy(fallbackUrl = "file:///tmp")),
+            listOf(profile.copy(pinnedCertSha256 = "not-a-pin")),
+            listOf(profile.copy(
+                id = "local:library",
+                kindName = "LOCAL_FOLDER",
+                credential = null,
+                primaryUrl = "local-folders-v1:[{}]",
+            )),
+        )
+        for (profiles in invalid) {
+            val encoded = BackupManager.encode(AmPlayerBackupPayload(servers = profiles))
+            assertTrue(BackupManager.readFromStream(encoded.byteInputStream()).isFailure)
+        }
+    }
+
+    @Test
+    fun boundedInputAcceptsTheLimitAndClosesAfterReadingOnlyOneExtraByte() {
+        val payload = AmPlayerBackupPayload()
+        val doc = BackupManager.encode(payload)
+        val atLimit = doc.padEnd(BackupManager.MAX_BACKUP_BYTES).toByteArray()
+        assertEquals(payload, BackupManager.readFromStream(atLimit.inputStream()).getOrThrow())
+
+        val oversized = object : ByteArrayInputStream(atLimit + ByteArray(10)) {
+            var closed = false
+            val bytesRead: Int get() = pos
+            override fun close() {
+                closed = true
+            }
+        }
+        assertTrue(BackupManager.readFromStream(oversized).isFailure)
+        assertEquals(BackupManager.MAX_BACKUP_BYTES + 1, oversized.bytesRead)
+        assertTrue(oversized.closed)
+    }
+
+    @Test
+    fun malformedBackupDoesNotIncludeTheDocumentInItsError() {
+        val invalid = """{"schemaVersion":2,"themeModeName":"LIGHT","servers":[{"credential":"<credential>"}]}"""
+        val failure = BackupManager.decode(invalid).exceptionOrNull()
+        assertEquals("Invalid backup JSON", failure?.message)
+        assertEquals(null, failure?.cause)
+    }
+
+    private class TestServerRepository(private val entries: List<ServerBackupEntry> = emptyList()) : ServerRepository {
+        var restoreCalls = 0
+            private set
+        var restored: List<ServerBackupEntry> = emptyList()
+            private set
+
+        override suspend fun exportBackupServers() = entries
+
+        override suspend fun restoreBackupServers(entries: List<ServerBackupEntry>) {
+            restoreCalls++
+            restored = entries
+        }
+
+        override val servers: Flow<ImmutableList<ServerConfig>> get() = unused()
+        override val activeServer: Flow<ServerConfig?> get() = unused()
+        override suspend fun testAndSaveServer(draft: ServerDraft): Result<ServerConfig> = unused()
+        override suspend fun saveLocalFolderServer(name: String, folderUri: String, existingId: ServerId?): Result<ServerConfig> = unused()
+        override suspend fun setActiveServer(serverId: ServerId): Unit = unused()
+        override suspend fun deleteServer(serverId: ServerId): Unit = unused()
+        override suspend fun updateMusicFolder(serverId: ServerId, folderId: String?): Unit = unused()
+        override suspend fun getDecryptedSecret(serverId: ServerId): String? = unused()
+
+        private fun unused(): Nothing = error("Backup must use the batch repository API")
     }
 }

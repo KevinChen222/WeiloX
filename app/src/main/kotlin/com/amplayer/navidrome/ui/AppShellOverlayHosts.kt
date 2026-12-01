@@ -549,27 +549,6 @@ private fun SettingsModalHost(
                 onRefreshStorageStats = downloadsViewModel::refreshStorageStats,
             )
         },
-        onBuildBackupPayload = {
-            downloadsViewModel.buildBackupPayload(
-                themeMode = themeMode,
-                glassTier = glassTier,
-                servers = servers,
-                lyricsPrefs = lyricsPreferences,
-            )
-        },
-        onRestoreBackupPayload = { payload ->
-            downloadsViewModel.applyImportedBackup(
-                payload = payload,
-                onApplyTheme = uiSettingsViewModel::setThemeMode,
-                onApplyGlass = uiSettingsViewModel::setGlassTier,
-                onApplyLyricsPrefs = { trans, rom, lrclib, amll ->
-                    lyricsViewModel.setShowTranslation(trans)
-                    lyricsViewModel.setShowRomanization(rom)
-                    lyricsViewModel.setEnableLrcLib(lrclib)
-                    lyricsViewModel.setEnableAmllTtmlDb(amll)
-                },
-            )
-        },
         localFolders = localFolders,
         isLocalScanning = isRefreshing,
         onAddLocalFolder = { folderUri -> serverSessionViewModel.appendLocalFolder(folderUri) },

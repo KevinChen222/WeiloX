@@ -16,7 +16,6 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -25,7 +24,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
@@ -45,15 +44,16 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.amplayer.navidrome.BuildConfig
-import com.amplayer.navidrome.backup.AmPlayerBackupPayload
 import com.amplayer.navidrome.core.designsystem.components.AmCard
-import com.amplayer.navidrome.core.liquidglass.tokens.LiquidGlassTier
 import com.amplayer.navidrome.core.designsystem.components.AmHairlineDivider
+import com.amplayer.navidrome.core.designsystem.components.AmIcons
 import com.amplayer.navidrome.core.designsystem.components.AmSegmentedControl
+import com.amplayer.navidrome.core.designsystem.components.AmTintedPillButton
 import com.amplayer.navidrome.core.designsystem.theme.AmShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.designsystem.theme.AmThemeMode
 import com.amplayer.navidrome.core.designsystem.theme.tabularNumbers
+import com.amplayer.navidrome.core.liquidglass.tokens.LiquidGlassTier
 import com.amplayer.navidrome.core.lyrics.data.LyricsPreferences
 import com.amplayer.navidrome.core.model.ReplayGainMode
 import com.amplayer.navidrome.core.model.ServerConfig
@@ -61,7 +61,6 @@ import com.amplayer.navidrome.core.model.TranscodeProfile
 import com.amplayer.navidrome.core.playback.PlaybackSettings
 import com.amplayer.navidrome.data.AppUiPrefsSnapshot
 import com.amplayer.navidrome.debug.DebugEventRecorder
-import com.amplayer.navidrome.local.LocalFolderLibraryManager
 import com.amplayer.navidrome.local.LocalFolderManifestCodec
 import com.amplayer.navidrome.local.LocalFolderStats
 import com.amplayer.navidrome.ui.downloads.StorageStatsSnapshot
@@ -78,7 +77,6 @@ import com.amplayer.navidrome.ui.settings.rememberSettingsBackupSection
 import com.amplayer.navidrome.ui.settings.AppLauncherIconSelector
 import com.amplayer.navidrome.ui.settings.ColorOsKeepAliveHelper
 import com.amplayer.navidrome.ui.settings.LauncherIconSwitcher
-import com.kyant.capsule.ContinuousRoundedRectangle
 import kotlin.math.roundToInt
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
@@ -124,8 +122,6 @@ fun SettingsCenterScreen(
     onClearStreamCache: () -> Unit = {},
     onUpdateImageCacheQuotaMb: (Int) -> Unit = {},
     onClearImageCache: () -> Unit = {},
-    onBuildBackupPayload: () -> AmPlayerBackupPayload = { AmPlayerBackupPayload() },
-    onRestoreBackupPayload: (AmPlayerBackupPayload) -> Unit = {},
     localFolders: ImmutableList<LocalFolderStats> = persistentListOf(),
     isLocalScanning: Boolean = false,
     onAddLocalFolder: (folderUri: String) -> Unit = {},
@@ -143,8 +139,8 @@ fun SettingsCenterScreen(
 
     val context = LocalContext.current
     val colors = AmTheme.colors
-    val cardShape = ContinuousRoundedRectangle(18.dp)
-    val backup = rememberSettingsBackupSection(onBuildBackupPayload, onRestoreBackupPayload)
+    val cardShape = AmShapes.ContextMenu
+    val backup = rememberSettingsBackupSection()
     var confirmRemoval by rememberSaveable(activeServer?.id?.value) { mutableStateOf(false) }
     if (confirmRemoval && activeServer != null) {
         AlertDialog(
@@ -166,12 +162,11 @@ fun SettingsCenterScreen(
             .statusBarsPadding()
             .navigationBarsPadding(),
     ) {
-        // Inline iOS modal sheet top bar
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(50.dp)
-                .background(colors.surfaceCard)
+                .heightIn(min = 52.dp)
+                .background(colors.glassFallbackBar)
                 .padding(horizontal = 16.dp),
         ) {
             Text(
@@ -180,16 +175,12 @@ fun SettingsCenterScreen(
                 color = colors.labelPrimary,
                 modifier = Modifier.align(Alignment.Center),
             )
-            Text(
+            AmTintedPillButton(
                 text = "完成",
-                style = AmTheme.typography.headline,
-                color = colors.brandPrimary,
+                onClick = onBack,
                 modifier = Modifier
                     .align(Alignment.CenterEnd)
-                    .testTag("settings_done_button")
-                    .clip(AmShapes.SearchField)
-                    .clickable(onClick = onBack)
-                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                    .testTag("settings_done_button"),
             )
         }
         AmHairlineDivider()
@@ -203,67 +194,16 @@ fun SettingsCenterScreen(
             contentPadding = PaddingValues(horizontal = 20.dp, vertical = 18.dp),
             verticalArrangement = Arrangement.spacedBy(20.dp),
         ) {
-            // Account & Server Card
-            if (activeServer != null) {
-                item(key = "settings_account") {
-                    AmCard(shape = cardShape, modifier = Modifier.fillMaxWidth()) {
-                        Column(
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
-                            verticalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(44.dp)
-                                        .clip(CircleShape)
-                                        .background(colors.brandPrimary),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Text(
-                                        text = activeServer.username.take(1).uppercase(),
-                                        fontSize = 19.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = Color.White,
-                                    )
-                                }
-                                Column(
-                                    modifier = Modifier.weight(1f),
-                                    verticalArrangement = Arrangement.spacedBy(2.dp),
-                                ) {
-                                    Text(
-                                        text = activeServer.name,
-                                        style = AmTheme.typography.headline,
-                                        color = colors.labelPrimary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    Text(
-                                        text = if (activeServer.isLocalFolder) {
-                                            "本地文件夹 · ${LocalFolderLibraryManager.formatFolderSubtitle(activeServer.primaryUrl)}"
-                                        } else {
-                                            "${activeServer.username} · ${activeServer.primaryUrl}"
-                                        },
-                                        style = AmTheme.typography.caption1,
-                                        color = colors.labelSecondary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                            }
-                            AmHairlineDivider()
-                            SettingsNavigationRow(
-                                title = "管理服务器与本地音乐 ($serverCount)",
-                                titleColor = colors.brandPrimary,
-                                testTag = "settings_manage_servers",
-                                onClick = onOpenServerManager,
-                            )
-                        }
-                    }
-                }
+            item(key = "settings_account") {
+                SettingsMusicSources(
+                    activeServer = activeServer,
+                    serverCount = serverCount,
+                    onOpenServerManager = onOpenServerManager,
+                )
+            }
+            item(key = "settings_backup") { backup() }
 
+            if (activeServer != null) {
                 if (activeServer.isLocalFolder) {
                     item(key = "settings_local_folders_${activeServer.id.value}") {
                         val mergedFolders = remember(activeServer.primaryUrl, localFolders) {
@@ -510,8 +450,6 @@ fun SettingsCenterScreen(
                 }
             }
 
-            item(key = "settings_backup") { backup() }
-
             // About
             item(key = "settings_about") {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -570,6 +508,78 @@ fun SettingsCenterScreen(
                         )
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingsMusicSources(
+    activeServer: ServerConfig?,
+    serverCount: Int,
+    onOpenServerManager: () -> Unit,
+) {
+    val colors = AmTheme.colors
+    val sourceSummary = when {
+        activeServer == null -> "尚未选择音乐来源"
+        activeServer.isLocalFolder -> "本地音乐 · ${activeServer.name}"
+        else -> "当前服务器 · ${activeServer.name}"
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        SettingsSectionHeader(
+            if (serverCount > 0) "音乐来源 · 已保存 $serverCount 个" else "音乐来源",
+        )
+        AmCard(
+            shape = AmShapes.ContextMenu,
+            onClick = onOpenServerManager,
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("settings_manage_servers"),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(36.dp)
+                        .background(colors.brandContainer, AmShapes.SearchField),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = AmIcons.Library,
+                        contentDescription = null,
+                        tint = colors.brandPrimary,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Text(
+                        text = "管理服务器与本地音乐",
+                        style = AmTheme.typography.headline,
+                        color = colors.labelPrimary,
+                    )
+                    Text(
+                        text = sourceSummary,
+                        style = AmTheme.typography.caption1,
+                        color = colors.labelSecondary,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Icon(
+                    imageVector = AmIcons.ChevronRight,
+                    contentDescription = null,
+                    tint = colors.labelTertiary,
+                    modifier = Modifier.size(16.dp),
+                )
             }
         }
     }
