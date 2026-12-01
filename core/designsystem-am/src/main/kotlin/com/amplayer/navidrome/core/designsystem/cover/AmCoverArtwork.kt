@@ -15,7 +15,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.drawOutline
@@ -24,7 +24,9 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import coil3.SingletonImageLoader
 import coil3.compose.AsyncImage
+import coil3.memory.MemoryCache
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.kyant.capsule.ContinuousRoundedRectangle
 import kotlinx.coroutines.delay
@@ -34,6 +36,10 @@ import kotlinx.coroutines.delay
  * corners and a crisp 0.5dp inner hairline border drawn on top of the decoded image
  * (Light `Black 8%` / Dark `White 12%`) so pure white covers never blend into white surfaces
  * and pure black covers never melt into OLED black backgrounds.
+ *
+ * When [deferColdLoad] is `true` (e.g. during an active horizontal route push animation),
+ * memory-cached covers still render synchronously on Frame 0 while cold disk/network decodes
+ * defer until the transition settles, avoiding concurrent bitmap decode/upload frame drops.
  */
 @Composable
 fun AmCoverArtwork(
@@ -45,6 +51,7 @@ fun AmCoverArtwork(
     placeholderColor: Color = AmTheme.colors.artworkPlaceholder,
     borderColor: Color = AmTheme.colors.artworkBorder,
     enforceSquare: Boolean = true,
+    deferColdLoad: Boolean = false,
     placeholderContent: (@Composable () -> Unit)? = null,
 ) {
     val context = LocalContext.current
@@ -59,24 +66,45 @@ fun AmCoverArtwork(
         }
     }
 
-    val imageRequest = remember(context, request, retryAttempt) {
-        request?.toCoilImageRequest(context)
+    val isMemoryCached = remember(context, request) {
+        if (request == null) {
+            false
+        } else {
+            runCatching {
+                SingletonImageLoader.get(context).memoryCache
+                    ?.get(MemoryCache.Key(request.stableCacheKey)) != null
+            }.getOrDefault(false)
+        }
+    }
+    val shouldLoadImage = request != null && (!deferColdLoad || isMemoryCached)
+    val imageRequest = remember(context, request, retryAttempt, shouldLoadImage, isMemoryCached) {
+        if (!shouldLoadImage) {
+            null
+        } else {
+            request.toCoilImageRequest(
+                context = context,
+                crossfadeMillis = if (isMemoryCached) 0 else 180,
+            )
+        }
     }
 
     Box(
         modifier = (if (enforceSquare) modifier.aspectRatio(1f) else modifier)
             .clip(shape)
             .background(placeholderColor, shape)
-            .drawWithContent {
-                drawContent()
-                // Drawing a 1dp stroke centered on the clipped outline produces an exact 0.5dp
-                // inner hairline over the artwork for any G2 ContinuousRoundedRectangle/Capsule.
+            .drawWithCache {
+                // Cache the outline across draws so G2 ContinuousRoundedRectangle / CircleShape
+                // does not rebuild a Path on every frame during scrolling or page transitions.
                 val outline = shape.createOutline(size, layoutDirection, this)
-                drawOutline(
-                    outline = outline,
-                    color = borderColor,
-                    style = Stroke(width = 1.dp.toPx()),
-                )
+                val stroke = Stroke(width = 1.dp.toPx())
+                onDrawWithContent {
+                    drawContent()
+                    drawOutline(
+                        outline = outline,
+                        color = borderColor,
+                        style = stroke,
+                    )
+                }
             },
         contentAlignment = Alignment.Center,
     ) {

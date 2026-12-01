@@ -9,7 +9,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.ClipOp
@@ -30,6 +32,8 @@ import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.util.lerp as lerpFloat
+import com.amplayer.navidrome.core.jelly.JellyPhysics
 import com.amplayer.navidrome.core.liquidglass.optics.LiquidBackdrop
 import com.amplayer.navidrome.core.liquidglass.optics.LiquidBackdropEffects
 import com.amplayer.navidrome.core.liquidglass.optics.LiquidBackdropHighlight
@@ -132,6 +136,38 @@ data class LiquidMenuSurfaceColors(
 }
 
 /**
+ * Pure, C2-smooth shadow ramp math for [Modifier.liquidMenuGlassPanel] so both the surrounding
+ * backdrop elevation shadow and the downward-offset exterior shadow bloom organically during
+ * expansion and fade cleanly during collapse — eliminating any abrupt post-settle shadow flash.
+ */
+internal object LiquidMenuShadowMath {
+    const val OFFSET_SHADOW_START_PROGRESS: Float = 0.14f
+    const val OFFSET_SHADOW_END_PROGRESS: Float = 0.94f
+    const val BACKDROP_SHADOW_LAUNCH_FLOOR: Float = 0.20f
+
+    fun computeOffsetShadowWeight(
+        openProgress: Float,
+        opticsWeight: Float,
+    ): Float {
+        val safeOpen = if (openProgress.isFinite()) openProgress.coerceIn(0f, 1f) else 0f
+        val safeOptics = if (opticsWeight.isFinite()) opticsWeight.coerceIn(0f, 1f) else 0f
+        val span = (OFFSET_SHADOW_END_PROGRESS - OFFSET_SHADOW_START_PROGRESS).coerceAtLeast(1e-4f)
+        val t = ((safeOpen - OFFSET_SHADOW_START_PROGRESS) / span).coerceIn(0f, 1f)
+        return (JellyPhysics.smootherstep(t) * safeOptics).coerceIn(0f, 1f)
+    }
+
+    fun computeBackdropShadowAlpha(
+        openProgress: Float,
+        opticsWeight: Float,
+    ): Float {
+        val safeOpen = if (openProgress.isFinite()) openProgress.coerceIn(0f, 1f) else 0f
+        val safeOptics = if (opticsWeight.isFinite()) opticsWeight.coerceIn(0f, 1f) else 0f
+        val bloom = lerpFloat(BACKDROP_SHADOW_LAUNCH_FLOOR, 1f, JellyPhysics.smoothstep(safeOpen))
+        return (bloom * safeOptics).coerceIn(0f, 1f)
+    }
+}
+
+/**
  * Renders the Liquid Menu panel's localized frosted glass surface via `:core:liquidglass`
  * [Modifier.liquidBackdropSurface] at live physical dimensions:
  * - Continuous squircle (`ContinuousRoundedRectangle(cornerRadiusDp.dp)`) morphing dynamically
@@ -140,7 +176,8 @@ data class LiquidMenuSurfaceColors(
  *   vivid live artwork refraction around the curved `34.dp` perimeter while keeping white text crisp.
  * - Dynamic launch & overscroll perimeter lens refraction driven by [edgeLensBoostProvider] and
  *   [flexFrameProvider] (`* (1f + 0.30f * edgeGlowIntensity)`).
- * - Deep exterior drop shadow (`shadowRadius = 24.dp`, `shadowOffsetY = 8.dp`, `alpha = 0.48f`).
+ * - Smoothly blooming exterior drop shadow (`shadowRadius = 24.dp`, `shadowOffsetY = 8.dp`) driven
+ *   continuously by [shadowProgressProvider] with zero post-expand settle pop.
  * - Optical `LiquidBackdropHighlight` edge refraction plus an ultra-delicate (`<= 0.12f`) diagonal
  *   hairline and whisper-soft (`<= 0.07f` scaled) stretched-rim specular glint.
  */
@@ -151,12 +188,15 @@ fun Modifier.liquidMenuGlassPanel(
     edgeLensBoostProvider: () -> Float = { 1f },
     flexFrameProvider: () -> LiquidMenuFlexFrame = { LiquidMenuFlexFrame.Rest },
     isMorphingProvider: () -> Boolean = { false },
+    shadowProgressProvider: () -> Float = { 1f },
     backdrop: LiquidBackdrop? = LocalLiquidBackdrop.current,
     isDarkSurface: Boolean = LocalLiquidGlassEnvironment.current.isDark,
     ambientPalette: LiquidGlassPalette? = LocalLiquidGlassPalette.current,
     shadowRadius: Dp = 24.dp,
     shadowOffsetY: Dp = 8.dp,
 ): Modifier {
+    @Suppress("UNUSED_VARIABLE")
+    val keepCompatMorphingProvider = isMorphingProvider
     val glassTier = LocalLiquidGlassTier.current
     val tuning = LocalLiquidGlassTuning.current
     val panelOptics = tuning.optics.contextMenuPanel
@@ -180,6 +220,9 @@ fun Modifier.liquidMenuGlassPanel(
     fun readSafeOpticsWeight(): Float =
         opticsWeightProvider().let { if (it.isFinite()) it.coerceIn(0f, 1f) else 1f }
 
+    fun readSafeShadowProgress(): Float =
+        shadowProgressProvider().let { if (it.isFinite()) it.coerceIn(0f, 1f) else 1f }
+
     fun readSafeEdgeLensBoost(): Float =
         edgeLensBoostProvider().let { if (it.isFinite()) it.coerceIn(0.5f, 2.2f) else 1f }
 
@@ -193,22 +236,21 @@ fun Modifier.liquidMenuGlassPanel(
     return this
         .drawBehind {
             val weight = readSafeOpticsWeight()
-            // LiquidBackdropShadow already renders the 24dp elevation shadow during active 120Hz
-            // morph; deferring the extra downward offset shadow until settled avoids per-frame
-            // BlurMaskFilter + ClipOp.Difference rasterization across resizing menu bounds.
-            if (!isMorphingProvider() &&
-                weight > 0.01f &&
+            val offsetShadowWeight = LiquidMenuShadowMath.computeOffsetShadowWeight(
+                openProgress = readSafeShadowProgress(),
+                opticsWeight = weight,
+            )
+            if (offsetShadowWeight > 0.005f &&
                 shadowOffsetY > 0.dp &&
                 size.width > 1f &&
                 size.height > 1f
             ) {
                 drawExteriorOffsetDropShadow(
-                    shape = readSafeShape(),
                     cornerRadiusPx = readSafeCornerRadiusDp().dp.toPx(),
                     shadowRadiusPx = shadowRadius.toPx(),
                     shadowOffsetYPx = shadowOffsetY.toPx(),
                     shadowColor = colors.shadowColor,
-                    weight = weight,
+                    weight = offsetShadowWeight,
                 )
             }
         }
@@ -255,14 +297,17 @@ fun Modifier.liquidMenuGlassPanel(
                 }
             },
             shadow = {
-                val weight = readSafeOpticsWeight()
-                if (weight <= 0.01f) {
+                val shadowAlpha = LiquidMenuShadowMath.computeBackdropShadowAlpha(
+                    openProgress = readSafeShadowProgress(),
+                    opticsWeight = readSafeOpticsWeight(),
+                )
+                if (shadowAlpha <= 0.005f) {
                     null
                 } else {
                     LiquidBackdropShadow(
                         radius = shadowRadius,
                         color = colors.shadowColor,
-                        alpha = weight,
+                        alpha = shadowAlpha,
                     )
                 }
             },
@@ -324,7 +369,6 @@ fun Modifier.liquidMenuGlassPanel(
  * takes the GPU analytical RRect blur fast path rather than CPU alpha-mask rasterization.
  */
 private fun DrawScope.drawExteriorOffsetDropShadow(
-    shape: Shape,
     cornerRadiusPx: Float,
     shadowRadiusPx: Float,
     shadowOffsetYPx: Float,
@@ -335,12 +379,19 @@ private fun DrawScope.drawExteriorOffsetDropShadow(
     val effectiveAlpha = (shadowColor.alpha * 0.42f * weight).coerceIn(0f, 0.48f)
     if (effectiveAlpha <= 0.004f) return
 
-    val outline = shape.createOutline(size, layoutDirection, this)
+    val safeRadius = cornerRadiusPx.coerceIn(0f, size.minDimension * 0.5f)
     val path = (ReusableOffsetShadowPath.get() ?: Path()).apply {
         rewind()
-        addOutline(outline)
+        addRoundRect(
+            RoundRect(
+                left = 0f,
+                top = 0f,
+                right = size.width,
+                bottom = size.height,
+                cornerRadius = CornerRadius(safeRadius, safeRadius),
+            ),
+        )
     }
-    val safeRadius = cornerRadiusPx.coerceIn(0f, size.minDimension * 0.5f)
 
     clipPath(path, clipOp = ClipOp.Difference) {
         drawIntoCanvas { canvas ->

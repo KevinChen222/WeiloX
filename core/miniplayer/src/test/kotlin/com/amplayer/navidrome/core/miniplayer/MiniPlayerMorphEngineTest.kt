@@ -827,4 +827,69 @@ class MiniPlayerMorphEngineTest {
             ),
         )
     }
+
+    @Test
+    fun `collapse rebound scales proportionally with swipe force and has zero dead-zone pause across zero`() {
+        // Immediate continuous cushion right past p = 0 (no delayed post-stop pop from dead zone)
+        val tinyBreachFrame = MiniPlayerMorphEngine.computeFrame(
+            rawProgress = -0.008f,
+            direction = MiniPlayerMorphDirection.COLLAPSING,
+            miniContainerRect = miniContainer,
+            miniArtworkRect = miniArtwork,
+            fullContainerRect = fullRect,
+            targetArtworkRect = heroArtwork,
+            miniCornerRadiusPx = 68f,
+            screenCornerRadiusPx = 96f,
+            targetArtworkScale = 1f,
+            targetArtworkCornerDp = 12f,
+            densityPxPerDp = density,
+            isDragging = false,
+        )
+        assertTrue(
+            "Collapse cushion must flow immediately across p=0 with zero dead-zone pause",
+            tinyBreachFrame.containerRect.bottom > miniContainer.bottom + 0.5f &&
+                tinyBreachFrame.artworkRect.center.y > miniArtwork.center.y + 0.5f,
+        )
+
+        val tapProfiles = MiniPlayerMorphEngine.selectCollapseProfiles(
+            startProgress = 1f,
+            initialVerticalVelocity = 0f,
+        )
+        val mediumSwipeProfiles = MiniPlayerMorphEngine.selectCollapseProfiles(
+            startProgress = 0.85f,
+            initialVerticalVelocity = -2.2f,
+        )
+        val fastSwipeProfiles = MiniPlayerMorphEngine.selectCollapseProfiles(
+            startProgress = 0.85f,
+            initialVerticalVelocity = -4.8f,
+        )
+        assertTrue(
+            "Faster downward swipe must use lower damping for stronger rebound (${tapProfiles.vertical.dampingRatio} > ${mediumSwipeProfiles.vertical.dampingRatio} > ${fastSwipeProfiles.vertical.dampingRatio})",
+            tapProfiles.vertical.dampingRatio > mediumSwipeProfiles.vertical.dampingRatio &&
+                mediumSwipeProfiles.vertical.dampingRatio > fastSwipeProfiles.vertical.dampingRatio,
+        )
+
+        val tapTraj = AmJellyPhysics.simulateSpringTrajectory(
+            start = 1f,
+            target = 0f,
+            profile = tapProfiles.vertical,
+            initialVelocity = 0f,
+            durationSeconds = 0.85f,
+            fps = 120,
+        )
+        val fastTraj = AmJellyPhysics.simulateSpringTrajectory(
+            start = 0.85f,
+            target = 0f,
+            profile = fastSwipeProfiles.vertical,
+            initialVelocity = -4.8f,
+            durationSeconds = 0.85f,
+            fps = 120,
+        )
+        val tapPeakBreach = -(tapTraj.minOrNull() ?: 0f)
+        val fastPeakBreach = -(fastTraj.minOrNull() ?: 0f)
+        assertTrue(
+            "Fast swipe peak breach ($fastPeakBreach) must be substantially stronger than gentle tap ($tapPeakBreach)",
+            fastPeakBreach > tapPeakBreach * 3.0f,
+        )
+    }
 }

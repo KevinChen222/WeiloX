@@ -247,24 +247,29 @@ object JellyPhysics {
         val b = lowerBreach.coerceIn(0f, MAX_SPRING_BREACH)
         if (b <= 0.0001f) return JellyDeformation()
         return JellyDeformation(
-            translationYDp = b * 36f,
-            scaleX = 1f + b * 0.08f,
-            scaleY = 1f - b * 0.10f,
+            translationYDp = b * 48f,
+            scaleX = 1f + b * 0.28f,
+            scaleY = (1f - b * 0.44f).coerceAtLeast(0.84f),
         )
     }
 
     /**
-     * Evaluates a gentle sympathy cushion for adjacent chrome (e.g. bottom tab bar) when a
-     * sibling surface lands with [lowerBreach].
+     * Evaluates a volume-preserving sympathy compression for adjacent chrome (e.g. bottom tab bar
+     * and search button) when a sibling surface lands above it with [lowerBreach].
+     *
+     * Scales proportionally with [lowerBreach] (which reflects collapse momentum) while remaining
+     * physically subordinate to [computeCollapseBoundaryJelly]: gentle taps yield a whisper-soft
+     * cushion, while fast downward swipes visibly compress the dock downward and slightly outward.
+     * Pass `intensity = 0f` when the dock is minimized/collapsed.
      */
     fun computeSympathyJelly(lowerBreach: Float, intensity: Float = 1f): JellyDeformation {
         if (!lowerBreach.isFinite() || !intensity.isFinite()) return JellyDeformation()
         val b = (lowerBreach * intensity.coerceAtLeast(0f)).coerceIn(0f, MAX_SPRING_BREACH)
         if (b <= 0.0001f) return JellyDeformation()
         return JellyDeformation(
-            translationYDp = b * 18f,
-            scaleX = 1f + b * 0.032f,
-            scaleY = 1f - b * 0.048f,
+            translationYDp = b * 34f,
+            scaleX = 1f + b * 0.22f,
+            scaleY = (1f - b * 0.36f).coerceAtLeast(0.88f),
         )
     }
 

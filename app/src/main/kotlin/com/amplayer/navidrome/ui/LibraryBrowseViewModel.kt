@@ -38,10 +38,14 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
 import kotlinx.collections.immutable.ImmutableList
+import kotlinx.collections.immutable.ImmutableMap
 import kotlinx.collections.immutable.persistentListOf
+import kotlinx.collections.immutable.persistentMapOf
 import kotlinx.collections.immutable.toImmutableList
+import kotlinx.collections.immutable.toImmutableMap
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
@@ -58,6 +62,7 @@ import kotlinx.coroutines.flow.distinctUntilChangedBy
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -70,7 +75,37 @@ data class LibraryOverviewState(
     val genres: ImmutableList<Genre> = persistentListOf(),
     val starred: StarredItems = StarredItems(),
     val musicFolders: ImmutableList<MusicFolder> = persistentListOf(),
+    val sortedArtists: ImmutableList<Artist> = artists,
+    val artistLetterIndexMap: ImmutableMap<Char, Int> = persistentMapOf(),
 )
+
+internal fun buildLibraryOverviewState(
+    artists: ImmutableList<Artist>,
+    playlists: ImmutableList<Playlist>,
+    genres: ImmutableList<Genre>,
+    starred: StarredItems,
+    musicFolders: ImmutableList<MusicFolder>,
+): LibraryOverviewState {
+    val sorted = artists.sortedBy { it.name.lowercase() }.toImmutableList()
+    val letterMap = buildMap<Char, Int> {
+        sorted.forEachIndexed { index, artist ->
+            val ch = artist.name.trim().firstOrNull()?.uppercaseChar()
+            val letter = if (ch != null && ch in 'A'..'Z') ch else '#'
+            if (letter !in this) {
+                this[letter] = index
+            }
+        }
+    }.toImmutableMap()
+    return LibraryOverviewState(
+        artists = artists,
+        playlists = playlists,
+        genres = genres,
+        starred = starred,
+        musicFolders = musicFolders,
+        sortedArtists = sorted,
+        artistLetterIndexMap = letterMap,
+    )
+}
 
 @Immutable
 data class ListenNowSectionsState(
@@ -373,14 +408,14 @@ class LibraryBrowseViewModel internal constructor(
                     libraryRepository.observeStarred(serverId),
                     libraryRepository.observeMusicFolders(serverId),
                 ) { artists, playlists, genres, starred, folders ->
-                    LibraryOverviewState(
+                    buildLibraryOverviewState(
                         artists = artists,
                         playlists = playlists,
                         genres = genres,
                         starred = starred,
                         musicFolders = folders,
                     )
-                }
+                }.flowOn(Dispatchers.Default)
             }
         }
         .stateIn(

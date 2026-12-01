@@ -135,7 +135,7 @@ internal fun AppShellBrowseHost(
             .nestedScroll(browseNestedScrollConnection)
             .liquidGlassSource(
                 backdrop = liquidBackdrop,
-                enabled = !playerSheetState.isSettledExpanded,
+                enabled = !playerSheetState.isExpandBackdropOccluded,
             )
             .background(AmTheme.colors.bgCanvas),
     ) {
@@ -660,14 +660,42 @@ private fun LibrarySubRouteHost(
     onOpenAlbumWithZoom: (Album, AlbumZoomAnchor) -> Unit,
     onGoToArtists: (ServerId, ImmutableList<ArtistRef>) -> Unit,
 ) {
-    val selectedGenre by libraryBrowseViewModel.selectedGenre.collectAsStateWithLifecycle()
     val libraryOverview by libraryBrowseViewModel.libraryOverview.collectAsStateWithLifecycle()
-    val selectedAlbumListType by libraryBrowseViewModel.selectedAlbumListType.collectAsStateWithLifecycle()
-    val selectedAlbumSortOrder by libraryBrowseViewModel.selectedAlbumSortOrder.collectAsStateWithLifecycle()
-    val pagedGenreAlbums = libraryBrowseViewModel.pagedGenreAlbums.collectAsLazyPagingItems()
-    val trackIndicator by libraryBrowseViewModel.activeTrackIndicator.collectAsStateWithLifecycle()
-    val localFolders by serverSessionViewModel.activeLocalFolders.collectAsStateWithLifecycle()
-    val isRefreshing by libraryBrowseViewModel.isRefreshing.collectAsStateWithLifecycle()
+    val selectedGenre = if (subPage == LibrarySubPage.GENRE_ALBUMS) {
+        libraryBrowseViewModel.selectedGenre.collectAsStateWithLifecycle().value
+    } else {
+        null
+    }
+    val selectedAlbumListType = if (subPage == LibrarySubPage.ALL_ALBUMS) {
+        libraryBrowseViewModel.selectedAlbumListType.collectAsStateWithLifecycle().value
+    } else {
+        com.amplayer.navidrome.core.subsonic.model.AlbumListType.NEWEST
+    }
+    val selectedAlbumSortOrder = if (subPage == LibrarySubPage.ALL_ALBUMS) {
+        libraryBrowseViewModel.selectedAlbumSortOrder.collectAsStateWithLifecycle().value
+    } else {
+        null
+    }
+    val pagedGenreAlbums = if (subPage == LibrarySubPage.GENRE_ALBUMS) {
+        libraryBrowseViewModel.pagedGenreAlbums.collectAsLazyPagingItems()
+    } else {
+        null
+    }
+    val trackIndicator = if (subPage == LibrarySubPage.STARRED) {
+        libraryBrowseViewModel.activeTrackIndicator.collectAsStateWithLifecycle().value
+    } else {
+        ActiveTrackIndicator()
+    }
+    val localFolders = if (subPage == LibrarySubPage.MUSIC_FOLDERS) {
+        serverSessionViewModel.activeLocalFolders.collectAsStateWithLifecycle().value
+    } else {
+        kotlinx.collections.immutable.persistentListOf()
+    }
+    val isRefreshing = if (subPage == LibrarySubPage.MUSIC_FOLDERS) {
+        libraryBrowseViewModel.isRefreshing.collectAsStateWithLifecycle().value
+    } else {
+        false
+    }
 
     LibrarySubPageScreen(
         subPage = subPage,

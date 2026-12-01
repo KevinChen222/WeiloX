@@ -149,10 +149,16 @@ internal object LiquidMenuTapPolicy {
         val tappedAnchor = isPointInsideRect(downInRoot, anchorBoundsInRoot) &&
             isPointInsideRect(upInRoot, anchorBoundsInRoot)
 
+        // Reserve the small original trigger button rect strictly for tap-to-dismiss even when
+        // the menu opens flush over its trigger (e.g. Now Playing `...` overlapping the right edge
+        // of "分享歌词"), so re-tapping the same button position cleanly closes the menu without
+        // accidentally firing an overlapping menu option.
+        if (tappedAnchor) {
+            return PanelQuickTapAction.DISMISS_AT_ANCHOR
+        }
+
         if (!isMenuReadyForScrub) {
-            // During early bloom launch (before rows are settled/readable), tapping the overlapping
-            // trigger rect again reverses the bloom cleanly instead of firing a blurred menu item.
-            return if (tappedAnchor) PanelQuickTapAction.DISMISS_AT_ANCHOR else PanelQuickTapAction.IGNORE
+            return PanelQuickTapAction.IGNORE
         }
 
         if (hitTargetId != null) {
@@ -163,9 +169,7 @@ internal object LiquidMenuTapPolicy {
             }
         }
 
-        // Inside the open panel, not on any enabled target (e.g. corner padding, header, divider)
-        // AND overlapping the original trigger button rect -> dismiss instead of swallowing the tap.
-        return if (tappedAnchor) PanelQuickTapAction.DISMISS_AT_ANCHOR else PanelQuickTapAction.IGNORE
+        return PanelQuickTapAction.IGNORE
     }
 }
 
@@ -857,10 +861,12 @@ fun Modifier.liquidMenuTrigger(
 
                         TriggerGestureDecision.QUICK_TAP_OPEN -> {
                             val anchorBounds = resolveAnchorBounds()
+                            val buttonBounds = coordsHolder.currentBoundsInRoot()
                             currentSession?.notifyTriggerOpening(
                                 triggerToken = triggerToken,
                                 anchorId = currentAnchorId,
                                 anchorBoundsInRoot = anchorBounds,
+                                triggerButtonBoundsInRoot = buttonBounds,
                             )
                             resolvedBloomState.freezeForOpen(
                                 autoReleaseAfterMs = TAP_BLOOM_HOLD_MS,
@@ -879,6 +885,7 @@ fun Modifier.liquidMenuTrigger(
 
                         TriggerGestureDecision.DRAG_OPEN -> {
                             val anchorBounds = resolveAnchorBounds()
+                            val buttonBounds = coordsHolder.currentBoundsInRoot()
                             val originInRoot = coordsHolder.localToRoot(downLocal)
                             val currentInRoot = coordsHolder.localToRoot(lastLocal)
                             val dragToken = Any()
@@ -889,6 +896,7 @@ fun Modifier.liquidMenuTrigger(
                                 triggerToken = triggerToken,
                                 anchorId = currentAnchorId,
                                 anchorBoundsInRoot = anchorBounds,
+                                triggerButtonBoundsInRoot = buttonBounds,
                             )
                             resolvedBloomState.freezeForOpen(autoReleaseAfterMs = 0L)
                             activeSession?.beginDrag(
@@ -1006,40 +1014,76 @@ fun Modifier.liquidMenuPanelDrag(
 
             val downRoot = currentOriginProvider() + downLocal
             val anchorBounds = currentAnchorBoundsProvider()
+            val startedInAnchor = LiquidMenuTapPolicy.isPointInsideRect(downRoot, anchorBounds)
 
-            // During early bloom launch (!currentEnabled / !isMenuReadyForScrub), intercept taps on
-            // the original anchor rect in Initial pass so rapid double-taps collapse the menu
-            // instead of firing a blurred menu item underneath.
-            if (!currentEnabled) {
-                val startedInAnchor = LiquidMenuTapPolicy.isPointInsideRect(downRoot, anchorBounds)
-                if (!startedInAnchor) return@awaitEachGesture
+            // Reserve the small original trigger button rect strictly for tap-to-dismiss in Initial
+            // pass so child row/tile `.clickable` modifiers underneath never fire on a repeat tap
+            // of the original trigger position (e.g. Now Playing `...` over "分享歌词"), while
+            // still allowing press+drag >= 6dp from that spot to scrub-select menu items seamlessly.
+            if (startedInAnchor) {
                 down.consume()
                 val touchSlop = viewConfiguration.touchSlop
+                val token = Any()
                 var maxMoved = 0f
-                var upRoot = downRoot
-                while (true) {
-                    val event = awaitPointerEvent(pass = PointerEventPass.Initial)
-                    val change = event.changes.firstOrNull { it.id == pointerId } ?: break
-                    change.consume()
-                    upRoot = currentOriginProvider() + change.position
-                    maxMoved = maxOf(maxMoved, LiquidMenuTapPolicy.rootDistance(upRoot, downRoot))
-                    if (!change.pressed) {
-                        val action = LiquidMenuTapPolicy.evaluatePanelQuickTap(
-                            downInRoot = downRoot,
-                            upInRoot = upRoot,
-                            anchorBoundsInRoot = anchorBounds,
-                            isMenuReadyForScrub = false,
-                            hitTargetId = null,
-                            commitQuickTapViaSession = false,
-                        )
-                        if (action == PanelQuickTapAction.DISMISS_AT_ANCHOR && maxMoved <= touchSlop) {
-                            currentOnDismissAtAnchor?.invoke()
+                var claimedDrag = false
+                var completed = false
+                try {
+                    while (true) {
+                        val event = awaitPointerEvent(pass = PointerEventPass.Initial)
+                        val change = event.changes.firstOrNull { it.id == pointerId } ?: break
+                        change.consume()
+                        val rootPos = currentOriginProvider() + change.position
+                        val moved = LiquidMenuTapPolicy.rootDistance(rootPos, downRoot)
+                        if (moved > maxMoved) maxMoved = moved
+
+                        if (!change.pressed) {
+                            if (claimedDrag) {
+                                session.finishDrag(token, rootPos)
+                            } else if (maxMoved <= touchSlop) {
+                                val action = LiquidMenuTapPolicy.evaluatePanelQuickTap(
+                                    downInRoot = downRoot,
+                                    upInRoot = rootPos,
+                                    anchorBoundsInRoot = anchorBounds,
+                                    isMenuReadyForScrub = session.isMenuReadyForScrub,
+                                    hitTargetId = null,
+                                    commitQuickTapViaSession = false,
+                                )
+                                if (action == PanelQuickTapAction.DISMISS_AT_ANCHOR) {
+                                    currentOnDismissAtAnchor?.invoke()
+                                }
+                            }
+                            completed = true
+                            break
                         }
-                        break
+
+                        if (!claimedDrag) {
+                            if (currentEnabled && moved >= dragHysteresisPx) {
+                                claimedDrag = true
+                                session.beginDrag(
+                                    token = token,
+                                    originInRoot = downRoot,
+                                    initialPositionInRoot = rootPos,
+                                    movedBeyondThreshold = true,
+                                    panelInitiated = true,
+                                )
+                            }
+                        } else {
+                            session.updateDrag(
+                                token = token,
+                                positionInRoot = rootPos,
+                                dragThresholdPx = dragHysteresisPx,
+                            )
+                        }
+                    }
+                } finally {
+                    if (!completed && claimedDrag) {
+                        session.cancelDrag(token)
                     }
                 }
                 return@awaitEachGesture
             }
+
+            if (!currentEnabled) return@awaitEachGesture
 
             val token = Any()
 

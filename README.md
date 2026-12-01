@@ -154,7 +154,8 @@
    - **Build variant to assemble**：选择 `release`、`debug` 或 `both`（默认 `release`）。
    - **Run all-module JVM unit tests before building APKs**：是否在打包前执行全模块 JVM 单元测试（默认勾选）。
    - **Run `:app:lintVitalRelease` when building release APKs**：是否在构建 Release 时运行关键 Lint 检查（默认不勾选）。
-4. 构建完成后，在对应运行记录页面的 **Artifacts** 区域下载 `weilox-apks-<variant>`（含各 ABI APK 与 `SHA256SUMS.txt`）。
+   - **Create/update GitHub Release with versioned release APKs only**：是否在构建 Release 时自动创建/更新对应版本 `v<versionName>` 的 GitHub Release（默认勾选，Release 中仅展示带版本号的 Release APK：`WeiloX-v<versionName>-arm64-v8a-release.apk`、`WeiloX-v<versionName>-x86_64-release.apk` 与 `SHA256SUMS.txt`）。
+4. 构建完成后，可在仓库 **Releases** 页面直接下载带版本号的 Release APK，或在运行记录的 **Artifacts** 区域下载 `weilox-v<versionName>-apks-<variant>`。
 
 ### 可选：配置自定义 Release 签名
 若未配置签名 Secrets，工作流会保留 `assembleRelease` 默认调试签名以便直接安装测试。若需使用自有正式签名证书，可在仓库 **Settings → Secrets and variables → Actions** 中添加以下 4 个 Secrets：

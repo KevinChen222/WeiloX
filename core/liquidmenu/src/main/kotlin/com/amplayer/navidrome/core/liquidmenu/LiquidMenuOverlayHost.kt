@@ -431,7 +431,9 @@ fun LiquidMenuOverlayHost(
                         },
                         enabled = visible && activeSession.isMenuReadyForScrub,
                         isVisible = visible,
-                        anchorBoundsInRootProvider = { activeAnchor.anchorBoundsInRoot },
+                        anchorBoundsInRootProvider = {
+                            activeSession.resolveDismissZoneBoundsInRoot(activeAnchor.anchorBoundsInRoot)
+                        },
                         onDismissAtAnchor = {
                             if (currentVisible) {
                                 activeSession.dismissActiveMenu(
@@ -470,6 +472,7 @@ fun LiquidMenuOverlayHost(
                         edgeLensBoostProvider = { morphFrame.edgeLensBoost },
                         flexFrameProvider = { flexFrame },
                         isMorphingProvider = { !morphFrame.isSettled },
+                        shadowProgressProvider = { morphFrame.openProgress },
                         backdrop = backdrop,
                         isDarkSurface = isDarkSurface,
                         ambientPalette = ambientPalette,

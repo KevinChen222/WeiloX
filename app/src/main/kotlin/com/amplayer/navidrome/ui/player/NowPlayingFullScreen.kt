@@ -242,6 +242,7 @@ fun NowPlayingFullScreen(
         currentIndex = playbackState.queueSnapshot.currentIndex,
         isOledMode = colors.isOled,
         isDarkTheme = colors.isDark,
+        enabled = isMorphSettled,
     )
 
     val lyricsControlsState = rememberLyricsControlsAutoHideState(initialControlsVisible = true)
@@ -612,6 +613,8 @@ fun NowPlayingFullScreen(
 
     val glassPalette = remember(ambient.palette) { ambient.palette.toLiquidGlassPalette() }
     val isMenuBackdropActive = contextMenu?.isOverlayActive == true || showGoToSheet
+    val isInternalBackdropNeeded = isMorphSettled &&
+        (subView != NowPlayingSubView.CONTROLS || isWideLayout || playbackState.errorMessage != null)
     CompositionLocalProvider(LocalLiquidGlassPalette provides glassPalette) {
     Box(
         modifier = modifier
@@ -634,7 +637,10 @@ fun NowPlayingFullScreen(
             artworkBitmap = ambient.bitmap,
             modifier = Modifier
                 .fillMaxSize()
-                .liquidGlassSource(activeNowPlayingBackdrop)
+                .liquidGlassSource(
+                    backdrop = activeNowPlayingBackdrop,
+                    enabled = isInternalBackdropNeeded,
+                )
                 .testTag("fluid_artwork_background"),
         )
 

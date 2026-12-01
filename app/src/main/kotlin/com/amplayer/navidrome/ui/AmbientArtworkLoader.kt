@@ -218,10 +218,12 @@ fun rememberAmbientArtwork(
                         palette = extracted,
                         isDarkTheme = effectiveDark,
                         isOledMode = isOledMode,
+                        hasArtworkBitmap = true,
                     )
                     FluidArtworkProcessor.prewarmTexture(
                         cacheKey = textureKey,
                         palette = extracted,
+                        artworkBitmap = loaded,
                     )
                 }
                 extracted
@@ -239,16 +241,19 @@ fun rememberAmbientArtwork(
     // bitmap/palette resolves or Light/Dark/OLED theme changes (BEFORE the user expands MiniPlayer).
     if (prewarmFluidTexture) {
         LaunchedEffect(resolvedState, effectiveDark, isOledMode) {
+            val bmp = resolvedState.bitmap?.bitmap?.takeIf { !it.isRecycled }
             val textureKey = FluidArtworkProcessor.buildTextureCacheKey(
                 palette = resolvedState.palette,
                 isDarkTheme = effectiveDark,
                 isOledMode = isOledMode,
+                hasArtworkBitmap = bmp != null,
             )
             if (FluidArtworkProcessor.getCachedTexture(textureKey) == null) {
                 withContext(Dispatchers.Default) {
                     FluidArtworkProcessor.prewarmTexture(
                         cacheKey = textureKey,
                         palette = resolvedState.palette,
+                        artworkBitmap = bmp,
                     )
                 }
             }
@@ -290,6 +295,7 @@ fun PrewarmQueueArtwork(
     currentIndex: Int,
     isOledMode: Boolean = AmTheme.colors.isOled,
     isDarkTheme: Boolean = AmTheme.colors.isDark,
+    enabled: Boolean = true,
 ) {
     val context = LocalContext.current
     val effectiveDark = isDarkTheme || isOledMode
@@ -300,8 +306,8 @@ fun PrewarmQueueArtwork(
         neighbors.joinToString(separator = "|") { "${it.serverId.value}:${it.coverArtId}" }
     }
 
-    LaunchedEffect(neighborSignature, effectiveDark, isOledMode) {
-        if (neighbors.isEmpty()) return@LaunchedEffect
+    LaunchedEffect(enabled, neighborSignature, effectiveDark, isOledMode) {
+        if (!enabled || neighbors.isEmpty()) return@LaunchedEffect
         val imageLoader = SingletonImageLoader.get(context)
         for (song in neighbors) {
             val coverArtId = song.coverArtId?.takeIf { it.isNotBlank() } ?: continue
@@ -332,12 +338,14 @@ fun PrewarmQueueArtwork(
                     palette = palette,
                     isDarkTheme = effectiveDark,
                     isOledMode = isOledMode,
+                    hasArtworkBitmap = true,
                 )
                 if (FluidArtworkProcessor.getCachedTexture(textureKey) == null) {
                     withContext(Dispatchers.Default) {
                         FluidArtworkProcessor.prewarmTexture(
                             cacheKey = textureKey,
                             palette = palette,
+                            artworkBitmap = ambientBmp,
                         )
                     }
                 }

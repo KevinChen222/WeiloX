@@ -530,11 +530,29 @@ fun shouldCancelMinimizedHold(
 }
 
 /**
- * Subtle sympathetic landing cushion for the bottom tab bar when the Now Playing sheet collapses
- * into the MiniPlayer (`rawSheetProgress < 0f`).
+ * Force-proportional sympathetic landing squeeze for the bottom dock & search button when the
+ * Now Playing sheet collapses onto the MiniPlayer (`rawSheetProgress < 0f`).
+ *
+ * When the dock is minimized/collapsed (`isDockMinimized == true` or `compactBlend >= 0.999f`),
+ * the MiniPlayer sits inline between the side circles rather than above the dock, so the squeeze
+ * attenuates smoothly to identity (`translationYDp = 0f, scaleX = 1f, scaleY = 1f`).
  */
-fun computeTabBarSympathyCushion(rawSheetProgress: Float): MiniPlayerLandingRebound =
-    AmSheetReboundPhysics.computeDockSympathyRebound(rawSheetProgress)
+fun computeTabBarSympathyCushion(
+    rawSheetProgress: Float,
+    isDockMinimized: Boolean = false,
+    compactBlend: Float = if (isDockMinimized) 1f else 0f,
+): MiniPlayerLandingRebound {
+    val clampedCompact = if (compactBlend.isFinite()) compactBlend.coerceIn(0f, 1f) else 1f
+    val intensity = (1f - clampedCompact).coerceIn(0f, 1f)
+    if (intensity <= 0.001f) return MiniPlayerLandingRebound()
+    val bounce = AmSheetReboundPhysics.decomposeOvershoot(rawSheetProgress).collapseBounce
+    val j = AmJellyPhysics.computeSympathyJelly(bounce, intensity = intensity)
+    return MiniPlayerLandingRebound(
+        translationYDp = j.translationYDp,
+        scaleX = j.scaleX,
+        scaleY = j.scaleY,
+    )
+}
 
 /**
  * Computes exact bottom clearance padding for [LocalAmBottomChromePadding].

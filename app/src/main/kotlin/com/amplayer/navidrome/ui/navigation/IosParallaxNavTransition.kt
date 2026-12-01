@@ -275,9 +275,13 @@ fun <T> IosParallaxNavHost(
         animatedVersion = currentVersion
         if (start < 0.999f) {
             if (shouldDeferFirstFrameForPush(mode = navState.mode, startProgress = start)) {
-                // Let the incoming route complete its initial composition and measure pass
-                // offscreen on frame 0 before starting the spring clock, eliminating frame-0 jump.
+                // Let the incoming route complete its initial composition, lazy-item measure, and
+                // Frame-0 GPU display-list commit offscreen before starting the spring clock so
+                // heavy list pushes (e.g. Library -> Artists) never drop their opening frames.
                 withFrameNanos { }
+                if (navState.mode == NavTransitionMode.PUSH) {
+                    withFrameNanos { }
+                }
             }
             val spec = when (navState.mode) {
                 NavTransitionMode.ROOT_FADE -> tween<Float>(

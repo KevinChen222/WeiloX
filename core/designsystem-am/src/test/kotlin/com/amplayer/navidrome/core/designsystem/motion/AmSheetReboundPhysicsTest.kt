@@ -1,5 +1,6 @@
 package com.amplayer.navidrome.core.designsystem.motion
 
+import com.amplayer.navidrome.core.designsystem.components.computeTabBarSympathyCushion
 import com.amplayer.navidrome.core.designsystem.theme.AmMotionConfig
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -88,5 +89,37 @@ class AmSheetReboundPhysicsTest {
         val extremeNeg = AmSheetReboundPhysics.computeElasticPullStretch(-500f)
         assertEquals(0.965f, extremeNeg.scaleY, 0.0001f)
         assertEquals(1f + 0.035f * 0.22f, extremeNeg.scaleX, 0.0001f)
+    }
+
+    @Test
+    fun `dock sympathy squeeze scales with collapse force when expanded and stays zero when dock is minimized`() {
+        val gentleSqueeze = computeTabBarSympathyCushion(
+            rawSheetProgress = -0.02f,
+            isDockMinimized = false,
+        )
+        val hardSqueeze = computeTabBarSympathyCushion(
+            rawSheetProgress = -0.14f,
+            isDockMinimized = false,
+        )
+        assertTrue("Hard swipe must push dock downward more than gentle tap", hardSqueeze.translationYDp > gentleSqueeze.translationYDp * 4f)
+        assertTrue("Hard swipe must compress dock vertically more than gentle tap", hardSqueeze.scaleY < gentleSqueeze.scaleY)
+        assertTrue("Hard swipe must widen dock horizontally more than gentle tap", hardSqueeze.scaleX > gentleSqueeze.scaleX)
+
+        // When dock is minimized/collapsed, rebound must NOT squeeze the dock or search button!
+        val minimizedSqueeze = computeTabBarSympathyCushion(
+            rawSheetProgress = -0.14f,
+            isDockMinimized = true,
+        )
+        assertEquals(0f, minimizedSqueeze.translationYDp, 1e-5f)
+        assertEquals(1f, minimizedSqueeze.scaleX, 1e-5f)
+        assertEquals(1f, minimizedSqueeze.scaleY, 1e-5f)
+
+        val compactBlendSqueeze = computeTabBarSympathyCushion(
+            rawSheetProgress = -0.14f,
+            compactBlend = 1f,
+        )
+        assertEquals(0f, compactBlendSqueeze.translationYDp, 1e-5f)
+        assertEquals(1f, compactBlendSqueeze.scaleX, 1e-5f)
+        assertEquals(1f, compactBlendSqueeze.scaleY, 1e-5f)
     }
 }

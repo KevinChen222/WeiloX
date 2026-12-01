@@ -331,50 +331,51 @@ class LiquidMenuTriggerGestureAndCalibrationTest {
     }
 
     @Test
-    fun overlappingAnchorPanelQuickTapPolicyDismissesOnPreReadyOrEmptyCornerWhilePreservingTargets() {
-        val anchorRect = Rect(left = 873f, top = 180f, right = 1137f, bottom = 306f)
-        val pointInAnchorCorner = Offset(1125f, 192f) // inside 8dp top-right padding overlapping trigger
-        val pointInAnchorOnShareTile = Offset(1020f, 250f) // inside trigger AND on "共享" tile
-        val pointOutsideAnchorInPanel = Offset(600f, 700f)
+    fun overlappingAnchorPanelQuickTapPolicyReservesOriginalButtonZoneForDismissWhilePreservingNonOverlappingTargets() {
+        // Small `...` button at bottom-right overlapping the right edge of the "分享歌词" row
+        val triggerButtonRect = Rect(left = 990f, top = 1480f, right = 1098f, bottom = 1588f)
+        val pointInsideTriggerOverRow = Offset(1044f, 1534f) // right on original `...` button
+        val pointOnRowOutsideTrigger = Offset(720f, 1534f) // on "分享歌词" text/icon left of `...`
+        val pointOutsideAnchorNonTarget = Offset(600f, 700f)
 
         // 1. Rapid second tap on overlapping trigger during early bloom (!isMenuReadyForScrub)
-        //    -> DISMISS_AT_ANCHOR (prevents firing blurred row/tile underneath!)
+        //    -> DISMISS_AT_ANCHOR
         assertEquals(
             PanelQuickTapAction.DISMISS_AT_ANCHOR,
             LiquidMenuTapPolicy.evaluatePanelQuickTap(
-                downInRoot = pointInAnchorOnShareTile,
-                upInRoot = pointInAnchorOnShareTile,
-                anchorBoundsInRoot = anchorRect,
+                downInRoot = pointInsideTriggerOverRow,
+                upInRoot = pointInsideTriggerOverRow,
+                anchorBoundsInRoot = triggerButtonRect,
                 isMenuReadyForScrub = false,
                 hitTargetId = null,
                 commitQuickTapViaSession = false,
             ),
         )
 
-        // 2. Open menu (isMenuReadyForScrub = true), tap on non-target corner/padding inside trigger rect
-        //    -> DISMISS_AT_ANCHOR (never swallowed!)
+        // 2. Open menu (isMenuReadyForScrub = true), repeat tap on the original trigger button rect
+        //    even when an option ("share_lyrics") overlaps that corner -> DISMISS_AT_ANCHOR (no mis-click!)
         assertEquals(
             PanelQuickTapAction.DISMISS_AT_ANCHOR,
             LiquidMenuTapPolicy.evaluatePanelQuickTap(
-                downInRoot = pointInAnchorCorner,
-                upInRoot = pointInAnchorCorner,
-                anchorBoundsInRoot = anchorRect,
+                downInRoot = pointInsideTriggerOverRow,
+                upInRoot = pointInsideTriggerOverRow,
+                anchorBoundsInRoot = triggerButtonRect,
                 isMenuReadyForScrub = true,
-                hitTargetId = null,
+                hitTargetId = "share_lyrics",
                 commitQuickTapViaSession = false,
             ),
         )
 
-        // 3. Open menu, tap directly on an enabled target ("share") inside overlapping trigger rect
-        //    -> TARGET_HANDLES_TAP (lets the Share quick-action execute cleanly!)
+        // 3. Open menu, tap on the SAME row ("share_lyrics") outside the small trigger button rect
+        //    -> TARGET_HANDLES_TAP (row still works cleanly!)
         assertEquals(
             PanelQuickTapAction.TARGET_HANDLES_TAP,
             LiquidMenuTapPolicy.evaluatePanelQuickTap(
-                downInRoot = pointInAnchorOnShareTile,
-                upInRoot = pointInAnchorOnShareTile,
-                anchorBoundsInRoot = anchorRect,
+                downInRoot = pointOnRowOutsideTrigger,
+                upInRoot = pointOnRowOutsideTrigger,
+                anchorBoundsInRoot = triggerButtonRect,
                 isMenuReadyForScrub = true,
-                hitTargetId = "share",
+                hitTargetId = "share_lyrics",
                 commitQuickTapViaSession = false,
             ),
         )
@@ -383,25 +384,74 @@ class LiquidMenuTriggerGestureAndCalibrationTest {
         assertEquals(
             PanelQuickTapAction.IGNORE,
             LiquidMenuTapPolicy.evaluatePanelQuickTap(
-                downInRoot = pointOutsideAnchorInPanel,
-                upInRoot = pointOutsideAnchorInPanel,
-                anchorBoundsInRoot = anchorRect,
+                downInRoot = pointOutsideAnchorNonTarget,
+                upInRoot = pointOutsideAnchorNonTarget,
+                anchorBoundsInRoot = triggerButtonRect,
                 isMenuReadyForScrub = true,
                 hitTargetId = null,
                 commitQuickTapViaSession = false,
             ),
         )
 
-        // 5. Stationary finger in root space stays under touchSlop even when panel origin shifts 220px during bloom
+        // 5. Session resolves narrow physical button bounds over wider enclosing capsule anchor
+        val session = LiquidMenuDragSession()
+        val wideCapsule = Rect(left = 870f, top = 180f, right = 1134f, bottom = 306f)
+        val narrowMoreButton = Rect(left = 1002f, top = 180f, right = 1134f, bottom = 306f)
+        session.notifyTriggerOpening(
+            triggerToken = Any(),
+            anchorId = "album_more",
+            anchorBoundsInRoot = wideCapsule,
+            triggerButtonBoundsInRoot = narrowMoreButton,
+        )
+        assertEquals(narrowMoreButton, session.resolveDismissZoneBoundsInRoot(wideCapsule))
+
+        // 6. Stationary finger in root space stays under touchSlop even when panel origin shifts 220px during bloom
         val originAtDown = Offset(900f, 520f)
         val originAtUp = Offset(700f, 300f)
-        val fingerRootDown = Offset(1020f, 250f)
-        val fingerRootUp = Offset(1022f, 251f)
+        val fingerRootDown = Offset(1044f, 1534f)
+        val fingerRootUp = Offset(1046f, 1535f)
         val localDown = fingerRootDown - originAtDown
         val localUp = fingerRootUp - originAtUp
         val movedRoot = LiquidMenuTapPolicy.rootDistance(originAtUp + localUp, originAtDown + localDown)
         assertTrue("Root-space drift for stationary finger must stay within touchSlop ($touchSlopPx), got $movedRoot", movedRoot <= touchSlopPx)
         assertTrue("Local-space drift would have falsely exceeded touchSlop", (localUp - localDown).getDistance() > touchSlopPx)
+    }
+
+    @Test
+    fun liquidMenuShadowMathTransitionsSmoothlyWithoutPostSettlePop() {
+        // At droplet launch (openProgress = 0), offset shadow starts cleanly at 0 and backdrop shadow is gentle
+        assertEquals(0f, LiquidMenuShadowMath.computeOffsetShadowWeight(0f, 1f), 1e-5f)
+        assertEquals(
+            LiquidMenuShadowMath.BACKDROP_SHADOW_LAUNCH_FLOOR,
+            LiquidMenuShadowMath.computeBackdropShadowAlpha(0f, 1f),
+            1e-5f,
+        )
+
+        // Smooth monotonic C2 ramp across openProgress [0..1] with zero sudden jump near settle (0.94 -> 1.0)
+        var prevOffset = 0f
+        var prevBackdrop = 0f
+        var maxOffsetStep = 0f
+        val steps = 200
+        for (i in 0..steps) {
+            val p = i / steps.toFloat()
+            val offsetW = LiquidMenuShadowMath.computeOffsetShadowWeight(p, 1f)
+            val backdropA = LiquidMenuShadowMath.computeBackdropShadowAlpha(p, 1f)
+            assertTrue("Offset shadow must rise monotonically at p=$p", offsetW >= prevOffset - 1e-5f)
+            assertTrue("Backdrop shadow must rise monotonically at p=$p", backdropA >= prevBackdrop - 1e-5f)
+            if (i > 0) {
+                maxOffsetStep = maxOf(maxOffsetStep, offsetW - prevOffset)
+            }
+            prevOffset = offsetW
+            prevBackdrop = backdropA
+        }
+        assertTrue("Offset shadow per-step jump must remain smooth (actual=$maxOffsetStep)", maxOffsetStep <= 0.02f)
+        assertEquals(1f, LiquidMenuShadowMath.computeOffsetShadowWeight(0.96f, 1f), 1e-5f)
+        assertEquals(1f, LiquidMenuShadowMath.computeOffsetShadowWeight(1f, 1f), 1e-5f)
+        assertEquals(1f, LiquidMenuShadowMath.computeBackdropShadowAlpha(1f, 1f), 1e-5f)
+
+        // When panel optics fade to 0 on final close absorption, both shadows reach 0 cleanly
+        assertEquals(0f, LiquidMenuShadowMath.computeOffsetShadowWeight(0.5f, 0f), 1e-5f)
+        assertEquals(0f, LiquidMenuShadowMath.computeBackdropShadowAlpha(0.5f, 0f), 1e-5f)
     }
 
     @Test

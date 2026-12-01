@@ -102,6 +102,14 @@ class LiquidMenuDragSession(
         private set
 
     /**
+     * Exact root-space bounds of the physical button that triggered the currently open menu
+     * (e.g. only the `...` button itself, never an enclosing wide `[Share | ...]` capsule).
+     * Reserved as the small tap-to-dismiss zone when the menu opens flush over its trigger.
+     */
+    var activeTriggerButtonBoundsInRoot: Rect? by mutableStateOf(null)
+        private set
+
+    /**
      * Monotonically incremented when an overlay is torn down immediately (e.g. host sheet collapse)
      * so any active [Modifier.liquidMenuTrigger] snaps its bloom state to rest without a lingering
      * fade trail.
@@ -155,8 +163,11 @@ class LiquidMenuDragSession(
         triggerToken: Any,
         anchorId: String?,
         anchorBoundsInRoot: Rect?,
+        triggerButtonBoundsInRoot: Rect? = anchorBoundsInRoot,
     ) {
         lastOpenedTriggerToken = triggerToken
+        activeTriggerButtonBoundsInRoot = triggerButtonBoundsInRoot?.takeIf { !it.isEmpty }
+            ?: anchorBoundsInRoot?.takeIf { !it.isEmpty }
         if (anchorId != null && isOverlayHidingSource) {
             mountedAnchorId = anchorId
         }
@@ -164,6 +175,14 @@ class LiquidMenuDragSession(
             mountedAnchorBoundsInRoot = anchorBoundsInRoot
         }
     }
+
+    /**
+     * Resolves the narrowest root-space bounds of the original trigger button for tap-to-dismiss
+     * reservation when the open menu overlaps its trigger.
+     */
+    fun resolveDismissZoneBoundsInRoot(fallbackAnchorBounds: Rect?): Rect? =
+        activeTriggerButtonBoundsInRoot?.takeIf { !it.isEmpty }
+            ?: fallbackAnchorBounds?.takeIf { !it.isEmpty }
 
     /**
      * Called by [LiquidMenuOverlayHost] to synchronize live source-trigger handoff state.
@@ -203,6 +222,7 @@ class LiquidMenuDragSession(
         } else {
             activeAnchorId = null
             activeAnchorBoundsInRoot = null
+            activeTriggerButtonBoundsInRoot = null
         }
     }
 
@@ -251,6 +271,7 @@ class LiquidMenuDragSession(
         isOverlayHidingSource = false
         activeAnchorId = null
         activeAnchorBoundsInRoot = null
+        activeTriggerButtonBoundsInRoot = null
         mountedAnchorId = null
         mountedAnchorBoundsInRoot = null
         lastOpenedTriggerToken = null

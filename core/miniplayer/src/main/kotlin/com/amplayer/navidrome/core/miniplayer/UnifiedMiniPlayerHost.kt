@@ -9,6 +9,7 @@ import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -24,6 +25,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.geometry.CornerRadius
@@ -86,7 +88,7 @@ import kotlin.math.roundToInt
  * stencil masks that caused second-half expand jitter and GPU heat).
  */
 @Immutable
-private class DynamicMorphContainerShape(
+private data class DynamicMorphContainerShape(
     private val rect: Rect,
     private val cornerRadiusPx: Float,
 ) : Shape {
@@ -119,6 +121,33 @@ private class DynamicMorphContainerShape(
                 ),
             )
         }
+    }
+}
+
+/**
+ * Caches quantized `0.5dp` [RoundedCornerShape] / [ContinuousRoundedRectangle] instances across
+ * 120Hz morph frames so neither the Layer 2 glass vessel nor the Sub-layer 4 cover allocates fresh
+ * `Shape` objects or thrashes HWUI outline caches mid-flight.
+ */
+private class CachedMorphShapeHolder {
+    private var lastKey: Int = Int.MIN_VALUE
+    private var lastContinuous: Boolean = false
+    private var cached: CornerBasedShape = AmShapes.Pill
+
+    fun get(radiusDp: Float, continuous: Boolean): CornerBasedShape {
+        val safeDp = if (radiusDp.isFinite()) radiusDp.coerceAtLeast(0f) else 0f
+        val key = (safeDp * 2f).roundToInt()
+        if (key != lastKey || continuous != lastContinuous) {
+            lastKey = key
+            lastContinuous = continuous
+            val snappedDp = (key * 0.5f).dp
+            cached = if (continuous) {
+                ContinuousRoundedRectangle(snappedDp)
+            } else {
+                RoundedCornerShape(snappedDp)
+            }
+        }
+        return cached
     }
 }
 
@@ -399,17 +428,20 @@ fun UnifiedMiniPlayerHost(
             )
         }
 
+        val vesselShapeHolder = remember { CachedMorphShapeHolder() }
+        val coverShapeHolder = remember { CachedMorphShapeHolder() }
         fun resolveVesselShape(frame: MiniPlayerMorphFrame): CornerBasedShape {
             val maxR = (minOf(frame.containerRect.width, frame.containerRect.height) * 0.5f)
                 .coerceAtLeast(0f)
             val crPx = frame.containerCornerRadiusPx.coerceIn(0f, maxR)
             return if (maxR > 1f && crPx >= maxR - 0.5f) {
                 AmShapes.Pill
-            } else if (sheetState.progress > 0.08f) {
-                // Analytic HWUI rounded shape during mid-flight eliminates per-frame G2 Path churn.
-                RoundedCornerShape(with(density) { crPx.toDp() })
             } else {
-                ContinuousRoundedRectangle(with(density) { crPx.toDp() })
+                val radiusDp = with(density) { crPx.toDp().value }
+                vesselShapeHolder.get(
+                    radiusDp = radiusDp,
+                    continuous = sheetState.progress <= 0.08f,
+                )
             }
         }
 
@@ -434,7 +466,7 @@ fun UnifiedMiniPlayerHost(
             )
         }
         val miniArtBorderColor = colors.artworkBorder
-        val heroArtBorderColor = Color.White.copy(alpha = 0.14f)
+        val heroArtBorderColor = Color.White.copy(alpha = 0.10f)
 
         // Layer 1: Backdrop dim scrim behind the expanding unified vessel
         Box(
@@ -778,7 +810,8 @@ fun UnifiedMiniPlayerHost(
             }
 
             // Sub-layer 4: Unified Morphing Album Cover — hot THUMBNAIL_240 base + DETAIL_640 top,
-            // G2 ContinuousRoundedRectangle clip, smooth border tint & scale-compensated 1dp stroke.
+            // pure GPU graphicsLayer transform (no per-frame drawWithContent invalidation on the
+            // AsyncImage subtree!), cached shape holder, and sibling hairline border overlay.
             if (activeTarget != null) {
                 val baseSizeDp = with(density) {
                     activeTarget.rect.width.coerceAtLeast(1f).toDp()
@@ -803,41 +836,23 @@ fun UnifiedMiniPlayerHost(
 
                                 val uniformScale = ((sx + sy) * 0.5f).coerceAtLeast(0.05f)
                                 val maxCornerDp = (size.minDimension * 0.5f).toDp().value
-                                // Quantize to 0.5dp and use HWUI analytic RoundedCornerShape during
-                                // flight to eliminate per-frame G2 Path + shadow tessellation churn.
                                 val rawCornerDp = (frame.artworkCornerDp / uniformScale)
                                     .coerceIn(0f, maxCornerDp)
-                                val quantizedCornerDp = ((rawCornerDp * 2f).roundToInt() * 0.5f).dp
-                                shape = RoundedCornerShape(quantizedCornerDp)
+                                val p = sheetState.progress
+                                shape = if (!useCompactArtworkAnchor && p >= 0.94f) {
+                                    AmShapes.ArtworkHero
+                                } else {
+                                    coverShapeHolder.get(
+                                        radiusDp = rawCornerDp,
+                                        continuous = false,
+                                    )
+                                }
                                 clip = true
                                 shadowElevation = 0f
                                 alpha = 1f
                             }
                         }
-                        .background(colors.artworkPlaceholder)
-                        .drawWithContent {
-                            drawContent()
-                            val frame = currentFrame()
-                            if (!frame.isMorphArtworkVisible) return@drawWithContent
-                            val a = frame.artworkRect
-                            val sx = (a.width / size.width.coerceAtLeast(1f)).coerceIn(0.05f, 2f)
-                            val sy = (a.height / size.height.coerceAtLeast(1f)).coerceIn(0.05f, 2f)
-                            val uniformScale = ((sx + sy) * 0.5f).coerceAtLeast(0.05f)
-                            val maxCornerPx = size.minDimension * 0.5f
-                            val preScaleCornerPx = (frame.artworkCornerDp.dp.toPx() / uniformScale)
-                                .coerceIn(0f, maxCornerPx)
-                            val p = sheetState.progress.coerceIn(0f, 1f)
-                            val borderColor = lerpColor(
-                                miniArtBorderColor,
-                                heroArtBorderColor,
-                                AmJellyPhysics.smoothstep(p),
-                            )
-                            drawRoundRect(
-                                color = borderColor,
-                                cornerRadius = CornerRadius(preScaleCornerPx, preScaleCornerPx),
-                                style = Stroke(width = 1.dp.toPx() / uniformScale),
-                            )
-                        },
+                        .background(colors.artworkPlaceholder),
                     contentAlignment = Alignment.Center,
                 ) {
                     Image(
@@ -862,6 +877,34 @@ fun UnifiedMiniPlayerHost(
                             modifier = Modifier.fillMaxSize(),
                         )
                     }
+                    // Dedicated leaf overlay for the 1dp scale-compensated hairline border so
+                    // per-frame progress reads never invalidate the AsyncImage DisplayLists.
+                    Spacer(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .drawBehind {
+                                val frame = currentFrame()
+                                if (!frame.isMorphArtworkVisible) return@drawBehind
+                                val a = frame.artworkRect
+                                val sx = (a.width / size.width.coerceAtLeast(1f)).coerceIn(0.05f, 2f)
+                                val sy = (a.height / size.height.coerceAtLeast(1f)).coerceIn(0.05f, 2f)
+                                val uniformScale = ((sx + sy) * 0.5f).coerceAtLeast(0.05f)
+                                val maxCornerPx = size.minDimension * 0.5f
+                                val preScaleCornerPx = (frame.artworkCornerDp.dp.toPx() / uniformScale)
+                                    .coerceIn(0f, maxCornerPx)
+                                val p = sheetState.progress.coerceIn(0f, 1f)
+                                val borderColor = lerpColor(
+                                    miniArtBorderColor,
+                                    heroArtBorderColor,
+                                    AmJellyPhysics.smoothstep(p),
+                                )
+                                drawRoundRect(
+                                    color = borderColor,
+                                    cornerRadius = CornerRadius(preScaleCornerPx, preScaleCornerPx),
+                                    style = Stroke(width = 1.dp.toPx() / uniformScale),
+                                )
+                            },
+                    )
                 }
             }
         }

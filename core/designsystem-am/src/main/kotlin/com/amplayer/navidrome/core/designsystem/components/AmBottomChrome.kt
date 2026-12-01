@@ -23,6 +23,7 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp as lerpColor
 import androidx.compose.ui.platform.LocalDensity
@@ -102,7 +103,15 @@ fun AmFloatingGlassTabBar(
             .height(barHeight)
             .dockBackdropProbeTarget(probeBounds)
             .graphicsLayer {
-                val cushion = computeTabBarSympathyCushion(currentSheetExpandProgress())
+                val cushion = computeTabBarSympathyCushion(
+                    rawSheetProgress = currentSheetExpandProgress(),
+                    isDockMinimized = isMinimizedOnScroll,
+                )
+                transformOrigin = if (cushion.scaleY < 0.9995f) {
+                    TransformOrigin(0.5f, 1f)
+                } else {
+                    TransformOrigin.Center
+                }
                 translationY = cushion.translationYDp.dp.toPx()
                 scaleX = cushion.scaleX
                 scaleY = cushion.scaleY
@@ -261,14 +270,22 @@ fun AmSplitGlassBottomDock(
     val leftDockMorphModifier = Modifier.graphicsLayer {
         val rawP = currentSheetExpandProgress()
         val p = rawP.coerceIn(0f, 1f)
-        val cushion = computeTabBarSympathyCushion(rawP)
+        val compactBlend = hClamped
+        val cushion = computeTabBarSympathyCushion(
+            rawSheetProgress = rawP,
+            compactBlend = compactBlend,
+        )
         val pushT = AmJellyPhysics.smootherstep((p / 0.65f).coerceIn(0f, 1f))
         val fadeAlpha = 1f - AmJellyPhysics.smoothstep(((p - 0.18f) / 0.40f).coerceIn(0f, 1f))
-        val compactBlend = hClamped
         // Regular dock pushes downward off-screen; compact inline dock pushes leftward with mild squeeze.
         val pushDownPx = pushT * 84.dp.toPx()
         val pushOutLeftPx = -pushT * 96.dp.toPx()
         val compactSqueezeScaleX = lerp(1f, 0.88f, pushT)
+        transformOrigin = if (cushion.scaleY < 0.9995f) {
+            TransformOrigin(0.5f, 1f)
+        } else {
+            TransformOrigin.Center
+        }
         translationX = lerp(0f, pushOutLeftPx, compactBlend)
         translationY = cushion.translationYDp.dp.toPx() + lerp(pushDownPx, 0f, compactBlend)
         scaleX = cushion.scaleX * lerp(1f, compactSqueezeScaleX, compactBlend)
@@ -279,14 +296,22 @@ fun AmSplitGlassBottomDock(
     val rightSearchMorphModifier = Modifier.graphicsLayer {
         val rawP = currentSheetExpandProgress()
         val p = rawP.coerceIn(0f, 1f)
-        val cushion = computeTabBarSympathyCushion(rawP)
+        val compactBlend = hClamped
+        val cushion = computeTabBarSympathyCushion(
+            rawSheetProgress = rawP,
+            compactBlend = compactBlend,
+        )
         val pushT = AmJellyPhysics.smootherstep((p / 0.65f).coerceIn(0f, 1f))
         val fadeAlpha = 1f - AmJellyPhysics.smoothstep(((p - 0.18f) / 0.40f).coerceIn(0f, 1f))
-        val compactBlend = hClamped
         // Regular dock pushes downward off-screen; compact inline dock pushes rightward with mild squeeze.
         val pushDownPx = pushT * 84.dp.toPx()
         val pushOutRightPx = pushT * 96.dp.toPx()
         val compactSqueezeScaleX = lerp(1f, 0.88f, pushT)
+        transformOrigin = if (cushion.scaleY < 0.9995f) {
+            TransformOrigin(0.5f, 1f)
+        } else {
+            TransformOrigin.Center
+        }
         translationX = lerp(0f, pushOutRightPx, compactBlend)
         translationY = cushion.translationYDp.dp.toPx() + lerp(pushDownPx, 0f, compactBlend)
         scaleX = cushion.scaleX * lerp(1f, compactSqueezeScaleX, compactBlend)

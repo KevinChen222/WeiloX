@@ -22,9 +22,14 @@ on:
         required: false
         default: false
         type: boolean
+      publish_release:
+        description: 'Create/update GitHub Release with versioned release APKs only'
+        required: false
+        default: true
+        type: boolean
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build:
@@ -128,16 +133,39 @@ jobs:
             echo "Signing secrets not configured; keeping default assembleRelease debug-signed APKs."
           fi
 
-      - name: Collect APKs and generate SHA-256 checksums
+      - name: Extract app versionName
+        id: version
         run: |
           set -euo pipefail
-          mkdir -p dist/apk
+          VERSION_NAME="$(sed -nE 's/^[[:space:]]*versionName[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' app/build.gradle.kts | head -n 1)"
+          if [ -z "${VERSION_NAME}" ]; then
+            echo "ERROR: Failed to parse versionName from app/build.gradle.kts" >&2
+            exit 1
+          fi
+          echo "version_name=${VERSION_NAME}" >> "${GITHUB_OUTPUT}"
+          echo "Detected WeiloX versionName: ${VERSION_NAME}"
+
+      - name: Collect APKs and generate SHA-256 checksums
+        env:
+          VERSION_NAME: ${{ steps.version.outputs.version_name }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist/apk dist/release
           shopt -s nullglob
           if [ "${{ inputs.build_variant }}" = "debug" ] || [ "${{ inputs.build_variant }}" = "both" ]; then
-            cp app/build/outputs/apk/debug/*.apk dist/apk/
+            for apk in app/build/outputs/apk/debug/*.apk; do
+              base="$(basename "${apk}")"
+              cp "${apk}" "dist/apk/WeiloX-v${VERSION_NAME}-${base#app-}"
+            done
           fi
           if [ "${{ inputs.build_variant }}" = "release" ] || [ "${{ inputs.build_variant }}" = "both" ]; then
-            cp app/build/outputs/apk/release/*.apk dist/apk/
+            for apk in app/build/outputs/apk/release/*.apk; do
+              base="$(basename "${apk}")"
+              versioned="WeiloX-v${VERSION_NAME}-${base#app-}"
+              cp "${apk}" "dist/apk/${versioned}"
+              cp "${apk}" "dist/release/${versioned}"
+            done
+            (cd dist/release && sha256sum *-release.apk > SHA256SUMS.txt)
           fi
 
           (cd dist/apk && sha256sum *.apk > SHA256SUMS.txt)
@@ -146,6 +174,7 @@ jobs:
           {
             echo "## WeiloX Manual Build Summary"
             echo ""
+            echo "- **Version**: \`v${VERSION_NAME}\`"
             echo "- **Variant**: \`${{ inputs.build_variant }}\`"
             echo "- **Unit Tests**: \`${{ inputs.run_unit_tests }}\`"
             if [ "${{ inputs.build_variant }}" = "release" ] || [ "${{ inputs.build_variant }}" = "both" ]; then
@@ -165,9 +194,53 @@ jobs:
       - name: Upload APK artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: weilox-apks-${{ inputs.build_variant }}
+          name: weilox-v${{ steps.version.outputs.version_name }}-apks-${{ inputs.build_variant }}
           path: |
             dist/apk/*.apk
             dist/apk/SHA256SUMS.txt
           if-no-files-found: error
           retention-days: 14
+
+      - name: Publish GitHub Release (release APKs only)
+        if: ${{ inputs.publish_release && (inputs.build_variant == 'release' || inputs.build_variant == 'both') }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION_NAME: ${{ steps.version.outputs.version_name }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          RELEASE_APKS=(dist/release/*-release.apk)
+          if [ "${#RELEASE_APKS[@]}" -eq 0 ]; then
+            echo "ERROR: No release APKs found in dist/release/" >&2
+            exit 1
+          fi
+          TAG="v${VERSION_NAME}"
+          NOTES_FILE="${RUNNER_TEMP}/release-notes.md"
+          {
+            echo "## WeiloX ${TAG}"
+            echo ""
+            echo "Release APKs only (ABI-split \`arm64-v8a\` & \`x86_64\`, R8 Full Mode)."
+            echo ""
+            echo "### SHA-256 Checksums"
+            echo '```text'
+            cat dist/release/SHA256SUMS.txt
+            echo '```'
+          } > "${NOTES_FILE}"
+
+          if gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+            # Keep only release APKs and checksums in this GitHub Release
+            while IFS= read -r existing; do
+              [ -n "${existing}" ] || continue
+              gh release delete-asset "${TAG}" "${existing}" --repo "${GITHUB_REPOSITORY}" --yes || true
+            done < <(gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" --json assets --jq '.assets[].name')
+            gh release edit "${TAG}" --repo "${GITHUB_REPOSITORY}" --title "WeiloX ${TAG}" --notes-file "${NOTES_FILE}"
+            gh release upload "${TAG}" "${RELEASE_APKS[@]}" dist/release/SHA256SUMS.txt --repo "${GITHUB_REPOSITORY}" --clobber
+          else
+            gh release create "${TAG}" \
+              "${RELEASE_APKS[@]}" \
+              dist/release/SHA256SUMS.txt \
+              --repo "${GITHUB_REPOSITORY}" \
+              --title "WeiloX ${TAG}" \
+              --notes-file "${NOTES_FILE}" \
+              --target "${GITHUB_SHA}"
+          fi

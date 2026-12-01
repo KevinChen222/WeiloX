@@ -115,9 +115,15 @@ object MiniPlayerMorphEngine {
     val CollapseQuickSettleProfile: AmJellySpringProfile = AmJellyPhysics.MiniPlayerQuickSettleProfile
 
     /**
-     * Selects physically unified Collapse spring profile based on release height & momentum:
+     * Selects physically unified Collapse spring profile based on release height & downward swipe
+     * momentum:
      * - Full-height tap collapse (`startProgress >= 0.45f`) or brisk downward fling
-     *   (`initialVerticalVelocity <= -0.85f`) -> cohesive Q-elastic landing cushion.
+     *   (`initialVerticalVelocity <= -0.85f`) -> force-calibrated landing cushion:
+     *   - Gentle tap / low speed (`|v| <= 0.85`): higher damping (`0.77f`, `k = 124f`) yields a
+     *     barely-there, silky ~2dp cushion flowing directly out of descent with zero delayed pop.
+     *   - Fast downward flick (`|v| > 0.85..4.5+`): progressively lowers damping (`0.77f -> 0.60f`)
+     *     and raises stiffness (`124f -> 152f`) so faster swipes produce proportionally deeper
+     *     rebound and stronger dock/search compression.
      * - Slow controlled drag to bottom or partial expand abort -> crisp [CollapseQuickSettleProfile].
      */
     fun selectCollapseProfiles(
@@ -128,9 +134,16 @@ object MiniPlayerMorphEngine {
         val v = if (initialVerticalVelocity.isFinite()) initialVerticalVelocity else 0f
         val hasMomentumForCushion = p >= 0.45f || v <= -0.85f
         return if (hasMomentumForCushion) {
+            val downwardSpeed = (-v).coerceAtLeast(0f)
+            val swipeForce = ((downwardSpeed - 0.85f) / 3.65f).coerceIn(0f, 1f)
+            val profile = AmJellySpringProfile(
+                dampingRatio = lerp(0.77f, 0.60f, swipeForce),
+                stiffness = lerp(124f, 152f, swipeForce),
+                visibilityThreshold = CollapseVerticalProfile.visibilityThreshold,
+            )
             MiniPlayerCollapseProfiles(
-                vertical = CollapseVerticalProfile,
-                horizontal = CollapseVerticalProfile,
+                vertical = profile,
+                horizontal = profile,
                 usesCushionRebound = true,
             )
         } else {
@@ -281,12 +294,13 @@ object MiniPlayerMorphEngine {
             val sideCollapseT = AmJellyPhysics.smootherstep((u / 0.90f).coerceIn(0f, 1f))
             val bottomCollapseT = AmJellyPhysics.cubicBezier1D(u, 0.42f, 1.0f)
 
-            // Smooth residual tail taper so rebound settles sub-pixel (<0.1px) before handoff
-            val smoothLowerBreach = lowerBreach *
-                AmJellyPhysics.smootherstep(((lowerBreach - 0.012f) / 0.013f).coerceIn(0f, 1f))
+            // Continuous zero-dead-zone breach curve so downward descent flows straight into the
+            // landing cushion and rebounds back smoothly without pausing at rest before bouncing.
+            val smoothLowerBreach = lowerBreach
 
-            // Cohesive gentle downward landing cushion on container + cover together (~2.5–4dp max)
-            val topDipPx = smoothLowerBreach * 42f * dp
+            // Force-proportional landing cushion on container + cover together (~2dp on gentle tap,
+            // scaling smoothly up to ~10-13dp on energetic downward flicks).
+            val topDipPx = smoothLowerBreach * 44f * dp
             val bottomJellyCradlePx = smoothLowerBreach * 102f * dp
             val sideJellySpreadPx = smoothLowerBreach * 5.0f * dp
 
@@ -322,7 +336,7 @@ object MiniPlayerMorphEngine {
             val coverYCollapseT = AmJellyPhysics.cubicBezier1D(u, 0.42f, 1.0f)
             sizeT = AmJellyPhysics.smootherstep(p)
 
-            val coverDipYPx = smoothLowerBreach * 72f * dp
+            val coverDipYPx = smoothLowerBreach * 88f * dp
 
             val cx = lerp(effTargetRect.center.x, miniArtworkRect.center.x, coverXCollapseT)
             val cy = lerp(effTargetRect.center.y, miniArtworkRect.center.y, coverYCollapseT) + coverDipYPx

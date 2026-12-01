@@ -1,6 +1,9 @@
 package com.amplayer.navidrome.ui
 
+import android.graphics.Paint as AndroidPaint
+import android.graphics.Typeface
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -34,6 +37,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.BasicText
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
@@ -55,6 +59,9 @@ import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.path
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
@@ -63,6 +70,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -106,6 +114,7 @@ import com.amplayer.navidrome.ui.navigation.AlbumTileBoundsRef
 import com.amplayer.navidrome.ui.navigation.AlbumZoomAnchor
 import com.amplayer.navidrome.ui.navigation.BindDockScrollMinimization
 import com.amplayer.navidrome.ui.navigation.LocalAlbumZoomTopOcclusionPx
+import com.amplayer.navidrome.ui.navigation.LocalIsNavTransitioning
 import com.amplayer.navidrome.ui.navigation.albumZoomSourceArtwork
 import com.amplayer.navidrome.ui.playlists.LocalPlaylistActions
 import com.amplayer.navidrome.ui.playlists.storageLabel
@@ -239,6 +248,7 @@ fun LibraryRootScreen(
 ) {
     val colors = AmTheme.colors
     val bottomClearance = LocalAmBottomChromePadding.current
+    val isNavTransitioning = LocalIsNavTransitioning.current
     val contextMenu = LocalAmContextMenuState.current
     val playlistActions = LocalPlaylistActions.current
     val haptics = rememberAmHaptics()
@@ -514,7 +524,7 @@ fun LibrarySubPageScreen(
     overview: LibraryOverviewState,
     selectedAlbumListType: AlbumListType,
     pagedAlbums: LazyPagingItems<Album>,
-    pagedGenreAlbums: LazyPagingItems<Album>,
+    pagedGenreAlbums: LazyPagingItems<Album>? = null,
     currentPlayingSongId: String?,
     isPlaying: Boolean,
     onBack: () -> Unit,
@@ -553,6 +563,7 @@ fun LibrarySubPageScreen(
 
     val colors = AmTheme.colors
     val bottomClearance = LocalAmBottomChromePadding.current
+    val isNavTransitioning = LocalIsNavTransitioning.current
     val contextMenu = LocalAmContextMenuState.current
     val playlistActions = LocalPlaylistActions.current
     val createPlaylistServerId = activeServer?.id?.takeIf { subPage == LibrarySubPage.ALL_PLAYLISTS }
@@ -631,19 +642,24 @@ fun LibrarySubPageScreen(
         LibrarySubPage.GENRE_ALBUMS -> selectedGenreName ?: "流派专辑"
     }
 
-    val sortedArtists = remember(subPage, overview.artists) {
-        if (subPage == LibrarySubPage.ALL_ARTISTS) {
-            overview.artists.sortedBy { it.name.lowercase() }
-        } else {
+    val sortedArtists = remember(subPage, overview.sortedArtists, overview.artists, overview.artistLetterIndexMap) {
+        if (subPage != LibrarySubPage.ALL_ARTISTS) {
             emptyList()
+        } else if (overview.artistLetterIndexMap.isNotEmpty() || overview.artists.isEmpty()) {
+            // Fast path: pre-sorted off the UI thread in LibraryBrowseViewModel.
+            overview.sortedArtists
+        } else {
+            overview.artists.sortedBy { it.name.lowercase() }
         }
     }
 
-    val artistLetterIndexMap = remember(subPage, sortedArtists) {
-        if (subPage == LibrarySubPage.ALL_ARTISTS) {
-            buildLetterIndexMap(sortedArtists.map { it.name }, headerOffset = 0)
-        } else {
+    val artistLetterIndexMap = remember(subPage, overview.artistLetterIndexMap, sortedArtists) {
+        if (subPage != LibrarySubPage.ALL_ARTISTS) {
             emptyMap()
+        } else if (overview.artistLetterIndexMap.isNotEmpty() || sortedArtists.isEmpty()) {
+            overview.artistLetterIndexMap
+        } else {
+            buildLetterIndexMap(sortedArtists.map { it.name }, headerOffset = 0)
         }
     }
 
@@ -869,6 +885,7 @@ fun LibrarySubPageScreen(
                                         sourceKey = "library_all_albums_${effectiveAlbumSortOrder.name}_${album.id}",
                                         onOpenAlbum = onOpenAlbum,
                                         onOpenAlbumWithAnchor = onOpenAlbumWithAnchor,
+                                        deferColdLoad = isNavTransitioning,
                                         onLongPress = { anchorY, openDetail ->
                                             contextMenu?.showAlbumMenu(
                                                 album = album,
@@ -891,9 +908,10 @@ fun LibrarySubPageScreen(
                     }
 
                     LibrarySubPage.GENRE_ALBUMS -> {
-                        val count = pagedGenreAlbums.itemCount
+                        val genreItems = pagedGenreAlbums
+                        val count = genreItems?.itemCount ?: 0
                         if (count == 0) {
-                            val isRefreshing = pagedGenreAlbums.loadState.refresh is LoadState.Loading
+                            val isRefreshing = genreItems?.loadState?.refresh is LoadState.Loading
                             item(
                                 key = "genre_empty_${selectedGenreName.orEmpty()}",
                                 span = { GridItemSpan(maxLineSpan) },
@@ -931,13 +949,14 @@ fun LibrarySubPageScreen(
                                 count = count,
                                 key = { index -> "genre_al_${selectedGenreName.orEmpty()}_$index" },
                             ) { index ->
-                                val album = pagedGenreAlbums.safeGet(index)
+                                val album = genreItems?.safeGet(index)
                                 if (album != null) {
                                     LibraryGridAlbumCard(
                                         album = album,
                                         sourceKey = "library_genre_${selectedGenreName.orEmpty()}_album_${album.id}",
                                         onOpenAlbum = onOpenAlbum,
                                         onOpenAlbumWithAnchor = onOpenAlbumWithAnchor,
+                                        deferColdLoad = isNavTransitioning,
                                         onLongPress = { anchorY, openDetail ->
                                             contextMenu?.showAlbumMenu(
                                                 album = album,
@@ -963,6 +982,9 @@ fun LibrarySubPageScreen(
                 }
             }
         } else if (activeListState != null) {
+            val artistNameStyle = AmTheme.typography.body.copy(color = colors.labelPrimary)
+            val artistCountStyle = AmTheme.typography.caption1.tabularNumbers.copy(color = colors.labelSecondary)
+            val monogramStyle = AmTheme.typography.headline.copy(color = colors.brandPrimary)
             LazyColumn(
                 state = activeListState,
                 modifier = Modifier
@@ -990,27 +1012,26 @@ fun LibrarySubPageScreen(
                                 },
                                 contentDescription = artist.name,
                                 shape = CircleShape,
+                                deferColdLoad = isNavTransitioning,
                                 modifier = Modifier.size(46.dp),
                                 placeholderContent = {
-                                    Text(
+                                    BasicText(
                                         text = artist.name.take(1).uppercase(),
-                                        style = AmTheme.typography.headline,
-                                        color = colors.brandPrimary,
+                                        style = monogramStyle,
                                     )
                                 },
                             )
                             Column(modifier = Modifier.weight(1f)) {
-                                Text(
+                                BasicText(
                                     text = artist.name,
-                                    style = AmTheme.typography.body,
-                                    color = colors.labelPrimary,
+                                    style = artistNameStyle,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
-                                Text(
+                                BasicText(
                                     text = "${artist.albumCount} 张专辑",
-                                    style = AmTheme.typography.caption1.tabularNumbers,
-                                    color = colors.labelSecondary,
+                                    style = artistCountStyle,
+                                    maxLines = 1,
                                 )
                             }
                         }
@@ -1048,6 +1069,7 @@ fun LibrarySubPageScreen(
                                 },
                                 contentDescription = playlist.name,
                                 shape = AmShapes.ArtworkThumb,
+                                deferColdLoad = isNavTransitioning,
                                 modifier = Modifier.size(48.dp),
                                 placeholderContent = {
                                     Image(
@@ -1156,6 +1178,7 @@ fun LibrarySubPageScreen(
                                 },
                                 contentDescription = song.title,
                                 shape = AmShapes.ArtworkThumb,
+                                deferColdLoad = isNavTransitioning,
                                 modifier = Modifier.size(44.dp),
                             )
                             Column(modifier = Modifier.weight(1f)) {
@@ -1343,6 +1366,7 @@ private fun AlphabetFastIndexBar(
 ) {
     val colors = AmTheme.colors
     val haptics = rememberAmHaptics()
+    val density = LocalDensity.current
     var barHeightPx by remember { mutableStateOf(1) }
     var lastEmittedLetter by remember { mutableStateOf<Char?>(null) }
 
@@ -1357,7 +1381,29 @@ private fun AlphabetFastIndexBar(
         }
     }
 
-    Column(
+    val textSizePx = with(density) { 10.sp.toPx() }
+    val activeColorArgb = colors.brandPrimary.toArgb()
+    val normalColorArgb = colors.brandPrimary.copy(alpha = 0.80f).toArgb()
+    val normalPaint = remember(textSizePx, normalColorArgb) {
+        AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
+            textAlign = AndroidPaint.Align.CENTER
+            textSize = textSizePx
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            color = normalColorArgb
+        }
+    }
+    val activePaint = remember(textSizePx, activeColorArgb) {
+        AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
+            textAlign = AndroidPaint.Align.CENTER
+            textSize = textSizePx * 1.08f
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            color = activeColorArgb
+        }
+    }
+
+    // Single Canvas leaf replaces 27 Material3 Text composables so entering Artists / Albums avoids
+    // 27 cold TextLayout + CompositionLocal passes during the 120Hz push animation.
+    Canvas(
         modifier = modifier
             .width(24.dp)
             .fillMaxHeight(0.76f)
@@ -1390,18 +1436,20 @@ private fun AlphabetFastIndexBar(
                     },
                 )
             },
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.SpaceEvenly,
     ) {
-        AzLetters.forEach { letter ->
-            val selected = letter == activeLetter
-            Text(
-                text = letter.toString(),
-                fontSize = 10.sp,
-                lineHeight = 11.sp,
-                fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
-                color = if (selected) colors.brandPrimary else colors.brandPrimary.copy(alpha = 0.80f),
-            )
+        val count = AzLetters.size
+        if (count == 0 || size.height <= 1f) return@Canvas
+        val slotHeight = size.height / count.toFloat()
+        val centerX = size.width * 0.5f
+        val baselineOffset = (normalPaint.descent() + normalPaint.ascent()) * 0.5f
+        drawIntoCanvas { canvas ->
+            val native = canvas.nativeCanvas
+            for (i in 0 until count) {
+                val letter = AzLetters[i]
+                val paint = if (letter == activeLetter) activePaint else normalPaint
+                val centerY = slotHeight * (i + 0.5f)
+                native.drawText(letter.toString(), centerX, centerY - baselineOffset, paint)
+            }
         }
     }
 }
@@ -1414,6 +1462,7 @@ private fun LibraryGridAlbumCard(
     onOpenAlbumWithAnchor: ((Album, AlbumZoomAnchor) -> Unit)?,
     onLongPress: (Float, (Album) -> Unit) -> Unit,
     modifier: Modifier = Modifier,
+    deferColdLoad: Boolean = false,
 ) {
     val colors = AmTheme.colors
     val boundsRef = remember(sourceKey) { AlbumTileBoundsRef() }
@@ -1443,6 +1492,7 @@ private fun LibraryGridAlbumCard(
             },
             contentDescription = album.title,
             shape = AmShapes.ArtworkCard,
+            deferColdLoad = deferColdLoad,
             modifier = Modifier
                 .fillMaxWidth()
                 .albumZoomSourceArtwork(
