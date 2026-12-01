@@ -497,18 +497,33 @@ internal class DefaultSubsonicApiClient(
         require(songId.isNotBlank()) { "songId must not be blank" }
         val (initialServer, secret) = requireServerAndSecret(serverId)
         val server = refreshCapabilitiesIfStaleForLyrics(initialServer)
+        val requestEnhanced = server.capabilities.supportsEnhancedSongLyrics
         val params = buildList {
             add("id" to songId)
-            if (server.capabilities.supportsEnhancedSongLyrics) {
+            if (requestEnhanced) {
                 add("enhanced" to "true")
             }
         }
-        val response = httpExecutor.executeAuthenticated(
-            server = server,
-            secret = secret,
-            endpoint = "getLyricsBySongId",
-            endpointParams = params,
-        )
+        val response = try {
+            httpExecutor.executeAuthenticated(
+                server = server,
+                secret = secret,
+                endpoint = "getLyricsBySongId",
+                endpointParams = params,
+            )
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (err: Throwable) {
+            if (!requestEnhanced) throw err
+            // Some servers advertise songLyrics v2 loosely or reject the optional `enhanced` param;
+            // retry once as standard v1 so line-synced lyrics are never lost.
+            httpExecutor.executeAuthenticated(
+                server = server,
+                secret = secret,
+                endpoint = "getLyricsBySongId",
+                endpointParams = listOf("id" to songId),
+            )
+        }
         return SubsonicLyricsMapper.toStructuredLyricsList(response.lyricsList)
     }
 

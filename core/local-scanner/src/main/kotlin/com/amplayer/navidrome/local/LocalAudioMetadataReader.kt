@@ -4,6 +4,7 @@ import android.content.Context
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
+import com.amplayer.navidrome.core.lyrics.provider.EmbeddedAudioLyricsExtractor
 import java.io.File
 import java.io.FileInputStream
 import kotlinx.coroutines.CancellationException
@@ -135,10 +136,46 @@ internal class LocalAudioMetadataReader(private val context: Context) {
                 } else {
                     LocalLegacyTagReader.read(context, uri, tagEncoding)
                 }
-                LocalLegacyTagReader.applyTo(baseMetadata, legacyTags)
+                val applied = LocalLegacyTagReader.applyTo(baseMetadata, legacyTags)
+                if (applied.embeddedLyrics != null) {
+                    applied
+                } else {
+                    readEmbeddedContainerLyrics(uri, directFile)?.let {
+                        applied.copy(embeddedLyrics = it)
+                    } ?: applied
+                }
             }
-            else -> baseMetadata
+            else -> {
+                val embedded = readEmbeddedContainerLyrics(uri, directFile)
+                if (embedded != null) baseMetadata.copy(embeddedLyrics = embedded) else baseMetadata
+            }
         }
+    }
+
+    private fun readEmbeddedContainerLyrics(uri: Uri, directFile: File?): String? {
+        if (directFile != null) return EmbeddedAudioLyricsExtractor.read(directFile)
+        if (uri.scheme == "content") {
+            var seekableAttempted = false
+            val seekableResult = runCatching {
+                context.contentResolver.openFileDescriptor(uri, "r")?.use { pfd ->
+                    FileInputStream(pfd.fileDescriptor).use { fis ->
+                        val channel = fis.channel
+                        if (channel.size() > 0L) {
+                            seekableAttempted = true
+                            EmbeddedAudioLyricsExtractor.read(channel)
+                        } else {
+                            null
+                        }
+                    }
+                }
+            }.getOrNull()
+            if (seekableAttempted) return seekableResult
+        }
+        return runCatching {
+            context.contentResolver.openInputStream(uri)?.use { stream ->
+                EmbeddedAudioLyricsExtractor.read(stream)
+            }
+        }.getOrNull()
     }
 
     private fun readWavTags(uri: Uri, directFile: File?, tagEncoding: String): WavTagMetadata? {

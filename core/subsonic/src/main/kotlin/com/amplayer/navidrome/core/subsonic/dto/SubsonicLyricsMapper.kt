@@ -42,7 +42,45 @@ internal object SubsonicLyricsMapper {
             if (mappedCueLines.isNotEmpty()) {
                 lines.addAll(mappedCueLines)
             } else {
-                toStructuredLyricLine(lineDto)?.let(lines::add)
+                toStructuredLyricLine(lineDto, agentRoleById)?.let(lines::add)
+            }
+        }
+
+        // Handle standalone cueLine entries when a server omits `line[]` or omits `cueLine.index`.
+        val unindexedCueLines = dto.cueLine.filter { it.index == null }
+        if (unindexedCueLines.isNotEmpty()) {
+            for (cueLine in unindexedCueLines) {
+                lines.addAll(
+                    toCueLyricLines(
+                        baseLine = StructuredLyricLineDto(
+                            start = cueLine.start,
+                            end = cueLine.end,
+                            value = cueLine.value,
+                            agent = cueLine.agentId ?: cueLine.agent,
+                            role = cueLine.role,
+                        ),
+                        cueLines = listOf(cueLine),
+                        agentRoleById = agentRoleById,
+                    ),
+                )
+            }
+        } else if (lines.isEmpty() && dto.line.isEmpty() && dto.cueLine.isNotEmpty()) {
+            val grouped = dto.cueLine.groupBy { it.index }
+            for ((_, group) in grouped) {
+                val first = group.first()
+                lines.addAll(
+                    toCueLyricLines(
+                        baseLine = StructuredLyricLineDto(
+                            start = first.start,
+                            end = first.end,
+                            value = first.value,
+                            agent = first.agentId ?: first.agent,
+                            role = first.role,
+                        ),
+                        cueLines = group,
+                        agentRoleById = agentRoleById,
+                    ),
+                )
             }
         }
 
@@ -66,10 +104,28 @@ internal object SubsonicLyricsMapper {
     private fun buildAgentRoleMap(agents: List<StructuredLyricAgentDto>): Map<String, String> {
         if (agents.isEmpty()) return emptyMap()
         val map = LinkedHashMap<String, String>(agents.size)
+        var genericPersonIndex = 0
         for (agent in agents) {
             val id = agent.id?.trim()?.takeIf { it.isNotEmpty() } ?: continue
-            val role = agent.role?.trim()?.takeIf { it.isNotEmpty() } ?: continue
-            map[id] = role
+            val rawRole = agent.role?.trim()?.takeIf { it.isNotEmpty() }
+            val normRole = rawRole?.lowercase().orEmpty()
+            val mappedRole = when {
+                normRole == "person" || normRole == "other" || normRole.isEmpty() -> {
+                    val resolved = when {
+                        id.startsWith(NAVIDROME_BG_AGENT_PREFIX, ignoreCase = true) -> "bg"
+                        id.equals("v2", ignoreCase = true) -> "secondary"
+                        id.equals("v1", ignoreCase = true) -> "main"
+                        genericPersonIndex >= 1 -> "secondary"
+                        else -> "main"
+                    }
+                    if (!id.startsWith(NAVIDROME_BG_AGENT_PREFIX, ignoreCase = true)) {
+                        genericPersonIndex++
+                    }
+                    resolved
+                }
+                else -> rawRole!!
+            }
+            map[id] = mappedRole
         }
         return map
     }
@@ -165,9 +221,16 @@ internal object SubsonicLyricsMapper {
     ): ImmutableList<SubsonicLyricWord> {
         if (cues.isEmpty()) return persistentListOf()
         val lineBytes = referenceText?.toByteArray(Charsets.UTF_8)
-        val nonEmptyCues = cues.mapNotNull { cue ->
-            val text = (cue.value ?: cue.text)?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
-            cue to text
+        val nonEmptyCues = ArrayList<Pair<StructuredLyricCueDto, String>>(cues.size)
+        for (i in cues.indices) {
+            val cue = cues[i]
+            val explicitText = (cue.value ?: cue.text)?.takeIf { it.isNotEmpty() }
+            val text = explicitText ?: sliceCueTextFromBytes(
+                lineBytes = lineBytes,
+                cue = cue,
+                nextCue = cues.getOrNull(i + 1),
+            )?.takeIf { it.isNotEmpty() } ?: continue
+            nonEmptyCues.add(cue to text)
         }
         if (nonEmptyCues.isEmpty()) return persistentListOf()
 
@@ -212,6 +275,34 @@ internal object SubsonicLyricsMapper {
         return result.toImmutableList()
     }
 
+    private fun sliceCueTextFromBytes(
+        lineBytes: ByteArray?,
+        cue: StructuredLyricCueDto,
+        nextCue: StructuredLyricCueDto?,
+    ): String? {
+        if (lineBytes == null || lineBytes.isEmpty()) return null
+        val byteStart = cue.byteStart ?: return null
+        val byteEnd = cue.byteEnd ?: return null
+        if (byteStart < 0 || byteStart >= lineBytes.size || byteEnd < byteStart) return null
+
+        val nextStart = nextCue?.byteStart
+        val exclusiveEnd = when {
+            byteEnd >= lineBytes.size -> lineBytes.size
+            nextStart != null && nextStart == byteEnd && byteEnd > byteStart -> byteEnd
+            byteEnd + 1 <= lineBytes.size -> {
+                var candidate = byteEnd + 1
+                // Ensure we do not cut in the middle of a multi-byte UTF-8 sequence.
+                while (candidate < lineBytes.size && (lineBytes[candidate].toInt() and 0xC0) == 0x80) {
+                    candidate++
+                }
+                candidate
+            }
+            else -> byteEnd
+        }.coerceIn(byteStart, lineBytes.size)
+        if (exclusiveEnd <= byteStart) return null
+        return String(lineBytes, byteStart, exclusiveEnd - byteStart, Charsets.UTF_8)
+    }
+
     private fun hasWhitespaceGap(
         lineBytes: ByteArray,
         currentCue: StructuredLyricCueDto,
@@ -231,10 +322,13 @@ internal object SubsonicLyricsMapper {
         }
         if (gapStart >= nextByteStart || gapStart < 0 || nextByteStart > lineBytes.size) return false
         val gap = String(lineBytes, gapStart, nextByteStart - gapStart, Charsets.UTF_8)
-        return gap.any { it.isWhitespace() }
+        return gap.any { it.isWhitespace() || Character.isSpaceChar(it) }
     }
 
-    private fun toStructuredLyricLine(dto: StructuredLyricLineDto): SubsonicLyricLine? {
+    private fun toStructuredLyricLine(
+        dto: StructuredLyricLineDto,
+        agentRoleById: Map<String, String> = emptyMap(),
+    ): SubsonicLyricLine? {
         val rawSegments = if (dto.words.isNotEmpty()) dto.words else dto.syllables
         val words = rawSegments.mapNotNull(::toStructuredLyricWord).toImmutableList()
         val lineText = dto.value ?: words.takeIf { it.isNotEmpty() }?.joinToString(separator = "") { it.value }
@@ -245,7 +339,8 @@ internal object SubsonicLyricsMapper {
             startMs != null && rawEndMs < startMs -> startMs
             else -> rawEndMs
         }
-        val agent = dto.agent?.trim()?.takeIf { it.isNotEmpty() }
+        val rawAgent = dto.agent?.trim()?.takeIf { it.isNotEmpty() }
+        val agent = rawAgent?.let { agentRoleById[it] ?: it }
             ?: dto.role?.trim()?.takeIf { it.isNotEmpty() }
 
         if (lineText == null && startMs == null && words.isEmpty()) return null

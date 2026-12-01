@@ -27,19 +27,21 @@ class ElrcLyricsParser : LyricsParser {
         var tagOffsetMs = 0L
         var title = context.displayTitle
         var artist = context.displayArtist
+        var language = context.language
         val rawEntries = ArrayList<RawTimedEntry>()
         val explicitEndMarkers = ArrayList<Long>()
 
-        for (rawLine in rawText.lineSequence()) {
-            val line = rawLine.trim()
+        for (rawLine in rawText.trimStart('\uFEFF').lineSequence()) {
+            val line = rawLine.trimStart('\uFEFF').trim()
             if (line.isEmpty()) continue
 
-            // Parse metadata tags such as [offset:250], [ti:Title], [ar:Artist]
+            // Parse metadata tags such as [offset:250], [ti:Title], [ar:Artist], [la:en]
             META_TAG_REGEX.matchEntire(line)?.let { meta ->
                 when (meta.groupValues[1].lowercase()) {
                     "offset" -> meta.groupValues[2].trim().toLongOrNull()?.let { tagOffsetMs = it }
                     "ti" -> title = meta.groupValues[2].trim().ifEmpty { title }
                     "ar" -> artist = meta.groupValues[2].trim().ifEmpty { artist }
+                    "la", "lang" -> language = meta.groupValues[2].trim().ifEmpty { language }
                 }
                 continue
             }
@@ -57,11 +59,16 @@ class ElrcLyricsParser : LyricsParser {
             }
 
             val (agent, strippedContent) = extractVoiceAgentPrefix(content)
-            val hasEnhancedTags = WORD_TIMESTAMP_REGEX.containsMatchIn(strippedContent)
+            val hasAngleWordTags = WORD_TIMESTAMP_REGEX.containsMatchIn(strippedContent)
+            val hasBracketWordTags = !hasAngleWordTags && LINE_TIMESTAMP_REGEX.containsMatchIn(strippedContent)
 
             for (ts in timestamps) {
-                if (hasEnhancedTags) {
-                    val words = parseEnhancedWords(strippedContent, ts.timeMs)
+                if (hasAngleWordTags || hasBracketWordTags) {
+                    val words = if (hasAngleWordTags) {
+                        parseEnhancedWords(strippedContent, ts.timeMs, WORD_TIMESTAMP_REGEX)
+                    } else {
+                        parseEnhancedWords(strippedContent, ts.timeMs, LINE_TIMESTAMP_REGEX)
+                    }
                     val joinedText = LyricsTimestampUtil.joinWordsText(words)
                     if (joinedText.isNotEmpty()) {
                         rawEntries.add(
@@ -94,19 +101,29 @@ class ElrcLyricsParser : LyricsParser {
 
         val sorted = rawEntries.sortedWith(compareBy<RawTimedEntry> { it.startTimeMs }.thenBy { it.orderIndex })
         val merged = mergeSimultaneousLines(sorted, explicitEndMarkers)
-        val finalLines = fillMissingWordEndTimes(merged).toImmutableList()
+        val bilingual = LyricsBilingualSplitter.splitTrackLines(merged)
+        val finalLines = fillMissingWordEndTimes(bilingual).toImmutableList()
 
         return LyricsTrack(
             songId = context.songId,
             serverId = context.serverId,
             lines = finalLines,
             source = context.source,
-            language = context.language,
+            language = language,
             displayTitle = title,
             displayArtist = artist,
             offsetMs = context.baseOffsetMs + tagOffsetMs,
             isSynced = true,
         )
+    }
+
+    internal fun parseInlineWordTimestamps(content: String, lineStartMs: Long): List<LyricWord> {
+        val regex = when {
+            WORD_TIMESTAMP_REGEX.containsMatchIn(content) -> WORD_TIMESTAMP_REGEX
+            LINE_TIMESTAMP_REGEX.containsMatchIn(content) -> LINE_TIMESTAMP_REGEX
+            else -> return emptyList()
+        }
+        return parseEnhancedWords(content, lineStartMs, regex)
     }
 
     private fun extractLeadingTimestamps(line: String): List<MatchedTimestamp> {
@@ -132,17 +149,42 @@ class ElrcLyricsParser : LyricsParser {
         return agent to content.substring(match.range.last + 1).trimStart()
     }
 
-    private fun parseEnhancedWords(content: String, lineStartMs: Long): List<LyricWord> {
-        val matches = WORD_TIMESTAMP_REGEX.findAll(content).toList()
+    private fun parseEnhancedWords(
+        content: String,
+        lineStartMs: Long,
+        tagRegex: Regex = WORD_TIMESTAMP_REGEX,
+    ): List<LyricWord> {
+        val matches = tagRegex.findAll(content).toList()
         if (matches.isEmpty()) return emptyList()
 
-        val result = ArrayList<LyricWord>(matches.size)
+        val result = ArrayList<LyricWord>(matches.size + 1)
+
+        // Preserve any leading word placed between `[mm:ss.xx]` and the first inline `<mm:ss.xx>` tag
+        // (common A2 Enhanced LRC convention: `[00:10.00]Hello <00:10.50>world<00:11.00>`).
+        if (matches[0].range.first > 0) {
+            val prefixRaw = content.substring(0, matches[0].range.first)
+            val prefixTrailingSpace = prefixRaw.endsWith(" ") || prefixRaw.endsWith("\t")
+            val prefixTrimmed = prefixRaw.trim()
+            if (prefixTrimmed.isNotEmpty()) {
+                val firstTagMs = matchToMillis(matches[0]).coerceAtLeast(lineStartMs)
+                result.add(
+                    LyricWord(
+                        text = prefixTrimmed,
+                        startTimeMs = lineStartMs,
+                        endTimeMs = firstTagMs,
+                        isTrailingSpace = prefixTrailingSpace,
+                    ),
+                )
+            }
+        }
+
         for (i in matches.indices) {
             val current = matches[i]
             val wordStartMs = matchToMillis(current).coerceAtLeast(lineStartMs)
             val textStart = current.range.last + 1
             val textEnd = if (i + 1 < matches.size) matches[i + 1].range.first else content.length
             val rawSegment = content.substring(textStart, textEnd)
+            val hasLeadingSpace = rawSegment.startsWith(" ") || rawSegment.startsWith("\t")
             val hasTrailingSpace = rawSegment.endsWith(" ") || rawSegment.endsWith("\t")
             val trimmed = rawSegment.trim()
 
@@ -152,9 +194,14 @@ class ElrcLyricsParser : LyricsParser {
                     val prev = result.last()
                     result[result.lastIndex] = prev.copy(
                         endTimeMs = wordStartMs.coerceAtLeast(prev.startTimeMs),
+                        isTrailingSpace = prev.isTrailingSpace || (hasLeadingSpace && i < matches.lastIndex),
                     )
                 }
                 continue
+            }
+
+            if (hasLeadingSpace && result.isNotEmpty()) {
+                result[result.lastIndex] = result.last().copy(isTrailingSpace = true)
             }
 
             val nextStartMs = if (i + 1 < matches.size) {
@@ -171,6 +218,9 @@ class ElrcLyricsParser : LyricsParser {
                     isTrailingSpace = hasTrailingSpace && i < matches.lastIndex,
                 ),
             )
+        }
+        if (result.isNotEmpty() && result.last().isTrailingSpace) {
+            result[result.lastIndex] = result.last().copy(isTrailingSpace = false)
         }
         return result
     }
@@ -310,9 +360,9 @@ class ElrcLyricsParser : LyricsParser {
         private const val SAME_TIMESTAMP_TOLERANCE_MS: Long = 20L
         private const val DEFAULT_FINAL_WORD_DURATION_MS: Long = 600L
 
-        private val LINE_TIMESTAMP_REGEX = Regex("""\[(?:(\d{1,2}):)?(\d{1,3}):(\d{1,2})(?:[.:](\d{1,4}))?]""")
-        private val WORD_TIMESTAMP_REGEX = Regex("""<(?:(\d{1,2}):)?(\d{1,3}):(\d{1,2})(?:[.:](\d{1,4}))?>""")
-        private val META_TAG_REGEX = Regex("""^\[(offset|ti|ar|al|by|length|re|ve):(.*)]$""", RegexOption.IGNORE_CASE)
+        private val LINE_TIMESTAMP_REGEX = Regex("""\[(?:(\d{1,2}):)?(\d{1,3}):(\d{1,2})(?:[.:,](\d{1,4}))?]""")
+        private val WORD_TIMESTAMP_REGEX = Regex("""<(?:(\d{1,2}):)?(\d{1,3}):(\d{1,2})(?:[.:,](\d{1,4}))?>""")
+        private val META_TAG_REGEX = Regex("""^\[(offset|ti|ar|al|by|length|re|ve|la|lang|id|hash|sign|qq|total):(.*)]$""", RegexOption.IGNORE_CASE)
         private val VOICE_PREFIX_REGEX = Regex("""^(v1|v2|bg):\s*""", RegexOption.IGNORE_CASE)
     }
 }

@@ -213,9 +213,12 @@ internal class LocalFolderDiscovery(private val context: Context) {
                         LocalAudioTagParser.isSupportedImageFile(displayName) -> {
                             dirImages += displayName to docUri
                         }
-                        ext == "lrc" || ext == "ttml" -> {
+                        isSidecarLyricsExtension(ext) -> {
                             val base = LocalAudioTagParser.stripAudioExtension(displayName).lowercase()
-                            dirLyrics[base] = SidecarLyricsEntry(docUri, size, lastMod)
+                            val existing = dirLyrics[base]
+                            if (existing == null || sidecarLyricsPriority(ext) < sidecarLyricsPriority(existing.uriString)) {
+                                dirLyrics[base] = SidecarLyricsEntry(docUri, size, lastMod)
+                            }
                         }
                         LocalAudioTagParser.isSupportedAudioFile(displayName, mimeType) -> {
                             dirAudio += RawSafEntry(docUri, displayName, mimeType, size, lastMod)
@@ -311,11 +314,14 @@ internal class LocalFolderDiscovery(private val context: Context) {
                     LocalAudioTagParser.isSupportedImageFile(name) -> {
                         dirImages += name to Uri.fromFile(child).toString()
                     }
-                    ext == "lrc" || ext == "ttml" -> {
+                    isSidecarLyricsExtension(ext) -> {
                         val base = LocalAudioTagParser.stripAudioExtension(name).lowercase()
-                        dirLyrics[base] = SidecarLyricsEntry(
-                            Uri.fromFile(child).toString(), child.length(), child.lastModified(),
-                        )
+                        val existing = dirLyrics[base]
+                        if (existing == null || sidecarLyricsPriority(ext) < sidecarLyricsPriority(existing.uriString)) {
+                            dirLyrics[base] = SidecarLyricsEntry(
+                                Uri.fromFile(child).toString(), child.length(), child.lastModified(),
+                            )
+                        }
                     }
                     LocalAudioTagParser.isSupportedAudioFile(name) -> {
                         dirAudio += child
@@ -383,6 +389,20 @@ internal class LocalFolderDiscovery(private val context: Context) {
         val librarySidecars: List<LocalLibrarySidecar>,
         val folderStats: List<LocalFolderStats>,
     )
+
+    private fun isSidecarLyricsExtension(ext: String): Boolean =
+        ext == "ttml" || ext == "elrc" || ext == "lrc" || ext == "srt"
+
+    private fun sidecarLyricsPriority(extOrUri: String): Int {
+        val ext = extOrUri.substringAfterLast('.', extOrUri).lowercase()
+        return when (ext) {
+            "ttml" -> 0
+            "elrc" -> 1
+            "lrc" -> 2
+            "srt" -> 3
+            else -> 10
+        }
+    }
 
     private companion object {
         const val MAX_SCAN_DEPTH = 6

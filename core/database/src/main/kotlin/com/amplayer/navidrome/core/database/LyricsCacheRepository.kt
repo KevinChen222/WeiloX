@@ -29,7 +29,7 @@ data class CachedLyricsRecord(
     }
 
     companion object {
-        const val CURRENT_FORMAT_VERSION: Int = 1
+        const val CURRENT_FORMAT_VERSION: Int = 2
         const val MIN_USER_OFFSET_MS: Long = -2_000L
         const val MAX_USER_OFFSET_MS: Long = 2_000L
 

@@ -155,11 +155,11 @@ class M4NowPlayingPhysicsUiTest {
         composeRule.onNodeWithTag("now_playing_compact_header").assertIsDisplayed()
         composeRule.onNodeWithTag("now_playing_queue_mode_bar").assertIsDisplayed()
 
-        // Toggle Crossfade pill (0s -> 6s) and Autoplay ∞
+        // Toggle Crossfade pill (0s -> 3s) and Autoplay ∞
         composeRule.onNodeWithTag("now_playing_crossfade_toggle").performClick()
         composeRule.waitUntil(timeoutMillis = 5_000L) {
             composeRule
-                .onAllNodesWithText("6s")
+                .onAllNodesWithText("3s")
                 .fetchSemanticsNodes()
                 .isNotEmpty()
         }

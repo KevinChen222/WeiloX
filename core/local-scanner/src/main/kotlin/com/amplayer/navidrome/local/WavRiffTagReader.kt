@@ -121,6 +121,7 @@ object WavRiffTagReader {
         return LocalLegacyTags(
             tags.title, tags.artist, tags.album, tags.albumArtist ?: tags.userAlbumArtist,
             tags.genre, tags.year, tags.trackNumber, tags.discNumber, tags.composer,
+            tags.embeddedLyrics,
         )
     }
 

@@ -674,6 +674,80 @@ class SubsonicLyricsApiTest {
         assertTrue(repository2.hasProbedCapabilitiesInSession(savedV1.id))
     }
 
+    @Test
+    fun `getLyricsBySongId slices UTF-8 byteStart-byteEnd when cue value is omitted and falls back if enhanced=true fails`() = runTest {
+        val (saved, apiClient) = registerServer(
+            scope = backgroundScope,
+            extensionsJson = """[{"name":"formPost","versions":[1]},{"name":"songLyrics","versions":[1,2]}]""",
+            fileName = "lyrics_byte_slice_and_fallback.preferences_pb",
+        )
+
+        // Case 1: cue omits `value`, relying purely on UTF-8 byteStart/byteEnd into cueLine.value
+        server.enqueue(
+            MockResponse().setBody(
+                """
+                {
+                  "subsonic-response": {
+                    "status": "ok",
+                    "version": "1.16.1",
+                    "openSubsonic": true,
+                    "lyricsList": {
+                      "structuredLyrics": [
+                        {
+                          "lang": "en",
+                          "synced": true,
+                          "agents": [
+                            {"id": "v1", "role": "person"},
+                            {"id": "v2", "role": "person"}
+                          ],
+                          "line": [
+                            {"start": 1000, "value": "Hold on"}
+                          ],
+                          "cueLine": [
+                            {
+                              "index": 0,
+                              "start": 1000,
+                              "end": 2200,
+                              "value": "Hold on",
+                              "agentId": "v2",
+                              "cue": [
+                                {"start": 1000, "end": 1500, "byteStart": 0, "byteEnd": 3},
+                                {"start": 1500, "end": 2200, "byteStart": 5, "byteEnd": 6}
+                              ]
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  }
+                }
+                """.trimIndent(),
+            ),
+        )
+        val byteSlicedTracks = apiClient.getLyricsBySongId(saved.id, songId = "song-bytes")
+        assertEquals(1, byteSlicedTracks.size)
+        val slicedLine = byteSlicedTracks.single().lines.single()
+        assertEquals("secondary", slicedLine.agent)
+        assertTrue(slicedLine.isWordSynced)
+        assertEquals(listOf("Hold ", "on"), slicedLine.words.map { it.value })
+        server.takeRequest()
+
+        // Case 2: Server rejects enhanced=true with 500 -> client retries without enhanced=true
+        server.enqueue(MockResponse().setResponseCode(500))
+        server.enqueue(
+            MockResponse().setBody(
+                """{"subsonic-response":{"status":"ok","version":"1.16.1","lyricsList":{"structuredLyrics":[{"synced":true,"line":[{"start":2000,"value":"Fallback v1 line"}]}]}}}""",
+            ),
+        )
+        val fallbackTracks = apiClient.getLyricsBySongId(saved.id, songId = "song-fallback")
+        assertEquals(1, fallbackTracks.size)
+        assertEquals("Fallback v1 line", fallbackTracks.single().lines.single().value)
+        val firstAttempt = server.takeRequest()
+        assertTrue(firstAttempt.body.readUtf8().contains("enhanced=true"))
+        val retryAttempt = server.takeRequest()
+        assertFalse(retryAttempt.body.readUtf8().contains("enhanced=true"))
+    }
+
     private suspend fun registerServer(
         scope: CoroutineScope,
         extensionsJson: String,

@@ -1,8 +1,11 @@
 package com.amplayer.navidrome.core.lyrics.provider
 
+import com.amplayer.navidrome.core.lyrics.parser.ElrcLyricsParser
+import com.amplayer.navidrome.core.lyrics.parser.LyricsBilingualSplitter
 import com.amplayer.navidrome.core.lyrics.parser.LyricsInterludeInjector
 import com.amplayer.navidrome.core.lyrics.parser.LyricsParseContext
 import com.amplayer.navidrome.core.lyrics.parser.LyricsParserRegistry
+import com.amplayer.navidrome.core.lyrics.parser.LyricsTimestampUtil
 import com.amplayer.navidrome.core.model.LyricLine
 import com.amplayer.navidrome.core.model.LyricWord
 import com.amplayer.navidrome.core.model.LyricsSource
@@ -66,6 +69,8 @@ class OpenSubsonicLyricsProvider(
         )
     }
 
+    private val inlineElrcParser = ElrcLyricsParser()
+
     private fun normalizeStructuredLyrics(
         song: Song,
         tracks: List<SubsonicStructuredLyrics>,
@@ -73,10 +78,11 @@ class OpenSubsonicLyricsProvider(
         val nonEmpty = tracks.filter { it.lines.isNotEmpty() }
         if (nonEmpty.isEmpty()) return null
 
-        // Detect embedded raw TTML or ELRC packed inside a single structured track payload
+        // Detect embedded raw TTML, raw LRC/ELRC (when packed into an unsynced track or complete
+        // lines with `[mm:ss.xx]`), or SRT inside a single structured track payload.
         val primaryRaw = selectPrimaryTrack(nonEmpty)
         val joinedRaw = primaryRaw.lines.joinToString("\n") { it.value }
-        if (!primaryRaw.lines.any { it.isWordSynced } && looksLikeRawRichFormat(joinedRaw)) {
+        if (!primaryRaw.lines.any { it.isWordSynced } && shouldDelegateRawRichPayload(primaryRaw, joinedRaw)) {
             val parsed = parserRegistry.parse(
                 rawText = joinedRaw,
                 context = LyricsParseContext(
@@ -89,7 +95,10 @@ class OpenSubsonicLyricsProvider(
                     baseOffsetMs = primaryRaw.offsetMs,
                 ),
             )
-            if (parsed != null && !parsed.isEmpty) return parsed
+            // Never downgrade a synced structured track to unsynced plain text.
+            if (parsed != null && !parsed.isEmpty && (!primaryRaw.synced || parsed.isSynced)) {
+                return parsed
+            }
         }
 
         val secondaryTracks = nonEmpty.filter { it !== primaryRaw }
@@ -97,15 +106,17 @@ class OpenSubsonicLyricsProvider(
         if (baseLines.isEmpty()) return null
 
         val mergedBilingual = mergeSecondaryTracks(
+            primaryTrack = primaryRaw,
             primaryLines = baseLines,
             secondaryTracks = secondaryTracks,
             isSynced = primaryRaw.synced,
         )
+        val splitBilingual = LyricsBilingualSplitter.splitTrackLines(mergedBilingual)
 
         val finalLines = if (primaryRaw.synced) {
-            LyricsInterludeInjector.inject(mergedBilingual)
+            LyricsInterludeInjector.inject(splitBilingual)
         } else {
-            mergedBilingual.toImmutableList()
+            splitBilingual.toImmutableList()
         }
 
         return LyricsTrack(
@@ -140,40 +151,89 @@ class OpenSubsonicLyricsProvider(
         var idx = 0
 
         while (idx < rawLines.size) {
-            val item = rawLines[idx]
-            val startMs = (item.startMs ?: 0L).coerceAtLeast(0L)
-            val agent = mapVoiceAgent(item.agent)
+            val firstItem = rawLines[idx]
+            val startMs = (firstItem.startMs ?: 0L).coerceAtLeast(0L)
+            val agent = mapVoiceAgent(firstItem.agent)
 
-            // Merge same-timestamp secondary translation line inside a single track
+            // Blank timed line acts as an explicit end-of-previous-line marker for interludes.
+            if (firstItem.value.isBlank() && firstItem.words.isEmpty()) {
+                val markerMs = firstItem.startMs
+                if (track.synced && markerMs != null && result.isNotEmpty()) {
+                    val prev = result.last()
+                    if (prev.endTimeMs == null && markerMs >= prev.startTimeMs) {
+                        result[result.lastIndex] = prev.copy(endTimeMs = markerMs)
+                    }
+                }
+                idx += 1
+                continue
+            }
+
+            // Collect consecutive same-timestamp, same-agent lines (original + translation + romanization).
+            var groupEnd = idx + 1
+            if (track.synced && firstItem.startMs != null) {
+                while (groupEnd < rawLines.size) {
+                    val candidate = rawLines[groupEnd]
+                    val candStart = candidate.startMs ?: break
+                    if (abs(candStart - startMs) > SAME_LINE_TOLERANCE_MS) break
+                    if (mapVoiceAgent(candidate.agent) != agent) break
+                    if (candidate.value.isBlank() && candidate.words.isEmpty()) break
+                    groupEnd++
+                }
+            }
+
+            val group = rawLines.subList(idx, groupEnd)
+            val item = group.firstOrNull { it.isWordSynced } ?: group.first()
             var inlineTranslation: String? = null
-            if (track.synced && idx + 1 < rawLines.size) {
-                val next = rawLines[idx + 1]
-                val nextStart = next.startMs
-                val nextAgent = mapVoiceAgent(next.agent)
-                if (nextStart != null &&
-                    abs(nextStart - startMs) <= SAME_LINE_TOLERANCE_MS &&
-                    nextAgent == agent &&
-                    !next.isWordSynced &&
-                    next.value.isNotBlank() &&
-                    item.value.isNotBlank()
-                ) {
-                    inlineTranslation = next.value.trim()
-                    idx += 1
+            var inlineRomanization: String? = null
+            for (extra in group) {
+                if (extra === item) continue
+                val extraText = extra.value.trim()
+                if (extraText.isEmpty() || extraText == item.value.trim()) continue
+                if (inlineTranslation == null) {
+                    inlineTranslation = extraText
+                } else if (inlineRomanization == null) {
+                    inlineRomanization = extraText
                 }
             }
 
             val nextLineStart = findNextChronologicalLineStart(
                 rawLines = rawLines,
-                fromIndex = idx + 1,
+                fromIndex = groupEnd,
                 currentStartMs = startMs,
                 isBackground = agent == VoiceAgent.BACKGROUND,
             )
-            val words = convertWords(item = item, lineStartMs = startMs, nextLineStartMs = nextLineStart)
+
+            // Support servers that strip leading `[mm:ss.xx]` into `line.start` but leave inline
+            // `<mm:ss.xx>` ELRC word tags inside `line.value`.
+            val words: ImmutableList<LyricWord>
+            val text: String
+            if (item.words.isNotEmpty()) {
+                words = convertWords(item = item, lineStartMs = startMs, nextLineStartMs = nextLineStart)
+                text = item.value.trim().ifEmpty { LyricsTimestampUtil.joinWordsText(words) }
+            } else if (track.synced && INLINE_WORD_TAG_REGEX.containsMatchIn(item.value)) {
+                val parsedWords = inlineElrcParser.parseInlineWordTimestamps(item.value, startMs)
+                if (parsedWords.isNotEmpty()) {
+                    val lastWord = parsedWords.last()
+                    val cappedWords = if (nextLineStart != null && lastWord.endTimeMs > nextLineStart && nextLineStart >= lastWord.startTimeMs) {
+                        parsedWords.dropLast(1) + lastWord.copy(endTimeMs = nextLineStart)
+                    } else {
+                        parsedWords
+                    }
+                    words = cappedWords.toImmutableList()
+                    text = LyricsTimestampUtil.joinWordsText(cappedWords)
+                } else {
+                    words = persistentListOf()
+                    text = item.value.trim()
+                }
+            } else {
+                words = persistentListOf()
+                text = item.value.trim()
+            }
+
             val endMs = (item.endMs ?: words.lastOrNull()?.endTimeMs)?.coerceAtLeast(startMs)
-            val text = item.value.trim()
 
             if (text.isEmpty() && words.isEmpty()) {
-                idx += 1
+                idx = groupEnd
                 continue
             }
 
@@ -183,6 +243,7 @@ class OpenSubsonicLyricsProvider(
                 text = text,
                 words = words,
                 translation = inlineTranslation,
+                romanization = inlineRomanization,
                 voiceAgent = agent,
                 backgroundLines = persistentListOf(),
             )
@@ -195,13 +256,13 @@ class OpenSubsonicLyricsProvider(
                     result[result.lastIndex] = prev.copy(
                         backgroundLines = (prev.backgroundLines + line).toImmutableList(),
                     )
-                    idx += 1
+                    idx = groupEnd
                     continue
                 }
             }
 
             result.add(line)
-            idx += 1
+            idx = groupEnd
         }
         return if (track.synced) result.sortedBy { it.startTimeMs } else result
     }
@@ -277,27 +338,34 @@ class OpenSubsonicLyricsProvider(
     }
 
     private fun mergeSecondaryTracks(
+        primaryTrack: SubsonicStructuredLyrics,
         primaryLines: List<LyricLine>,
         secondaryTracks: List<SubsonicStructuredLyrics>,
         isSynced: Boolean,
     ): List<LyricLine> {
         if (secondaryTracks.isEmpty()) return primaryLines
         val mutable = primaryLines.toMutableList()
+        val primaryLang = normalizeLangCode(primaryTrack.lang)
 
         for (extra in secondaryTracks) {
+            if (!isEligibleBilingualSecondaryTrack(primaryTrack, primaryLang, extra)) continue
+
             val isRoman = when (extra.kind?.lowercase()) {
                 "pronunciation" -> true
                 "translation" -> false
                 else -> isLikelyRomanizationLang(extra.lang)
             }
+            val offsetDeltaMs = extra.offsetMs - primaryTrack.offsetMs
             for (i in mutable.indices) {
                 val target = mutable[i]
                 val matchedText = findMatchingLineText(
                     extra = extra,
                     index = i,
                     startTimeMs = target.startTimeMs,
+                    offsetDeltaMs = offsetDeltaMs,
                     isSynced = isSynced,
                 ) ?: continue
+                if (matchedText.equals(target.text, ignoreCase = true)) continue
 
                 if (isRoman && target.romanization.isNullOrBlank()) {
                     mutable[i] = target.copy(romanization = matchedText)
@@ -311,18 +379,50 @@ class OpenSubsonicLyricsProvider(
         return mutable
     }
 
+    private fun isEligibleBilingualSecondaryTrack(
+        primary: SubsonicStructuredLyrics,
+        primaryLang: String?,
+        extra: SubsonicStructuredLyrics,
+    ): Boolean {
+        val kind = extra.kind?.lowercase()
+        if (kind == "translation" || kind == "pronunciation") return true
+        // Never attach another `main` track (e.g. unsynced embedded fallback alongside synced sidecar)
+        // as a translation layer.
+        if (kind == "main") return false
+
+        val extraLang = normalizeLangCode(extra.lang)
+        // If primary is synced and extra is an unsynced track without an explicit distinct language,
+        // it is usually a duplicate fallback rather than a translation.
+        if (primary.synced && !extra.synced) {
+            if (extraLang == null || extraLang == primaryLang) return false
+        }
+        // Two tracks with the exact same non-null language (and not romanization) are redundant main tracks.
+        if (primaryLang != null && extraLang == primaryLang && !isLikelyRomanizationLang(extra.lang)) {
+            return false
+        }
+        return true
+    }
+
+    private fun normalizeLangCode(raw: String?): String? {
+        val norm = raw?.trim()?.lowercase()?.takeIf { it.isNotEmpty() } ?: return null
+        if (norm == "xxx" || norm == "und" || norm == "unknown") return null
+        return norm.substringBefore('-').substringBefore('_')
+    }
+
     private fun findMatchingLineText(
         extra: SubsonicStructuredLyrics,
         index: Int,
         startTimeMs: Long,
+        offsetDeltaMs: Long,
         isSynced: Boolean,
     ): String? {
         if (isSynced && extra.synced) {
             val byTime = extra.lines.minByOrNull { line ->
                 val t = line.startMs ?: Long.MAX_VALUE
-                abs(t - startTimeMs)
+                if (t == Long.MAX_VALUE) Long.MAX_VALUE else abs((t + offsetDeltaMs) - startTimeMs)
             }
-            if (byTime?.startMs != null && abs(byTime.startMs!! - startTimeMs) <= BILINGUAL_MATCH_TOLERANCE_MS) {
+            val matchedStart = byTime?.startMs
+            if (matchedStart != null && abs((matchedStart + offsetDeltaMs) - startTimeMs) <= BILINGUAL_MATCH_TOLERANCE_MS) {
                 return byTime.value.trim().takeIf { it.isNotEmpty() }
             }
             return null
@@ -345,15 +445,29 @@ class OpenSubsonicLyricsProvider(
         return norm.contains("latn") || norm.contains("rom") || norm.contains("pinyin") || norm.contains("kana")
     }
 
-    private fun looksLikeRawRichFormat(text: String): Boolean {
-        val head = text.trimStart().take(256)
-        return head.contains("<tt", ignoreCase = true) ||
-            Regex("""<\d{1,2}:\d{2}[.:]\d{1,3}>""").containsMatchIn(head)
+    private fun shouldDelegateRawRichPayload(
+        primary: SubsonicStructuredLyrics,
+        joinedRaw: String,
+    ): Boolean {
+        val head = joinedRaw.trimStart().take(4096)
+        if (head.contains("<tt", ignoreCase = true) && (head.startsWith("<") || head.startsWith("\uFEFF<"))) {
+            return true
+        }
+        if (RAW_LRC_LINE_REGEX.containsMatchIn(head)) {
+            return true
+        }
+        if (!primary.synced && SRT_ARROW_REGEX.containsMatchIn(head)) {
+            return true
+        }
+        return false
     }
 
     companion object {
         const val PRIORITY: Int = 10
         private const val SAME_LINE_TOLERANCE_MS: Long = 20L
-        private const val BILINGUAL_MATCH_TOLERANCE_MS: Long = 120L
+        private const val BILINGUAL_MATCH_TOLERANCE_MS: Long = 250L
+        private val INLINE_WORD_TAG_REGEX = Regex("""<(?:(\d{1,2}):)?(\d{1,3}):(\d{1,2})(?:[.:,](\d{1,4}))?>""")
+        private val RAW_LRC_LINE_REGEX = Regex("""(?m)^\s*\[(?:\d{1,2}:)?\d{1,3}:\d{1,2}(?:[.:,]\d{1,4})?]""")
+        private val SRT_ARROW_REGEX = Regex("""(?:\d{1,2}:)?\d{1,2}:\d{1,2}[.,]\d{1,3}\s*-->\s*(?:\d{1,2}:)?\d{1,2}:\d{1,2}[.,]\d{1,3}""")
     }
 }

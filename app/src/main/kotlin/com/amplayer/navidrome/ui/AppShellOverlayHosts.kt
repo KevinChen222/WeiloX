@@ -835,6 +835,9 @@ private fun NowPlayingFullScreenHost(
         onSkipToQueueIndex = libraryBrowseViewModel::skipToQueueIndex,
         onRemoveQueueItem = libraryBrowseViewModel::removeQueueItem,
         onMoveQueueItem = libraryBrowseViewModel::moveQueueItem,
+        onPlayHistorySong = { song ->
+            libraryBrowseViewModel.playSongs(listOf(song), startIndex = 0)
+        },
         onUpdateCrossfadeDurationSec = uiSettingsViewModel::updateCrossfadeDurationSec,
         onToggleLyricsTranslation = lyricsViewModel::toggleTranslation,
         onToggleLyricsRomanization = lyricsViewModel::toggleRomanization,

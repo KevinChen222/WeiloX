@@ -31,11 +31,12 @@ class PlainLyricsParser : LyricsParser {
             .toList()
 
         if (lines.isEmpty()) return null
+        val normalized = LyricsBilingualSplitter.splitTrackLines(lines).toImmutableList()
 
         return LyricsTrack(
             songId = context.songId,
             serverId = context.serverId,
-            lines = lines.toImmutableList(),
+            lines = normalized,
             source = context.source,
             language = context.language,
             displayTitle = context.displayTitle,

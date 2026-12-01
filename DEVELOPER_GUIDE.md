@@ -97,11 +97,11 @@ AmPlayer 的视觉与动效体系已独立成熟，项目以**用户提供的参
     - **一切视觉、交互、动效存在困惑或细节未明确之处，均须以用户提供的参考视频逐帧分析为准**，严禁自行臆测或照搬第三方项目。
     - **如果某个需求、界面或动效用户尚未提供参考视频，必须先主动向用户索要参考视频，再动手设计与实现**；此类参考视频通常较短（约十余秒），逐帧分析开销可控且能保证还原精度。
 11. **版本号每次更新自动递增 +0.01 铁律**：
-    - 每次功能、修复、动效或 UI 更新构建交付时，必须自动将 `app/build.gradle.kts` 中的 `versionName` 递增 **`+0.01`**（固定两位小数格式 `X.YY`，如 `1.01` → … → `1.14` → `1.15`），并同步将 `versionCode` 递增 **`+1`**，同时在 `DEVELOPER_GUIDE.md` 中同步更新当前版本号（当前版本：**`1.15`**，`versionCode = 16`）。
+    - 每次功能、修复、动效或 UI 更新构建交付时，必须自动将 `app/build.gradle.kts` 中的 `versionName` 递增 **`+0.01`**（固定两位小数格式 `X.YY`，如 `1.01` → … → `1.15` → `1.16`），并同步将 `versionCode` 递增 **`+1`**，同时在 `DEVELOPER_GUIDE.md` 中同步更新当前版本号（当前版本：**`1.16`**，`versionCode = 17`）。
 12. **开源仓库、GitHub Actions 仅手动构建与 Release 带版本号规范铁律**：
     - 官方开源仓库为 **https://github.com/KevinChen222/WeiloX**（`origin` 远端，主分支 `main`）；推送前须确认未引入个人宿主机路径、密钥或构建产物（历史内部规划文档与重复图标压缩包由 `.gitignore` 排除）。
     - CI 构建工作流位于 `.github/workflows/android-build.yml`（工作流名 `Build APK`），**触发器必须严格仅保留 `workflow_dispatch`（手动构建）**，**严禁**添加 `push`、`pull_request` 或 `schedule` 等在每次 commit/提交后自动触发构建的配置；若后续修改模块列表、JDK/SDK 版本或签名逻辑，须同步维护该工作流与 `README.md` 中的手动构建说明。
-    - **GitHub Release 仅发布带版本号的 Release APK**：构建工作流自动从 `app/build.gradle.kts` 解析 `versionName` 并将产物重命名为 `WeiloX-v<versionName>-<abi>-release.apk`（如 `WeiloX-v1.15-arm64-v8a-release.apk`、`WeiloX-v1.15-x86_64-release.apk`）；发布到 GitHub Release (`v<versionName>`) 时**严格仅展示 Release 版本 APK 与对应 `SHA256SUMS.txt`**，绝不混入 Debug 包。
+    - **GitHub Release 仅发布带版本号的 Release APK**：构建工作流自动从 `app/build.gradle.kts` 解析 `versionName` 并将产物重命名为 `WeiloX-v<versionName>-<abi>-release.apk`（如 `WeiloX-v1.16-arm64-v8a-release.apk`、`WeiloX-v1.16-x86_64-release.apk`）；发布到 GitHub Release (`v<versionName>`) 时**严格仅展示 Release 版本 APK 与对应 `SHA256SUMS.txt`**，绝不混入 Debug 包。
 
 ---
 
@@ -352,10 +352,10 @@ flowchart TD
 > 严格 **0 Compose / 0 `:core:designsystem-am` 依赖**（镜像 `:core:playback`，已通过依赖树核验），专注纯歌词解析、多源拉取、序列化与 Room 缓存。
 
 - **契约 (`LyricsModuleContract.kt`)**：歌词源优先级与通用常量；纯值对象 `LyricsPreferences`、`LyricsLoadResult`、`LyricsFetchOptions` 在 `compose_stability_config.conf` 中注册为 Compose Stable，无需引入 Compose 运行时注解。
-- **解析器 (`parser/`)**：`LyricsParser.kt`（`LyricsParserRegistry` 统一调度）、`TtmlLyricsParser.kt` + `TtmlXmlUtil.kt`（TTML 逐字/翻译/罗马音/和声）、`ElrcLyricsParser.kt`（增强 LRC `<mm:ss.xx>` 逐字与标准 LRC）、`PlainLyricsParser.kt`、`LyricsTimestampUtil.kt`、`LyricsInterludeInjector.kt`（自动注入长间奏三圆点节点）
-- **多源 Provider 链 (`provider/`, `di/LyricsModule.kt`)**：`LyricsProvider.kt`（Hilt `@IntoSet` 开放封闭扩展接口），内置 4 源按 `priority` 依次回退：`OpenSubsonicLyricsProvider`（支持 Navidrome 0.64.2 `songLyrics` v2 `cueLine` 逐字时间轴、`voice`/`__nd_bg__|` 声部映射与 `kind` 多轨合并）→ `EmbeddedTagLyricsProvider` → `AmllTtmlDbLyricsProvider`（需开关开启）→ `LrcLibLyricsProvider`（需开关开启）
-- **数据与缓存 (`data/`)**：`LyricsRepository.kt`（`DefaultLyricsRepository` 串联 Room 缓存 + `userOffsetMs` + Provider 链）、`LyricsTrackSerializer.kt`、`LyricsPreferencesRepository.kt`
-- **单元测试 (`src/test/`)**：18 项纯 JVM 单测（`OpenSubsonicCueLineLyricsTest` 5、`LyricsRepositoryChainTest` 5、`ElrcLyricsParserTest` 3、`LyricsInterludeInjectorTest` 3、`TtmlLyricsParserTest` 2）
+- **解析器 (`parser/`)**：`LyricsParser.kt`（`LyricsParserRegistry` 统一调度并剥离 UTF-8 BOM）、`TtmlLyricsParser.kt` + `TtmlXmlUtil.kt`（TTML 逐字/翻译/罗马音/和声）、`ElrcLyricsParser.kt`（增强 LRC `<mm:ss.xx>` 与 `[mm:ss.xx]` 逐字、首词保留、前置空格还原、逗号小数与标准 LRC）、`SrtLyricsParser.kt`（SubRip `.srt` 双语同步歌词）、`LyricsBilingualSplitter.kt`（零误判行内双语分隔，支持 `U+2009` 细空格/制表符与跨语种 ` / ` 拆分）、`PlainLyricsParser.kt`、`LyricsTimestampUtil.kt`、`LyricsInterludeInjector.kt`（自动注入长间奏三圆点节点）
+- **多源 Provider 链 (`provider/`, `di/LyricsModule.kt`)**：`LyricsProvider.kt`（Hilt `@IntoSet` 开放封闭扩展接口），内置 4 源按 `priority` 依次回退：`OpenSubsonicLyricsProvider`（支持 Navidrome / OpenSubsonic `songLyrics` v1/v2 `cueLine` 逐字时间轴、纯 `byteStart`/`byteEnd` UTF-8 切片、行内 `<mm:ss.xx>` 逐字解析、空行间奏截断、重复 `main` 轨防误拼与 `enhanced=true` 失败自动降级）→ `EmbeddedTagLyricsProvider`（经 `EmbeddedAudioLyricsExtractor` 支持本地目录与离线下载的 FLAC Vorbis Comment、OGG/Opus、MP4/M4A `©lyr`、MP3 ID3v2 `USLT`/`SYLT` 与 WAV 内嵌及同名侧载歌词）→ `AmllTtmlDbLyricsProvider`（需开关开启）→ `LrcLibLyricsProvider`（需开关开启）
+- **数据与缓存 (`data/`)**：`LyricsRepository.kt`（`DefaultLyricsRepository` 串联 Room 缓存 `formatVersion = 2` + `userOffsetMs` + Provider 链）、`LyricsTrackSerializer.kt`、`LyricsPreferencesRepository.kt`
+- **单元测试 (`src/test/`)**：24 项纯 JVM 单测（`LyricsRecognitionAuditTest` 6、`OpenSubsonicCueLineLyricsTest` 5、`LyricsRepositoryChainTest` 5、`ElrcLyricsParserTest` 3、`LyricsInterludeInjectorTest` 3、`TtmlLyricsParserTest` 2）
 
 ### 4.9b `:core:local-scanner`（`com.amplayer.navidrome.local`，namespace `com.amplayer.navidrome.core.localscanner`）
 
@@ -395,7 +395,7 @@ flowchart TD
   - `NowPlayingIcons.kt`（专职播放页的矢量图标集：`StarOutline`/`StarFilled`、`MoreHorizontal`、三波纹交错 `Lossless`、`SkipTriangle`/`SkipNext`/`SkipPrevious`（`W:H = 1.679` C1 圆角）、`Pause`（`W:H = 0.75`）、`Play`、`VolumeLow`、`VolumeHigh`（三波纹）、`LyricsBubble`/`LyricsBubbleFilled`（EvenOdd `99` 镂空）、`AirPlayOutput` 与 `QueueList`）
   - `NowPlayingControlsView.kt`、`PlayerMediaInfo.kt`、`PlayerMediaInfoRows.kt` & `AudioQualityDialog.kt`（导出可复用 `NowPlayingPlaybackConsole`、`NowPlayingProgressSection`（`7.dp` 弹性进度条 + 等宽时间戳 + `20.dp` 音频编码徽章，冷启暂停与播放态均显示具体英文音频编码/格式名称，如 `M4A`、`AAC`、`FLAC`、`ALAC`、`MP3`、`Opus`、`Vorbis`、`WAV`、`DSD` 等，缺省英文兜底 `"Audio"`、彻底移除「技术详情」与中文「无损/高解析度无损」徽章；`E-AC-3 JOC`、`AC-4 IMS`、`AC-4 A-JOC` 与 Atmos 信号统一显示 `NowPlayingIcons.DolbyDoubleD` 符号 + 前粗后细 **`Dolby`**（`Bold`）**`Atmos`**（`Light`），未探测的 `.m4a` 容器诚实展示 `M4A` 避免误判 `ALAC`；点按展开的 `AudioQualityDialog` 头部同步呈现编码胶囊并在冷启暂停态清晰展示源格式与「解码状态：等待起播」/「预计播放输入」）、`NowPlayingTransportRow`（`42/46/42.dp` 播控）与 `NowPlayingVolumeRow`；竖屏大封面采用上偏置排版与 `420.dp` 上限并与标题/进度/音量列左右齐平）
   - `NowPlayingCompactHeader.kt`（`58dp` 紧凑顶栏与 `32.dp` 无外框磨砂星标/`•••` 圆形按钮 `CircularArtworkPillButton` / `CircularArtworkMenuTriggerButton`，`dynamicRole = null` 精确呈现 `0.14f` 静息 / `0.26f` 收藏填充；仅对非封面的文字+按钮兄弟 `Row` 施加 Stage 1 渐进归位以保持封面零漂移）
-  - `NowPlayingQueueView.kt`（4 枚高对比液态玻璃切换胶囊 `QueueModeGlassPill` / `QueueModeTextGlassPill` 与 `queue_history_toggle` 全量接入方向交互物理，单曲循环图标接入 `AmIcons.RepeatOne`；无边框 `48dp` 曲目行 + `amTrackRowPressIndication` + 矢量拖拽柄 `AmIcons.DragHandle` + `AmIcons.Close` 移除图标 + 垂直 `BlendMode.DstIn` 边缘渐隐遮罩，共享常驻底部控台含音量条）
+  - `NowPlayingQueueView.kt` & `NowPlayingDetailMotionMath.kt`（4 枚高对比液态玻璃切换胶囊 `QueueModeGlassPill` / `QueueModeTextGlassPill`，右上角淡入默认点击切换 `0s ↔ 3s`；头部「继续播放」采用 `weight(1f)` + 单行省略确保长来源标题永不挤压右侧「播放历史 (N)」胶囊换行；历史记录行支持点击回播；无边框 `48dp` 曲目行以跨分区稳定 `queueItemId` 键配合 `animateItem` 弹簧换位、右侧三横线拖拽柄 1:1 跟手抬升/零跳变中点交换/顶底边缘自动滚动与松手弹簧归位；`NowPlayingDetailSwitchMath` 驱动竖屏与横屏歌词页 ↔ 播放列表页双向连续 C0/C1 交叉淡入淡出与轻微视差平滑过渡）
   - `AudioQualityDialog.kt`、`PlayerExtrasSheet.kt`（睡眠定时/变速变调/5 段 EQ）、`ui/lyrics/LyricsViewModel.kt`（薄 Hilt ViewModel 桥接层，串联 `:core:lyrics` 与 `:core:lyrics-ui` 的 `LyricsUiState`，`currentPositionMs()` 读取 `PlaybackController.currentInterpolatedPositionMs()` 单调插值时钟）
 - **系统生态 (`widget/`, `shortcuts/`, `backup/`)**：`widget/AmGlanceWidget.kt` & `AmWidgetReceiver.kt`（2×2 & 4×2 零定时器事件驱动小组件）、`shortcuts/AmAppShortcuts.kt`（配合 `res/xml/shortcuts.xml`）、`backup/BackupManager.kt`（无凭证版本号 SAF JSON 导出/导入）
 - **Debug / Release 源集隔离**：

@@ -11,6 +11,7 @@ enum class LyricsFormat {
     TTML,
     ELRC,
     LRC,
+    SRT,
     PLAIN,
 }
 
@@ -60,7 +61,7 @@ class LyricsParserRegistry(
         rawText: String,
         context: LyricsParseContext,
     ): LyricsTrack? {
-        val trimmed = rawText.trim()
+        val trimmed = rawText.trimStart('\uFEFF').trim()
         if (trimmed.isEmpty()) return null
 
         for (parser in orderedParsers) {
@@ -81,6 +82,7 @@ class LyricsParserRegistry(
         fun defaultParsers(): List<LyricsParser> = listOf(
             TtmlLyricsParser(),
             ElrcLyricsParser(),
+            SrtLyricsParser(),
             PlainLyricsParser(),
         )
     }

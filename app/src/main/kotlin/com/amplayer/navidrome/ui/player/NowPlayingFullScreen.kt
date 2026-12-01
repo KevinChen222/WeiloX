@@ -65,6 +65,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.lerp
+import androidx.compose.ui.zIndex
 import com.amplayer.navidrome.core.contextmenu.LocalAmContextMenuState
 import com.amplayer.navidrome.core.designsystem.components.rememberAmHaptics
 import com.amplayer.navidrome.core.designsystem.cover.AmCoverArtwork
@@ -159,6 +160,7 @@ fun NowPlayingFullScreen(
     onSkipToQueueIndex: (Int) -> Unit,
     onRemoveQueueItem: (String) -> Unit,
     onMoveQueueItem: (Int, Int) -> Unit,
+    onPlayHistorySong: ((Song) -> Unit)? = null,
     onUpdateCrossfadeDurationSec: (Int) -> Unit,
     onToggleLyricsTranslation: () -> Unit,
     onToggleLyricsRomanization: () -> Unit,
@@ -215,6 +217,10 @@ fun NowPlayingFullScreen(
     var subView by rememberSaveable { mutableStateOf(NowPlayingSubView.CONTROLS) }
     var lastDetailSubView by rememberSaveable { mutableStateOf(NowPlayingSubView.QUEUE) }
     val detailProgress = remember { Animatable(if (subView == NowPlayingSubView.CONTROLS) 0f else 1f) }
+    // Continuous panel switch progress between Live Lyrics (`0f`) and Queue (`1f`)
+    val detailPanelProgress = remember {
+        Animatable(if (lastDetailSubView == NowPlayingSubView.QUEUE) 1f else 0f)
+    }
     var fullScreenRootCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
     var controlsHeroRect by remember { mutableStateOf<Rect?>(null) }
     var compactHeaderArtRect by remember { mutableStateOf<Rect?>(null) }
@@ -223,6 +229,9 @@ fun NowPlayingFullScreen(
     var goToOpenedFromCompactHeader by rememberSaveable { mutableStateOf(false) }
     var stageOriginInRoot by remember { mutableStateOf(Offset.Zero) }
     var wideRightPanel by rememberSaveable { mutableStateOf(NowPlayingSubView.QUEUE) }
+    val widePanelProgress = remember {
+        Animatable(if (wideRightPanel == NowPlayingSubView.QUEUE) 1f else 0f)
+    }
     val currentSong = playbackState.currentSong
     val mediaInfo = rememberPlayerMediaInfo(currentSong, playbackState)
     var showQualityDialog by remember(currentSong?.serverId, currentSong?.id) { mutableStateOf(false) }
@@ -370,7 +379,25 @@ fun NowPlayingFullScreen(
 
     LaunchedEffect(subView, motionConfig) {
         if (subView != NowPlayingSubView.CONTROLS) {
+            val targetPanel = if (subView == NowPlayingSubView.QUEUE) 1f else 0f
+            val shouldAnimatePanelSwitch = detailProgress.value > 0.08f && lastDetailSubView != subView
             lastDetailSubView = subView
+            if (shouldAnimatePanelSwitch) {
+                launch {
+                    detailPanelProgress.animateTo(
+                        targetValue = targetPanel,
+                        animationSpec = spring(
+                            dampingRatio = NowPlayingDetailSwitchMath.SWITCH_SPRING_DAMPING,
+                            stiffness = motionConfig.effectiveStiffness(
+                                NowPlayingDetailSwitchMath.SWITCH_SPRING_STIFFNESS,
+                            ),
+                            visibilityThreshold = 0.0005f,
+                        ),
+                    )
+                }
+            } else {
+                detailPanelProgress.snapTo(targetPanel)
+            }
         }
         val target = if (subView == NowPlayingSubView.CONTROLS) 0f else 1f
         detailProgress.animateTo(
@@ -379,6 +406,20 @@ fun NowPlayingFullScreen(
                 dampingRatio = SUBVIEW_TRANSITION_DAMPING,
                 stiffness = motionConfig.effectiveStiffness(SUBVIEW_TRANSITION_STIFFNESS),
                 visibilityThreshold = 0.0001f,
+            ),
+        )
+    }
+
+    LaunchedEffect(wideRightPanel, motionConfig) {
+        val targetPanel = if (wideRightPanel == NowPlayingSubView.QUEUE) 1f else 0f
+        widePanelProgress.animateTo(
+            targetValue = targetPanel,
+            animationSpec = spring(
+                dampingRatio = NowPlayingDetailSwitchMath.SWITCH_SPRING_DAMPING,
+                stiffness = motionConfig.effectiveStiffness(
+                    NowPlayingDetailSwitchMath.SWITCH_SPRING_STIFFNESS,
+                ),
+                visibilityThreshold = 0.0005f,
             ),
         )
     }
@@ -787,45 +828,75 @@ fun NowPlayingFullScreen(
                             )
                         }
 
-                        if (wideRightPanel == NowPlayingSubView.QUEUE) {
-                            NowPlayingQueueView(
-                                playbackState = playbackState,
-                                playbackSettings = playbackSettings,
-                                recentHistory = recentHistory,
-                                showHistorySection = showHistorySection,
-                                onToggleHistory = { showHistorySection = !showHistorySection },
-                                onToggleShuffle = onToggleShuffle,
-                                onCycleRepeatMode = onCycleRepeatMode,
-                                onToggleAutoplay = onToggleAutoplay,
-                                onToggleCrossfade = {
-                                    val nextSec = if (playbackSettings.crossfadeDurationSec > 0) 0 else 6
-                                    onUpdateCrossfadeDurationSec(nextSec)
-                                },
-                                onSkipToQueueIndex = onSkipToQueueIndex,
-                                onRemoveQueueItem = onRemoveQueueItem,
-                                onMoveQueueItem = onMoveQueueItem,
-                                modifier = Modifier.weight(1f),
-                            )
-                        } else {
-                            NowPlayingLyricsSlot(
-                                lyricsState = lyricsState,
-                                isPlaying = playbackState.isPlaying,
-                                positionProvider = positionProvider,
-                                isExpandedLayout = true,
-                                showInternalBottomControls = false,
-                                isActive = isExpanded && wideRightPanel == NowPlayingSubView.LYRICS,
-                                onSeekTo = onSeekTo,
-                                onToggleTranslation = onToggleLyricsTranslation,
-                                onToggleRomanization = onToggleLyricsRomanization,
-                                onAdjustOffsetMs = onAdjustLyricsOffsetMs,
-                                onResetOffsetMs = onResetLyricsOffsetMs,
-                                onRetryFetch = onRetryLyricsFetch,
-                                onOpenShareSheet = { lineIndex ->
-                                    shareSheetInitialLine = lineIndex
-                                    showShareSheet = true
-                                },
-                                modifier = Modifier.weight(1f),
-                            )
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth(),
+                        ) {
+                            val wideFrame = NowPlayingDetailSwitchMath.computeFrame(widePanelProgress.value)
+                            val showWideQueue = wideFrame.isQueueMounted || wideRightPanel == NowPlayingSubView.QUEUE
+                            val showWideLyrics = wideFrame.isLyricsMounted || wideRightPanel == NowPlayingSubView.LYRICS
+
+                            if (showWideQueue) {
+                                NowPlayingQueueView(
+                                    playbackState = playbackState,
+                                    playbackSettings = playbackSettings,
+                                    recentHistory = recentHistory,
+                                    showHistorySection = showHistorySection,
+                                    onToggleHistory = { showHistorySection = !showHistorySection },
+                                    onToggleShuffle = onToggleShuffle,
+                                    onCycleRepeatMode = onCycleRepeatMode,
+                                    onToggleAutoplay = onToggleAutoplay,
+                                    onToggleCrossfade = {
+                                        val nextSec = if (playbackSettings.crossfadeDurationSec > 0) 0 else 3
+                                        onUpdateCrossfadeDurationSec(nextSec)
+                                    },
+                                    onSkipToQueueIndex = onSkipToQueueIndex,
+                                    onRemoveQueueItem = onRemoveQueueItem,
+                                    onMoveQueueItem = onMoveQueueItem,
+                                    onPlayHistorySong = onPlayHistorySong,
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .zIndex(if (wideRightPanel == NowPlayingSubView.QUEUE) 1f else 0f)
+                                        .graphicsLayer {
+                                            val f = NowPlayingDetailSwitchMath.computeFrame(widePanelProgress.value)
+                                            alpha = f.queueAlpha
+                                            translationX = f.queueOffsetDp.dp.toPx()
+                                            scaleX = f.queueScale
+                                            scaleY = f.queueScale
+                                        },
+                                )
+                            }
+                            if (showWideLyrics) {
+                                NowPlayingLyricsSlot(
+                                    lyricsState = lyricsState,
+                                    isPlaying = playbackState.isPlaying,
+                                    positionProvider = positionProvider,
+                                    isExpandedLayout = true,
+                                    showInternalBottomControls = false,
+                                    isActive = isExpanded && wideRightPanel == NowPlayingSubView.LYRICS,
+                                    onSeekTo = onSeekTo,
+                                    onToggleTranslation = onToggleLyricsTranslation,
+                                    onToggleRomanization = onToggleLyricsRomanization,
+                                    onAdjustOffsetMs = onAdjustLyricsOffsetMs,
+                                    onResetOffsetMs = onResetLyricsOffsetMs,
+                                    onRetryFetch = onRetryLyricsFetch,
+                                    onOpenShareSheet = { lineIndex ->
+                                        shareSheetInitialLine = lineIndex
+                                        showShareSheet = true
+                                    },
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .zIndex(if (wideRightPanel == NowPlayingSubView.LYRICS) 1f else 0f)
+                                        .graphicsLayer {
+                                            val f = NowPlayingDetailSwitchMath.computeFrame(widePanelProgress.value)
+                                            alpha = f.lyricsAlpha
+                                            translationX = f.lyricsOffsetDp.dp.toPx()
+                                            scaleX = f.lyricsScale
+                                            scaleY = f.lyricsScale
+                                        },
+                                )
+                            }
                         }
                     }
                 }
@@ -932,7 +1003,11 @@ fun NowPlayingFullScreen(
                                             (1f - PlayerSheetMotionMath.easeOutCubic(t1)) * 14.dp.toPx()
                                     },
                             ) {
-                                if (activeDetailSubView == NowPlayingSubView.QUEUE) {
+                                val panelFrame = NowPlayingDetailSwitchMath.computeFrame(detailPanelProgress.value)
+                                val showQueuePanel = panelFrame.isQueueMounted || activeDetailSubView == NowPlayingSubView.QUEUE
+                                val showLyricsPanel = panelFrame.isLyricsMounted || activeDetailSubView == NowPlayingSubView.LYRICS
+
+                                if (showQueuePanel) {
                                     NowPlayingQueueView(
                                         playbackState = playbackState,
                                         playbackSettings = playbackSettings,
@@ -943,18 +1018,28 @@ fun NowPlayingFullScreen(
                                         onCycleRepeatMode = onCycleRepeatMode,
                                         onToggleAutoplay = onToggleAutoplay,
                                         onToggleCrossfade = {
-                                            val nextSec = if (playbackSettings.crossfadeDurationSec > 0) 0 else 6
+                                            val nextSec = if (playbackSettings.crossfadeDurationSec > 0) 0 else 3
                                             onUpdateCrossfadeDurationSec(nextSec)
                                         },
                                         onSkipToQueueIndex = onSkipToQueueIndex,
                                         onRemoveQueueItem = onRemoveQueueItem,
                                         onMoveQueueItem = onMoveQueueItem,
+                                        onPlayHistorySong = onPlayHistorySong,
                                         modifier = Modifier
                                             .fillMaxSize()
+                                            .zIndex(if (activeDetailSubView == NowPlayingSubView.QUEUE) 1f else 0f)
+                                            .graphicsLayer {
+                                                val f = NowPlayingDetailSwitchMath.computeFrame(detailPanelProgress.value)
+                                                alpha = f.queueAlpha
+                                                translationX = f.queueOffsetDp.dp.toPx()
+                                                scaleX = f.queueScale
+                                                scaleY = f.queueScale
+                                            }
                                             .padding(horizontal = NOW_PLAYING_HORIZONTAL_PADDING)
                                             .padding(bottom = consoleMetrics.reservedHeight),
                                     )
-                                } else {
+                                }
+                                if (showLyricsPanel) {
                                     // Full-height Lyrics viewport behind the bottom controls overlay so
                                     // hiding/revealing controls never shifts the active lyric line's Y.
                                     // Use pointerInput (not clickable) so child semantics/testTags
@@ -962,6 +1047,14 @@ fun NowPlayingFullScreen(
                                     Box(
                                         modifier = Modifier
                                             .fillMaxSize()
+                                            .zIndex(if (activeDetailSubView == NowPlayingSubView.LYRICS) 1f else 0f)
+                                            .graphicsLayer {
+                                                val f = NowPlayingDetailSwitchMath.computeFrame(detailPanelProgress.value)
+                                                alpha = f.lyricsAlpha
+                                                translationX = f.lyricsOffsetDp.dp.toPx()
+                                                scaleX = f.lyricsScale
+                                                scaleY = f.lyricsScale
+                                            }
                                             .onGloballyPositioned { coords ->
                                                 lyricsViewportTopInRoot = coords.positionInRoot().y
                                             }

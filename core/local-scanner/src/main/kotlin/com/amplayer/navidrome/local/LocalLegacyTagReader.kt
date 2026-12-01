@@ -18,6 +18,7 @@ data class LocalLegacyTags(
     val trackNumber: Int? = null,
     val discNumber: Int? = null,
     val composer: String? = null,
+    val embeddedLyrics: String? = null,
 )
 
 /** Reads the leading ID3v2 tag and, on seekable MP3s, the trailing 128-byte ID3v1 tag. */
@@ -93,6 +94,7 @@ object LocalLegacyTagReader {
             trackNumber = tags.trackNumber ?: base.trackNumber,
             discNumber = tags.discNumber ?: base.discNumber,
             composer = tags.composer ?: base.composer,
+            embeddedLyrics = base.embeddedLyrics ?: tags.embeddedLyrics,
         )
     }
 
