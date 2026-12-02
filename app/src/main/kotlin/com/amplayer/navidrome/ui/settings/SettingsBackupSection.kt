@@ -87,16 +87,9 @@ internal fun rememberSettingsBackupSection(onboarding: Boolean = false): @Compos
                 SettingsSectionHeader("备份与恢复")
                 AmCard(shape = ContinuousRoundedRectangle(18.dp), modifier = Modifier.fillMaxWidth()) {
                     Column(
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
-                        Text("迁移音乐来源与偏好设置", style = AmTheme.typography.headline, color = colors.labelPrimary)
-                        Text(
-                            "JSON 文件包含明文密码或 API Key。请保存到私人位置，勿与他人分享。",
-                            style = AmTheme.typography.caption1,
-                            color = colors.labelSecondary,
-                        )
-                        BackupStatus(state)
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             TextButton(
                                 onClick = { model.chooseFile { exportPicker.launch("WeiloX_backup.json") } },
@@ -109,6 +102,13 @@ internal fun rememberSettingsBackupSection(onboarding: Boolean = false): @Compos
                                 enabled = state.canChooseFile,
                             ) { Text("导入备份", color = colors.brandPrimary) }
                         }
+                        Text(
+                            "备份含明文凭据，请勿分享",
+                            style = AmTheme.typography.caption1,
+                            color = colors.labelSecondary,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp),
+                        )
+                        BackupStatus(state)
                     }
                 }
             }

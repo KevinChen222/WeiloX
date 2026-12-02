@@ -90,9 +90,9 @@ fun CustomFontSettingsSection(
         else -> prefs.customFontName?.takeIf { it.isNotBlank() } ?: CustomFontValidation.DEFAULT_DISPLAY_NAME
     }
     val previewDescription = when {
-        previewLoading -> "正在加载字体预览…"
-        previewUnavailable -> "自定义字体不可用，已使用系统字体"
-        else -> "未包含的字形将自动回退至系统字体"
+        previewLoading -> "加载中…"
+        previewUnavailable -> "字体不可用，已回退至系统默认"
+        else -> null
     }
 
     var pickerOpen by rememberSaveable { mutableStateOf(false) }
@@ -171,14 +171,16 @@ fun CustomFontSettingsSection(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    Text(
-                        text = previewDescription,
-                        style = AmTheme.typography.caption1,
-                        fontFamily = previewFamily ?: FontFamily.Default,
-                        color = colors.labelSecondary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    previewDescription?.let { desc ->
+                        Text(
+                            text = desc,
+                            style = AmTheme.typography.caption1,
+                            fontFamily = previewFamily ?: FontFamily.Default,
+                            color = colors.labelSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
 
                 AmHairlineDivider()
@@ -188,7 +190,7 @@ fun CustomFontSettingsSection(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     Text(
-                        text = if (operation.busy == CustomFontOperation.IMPORT) "正在导入…" else "导入字体 (.ttf / .otf)",
+                        text = if (operation.busy == CustomFontOperation.IMPORT) "正在导入…" else "导入字体",
                         style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.SemiBold),
                         color = Color.White,
                         textAlign = TextAlign.Center,

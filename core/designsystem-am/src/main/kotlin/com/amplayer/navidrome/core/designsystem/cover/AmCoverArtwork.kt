@@ -4,12 +4,14 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.drawOutline
@@ -71,22 +73,49 @@ fun AmCoverArtwork(
         }
     }
 
+    // Hardware analytical RoundedCornerShape for rounded-rect artwork cards avoids 3x CPU SW Path
+    // Mask texture uploads per card on Skia Vulkan while preserving identical corner radii.
+    val effectiveShape = remember(shape) {
+        if (shape is ContinuousRoundedRectangle) {
+            RoundedCornerShape(
+                topStart = shape.topStart,
+                topEnd = shape.topEnd,
+                bottomEnd = shape.bottomEnd,
+                bottomStart = shape.bottomStart,
+            )
+        } else {
+            shape
+        }
+    }
+
     Box(
         modifier = (if (enforceSquare) modifier.aspectRatio(1f) else modifier)
-            .clip(shape)
-            .background(placeholderColor, shape)
+            .clip(effectiveShape)
+            .background(placeholderColor)
             .drawWithCache {
-                // Cache the outline across draws so G2 ContinuousRoundedRectangle / CircleShape
-                // does not rebuild a Path on every frame during scrolling or page transitions.
-                val outline = shape.createOutline(size, layoutDirection, this)
                 val stroke = Stroke(width = 1.dp.toPx())
-                onDrawWithContent {
-                    drawContent()
-                    drawOutline(
-                        outline = outline,
-                        color = borderColor,
-                        style = stroke,
-                    )
+                if (effectiveShape is RoundedCornerShape) {
+                    val crPx = effectiveShape.topStart.toPx(size, this)
+                        .coerceIn(0f, size.minDimension * 0.5f)
+                    val corner = CornerRadius(crPx, crPx)
+                    onDrawWithContent {
+                        drawContent()
+                        drawRoundRect(
+                            color = borderColor,
+                            cornerRadius = corner,
+                            style = stroke,
+                        )
+                    }
+                } else {
+                    val outline = effectiveShape.createOutline(size, layoutDirection, this)
+                    onDrawWithContent {
+                        drawContent()
+                        drawOutline(
+                            outline = outline,
+                            color = borderColor,
+                            style = stroke,
+                        )
+                    }
                 }
             },
         contentAlignment = Alignment.Center,

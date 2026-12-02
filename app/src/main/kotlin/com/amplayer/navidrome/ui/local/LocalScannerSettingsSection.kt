@@ -70,14 +70,12 @@ internal fun LocalScannerSettingsSection(
                     if (state.readError != null) TextButton(onClick = stateHolder::loadConfig) { Text("重试") }
                 } else {
                     ScannerRuleControls(config, state, stateHolder)
-                    AmHairlineDivider()
-                    ScannerCaption(
-                        when {
-                            state.isSaving -> "正在保存扫描规则…"
-                            state.saveError != null -> state.saveError.orEmpty()
-                            else -> "规则自动保存，下次本地扫描时生效。"
-                        },
-                    )
+                    if (state.isSaving || state.saveError != null) {
+                        AmHairlineDivider()
+                        ScannerCaption(
+                            if (state.isSaving) "保存中…" else state.saveError.orEmpty(),
+                        )
+                    }
                     if (!state.isSaving && state.saveError != null) {
                         TextButton(onClick = stateHolder::dismissSaveError) { Text("继续使用已保存的规则") }
                     }
@@ -177,7 +175,6 @@ private fun ScannerRuleControls(
     AmHairlineDivider()
     SettingsToggleRow(
         title = ".m3u 总是使用 UTF-8",
-        subtitle = "关闭后沿用标签编码。 .m3u8 始终使用 UTF-8。",
         checked = config.m3uAlwaysUtf8,
         testTag = "local_scanner_m3u_utf8",
         enabled = enabled,
@@ -186,7 +183,6 @@ private fun ScannerRuleControls(
     AmHairlineDivider()
     SettingsToggleRow(
         title = "解析 CUE 文件",
-        subtitle = "将整轨音频按 CUE 索引分成可单独播放的曲目。",
         checked = config.parseCue,
         testTag = "local_scanner_parse_cue",
         enabled = enabled,

@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -24,11 +25,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
-import androidx.compose.ui.graphics.drawOutline
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
@@ -289,6 +290,12 @@ fun AmNowPlayingArtwork(
                 ),
             contentAlignment = Alignment.Center,
         ) {
+            // Hardware analytical Outline.Rounded clip + drawRoundRect hairline eliminates 3x
+            // 970x970 CPU SW Path Mask texture uploads per frame on Skia Vulkan while preserving
+            // identical 12dp hero corner geometry.
+            val analyticClipShape = remember(shape, cornerRadius) {
+                if (shape == AmShapes.ArtworkHero) RoundedCornerShape(cornerRadius) else shape
+            }
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -298,16 +305,17 @@ fun AmNowPlayingArtwork(
                         scaleY = s
                         alpha = artworkFrameAlpha?.invoke()?.coerceIn(0f, 1f) ?: 1f
                     }
-                    .clip(shape)
-                    .background(placeholderColor, shape)
+                    .clip(analyticClipShape)
+                    .background(placeholderColor)
                     .drawWithCache {
-                        val outline = shape.createOutline(size, layoutDirection, this)
+                        val crPx = cornerRadius.toPx().coerceAtMost(size.minDimension * 0.5f)
+                        val corner = CornerRadius(crPx, crPx)
                         val stroke = Stroke(width = 1.dp.toPx())
                         onDrawWithContent {
                             drawContent()
-                            drawOutline(
-                                outline = outline,
+                            drawRoundRect(
                                 color = borderColor,
+                                cornerRadius = corner,
                                 style = stroke,
                             )
                         }

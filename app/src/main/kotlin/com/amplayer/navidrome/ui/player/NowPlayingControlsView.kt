@@ -283,6 +283,7 @@ internal fun NowPlayingControlsView(
     rootCoordinatesProvider: (() -> LayoutCoordinates?)? = null,
     onGoToAnchorBoundsChanged: ((Rect) -> Unit)? = null,
     hideArtworkForSubViewMorph: Boolean = false,
+    marqueeEnabled: Boolean = true,
     artworkHorizontalPadding: Dp = 0.dp,
     controlsHorizontalPadding: Dp = 0.dp,
     modifier: Modifier = Modifier,
@@ -376,6 +377,7 @@ internal fun NowPlayingControlsView(
                     goToMenuAnchorId = goToMenuAnchorId,
                     onArtistClick = onArtistClick,
                     onGoToAnchorBoundsChanged = onGoToAnchorBoundsChanged,
+                    marqueeEnabled = marqueeEnabled,
                     modifier = Modifier.graphicsLayer {
                         val t1 = computeRevealStage1(revealProvider())
                         alpha = PlayerSheetMotionMath.smoothstep(t1)
@@ -416,6 +418,7 @@ internal fun NowPlayingControlsView(
                 goToMenuAnchorId = goToMenuAnchorId,
                 onArtistClick = onArtistClick,
                 onGoToAnchorBoundsChanged = onGoToAnchorBoundsChanged,
+                marqueeEnabled = marqueeEnabled,
                 modifier = Modifier
                     .padding(horizontal = controlsHorizontalPadding)
                     .padding(bottom = consoleMetrics.trackInfoBottomGap)
@@ -440,6 +443,7 @@ private fun NowPlayingTrackInfoRow(
     goToMenuAnchorId: String,
     onArtistClick: () -> Unit,
     onGoToAnchorBoundsChanged: ((Rect) -> Unit)?,
+    marqueeEnabled: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
     val haptics = rememberAmHaptics()
@@ -495,6 +499,7 @@ private fun NowPlayingTrackInfoRow(
                 ),
                 color = Color.White,
                 edgeFadeWidth = 18.dp,
+                enabled = marqueeEnabled,
                 modifier = Modifier.testTag("now_playing_title"),
             )
             Spacer(modifier = Modifier.height(2.dp))
@@ -503,6 +508,7 @@ private fun NowPlayingTrackInfoRow(
                 style = AmTheme.typography.body.copy(fontSize = 17.sp),
                 color = Color.White.copy(alpha = 0.68f),
                 edgeFadeWidth = 18.dp,
+                enabled = marqueeEnabled,
                 modifier = Modifier.testTag("now_playing_artist"),
             )
         }

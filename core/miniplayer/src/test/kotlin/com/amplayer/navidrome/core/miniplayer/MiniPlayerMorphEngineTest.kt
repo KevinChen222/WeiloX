@@ -945,4 +945,47 @@ class MiniPlayerMorphEngineTest {
             maxUpwardReboundAfterPeak <= 0.015f,
         )
     }
+
+    @Test
+    fun `resolveVesselMorphBlurPlan enables 0_5x blur on API 33+ when blur is at least 8px and guards invalid inputs`() {
+        val qhdPlan = resolveVesselMorphBlurPlan(
+            requestedBlurPx = 37.5f,
+            hasBackdrop = true,
+            sdkInt = 37,
+        )
+        assertTrue(qhdPlan.useHalfRes)
+        assertEquals(18.75f, qhdPlan.effectiveBlurPx, 0.001f)
+
+        val smallBlurPlan = resolveVesselMorphBlurPlan(
+            requestedBlurPx = 6f,
+            hasBackdrop = true,
+            sdkInt = 35,
+        )
+        assertFalse(smallBlurPlan.useHalfRes)
+        assertEquals(6f, smallBlurPlan.effectiveBlurPx, 0.001f)
+
+        val legacyApiPlan = resolveVesselMorphBlurPlan(
+            requestedBlurPx = 30f,
+            hasBackdrop = true,
+            sdkInt = 32,
+        )
+        assertFalse(legacyApiPlan.useHalfRes)
+        assertEquals(30f, legacyApiPlan.effectiveBlurPx, 0.001f)
+
+        val noBackdropPlan = resolveVesselMorphBlurPlan(
+            requestedBlurPx = 30f,
+            hasBackdrop = false,
+            sdkInt = 35,
+        )
+        assertFalse(noBackdropPlan.useHalfRes)
+        assertEquals(30f, noBackdropPlan.effectiveBlurPx, 0.001f)
+
+        val invalidPlan = resolveVesselMorphBlurPlan(
+            requestedBlurPx = Float.NaN,
+            hasBackdrop = true,
+            sdkInt = 37,
+        )
+        assertFalse(invalidPlan.useHalfRes)
+        assertEquals(0f, invalidPlan.effectiveBlurPx, 0.001f)
+    }
 }

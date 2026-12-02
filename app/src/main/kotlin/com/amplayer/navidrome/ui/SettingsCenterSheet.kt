@@ -376,7 +376,6 @@ fun SettingsCenterScreen(
                         Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
                             SettingsToggleRow(
                                 title = "离线播放",
-                                subtitle = "仅使用本地文件、已下载的音乐和播放缓存",
                                 checked = playbackSettings.offlineMode,
                                 testTag = "settings_offline_mode_switch",
                                 onCheckedChange = {
@@ -385,7 +384,6 @@ fun SettingsCenterScreen(
                                 },
                             )
                             AmHairlineDivider()
-                            Text("清理缓存会保留已下载的音乐。", style = AmTheme.typography.caption1, color = colors.labelSecondary, modifier = Modifier.padding(top = 10.dp))
                             SettingsCacheQuotaBlock(
                                 title = "歌曲缓存上限",
                                 usedBytes = storageStats.streamCacheBytes,
@@ -532,9 +530,7 @@ private fun SettingsMusicSources(
     }
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        SettingsSectionHeader(
-            if (serverCount > 0) "音乐来源 · 已保存 $serverCount 个" else "音乐来源",
-        )
+        SettingsSectionHeader("音乐来源")
         AmCard(
             shape = AmShapes.ContextMenu,
             onClick = onOpenServerManager,

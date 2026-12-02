@@ -67,7 +67,7 @@
 - 100% Jetpack Compose + Material 3 独立实现，内置连续 G2 超椭圆圆角（`Kyant0/Capsule`）、Android 13+ 实时光学液态玻璃折射透镜（Android 10–12 自动回退静态磨砂）、AGSL 封面流体渐变背景、独立果冻弹性物理底座、液态玻璃浮层菜单与单容器连续形变 MiniPlayer。
 
 ### 7. 桌面小组件、图标切换与备份
-- 提供 **Glance 2×2 / 4×2** 桌面小组件、App Shortcuts、双桌面图标切换（8MAN / Red），以及基于系统存储访问框架（SAF）的本地备份与恢复。
+- 提供 **Glance 2×2 / 4×2** 桌面小组件、App Shortcuts、双桌面图标切换（8MAN-W / 8MAN），以及基于系统存储访问框架（SAF）的本地备份与恢复。
 
 ---
 
@@ -173,6 +173,19 @@
 - `SIGNING_KEY_PASSWORD`：密钥密码
 
 当以上 4 项全部配置后，工作流会自动使用 Android SDK `apksigner` 对 Release APK 执行正式签名与验签。
+
+---
+
+## 共同作者与致谢
+
+- 感谢 **[@ha7man88](https://github.com/ha7man88)** 为 WeiloX 设计并贡献 **`8MAN-W`**（默认）与 **`8MAN`**（备用）双桌面应用图标包！
+- 感谢 **Gemini** 作为 AI 共同作者参与本项目的架构演进、性能优化与开发协作。
+
+---
+
+## 友情链接
+
+- [**MewType Guide**](https://guide.mugendai-bangdream.top) — BanG Dream! 夢限大みゅーたいぷ（梦限大 MewType）非官方粉丝导航站，提供成员档案、配信日程、推文墙与熟肉库索引。
 
 ---
 

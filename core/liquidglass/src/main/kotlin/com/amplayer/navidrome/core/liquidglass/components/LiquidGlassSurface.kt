@@ -50,6 +50,7 @@ fun Modifier.liquidGlassSurface(
     refractionHeight: Dp = LocalLiquidGlassTuning.current.optics.surfaceDefault.refractionHeight,
     refractionAmount: Dp = LocalLiquidGlassTuning.current.optics.surfaceDefault.refractionAmount,
     dynamicRole: GlassSurfaceRole? = null,
+    canSampleBackdrop: (() -> Boolean)? = null,
 ): Modifier {
     val env = LocalLiquidGlassEnvironment.current
     val optics = LocalLiquidGlassTuning.current.optics
@@ -79,16 +80,20 @@ fun Modifier.liquidGlassSurface(
         blurEnabled = blurEnabled,
         glassTier = glassTier,
         effects = { _ ->
-            LiquidBackdropEffects(
-                blurRadiusPx = blurRadius.toPx(),
-                refractionHeightPx = refractionHeight.toPx(),
-                refractionAmountPx = refractionAmount.toPx(),
-                depthEffect = true,
-                chromaticAberration = true,
-            )
+            if (canSampleBackdrop?.invoke() == false) {
+                LiquidBackdropEffects.Disabled
+            } else {
+                LiquidBackdropEffects(
+                    blurRadiusPx = blurRadius.toPx(),
+                    refractionHeightPx = refractionHeight.toPx(),
+                    refractionAmountPx = refractionAmount.toPx(),
+                    depthEffect = true,
+                    chromaticAberration = true,
+                )
+            }
         },
         highlight = {
-            if (useBackdropHighlight) {
+            if (useBackdropHighlight && canSampleBackdrop?.invoke() != false) {
                 LiquidBackdropHighlight(
                     width = optics.surfaceHighlightWidth,
                     blurRadius = optics.surfaceHighlightBlur,
@@ -101,8 +106,11 @@ fun Modifier.liquidGlassSurface(
                 null
             }
         },
+        canSampleBackdrop = canSampleBackdrop?.let { gate -> { gate() } },
         onDrawSurface = {
-            drawRect(color = appearance.tintColor)
+            if (canSampleBackdrop?.invoke() != false) {
+                drawRect(color = appearance.tintColor)
+            }
         },
         fallback = {
             val clearVeil = appearance.tintColor.copy(

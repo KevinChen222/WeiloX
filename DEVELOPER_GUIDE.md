@@ -9,7 +9,7 @@
 > - 若仓库根目录存在本地未入库的 `DEVELOPER_GUIDE.local.md`（受 `.gitignore` 忽略），本机开发与 AI 协作时请**一并读取并遵守**其中的本机交付、设备调试与子代理协作约定；切勿将本机路径、端口、密钥或私有工作流写回本公开文档。
 > - **文档保鲜与防截断纪律（硬性）**：**每次功能/架构/配置更新都必须同步更新本文档**；更新时必须顺手排查并**删去已过时、被替代或重复的旧条目**，用现行架构与结论替换历史过程，控制全文精炼紧凑（目标保持在 **300 行以内**），避免文档无限膨胀导致后续会话读取截断。
 
-1. **当前版本与自动递增**：当前版本 **`1.19`**（`versionCode = 20`，`app/build.gradle.kts`）。每次代码/功能/动效更新交付时，自动递增 `versionName` **`+0.01`**（固定两位小数 `X.YY`）并同步 `versionCode` **`+1`**，且必须同步更新并精简本文档。
+1. **当前版本与自动递增**：当前版本 **`1.20`**（`versionCode = 21`，`app/build.gradle.kts`）。每次代码/功能/动效更新交付时，自动递增 `versionName` **`+0.01`**（固定两位小数 `X.YY`）并同步 `versionCode` **`+1`**，且必须同步更新并精简本文档。
 2. **标准构建与发布顺序**：
    - ① 本地运行全模块/相关模块 JVM 单测，编译 `arm64-v8a` Debug + Release APK（含 `:app:lintVitalRelease`）；本地存在未入库的 `keystore.properties`（或对应 `SIGNING_KEYSTORE_*` 环境变量）时，`:app:assembleRelease` 自动使用正式发布 Keystore（v2+v3）签名，与 GitHub Release 保持同签；未配置时回退 `debug` 签名，CI 侧由仓库 `SIGNING_KEYSTORE_*` Secrets 重签；
    - ② 同步更新 `DEVELOPER_GUIDE.md`（删除过期旧述，已实现功能直接融入主体架构章节），提交时在 commit 信息中简要说明本次更新内容，并推送至 `origin/main`（https://github.com/KevinChen222/WeiloX）；
@@ -223,8 +223,8 @@ flowchart LR
 ### 5.2 120Hz 零掉帧与低发热红线（不可违背）
 
 1. **零高频顶层重组**：播放毫秒进度、弹簧值、IME 高度等高频变化一律经稳定 lambda（`() -> Float` / `() -> Int`）延迟到 `graphicsLayer` / `offset { }` / `drawBehind` 阶段读取。
-2. **禁止帧内分配 G2 Path 与缩放全屏 `liquidGlassSource`**：模态转场统一纯 GPU `translationY` + `alpha`；Layer 0 `liquidGlassSource` 保持 `scale = 1.0f` 静止。
-3. **重型底栏跨 IME 常驻挂载**：`AmSplitGlassBottomDock` 在键盘弹起期间保持挂载，仅靠布局偏移与透明度切换。
+2. **禁止帧内重设 `drawBackdrop` 布局尺寸、分配 G2 Path 与缩放全屏 `liquidGlassSource`**：迷你播放器形变容器与液态菜单面板锁定静止尺寸，形变纯靠 GPU `layerBlock` 驱动（避免 Skia Vulkan `VkImage` 逐帧重分配）；活跃形变与大图封面裁切采用硬件 `RoundedCornerShape` + `drawRoundRect`（静止后按需切回 G2 超椭圆），菜单外阴影走单 Pass 解析式 AGSL 着色器，形变模糊启用 API 33+ `0.5x` 奈奎斯特半分辨率模糊；Layer 0 `liquidGlassSource` 保持 `scale = 1.0f` 静止。
+3. **重型底栏跨 IME 常驻挂载与遮挡停采**：`AmSplitGlassBottomDock` 在键盘弹起期间保持挂载，仅靠布局偏移与透明度切换；全屏播放页遮挡后经 `canSampleBackdrop` 暂停底栏与迷你播放器背景采样。
 4. **单 Pass GPU 模糊与时钟门控**：统一复用 `rememberQuantizedBlurEffectPool()`，退场归零 `renderEffect = null`；AGSL 流体背景与歌词绘制时钟在不可见/暂停/被遮挡时立刻停转。
 5. **不降级玻璃白闪**：形变与转场期间保持连续液态玻璃，依靠安全钳位与递归守卫防崩溃。
 6. **APK 体积与并发预算**：Release `arm64-v8a` 预算 `< 20 MB`（含 FFmpeg `.so` 与 Baseline Profile）；单服跨通道网络并发严格 **`<= 4`**（`SubsonicRequestBudget`）。
@@ -254,7 +254,7 @@ JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64 bash ./gradlew \
 
 # 4. 模拟器精简验收（严禁裸 adb，必带 -s emulator-5554）
 adb -s emulator-5554 install -r app/build/outputs/apk/release/app-x86_64-release.apk
-adb -s emulator-5554 shell am start -W -n com.amplayer.navidrome/.Launcher8Man
+adb -s emulator-5554 shell am start -W -n com.amplayer.navidrome/.Launcher8ManW
 # 验证核心功能、主页滑动与 0 崩溃/0 ANR：
 adb -s emulator-5554 logcat -d | grep -cE 'FATAL EXCEPTION|Fatal signal|ANR in com\.amplayer\.navidrome'
 

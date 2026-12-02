@@ -1,0 +1,26 @@
+<!-- Copy the two aliases into your existing <application>, after the real
+     activity declaration. Replace .MainActivity with that activity's class. -->
+<application xmlns:android="http://schemas.android.com/apk/res/android">
+    <activity-alias
+        android:name="${applicationId}.Launcher8ManW"
+        android:targetActivity=".MainActivity"
+        android:enabled="false"
+        android:exported="true"
+        android:icon="@mipmap/weilox_8man_w_launcher">
+        <intent-filter>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+        </intent-filter>
+    </activity-alias>
+    <activity-alias
+        android:name="${applicationId}.Launcher8Man"
+        android:targetActivity=".MainActivity"
+        android:enabled="true"
+        android:exported="true"
+        android:icon="@mipmap/weilox_8man_launcher">
+        <intent-filter>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+        </intent-filter>
+    </activity-alias>
+</application>

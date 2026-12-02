@@ -22,16 +22,11 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.graphics.Outline
-import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.TransformOrigin
-import androidx.compose.ui.graphics.addOutline
-import androidx.compose.ui.graphics.drawscope.clipPath
-import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -48,12 +43,51 @@ import com.amplayer.navidrome.core.liquidglass.optics.rememberQuantizedBlurEffec
 import com.amplayer.navidrome.core.liquidglass.tokens.LiquidGlassPalette
 import com.amplayer.navidrome.core.liquidglass.tokens.LocalLiquidGlassEnvironment
 import com.amplayer.navidrome.core.liquidglass.tokens.LocalLiquidGlassPalette
-import com.kyant.capsule.ContinuousRoundedRectangle
 import kotlinx.coroutines.flow.first
 import kotlin.math.roundToInt
 
-private val ReusableShellContentClipPath: ThreadLocal<Path> = object : ThreadLocal<Path>() {
-    override fun initialValue(): Path = Path()
+private class CachedInnerClipShapeHolder {
+    private var lastKey: Int = Int.MIN_VALUE
+    private var cached: RoundedCornerShape =
+        RoundedCornerShape(LiquidMenuAnchor.DEFAULT_CORNER_RADIUS_DP.dp)
+
+    fun get(radiusDp: Float): RoundedCornerShape {
+        val safe = if (radiusDp.isFinite()) radiusDp.coerceAtLeast(1f) else LiquidMenuAnchor.DEFAULT_CORNER_RADIUS_DP
+        val key = (safe * 4f).roundToInt()
+        if (key != lastKey) {
+            lastKey = key
+            cached = RoundedCornerShape((key * 0.25f).dp)
+        }
+        return cached
+    }
+}
+
+/**
+ * Computes the local (unscaled) corner radius in dp for the fixed resting-size Liquid Menu shell
+ * so that after GPU `layerBlock` scaling `(liveWidthPx / restWidthPx, liveHeightPx / restHeightPx)`
+ * the rendered droplet matches [targetCornerRadiusDp] cleanly without propagating NaN/Infinity.
+ */
+internal fun computeLiquidMenuLocalCornerRadiusDp(
+    liveWidthPx: Float,
+    liveHeightPx: Float,
+    restWidthPx: Float,
+    restHeightPx: Float,
+    targetCornerRadiusDp: Float,
+    densityPx: Float,
+): Float {
+    val safeDensity = if (densityPx.isFinite() && densityPx > 0f) densityPx else 1f
+    val safeRestW = if (restWidthPx.isFinite()) restWidthPx.coerceAtLeast(1f) else 1f
+    val safeRestH = if (restHeightPx.isFinite()) restHeightPx.coerceAtLeast(1f) else 1f
+    val safeLiveW = if (liveWidthPx.isFinite()) liveWidthPx.coerceAtLeast(0f) else safeRestW
+    val safeLiveH = if (liveHeightPx.isFinite()) liveHeightPx.coerceAtLeast(0f) else safeRestH
+    val minScale = minOf(safeLiveW / safeRestW, safeLiveH / safeRestH).coerceAtLeast(0.12f)
+    val maxLocalDp = ((minOf(safeRestW, safeRestH) * 0.5f) / safeDensity).coerceAtLeast(1f)
+    val raw = if (targetCornerRadiusDp.isFinite() && targetCornerRadiusDp > 0f) {
+        targetCornerRadiusDp
+    } else {
+        LiquidMenuAnchor.DEFAULT_CORNER_RADIUS_DP
+    }
+    return (raw / minScale).coerceIn(1f, maxLocalDp)
 }
 
 /**
@@ -74,10 +108,12 @@ data class LiquidMenuHostScope(
  * Key guarantees:
  * - **Zero full-screen background blur and zero full-screen dark scrim**: the click-outside
  *   dismiss layer is 100% transparent, keeping underlying artwork and text completely sharp.
- * - **True physical-bounds droplet morph**: measures and places the glass shell directly at live
- *   physical `(liveLeftPx, liveTopPx, liveWidthPx, liveHeightPx)` with `ContinuousRoundedRectangle`
- *   corners so backdrop refraction and edge curvature stay razor-sharp on every frame, while only
- *   the inner menu content scales & clears transient blur inside the clipped shell.
+ * - **Fixed-size GPU-driven droplet morph**: measures and places the glass shell once at its
+ *   resting `(restW, restH)` bounds and drives the live droplet morph and rubberband stretch
+ *   purely via `graphicsLayer` (`layerBlock`) scale/translation with scale-compensated corners,
+ *   eliminating per-frame Skia Vulkan `VkImage` reallocations while keeping backdrop refraction
+ *   and edge curvature razor-sharp. Only inner menu content scales & clears transient blur inside
+ *   the hardware-clipped shell.
  * - **Trigger source handoff**: hides the live anchor trigger cleanly via [dragSession] while
  *   mounted above the handoff threshold, restoring it seamlessly on collapse.
  * - **Centered rubberband flex & continuous drag-select**: applies rubberband stretch on its own
@@ -105,7 +141,9 @@ fun LiquidMenuOverlayHost(
     val activeSession = dragSession ?: rememberLiquidMenuDragSession()
     val targetRegistry = rememberLiquidMenuTargetRegistry()
     val pillState = rememberLiquidMenuSlidingPillState()
-    val internalContentBlurPool = rememberQuantizedBlurEffectPool(stepPx = 1.5f)
+    // Single-bucket 9px blur pool keeps portal reveal blur cached on one VkImage pair across
+    // open/close on QHD+ displays (0 per-frame vkAllocateMemory, minimal GPU fill-rate).
+    val internalContentBlurPool = rememberQuantizedBlurEffectPool(stepPx = 9f)
     val density = LocalDensity.current
     val densityPx = density.density
     val timeScale by rememberUpdatedState(LocalJellyTimeScale.current)
@@ -366,6 +404,19 @@ fun LiquidMenuOverlayHost(
     if (!isMounted) return
 
     val dismissInteraction = remember { MutableInteractionSource() }
+    val innerClipShapeHolder = remember { CachedInnerClipShapeHolder() }
+
+    fun computeLocalCornerRadiusDp(m: LiquidMenuMorphFrame): Float {
+        val p = layoutHolder.placement
+        return computeLiquidMenuLocalCornerRadiusDp(
+            liveWidthPx = m.widthPx,
+            liveHeightPx = m.heightPx,
+            restWidthPx = p.widthPx,
+            restHeightPx = p.heightPx,
+            targetCornerRadiusDp = m.cornerRadiusDp,
+            densityPx = densityPx,
+        )
+    }
 
     Layout(
         modifier = modifier
@@ -413,8 +464,9 @@ fun LiquidMenuOverlayHost(
                     ),
             )
 
-            // Child 1: Physical-bounds Liquid Glass shell (unclipped outer flex & shadow layer,
-            // physical live width/height glass backdrop, draw-phase squircle clip around scaled content).
+            // Child 1: Fixed resting-size Liquid Glass shell driven purely by GPU layerBlock
+            // scale/translation (zero per-frame layout resizes -> zero Skia Vulkan VkImage
+            // reallocations; unclipped outer shadow; hardware analytical inner clip).
             Layout(
                 modifier = Modifier
                     .then(
@@ -427,7 +479,8 @@ fun LiquidMenuOverlayHost(
                     .liquidMenuPanelDrag(
                         session = activeSession,
                         panelOriginInRootProvider = {
-                            hostOriginInRoot + Offset(layoutHolder.liveLeftPx, layoutHolder.liveTopPx)
+                            val p = layoutHolder.placement
+                            hostOriginInRoot + Offset(p.leftPx, p.topPx)
                         },
                         enabled = visible && activeSession.isMenuReadyForScrub,
                         isVisible = visible,
@@ -448,104 +501,75 @@ fun LiquidMenuOverlayHost(
                             }
                         },
                     )
-                    .graphicsLayer {
-                        // Dedicated P1 rubberband flex layer with strictly centered pivotX = 0.5f
-                        // and unclipped overshoot space for outer shadow and elastic stretch.
-                        val m = morphFrame
-                        val f = flexFrame
-                        val p = layoutHolder.placement
-                        val flexWeight = m.contentProgress.coerceIn(0f, 1f)
-
-                        transformOrigin = TransformOrigin(
-                            pivotFractionX = 0.5f,
-                            pivotFractionY = if (p.opensAbove) 1f else 0f,
-                        )
-                        val sx = (1f + (f.scaleX - 1f) * flexWeight).coerceAtLeast(0.82f)
-                        val sy = (1f + (f.scaleY - 1f) * flexWeight).coerceAtLeast(0.82f)
-                        scaleX = sx
-                        scaleY = sy
-                        translationX = f.translationXPx * sx * flexWeight
-                        translationY = f.translationYPx * sy * flexWeight
-                        alpha = m.panelAlpha
-                        clip = false
-                    }
                     .liquidMenuGlassPanel(
-                        cornerRadiusDpProvider = { morphFrame.cornerRadiusDp },
+                        cornerRadiusDpProvider = { computeLocalCornerRadiusDp(morphFrame) },
                         opticsWeightProvider = { morphFrame.opticsWeight },
                         edgeLensBoostProvider = { morphFrame.edgeLensBoost },
                         flexFrameProvider = { flexFrame },
                         isMorphingProvider = { !morphFrame.isSettled },
                         shadowProgressProvider = { morphFrame.openProgress },
+                        layerBlock = {
+                            val m = morphFrame
+                            val f = flexFrame
+                            val p = layoutHolder.placement
+                            val restW = size.width.coerceAtLeast(1f)
+                            val restH = size.height.coerceAtLeast(1f)
+                            val morphSx = (m.widthPx / restW).coerceAtLeast(0.05f)
+                            val morphSy = (m.heightPx / restH).coerceAtLeast(0.05f)
+                            val flexWeight = m.contentProgress.coerceIn(0f, 1f)
+                            val flexSx = (1f + (f.scaleX - 1f) * flexWeight).coerceAtLeast(0.82f)
+                            val flexSy = (1f + (f.scaleY - 1f) * flexWeight).coerceAtLeast(0.82f)
+                            val restCx = p.leftPx + restW * 0.5f
+                            val restCy = p.topPx + restH * 0.5f
+                            val liveCx = m.leftPx + m.widthPx * 0.5f
+                            val liveCy = m.topPx + m.heightPx * 0.5f
+                            val flexPivotShiftY = (if (p.opensAbove) 0.5f else -0.5f) * m.heightPx * (1f - flexSy)
+
+                            transformOrigin = TransformOrigin(0.5f, 0.5f)
+                            scaleX = morphSx * flexSx
+                            scaleY = morphSy * flexSy
+                            translationX = (liveCx - restCx) + f.translationXPx * flexSx * flexWeight
+                            translationY = (liveCy - restCy) + flexPivotShiftY + f.translationYPx * flexSy * flexWeight
+                            alpha = m.panelAlpha
+                            clip = false
+                        },
                         backdrop = backdrop,
                         isDarkSurface = isDarkSurface,
                         ambientPalette = ambientPalette,
-                    )
-                    .drawWithContent {
-                        // Clip inner content cleanly to the live physical ContinuousRoundedRectangle
-                        // without clipping the exterior drop shadow drawn by liquidMenuGlassPanel.
-                        val radiusDp = morphFrame.cornerRadiusDp.let {
-                            if (it.isFinite()) it.coerceAtLeast(1f) else LiquidMenuAnchor.DEFAULT_CORNER_RADIUS_DP
-                        }
-                        val outline = ContinuousRoundedRectangle(radiusDp.dp)
-                            .createOutline(size, layoutDirection, this)
-                        when (outline) {
-                            is Outline.Rectangle -> {
-                                clipRect(
-                                    left = outline.rect.left,
-                                    top = outline.rect.top,
-                                    right = outline.rect.right,
-                                    bottom = outline.rect.bottom,
-                                ) {
-                                    this@drawWithContent.drawContent()
-                                }
-                            }
-
-                            else -> {
-                                val path = (ReusableShellContentClipPath.get() ?: Path()).apply {
-                                    rewind()
-                                    addOutline(outline)
-                                }
-                                clipPath(path) {
-                                    this@drawWithContent.drawContent()
-                                }
-                            }
-                        }
-                    },
+                    ),
                 content = {
                     CompositionLocalProvider(
                         LocalLiquidMenuTargetRegistry provides targetRegistry,
                     ) {
-                        // Inner menu content measured at resting (restW, restH) and scaled/blurred
-                        // exclusively inside the clipped live physical glass shell.
+                        // Hardware analytical Outline.Rounded clip (zero CPU SW Path Mask)
+                        // wrapping the inner portal-zoomed & transiently blurred menu content.
                         Box(
                             modifier = Modifier.graphicsLayer {
-                                val m = morphFrame
-                                val restW = size.width.coerceAtLeast(1f)
-                                val restH = size.height.coerceAtLeast(1f)
-                                val liveW = m.widthPx.coerceAtLeast(1f)
-                                val liveH = m.heightPx.coerceAtLeast(1f)
-                                val zoom = m.contentZoom
-
-                                transformOrigin = TransformOrigin(0f, 0f)
-                                scaleX = (liveW / restW) * zoom
-                                scaleY = (liveH / restH) * zoom
-                                translationX = liveW * 0.5f * (1f - zoom)
-                                translationY = liveH * 0.5f * (1f - zoom)
-                                alpha = m.contentAlpha
-                                val blurPx = m.contentBlurDp * densityPx
-                                renderEffect = if (blurPx >= 0.75f) {
-                                    internalContentBlurPool.getOrNullForRadiusPx(radiusPx = blurPx)
-                                } else {
-                                    null
-                                }
+                                shape = innerClipShapeHolder.get(computeLocalCornerRadiusDp(morphFrame))
+                                clip = true
                             },
                         ) {
                             Box(
-                                modifier = Modifier.onPlaced { coords ->
-                                    if (coords.isAttached) {
-                                        targetRegistry.setContainerCoordinates(coords)
+                                modifier = Modifier
+                                    .graphicsLayer {
+                                        val m = morphFrame
+                                        val zoom = m.contentZoom
+                                        transformOrigin = TransformOrigin(0.5f, 0.5f)
+                                        scaleX = zoom
+                                        scaleY = zoom
+                                        alpha = m.contentAlpha
+                                        val blurPx = (m.contentBlurDp * densityPx).coerceAtMost(9f)
+                                        renderEffect = if (m.contentBlurDp >= 1.35f && blurPx >= 3f) {
+                                            internalContentBlurPool.getOrNullForRadiusPx(radiusPx = blurPx)
+                                        } else {
+                                            null
+                                        }
                                     }
-                                },
+                                    .onPlaced { coords ->
+                                        if (coords.isAttached) {
+                                            targetRegistry.setContainerCoordinates(coords)
+                                        }
+                                    },
                             ) {
                                 LiquidMenuSlidingLensOverlay(
                                     hoveredTargetId = activeSession.hoveredTargetId,
@@ -585,7 +609,8 @@ fun LiquidMenuOverlayHost(
                 val maxPanelH = (viewportH - adjustedTopInsetPx.roundToInt() - bottomInsetPx.roundToInt() - 2 * verticalMarginPx)
                     .coerceAtLeast(1)
 
-                // Always measure inner content at its stable resting (restW, restH).
+                // Always measure inner content and shell at stable resting (restW, restH) so
+                // drawBackdrop never resizes its offscreen RenderNode/VkImage during 120Hz morph.
                 val innerPlaceable = innerMeasurables[0].measure(
                     Constraints(
                         minWidth = targetPanelW,
@@ -595,8 +620,6 @@ fun LiquidMenuOverlayHost(
                     ),
                 )
 
-                // Recompute placement, morph target geometry, and target registry frame only when
-                // resting inputs actually change — never on every 120Hz morph resize tick.
                 val geometryRefreshed = layoutHolder.needsPlacementRefresh(
                     viewportW = viewportW,
                     viewportH = viewportH,
@@ -654,18 +677,7 @@ fun LiquidMenuOverlayHost(
                     )
                 }
 
-                // Observe morphFrame state so the shell resizes physically at 120Hz during morph
-                // and settles to zero re-measures while open.
-                val observedFrame = morphFrame
-                val liveFrame = if (geometryRefreshed) morphEngine.currentFrame() else observedFrame
-
-                layoutHolder.liveLeftPx = liveFrame.leftPx
-                layoutHolder.liveTopPx = liveFrame.topPx
-
-                val liveW = liveFrame.widthPx.roundToInt().coerceIn(1, viewportW)
-                val liveH = liveFrame.heightPx.roundToInt().coerceIn(1, viewportH)
-
-                layout(liveW, liveH) {
+                layout(innerPlaceable.width.coerceAtLeast(1), innerPlaceable.height.coerceAtLeast(1)) {
                     innerPlaceable.placeRelative(0, 0)
                 }
             }
@@ -689,13 +701,11 @@ fun LiquidMenuOverlayHost(
         )
 
         layout(viewportW, viewportH) {
-            // Read morphFrame strictly inside placement so outer host never re-measures scrim
-            // or children at 120Hz while the droplet translates across the viewport.
-            val liveFrame = morphFrame
+            val restingPlacement = layoutHolder.placement
             scrimPlaceable.placeRelative(0, 0)
             shellPlaceable.placeRelative(
-                x = liveFrame.leftPx.roundToInt(),
-                y = liveFrame.topPx.roundToInt(),
+                x = restingPlacement.leftPx.roundToInt(),
+                y = restingPlacement.topPx.roundToInt(),
             )
         }
     }

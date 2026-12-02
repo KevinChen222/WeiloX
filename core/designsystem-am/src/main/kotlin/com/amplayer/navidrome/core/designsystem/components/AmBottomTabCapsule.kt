@@ -176,6 +176,7 @@ internal fun AmLiquidGlassPrimaryTabCapsule(
     backdropDarkness: Float? = null,
     collapsedTabOverride: AmTabDestination? = null,
     isSearchCollapsedMode: Boolean = false,
+    canSampleBackdrop: (() -> Boolean)? = null,
 ) {
     val colors = AmTheme.colors
     val haptics = rememberAmHaptics()
@@ -723,6 +724,7 @@ internal fun AmLiquidGlassPrimaryTabCapsule(
                     backdrop = backdrop,
                     refractionHeight = 12.dp,
                     refractionAmount = 24.dp,
+                    canSampleBackdrop = canSampleBackdrop,
                 )
                 .clip(AmShapes.Pill)
                 .drawWithContent {
@@ -822,6 +824,7 @@ internal fun AmLiquidGlassPrimaryTabCapsule(
                             localFingerX = fingerPointerX - capsuleHorizontalPaddingPx - currentProgress * slotWidthPx,
                             localFingerY = fingerPointerY - capsuleVerticalPaddingPx,
                             blurDpOverride = lensBlurDp,
+                            canSampleBackdrop = canSampleBackdrop?.invoke() ?: true,
                         )
                     },
                     layerBlock = {
@@ -1062,6 +1065,7 @@ internal fun AmCircularGlassTabButton(
     modifier: Modifier = Modifier,
     backdropDarkness: Float? = null,
     iconSize: Dp = DOCK_SEARCH_ICON_EXPANDED_SIZE_DP.dp,
+    canSampleBackdrop: (() -> Boolean)? = null,
 ) {
     val colors = AmTheme.colors
     val motion = LocalAmMotionConfig.current
@@ -1113,6 +1117,7 @@ internal fun AmCircularGlassTabButton(
         refractionAmount = 24.dp,
         allowVerticalScrollYield = false,
         role = Role.Tab,
+        canSampleBackdrop = canSampleBackdrop,
         modifier = modifier
             .testTag(destination.testTag)
             .semantics {
@@ -1247,6 +1252,7 @@ internal fun AmLiquidGlassSearchCapsule(
     backdrop: LiquidBackdrop?,
     backdropDarkness: Float? = null,
     placeholderText: String = "艺人、歌曲、专辑或流派",
+    canSampleBackdrop: (() -> Boolean)? = null,
     modifier: Modifier = Modifier,
 ) {
     val colors = AmTheme.colors
@@ -1366,6 +1372,7 @@ internal fun AmLiquidGlassSearchCapsule(
                     backdrop = if (blurEnabled) backdrop else null,
                     refractionHeight = 12.dp,
                     refractionAmount = 24.dp,
+                    canSampleBackdrop = canSampleBackdrop,
                 )
                 .clip(AmShapes.Pill)
                 .drawWithContent {
@@ -1495,6 +1502,7 @@ internal fun AmCircularGlassCloseButton(
     modifier: Modifier = Modifier,
     backdropDarkness: Float? = null,
     iconSize: Dp = 19.dp,
+    canSampleBackdrop: (() -> Boolean)? = null,
 ) {
     val colors = AmTheme.colors
     val dynamicPalette = LocalLiquidGlassPalette.current
@@ -1527,6 +1535,7 @@ internal fun AmCircularGlassCloseButton(
         refractionAmount = 24.dp,
         allowVerticalScrollYield = false,
         role = Role.Button,
+        canSampleBackdrop = canSampleBackdrop,
         modifier = modifier.testTag("dock_search_close"),
     ) {
         Image(

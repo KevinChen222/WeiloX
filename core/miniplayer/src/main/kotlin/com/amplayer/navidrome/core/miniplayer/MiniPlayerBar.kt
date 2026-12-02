@@ -345,6 +345,7 @@ fun MiniPlayerBar(
                 backdrop = backdrop,
                 refractionHeight = optics.miniPlayerCapsule.refractionHeight,
                 refractionAmount = optics.miniPlayerCapsule.refractionAmount,
+                canSampleBackdrop = { !currentHideMiniPlayer() },
             )
             .then(gestureModifier)
             .clickable(

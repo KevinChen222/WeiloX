@@ -71,7 +71,7 @@ internal fun SettingsCacheQuotaBlock(
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text(title, style = AmTheme.typography.body, color = colors.labelPrimary)
-                val status = if (checking) "已请求清理，正在更新用量" else "已用 ${cacheUsageLabel(usedBytes)}"
+                val status = if (checking) "清理中…" else "已用 ${cacheUsageLabel(usedBytes)}"
                 Text(status, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
                     style = AmTheme.typography.caption1, color = colors.labelSecondary)
             }

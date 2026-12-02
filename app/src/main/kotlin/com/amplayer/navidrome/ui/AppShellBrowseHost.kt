@@ -133,7 +133,10 @@ internal fun AppShellBrowseHost(
         modifier = Modifier
             .fillMaxSize()
             .nestedScroll(browseNestedScrollConnection)
-            .liquidGlassSource(liquidBackdrop)
+            // Pause full-screen Layer-0 backdrop capture while opaque Now Playing fully occludes
+            // the browse stage; re-enables immediately at collapse start (p = 1.0 -> 0.74) well
+            // before Layer 0 becomes visible again.
+            .liquidGlassSource(liquidBackdrop, enabled = !playerSheetState.isSettledExpanded)
             .background(AmTheme.colors.bgCanvas),
     ) {
         if (activeServerId == null) {

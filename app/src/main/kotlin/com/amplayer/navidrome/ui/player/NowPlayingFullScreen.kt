@@ -310,7 +310,7 @@ fun NowPlayingFullScreen(
             showQualityDialog = showQualityDialog,
             showExtrasSheet = showExtrasSheet,
             showShareSheet = showShareSheet,
-            isContextMenuVisible = contextMenu?.isVisible == true,
+            isContextMenuVisible = contextMenu?.isOverlayActive == true,
             showLyricsControlsSheet = showLyricsControlsSheet,
         )
     val lyricsControlsShown = !isPortraitLyricsActive || lyricsControlsState.controlsVisible
@@ -828,6 +828,7 @@ fun NowPlayingFullScreen(
                         onHeroArtworkBoundsChanged = onHeroArtworkBoundsChanged,
                         rootCoordinatesProvider = { fullScreenRootCoords },
                         onGoToAnchorBoundsChanged = { controlsGoToAnchorRect = it },
+                        marqueeEnabled = isMorphSettled && !isMenuBackdropActive,
                         modifier = Modifier
                             .weight(0.46f)
                             .fillMaxHeight(),
@@ -993,6 +994,7 @@ fun NowPlayingFullScreen(
                             rootCoordinatesProvider = { fullScreenRootCoords },
                             onGoToAnchorBoundsChanged = { controlsGoToAnchorRect = it },
                             hideArtworkForSubViewMorph = isMorphingArtwork,
+                            marqueeEnabled = isMorphSettled && !isMenuBackdropActive,
                             artworkHorizontalPadding = NOW_PLAYING_ARTWORK_HORIZONTAL_PADDING,
                             controlsHorizontalPadding = NOW_PLAYING_HORIZONTAL_PADDING,
                             modifier = Modifier

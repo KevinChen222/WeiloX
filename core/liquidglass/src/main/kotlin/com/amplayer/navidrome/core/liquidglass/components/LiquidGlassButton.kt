@@ -150,6 +150,7 @@ fun LiquidGlassCircleButton(
     allowVerticalScrollYield: Boolean = true,
     role: Role = Role.Button,
     state: LiquidButtonState = rememberLiquidButtonState(),
+    canSampleBackdrop: (() -> Boolean)? = null,
     content: @Composable BoxScope.() -> Unit,
 ) {
     LiquidGlassButtonScaffold(
@@ -168,6 +169,7 @@ fun LiquidGlassCircleButton(
         role = role,
         contentDescription = contentDescription,
         state = state,
+        canSampleBackdrop = canSampleBackdrop,
     ) { foregroundModifier ->
         Box(
             modifier = foregroundModifier,
@@ -246,6 +248,7 @@ private fun LiquidGlassButtonScaffold(
     role: Role,
     contentDescription: String?,
     state: LiquidButtonState,
+    canSampleBackdrop: (() -> Boolean)? = null,
     foregroundSlot: @Composable (Modifier) -> Unit,
 ) {
     val density = LocalDensity.current
@@ -277,6 +280,7 @@ private fun LiquidGlassButtonScaffold(
                     refractionAmount = refractionAmount,
                     enabled = enabled,
                     reducedMotion = reducedMotion,
+                    canSampleBackdrop = canSampleBackdrop,
                 ),
         )
 
@@ -305,6 +309,7 @@ private fun Modifier.liquidGlassButtonVisualLayer(
     refractionAmount: Dp,
     enabled: Boolean,
     reducedMotion: Boolean,
+    canSampleBackdrop: (() -> Boolean)? = null,
 ): Modifier {
     val env = LocalLiquidGlassEnvironment.current
     val tuning = LocalLiquidGlassTuning.current
@@ -330,17 +335,21 @@ private fun Modifier.liquidGlassButtonVisualLayer(
         shape = { shape },
         glassTier = glassTier,
         effects = { _ ->
-            val pressBoost = state.pressProgress.coerceIn(0f, 1.15f)
-            LiquidBackdropEffects(
-                blurRadiusPx = blurRadius.toPx(),
-                refractionHeightPx = refractionHeight.toPx() * (1f + pressBoost * optics.buttonPressRefractionHeightBoost),
-                refractionAmountPx = refractionAmount.toPx() * (1f + pressBoost * optics.buttonPressRefractionAmountBoost),
-                depthEffect = true,
-                chromaticAberration = true,
-            )
+            if (canSampleBackdrop?.invoke() == false) {
+                LiquidBackdropEffects.Disabled
+            } else {
+                val pressBoost = state.pressProgress.coerceIn(0f, 1.15f)
+                LiquidBackdropEffects(
+                    blurRadiusPx = blurRadius.toPx(),
+                    refractionHeightPx = refractionHeight.toPx() * (1f + pressBoost * optics.buttonPressRefractionHeightBoost),
+                    refractionAmountPx = refractionAmount.toPx() * (1f + pressBoost * optics.buttonPressRefractionAmountBoost),
+                    depthEffect = true,
+                    chromaticAberration = true,
+                )
+            }
         },
         highlight = {
-            if (!lensSupported) {
+            if (!lensSupported || canSampleBackdrop?.invoke() == false) {
                 null
             } else {
                 val boost = state.pressProgress.coerceIn(0f, 1f)
@@ -377,13 +386,18 @@ private fun Modifier.liquidGlassButtonVisualLayer(
             }
         },
         shadow = {
-            val boost = state.pressProgress.coerceIn(0f, 1f)
-            LiquidBackdropShadow(
-                radius = lerp(8f, 14f, boost).dp,
-                color = Color.Black.copy(alpha = lerp(if (isLightSurface) 0.16f else 0.14f, 0.24f, boost)),
-                alpha = 1f,
-            )
+            if (canSampleBackdrop?.invoke() == false) {
+                null
+            } else {
+                val boost = state.pressProgress.coerceIn(0f, 1f)
+                LiquidBackdropShadow(
+                    radius = lerp(8f, 14f, boost).dp,
+                    color = Color.Black.copy(alpha = lerp(if (isLightSurface) 0.16f else 0.14f, 0.24f, boost)),
+                    alpha = 1f,
+                )
+            }
         },
+        canSampleBackdrop = canSampleBackdrop?.let { gate -> { gate() } },
         layerBlock = {
             val def = state.currentDeformation(size, density, reducedMotion)
             translationX = def.translationX
@@ -393,6 +407,7 @@ private fun Modifier.liquidGlassButtonVisualLayer(
             transformOrigin = TransformOrigin(def.pivotX, def.pivotY)
         },
         onDrawSurface = {
+            if (canSampleBackdrop?.invoke() == false) return@liquidBackdropSurface
             if (style == LiquidGlassStyle.PROMINENT_TINTED && tintColor.isSpecified) {
                 drawRect(tintColor, blendMode = BlendMode.Hue)
                 drawRect(liveTints.primaryFill)

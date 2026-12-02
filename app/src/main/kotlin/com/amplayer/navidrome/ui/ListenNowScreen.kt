@@ -20,6 +20,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
@@ -504,7 +505,7 @@ private fun HeroAlbumCard(
     onLongPress: (Float) -> Unit,
 ) {
     val colors = AmTheme.colors
-    val heroShape = remember { ContinuousRoundedRectangle(16.dp) }
+    val heroShape = remember { RoundedCornerShape(16.dp) }
     val coverRequest = remember(album.serverId, album.coverArtId) {
         album.coverArtId?.let {
             SubsonicCoverRequest(album.serverId, it, CoverArtTier.DETAIL_640)

@@ -484,6 +484,8 @@ fun AmSplitGlassBottomDock(
             searchLeftHide = searchLeftHide,
         )
 
+        val dockBackdropVisible: () -> Boolean = { currentSheetExpandProgress() < 0.58f }
+
         // Single persistent bottom-left primary tab capsule smoothly morphing between:
         // - full multi-tab pill (State A regular)
         // - compact active-tab circle (State A scroll-minimized)
@@ -506,6 +508,7 @@ fun AmSplitGlassBottomDock(
                     null
                 },
                 isSearchCollapsedMode = isSearchDockMode,
+                canSampleBackdrop = dockBackdropVisible,
                 modifier = Modifier
                     .align(Alignment.BottomStart)
                     .offset(x = extraHorizontalInset)
@@ -546,6 +549,7 @@ fun AmSplitGlassBottomDock(
                 glassTier = glassTier,
                 backdrop = backdrop,
                 backdropDarkness = adaptiveBackdrop.darknessFactor,
+                canSampleBackdrop = dockBackdropVisible,
                 modifier = Modifier
                     .align(Alignment.BottomStart)
                     .offset(x = extraHorizontalInset + rowGeometry.searchCapsuleStartDp.dp)
@@ -561,6 +565,7 @@ fun AmSplitGlassBottomDock(
                     glassTier = glassTier,
                     backdrop = backdrop,
                     backdropDarkness = adaptiveBackdrop.darknessFactor,
+                    canSampleBackdrop = dockBackdropVisible,
                     onClick = {
                         haptics.tick()
                         searchConfig.onCloseSearchInput()
@@ -592,6 +597,7 @@ fun AmSplitGlassBottomDock(
                     DOCK_SEARCH_ICON_EXPANDED_SIZE_DP,
                     rowHeightExpandFraction,
                 ).dp,
+                canSampleBackdrop = dockBackdropVisible,
                 onClick = {
                     haptics.tick()
                     onSelectTab(AmTabDestination.SEARCH)

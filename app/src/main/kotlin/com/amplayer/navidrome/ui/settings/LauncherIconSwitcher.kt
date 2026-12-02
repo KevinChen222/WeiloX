@@ -43,29 +43,29 @@ enum class AppLauncherIcon(
     @param:DrawableRes val foregroundRes: Int,
     @param:ColorRes val backgroundColorRes: Int,
 ) {
+    EIGHT_MAN_W(
+        aliasSuffix = ".Launcher8ManW",
+        displayLabel = "8MAN-W",
+        subtitle = "默认图标",
+        foregroundRes = R.drawable.weilox_8man_w_icon_foreground,
+        backgroundColorRes = R.color.weilox_8man_w_icon_background,
+    ),
     EIGHT_MAN(
         aliasSuffix = ".Launcher8Man",
         displayLabel = "8MAN",
-        subtitle = "默认图标",
+        subtitle = "备用图标",
         foregroundRes = R.drawable.weilox_8man_icon_foreground,
         backgroundColorRes = R.color.weilox_8man_icon_background,
-    ),
-    RED(
-        aliasSuffix = ".LauncherRed",
-        displayLabel = "经典红",
-        subtitle = "备用图标",
-        foregroundRes = R.drawable.weilox_icon_foreground,
-        backgroundColorRes = R.color.weilox_icon_background,
     );
 
     companion object {
-        val DEFAULT: AppLauncherIcon = EIGHT_MAN
+        val DEFAULT: AppLauncherIcon = EIGHT_MAN_W
 
         fun fromNameOrDefault(name: String?): AppLauncherIcon {
             val normalized = name?.trim()?.uppercase() ?: return DEFAULT
             return when (normalized) {
-                EIGHT_MAN.name, "8MAN", "LAUNCHER8MAN", "PIXEL_04B" -> EIGHT_MAN
-                RED.name, "LAUNCHERRED" -> RED
+                EIGHT_MAN_W.name, "8MAN-W", "8MAN_W", "LAUNCHER8MANW" -> EIGHT_MAN_W
+                EIGHT_MAN.name, "8MAN", "LAUNCHER8MAN" -> EIGHT_MAN
                 else -> DEFAULT
             }
         }
@@ -89,13 +89,13 @@ object LauncherIconSwitcher {
     }
 
     internal fun resolveCurrentIcon(
+        eightManWState: Int,
         eightManState: Int,
-        redState: Int,
     ): AppLauncherIcon {
-        val eightManEnabled = isAliasEffectivelyEnabled(eightManState, manifestDefaultEnabled = true)
-        val redEnabled = isAliasEffectivelyEnabled(redState, manifestDefaultEnabled = false)
-        return if (redEnabled && !eightManEnabled) {
-            AppLauncherIcon.RED
+        val eightManWEnabled = isAliasEffectivelyEnabled(eightManWState, manifestDefaultEnabled = true)
+        val eightManEnabled = isAliasEffectivelyEnabled(eightManState, manifestDefaultEnabled = false)
+        return if (eightManEnabled && !eightManWEnabled) {
+            AppLauncherIcon.EIGHT_MAN
         } else {
             AppLauncherIcon.DEFAULT
         }
@@ -103,24 +103,24 @@ object LauncherIconSwitcher {
 
     /**
      * Returns true when both launcher aliases are simultaneously enabled (for example after
-     * upgrading from a build where `.LauncherRed` had an explicit ENABLED override) or when
+     * upgrading from a build where `.Launcher8Man` had an explicit ENABLED override) or when
      * neither alias is enabled.
      */
     internal fun needsAliasReconcile(
+        eightManWState: Int,
         eightManState: Int,
-        redState: Int,
     ): Boolean {
-        val eightManEnabled = isAliasEffectivelyEnabled(eightManState, manifestDefaultEnabled = true)
-        val redEnabled = isAliasEffectivelyEnabled(redState, manifestDefaultEnabled = false)
-        return eightManEnabled == redEnabled
+        val eightManWEnabled = isAliasEffectivelyEnabled(eightManWState, manifestDefaultEnabled = true)
+        val eightManEnabled = isAliasEffectivelyEnabled(eightManState, manifestDefaultEnabled = false)
+        return eightManWEnabled == eightManEnabled
     }
 
     fun currentIcon(context: Context): AppLauncherIcon {
         val pm = context.packageManager
         val pkg = context.packageName
+        val eightManWState = readComponentState(pm, pkg, AppLauncherIcon.EIGHT_MAN_W)
         val eightManState = readComponentState(pm, pkg, AppLauncherIcon.EIGHT_MAN)
-        val redState = readComponentState(pm, pkg, AppLauncherIcon.RED)
-        return resolveCurrentIcon(eightManState = eightManState, redState = redState)
+        return resolveCurrentIcon(eightManWState = eightManWState, eightManState = eightManState)
     }
 
     /**
@@ -131,9 +131,9 @@ object LauncherIconSwitcher {
     fun reconcileAliasesIfNeeded(context: Context): Boolean {
         val pm = context.packageManager
         val pkg = context.packageName
+        val eightManWState = readComponentState(pm, pkg, AppLauncherIcon.EIGHT_MAN_W)
         val eightManState = readComponentState(pm, pkg, AppLauncherIcon.EIGHT_MAN)
-        val redState = readComponentState(pm, pkg, AppLauncherIcon.RED)
-        if (!needsAliasReconcile(eightManState = eightManState, redState = redState)) {
+        if (!needsAliasReconcile(eightManWState = eightManWState, eightManState = eightManState)) {
             return false
         }
         return applyIcon(context, AppLauncherIcon.DEFAULT)
@@ -143,10 +143,10 @@ object LauncherIconSwitcher {
     fun applyIcon(context: Context, target: AppLauncherIcon): Boolean {
         val pm = context.packageManager
         val pkg = context.packageName
+        val eightManWComponent = ComponentName(pkg, pkg + AppLauncherIcon.EIGHT_MAN_W.aliasSuffix)
         val eightManComponent = ComponentName(pkg, pkg + AppLauncherIcon.EIGHT_MAN.aliasSuffix)
-        val redComponent = ComponentName(pkg, pkg + AppLauncherIcon.RED.aliasSuffix)
-        val enableTarget = if (target == AppLauncherIcon.RED) redComponent else eightManComponent
-        val disableOther = if (target == AppLauncherIcon.RED) eightManComponent else redComponent
+        val enableTarget = if (target == AppLauncherIcon.EIGHT_MAN) eightManComponent else eightManWComponent
+        val disableOther = if (target == AppLauncherIcon.EIGHT_MAN) eightManWComponent else eightManComponent
         val enabled = PackageManager.COMPONENT_ENABLED_STATE_ENABLED
         val disabled = PackageManager.COMPONENT_ENABLED_STATE_DISABLED
         val flags = PackageManager.DONT_KILL_APP
@@ -178,7 +178,7 @@ object LauncherIconSwitcher {
     }
 }
 
-private val ADAPTIVE_ICON_PREVIEW_TILE_SIZE = 44.dp
+private val ADAPTIVE_ICON_PREVIEW_TILE_SIZE = 56.dp
 private val ADAPTIVE_ICON_FOREGROUND_LAYER_SIZE =
     ADAPTIVE_ICON_PREVIEW_TILE_SIZE * LauncherIconSwitcher.ADAPTIVE_ICON_VIEWPORT_SCALE
 
@@ -189,12 +189,12 @@ internal fun AppLauncherIconSelector(
     modifier: Modifier = Modifier,
 ) {
     val colors = AmTheme.colors
-    val tileShape = ContinuousRoundedRectangle(14.dp)
-    val iconShape = ContinuousRoundedRectangle(12.dp)
+    val tileShape = ContinuousRoundedRectangle(16.dp)
+    val iconShape = ContinuousRoundedRectangle(13.dp)
 
     Column(
         modifier = modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Text(
             text = "应用图标",
@@ -203,7 +203,8 @@ internal fun AppLauncherIconSelector(
         )
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
             AppLauncherIcon.entries.forEach { option ->
                 val isSelected = option == selectedIcon
@@ -212,9 +213,8 @@ internal fun AppLauncherIconSelector(
                 } else {
                     colors.separatorHairline
                 }
-                Row(
+                Box(
                     modifier = Modifier
-                        .weight(1f)
                         .testTag("settings_app_icon_${option.name.lowercase()}")
                         .clip(tileShape)
                         .background(
@@ -226,7 +226,7 @@ internal fun AppLauncherIconSelector(
                             shape = tileShape,
                         )
                         .border(
-                            width = if (isSelected) 1.5.dp else 0.5.dp,
+                            width = if (isSelected) 2.dp else 0.5.dp,
                             color = borderColor,
                             shape = tileShape,
                         )
@@ -235,9 +235,8 @@ internal fun AppLauncherIconSelector(
                                 onSelectIcon(option)
                             }
                         }
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        .padding(6.dp),
+                    contentAlignment = Alignment.Center,
                 ) {
                     Box(
                         modifier = Modifier
@@ -255,25 +254,6 @@ internal fun AppLauncherIconSelector(
                             painter = painterResource(id = option.foregroundRes),
                             contentDescription = option.displayLabel,
                             modifier = Modifier.requiredSize(ADAPTIVE_ICON_FOREGROUND_LAYER_SIZE),
-                        )
-                    }
-                    Column(
-                        modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(1.dp),
-                    ) {
-                        Text(
-                            text = option.displayLabel,
-                            style = AmTheme.typography.subhead.copy(
-                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
-                            ),
-                            color = colors.labelPrimary,
-                            maxLines = 1,
-                        )
-                        Text(
-                            text = if (isSelected) "当前使用" else option.subtitle,
-                            style = AmTheme.typography.caption1,
-                            color = if (isSelected) colors.brandPrimary else colors.labelSecondary,
-                            maxLines = 1,
                         )
                     }
                 }

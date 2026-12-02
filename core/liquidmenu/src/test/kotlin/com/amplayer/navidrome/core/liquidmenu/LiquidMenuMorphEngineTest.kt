@@ -470,4 +470,50 @@ class LiquidMenuMorphEngineTest {
         )
         assertEquals(wideAnchor.center.y, droplet.center.y, 1f)
     }
+
+    @Test
+    fun computeLiquidMenuLocalCornerRadiusDp_compensatesScaleAndGuardsInvalidInputs() {
+        // Resting 1:1 scale returns exact target corner radius
+        val restRadius = computeLiquidMenuLocalCornerRadiusDp(
+            liveWidthPx = 900f,
+            liveHeightPx = 1350f,
+            restWidthPx = 900f,
+            restHeightPx = 1350f,
+            targetCornerRadiusDp = 34f,
+            densityPx = 3.75f,
+        )
+        assertEquals(34f, restRadius, 0.01f)
+
+        // Shrunk droplet scales corner radius up cleanly and clamps to half resting min dimension
+        val midDroplet = computeLiquidMenuLocalCornerRadiusDp(
+            liveWidthPx = 450f,
+            liveHeightPx = 675f,
+            restWidthPx = 900f,
+            restHeightPx = 1350f,
+            targetCornerRadiusDp = 34f,
+            densityPx = 3.75f,
+        )
+        assertEquals(68f, midDroplet, 0.01f)
+
+        val tinyDroplet = computeLiquidMenuLocalCornerRadiusDp(
+            liveWidthPx = 100f,
+            liveHeightPx = 100f,
+            restWidthPx = 900f,
+            restHeightPx = 1350f,
+            targetCornerRadiusDp = 40f,
+            densityPx = 3.75f,
+        )
+        assertEquals(120f, tinyDroplet, 0.01f)
+
+        // Edge cases: zero, negative, NaN, and Infinity never produce NaN or < 1dp
+        val invalid = computeLiquidMenuLocalCornerRadiusDp(
+            liveWidthPx = Float.NaN,
+            liveHeightPx = -50f,
+            restWidthPx = 0f,
+            restHeightPx = Float.POSITIVE_INFINITY,
+            targetCornerRadiusDp = Float.NaN,
+            densityPx = 0f,
+        )
+        assertTrue("Result must be finite and >= 1dp, got $invalid", invalid.isFinite() && invalid >= 1f)
+    }
 }
