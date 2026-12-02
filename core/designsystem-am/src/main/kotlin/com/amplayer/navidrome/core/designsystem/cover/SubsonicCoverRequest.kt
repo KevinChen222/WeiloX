@@ -10,6 +10,8 @@ import coil3.request.allowHardware
 import coil3.request.bitmapConfig
 import coil3.request.crossfade
 import com.amplayer.navidrome.core.model.ServerId
+import com.amplayer.navidrome.core.subsonic.CoverArtworkCache
+import com.amplayer.navidrome.core.subsonic.CoverArtworkKey
 
 /**
  * Three-tier cover art sizing & bitmap decode strategy aligned with M1.8 memory guardrails.
@@ -35,7 +37,7 @@ enum class CoverArtTier(
 
     /** Album / artist detail hero & full-screen Now Playing artwork: hardware bitmap. */
     DETAIL_640(
-        sizePx = 640,
+        sizePx = CoverArtworkCache.DETAIL_SIZE_PX,
         allowHardware = true,
         preferRgb565 = false,
     ),
@@ -80,7 +82,7 @@ class SubsonicCoverKeyer : Keyer<SubsonicCoverRequest> {
 
     companion object {
         fun cacheKey(data: SubsonicCoverRequest): String =
-            "cover:${data.serverId.value}:${data.coverArtId}:${data.tier.sizePx}"
+            CoverArtworkKey(data.serverId, data.coverArtId, data.tier.sizePx).stableCacheKey
     }
 }
 

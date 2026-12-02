@@ -130,6 +130,7 @@ internal class PlaybackEngine(
     private var progressTickerJob: Job? = null
     private var artworkFetchJob: Job? = null
     private var autoplayFetchJob: Job? = null
+    private var autoplaySeedItemId: String? = null
     private val positionInterpolator = PlaybackPositionInterpolator()
 
     fun currentInterpolatedPositionMs(): Long =
@@ -271,6 +272,7 @@ internal class PlaybackEngine(
         mainScope.launch {
             settingsRepository.settings.collectLatest { updated ->
                 currentSettings = updated
+                if (updated.offlineMode) autoplayFetchJob?.cancel()
                 player?.setPlaybackParameters(updated.speedConfig.toPlaybackParameters())
                 statusBarLyricsBridge.setEnabled(updated.statusBarLyricsEnabled)
                 if (updated.cacheSizeLimitMb != lastAppliedCacheLimitMb) {
@@ -385,6 +387,7 @@ internal class PlaybackEngine(
         endScrobbleTrack(player?.let(::scrobblePosition))
         flushPositionAsync()
         stopProgressTicker()
+        seekController.cancelPendingSeek()
         artworkFetchJob?.cancel()
         autoplayFetchJob?.cancel()
         sleepTimerController.unbindPlayerCallbacks()
@@ -631,7 +634,9 @@ internal class PlaybackEngine(
         refreshUiState(forceSnapClock = true)
     }
 
-    fun seekTo(positionMs: Long) {
+    fun seekTo(positionMs: Long) = seekTo(positionMs, coalesceRemote = true)
+
+    private fun seekTo(positionMs: Long, coalesceRemote: Boolean) {
         runWithPlayer {
             val exo = player ?: return@runWithPlayer
             val snapshot = queueManager.currentSnapshot
@@ -654,6 +659,15 @@ internal class PlaybackEngine(
                 supportsTranscodeOffset = supportsTranscodeOffset,
             )
 
+            seekController.cancelPendingSeek()
+            if (coalesceRemote && plan is TranscodeSeekPlan.ServerTranscodeOffsetSeek) {
+                seekController.scheduleRemoteSeek(mainScope) {
+                    if (player === exo && queueManager.currentSnapshot.currentItem?.queueItemId == currentItem.queueItemId) {
+                        seekTo(positionMs, coalesceRemote = false)
+                    }
+                }
+                return@runWithPlayer
+            }
             when (plan) {
                 is TranscodeSeekPlan.LocalPlayerSeek -> {
                     exo.seekTo(plan.playerPositionMs)
@@ -1074,8 +1088,9 @@ internal class PlaybackEngine(
         expectedIndex: Int,
         queueItem: PlaybackQueueItem,
     ) {
-        artworkFetchJob?.cancel()
-        artworkFetchJob = mainScope.launch {
+        val previousArtworkJob = artworkFetchJob
+        // Enter the shared artwork request before releasing the previous track's waiter.
+        artworkFetchJob = mainScope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
             val (artworkBytes, artworkUri) = mediaMetadataMapper.fetchBoundedArtworkBytes(queueItem.song)
             if (artworkBytes == null && artworkUri == null) return@launch
 
@@ -1086,6 +1101,7 @@ internal class PlaybackEngine(
             if (expectedIndex !in 0 until exo.mediaItemCount) return@launch
 
             val existing = exo.getMediaItemAt(expectedIndex)
+            if (existing.mediaId != queueItem.queueItemId) return@launch
             val updatedMetadata = mediaMetadataMapper.buildSongMetadata(
                 song = queueItem.song,
                 artworkBytes = artworkBytes,
@@ -1100,11 +1116,17 @@ internal class PlaybackEngine(
                 exo.replaceMediaItem(expectedIndex, updatedItem)
             }
         }
+        previousArtworkJob?.cancel()
     }
 
     private fun maybeFetchAutoplayTracks(snapshot: PlaybackQueueSnapshot) {
+        val seed = snapshot.currentItem?.queueItemId
+        if (seed != autoplaySeedItemId) {
+            autoplayFetchJob?.cancel()
+            autoplaySeedItemId = seed
+        }
         val currentSong = snapshot.currentItem?.song
-        if (currentSong != null && currentSong.serverId.isLocalFolderId) return
+        if (currentSettings.offlineMode || currentSong == null || currentSong.serverId.isLocalFolderId) return
         if (!autoplayRadioController.shouldFetchMore(snapshot)) return
         if (autoplayFetchJob?.isActive == true) return
 
@@ -1115,7 +1137,9 @@ internal class PlaybackEngine(
             )
             if (fetched.isEmpty()) return@launch
             val latest = queueManager.currentSnapshot
-            if (!latest.isAutoplayEnabled) return@launch
+            if (currentSettings.offlineMode || !autoplayRadioController.shouldFetchMore(latest) ||
+                latest.currentItem?.queueItemId != snapshot.currentItem?.queueItemId || latest.items != snapshot.items
+            ) return@launch
 
             val updated = queueManager.appendAutoplaySongs(fetched)
             syncUpcomingMediaItemsWithPlayer(updated)

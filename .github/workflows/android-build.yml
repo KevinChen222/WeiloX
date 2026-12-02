@@ -27,6 +27,11 @@ on:
         required: false
         default: true
         type: boolean
+      release_notes:
+        description: 'Optional brief changelog summary for the GitHub Release (defaults to latest commit message)'
+        required: false
+        default: ''
+        type: string
 
 permissions:
   contents: write
@@ -206,6 +211,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           VERSION_NAME: ${{ steps.version.outputs.version_name }}
+          INPUT_RELEASE_NOTES: ${{ inputs.release_notes }}
         run: |
           set -euo pipefail
           shopt -s nullglob
@@ -216,9 +222,19 @@ jobs:
           fi
           TAG="v${VERSION_NAME}"
           NOTES_FILE="${RUNNER_TEMP}/release-notes.md"
+          SUMMARY="${INPUT_RELEASE_NOTES}"
+          if [ -z "${SUMMARY}" ]; then
+            SUMMARY="$(git log -1 --pretty=%B "${GITHUB_SHA}" | sed '/^[[:space:]]*$/d')"
+          fi
           {
             echo "## WeiloX ${TAG}"
             echo ""
+            if [ -n "${SUMMARY}" ]; then
+              echo "### 更新内容"
+              echo ""
+              printf '%s\n' "${SUMMARY}"
+              echo ""
+            fi
             echo "Release APKs only (ABI-split \`arm64-v8a\` & \`x86_64\`, R8 Full Mode)."
             echo ""
             echo "### SHA-256 Checksums"

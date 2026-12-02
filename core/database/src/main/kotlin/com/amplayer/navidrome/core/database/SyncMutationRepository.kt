@@ -64,6 +64,10 @@ interface SyncMutationRepository {
 
     suspend fun incrementScrobbleRetry(ids: List<Long>)
 
+    /** Retains a record excluded from delivery after a definitive item rejection. */
+    suspend fun quarantineScrobble(id: Long)
+
+    /** Coalesces older unsent intents for the same server, target type and ID. */
     suspend fun enqueueStarMutation(
         serverId: ServerId,
         targetType: StarTargetType,
@@ -72,12 +76,26 @@ interface SyncMutationRepository {
         createdAtEpochMs: Long = System.currentTimeMillis(),
     ): Long
 
+    suspend fun enqueueStarMutation(
+        serverId: ServerId,
+        targetType: StarTargetType,
+        targetId: String,
+        isStarred: Boolean,
+        createdAtEpochMs: Long,
+        inFlightId: Long?,
+    ): Long
+
+    /** Removes superseded intents left by previous versions or an interrupted send. */
+    suspend fun compactStarMutations(serverId: ServerId)
+
     suspend fun getPendingStarMutations(
         serverId: ServerId,
         limit: Int = 200,
     ): ImmutableList<PendingStarMutation>
 
     suspend fun deleteStarMutations(ids: List<Long>)
+
+    suspend fun quarantineStarMutation(id: Long)
 
     suspend fun setAlbumStarredLocal(
         serverId: ServerId,

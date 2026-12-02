@@ -7,6 +7,18 @@ import org.junit.Test
 
 class TranscodeOffsetSeekControllerTest {
 
+    @Test fun rapidRemoteSeeksKeepOnlyLastTargetAndTrackChangeCancelsIt() = kotlinx.coroutines.test.runTest {
+        val controller = TranscodeOffsetSeekController()
+        val applied = mutableListOf<Int>()
+        repeat(4) { target -> controller.scheduleRemoteSeek(this) { applied.add(target) } }
+        kotlinx.coroutines.delay(151)
+        assertEquals(listOf(3), applied)
+        controller.scheduleRemoteSeek(this) { applied.add(4) }
+        controller.onTrackChanged("next")
+        kotlinx.coroutines.delay(151)
+        assertEquals(listOf(3), applied)
+    }
+
     @Test
     fun transcodedSeekBeyondBufferedRange_plansServerTimeOffsetAndBypassesCache() {
         val controller = TranscodeOffsetSeekController()

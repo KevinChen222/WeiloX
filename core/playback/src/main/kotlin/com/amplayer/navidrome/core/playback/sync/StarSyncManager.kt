@@ -5,19 +5,16 @@ import com.amplayer.navidrome.core.database.PlaybackPersistenceRepository
 import com.amplayer.navidrome.core.database.StarTargetType
 import com.amplayer.navidrome.core.database.SyncMutationRepository
 import com.amplayer.navidrome.core.model.ServerId
+import com.amplayer.navidrome.core.playback.sync.OfflineSyncDelivery.Outcome
 import com.amplayer.navidrome.core.subsonic.SubsonicApiClient
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.util.concurrent.ConcurrentHashMap
 
-/**
- * Optimistic favorite/star mutation coordinator and offline replay (M6.5).
- *
- * - Immediately writes local Room favorite state for songs, albums, and artists so UI updates
- *   in 0ms with zero perceived latency.
- * - Dispatches online `star`/`unstar` calls when connected; on offline mode or network failure,
- *   persists into `pending_star_mutations` and schedules [OfflineSyncScheduler].
- * - Replays bounded pages of star mutations for [OfflineSyncDelivery], then aligns with `getStarred2`.
- */
+/** Persists optimistic favorites and serializes each server's online writes and queue replay. */
 class StarSyncManager(
     private val persistenceRepository: PlaybackPersistenceRepository,
     private val syncMutationRepository: SyncMutationRepository,
@@ -27,120 +24,134 @@ class StarSyncManager(
     private val isOfflineMode: () -> Boolean = { false },
     private val clockMs: () -> Long = System::currentTimeMillis,
 ) {
+    internal var deliveryBudget = SyncRequestBudget()
+    private val servers = ConcurrentHashMap<ServerId, ServerState>()
 
-    suspend fun setStarred(
-        serverId: ServerId,
-        targetType: StarTargetType,
-        targetId: String,
-        isStarred: Boolean,
-    ) {
-        val now = clockMs()
-        val starredAt = if (isStarred) now else null
+    private class ServerState {
+        val queue = Mutex()
+        val replay = Mutex()
+        var inFlightId: Long? = null // guarded by queue
+        var needsReconciliation = false // guarded by replay
+        var compacted = false // guarded by queue, reset by an interrupted send
+    }
 
-        // 1. Optimistic local Room write first so UI refreshes instantaneously.
-        when (targetType) {
-            StarTargetType.SONG -> persistenceRepository.setSongStarredLocal(
-                serverId = serverId,
-                songId = targetId,
-                isStarred = isStarred,
-                starredAtEpochMs = starredAt,
-            )
-
-            StarTargetType.ALBUM -> syncMutationRepository.setAlbumStarredLocal(
-                serverId = serverId,
-                albumId = targetId,
-                isStarred = isStarred,
-                starredAtEpochMs = starredAt,
-            )
-
-            StarTargetType.ARTIST -> syncMutationRepository.setArtistStarredLocal(
-                serverId = serverId,
-                artistId = targetId,
-                isStarred = isStarred,
-                starredAtEpochMs = starredAt,
-            )
-        }
-
-        // 2. Local folder libraries live exclusively in Room — never enqueue remote Subsonic sync.
+    suspend fun setStarred(serverId: ServerId, targetType: StarTargetType, targetId: String, isStarred: Boolean) {
         if (serverId.isLocalFolderId) {
+            setLocalStarred(serverId, targetType, targetId, isStarred, clockMs())
             return
         }
-
-        // 3. Online remote call or offline queue persistence.
-        if (isOfflineMode()) {
-            enqueueAndSchedule(serverId, targetType, targetId, isStarred, now)
-            return
-        }
-
-        if (!attemptSync { executeRemoteStar(serverId, targetType, targetId, isStarred) }) {
-            enqueueAndSchedule(serverId, targetType, targetId, isStarred, now)
-        }
-    }
-
-    internal suspend fun replayStarPage(
-        serverId: ServerId,
-        canSend: suspend () -> Boolean,
-    ): OfflineSyncDelivery.Outcome {
-        val pending = syncMutationRepository.getPendingStarMutations(serverId, limit = STAR_PAGE_SIZE + 1)
-        if (pending.isEmpty()) return OfflineSyncDelivery.Outcome.COMPLETE
-
-        for (mutation in pending.take(STAR_PAGE_SIZE)) {
-            if (!canSend()) return OfflineSyncDelivery.Outcome.COMPLETE
-            val sent = attemptSync {
-                executeRemoteStar(mutation.serverId, mutation.targetType, mutation.targetId, mutation.isStarred)
+        val state = servers.computeIfAbsent(serverId) { ServerState() }
+        state.queue.withLock {
+            withContext(NonCancellable) {
+                val now = clockMs()
+                // Register the intent before changing local flags so library reconciliation sees it.
+                syncMutationRepository.enqueueStarMutation(serverId, targetType, targetId, isStarred, now, state.inFlightId)
+                try {
+                    setLocalStarred(serverId, targetType, targetId, isStarred, now)
+                } finally {
+                    attemptSync { syncScheduler.scheduleSync() }
+                }
             }
-            if (!sent) return OfflineSyncDelivery.Outcome.RETRY
-            withContext(NonCancellable) { syncMutationRepository.deleteStarMutations(listOf(mutation.id)) }
         }
-        if (pending.size > STAR_PAGE_SIZE) return OfflineSyncDelivery.Outcome.MORE
-        // Reconcile only once the queue is clear so pending optimistic changes aren't overwritten.
-        if (canSend() && syncMutationRepository.getPendingStarMutations(serverId, limit = 1).isEmpty()) {
-            attemptSync { libraryRepository.refreshStarred(serverId) }
+        if (!isOfflineMode() && state.replay.tryLock()) {
+            try {
+                attemptSync { replayLocked(serverId, state, limit = 1) { !isOfflineMode() } }
+            } finally {
+                state.replay.unlock()
+            }
         }
-        return OfflineSyncDelivery.Outcome.COMPLETE
     }
 
-    private suspend fun executeRemoteStar(
+    internal suspend fun replayStarPage(serverId: ServerId, canSend: suspend () -> Boolean): Outcome {
+        val state = servers.computeIfAbsent(serverId) { ServerState() }
+        return state.replay.withLock { replayLocked(serverId, state, STAR_PAGE_SIZE, canSend) }
+    }
+
+    private suspend fun replayLocked(
         serverId: ServerId,
-        targetType: StarTargetType,
-        targetId: String,
-        isStarred: Boolean,
-    ) {
+        state: ServerState,
+        limit: Int,
+        canSend: suspend () -> Boolean,
+    ): Outcome {
+        repeat(limit) {
+            if (isOfflineMode() || !canSend()) return Outcome.COMPLETE
+            val mutation = state.queue.withLock {
+                if (!state.compacted) {
+                    syncMutationRepository.compactStarMutations(serverId)
+                    state.compacted = true
+                }
+                syncMutationRepository.getPendingStarMutations(serverId, limit = 1).firstOrNull()?.also {
+                    state.inFlightId = it.id
+                }
+            } ?: return reconcileIfNeeded(serverId, state, canSend)
+
+            var settled = false
+            try {
+                if (isOfflineMode() || !canSend()) return Outcome.COMPLETE
+                if (!deliveryBudget.tryAcquire(serverId)) return Outcome.RETRY
+                val rejected = try {
+                    executeRemoteStar(serverId, mutation.targetType, mutation.targetId, mutation.isStarred)
+                    false
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    if (!e.isDefinitiveItemRejection()) {
+                        deliveryBudget.failed(serverId, e)
+                        return Outcome.RETRY
+                    }
+                    true
+                }
+                withContext(NonCancellable) {
+                    if (rejected) syncMutationRepository.quarantineStarMutation(mutation.id)
+                    else syncMutationRepository.deleteStarMutations(listOf(mutation.id))
+                    state.needsReconciliation = true
+                    settled = true
+                }
+                deliveryBudget.succeeded(serverId)
+            } finally {
+                withContext(NonCancellable) {
+                    state.queue.withLock {
+                        state.inFlightId = null
+                        if (!settled) state.compacted = false
+                    }
+                }
+            }
+        }
+        return if (syncMutationRepository.getPendingStarMutations(serverId, limit = 1).isNotEmpty()) Outcome.MORE
+        else reconcileIfNeeded(serverId, state, canSend)
+    }
+
+    private suspend fun reconcileIfNeeded(serverId: ServerId, state: ServerState, canSend: suspend () -> Boolean): Outcome {
+        if (!state.needsReconciliation || isOfflineMode() || !canSend()) return Outcome.COMPLETE
+        if (!deliveryBudget.tryAcquire(serverId)) return Outcome.RETRY
+        try {
+            libraryRepository.reconcileStarred(serverId, afterQueueDrain = true).getOrThrow()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            deliveryBudget.failed(serverId, e)
+            return Outcome.RETRY
+        }
+        state.needsReconciliation = false
+        deliveryBudget.succeeded(serverId)
+        return Outcome.COMPLETE
+    }
+
+    private suspend fun setLocalStarred(serverId: ServerId, targetType: StarTargetType, targetId: String, starred: Boolean, now: Long) {
+        val starredAt = now.takeIf { starred }
+        when (targetType) {
+            StarTargetType.SONG -> persistenceRepository.setSongStarredLocal(serverId, targetId, starred, starredAt)
+            StarTargetType.ALBUM -> syncMutationRepository.setAlbumStarredLocal(serverId, targetId, starred, starredAt)
+            StarTargetType.ARTIST -> syncMutationRepository.setArtistStarredLocal(serverId, targetId, starred, starredAt)
+        }
+    }
+
+    private suspend fun executeRemoteStar(serverId: ServerId, targetType: StarTargetType, targetId: String, isStarred: Boolean) {
         val songId = targetId.takeIf { targetType == StarTargetType.SONG }
         val albumId = targetId.takeIf { targetType == StarTargetType.ALBUM }
         val artistId = targetId.takeIf { targetType == StarTargetType.ARTIST }
-        if (isStarred) {
-            subsonicApiClient.star(
-                serverId = serverId,
-                songId = songId,
-                albumId = albumId,
-                artistId = artistId,
-            )
-        } else {
-            subsonicApiClient.unstar(
-                serverId = serverId,
-                songId = songId,
-                albumId = albumId,
-                artistId = artistId,
-            )
-        }
-    }
-
-    private suspend fun enqueueAndSchedule(
-        serverId: ServerId,
-        targetType: StarTargetType,
-        targetId: String,
-        isStarred: Boolean,
-        createdAtEpochMs: Long,
-    ) {
-        syncMutationRepository.enqueueStarMutation(
-            serverId = serverId,
-            targetType = targetType,
-            targetId = targetId,
-            isStarred = isStarred,
-            createdAtEpochMs = createdAtEpochMs,
-        )
-        syncScheduler.scheduleSync()
+        if (isStarred) subsonicApiClient.star(serverId, songId, albumId, artistId)
+        else subsonicApiClient.unstar(serverId, songId, albumId, artistId)
     }
 
     private companion object {

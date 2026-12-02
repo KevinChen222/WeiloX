@@ -7,6 +7,7 @@ import androidx.media3.datasource.HttpDataSource
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import com.amplayer.navidrome.core.playback.download.OfflineModeUnavailableException
+import com.amplayer.navidrome.core.subsonic.httpRetryAfterMillis
 import java.io.EOFException
 import java.io.FileNotFoundException
 import java.io.IOException
@@ -61,7 +62,16 @@ class NasResilientLoadErrorPolicy(
                 return C.TIME_UNSET
             }
             val index = (errorCount - 1).coerceIn(0, BACKOFF_DELAYS_MS.lastIndex)
-            return BACKOFF_DELAYS_MS[index]
+            val rejection = generateSequence<Throwable>(exception) { it.cause }
+                .filterIsInstance<HttpDataSource.InvalidResponseCodeException>().firstOrNull()
+            val header = rejection?.headerFields?.entries?.firstOrNull { it.key.equals("Retry-After", true) }?.value?.firstOrNull()
+            return streamRetryDelay(BACKOFF_DELAYS_MS[index], header)
+        }
+
+        internal fun streamRetryDelay(baseMs: Long, retryAfter: String?): Long {
+            val wait = httpRetryAfterMillis(retryAfter) ?: return baseMs
+            // Leave long server cooldowns to an explicit later play action.
+            return if (wait > 60_000L) C.TIME_UNSET else maxOf(wait, baseMs)
         }
 
         fun isRetryableHttpStatus(responseCode: Int): Boolean =

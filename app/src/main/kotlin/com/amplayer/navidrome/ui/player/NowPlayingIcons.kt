@@ -231,57 +231,78 @@ internal object NowPlayingIcons {
     }
 
     /**
-     * Bottom Dock 1 (inactive): SF `quote.bubble` squarish rounded bubble with bottom-left tail
-     * and twin bold `99` quotation marks inside.
+     * Rendered sizes for the bottom-dock Lyrics icon so the speech bubble and twin quotation marks
+     * keep identical physical dimensions across inactive (`24.dp` unbacked outline) and active
+     * (`37.dp` translucent circular disc with inverted bubble cutout).
+     */
+    internal const val LYRICS_INACTIVE_ICON_SIZE_DP: Float = 24f
+    internal const val LYRICS_ACTIVE_ICON_SIZE_DP: Float = 37f
+    private const val LYRICS_ACTIVE_INNER_SCALE: Float = LYRICS_INACTIVE_ICON_SIZE_DP / LYRICS_ACTIVE_ICON_SIZE_DP
+
+    /**
+     * Bottom Dock 1 (inactive): thick rounded speech-bubble outline without circular backing and
+     * centered solid closing double quotes (`”`).
      */
     val LyricsBubble: ImageVector by lazy {
         iconBuilder("NpLyricsBubble").apply {
             path(
                 stroke = SolidColor(Color.Black),
-                strokeLineWidth = 2.25f,
+                strokeLineWidth = 2.70f,
                 strokeLineCap = StrokeCap.Round,
                 strokeLineJoin = StrokeJoin.Round,
             ) {
                 addLyricsBubbleOutline(
-                    left = 3.2f,
-                    top = 3.3f,
-                    right = 20.8f,
-                    bottom = 17.5f,
-                    cornerR = 3.6f,
-                    tailTipX = 7.45f,
-                    tailTipY = 21.1f,
-                    tailJoinRightX = 11.1f,
-                    tailJoinLeftX = 7.45f,
+                    left = 2.35f,
+                    top = 2.75f,
+                    right = 21.65f,
+                    bottom = 17.35f,
+                    cornerR = 3.25f,
+                    tailTipX = 7.65f,
+                    tailTipY = 21.15f,
+                    tailJoinRightX = 11.45f,
+                    tailJoinLeftX = 7.65f,
+                    tipScale = 1.0f,
                 )
             }
             path(fill = SolidColor(Color.Black)) {
-                addTwinQuoteMarks(cxLeft = 9.25f, cxRight = 14.75f, cy = 9.75f, scale = 1.0f)
+                addTwinQuoteMarks(cxLeft = 9.25f, cxRight = 14.75f, cy = 8.90f, scale = 1.12f)
             }
         }.build()
     }
 
     /**
-     * Bottom Dock 1 (active): solid rounded speech bubble with EvenOdd negative-space twin `99`
-     * quotation marks matching [LyricsBubble]'s exact silhouette.
+     * Bottom Dock 1 (active): single EvenOdd path forming a translucent circular backing disc
+     * (`36.4dp` rendered at `37.dp`) with an inverted speech-bubble cutout matching [LyricsBubble]'s
+     * exact physical outer silhouette and solid twin quotation marks inside.
      */
     val LyricsBubbleFilled: ImageVector by lazy {
+        val s = LYRICS_ACTIVE_INNER_SCALE
+        fun mapX(v: Float): Float = 12.0f + (v - 12.0f) * s
+        fun mapY(v: Float): Float = 12.0f + (v - 12.0f) * s
         iconBuilder("NpLyricsBubbleFilled").apply {
             path(
                 fill = SolidColor(Color.Black),
                 pathFillType = PathFillType.EvenOdd,
             ) {
+                addCircle(cx = 12.0f, cy = 12.0f, radius = 11.8f)
                 addLyricsBubbleOutline(
-                    left = 2.15f,
-                    top = 2.25f,
-                    right = 21.85f,
-                    bottom = 18.55f,
-                    cornerR = 4.55f,
-                    tailTipX = 6.95f,
-                    tailTipY = 22.15f,
-                    tailJoinRightX = 11.45f,
-                    tailJoinLeftX = 6.85f,
+                    left = mapX(1.00f),
+                    top = mapY(1.40f),
+                    right = mapX(23.00f),
+                    bottom = mapY(18.70f),
+                    cornerR = 4.60f * s,
+                    tailTipX = mapX(7.35f),
+                    tailTipY = mapY(22.50f),
+                    tailJoinRightX = mapX(12.25f),
+                    tailJoinLeftX = mapX(6.85f),
+                    tipScale = s,
                 )
-                addTwinQuoteMarks(cxLeft = 9.25f, cxRight = 14.75f, cy = 9.75f, scale = 1.06f)
+                addTwinQuoteMarks(
+                    cxLeft = mapX(9.25f),
+                    cxRight = mapX(14.75f),
+                    cy = mapY(8.90f),
+                    scale = 1.12f * s,
+                )
             }
         }.build()
     }
@@ -515,6 +536,7 @@ internal object NowPlayingIcons {
         tailTipY: Float,
         tailJoinRightX: Float,
         tailJoinLeftX: Float,
+        tipScale: Float = 1.0f,
     ) {
         moveTo(left + cornerR, top)
         horizontalLineTo(right - cornerR)
@@ -522,9 +544,14 @@ internal object NowPlayingIcons {
         verticalLineTo(bottom - cornerR)
         arcTo(cornerR, cornerR, 0f, false, true, right - cornerR, bottom)
         horizontalLineTo(tailJoinRightX)
-        // Smooth Apple speech-bubble tail descending to rounded tip on lower-left
-        lineTo(tailTipX + 0.55f, tailTipY - 0.25f)
-        quadTo(tailTipX - 0.35f, tailTipY + 0.40f, tailTipX - 0.20f, tailTipY - 0.65f)
+        // Smooth speech-bubble tail descending to rounded tip on lower-left
+        lineTo(tailTipX + 0.55f * tipScale, tailTipY - 0.25f * tipScale)
+        quadTo(
+            tailTipX - 0.35f * tipScale,
+            tailTipY + 0.40f * tipScale,
+            tailTipX - 0.20f * tipScale,
+            tailTipY - 0.65f * tipScale,
+        )
         lineTo(tailJoinLeftX, bottom)
         horizontalLineTo(left + cornerR)
         arcTo(cornerR, cornerR, 0f, false, true, left, bottom - cornerR)

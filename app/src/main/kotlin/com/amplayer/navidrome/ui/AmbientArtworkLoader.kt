@@ -1,6 +1,7 @@
 package com.amplayer.navidrome.ui
 
 import android.graphics.Bitmap
+import android.net.ConnectivityManager
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
@@ -11,6 +12,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import coil3.SingletonImageLoader
 import coil3.memory.MemoryCache
+import coil3.request.CachePolicy
 import coil3.request.SuccessResult
 import coil3.toBitmap
 import com.amplayer.navidrome.core.designsystem.cover.CoverArtTier
@@ -23,7 +25,9 @@ import com.amplayer.navidrome.core.designsystem.theme.ArtworkPalette
 import com.amplayer.navidrome.core.designsystem.theme.ArtworkPaletteExtractor
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 
 @Immutable
@@ -78,6 +82,7 @@ internal fun selectPrewarmNeighbors(
     songs: List<Song>,
     currentIndex: Int,
     radius: Int = 2,
+    forwardOnly: Boolean = false,
 ): List<Song> {
     if (songs.isEmpty() || currentIndex !in songs.indices || radius <= 0) return emptyList()
     val current = songs[currentIndex]
@@ -87,7 +92,7 @@ internal fun selectPrewarmNeighbors(
     }
     val ordered = ArrayList<Song>(radius * 2)
     for (step in 1..radius) {
-        for (idx in intArrayOf(currentIndex + step, currentIndex - step)) {
+        for (idx in if (forwardOnly) intArrayOf(currentIndex + step) else intArrayOf(currentIndex + step, currentIndex - step)) {
             if (idx !in songs.indices) continue
             val candidate = songs[idx]
             val artId = candidate.coverArtId?.takeIf { it.isNotBlank() } ?: continue
@@ -258,36 +263,14 @@ fun rememberAmbientArtwork(
                 }
             }
         }
-
-        // Proactively pre-warm DETAIL_640 for the current Now Playing track so expanding MiniPlayer
-        // always hits warm memory cache with zero concurrent fetch race or blank cover flash.
-        LaunchedEffect(cacheId) {
-            if (serverId == null || coverArtId.isNullOrBlank()) return@LaunchedEffect
-            val detailReq = SubsonicCoverRequest(
-                serverId = serverId,
-                coverArtId = coverArtId,
-                tier = CoverArtTier.DETAIL_640,
-            )
-            val imageLoader = SingletonImageLoader.get(context)
-            if (imageLoader.memoryCache?.get(MemoryCache.Key(detailReq.stableCacheKey)) == null) {
-                withContext(Dispatchers.IO) {
-                    runCatching {
-                        imageLoader.execute(
-                            detailReq.toCoilImageRequest(context = context, crossfadeMillis = 0),
-                        )
-                    }
-                }
-            }
-        }
     }
 
     return resolvedState
 }
 
 /**
- * Proactively pre-warms `AMBIENT_64` (software bitmap + Light/Dark/OLED HCT palette), the 48x48
- * proportional fluid texture, AND Coil `DETAIL_640` + `THUMBNAIL_240` for nearby queue tracks
- * (`currentIndex ± 1, ± 2`) in bounded sequential order (`+1, -1, +2, -2`).
+ * Pre-warms one thumbnail for the next different cover within two upcoming queue entries.
+ * On metered or disconnected networks only already-cached artwork can be warmed.
  */
 @Composable
 fun PrewarmQueueArtwork(
@@ -298,81 +281,22 @@ fun PrewarmQueueArtwork(
     enabled: Boolean = true,
 ) {
     val context = LocalContext.current
-    val effectiveDark = isDarkTheme || isOledMode
-    val neighbors = remember(songs, currentIndex) {
-        selectPrewarmNeighbors(songs = songs, currentIndex = currentIndex, radius = 2)
+    val next = remember(songs, currentIndex) {
+        selectPrewarmNeighbors(songs, currentIndex, forwardOnly = true).firstOrNull()
     }
-    val neighborSignature = remember(neighbors) {
-        neighbors.joinToString(separator = "|") { "${it.serverId.value}:${it.coverArtId}" }
-    }
+    val request = next?.coverArtId?.let { SubsonicCoverRequest(next.serverId, it, CoverArtTier.THUMBNAIL_240) }
 
-    LaunchedEffect(enabled, neighborSignature, effectiveDark, isOledMode) {
-        if (!enabled || neighbors.isEmpty()) return@LaunchedEffect
-        val imageLoader = SingletonImageLoader.get(context)
-        for (song in neighbors) {
-            val coverArtId = song.coverArtId?.takeIf { it.isNotBlank() } ?: continue
-            val cacheId = "${song.serverId.value}:$coverArtId"
-
-            // 1. Pre-warm 64x64 ambient bitmap + HCT palette + 48x48 proportional fluid texture
-            val existingBmp = SharedAmbientBitmapCache.get(cacheId)?.takeIf { !it.isRecycled }
-            val ambientBmp = existingBmp ?: withContext(Dispatchers.IO) {
-                loadAmbientBitmap64(context = context, serverId = song.serverId, coverArtId = coverArtId)
-            }?.also { bmp ->
-                SharedAmbientBitmapCache.put(cacheId, bmp)
-            }
-            if (ambientBmp != null && !ambientBmp.isRecycled) {
-                val cachedPalette = SharedPaletteExtractor.getCached(
-                    coverArtId = cacheId,
-                    isOledMode = isOledMode,
-                    isDarkTheme = effectiveDark,
-                )
-                val palette = cachedPalette ?: withContext(Dispatchers.Default) {
-                    SharedPaletteExtractor.extractFromBitmap(
-                        coverArtId = cacheId,
-                        bitmap = ambientBmp,
-                        isOledMode = isOledMode,
-                        isDarkTheme = effectiveDark,
-                    )
-                }
-                val textureKey = FluidArtworkProcessor.buildTextureCacheKey(
-                    palette = palette,
-                    isDarkTheme = effectiveDark,
-                    isOledMode = isOledMode,
-                    hasArtworkBitmap = true,
-                )
-                if (FluidArtworkProcessor.getCachedTexture(textureKey) == null) {
-                    withContext(Dispatchers.Default) {
-                        FluidArtworkProcessor.prewarmTexture(
-                            cacheKey = textureKey,
-                            palette = palette,
-                            artworkBitmap = ambientBmp,
-                        )
-                    }
-                }
-            }
-
-            // 2. Pre-warm Coil THUMBNAIL_240 + DETAIL_640 so hero artwork & MiniPlayer render with zero flash
-            withContext(Dispatchers.IO) {
-                runCatching {
-                    imageLoader.execute(
-                        SubsonicCoverRequest(
-                            serverId = song.serverId,
-                            coverArtId = coverArtId,
-                            tier = CoverArtTier.THUMBNAIL_240,
-                        ).toCoilImageRequest(context = context, crossfadeMillis = 0),
-                    )
-                }
-                runCatching {
-                    imageLoader.execute(
-                        SubsonicCoverRequest(
-                            serverId = song.serverId,
-                            coverArtId = coverArtId,
-                            tier = CoverArtTier.DETAIL_640,
-                        ).toCoilImageRequest(context = context, crossfadeMillis = 0),
-                    )
-                }
-            }
-        }
+    LaunchedEffect(enabled, currentIndex, request) {
+        if (!enabled || request == null) return@LaunchedEffect
+        delay(150L)
+        val connectivity = context.getSystemService(ConnectivityManager::class.java)
+        val unmetered = connectivity?.activeNetwork != null && !connectivity.isActiveNetworkMetered
+        val imageRequest = request.toCoilImageRequest(context, crossfadeMillis = 0)
+        SingletonImageLoader.get(context).execute(
+            if (unmetered || request.serverId.isLocalFolderId) imageRequest else {
+                imageRequest.newBuilder().networkCachePolicy(CachePolicy.DISABLED).build()
+            },
+        )
     }
 }
 
@@ -389,6 +313,11 @@ suspend fun prewarmAmbientArtwork(
     isDarkTheme: Boolean = true,
 ) {
     if (serverId == null || coverArtId.isNullOrBlank()) return
+    val detailReq = SubsonicCoverRequest(serverId, coverArtId, CoverArtTier.DETAIL_640)
+    val imageLoader = SingletonImageLoader.get(context)
+    if (imageLoader.memoryCache?.get(MemoryCache.Key(detailReq.stableCacheKey)) == null) {
+        imageLoader.execute(detailReq.toCoilImageRequest(context, crossfadeMillis = 0))
+    }
     val effectiveDark = isDarkTheme || isOledMode
     val cacheId = "${serverId.value}:$coverArtId"
     val existingBmp = SharedAmbientBitmapCache.get(cacheId)?.takeIf { !it.isRecycled }
@@ -410,84 +339,40 @@ suspend fun prewarmAmbientArtwork(
             )
         }
     }
-    val detailReq = SubsonicCoverRequest(
-        serverId = serverId,
-        coverArtId = coverArtId,
-        tier = CoverArtTier.DETAIL_640,
-    )
-    val imageLoader = SingletonImageLoader.get(context)
-    if (imageLoader.memoryCache?.get(MemoryCache.Key(detailReq.stableCacheKey)) == null) {
-        withContext(Dispatchers.IO) {
-            runCatching {
-                imageLoader.execute(
-                    detailReq.toCoilImageRequest(context = context, crossfadeMillis = 0),
-                )
-            }
-        }
-    }
 }
 
 private suspend fun loadAmbientBitmap64(
     context: android.content.Context,
     serverId: ServerId,
     coverArtId: String,
-): Bitmap? = runCatching {
-    val imageLoader = SingletonImageLoader.get(context)
-    // Fast path: reuse an already-warm memory-cached cover (e.g. GRID_400 from the tapped album
-    // card or THUMBNAIL_240 from a row) instead of issuing an extra AMBIENT_64 network/disk fetch.
-    val memCache = imageLoader.memoryCache
-    if (memCache != null) {
-        val candidateTiers = arrayOf(
-            CoverArtTier.AMBIENT_64,
-            CoverArtTier.THUMBNAIL_240,
-            CoverArtTier.GRID_400,
-        )
-        for (tier in candidateTiers) {
-            val key = SubsonicCoverRequest(
-                serverId = serverId,
-                coverArtId = coverArtId,
-                tier = tier,
-            ).stableCacheKey
-            val cachedImage = memCache[MemoryCache.Key(key)]?.image ?: continue
-            val soft64 = runCatching {
-                val rawBmp = cachedImage.toBitmap()
-                val soft = if (rawBmp.config == Bitmap.Config.HARDWARE) {
-                    rawBmp.copy(Bitmap.Config.ARGB_8888, false)
-                } else {
-                    rawBmp
-                }
-                if (soft != null && !soft.isRecycled) {
-                    if (soft.width == 64 && soft.height == 64) {
-                        soft
-                    } else {
-                        Bitmap.createScaledBitmap(soft, 64, 64, true).also {
-                            if (soft !== rawBmp && it !== soft) soft.recycle()
-                        }
-                    }
-                } else {
-                    null
-                }
-            }.getOrNull()
-            if (soft64 != null && !soft64.isRecycled) {
-                return@runCatching soft64
-            }
+): Bitmap? {
+    return try {
+        val imageLoader = SingletonImageLoader.get(context)
+        val memoryCache = imageLoader.memoryCache
+        for (tier in CoverArtTier.entries) {
+            val key = SubsonicCoverRequest(serverId, coverArtId, tier).stableCacheKey
+            val cachedImage = memoryCache?.get(MemoryCache.Key(key))?.image ?: continue
+            cachedImage.toBitmap().toAmbientBitmap64()?.let { return it }
         }
-    }
 
-    val request = SubsonicCoverRequest(
-        serverId = serverId,
-        coverArtId = coverArtId,
-        tier = CoverArtTier.AMBIENT_64,
-    ).toCoilImageRequest(context = context, crossfadeMillis = 0)
-    val result = imageLoader.execute(request)
-    if (result is SuccessResult) {
-        val bmp = result.image.toBitmap(width = 64, height = 64)
-        if (bmp.config == Bitmap.Config.HARDWARE) {
-            bmp.copy(Bitmap.Config.ARGB_8888, false)
-        } else {
-            bmp
-        }
-    } else {
+        val request = SubsonicCoverRequest(serverId, coverArtId, CoverArtTier.AMBIENT_64)
+            .toCoilImageRequest(context = context, crossfadeMillis = 0)
+        val result = imageLoader.execute(request) as? SuccessResult ?: return null
+        result.image.toBitmap(width = 64, height = 64).toAmbientBitmap64()
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
         null
     }
-}.getOrNull()
+}
+
+private fun Bitmap.toAmbientBitmap64(): Bitmap? {
+    if (isRecycled) return null
+    val scaled = if (width == 64 && height == 64) this else Bitmap.createScaledBitmap(this, 64, 64, true)
+    if (scaled.config != Bitmap.Config.HARDWARE) return scaled
+    return try {
+        scaled.copy(Bitmap.Config.ARGB_8888, false)
+    } finally {
+        if (scaled !== this) scaled.recycle()
+    }
+}

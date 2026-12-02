@@ -46,13 +46,12 @@ import java.util.concurrent.TimeUnit
 
 class SubsonicOnlineSyncConcurrencyTest {
     @Test
-    fun `replay and catalog share four slots across servers and executors while stream can start`(): Unit = runBlocking {
+    fun `replay and catalog reserve a fourth slot for stream across executors`(): Unit = runBlocking {
         Fixture().use { fixture ->
             withTimeout(10_000) {
                 val gates = listOf(
                     fixture.hold("/a/rest/getAlbumList2"),
                     fixture.hold("/b/rest/getArtists"),
-                    fixture.hold("/a/rest/star"),
                     fixture.hold("/b/rest/scrobble"),
                 )
                 val held = listOf(
@@ -60,7 +59,6 @@ class SubsonicOnlineSyncConcurrencyTest {
                         fixture.apiA.getAlbumList2(fixture.a.id, AlbumListType.NEWEST)
                     },
                     async(start = CoroutineStart.UNDISPATCHED) { fixture.apiB.getArtists(fixture.b.id) },
-                    async(start = CoroutineStart.UNDISPATCHED) { fixture.apiA.star(fixture.a.id, songId = "song") },
                     async(start = CoroutineStart.UNDISPATCHED) {
                         fixture.apiB.scrobble(fixture.b.id, listOf("song"), listOf(123L), submission = true)
                     },
@@ -71,9 +69,9 @@ class SubsonicOnlineSyncConcurrencyTest {
                 }
                 val starred = async(start = CoroutineStart.UNDISPATCHED) { fixture.apiA.getStarred2(fixture.a.id) }
                 val heldCalls = gates.map { it.entered.await() }
-                assertEquals(4, fixture.started.size)
-                assertEquals(4, fixture.received.size)
-                assertEquals(listOf("GET", "POST", "GET", "POST"), heldCalls.map { it.request().method })
+                assertEquals(3, fixture.started.size)
+                assertEquals(3, fixture.received.size)
+                assertEquals(listOf("GET", "POST", "POST"), heldCalls.map { it.request().method })
                 val scrobble = fixture.received.single { it.requestUrl?.encodedPath == "/b/rest/scrobble" }
                 assertEquals("POST", scrobble.method)
                 assertEquals(EXPECTED_TEST_USER_AGENT, scrobble.getHeader("User-Agent"))
@@ -88,18 +86,18 @@ class SubsonicOnlineSyncConcurrencyTest {
                 }
                 assertEquals("audio", streamBody)
                 assertEquals("/a/rest/stream", fixture.started.last())
-                assertEquals(5, fixture.started.size)
+                assertEquals(4, fixture.started.size)
 
                 gates.first().open()
                 unstarGate.entered.await()
                 assertEquals("/b/rest/unstar", fixture.started.last())
-                assertEquals(6, fixture.started.size)
+                assertEquals(5, fixture.started.size)
 
                 unstarGate.open()
                 unstar.await()
                 starred.await()
                 assertEquals("/a/rest/getStarred2", fixture.started.last())
-                assertEquals(7, fixture.started.size)
+                assertEquals(6, fixture.started.size)
                 gates.forEach(BodyGate::open)
                 held.awaitAll()
             }
@@ -110,29 +108,28 @@ class SubsonicOnlineSyncConcurrencyTest {
     fun `queued cancellation skips network and active cancellation holds slot through body cleanup`(): Unit = runBlocking {
         Fixture().use { fixture ->
             withTimeout(10_000) {
-                val gates = fixture.holdFourBodies()
+                val gates = fixture.holdThreeBodies()
                 val first = async(start = CoroutineStart.UNDISPATCHED) {
                     fixture.apiA.getAlbumList2(fixture.a.id, AlbumListType.RECENT)
                 }
                 val others = listOf(
                     async(start = CoroutineStart.UNDISPATCHED) { fixture.apiB.getArtists(fixture.b.id) },
                     async(start = CoroutineStart.UNDISPATCHED) { fixture.apiA.getMusicFolders(fixture.a.id) },
-                    async(start = CoroutineStart.UNDISPATCHED) { fixture.apiB.search3(fixture.b.id, "test") },
                 )
                 val heldCalls = gates.map { it.entered.await() }
                 val queued = async(start = CoroutineStart.UNDISPATCHED) { fixture.apiA.getPlaylists(fixture.a.id) }
                 val next = async(start = CoroutineStart.UNDISPATCHED) { fixture.apiB.getIndexes(fixture.b.id) }
-                assertEquals(4, fixture.started.size)
+                assertEquals(3, fixture.started.size)
                 queued.cancelAndJoin()
                 first.cancelAndJoin()
                 yield()
                 assertTrue(heldCalls.first().isCanceled())
                 assertTrue(next.isActive)
-                assertEquals(4, fixture.started.size)
+                assertEquals(3, fixture.started.size)
 
                 gates.first().open()
                 next.await()
-                assertEquals(5, fixture.started.size)
+                assertEquals(4, fixture.started.size)
                 assertEquals("/b/rest/getIndexes", fixture.started.last())
                 gates.drop(1).forEach(BodyGate::open)
                 others.awaitAll()
@@ -146,26 +143,24 @@ class SubsonicOnlineSyncConcurrencyTest {
             withTimeout(10_000) {
                 val folderGate = fixture.hold("/a/rest/getMusicFolders")
                 val artistGate = fixture.hold("/b/rest/getArtists")
-                val searchGate = fixture.hold("/b/rest/search3")
                 val fallbackGate = fixture.hold("/fallback/rest/getGenres")
                 val held = listOf(
                     async(start = CoroutineStart.UNDISPATCHED) { fixture.apiA.getMusicFolders(fixture.a.id) },
                     async(start = CoroutineStart.UNDISPATCHED) { fixture.apiB.getArtists(fixture.b.id) },
-                    async(start = CoroutineStart.UNDISPATCHED) { fixture.apiB.search3(fixture.b.id, "test") },
                     async(start = CoroutineStart.UNDISPATCHED) { fixture.apiA.getGenres(fixture.a.id) },
                 )
-                val gates = listOf(folderGate, artistGate, searchGate, fallbackGate)
+                val gates = listOf(folderGate, artistGate, fallbackGate)
                 gates.forEach { it.entered.await() }
                 assertEquals(listOf("/a/rest/getGenres", "/fallback/rest/getGenres"), fixture.started.takeLast(2))
                 val next = async(start = CoroutineStart.UNDISPATCHED) { fixture.apiB.getIndexes(fixture.b.id) }
-                assertEquals(5, fixture.started.size)
+                assertEquals(4, fixture.started.size)
 
                 fallbackGate.open()
                 next.await()
                 assertEquals("/b/rest/getIndexes", fixture.started.last())
                 gates.forEach(BodyGate::open)
                 held.awaitAll()
-                assertEquals(6, fixture.started.size)
+                assertEquals(5, fixture.started.size)
             }
         }
     }
@@ -181,31 +176,29 @@ class SubsonicOnlineSyncConcurrencyTest {
                 val badStatus = runCatching { fixture.apiB.getPlaylists(fixture.b.id) }.exceptionOrNull()
                 assertEquals(503, (badStatus as SubsonicHttpStatusException).statusCode)
 
-                // Exercise all four slots again after onFailure, failover and response/parse errors.
-                val gates = fixture.holdFourBodies(useFallbackForA = true)
+                // Exercise all three background slots after onFailure, failover and response/parse errors.
+                val gates = fixture.holdThreeBodies(useFallbackForA = true)
                 val calls = listOf(
                     async(start = CoroutineStart.UNDISPATCHED) { fixture.apiA.getAlbumList2(fixture.a.id, AlbumListType.RANDOM) },
                     async(start = CoroutineStart.UNDISPATCHED) { fixture.apiB.getArtists(fixture.b.id) },
                     async(start = CoroutineStart.UNDISPATCHED) { fixture.apiA.getMusicFolders(fixture.a.id) },
-                    async(start = CoroutineStart.UNDISPATCHED) { fixture.apiB.search3(fixture.b.id, "test") },
                 )
                 gates.forEach { it.entered.await() }
                 val next = async(start = CoroutineStart.UNDISPATCHED) { fixture.apiB.getIndexes(fixture.b.id) }
-                assertEquals(8, fixture.started.size)
+                assertEquals(7, fixture.started.size)
                 gates.forEach(BodyGate::open)
                 calls.awaitAll()
                 next.await()
-                assertEquals(9, fixture.started.size)
+                assertEquals(8, fixture.started.size)
             }
         }
     }
 
     private class Fixture : AutoCloseable {
         val received = CopyOnWriteArrayList<RecordedRequest>()
-        private val primary = mockServer()
         private val secondary = mockServer()
         val a = ServerConfig(
-            id = ServerId("a"), name = "A", primaryUrl = primary.url("/a").toString(),
+            id = ServerId("a"), name = "A", primaryUrl = secondary.url("/a").toString(),
             fallbackUrl = secondary.url("/fallback").toString(), username = "a", allowInsecureHttp = true,
         )
         val b = ServerConfig(
@@ -243,19 +236,18 @@ class SubsonicOnlineSyncConcurrencyTest {
 
         fun hold(path: String): BodyGate = BodyGate().also { gates[path] = it }
 
-        fun holdFourBodies(useFallbackForA: Boolean = false): List<BodyGate> {
+        fun holdThreeBodies(useFallbackForA: Boolean = false): List<BodyGate> {
             val pathA = if (useFallbackForA) "/fallback" else "/a"
-            return listOf("$pathA/rest/getAlbumList2", "/b/rest/getArtists", "$pathA/rest/getMusicFolders", "/b/rest/search3")
-                .map(::hold)
+            return listOf("$pathA/rest/getAlbumList2", "/b/rest/getArtists", "$pathA/rest/getMusicFolders").map(::hold)
         }
 
         override fun close() {
             gates.values.forEach(BodyGate::open)
             client.dispatcher.cancelAll()
             client.connectionPool.evictAll()
-            primary.close()
             secondary.close()
             client.dispatcher.executorService.shutdown()
+            streamingClient.dispatcher.executorService.shutdown()
         }
 
         private fun mockServer() = MockWebServer().apply {

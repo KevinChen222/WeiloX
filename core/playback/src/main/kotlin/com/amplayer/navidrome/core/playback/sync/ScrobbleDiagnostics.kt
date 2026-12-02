@@ -21,6 +21,8 @@ internal class ScrobbleDiagnostics(private val write: (String) -> Unit = {}) {
 
     fun retained(items: Int, error: Exception) = write("outbox_retained batches=1 items=$items ${reason(error)}")
 
+    fun quarantined(error: Exception) = write("outbox_quarantined items=1 ${reason(error)}")
+
     private fun reason(error: Exception): String = when (error) {
         is SubsonicApiException -> {
             val category = when {

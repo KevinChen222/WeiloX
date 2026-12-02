@@ -1,7 +1,9 @@
 package com.amplayer.navidrome.ui.player
 
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.ui.util.lerp
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -57,7 +59,8 @@ import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.ui.PlayerSheetMotionMath
 import java.util.Locale
 
-internal val NOW_PLAYING_HORIZONTAL_PADDING = 26.dp
+internal val NOW_PLAYING_ARTWORK_HORIZONTAL_PADDING = 22.dp
+internal val NOW_PLAYING_HORIZONTAL_PADDING = 28.dp
 internal val NOW_PLAYING_CIRCLE_BUTTON_SIZE = 32.dp
 internal val NOW_PLAYING_CIRCLE_BUTTON_GAP = 14.dp
 
@@ -313,6 +316,68 @@ internal fun CircularArtworkPillButton(
                     val pop = extraScaleProvider?.invoke() ?: 1f
                     scaleX = pop
                     scaleY = pop
+                },
+        )
+    }
+}
+
+/**
+ * Bottom player dock Lyrics toggle button:
+ * - Inactive: unbacked thick rounded speech-bubble outline with centered double quotes (`24.dp`).
+ * - Active: translucent circular backing disc (`37.dp`) with an inverted speech-bubble cutout and
+ *   bright solid double quotes, preserving identical physical bubble dimensions across states.
+ */
+@Composable
+internal fun LyricsBottomDockButton(
+    active: Boolean,
+    testTag: String,
+    onClick: () -> Unit,
+) {
+    val activeProgress by animateFloatAsState(
+        targetValue = if (active) 1f else 0f,
+        animationSpec = spring(dampingRatio = 0.85f, stiffness = 420f),
+        label = "np_lyrics_dock_active",
+    )
+
+    Box(
+        modifier = Modifier
+            .size(44.dp)
+            .testTag(testTag)
+            .semantics { selected = active }
+            .liquidInteractiveGlass(
+                onClick = onClick,
+                shape = CircleShape,
+                allowVerticalScrollYield = false,
+                role = Role.Button,
+                highlightColor = Color.White,
+                isLightSurface = false,
+                contentDescription = "歌词",
+            )
+            .clip(CircleShape),
+        contentAlignment = Alignment.Center,
+    ) {
+        Image(
+            painter = rememberVectorPainter(NowPlayingIcons.LyricsBubble),
+            contentDescription = null,
+            colorFilter = ColorFilter.tint(Color.White.copy(alpha = 0.62f)),
+            modifier = Modifier
+                .size(NowPlayingIcons.LYRICS_INACTIVE_ICON_SIZE_DP.dp)
+                .graphicsLayer {
+                    alpha = (1f - activeProgress).coerceIn(0f, 1f)
+                },
+        )
+        Image(
+            painter = rememberVectorPainter(NowPlayingIcons.LyricsBubbleFilled),
+            contentDescription = null,
+            colorFilter = ColorFilter.tint(Color.White.copy(alpha = 0.78f)),
+            modifier = Modifier
+                .size(NowPlayingIcons.LYRICS_ACTIVE_ICON_SIZE_DP.dp)
+                .graphicsLayer {
+                    val p = activeProgress.coerceIn(0f, 1f)
+                    alpha = p
+                    val s = lerp(0.92f, 1f, p)
+                    scaleX = s
+                    scaleY = s
                 },
         )
     }

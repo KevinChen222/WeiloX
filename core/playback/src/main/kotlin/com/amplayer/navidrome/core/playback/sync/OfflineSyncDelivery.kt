@@ -22,6 +22,8 @@ internal class OfflineSyncDelivery @Inject constructor(
 ) {
     private val drainMutex = Mutex()
     private val serverScrobbleLocks = ConcurrentHashMap<ServerId, Mutex>()
+    private val isolateScrobbles = ConcurrentHashMap.newKeySet<ServerId>()
+    private val budget get() = starSyncManager.deliveryBudget
 
     enum class Outcome { COMPLETE, MORE, RETRY }
 
@@ -93,9 +95,15 @@ internal class OfflineSyncDelivery @Inject constructor(
         stats: DeliveryStats,
         canSend: suspend () -> Boolean,
     ): Outcome {
-        val page = repository.getPendingScrobbles(serverId, limit = SCROBBLE_PAGE + 1)
-        if (page.isEmpty() || !canSend()) return Outcome.COMPLETE
-        val batch = page.take(SCROBBLE_PAGE)
+        val pageSize = if (serverId in isolateScrobbles) 1 else SCROBBLE_PAGE
+        val page = repository.getPendingScrobbles(serverId, limit = pageSize + 1)
+        if (page.isEmpty()) {
+            isolateScrobbles.remove(serverId)
+            return Outcome.COMPLETE
+        }
+        if (!canSend()) return Outcome.COMPLETE
+        if (!budget.tryAcquire(serverId)) return Outcome.RETRY
+        val batch = page.take(pageSize)
         val ids = batch.map { it.id }
         try {
             api.scrobble(
@@ -107,14 +115,31 @@ internal class OfflineSyncDelivery @Inject constructor(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            if (e.isDefinitiveItemRejection()) {
+                // A rejected batch does not identify a row. Probe individually, at the same request rate.
+                if (batch.size != 1) {
+                    isolateScrobbles.add(serverId)
+                    return Outcome.MORE
+                }
+                withContext(NonCancellable) { repository.quarantineScrobble(batch.single().id) }
+                diagnostics.quarantined(e)
+                budget.succeeded(serverId)
+                if (page.size > pageSize) return Outcome.MORE
+                isolateScrobbles.remove(serverId)
+                return Outcome.COMPLETE
+            }
+            budget.failed(serverId, e)
             diagnostics.retained(batch.size, e)
             repository.incrementScrobbleRetry(ids)
             return Outcome.RETRY
         }
         withContext(NonCancellable) { repository.deleteScrobbles(ids) }
+        budget.succeeded(serverId)
         stats.batches++
         stats.items += batch.size
-        return if (page.size > SCROBBLE_PAGE) Outcome.MORE else Outcome.COMPLETE
+        if (page.size > pageSize) return Outcome.MORE
+        isolateScrobbles.remove(serverId)
+        return Outcome.COMPLETE
     }
 
     private class DeliveryStats(var batches: Int = 0, var items: Int = 0)

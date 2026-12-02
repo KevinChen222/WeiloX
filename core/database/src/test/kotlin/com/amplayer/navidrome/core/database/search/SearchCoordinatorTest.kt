@@ -10,6 +10,8 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -170,6 +172,60 @@ class SearchCoordinatorTest {
         assertEquals("Local Fallback", finalResult.results.songs.single().title)
 
         job.cancel()
+    }
+
+    @Test
+    fun `normalized query reuses a successful empty response within server and folder only`() = runTest {
+        val coordinator = SearchCoordinator(debounceMs = 0, ttlMs = 100, clockMs = { testScheduler.currentTime })
+        var requests = 0
+        var persisted = 0
+        suspend fun search(server: ServerId, folder: String, query: String) = coordinator.search(
+            queryFlow = flowOf(query),
+            offlineOnly = false,
+            onlineSearch = { requests++; SearchResults() },
+            offlineSearch = { error("Unexpected offline search") },
+            onOnlineResultsPersisted = { persisted++ },
+            scope = SearchCoordinator.Scope(server, folder),
+        ).first { !it.isLoading }
+
+        search(serverId, "folder-a", "   pink ")
+        assertEquals("pink", search(serverId, "folder-a", "pink").query)
+        assertEquals(1, requests)
+        search(serverId, "folder-b", "pink")
+        search(ServerId("other"), "folder-a", "pink")
+        assertEquals(3, requests)
+        testScheduler.advanceTimeBy(100)
+        search(serverId, "folder-a", "pink")
+        coordinator.invalidate(serverId)
+        search(serverId, "folder-a", "pink")
+        assertEquals(5, requests)
+        assertEquals(requests, persisted)
+    }
+
+    @Test
+    fun `offline fallback and failed persistence are retried on reentry`() = runTest {
+        val coordinator = SearchCoordinator(debounceMs = 0)
+        var requests = 0
+        var persistenceAttempts = 0
+        suspend fun search() = coordinator.search(
+            queryFlow = flowOf("pink"),
+            offlineOnly = false,
+            onlineSearch = {
+                if (++requests == 1) throw IOException("network unavailable")
+                SearchResults()
+            },
+            offlineSearch = { SearchResults() },
+            onOnlineResultsPersisted = {
+                if (++persistenceAttempts == 1) throw IOException("storage unavailable")
+            },
+        ).first { !it.isLoading }
+
+        assertEquals(SearchSource.OFFLINE_FTS, search().source)
+        assertEquals(SearchSource.ONLINE_SUBSONIC, search().source)
+        assertEquals(SearchSource.ONLINE_SUBSONIC, search().source)
+        assertEquals(SearchSource.ONLINE_SUBSONIC, search().source)
+        assertEquals(3, requests)
+        assertEquals(2, persistenceAttempts)
     }
 
     @Test

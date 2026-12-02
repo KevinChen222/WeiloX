@@ -5,7 +5,9 @@ import com.amplayer.navidrome.core.database.LyricsCacheRepository
 import com.amplayer.navidrome.core.lyrics.parser.LyricsParserRegistry
 import com.amplayer.navidrome.core.lyrics.provider.AmllTtmlDbLyricsProvider
 import com.amplayer.navidrome.core.lyrics.provider.LrcLibLyricsProvider
+import com.amplayer.navidrome.core.lyrics.provider.EmbeddedTagLyricsProvider
 import com.amplayer.navidrome.core.lyrics.provider.LyricsFetchOptions
+import com.amplayer.navidrome.core.lyrics.provider.LyricsProvider
 import com.amplayer.navidrome.core.lyrics.provider.OpenSubsonicLyricsProvider
 import com.amplayer.navidrome.core.model.Album
 import com.amplayer.navidrome.core.model.Artist
@@ -37,10 +39,18 @@ import com.amplayer.navidrome.core.subsonic.tls.SharedOkHttpClientFactory
 import com.amplayer.navidrome.core.subsonic.tls.TofuCertificateRegistry
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
+import java.io.IOException
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockResponse
@@ -50,8 +60,8 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.util.concurrent.TimeUnit
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class LyricsRepositoryChainTest {
 
     private val serverId = ServerId("srv-main")
@@ -308,6 +318,165 @@ class LyricsRepositoryChainTest {
     }
 
     @Test
+    fun missingLyricsAndProviderFailuresHaveDifferentCooldowns() = runTest {
+        var now = 0L
+        val failedSong = testSong.copy(id = "failing")
+        val provider = CountingProvider { song ->
+            if (song.id == failedSong.id) throw IOException("temporary")
+            null
+        }
+        val repo = DefaultLyricsRepository(FakeLyricsCacheRepository(), FakeLyricsPreferencesRepository(), setOf(provider), elapsedMs = { now })
+
+        assertNull(repo.observeLyrics(testSong).first { !it.isLoading }.track)
+        assertNull(repo.observeLyrics(failedSong).first { !it.isLoading }.track)
+        now = 29_999L
+        repo.observeLyrics(testSong).first { !it.isLoading }
+        repo.observeLyrics(failedSong).first { !it.isLoading }
+        assertEquals(listOf(testSong, failedSong), provider.calls)
+
+        now = 30_000L
+        repo.observeLyrics(testSong).first { !it.isLoading }
+        repo.observeLyrics(failedSong).first { !it.isLoading }
+        assertEquals(listOf(testSong, failedSong, failedSong), provider.calls)
+
+        // A user retry bypasses the missing cooldown and starts a fresh one.
+        repo.refreshLyrics(testSong)
+        now = 329_999L
+        repo.observeLyrics(testSong).first { !it.isLoading }
+        assertEquals(listOf(testSong, failedSong, failedSong, testSong), provider.calls)
+        now = 330_000L
+        repo.observeLyrics(testSong).first { !it.isLoading }
+        assertEquals(listOf(testSong, failedSong, failedSong, testSong, testSong), provider.calls)
+    }
+
+    @Test
+    fun missingCooldownIsScopedToServerAndProviderToggles() = runTest {
+        val otherServer = testSong.copy(serverId = ServerId("other"))
+        val prefs = FakeLyricsPreferencesRepository()
+        val provider = CountingProvider { null }
+        val repo = DefaultLyricsRepository(FakeLyricsCacheRepository(), prefs, setOf(provider))
+        repo.observeLyrics(testSong).first { !it.isLoading }
+        repo.observeLyrics(otherServer).first { !it.isLoading }
+        prefs.setEnableLrcLib(true)
+        repo.observeLyrics(testSong).first { !it.isLoading }
+        assertEquals(listOf(testSong, otherServer, testSong), provider.calls)
+    }
+
+    @Test
+    fun cacheOnlySkipsProvidersAndOfflineObservationsAndRetriesUseOnlyEmbeddedLyrics() = runTest {
+        val localSong = testSong.copy(id = "downloaded")
+        val remote = CountingProvider { null }
+        val reads = mutableListOf<Song>()
+        val embedded = EmbeddedTagLyricsProvider(reader = { song ->
+            reads += song
+            if (song == localSong) "[00:02.00]Downloaded lyrics" else null
+        })
+        val prefs = FakeLyricsPreferencesRepository(LyricsPreferences(enableLrcLib = true, enableAmllTtmlDb = true))
+        val repo = DefaultLyricsRepository(FakeLyricsCacheRepository(), prefs, setOf(remote, embedded))
+
+        assertNull(repo.observeLyrics(localSong, LyricsLookupMode.CACHE_ONLY).first().track)
+        assertEquals(emptyList<Song>(), reads)
+        assertEquals(LyricsSource.EMBEDDED_TAG, repo.observeLyrics(localSong, LyricsLookupMode.LOCAL_ONLY).first { !it.isLoading }.track?.source)
+        assertEquals(LyricsSource.EMBEDDED_TAG, repo.observeLyrics(localSong, LyricsLookupMode.CACHE_ONLY).first().track?.source)
+        assertNull(repo.refreshLyrics(testSong, LyricsLookupMode.LOCAL_ONLY))
+        assertEquals(listOf(localSong, testSong), reads)
+        assertEquals(emptyList<Song>(), remote.calls)
+
+        // An offline miss cannot suppress the first online lookup.
+        repo.observeLyrics(testSong).first { !it.isLoading }
+        assertEquals(listOf(testSong), remote.calls)
+    }
+
+    @Test
+    fun automaticAndManualLookupShareFlightAndCancellationDoesNotCacheAMiss() = runTest {
+        val release = CompletableDeferred<Unit>()
+        var cancelled = 0
+        val provider = CountingProvider {
+            try {
+                release.await()
+                null
+            } finally {
+                if (!release.isCompleted) cancelled++
+            }
+        }
+        val repo = DefaultLyricsRepository(FakeLyricsCacheRepository(), FakeLyricsPreferencesRepository(), setOf(provider))
+        val first = async { repo.observeLyrics(testSong).first { !it.isLoading } }
+        runCurrent()
+        val retry = async { repo.refreshLyrics(testSong) }
+        runCurrent()
+        assertEquals(listOf(testSong), provider.calls)
+        first.cancelAndJoin()
+        assertEquals(0, cancelled)
+        retry.cancelAndJoin()
+        runCurrent()
+        assertEquals(1, cancelled)
+
+        release.complete(Unit)
+        assertNull(repo.observeLyrics(testSong).first { !it.isLoading }.track)
+        assertEquals(listOf(testSong, testSong), provider.calls)
+    }
+
+    @Test
+    fun offsetEditedDuringRefreshIsPreservedWhenNewTrackIsSaved() = runTest {
+        val release = CompletableDeferred<Unit>()
+        val track = LyricsTrack(
+            songId = testSong.id,
+            serverId = serverId,
+            lines = persistentListOf(LyricLine(startTimeMs = 1_000L, text = "Original")),
+            source = LyricsSource.OPEN_SUBSONIC_STRUCTURED,
+            isSynced = true,
+        )
+        var refreshing = false
+        val provider = CountingProvider {
+            if (refreshing) {
+                release.await()
+                track.copy(lines = persistentListOf(LyricLine(startTimeMs = 1_000L, text = "Updated")))
+            } else {
+                track
+            }
+        }
+        val repo = DefaultLyricsRepository(FakeLyricsCacheRepository(), FakeLyricsPreferencesRepository(), setOf(provider))
+        repo.refreshLyrics(testSong)
+        refreshing = true
+        val inFlight = async { repo.refreshLyrics(testSong) }
+        runCurrent()
+        assertEquals(2, provider.calls.size)
+        repo.updateUserOffsetMs(serverId, testSong.id, 700L)
+        release.complete(Unit)
+        assertEquals(700L, inFlight.await()?.offsetMs)
+        val cached = repo.observeLyrics(testSong).first { !it.isLoading }
+        assertEquals(700L, cached.userOffsetMs)
+        assertEquals("Updated", cached.track?.lines?.single()?.text)
+    }
+
+    @Test
+    fun structuredCancellationNeverFallsBackToLegacyOrOtherProviders() = runTest {
+        val api = FakeSubsonicApiClient(onStructured = { awaitCancellation() })
+        val other = CountingProvider(priority = 99) { null }
+        val repo = DefaultLyricsRepository(FakeLyricsCacheRepository(), FakeLyricsPreferencesRepository(), setOf(OpenSubsonicLyricsProvider(api), other))
+        val pending = async { repo.observeLyrics(testSong).first { !it.isLoading } }
+        runCurrent()
+        assertEquals(1, api.getLyricsBySongIdCalls)
+        pending.cancelAndJoin()
+        runCurrent()
+        assertEquals(0, api.getLyricsCalls)
+        assertEquals(emptyList<Song>(), other.calls)
+    }
+
+    @Test
+    fun structuredFailureWithEmptyLegacyUsesErrorCooldown() = runTest {
+        var now = 0L
+        val api = FakeSubsonicApiClient(onStructured = { throw IOException("unavailable") })
+        val repo = DefaultLyricsRepository(FakeLyricsCacheRepository(), FakeLyricsPreferencesRepository(), setOf(OpenSubsonicLyricsProvider(api)), elapsedMs = { now })
+        repo.observeLyrics(testSong).first { !it.isLoading }
+        assertEquals(1, api.getLyricsCalls)
+        now = 30_000L
+        repo.observeLyrics(testSong).first { !it.isLoading }
+        assertEquals(2, api.getLyricsBySongIdCalls)
+        assertEquals(2, api.getLyricsCalls)
+    }
+
+    @Test
     fun openSubsonicLyricsProviderSkipsLocalFolderSongs() = runTest {
         val api = FakeSubsonicApiClient(
             legacyResult = SubsonicLegacyLyrics(
@@ -360,17 +529,33 @@ private class FakeLyricsPreferencesRepository(
     override suspend fun setShowRomanization(show: Boolean) { state.value = state.value.copy(showRomanization = show) }
 }
 
+private class CountingProvider(
+    override val priority: Int = 10,
+    val fetchResult: suspend (Song) -> LyricsTrack?,
+) : LyricsProvider {
+    override val source = LyricsSource.OPEN_SUBSONIC_STRUCTURED
+    val calls = mutableListOf<Song>()
+
+    override suspend fun fetch(song: Song, options: LyricsFetchOptions): LyricsTrack? {
+        calls += song
+        return fetchResult(song)
+    }
+}
+
 private class FakeSubsonicApiClient(
     private val structuredResult: ImmutableList<SubsonicStructuredLyrics> = persistentListOf(),
     private val legacyResult: SubsonicLegacyLyrics? = null,
+    private val onStructured: suspend () -> Unit = {},
 ) : SubsonicApiClient {
     var getLyricsBySongIdCalls: Int = 0
+    var getLyricsCalls: Int = 0
 
     override suspend fun getLyricsBySongId(
         serverId: ServerId,
         songId: String,
     ): ImmutableList<SubsonicStructuredLyrics> {
         getLyricsBySongIdCalls++
+        onStructured()
         return structuredResult
     }
 
@@ -378,7 +563,10 @@ private class FakeSubsonicApiClient(
         serverId: ServerId,
         artist: String?,
         title: String?,
-    ): SubsonicLegacyLyrics? = legacyResult
+    ): SubsonicLegacyLyrics? {
+        getLyricsCalls++
+        return legacyResult
+    }
 
     override suspend fun getOpenSubsonicExtensions(
         baseUrl: String,

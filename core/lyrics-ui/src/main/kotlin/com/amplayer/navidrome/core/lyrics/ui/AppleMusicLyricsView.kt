@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -34,6 +35,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithCache
@@ -52,6 +54,7 @@ import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.changedToUpIgnoreConsumed
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.LookaheadScope
 import androidx.compose.ui.layout.boundsInParent
 import androidx.compose.ui.layout.layout
@@ -117,6 +120,10 @@ fun AppleMusicLyricsView(
     onLowerHalfTap: (() -> Unit)? = null,
     onUserVerticalPreScroll: ((availableY: Float) -> Unit)? = null,
     onActiveLineIndexChanged: ((Int) -> Unit)? = null,
+    showFloatingActionButtons: Boolean = !showInternalBottomControls,
+    floatingActionBottomPadding: Dp = LyricsFloatingActionMath.FLOATING_DEFAULT_BOTTOM_PADDING_DP.dp,
+    floatingActionHorizontalPadding: Dp = LyricsFloatingActionMath.FLOATING_HORIZONTAL_PADDING_DP.dp,
+    floatingControlsAlphaProvider: () -> Float = { 1f },
 ) {
     val density = LocalDensity.current
     val haptics = rememberAmHaptics()
@@ -133,6 +140,12 @@ fun AppleMusicLyricsView(
     val latestOnUserVerticalPreScroll by rememberUpdatedState(onUserVerticalPreScroll)
     val latestOnActiveLineIndexChanged by rememberUpdatedState(onActiveLineIndexChanged)
     val latestIsActive by rememberUpdatedState(isLyricsVisiblyActive)
+    val latestShowFloatingActionButtons by rememberUpdatedState(showFloatingActionButtons)
+    val latestFloatingControlsAlphaProvider by rememberUpdatedState(floatingControlsAlphaProvider)
+
+    var viewportBoxCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    var translationButtonCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    var romanizationButtonCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
 
     // Release cached hardware blur RenderEffects after a 500ms grace delay on close so rapid
     // close/reopen never thrashes while idle memory is reclaimed promptly.
@@ -147,11 +160,12 @@ fun AppleMusicLyricsView(
         onDispose { blurPool.clear() }
     }
 
-    Column(
+    Box(
         modifier = modifier
             .fillMaxSize()
             .testTag("apple_music_lyrics_view"),
     ) {
+        Column(modifier = Modifier.fillMaxSize()) {
         if (isLoading && (track == null || track.isEmpty)) {
             LyricsEmptyPlaceholder(
                 title = "正在加载歌词…",
@@ -409,6 +423,7 @@ fun AppleMusicLyricsView(
             val lowerHalfTapModifier = if (onLowerHalfTap != null) {
                 Modifier.pointerInput(Unit) {
                     val pillSlopPx = 12.dp.toPx()
+                    val floatingButtonSlopPx = LyricsFloatingActionMath.TAP_EXCLUSION_SLOP_DP.dp.toPx()
                     awaitEachGesture {
                         val down = awaitFirstDown(
                             requireUnconsumed = false,
@@ -416,6 +431,14 @@ fun AppleMusicLyricsView(
                         )
                         val isLowerHalf = down.position.y >= size.height / 2f
                         val inJumpPill = jumpPillBounds?.inflate(pillSlopPx)?.contains(down.position) == true
+                        val inFloatingButtons = latestShowFloatingActionButtons &&
+                            LyricsFloatingActionMath.isPointInsideFloatingButtons(
+                                point = down.position,
+                                alpha = latestFloatingControlsAlphaProvider(),
+                                translationBounds = resolveBoundsInAnchor(viewportBoxCoords, translationButtonCoords),
+                                romanizationBounds = resolveBoundsInAnchor(viewportBoxCoords, romanizationButtonCoords),
+                                slopPx = floatingButtonSlopPx,
+                            )
                         var moved = false
                         var released = false
                         var pressed = true
@@ -427,7 +450,7 @@ fun AppleMusicLyricsView(
                             }
                             if (change.changedToUpIgnoreConsumed()) {
                                 released = true
-                                if (isLowerHalf && !moved && !inJumpPill) {
+                                if (isLowerHalf && !moved && !inJumpPill && !inFloatingButtons) {
                                     change.consume()
                                     latestOnLowerHalfTap?.invoke()
                                 }
@@ -444,6 +467,9 @@ fun AppleMusicLyricsView(
                 modifier = Modifier
                     .fillMaxSize()
                     .clipToBounds()
+                    .onGloballyPositioned { coords ->
+                        viewportBoxCoords = coords
+                    }
                     .then(lowerHalfTapModifier),
             ) {
                 LookaheadScope {
@@ -719,24 +745,62 @@ fun AppleMusicLyricsView(
             }
         }
 
-        if (showInternalBottomControls) {
-            LyricsBottomControls(
-                hasTranslation = track.hasTranslation,
-                hasRomanization = track.hasRomanization,
-                isSynced = track.isSynced,
+            if (showInternalBottomControls) {
+                LyricsBottomControls(
+                    hasTranslation = track.hasTranslation,
+                    hasRomanization = track.hasRomanization,
+                    isSynced = track.isSynced,
+                    showTranslation = showTranslation,
+                    showRomanization = showRomanization,
+                    userOffsetMs = userOffsetMs,
+                    onToggleTranslation = onToggleTranslation,
+                    onToggleRomanization = onToggleRomanization,
+                    onAdjustOffsetMs = onAdjustOffsetMs,
+                    onResetOffsetMs = onResetOffsetMs,
+                    onOpenShareSheet = {
+                        onOpenShareSheet(focusState.firstIndex.takeIf { it >= 0 })
+                    },
+                )
+            }
+        }
+
+        if (showFloatingActionButtons) {
+            LyricsFloatingActionBar(
                 showTranslation = showTranslation,
                 showRomanization = showRomanization,
-                userOffsetMs = userOffsetMs,
+                hasTranslation = track?.hasTranslation == true,
+                hasRomanization = track?.hasRomanization == true,
+                hasLyricsTrack = track != null && !track.isEmpty,
+                alphaProvider = floatingControlsAlphaProvider,
                 onToggleTranslation = onToggleTranslation,
                 onToggleRomanization = onToggleRomanization,
-                onAdjustOffsetMs = onAdjustOffsetMs,
-                onResetOffsetMs = onResetOffsetMs,
-                onOpenShareSheet = {
-                    onOpenShareSheet(focusState.firstIndex.takeIf { it >= 0 })
+                onTranslationButtonPositioned = { coords ->
+                    translationButtonCoords = coords
                 },
+                onRomanizationButtonPositioned = { coords ->
+                    romanizationButtonCoords = coords
+                },
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .padding(
+                        start = floatingActionHorizontalPadding,
+                        end = floatingActionHorizontalPadding,
+                        bottom = floatingActionBottomPadding,
+                    ),
             )
         }
     }
+}
+
+private fun resolveBoundsInAnchor(
+    anchor: LayoutCoordinates?,
+    target: LayoutCoordinates?,
+): Rect? {
+    if (anchor == null || target == null || !anchor.isAttached || !target.isAttached) return null
+    return runCatching {
+        anchor.localBoundingBoxOf(target, clipBounds = false)
+    }.getOrNull()
 }
 
 internal fun createViewportEdgeFadeBrush(

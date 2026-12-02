@@ -1,0 +1,568 @@
+package com.amplayer.navidrome.core.lyrics.ui
+
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.unit.dp
+import com.amplayer.navidrome.core.designsystem.components.rememberAmHaptics
+import com.amplayer.navidrome.core.liquidglass.components.liquidInteractiveGlass
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.sin
+
+/**
+ * Pure Kotlin geometry and visibility-gating rules for the paired circular floating
+ * translation & pronunciation buttons docked above the Now Playing progress scrubber.
+ */
+object LyricsFloatingActionMath {
+    const val FLOATING_BUTTON_SIZE_DP: Float = 38f
+    const val FLOATING_ICON_SIZE_DP: Float = 26.5f
+    const val FLOATING_HORIZONTAL_PADDING_DP: Float = 26f
+    const val FLOATING_DEFAULT_BOTTOM_PADDING_DP: Float = 16f
+    const val INTERACTIVE_ALPHA_THRESHOLD: Float = 0.05f
+    const val TAP_EXCLUSION_SLOP_DP: Float = 8f
+
+    /** Clamps raw floating overlay alpha into `[0f, 1f]`, treating non-finite values as hidden. */
+    fun sanitizeAlpha(rawAlpha: Float): Float =
+        if (rawAlpha.isFinite()) rawAlpha.coerceIn(0f, 1f) else 0f
+
+    /** Returns `true` only when the overlay is sufficiently visible to accept touch input. */
+    fun isInteractive(rawAlpha: Float): Boolean =
+        sanitizeAlpha(rawAlpha) > INTERACTIVE_ALPHA_THRESHOLD
+
+    /**
+     * Checks whether a pointer-down position in the lyrics viewport belongs to an interactive
+     * floating action button and must therefore be excluded from lower-half auto-hide taps.
+     */
+    fun isPointInsideFloatingButtons(
+        point: Offset,
+        alpha: Float,
+        translationBounds: Rect?,
+        romanizationBounds: Rect?,
+        slopPx: Float,
+    ): Boolean {
+        if (!isInteractive(alpha)) return false
+        val safeSlop = if (slopPx.isFinite()) slopPx.coerceAtLeast(0f) else 0f
+        val inTranslation = translationBounds?.inflate(safeSlop)?.contains(point) == true
+        val inRomanization = romanizationBounds?.inflate(safeSlop)?.contains(point) == true
+        return inTranslation || inRomanization
+    }
+}
+
+private val FloatingInactiveContainerColor = Color(0xFF1A1D23).copy(alpha = 0.48f)
+private val FloatingActiveContainerColor = Color.White.copy(alpha = 0.78f)
+private val FloatingInactiveBorderColor = Color.White.copy(alpha = 0.10f)
+private val FloatingActiveBorderColor = Color.Transparent
+private val FloatingInactiveIconTint = Color.White.copy(alpha = 0.92f)
+private val FloatingActiveIconTint = Color(0xFF1A1E24).copy(alpha = 0.90f)
+
+/**
+ * Symmetrical circular floating action row docked above the playback scrubber:
+ * - Left: Translation display toggle (`A / 文` overlapping speech bubbles)
+ * - Right: Pronunciation / romanization display toggle (`ā` phonetic speech bubble + sound waves)
+ *
+ * Reads [alphaProvider] solely in `graphicsLayer` and a thresholded `derivedStateOf` so 120Hz
+ * auto-hide fades incur zero per-frame recomposition while disabling clicks when hidden.
+ */
+@Composable
+internal fun LyricsFloatingActionBar(
+    showTranslation: Boolean,
+    showRomanization: Boolean,
+    hasTranslation: Boolean,
+    hasRomanization: Boolean,
+    hasLyricsTrack: Boolean,
+    alphaProvider: () -> Float,
+    onToggleTranslation: () -> Unit,
+    onToggleRomanization: () -> Unit,
+    onTranslationButtonPositioned: (LayoutCoordinates) -> Unit,
+    onRomanizationButtonPositioned: (LayoutCoordinates) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val latestAlphaProvider by rememberUpdatedState(alphaProvider)
+    val isInteractive by remember {
+        derivedStateOf { LyricsFloatingActionMath.isInteractive(latestAlphaProvider()) }
+    }
+
+    Row(
+        modifier = modifier.graphicsLayer {
+            alpha = LyricsFloatingActionMath.sanitizeAlpha(latestAlphaProvider())
+        },
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        LyricsFloatingCircleButton(
+            active = showTranslation,
+            enabled = isInteractive,
+            contentDescription = if (showTranslation) "隐藏翻译" else "显示翻译",
+            stateDescriptionText = if (hasLyricsTrack && !hasTranslation) "当前歌词无翻译" else null,
+            testTag = "lyrics_toggle_translation",
+            onClick = {
+                if (LyricsFloatingActionMath.isInteractive(latestAlphaProvider())) {
+                    onToggleTranslation()
+                }
+            },
+            modifier = Modifier.onGloballyPositioned(onTranslationButtonPositioned),
+        ) { iconTint ->
+            LyricsTranslationIcon(
+                tint = iconTint,
+                modifier = Modifier.size(LyricsFloatingActionMath.FLOATING_ICON_SIZE_DP.dp),
+            )
+        }
+
+        Spacer(modifier = Modifier.weight(1f))
+
+        LyricsFloatingCircleButton(
+            active = showRomanization,
+            enabled = isInteractive,
+            contentDescription = if (showRomanization) "隐藏发音" else "显示发音",
+            stateDescriptionText = if (hasLyricsTrack && !hasRomanization) "当前歌词无发音" else null,
+            testTag = "lyrics_toggle_romanization",
+            onClick = {
+                if (LyricsFloatingActionMath.isInteractive(latestAlphaProvider())) {
+                    onToggleRomanization()
+                }
+            },
+            modifier = Modifier.onGloballyPositioned(onRomanizationButtonPositioned),
+        ) { iconTint ->
+            LyricsPronunciationIcon(
+                tint = iconTint,
+                modifier = Modifier.size(LyricsFloatingActionMath.FLOATING_ICON_SIZE_DP.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun LyricsFloatingCircleButton(
+    active: Boolean,
+    enabled: Boolean,
+    contentDescription: String,
+    stateDescriptionText: String?,
+    testTag: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    iconContent: @Composable (Color) -> Unit,
+) {
+    val haptics = rememberAmHaptics()
+    val stateSpring = remember { spring<Color>(dampingRatio = 0.85f, stiffness = 420f) }
+
+    val containerColor by animateColorAsState(
+        targetValue = if (active) FloatingActiveContainerColor else FloatingInactiveContainerColor,
+        animationSpec = stateSpring,
+        label = "lyrics_floating_btn_bg",
+    )
+    val borderColor by animateColorAsState(
+        targetValue = if (active) FloatingActiveBorderColor else FloatingInactiveBorderColor,
+        animationSpec = stateSpring,
+        label = "lyrics_floating_btn_border",
+    )
+    val iconTint by animateColorAsState(
+        targetValue = if (active) FloatingActiveIconTint else FloatingInactiveIconTint,
+        animationSpec = stateSpring,
+        label = "lyrics_floating_btn_icon",
+    )
+
+    Box(
+        modifier = modifier
+            .size(LyricsFloatingActionMath.FLOATING_BUTTON_SIZE_DP.dp)
+            .testTag(testTag)
+            .semantics {
+                selected = active
+                if (stateDescriptionText != null) {
+                    stateDescription = stateDescriptionText
+                }
+            }
+            .liquidInteractiveGlass(
+                onClick = {
+                    haptics.tick()
+                    onClick()
+                },
+                shape = CircleShape,
+                enabled = enabled,
+                allowVerticalScrollYield = false,
+                role = Role.Button,
+                highlightColor = Color.White,
+                isLightSurface = active,
+                contentDescription = contentDescription,
+            )
+            .clip(CircleShape)
+            .background(color = containerColor, shape = CircleShape)
+            .border(width = 0.5.dp, color = borderColor, shape = CircleShape),
+        contentAlignment = Alignment.Center,
+    ) {
+        iconContent(iconTint)
+    }
+}
+
+/**
+ * Overlapping double-bubble `A / 文` translation vector glyph on a 24×24 virtual canvas:
+ * - Upper-left: rounded outlined speech bubble with curved bottom-left tail and bold rounded `A`
+ * - Lower-right: solid rounded speech bubble with curved bottom-right tail and negative-space `文`
+ *
+ * Uses `drawWithCache` to build all [Path] instances once per size change (0 per-frame allocations)
+ * and `CompositingStrategy.Offscreen` + `BlendMode.Clear` so the `文` knockout cleanly reveals the
+ * circular button background in both active and inactive states.
+ */
+@Composable
+internal fun LyricsTranslationIcon(
+    tint: Color,
+    modifier: Modifier = Modifier,
+) {
+    val latestTint by rememberUpdatedState(tint)
+    Spacer(
+        modifier = modifier
+            .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+            .drawWithCache {
+                val s = minOf(size.width, size.height) / 24f
+                val ox = (size.width - 24f * s) * 0.5f
+                val oy = (size.height - 24f * s) * 0.5f
+                fun px(x: Float) = ox + x * s
+                fun py(y: Float) = oy + y * s
+
+                val upperBubbleOutline = Path().apply {
+                    val left = 2.0f
+                    val top = 4.6f
+                    val right = 13.2f
+                    val bottom = 13.0f
+                    val r = 2.45f
+                    moveTo(px(9.6f), py(bottom))
+                    lineTo(px(8.0f), py(bottom))
+                    quadraticTo(px(6.7f), py(14.35f), px(5.55f), py(15.05f))
+                    quadraticTo(px(4.95f), py(15.35f), px(5.05f), py(14.65f))
+                    quadraticTo(px(5.25f), py(13.85f), px(5.25f), py(bottom))
+                    lineTo(px(left + r), py(bottom))
+                    arcTo(
+                        rect = Rect(px(left), py(bottom - 2f * r), px(left + 2f * r), py(bottom)),
+                        startAngleDegrees = 90f,
+                        sweepAngleDegrees = 90f,
+                        forceMoveTo = false,
+                    )
+                    lineTo(px(left), py(top + r))
+                    arcTo(
+                        rect = Rect(px(left), py(top), px(left + 2f * r), py(top + 2f * r)),
+                        startAngleDegrees = 180f,
+                        sweepAngleDegrees = 90f,
+                        forceMoveTo = false,
+                    )
+                    lineTo(px(right - r), py(top))
+                    arcTo(
+                        rect = Rect(px(right - 2f * r), py(top), px(right), py(top + 2f * r)),
+                        startAngleDegrees = 270f,
+                        sweepAngleDegrees = 90f,
+                        forceMoveTo = false,
+                    )
+                    lineTo(px(right), py(7.8f))
+                }
+
+                val letterAPath = Path().apply {
+                    moveTo(px(5.65f), py(10.80f))
+                    lineTo(px(7.30f), py(6.85f))
+                    lineTo(px(8.95f), py(10.80f))
+                }
+                val letterABarStart = Offset(px(6.25f), py(9.72f))
+                val letterABarEnd = Offset(px(8.35f), py(9.72f))
+
+                val lowerBubbleFill = Path().apply {
+                    val left = 10.0f
+                    val top = 7.7f
+                    val right = 22.0f
+                    val bottom = 17.1f
+                    val r = 3.05f
+                    moveTo(px(left + r), py(top))
+                    lineTo(px(right - r), py(top))
+                    arcTo(
+                        rect = Rect(px(right - 2f * r), py(top), px(right), py(top + 2f * r)),
+                        startAngleDegrees = 270f,
+                        sweepAngleDegrees = 90f,
+                        forceMoveTo = false,
+                    )
+                    lineTo(px(right), py(bottom - r))
+                    arcTo(
+                        rect = Rect(px(right - 2f * r), py(bottom - 2f * r), px(right), py(bottom)),
+                        startAngleDegrees = 0f,
+                        sweepAngleDegrees = 90f,
+                        forceMoveTo = false,
+                    )
+                    lineTo(px(18.95f), py(bottom))
+                    quadraticTo(px(19.0f), py(18.25f), px(19.15f), py(19.05f))
+                    quadraticTo(px(19.25f), py(19.75f), px(18.50f), py(19.45f))
+                    quadraticTo(px(17.10f), py(18.70f), px(15.85f), py(bottom))
+                    lineTo(px(left + r), py(bottom))
+                    arcTo(
+                        rect = Rect(px(left), py(bottom - 2f * r), px(left + 2f * r), py(bottom)),
+                        startAngleDegrees = 90f,
+                        sweepAngleDegrees = 90f,
+                        forceMoveTo = false,
+                    )
+                    lineTo(px(left), py(top + r))
+                    arcTo(
+                        rect = Rect(px(left), py(top), px(left + 2f * r), py(top + 2f * r)),
+                        startAngleDegrees = 180f,
+                        sweepAngleDegrees = 90f,
+                        forceMoveTo = false,
+                    )
+                    close()
+                }
+
+                val wenDotStart = Offset(px(15.90f), py(9.65f))
+                val wenDotEnd = Offset(px(16.15f), py(10.35f))
+                val wenBarStart = Offset(px(13.55f), py(11.15f))
+                val wenBarEnd = Offset(px(18.55f), py(11.15f))
+                val wenSweepsPath = Path().apply {
+                    // Left-down sweep
+                    moveTo(px(17.50f), py(11.30f))
+                    quadraticTo(px(16.60f), py(13.85f), px(13.85f), py(15.05f))
+                    // Right-down sweep
+                    moveTo(px(14.65f), py(11.30f))
+                    quadraticTo(px(15.55f), py(13.85f), px(18.25f), py(15.05f))
+                }
+
+                val bubbleStroke = Stroke(
+                    width = 1.90f * s,
+                    cap = StrokeCap.Round,
+                    join = StrokeJoin.Round,
+                )
+                val letterAStroke = Stroke(
+                    width = 1.48f * s,
+                    cap = StrokeCap.Round,
+                    join = StrokeJoin.Round,
+                )
+                val letterABarWidth = 1.32f * s
+                val wenDotWidth = 1.18f * s
+                val wenLineWidth = 1.16f * s
+                val wenSweepStroke = Stroke(
+                    width = wenLineWidth,
+                    cap = StrokeCap.Round,
+                    join = StrokeJoin.Round,
+                )
+
+                onDrawBehind {
+                    val ink = latestTint
+                    drawPath(path = upperBubbleOutline, color = ink, style = bubbleStroke)
+                    drawPath(path = letterAPath, color = ink, style = letterAStroke)
+                    drawLine(
+                        color = ink,
+                        start = letterABarStart,
+                        end = letterABarEnd,
+                        strokeWidth = letterABarWidth,
+                        cap = StrokeCap.Round,
+                    )
+                    drawPath(path = lowerBubbleFill, color = ink)
+                    drawLine(
+                        color = Color.Transparent,
+                        start = wenDotStart,
+                        end = wenDotEnd,
+                        strokeWidth = wenDotWidth,
+                        cap = StrokeCap.Round,
+                        blendMode = BlendMode.Clear,
+                    )
+                    drawLine(
+                        color = Color.Transparent,
+                        start = wenBarStart,
+                        end = wenBarEnd,
+                        strokeWidth = wenLineWidth,
+                        cap = StrokeCap.Round,
+                        blendMode = BlendMode.Clear,
+                    )
+                    drawPath(
+                        path = wenSweepsPath,
+                        color = Color.Transparent,
+                        style = wenSweepStroke,
+                        blendMode = BlendMode.Clear,
+                    )
+                }
+            },
+    )
+}
+
+/**
+ * Paired pronunciation / romanization vector glyph on the same 24×24 virtual canvas and optical
+ * weight as [LyricsTranslationIcon]:
+ * - Left-center: solid rounded speech bubble with matching curved bottom-left tail and crisp
+ *   negative-space phonetic `ā` (macron tone mark + single-story rounded `a`)
+ * - Right: two concentric rounded acoustic sound-wave arcs radiating smoothly from the bubble
+ */
+@Composable
+internal fun LyricsPronunciationIcon(
+    tint: Color,
+    modifier: Modifier = Modifier,
+) {
+    val latestTint by rememberUpdatedState(tint)
+    Spacer(
+        modifier = modifier
+            .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+            .drawWithCache {
+                val s = minOf(size.width, size.height) / 24f
+                val ox = (size.width - 24f * s) * 0.5f
+                val oy = (size.height - 24f * s) * 0.5f
+                fun px(x: Float) = ox + x * s
+                fun py(y: Float) = oy + y * s
+
+                val bubbleFill = Path().apply {
+                    val left = 2.4f
+                    val top = 5.5f
+                    val right = 15.2f
+                    val bottom = 16.5f
+                    val r = 3.15f
+                    moveTo(px(left + r), py(top))
+                    lineTo(px(right - r), py(top))
+                    arcTo(
+                        rect = Rect(px(right - 2f * r), py(top), px(right), py(top + 2f * r)),
+                        startAngleDegrees = 270f,
+                        sweepAngleDegrees = 90f,
+                        forceMoveTo = false,
+                    )
+                    lineTo(px(right), py(bottom - r))
+                    arcTo(
+                        rect = Rect(px(right - 2f * r), py(bottom - 2f * r), px(right), py(bottom)),
+                        startAngleDegrees = 0f,
+                        sweepAngleDegrees = 90f,
+                        forceMoveTo = false,
+                    )
+                    lineTo(px(8.6f), py(bottom))
+                    quadraticTo(px(7.35f), py(17.95f), px(5.90f), py(18.75f))
+                    quadraticTo(px(5.15f), py(19.05f), px(5.25f), py(18.30f))
+                    quadraticTo(px(5.45f), py(17.45f), px(5.50f), py(bottom))
+                    lineTo(px(left + r), py(bottom))
+                    arcTo(
+                        rect = Rect(px(left), py(bottom - 2f * r), px(left + 2f * r), py(bottom)),
+                        startAngleDegrees = 90f,
+                        sweepAngleDegrees = 90f,
+                        forceMoveTo = false,
+                    )
+                    lineTo(px(left), py(top + r))
+                    arcTo(
+                        rect = Rect(px(left), py(top), px(left + 2f * r), py(top + 2f * r)),
+                        startAngleDegrees = 180f,
+                        sweepAngleDegrees = 90f,
+                        forceMoveTo = false,
+                    )
+                    close()
+                }
+
+                val macronStart = Offset(px(6.75f), py(7.95f))
+                val macronEnd = Offset(px(10.85f), py(7.95f))
+                val bowlCenter = Offset(px(8.45f), py(12.25f))
+                val bowlRadius = 1.98f * s
+                val stemStart = Offset(px(10.43f), py(10.30f))
+                val stemEnd = Offset(px(10.43f), py(14.20f))
+
+                val wavesPath = Path().apply {
+                    addAcousticArc(
+                        cx = 15.0f,
+                        cy = 11.0f,
+                        radius = 3.2f,
+                        halfAngleDeg = 39f,
+                        px = ::px,
+                        py = ::py,
+                    )
+                    addAcousticArc(
+                        cx = 15.0f,
+                        cy = 11.0f,
+                        radius = 6.0f,
+                        halfAngleDeg = 43f,
+                        px = ::px,
+                        py = ::py,
+                    )
+                }
+
+                val macronWidth = 1.24f * s
+                val letterStrokeWidth = 1.28f * s
+                val bowlStroke = Stroke(
+                    width = letterStrokeWidth,
+                    cap = StrokeCap.Round,
+                    join = StrokeJoin.Round,
+                )
+                val waveStroke = Stroke(
+                    width = 1.82f * s,
+                    cap = StrokeCap.Round,
+                    join = StrokeJoin.Round,
+                )
+
+                onDrawBehind {
+                    val ink = latestTint
+                    drawPath(path = bubbleFill, color = ink)
+                    drawLine(
+                        color = Color.Transparent,
+                        start = macronStart,
+                        end = macronEnd,
+                        strokeWidth = macronWidth,
+                        cap = StrokeCap.Round,
+                        blendMode = BlendMode.Clear,
+                    )
+                    drawCircle(
+                        color = Color.Transparent,
+                        radius = bowlRadius,
+                        center = bowlCenter,
+                        style = bowlStroke,
+                        blendMode = BlendMode.Clear,
+                    )
+                    drawLine(
+                        color = Color.Transparent,
+                        start = stemStart,
+                        end = stemEnd,
+                        strokeWidth = letterStrokeWidth,
+                        cap = StrokeCap.Round,
+                        blendMode = BlendMode.Clear,
+                    )
+                    drawPath(path = wavesPath, color = ink, style = waveStroke)
+                }
+            },
+    )
+}
+
+private inline fun Path.addAcousticArc(
+    cx: Float,
+    cy: Float,
+    radius: Float,
+    halfAngleDeg: Float,
+    px: (Float) -> Float,
+    py: (Float) -> Float,
+) {
+    val startRad = (-halfAngleDeg) * PI / 180.0
+    val startX = cx + (radius * cos(startRad)).toFloat()
+    val startY = cy + (radius * sin(startRad)).toFloat()
+    moveTo(px(startX), py(startY))
+    arcTo(
+        rect = Rect(
+            left = px(cx - radius),
+            top = py(cy - radius),
+            right = px(cx + radius),
+            bottom = py(cy + radius),
+        ),
+        startAngleDegrees = -halfAngleDeg,
+        sweepAngleDegrees = halfAngleDeg * 2f,
+        forceMoveTo = false,
+    )
+}

@@ -28,7 +28,10 @@ interface LyricsProvider {
     /** Provenance tag attached to tracks produced by this provider. */
     val source: LyricsSource
 
-    /** Fetches and normalizes lyrics for [song], returning `null` when unavailable or disabled. */
+    /** Local providers opt out so offline lookups cannot accidentally reach a remote source. */
+    val requiresNetwork: Boolean get() = true
+
+    /** Returns `null` for absent or disabled lyrics. Failures should propagate for retry backoff. */
     suspend fun fetch(
         song: Song,
         options: LyricsFetchOptions,

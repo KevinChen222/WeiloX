@@ -5,8 +5,6 @@ import com.amplayer.navidrome.core.lyrics.parser.LyricsParserRegistry
 import com.amplayer.navidrome.core.model.LyricsSource
 import com.amplayer.navidrome.core.model.LyricsTrack
 import com.amplayer.navidrome.core.model.Song
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -49,18 +47,12 @@ class LrcLibLyricsProvider(
             urlBuilder.addQueryParameter("duration", (song.durationMs / 1_000L).toString())
         }
 
-        val payload = withContext(Dispatchers.IO) {
-            val request = Request.Builder()
-                .url(urlBuilder.build())
-                .get()
-                .build()
-            runCatching {
-                okHttpClient.newCall(request).execute().use { response ->
-                    if (!response.isSuccessful) return@use null
-                    val body = response.body.string().takeIf { it.isNotBlank() } ?: return@use null
-                    json.decodeFromString(LrcLibResponse.serializer(), body)
-                }
-            }.getOrNull()
+        val request = Request.Builder().url(urlBuilder.build()).build()
+        val payload = okHttpClient.readLyricsResponse(request) { response ->
+            if (response.code == 404) null else {
+                val body = response.readLyricsText(MAX_RESPONSE_BYTES)
+                json.decodeFromString(LrcLibResponse.serializer(), body)
+            }
         } ?: return null
 
         if (payload.instrumental) return null
@@ -92,6 +84,7 @@ class LrcLibLyricsProvider(
 
     companion object {
         const val PRIORITY: Int = 40
+        private const val MAX_RESPONSE_BYTES = 2 * 1024 * 1024L
         const val DEFAULT_BASE_URL: String = "https://lrclib.net"
     }
 }

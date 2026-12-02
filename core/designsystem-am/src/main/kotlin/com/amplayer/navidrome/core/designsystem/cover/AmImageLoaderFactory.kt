@@ -6,10 +6,14 @@ import coil3.SingletonImageLoader
 import coil3.disk.DiskCache
 import coil3.memory.MemoryCache
 import coil3.network.okhttp.OkHttpNetworkFetcherFactory
+import com.amplayer.navidrome.core.subsonic.CoverArtworkCache
+import com.amplayer.navidrome.core.subsonic.CoverArtworkStorage
 import com.amplayer.navidrome.core.subsonic.SharedOkHttpClient
+import com.amplayer.navidrome.core.subsonic.network.newSubsonicCall
 import java.io.File
 import javax.inject.Inject
 import javax.inject.Singleton
+import okhttp3.Call
 import okhttp3.OkHttpClient
 import okio.Path.Companion.toOkioPath
 
@@ -25,12 +29,13 @@ class AmImageLoaderFactory @Inject constructor(
     private val subsonicCoverFetcherFactory: SubsonicCoverFetcher.Factory,
 ) {
     fun create(context: Context): ImageLoader {
-        val quotaBytes = readPersistedQuotaMb(context).toLong() * BYTES_PER_MB
+        val quotaBytes = CoverArtworkStorage.coilQuotaBytes(readPersistedQuotaMb(context))
+        val networkCallFactory = Call.Factory { request -> okHttpClient.newSubsonicCall(request) }
         return ImageLoader.Builder(context)
             .components {
                 add(SubsonicCoverKeyer())
                 add(subsonicCoverFetcherFactory)
-                add(OkHttpNetworkFetcherFactory(callFactory = { okHttpClient }))
+                add(OkHttpNetworkFetcherFactory(callFactory = { networkCallFactory }))
             }
             .memoryCache {
                 MemoryCache.Builder()
@@ -48,23 +53,18 @@ class AmImageLoaderFactory @Inject constructor(
 
     companion object {
         const val MEMORY_CACHE_MAX_PERCENT: Double = 0.12
-        const val DEFAULT_DISK_CACHE_QUOTA_MB: Int = 256
-        const val MIN_DISK_CACHE_QUOTA_MB: Int = 64
-        const val MAX_DISK_CACHE_QUOTA_MB: Int = 2048
-        const val BYTES_PER_MB: Long = 1024L * 1024L
+        const val DEFAULT_DISK_CACHE_QUOTA_MB: Int = CoverArtworkStorage.DEFAULT_QUOTA_MB
+        const val MIN_DISK_CACHE_QUOTA_MB: Int = CoverArtworkStorage.MIN_QUOTA_MB
+        const val MAX_DISK_CACHE_QUOTA_MB: Int = CoverArtworkStorage.MAX_QUOTA_MB
+        const val BYTES_PER_MB: Long = CoverArtworkStorage.BYTES_PER_MB
         const val DISK_CACHE_MAX_BYTES: Long = DEFAULT_DISK_CACHE_QUOTA_MB * BYTES_PER_MB
-        const val DISK_CACHE_DIR_NAME: String = "am_cover_cache"
-        const val IMAGE_CACHE_PREFS_NAME: String = "am_image_cache_prefs"
-        const val KEY_IMAGE_CACHE_QUOTA_MB: String = "image_cache_quota_mb"
+        const val DISK_CACHE_DIR_NAME: String = CoverArtworkStorage.DIRECTORY_NAME
+        const val IMAGE_CACHE_PREFS_NAME: String = CoverArtworkStorage.PREFS_NAME
+        const val KEY_IMAGE_CACHE_QUOTA_MB: String = CoverArtworkStorage.QUOTA_KEY
 
-        fun clampQuotaMb(limitMb: Int): Int =
-            limitMb.coerceIn(MIN_DISK_CACHE_QUOTA_MB, MAX_DISK_CACHE_QUOTA_MB)
+        fun clampQuotaMb(limitMb: Int): Int = CoverArtworkStorage.clampQuotaMb(limitMb)
 
-        fun readPersistedQuotaMb(context: Context): Int {
-            val prefs = context.getSharedPreferences(IMAGE_CACHE_PREFS_NAME, Context.MODE_PRIVATE)
-            val raw = prefs.getInt(KEY_IMAGE_CACHE_QUOTA_MB, DEFAULT_DISK_CACHE_QUOTA_MB)
-            return clampQuotaMb(raw)
-        }
+        fun readPersistedQuotaMb(context: Context): Int = CoverArtworkStorage.readQuotaMb(context)
 
         fun persistQuotaMb(context: Context, limitMb: Int): Int {
             val clamped = clampQuotaMb(limitMb)
@@ -76,7 +76,8 @@ class AmImageLoaderFactory @Inject constructor(
         }
 
         fun getDiskCacheUsedBytes(context: Context): Long =
-            computeDirectoryBytes(context.cacheDir.resolve(DISK_CACHE_DIR_NAME))
+            computeDirectoryBytes(context.cacheDir.resolve(DISK_CACHE_DIR_NAME)) +
+                CoverArtworkCache.diskUsedBytes(context)
 
         /**
          * Ensures the on-disk cover cache stays within [limitMb]. If current usage exceeds the new
@@ -84,8 +85,8 @@ class AmImageLoaderFactory @Inject constructor(
          * trimming oldest non-journal files when the singleton cache is unavailable.
          */
         fun trimDiskCacheToQuota(context: Context, limitMb: Int) {
-            val clamped = clampQuotaMb(limitMb)
-            val maxBytes = clamped.toLong() * BYTES_PER_MB
+            CoverArtworkCache.trimDisk(context, limitMb)
+            val maxBytes = CoverArtworkStorage.coilQuotaBytes(limitMb)
             val cacheDir = context.cacheDir.resolve(DISK_CACHE_DIR_NAME)
             if (computeDirectoryBytes(cacheDir) <= maxBytes) return
 
@@ -108,6 +109,7 @@ class AmImageLoaderFactory @Inject constructor(
          * Clears both Coil memory cache and on-disk cover cache.
          */
         fun clearDiskCache(context: Context) {
+            CoverArtworkCache.clearDisk(context)
             runCatching { SingletonImageLoader.get(context).memoryCache?.clear() }
             val clearedViaCoil = runCatching {
                 val diskCache = SingletonImageLoader.get(context).diskCache

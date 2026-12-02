@@ -5,6 +5,7 @@ import com.amplayer.navidrome.core.model.ServerConfig
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.subsonic.SubsonicApiException
 import com.amplayer.navidrome.core.subsonic.SubsonicUrlNormalizer
+import com.amplayer.navidrome.core.subsonic.httpRetryAfterMillis
 import com.amplayer.navidrome.core.subsonic.auth.SubsonicAuthGenerator
 import com.amplayer.navidrome.core.subsonic.dto.SubsonicEnvelopeDto
 import com.amplayer.navidrome.core.subsonic.dto.SubsonicMappers
@@ -13,7 +14,6 @@ import com.amplayer.navidrome.core.subsonic.model.PingResult
 import com.amplayer.navidrome.core.subsonic.tls.TofuCertificateRegistry
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.suspendCancellableCoroutine
-import kotlinx.coroutines.sync.Semaphore
 import kotlinx.serialization.json.Json
 import okhttp3.Authenticator
 import okhttp3.Call
@@ -29,7 +29,10 @@ import javax.net.ssl.SSLException
 class SubsonicHttpStatusException internal constructor(
     val statusCode: Int,
     message: String,
-) : IOException(message)
+) : IOException(message) {
+    var retryAfterMs: Long? = null
+        internal set
+}
 
 /**
  * Low-level Subsonic / OpenSubsonic REST executor decoupled from [com.amplayer.navidrome.core.subsonic.ServerRepository]
@@ -54,8 +57,9 @@ internal class SubsonicHttpExecutor(
                 val response = chain.proceed(chain.request())
                 // OkHttp 5.3.2 can replay 503 Retry-After: 0 even with retries disabled.
                 // The shared TOFU hostname verifier also disables HTTP/2 cross-host coalescing.
-                if (response.code == 503) response.newBuilder().removeHeader("Retry-After").build()
-                else response
+                if (response.code == 503 && response.header("Retry-After")?.toLongOrNull() == 0L) {
+                    response.newBuilder().removeHeader("Retry-After").build()
+                } else response
             }
             .build()
     }
@@ -149,7 +153,7 @@ internal class SubsonicHttpExecutor(
         )
         // A lost response can hide a successful submission. Only update the route for a later call.
         try {
-            val body = executeHttpCall(singleAttemptClient, request, limitOnlineSync = true, preserveErrorStatus = true)
+            val body = executeHttpCall(singleAttemptClient, request, preserveErrorStatus = true)
             parseSubsonicResponse(body)
         } catch (e: Exception) {
             if (route != null && canRotateScrobbleRoute(e)) {
@@ -161,7 +165,7 @@ internal class SubsonicHttpExecutor(
     }
 
     private fun canRotateScrobbleRoute(error: Exception): Boolean = when (error) {
-        is SubsonicApiException -> error.httpStatusCode?.let { it in 502..504 } == true &&
+        is SubsonicApiException -> error.retryAfterMs == null && error.httpStatusCode?.let { it in 502..504 } == true &&
             !error.isAuthenticationError && !error.isAuthorizationError &&
             error.code != SubsonicApiException.ERROR_TOKEN_AUTH_NOT_SUPPORTED
         is IOException -> generateSequence<Throwable>(error) { it.cause }.none { it is SSLException } &&
@@ -226,7 +230,7 @@ internal class SubsonicHttpExecutor(
                     useFormPost = useFormPost,
                     params = paramsProvider(),
                 )
-                val bodyText = executeHttpCall(client, request, limitOnlineSync = endpoint !in INDEPENDENT_ENDPOINTS)
+                val bodyText = executeHttpCall(client, request)
                 val parsed = parseSubsonicResponse(bodyText)
                 endpointResolver.markSuccess(
                     serverId = serverId,
@@ -251,8 +255,9 @@ internal class SubsonicHttpExecutor(
 
     private fun isFailoverAllowed(throwable: Throwable): Boolean {
         if (throwable is SubsonicHttpStatusException) {
-            return throwable.statusCode in 502..504
+            return throwable.retryAfterMs == null && throwable.statusCode in 502..504
         }
+        if (throwable is SubsonicApiException && throwable.retryAfterMs != null) return false
         return endpointResolver.isFailoverEligible(throwable)
     }
 
@@ -290,24 +295,17 @@ internal class SubsonicHttpExecutor(
     private suspend fun executeHttpCall(
         client: OkHttpClient,
         request: Request,
-        limitOnlineSync: Boolean,
         preserveErrorStatus: Boolean = false,
     ): String {
-        val permits = onlineSyncPermits.takeIf { limitOnlineSync }
-        permits?.acquire()
         return suspendCancellableCoroutine { continuation ->
             val completed = AtomicBoolean(false)
             fun complete(result: Result<String>) {
-                if (completed.compareAndSet(false, true)) {
-                    permits?.release()
-                    continuation.resumeWith(result)
-                }
+                if (completed.compareAndSet(false, true)) continuation.resumeWith(result)
             }
 
             try {
-                val call = client.newCall(request)
-                // Cancellation can resume the caller before OkHttp finishes closing the exchange.
-                // A submitted call keeps its permit until onFailure or until onResponse closes the body.
+                val call = client.newSubsonicCall(request)
+                // The shared client keeps the slot until the exchange fails or the body closes.
                 continuation.invokeOnCancellation { call.cancel() }
                 if (!continuation.isActive) {
                     complete(Result.failure(CancellationException("Subsonic call cancelled before enqueue")))
@@ -335,7 +333,8 @@ internal class SubsonicHttpExecutor(
         val body = try {
             response.body.string()
         } catch (e: IOException) {
-            if (!preserveErrorStatus || response.isSuccessful || response.code in 502..504) throw e
+            val preserveStatus = response.retryAfterDelayMs() != null || (preserveErrorStatus && response.code !in 502..504)
+            if (response.isSuccessful || !preserveStatus) throw e
             // A truncated error body must not turn an HTTP rejection into a reachability failure.
             throw response.toStatusException().apply { initCause(e) }
         }
@@ -351,6 +350,7 @@ internal class SubsonicHttpExecutor(
                 message = subsonicError.message?.takeIf { it.isNotBlank() }
                     ?: "Subsonic error ${subsonicError.code}",
                 httpStatusCode = response.code,
+                retryAfterMs = response.retryAfterDelayMs(),
             )
         }
         if (response.code == 403) {
@@ -358,6 +358,7 @@ internal class SubsonicHttpExecutor(
                 code = SubsonicApiException.ERROR_NOT_AUTHORIZED,
                 message = "HTTP 403 Forbidden",
                 httpStatusCode = response.code,
+                retryAfterMs = response.retryAfterDelayMs(),
             )
         }
         throw response.toStatusException()
@@ -366,7 +367,9 @@ internal class SubsonicHttpExecutor(
     private fun Response.toStatusException() = SubsonicHttpStatusException(
         statusCode = code,
         message = "HTTP $code $message".trim(),
-    )
+    ).apply { retryAfterMs = retryAfterDelayMs() }
+
+    private fun Response.retryAfterDelayMs(): Long? = httpRetryAfterMillis(header("Retry-After"))
 
     private fun parseSubsonicResponse(bodyText: String): SubsonicResponseDto {
         val envelope = json.decodeFromString<SubsonicEnvelopeDto>(bodyText)
@@ -378,14 +381,5 @@ internal class SubsonicHttpExecutor(
             throw SubsonicApiException(code = errorCode, message = errorMessage)
         }
         return payload
-    }
-
-    private companion object {
-        // Catalog fetches and mutation replay share four slots across servers, routes and executors.
-        val onlineSyncPermits = Semaphore(4)
-
-        // Connection checks and playback lyrics have their own lifecycles.
-        // Stream/download/cover requests use their own paths outside this JSON executor.
-        val INDEPENDENT_ENDPOINTS = setOf("getOpenSubsonicExtensions", "ping", "getLyrics", "getLyricsBySongId")
     }
 }

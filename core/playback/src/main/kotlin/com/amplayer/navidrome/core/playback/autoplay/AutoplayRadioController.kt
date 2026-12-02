@@ -7,6 +7,7 @@ import com.amplayer.navidrome.core.subsonic.SubsonicApiClient
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
@@ -25,6 +26,7 @@ class AutoplayRadioController(
 ) {
     private val fetchMutex = Mutex()
     private val recentSessionSongIds = LinkedHashSet<String>()
+    private val emptySeeds = LinkedHashMap<Pair<String, String>, Long>()
 
     fun shouldFetchMore(snapshot: PlaybackQueueSnapshot): Boolean {
         if (!snapshot.isAutoplayEnabled) return false
@@ -67,15 +69,18 @@ class AutoplayRadioController(
             ?: return persistentListOf()
 
         return fetchMutex.withLock {
+            val seed = seedSong.serverId.value to seedSong.id
+            val now = System.nanoTime() / 1_000_000
+            if (now < (emptySeeds[seed] ?: Long.MIN_VALUE)) return@withLock persistentListOf()
             val excludedIds = buildExcludedIds(snapshot)
 
-            val similar = runCatching {
+            val similar = candidates {
                 subsonicApiClient.getSimilarSongs2(
                     serverId = seedSong.serverId,
                     songId = seedSong.id,
                     count = count,
                 )
-            }.getOrDefault(persistentListOf())
+            }
 
             val filteredSimilar = filterAndDeduplicate(similar, excludedIds)
             if (filteredSimilar.isNotEmpty()) {
@@ -85,14 +90,14 @@ class AutoplayRadioController(
             // Graceful degradation to getRandomSongs (same genre first, then global random).
             val genre = seedSong.primaryGenre?.takeIf { it.isNotBlank() }
             val genreRandom = if (genre != null) {
-                runCatching {
+                candidates {
                     subsonicApiClient.getRandomSongs(
                         serverId = seedSong.serverId,
                         size = count,
                         genre = genre,
                         musicFolderId = seedSong.musicFolderId,
                     )
-                }.getOrDefault(persistentListOf())
+                }
             } else {
                 persistentListOf()
             }
@@ -102,17 +107,30 @@ class AutoplayRadioController(
                 return@withLock filteredGenreRandom
             }
 
-            val fallbackRandom = runCatching {
+            val fallbackRandom = candidates {
                 subsonicApiClient.getRandomSongs(
                     serverId = seedSong.serverId,
                     size = count,
                     genre = null,
                     musicFolderId = seedSong.musicFolderId,
                 )
-            }.getOrDefault(persistentListOf())
+            }
 
-            filterAndDeduplicate(fallbackRandom, excludedIds)
+            filterAndDeduplicate(fallbackRandom, excludedIds).also {
+                if (it.isEmpty()) {
+                    emptySeeds[seed] = System.nanoTime() / 1_000_000 + 60_000L
+                    if (emptySeeds.size > MAX_SESSION_HISTORY) emptySeeds.remove(emptySeeds.keys.first())
+                }
+            }
         }
+    }
+
+    private suspend fun candidates(load: suspend () -> List<Song>): List<Song> = try {
+        load()
+    } catch (cancel: CancellationException) {
+        throw cancel
+    } catch (_: Exception) {
+        emptyList()
     }
 
     private fun buildExcludedIds(snapshot: PlaybackQueueSnapshot): Set<String> {

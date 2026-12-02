@@ -140,21 +140,28 @@ internal data class NowPlayingConsoleMetrics(
     val trackInfoBottomGap: Dp,
 ) {
     companion object {
+        /**
+         * Fixed distance from the bottom of the 44dp dock row to the screen bottom edge,
+         * independent of system gesture navigation bar insets so portrait bottom chrome keeps
+         * an invariant ~66dp icon-center height from screen bottom.
+         */
+        val FIXED_DOCK_BOTTOM_PADDING: Dp = 44.dp
+
         val Standard = NowPlayingConsoleMetrics(
-            progressToTransportGap = 24.dp,
-            transportToVolumeGap = 32.dp,
-            volumeToDockGap = 8.dp,
-            dockBottomPadding = 8.dp,
-            reservedHeight = 258.dp,
-            trackInfoBottomGap = 24.dp,
+            progressToTransportGap = 32.dp,
+            transportToVolumeGap = 44.dp,
+            volumeToDockGap = 10.dp,
+            dockBottomPadding = FIXED_DOCK_BOTTOM_PADDING,
+            reservedHeight = 316.dp,
+            trackInfoBottomGap = 30.dp,
         )
 
         val Compact = NowPlayingConsoleMetrics(
-            progressToTransportGap = 12.dp,
-            transportToVolumeGap = 16.dp,
-            volumeToDockGap = 4.dp,
-            dockBottomPadding = 4.dp,
-            reservedHeight = 222.dp,
+            progressToTransportGap = 14.dp,
+            transportToVolumeGap = 20.dp,
+            volumeToDockGap = 6.dp,
+            dockBottomPadding = FIXED_DOCK_BOTTOM_PADDING,
+            reservedHeight = 270.dp,
             trackInfoBottomGap = 14.dp,
         )
 
@@ -168,16 +175,17 @@ internal data class NowPlayingConsoleMetrics(
         )
 
         /**
-         * Computes portrait console metrics from available stage height (excluding status/nav bars
-         * and the top drag handle). Standard phones (`>= 680dp`) receive full Apple Music spacing;
-         * shorter displays smoothly scale down to avoid artwork/controls clipping.
+         * Computes portrait console metrics from available stage height (excluding only the status
+         * bar and top drag handle; bottom gesture-bar insets are intentionally not applied).
+         * Standard modern phones (`>= 760dp` stage height) receive full reference spacing while
+         * shorter displays compress inter-row gaps without changing the fixed bottom dock offset.
          */
         fun forPortraitStageHeight(stageHeight: Dp): NowPlayingConsoleMetrics {
-            val t = ((stageHeight.value - 580f) / (690f - 580f)).coerceIn(0f, 1f)
+            val t = ((stageHeight.value - 620f) / (760f - 620f)).coerceIn(0f, 1f)
             val progressToTransport = lerp(Compact.progressToTransportGap.value, Standard.progressToTransportGap.value, t)
             val transportToVolume = lerp(Compact.transportToVolumeGap.value, Standard.transportToVolumeGap.value, t)
             val volumeToDock = lerp(Compact.volumeToDockGap.value, Standard.volumeToDockGap.value, t)
-            val dockBottom = lerp(Compact.dockBottomPadding.value, Standard.dockBottomPadding.value, t)
+            val dockBottom = FIXED_DOCK_BOTTOM_PADDING.value
             val trackInfoBottom = lerp(Compact.trackInfoBottomGap.value, Standard.trackInfoBottomGap.value, t)
             // Exact sum of mounted console heights:
             // Progress (26 + 20 = 46) + gap + Transport (68) + gap + Volume (28) + gap + Dock (44 + dockBottom)
@@ -186,7 +194,7 @@ internal data class NowPlayingConsoleMetrics(
                 progressToTransportGap = progressToTransport.dp,
                 transportToVolumeGap = transportToVolume.dp,
                 volumeToDockGap = volumeToDock.dp,
-                dockBottomPadding = dockBottom.dp,
+                dockBottomPadding = FIXED_DOCK_BOTTOM_PADDING,
                 reservedHeight = totalHeight.dp,
                 trackInfoBottomGap = trackInfoBottom.dp,
             )
@@ -275,6 +283,8 @@ internal fun NowPlayingControlsView(
     rootCoordinatesProvider: (() -> LayoutCoordinates?)? = null,
     onGoToAnchorBoundsChanged: ((Rect) -> Unit)? = null,
     hideArtworkForSubViewMorph: Boolean = false,
+    artworkHorizontalPadding: Dp = 0.dp,
+    controlsHorizontalPadding: Dp = 0.dp,
     modifier: Modifier = Modifier,
 ) {
     val revealProvider = LocalMiniPlayerContentRevealProvider.current
@@ -283,27 +293,28 @@ internal fun NowPlayingControlsView(
         modifier = modifier,
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Spacer(modifier = Modifier.height(if (compactSpacing) 4.dp else 10.dp))
+        Spacer(modifier = Modifier.height(if (compactSpacing) 4.dp else 4.dp))
 
         BoxWithConstraints(
             modifier = Modifier
                 .weight(1f)
-                .fillMaxWidth(),
+                .fillMaxWidth()
+                .padding(horizontal = artworkHorizontalPadding),
             contentAlignment = if (compactSpacing) Alignment.Center else Alignment.TopCenter,
         ) {
             val widthCap = if (compactSpacing) {
                 minOf(maxWidth * 0.78f, 340.dp)
             } else {
-                minOf(maxWidth, 420.dp)
+                minOf(maxWidth, 440.dp)
             }
             val artworkSide = minOf(widthCap, maxHeight).coerceAtLeast(120.dp)
             val verticalSlack = (maxHeight - artworkSide).coerceAtLeast(0.dp)
-            // Anchor portrait artwork near the top handle (~20dp total top gap) so generous
-            // breathing room (~46dp) opens cleanly between artwork bottom and title row.
+            // Keep portrait artwork anchored cleanly below the top handle while extending visually
+            // into the upper half of the screen and leaving balanced breathing room above title/artist.
             val topOffset = if (compactSpacing) {
                 0.dp
             } else {
-                (verticalSlack * 0.18f).coerceAtMost(20.dp)
+                (verticalSlack * 0.34f).coerceAtMost(26.dp)
             }
 
             AmNowPlayingArtwork(
@@ -329,19 +340,19 @@ internal fun NowPlayingControlsView(
                         0f
                     }
                 },
+                onArtworkFramePositioned = { coords ->
+                    val steadyRect = computeSteadyStateBoundsInRoot(
+                        targetCoords = coords,
+                        containerRootCoords = rootCoordinatesProvider?.invoke(),
+                        expandProgress = expandProgress(),
+                    )
+                    if (steadyRect != null) {
+                        onHeroArtworkBoundsChanged?.invoke(steadyRect)
+                    }
+                },
                 modifier = Modifier
                     .padding(top = topOffset)
                     .size(artworkSide)
-                    .onGloballyPositioned { coords ->
-                        val steadyRect = computeSteadyStateBoundsInRoot(
-                            targetCoords = coords,
-                            containerRootCoords = rootCoordinatesProvider?.invoke(),
-                            expandProgress = expandProgress(),
-                        )
-                        if (steadyRect != null) {
-                            onHeroArtworkBoundsChanged?.invoke(steadyRect)
-                        }
-                    }
                     .testTag("now_playing_artwork"),
             )
         }
@@ -350,7 +361,9 @@ internal fun NowPlayingControlsView(
 
         if (showEmbeddedPlaybackConsole) {
             Column(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = controlsHorizontalPadding),
                 verticalArrangement = Arrangement.spacedBy(consoleMetrics.trackInfoBottomGap),
             ) {
                 NowPlayingTrackInfoRow(
@@ -404,6 +417,7 @@ internal fun NowPlayingControlsView(
                 onArtistClick = onArtistClick,
                 onGoToAnchorBoundsChanged = onGoToAnchorBoundsChanged,
                 modifier = Modifier
+                    .padding(horizontal = controlsHorizontalPadding)
                     .padding(bottom = consoleMetrics.trackInfoBottomGap)
                     .graphicsLayer {
                         val t1 = computeRevealStage1(revealProvider())

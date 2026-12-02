@@ -79,16 +79,24 @@ class NowPlayingIconsAndMetricsTest {
         // Bottom dock icons
         val lyricsFilled = collectPaths(NowPlayingIcons.LyricsBubbleFilled.root).single()
         assertEquals(PathFillType.EvenOdd, lyricsFilled.pathFillType)
+        assertEquals(2, collectPaths(NowPlayingIcons.LyricsBubble.root).size)
+        assertEquals(24f, NowPlayingIcons.LYRICS_INACTIVE_ICON_SIZE_DP, 1e-4f)
+        assertEquals(37f, NowPlayingIcons.LYRICS_ACTIVE_ICON_SIZE_DP, 1e-4f)
         assertEquals(2, collectPaths(NowPlayingIcons.AirPlayOutput.root).size)
         assertEquals(2, collectPaths(NowPlayingIcons.QueueList.root).size)
     }
 
     @Test
-    fun `NowPlayingConsoleMetrics scales monotonically and sums exactly to reservedHeight`() {
-        val heights = listOf(520.dp, 580.dp, 635.dp, 690.dp, 820.dp)
+    fun `NowPlayingConsoleMetrics keeps fixed bottom dock distance, scales monotonically, and sums exactly to reservedHeight`() {
+        val heights = listOf(520.dp, 580.dp, 635.dp, 690.dp, 760.dp, 850.dp)
         var prevReserved = 0f
         heights.forEach { h ->
             val m = NowPlayingConsoleMetrics.forPortraitStageHeight(h)
+            assertEquals(
+                "Portrait dock bottom padding must stay fixed regardless of screen height",
+                NowPlayingConsoleMetrics.FIXED_DOCK_BOTTOM_PADDING,
+                m.dockBottomPadding,
+            )
             val expectedSum = 46f +
                 m.progressToTransportGap.value +
                 68f +
@@ -104,9 +112,11 @@ class NowPlayingIconsAndMetricsTest {
 
         val standard = NowPlayingConsoleMetrics.forPortraitStageHeight(760.dp)
         assertEquals(NowPlayingConsoleMetrics.Standard.reservedHeight.value, standard.reservedHeight.value, 1e-3f)
+        assertEquals(44.dp, standard.dockBottomPadding)
 
         val compact = NowPlayingConsoleMetrics.forPortraitStageHeight(560.dp)
         assertEquals(NowPlayingConsoleMetrics.Compact.reservedHeight.value, compact.reservedHeight.value, 1e-3f)
+        assertEquals(44.dp, compact.dockBottomPadding)
     }
 
     @Test
@@ -456,6 +466,97 @@ class NowPlayingIconsAndMetricsTest {
 
         collectJob.cancel()
         assertEquals(listOf(false, true, false), activeEmissions)
+    }
+
+    @Test
+    fun `resolveToggledCrossfadeDurationSec turns off cleanly and restores bounded seconds`() {
+        assertEquals(0, resolveToggledCrossfadeDurationSec(enabled = false, lastEnabledDurationSec = 5))
+        assertEquals(5, resolveToggledCrossfadeDurationSec(enabled = true, lastEnabledDurationSec = 5))
+        assertEquals(1, resolveToggledCrossfadeDurationSec(enabled = true, lastEnabledDurationSec = 0))
+        assertEquals(12, resolveToggledCrossfadeDurationSec(enabled = true, lastEnabledDurationSec = 25))
+    }
+
+    @Test
+    fun `resolveOnDemandProbedTracks skips cold remote probe until quality dialog opens and caches per song`() = runBlocking {
+        val cache = SourceProbeResultCache(maxEntries = 2)
+        val srv = ServerId("srv-probe")
+        val songA = Song(
+            id = "m4a-a",
+            serverId = srv,
+            title = "Track A",
+            displayArtist = "Artist",
+            suffix = "m4a",
+            contentType = "audio/mp4",
+            path = "/music/a.m4a",
+            sizeBytes = 12_345_678L,
+        )
+        val songB = songA.copy(id = "m4a-b", title = "Track B", path = "/music/b.m4a")
+        val songC = songA.copy(id = "m4a-c", title = "Track C", path = "/music/c.m4a")
+        val alacTrack = listOf(AudioTrackInfo(codec = AudioCodec.ALAC, bitDepth = 24, sampleRateHz = 96_000))
+        var fetchCount = 0
+
+        // Regular Now Playing open (shouldProbe = false): zero probe requests
+        val cold = resolveOnDemandProbedTracks(
+            song = songA,
+            offlineMode = false,
+            shouldProbe = false,
+            cache = cache,
+        ) { _, _ ->
+            fetchCount += 1
+            alacTrack
+        }
+        assertTrue(cold.isEmpty())
+        assertEquals(0, fetchCount)
+
+        // Opening audio quality dialog (shouldProbe = true): probes once and caches
+        val onDemand = resolveOnDemandProbedTracks(
+            song = songA,
+            offlineMode = false,
+            shouldProbe = true,
+            cache = cache,
+        ) { _, _ ->
+            fetchCount += 1
+            alacTrack
+        }
+        assertEquals(alacTrack, onDemand)
+        assertEquals(1, fetchCount)
+
+        // Reopening dialog or closing dialog reuses cached result with zero additional probes
+        val afterClose = resolveOnDemandProbedTracks(
+            song = songA,
+            offlineMode = false,
+            shouldProbe = false,
+            cache = cache,
+        ) { _, _ ->
+            fetchCount += 1
+            alacTrack
+        }
+        val reopen = resolveOnDemandProbedTracks(
+            song = songA,
+            offlineMode = false,
+            shouldProbe = true,
+            cache = cache,
+        ) { _, _ ->
+            fetchCount += 1
+            alacTrack
+        }
+        assertEquals(alacTrack, afterClose)
+        assertEquals(alacTrack, reopen)
+        assertEquals(1, fetchCount)
+
+        // LRU eviction honors maxEntries
+        resolveOnDemandProbedTracks(songB, false, true, cache) { _, _ -> fetchCount += 1; emptyList() }
+        resolveOnDemandProbedTracks(songC, false, true, cache) { _, _ -> fetchCount += 1; emptyList() }
+        assertEquals(2, cache.size())
+        assertEquals(3, fetchCount)
+    }
+
+    @Test
+    fun `resolveLyricsPanelVisible requires expanded sheet, lyrics mode, and foreground host`() {
+        assertTrue(resolveLyricsPanelVisible(isExpanded = true, isLyricsMode = true, isHostStarted = true))
+        assertFalse(resolveLyricsPanelVisible(isExpanded = false, isLyricsMode = true, isHostStarted = true))
+        assertFalse(resolveLyricsPanelVisible(isExpanded = true, isLyricsMode = false, isHostStarted = true))
+        assertFalse(resolveLyricsPanelVisible(isExpanded = true, isLyricsMode = true, isHostStarted = false))
     }
 
     private fun collectPaths(group: VectorGroup): List<VectorPath> {

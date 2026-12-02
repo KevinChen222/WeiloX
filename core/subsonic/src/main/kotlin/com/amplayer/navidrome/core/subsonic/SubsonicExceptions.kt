@@ -11,6 +11,14 @@ class SubsonicApiException(
     override val message: String,
     val httpStatusCode: Int? = null,
 ) : Exception(message) {
+    var retryAfterMs: Long? = null
+        private set
+
+    constructor(code: Int, message: String, httpStatusCode: Int?, retryAfterMs: Long?) :
+        this(code, message, httpStatusCode) {
+        this.retryAfterMs = retryAfterMs
+    }
+
     val isAuthenticationError: Boolean
         get() = code == ERROR_WRONG_CREDENTIALS || code == ERROR_INVALID_API_KEY
 

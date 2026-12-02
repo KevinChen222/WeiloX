@@ -178,7 +178,26 @@ class RoomOfflineDownloadAndSyncRepositoryTest {
         repo.deleteStarMutations(listOf(m1, m3))
         assertEquals(listOf(m2), repo.getPendingStarMutations(serverA).map { it.id })
 
-        // 3. Optimistic local album and artist star updates
+        // 3. Coalescing uses insertion order even if the wall clock moves backwards.
+        val superseded = repo.enqueueStarMutation(serverA, StarTargetType.SONG, "same", true, 1_000L)
+        val claimed = repo.enqueueStarMutation(serverA, StarTargetType.SONG, "same", false, 900L)
+        val newest = repo.enqueueStarMutation(serverA, StarTargetType.SONG, "same", true, 800L, inFlightId = claimed)
+        val otherType = repo.enqueueStarMutation(serverA, StarTargetType.ALBUM, "same", false, 700L)
+        val otherServer = repo.enqueueStarMutation(serverB, StarTargetType.SONG, "same", false, 600L)
+        assertEquals(setOf(m2, claimed, newest, otherType), repo.getPendingStarMutations(serverA).map { it.id }.toSet())
+        assertFalse(syncDao.stars.containsKey(superseded))
+        repo.compactStarMutations(serverA)
+        assertFalse(syncDao.stars.containsKey(claimed))
+        assertEquals(listOf(otherServer), repo.getPendingStarMutations(serverB).map { it.id })
+        repo.quarantineStarMutation(newest)
+        repo.quarantineScrobble(sc2)
+        assertEquals(setOf(m2, otherType), repo.getPendingStarMutations(serverA).map { it.id }.toSet())
+        assertTrue(repo.getPendingScrobbles(serverA).isEmpty())
+        assertEquals("REJECTED:SONG", syncDao.stars[newest]?.targetType)
+        assertEquals(-1, syncDao.scrobbles[sc2]?.retryCount)
+        assertEquals(sc2, repo.enqueueScrobble(serverA, "song-late", 20_000L))
+
+        // 4. Optimistic local album and artist star updates
         albumDao.seed(AlbumEntity(serverId = serverA.value, id = "alb-1", title = "Discovery", displayArtist = "Daft Punk"))
         artistDao.seed(ArtistEntity(serverId = serverA.value, id = "art-1", name = "Daft Punk"))
 
@@ -194,7 +213,7 @@ class RoomOfflineDownloadAndSyncRepositoryTest {
         assertTrue(artistDao.get(serverA.value, "art-1")!!.isStarred)
         assertEquals(888L, artistDao.get(serverA.value, "art-1")!!.starredAtEpochMs)
 
-        // 4. Lyrics offsets export & restore (existing cached row + cold stub row + clamping)
+        // 5. Lyrics offsets export & restore (existing cached row + cold stub row + clamping)
         lyricsDao.upsert(
             SongLyricsCacheEntity(
                 serverId = serverA.value,
@@ -323,8 +342,8 @@ class RoomOfflineDownloadAndSyncRepositoryTest {
     private class InMemorySyncMutationDao : SyncMutationDao {
         private val scrobbleIdGen = AtomicLong(1L)
         private val starIdGen = AtomicLong(1L)
-        private val scrobbles = LinkedHashMap<Long, PendingScrobbleEntity>()
-        private val stars = LinkedHashMap<Long, PendingStarMutationEntity>()
+        val scrobbles = LinkedHashMap<Long, PendingScrobbleEntity>()
+        val stars = LinkedHashMap<Long, PendingStarMutationEntity>()
 
         override suspend fun insertScrobble(entity: PendingScrobbleEntity): Long {
             val id = scrobbleIdGen.getAndIncrement()
@@ -339,7 +358,7 @@ class RoomOfflineDownloadAndSyncRepositoryTest {
 
         override suspend fun getPendingScrobbles(serverId: String, limit: Int): List<PendingScrobbleEntity> =
             scrobbles.values
-                .filter { it.serverId == serverId }
+                .filter { it.serverId == serverId && it.retryCount >= 0 }
                 .sortedWith(compareBy({ it.retryCount }, { it.playedAtEpochMs }, { it.id }))
                 .take(limit)
 
@@ -353,6 +372,10 @@ class RoomOfflineDownloadAndSyncRepositoryTest {
             }
         }
 
+        override suspend fun quarantineScrobble(id: Long) {
+            scrobbles[id]?.let { scrobbles[id] = it.copy(retryCount = -1) }
+        }
+
         override suspend fun deleteScrobblesByServer(serverId: String) {
             scrobbles.entries.removeIf { it.value.serverId == serverId }
         }
@@ -363,9 +386,25 @@ class RoomOfflineDownloadAndSyncRepositoryTest {
             return id
         }
 
+        override suspend fun deleteSupersededStarTarget(serverId: String, targetType: String, targetId: String, inFlightId: Long?) {
+            stars.values.removeAll { it.serverId == serverId && it.targetType == targetType && it.targetId == targetId && it.id != inFlightId }
+        }
+
+        override suspend fun compactStarMutations(serverId: String) {
+            val latest = getPendingStarMutations(serverId, Int.MAX_VALUE)
+                .groupBy { it.targetType to it.targetId }.values.map { rows -> rows.maxBy { it.id }.id }.toSet()
+            stars.values.removeAll { it.serverId == serverId && it.targetType in activeTypes && it.id !in latest }
+        }
+
+        override suspend fun quarantineStarMutation(id: Long) {
+            stars[id]?.takeIf { it.targetType in activeTypes }?.let { stars[id] = it.copy(targetType = "REJECTED:${it.targetType}") }
+        }
+
+        private val activeTypes = StarTargetType.entries.map { it.name }.toSet()
+
         override suspend fun getPendingStarMutations(serverId: String, limit: Int): List<PendingStarMutationEntity> =
             stars.values
-                .filter { it.serverId == serverId }
+                .filter { it.serverId == serverId && it.targetType in activeTypes }
                 .sortedWith(compareBy<PendingStarMutationEntity> { it.createdAtEpochMs }.thenBy { it.id })
                 .take(limit)
 

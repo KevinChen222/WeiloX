@@ -248,4 +248,37 @@ class LyricsControlsAutoHideTest {
             assertTrue("end must be finite & >= start: $range", range.endInclusive.isFinite() && range.endInclusive >= range.start)
         }
     }
+
+    @Test
+    fun `resolveFloatingControlsAlpha maps fade shift monotonically and guards non finite values`() {
+        assertEquals(1f, LyricsControlsAutoHideMath.resolveFloatingControlsAlpha(0f), 1e-4f)
+        assertEquals(
+            0f,
+            LyricsControlsAutoHideMath.resolveFloatingControlsAlpha(
+                LyricsControlsAutoHideMath.CONTROLS_FADE_SHIFT_HIDDEN,
+            ),
+            1e-4f,
+        )
+        assertEquals(
+            0.5f,
+            LyricsControlsAutoHideMath.resolveFloatingControlsAlpha(
+                LyricsControlsAutoHideMath.CONTROLS_FADE_SHIFT_HIDDEN * 0.5f,
+            ),
+            1e-4f,
+        )
+
+        var prevAlpha = 1.1f
+        for (step in 0..60) {
+            val shift = step * 0.01f
+            val alpha = LyricsControlsAutoHideMath.resolveFloatingControlsAlpha(shift)
+            assertTrue("alpha must stay within [0, 1] at shift=$shift", alpha in 0f..1f)
+            assertTrue("alpha must decrease monotonically as shift increases", alpha <= prevAlpha + 1e-5f)
+            prevAlpha = alpha
+        }
+
+        assertEquals(1f, LyricsControlsAutoHideMath.resolveFloatingControlsAlpha(-0.5f), 1e-4f)
+        assertEquals(0f, LyricsControlsAutoHideMath.resolveFloatingControlsAlpha(2.0f), 1e-4f)
+        assertEquals(1f, LyricsControlsAutoHideMath.resolveFloatingControlsAlpha(Float.NaN), 1e-4f)
+        assertEquals(1f, LyricsControlsAutoHideMath.resolveFloatingControlsAlpha(Float.POSITIVE_INFINITY), 1e-4f)
+    }
 }

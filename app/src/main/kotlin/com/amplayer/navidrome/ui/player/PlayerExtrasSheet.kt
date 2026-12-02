@@ -41,6 +41,7 @@ import com.amplayer.navidrome.core.designsystem.components.AmHairlineDivider
 import com.amplayer.navidrome.core.designsystem.theme.AmShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.designsystem.theme.tabularNumbers
+import com.amplayer.navidrome.core.playback.PlaybackSettings
 import com.amplayer.navidrome.core.playback.dsp.EqPreset
 import com.amplayer.navidrome.core.playback.dsp.EqualizerState
 import com.amplayer.navidrome.core.playback.timer.SleepTimerMode
@@ -60,6 +61,8 @@ data class SleepTimerSource(
 
 private val SleepPresetsMin = listOf(15, 30, 45, 60)
 private val SpeedPresets = listOf(0.75f, 1.0f, 1.25f, 1.5f, 2.0f)
+private val CrossfadePresetsSec = listOf(1, 3, 5, 8, 12)
+private const val DEFAULT_ENABLED_CROSSFADE_SEC = 3
 private val AppleEqPresets = listOf(
     EqPreset.FLAT,
     EqPreset.BASS_BOOST,
@@ -70,8 +73,20 @@ private val AppleEqPresets = listOf(
 )
 
 /**
- * M6.6 ~ M6.8 Player Extras Toolbox Sheet (Sleep Timer, Speed & Pitch, 5-Band Equalizer &
- * System/Wavelet AudioEffect launcher).
+ * Resolves the next persisted crossfade duration when toggling the switch in [PlayerExtrasSheet].
+ */
+internal fun resolveToggledCrossfadeDurationSec(
+    enabled: Boolean,
+    lastEnabledDurationSec: Int,
+): Int = if (!enabled) {
+    0
+} else {
+    lastEnabledDurationSec.coerceIn(1, PlaybackSettings.MAX_CROSSFADE_DURATION_SEC)
+}
+
+/**
+ * M6.6 ~ M6.8 Player Extras Toolbox Sheet (Sleep Timer, Crossfade, Speed & Pitch, 5-Band Equalizer
+ * & System/Wavelet AudioEffect launcher).
  */
 @Composable
 internal fun PlayerExtrasSheet(
@@ -89,11 +104,25 @@ internal fun PlayerExtrasSheet(
     onSetEqBandLevel: (Int, Int) -> Unit,
     onCreateSystemEqIntent: () -> Intent,
     onDismiss: () -> Unit,
+    crossfadeDurationSec: Int = 0,
+    onUpdateCrossfadeDurationSec: (Int) -> Unit = {},
     sleepTimerSource: SleepTimerSource? = null,
 ) {
     val context = LocalContext.current
     val accentRed = AmTheme.colors.brandPrimary
     var customMinutes by remember { mutableIntStateOf(25) }
+    var lastEnabledCrossfadeSec by remember {
+        mutableIntStateOf(
+            if (crossfadeDurationSec > 0) {
+                crossfadeDurationSec.coerceIn(1, PlaybackSettings.MAX_CROSSFADE_DURATION_SEC)
+            } else {
+                DEFAULT_ENABLED_CROSSFADE_SEC
+            },
+        )
+    }
+    if (crossfadeDurationSec > 0) {
+        lastEnabledCrossfadeSec = crossfadeDurationSec.coerceIn(1, PlaybackSettings.MAX_CROSSFADE_DURATION_SEC)
+    }
     val liveSleepTimerState = sleepTimerSource?.sleepTimerFlow?.collectAsStateWithLifecycle()?.value
         ?: sleepTimerState
 
@@ -205,7 +234,101 @@ internal fun PlayerExtrasSheet(
 
                 AmHairlineDivider(color = Color(0x22FFFFFF))
 
-                // --- 2. Playback Speed & Pitch (M6.7) ---
+                // --- 2. Crossfade ---
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    val isCrossfadeEnabled = crossfadeDurationSec > 0
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "交叉淡入淡出",
+                                style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.SemiBold),
+                                color = Color.White,
+                            )
+                            Text(
+                                text = if (isCrossfadeEnabled) {
+                                    "切歌时重叠淡化 ${crossfadeDurationSec} 秒"
+                                } else {
+                                    "关闭"
+                                },
+                                fontSize = 11.sp,
+                                color = if (isCrossfadeEnabled) accentRed else Color(0x99FFFFFF),
+                                modifier = Modifier.testTag("crossfade_duration_label"),
+                            )
+                        }
+                        Switch(
+                            checked = isCrossfadeEnabled,
+                            onCheckedChange = { enabled ->
+                                onUpdateCrossfadeDurationSec(
+                                    resolveToggledCrossfadeDurationSec(
+                                        enabled = enabled,
+                                        lastEnabledDurationSec = lastEnabledCrossfadeSec,
+                                    ),
+                                )
+                            },
+                            colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = accentRed),
+                            modifier = Modifier.testTag("crossfade_enable_switch"),
+                        )
+                    }
+
+                    if (isCrossfadeEnabled) {
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            CrossfadePresetsSec.forEach { sec ->
+                                ExtrasPill(
+                                    label = "${sec}s",
+                                    selected = crossfadeDurationSec == sec,
+                                    testTag = "crossfade_preset_${sec}s",
+                                    onClick = { onUpdateCrossfadeDurationSec(sec) },
+                                )
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                text = "1s",
+                                style = AmTheme.typography.caption1.tabularNumbers,
+                                color = Color(0x99FFFFFF),
+                            )
+                            Slider(
+                                value = crossfadeDurationSec
+                                    .coerceIn(1, PlaybackSettings.MAX_CROSSFADE_DURATION_SEC)
+                                    .toFloat(),
+                                onValueChange = { raw ->
+                                    val sec = raw.roundToInt()
+                                        .coerceIn(1, PlaybackSettings.MAX_CROSSFADE_DURATION_SEC)
+                                    if (sec != crossfadeDurationSec) {
+                                        onUpdateCrossfadeDurationSec(sec)
+                                    }
+                                },
+                                valueRange = 1f..PlaybackSettings.MAX_CROSSFADE_DURATION_SEC.toFloat(),
+                                steps = PlaybackSettings.MAX_CROSSFADE_DURATION_SEC - 2,
+                                colors = SliderDefaults.colors(thumbColor = accentRed, activeTrackColor = accentRed),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("crossfade_duration_slider"),
+                            )
+                            Text(
+                                text = "${PlaybackSettings.MAX_CROSSFADE_DURATION_SEC}s",
+                                style = AmTheme.typography.caption1.tabularNumbers,
+                                color = Color(0x99FFFFFF),
+                            )
+                        }
+                    }
+                }
+
+                AmHairlineDivider(color = Color(0x22FFFFFF))
+
+                // --- 3. Playback Speed & Pitch (M6.7) ---
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),

@@ -13,12 +13,17 @@ import com.amplayer.navidrome.core.model.LyricsTrack
 import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.model.VoiceAgent
 import com.amplayer.navidrome.core.subsonic.SubsonicApiClient
+import com.amplayer.navidrome.core.subsonic.SubsonicApiException
 import com.amplayer.navidrome.core.subsonic.model.SubsonicLyricLine
 import com.amplayer.navidrome.core.subsonic.model.SubsonicStructuredLyrics
+import com.amplayer.navidrome.core.subsonic.network.SubsonicHttpStatusException
 import kotlin.math.abs
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 
 /**
  * Priority-10 lyrics provider backed by Navidrome / OpenSubsonic.
@@ -41,32 +46,50 @@ class OpenSubsonicLyricsProvider(
         options: LyricsFetchOptions,
     ): LyricsTrack? {
         if (song.serverId.isLocalFolderId) return null
-        val structuredList = runCatching {
+        var structuredFailure: Exception? = null
+        val structuredList = try {
             subsonicApiClient.getLyricsBySongId(serverId = song.serverId, songId = song.id)
-        }.getOrNull().orEmpty()
-
-        if (structuredList.isNotEmpty()) {
-            normalizeStructuredLyrics(song, structuredList)?.let { return it }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            // Older servers may reject the structured endpoint while still supporting getLyrics.
+            val endpointUnsupported = when (failure) {
+                is SubsonicHttpStatusException -> failure.statusCode == 404 || failure.statusCode == 501
+                is SubsonicApiException -> failure.code == SubsonicApiException.ERROR_NOT_FOUND ||
+                    failure.code == SubsonicApiException.ERROR_INCOMPATIBLE_CLIENT_PROTOCOL ||
+                    failure.code == SubsonicApiException.ERROR_INCOMPATIBLE_SERVER_PROTOCOL
+                else -> false
+            }
+            if (!endpointUnsupported) structuredFailure = failure
+            emptyList()
         }
+        normalizeStructuredLyrics(song, structuredList)?.let { return it }
 
-        val legacy = runCatching {
+        currentCoroutineContext().ensureActive()
+        val legacy = try {
             subsonicApiClient.getLyrics(
                 serverId = song.serverId,
                 artist = song.displayArtist,
                 title = song.title,
             )
-        }.getOrNull() ?: return null
-
-        return parserRegistry.parse(
-            rawText = legacy.value,
-            context = LyricsParseContext(
-                songId = song.id,
-                serverId = song.serverId,
-                source = LyricsSource.OPEN_SUBSONIC_LEGACY,
-                displayTitle = legacy.title ?: song.title,
-                displayArtist = legacy.artist ?: song.displayArtist,
-            ),
-        )
+        } catch (failure: SubsonicApiException) {
+            if (failure.code != SubsonicApiException.ERROR_NOT_FOUND) throw failure
+            null
+        }
+        val track = legacy?.let {
+            parserRegistry.parse(
+                rawText = it.value,
+                context = LyricsParseContext(
+                    songId = song.id,
+                    serverId = song.serverId,
+                    source = LyricsSource.OPEN_SUBSONIC_LEGACY,
+                    displayTitle = it.title ?: song.title,
+                    displayArtist = it.artist ?: song.displayArtist,
+                ),
+            )
+        }
+        if (track == null && structuredFailure != null) throw structuredFailure
+        return track
     }
 
     private val inlineElrcParser = ElrcLyricsParser()

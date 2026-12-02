@@ -1,5 +1,10 @@
 package com.amplayer.navidrome.core.playback.stream
 
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+
 /**
  * Planned strategy for executing a user seek request (M2.4).
  */
@@ -31,6 +36,22 @@ sealed interface TranscodeSeekPlan {
  */
 class TranscodeOffsetSeekController {
 
+    private var pendingSeek: Job? = null
+
+    internal fun cancelPendingSeek() {
+        pendingSeek?.cancel()
+        pendingSeek = null
+    }
+
+    internal fun scheduleRemoteSeek(scope: CoroutineScope, apply: () -> Unit) {
+        cancelPendingSeek()
+        pendingSeek = scope.launch {
+            delay(150L)
+            pendingSeek = null
+            apply()
+        }
+    }
+
     var activeQueueItemId: String? = null
         private set
 
@@ -39,6 +60,7 @@ class TranscodeOffsetSeekController {
 
     /** Resets base offset to zero whenever playback moves to another queue item. */
     fun onTrackChanged(queueItemId: String?) {
+        cancelPendingSeek()
         activeQueueItemId = queueItemId
         seekBaseOffsetMs = 0L
     }

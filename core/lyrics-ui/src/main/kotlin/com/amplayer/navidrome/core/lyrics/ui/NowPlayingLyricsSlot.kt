@@ -32,6 +32,10 @@ fun NowPlayingLyricsSlot(
     onLowerHalfTap: (() -> Unit)? = null,
     onUserVerticalPreScroll: ((availableY: Float) -> Unit)? = null,
     onActiveLineIndexChanged: ((Int) -> Unit)? = null,
+    showFloatingActionButtons: Boolean = !showInternalBottomControls,
+    floatingActionBottomPadding: Dp = LyricsFloatingActionMath.FLOATING_DEFAULT_BOTTOM_PADDING_DP.dp,
+    floatingActionHorizontalPadding: Dp = LyricsFloatingActionMath.FLOATING_HORIZONTAL_PADDING_DP.dp,
+    floatingControlsAlphaProvider: () -> Float = { 1f },
 ) {
     AppleMusicLyricsView(
         track = lyricsState.track,
@@ -58,6 +62,10 @@ fun NowPlayingLyricsSlot(
         onLowerHalfTap = onLowerHalfTap,
         onUserVerticalPreScroll = onUserVerticalPreScroll,
         onActiveLineIndexChanged = onActiveLineIndexChanged,
+        showFloatingActionButtons = showFloatingActionButtons,
+        floatingActionBottomPadding = floatingActionBottomPadding,
+        floatingActionHorizontalPadding = floatingActionHorizontalPadding,
+        floatingControlsAlphaProvider = floatingControlsAlphaProvider,
         modifier = modifier,
     )
 }

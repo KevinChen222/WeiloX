@@ -155,6 +155,18 @@ class AutoplayRadioControllerTest {
         assertEquals(listOf("RareGenre", null), requestedGenres)
     }
 
+    @Test
+    fun emptySeedCoolsDownWhileDifferentSeedCanFetch() = runTest {
+        val client = FakeSubsonicApiClient()
+        val radio = AutoplayRadioController(client)
+        val seed = snapshotWith(listOf(song("first")), 0)
+        repeat(3) { assertTrue(radio.fetchNextAutoplayTracks(seed).isEmpty()) }
+        assertEquals(1, client.similarCalls)
+        assertEquals(2, client.randomCalls)
+        radio.fetchNextAutoplayTracks(snapshotWith(listOf(song("second")), 0))
+        assertEquals(2, client.similarCalls)
+    }
+
     private class FakeSubsonicApiClient(
         private val similarHandler: (ServerId, String, Int) -> ImmutableList<Song> = { _, _, _ ->
             persistentListOf()

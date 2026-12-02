@@ -86,7 +86,6 @@ import com.amplayer.navidrome.core.model.PlaybackQueueItem
 import com.amplayer.navidrome.core.model.QueueSection
 import com.amplayer.navidrome.core.model.RepeatMode
 import com.amplayer.navidrome.core.model.Song
-import com.amplayer.navidrome.core.playback.PlaybackSettings
 import com.amplayer.navidrome.core.playback.PlaybackUiState
 import kotlin.math.abs
 import kotlinx.collections.immutable.ImmutableList
@@ -119,7 +118,7 @@ private sealed interface QueueDisplayEntry {
 
 /**
  * Embedded Up Next & History queue panel (`M4.8`):
- * - 4 high-contrast translucent pill toggles (`Shuffle / Repeat / ∞ Autoplay / Crossfade`).
+ * - 3 equal-width high-contrast translucent pill toggles (`Shuffle / Repeat / ∞ Autoplay`).
  * - Borderless `48dp` artwork track rows with iOS full-bleed press highlight, silky 120Hz
  *   finger-locked drag-to-reorder on the rightmost three-bar handle (unified across sections with
  *   synchronous optimistic reordering, edge auto-scrolling, and spring drop settle), tappable
@@ -128,14 +127,12 @@ private sealed interface QueueDisplayEntry {
 @Composable
 internal fun NowPlayingQueueView(
     playbackState: PlaybackUiState,
-    playbackSettings: PlaybackSettings,
     recentHistory: ImmutableList<Song>,
     showHistorySection: Boolean,
     onToggleHistory: () -> Unit,
     onToggleShuffle: () -> Unit,
     onCycleRepeatMode: () -> Unit,
     onToggleAutoplay: () -> Unit,
-    onToggleCrossfade: () -> Unit,
     onSkipToQueueIndex: (Int) -> Unit,
     onRemoveQueueItem: (String) -> Unit,
     onMoveQueueItem: (Int, Int) -> Unit,
@@ -340,20 +337,6 @@ internal fun NowPlayingQueueView(
                 onClick = {
                     haptics.tick()
                     onToggleAutoplay()
-                },
-                modifier = Modifier.weight(1f),
-            )
-            QueueModeTextGlassPill(
-                badge = if (playbackSettings.crossfadeDurationSec > 0) {
-                    "${playbackSettings.crossfadeDurationSec}s"
-                } else {
-                    "淡入"
-                },
-                active = playbackSettings.crossfadeDurationSec > 0,
-                testTag = "now_playing_crossfade_toggle",
-                onClick = {
-                    haptics.tick()
-                    onToggleCrossfade()
                 },
                 modifier = Modifier.weight(1f),
             )
@@ -1023,45 +1006,6 @@ private fun QueueModeGlassPill(
         Text(
             text = label,
             style = AmTheme.typography.caption1.copy(fontWeight = FontWeight.SemiBold),
-            color = contentTint,
-            maxLines = 1,
-        )
-    }
-}
-
-@Composable
-private fun QueueModeTextGlassPill(
-    badge: String,
-    active: Boolean,
-    testTag: String,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val contentTint by animateColorAsState(
-        targetValue = if (active) Color(0xFF16161B) else Color.White,
-        animationSpec = spring(dampingRatio = 0.85f, stiffness = 420f),
-        label = "queue_text_pill_fg",
-    )
-
-    LiquidGlassButton(
-        onClick = onClick,
-        shape = AmShapes.Pill,
-        style = if (active) LiquidGlassStyle.PROMINENT_LIGHT else LiquidGlassStyle.ON_ARTWORK,
-        tintColor = if (active) Color.White else Color.White.copy(alpha = 0.16f),
-        blurRadius = 5.dp,
-        refractionHeight = 10.dp,
-        refractionAmount = 20.dp,
-        allowVerticalScrollYield = false,
-        contentDescription = badge,
-        contentPadding = PaddingValues(horizontal = 8.dp),
-        minHeight = 42.dp,
-        modifier = modifier
-            .height(42.dp)
-            .testTag(testTag),
-    ) {
-        Text(
-            text = badge,
-            style = AmTheme.typography.caption1.tabularNumbers.copy(fontWeight = FontWeight.SemiBold),
             color = contentTint,
             maxLines = 1,
         )

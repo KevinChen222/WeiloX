@@ -67,17 +67,18 @@ private val SheetSectionDivider = Color.White.copy(alpha = 0.10f)
  * Compact translucent Liquid Glass floating panel triggered from the Lyrics page top-right
  * `•••` menu ("歌词控件").
  *
- * Houses display toggles (`翻译` / `音译`), live timing-offset fine-tuning (`-0.1s` / tap-to-reset /
- * `+0.1s`, keeping the sheet open so users observe live lyrics sync behind translucent glass), and
- * lyrics actions (`分享歌词` / `重新获取歌词`).
+ * Houses live timing-offset fine-tuning (`-0.1s` / tap-to-reset / `+0.1s`, keeping the sheet open
+ * so users observe live lyrics sync behind translucent glass) and lyrics actions (`分享歌词` /
+ * `重新获取歌词`). Translation and pronunciation toggles live directly on the lyrics viewport.
  */
+@Suppress("UNUSED_PARAMETER")
 @Composable
 fun LyricsControlsSheet(
     visible: Boolean,
     uiState: LyricsUiState,
     onDismiss: () -> Unit,
-    onToggleTranslation: () -> Unit,
-    onToggleRomanization: () -> Unit,
+    onToggleTranslation: () -> Unit = {},
+    onToggleRomanization: () -> Unit = {},
     onAdjustOffsetMs: (Long) -> Unit,
     onResetOffsetMs: () -> Unit,
     onShareLyrics: () -> Unit,
@@ -88,8 +89,6 @@ fun LyricsControlsSheet(
     val track = uiState.track
     val hasTrack = track != null && !track.isEmpty
     val isSynced = track?.isSynced == true
-    val hasTranslation = track?.hasTranslation == true
-    val hasRomanization = track?.hasRomanization == true
 
     AnimatedVisibility(
         visible = visible,
@@ -187,42 +186,8 @@ fun LyricsControlsSheet(
                         }
                     }
 
-                    // Section 1: 显示 (翻译 / 音译)
-                    Column(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        SheetSectionTitle(title = "显示")
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            SheetDisplayTogglePill(
-                                label = "翻译",
-                                available = hasTranslation,
-                                active = uiState.showTranslation && hasTranslation,
-                                enabled = hasTranslation || uiState.showTranslation,
-                                testTag = "lyrics_toggle_translation",
-                                backdrop = liquidBackdrop,
-                                onClick = onToggleTranslation,
-                                modifier = Modifier.weight(1f),
-                            )
-                            SheetDisplayTogglePill(
-                                label = "音译",
-                                available = hasRomanization,
-                                active = uiState.showRomanization && hasRomanization,
-                                enabled = hasRomanization || uiState.showRomanization,
-                                testTag = "lyrics_toggle_romanization",
-                                backdrop = liquidBackdrop,
-                                onClick = onToggleRomanization,
-                                modifier = Modifier.weight(1f),
-                            )
-                        }
-                    }
-
-                    // Section 2: 时间偏移 (only when synced track is present)
+                    // Section 1: 时间偏移 (only when synced track is present)
                     if (isSynced) {
-                        SheetDivider()
                         Column(
                             modifier = Modifier.fillMaxWidth(),
                             verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -249,11 +214,10 @@ fun LyricsControlsSheet(
                                 onResetOffsetMs = onResetOffsetMs,
                             )
                         }
+                        SheetDivider()
                     }
 
-                    SheetDivider()
-
-                    // Section 3: 歌词操作 (分享歌词 / 重新获取歌词)
+                    // Section 2: 歌词操作 (分享歌词 / 重新获取歌词)
                     Column(
                         modifier = Modifier.fillMaxWidth(),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -304,56 +268,6 @@ private fun SheetDivider() {
             .height(0.5.dp)
             .background(SheetSectionDivider),
     )
-}
-
-@Composable
-private fun SheetDisplayTogglePill(
-    label: String,
-    available: Boolean,
-    active: Boolean,
-    enabled: Boolean,
-    testTag: String,
-    backdrop: LiquidBackdrop?,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val targetTextColor = when {
-        active -> SheetActiveInk
-        enabled -> Color.White.copy(alpha = 0.92f)
-        else -> Color.White.copy(alpha = 0.36f)
-    }
-    val textColor by animateColorAsState(
-        targetValue = targetTextColor,
-        animationSpec = spring(dampingRatio = 0.85f, stiffness = 420f),
-        label = "lyrics_sheet_toggle_fg",
-    )
-
-    LiquidGlassButton(
-        onClick = onClick,
-        enabled = enabled,
-        shape = AmShapes.Pill,
-        style = if (active) LiquidGlassStyle.PROMINENT_LIGHT else LiquidGlassStyle.ON_ARTWORK,
-        tintColor = if (active) Color.White else Color.White.copy(alpha = if (enabled) 0.16f else 0.08f),
-        backdrop = backdrop,
-        blurRadius = 5.dp,
-        refractionHeight = 7.dp,
-        refractionAmount = 14.dp,
-        allowVerticalScrollYield = false,
-        contentDescription = if (available) "切换$label" else "${label}不可用",
-        contentPadding = PaddingValues(horizontal = 12.dp),
-        minHeight = 36.dp,
-        modifier = modifier
-            .height(36.dp)
-            .testTag(testTag),
-    ) {
-        Text(
-            text = label,
-            color = textColor,
-            fontSize = 13.sp,
-            fontWeight = FontWeight.SemiBold,
-            maxLines = 1,
-        )
-    }
 }
 
 @Composable

@@ -118,6 +118,17 @@ object LyricsControlsAutoHideMath {
         val rangeEnd = (end + travel - safeTranslationY).coerceAtLeast(rangeStart)
         return rangeStart..rangeEnd
     }
+
+    /**
+     * Maps the Lyrics bottom-controls fade shift (`0f` = controls shown, [CONTROLS_FADE_SHIFT_HIDDEN]
+     * = controls hidden) to a `[0f, 1f]` alpha for floating lyrics overlay buttons so they fade
+     * in lockstep with [appleMusicLyricsControlsFadeSpring] at 120Hz without extra animation state.
+     */
+    fun resolveFloatingControlsAlpha(shift: Float): Float {
+        if (!shift.isFinite()) return 1f
+        val hiddenFraction = (shift / CONTROLS_FADE_SHIFT_HIDDEN).coerceIn(0f, 1f)
+        return (1f - hiddenFraction).coerceIn(0f, 1f)
+    }
 }
 
 /**

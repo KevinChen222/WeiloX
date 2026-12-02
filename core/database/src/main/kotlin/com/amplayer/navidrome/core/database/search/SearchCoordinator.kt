@@ -2,6 +2,8 @@ package com.amplayer.navidrome.core.database.search
 
 import com.amplayer.navidrome.core.database.SearchSource
 import com.amplayer.navidrome.core.database.SearchUiResult
+import com.amplayer.navidrome.core.database.repository.FreshRequestCache
+import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.subsonic.model.SearchResults
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -12,7 +14,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Coordinates debounced reactive search with automatic cancellation of stale queries
@@ -21,7 +23,15 @@ import kotlinx.coroutines.withTimeout
 internal class SearchCoordinator(
     private val debounceMs: Long = DEFAULT_DEBOUNCE_MS,
     private val onlineTimeoutMs: Long = DEFAULT_ONLINE_TIMEOUT_MS,
+    ttlMs: Long = 60_000L,
+    clockMs: () -> Long = { System.nanoTime() / 1_000_000L },
 ) {
+    data class Scope(val serverId: ServerId, val musicFolderId: String?)
+    private data class Key(val scope: Scope?, val query: String)
+    private class PersistFailure(val results: SearchResults, cause: Exception) : Exception(cause)
+    private val onlineResultsCache = FreshRequestCache<Key, SearchResults>(ttlMs, clockMs = clockMs)
+
+    fun invalidate(serverId: ServerId) = onlineResultsCache.invalidate { it.scope?.serverId == serverId }
 
     @OptIn(FlowPreview::class, ExperimentalCoroutinesApi::class)
     fun search(
@@ -30,6 +40,7 @@ internal class SearchCoordinator(
         onlineSearch: suspend (query: String) -> SearchResults,
         offlineSearch: suspend (query: String) -> SearchResults,
         onOnlineResultsPersisted: suspend (SearchResults) -> Unit = {},
+        scope: Scope? = null,
     ): Flow<SearchUiResult> = queryFlow
         .map { it.trim() }
         .debounce(debounceMs)
@@ -70,6 +81,16 @@ internal class SearchCoordinator(
                     return@flow
                 }
 
+                val key = Key(scope, normalizedQuery)
+                fun onlineResult(results: SearchResults) = SearchUiResult(
+                    query = normalizedQuery,
+                    results = results,
+                    source = SearchSource.ONLINE_SUBSONIC,
+                )
+                onlineResultsCache.peek(key)?.let { cached ->
+                    emit(onlineResult(cached))
+                    return@flow
+                }
                 emit(
                     SearchUiResult(
                         query = normalizedQuery,
@@ -80,34 +101,28 @@ internal class SearchCoordinator(
                 )
 
                 val onlineAttempt = try {
-                    val results = withTimeout(onlineTimeoutMs) {
-                        onlineSearch(normalizedQuery)
-                    }
-                    Result.success(results)
-                } catch (ce: CancellationException) {
-                    // TimeoutCancellationException is a subclass of CancellationException;
-                    // treat timeout as a recoverable fallback while rethrowing true cancellation.
-                    if (ce is kotlinx.coroutines.TimeoutCancellationException) {
-                        Result.failure(ce)
-                    } else {
-                        throw ce
-                    }
-                } catch (t: Throwable) {
-                    Result.failure(t)
+                    Result.success(onlineResultsCache.load(key) {
+                        val results = withTimeoutOrNull(onlineTimeoutMs) { onlineSearch(normalizedQuery) }
+                            ?: error("Online search timed out")
+                        try {
+                            onOnlineResultsPersisted(results)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            throw PersistFailure(results, e)
+                        }
+                        results
+                    })
+                } catch (e: PersistFailure) {
+                    Result.success(e.results)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Result.failure(e)
                 }
 
                 if (onlineAttempt.isSuccess) {
-                    val onlineResults = onlineAttempt.getOrThrow()
-                    runCatching { onOnlineResultsPersisted(onlineResults) }
-                    emit(
-                        SearchUiResult(
-                            query = normalizedQuery,
-                            results = onlineResults,
-                            source = SearchSource.ONLINE_SUBSONIC,
-                            isLoading = false,
-                            errorMessage = null,
-                        ),
-                    )
+                    emit(onlineResult(onlineAttempt.getOrThrow()))
                 } else {
                     val failure = onlineAttempt.exceptionOrNull()
                     val offlineResults = offlineSearch(normalizedQuery)

@@ -3,15 +3,18 @@ package com.amplayer.navidrome.core.designsystem.components
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -20,7 +23,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -29,6 +32,8 @@ import androidx.compose.ui.graphics.drawOutline
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -49,15 +54,18 @@ import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 
 /**
- * Full-screen MeiloX-calibrated Now Playing hero artwork:
+ * Full-screen WeiloX Now Playing hero artwork:
+ * - **Natural aspect ratio**: measures each cover's intrinsic dimensions and fits the rounded
+ *   G2 frame, hairline border, and diffuse ambient shadow strictly to the original aspect ratio
+ *   inside the available bounding box without stretching or forced cropping.
  * - **Playing**: expands to `scale = 1.0f` via a resonant spring (`ζ = 0.65, k = 150` by default,
  *   or live Motion Lab overrides) with a soft colored diffuse ambient shadow offset `+18dp` below.
- * - **Paused**: retracts gracefully to `scale = 0.78f` via a `480ms` cubic-out curve while the
+ * - **Paused**: retracts gracefully to `scale = 0.78f` via a `560ms` cubic-out curve while the
  *   ambient shadow softens and recedes.
  * - **Zero-flash track switch**: uses a dual-slot retained underlay with Coil `THUMBNAIL_240`
  *   `placeholderMemoryCacheKey` + `crossfade(0)` so the previous song's cover stays visible
- *   underneath until the incoming cover is ready, then smoothly crossfades in over `360ms` with a
- *   gentle `0.95f -> 1.0f` scale bloom — eliminating blank/grey/white flashes between tracks.
+ *   underneath until the incoming cover is ready, then smoothly crossfades in over `420ms` with a
+ *   gentle `0.95f -> 1.0f` scale bloom.
  */
 @Composable
 fun AmNowPlayingArtwork(
@@ -70,6 +78,7 @@ fun AmNowPlayingArtwork(
     cornerRadius: Dp = 12.dp,
     expandProgress: () -> Float = { 1f },
     artworkFrameAlpha: (() -> Float)? = null,
+    onArtworkFramePositioned: ((LayoutCoordinates) -> Unit)? = null,
     placeholderContent: (@Composable () -> Unit)? = null,
 ) {
     val context = LocalContext.current
@@ -115,10 +124,14 @@ fun AmNowPlayingArtwork(
     // Two-slot retained ping-pong cover crossfade:
     // - The settled slot stays painted underneath at full opacity while the incoming slot loads.
     // - Once the incoming slot reports Success (instant when pre-warmed) or Error, it smoothly
-    //   crossfades in over 360ms and becomes the new settled slot without tearing down its Painter.
+    //   crossfades in over 420ms and becomes the new settled slot without tearing down its Painter.
     var activeSlot by remember { mutableIntStateOf(0) }
     var slot0Request by remember { mutableStateOf(coverRequest) }
     var slot1Request by remember { mutableStateOf<SubsonicCoverRequest?>(null) }
+    var slot0AspectRatio by remember {
+        mutableFloatStateOf(resolveCachedAspectRatio(context, coverRequest) ?: 1f)
+    }
+    var slot1AspectRatio by remember { mutableFloatStateOf(1f) }
     var transitioningToSlot by remember { mutableStateOf<Int?>(null) }
     var incomingReady by remember { mutableStateOf(false) }
     var transitionEpoch by remember { mutableIntStateOf(0) }
@@ -131,6 +144,7 @@ fun AmNowPlayingArtwork(
         }
         val targetSlot = 1 - activeSlot
         val currentSettled = if (activeSlot == 0) slot0Request else slot1Request
+        val currentAspect = if (activeSlot == 0) slot0AspectRatio else slot1AspectRatio
         if (coverRequest == currentSettled && transitioningToSlot != null) {
             // Reversed back to the already-settled cover mid-transition: fade incoming back out smoothly
             val reverseMs = (COVER_CROSSFADE_DURATION_MS * incomingProgress.value.coerceIn(0f, 1f) /
@@ -144,20 +158,26 @@ fun AmNowPlayingArtwork(
         }
         if (currentSettled == null || coverRequest == null) {
             // Initial mount or clearing cover: switch immediately into the active slot
+            val nextAspect = if (coverRequest == null) 1f else resolveCachedAspectRatio(context, coverRequest) ?: 1f
             if (activeSlot == 0) {
                 slot0Request = coverRequest
+                slot0AspectRatio = nextAspect
             } else {
                 slot1Request = coverRequest
+                slot1AspectRatio = nextAspect
             }
             transitioningToSlot = null
             incomingReady = false
             incomingProgress.snapTo(1f)
             return@LaunchedEffect
         }
+        val prewarmedAspect = resolveCachedAspectRatio(context, coverRequest) ?: currentAspect
         if (targetSlot == 0) {
             slot0Request = coverRequest
+            slot0AspectRatio = prewarmedAspect
         } else {
             slot1Request = coverRequest
+            slot1AspectRatio = prewarmedAspect
         }
         incomingReady = false
         incomingProgress.snapTo(0f)
@@ -180,6 +200,23 @@ fun AmNowPlayingArtwork(
         incomingReady = false
     }
 
+    val targetAspectRatio = when {
+        transitioningToSlot == 0 && incomingReady -> slot0AspectRatio
+        transitioningToSlot == 1 && incomingReady -> slot1AspectRatio
+        activeSlot == 0 -> slot0AspectRatio
+        else -> slot1AspectRatio
+    }
+    val animatedAspectRatio by animateFloatAsState(
+        targetValue = targetAspectRatio,
+        animationSpec = tween(
+            durationMillis = (COVER_CROSSFADE_DURATION_MS / motion.slowMotionFactor.coerceIn(0.2f, 2f))
+                .roundToInt()
+                .coerceAtLeast(120),
+            easing = FastOutSlowInEasing,
+        ),
+        label = "np_artwork_aspect",
+    )
+
     val shadowColorStops = remember(shadowColor) {
         arrayOf(
             0.00f to shadowColor.copy(alpha = 0.78f),
@@ -192,16 +229,25 @@ fun AmNowPlayingArtwork(
 
     val borderColor = Color.White.copy(alpha = 0.10f)
 
-    Box(
-        modifier = modifier.aspectRatio(1f),
+    BoxWithConstraints(
+        modifier = modifier,
         contentAlignment = Alignment.Center,
     ) {
+        val safeMaxHeight = if (maxHeight == Dp.Infinity) maxWidth else maxHeight
+        val fitted = computeFittedArtworkSize(
+            maxWidth = maxWidth.value,
+            maxHeight = safeMaxHeight.value,
+            aspectRatio = animatedAspectRatio,
+        )
+        val fittedWidth = fitted.width.dp
+        val fittedHeight = fitted.height.dp
+
         // Zero-realtime-blur colored diffuse ambient shadow synchronized with breathScale;
         // ramps smoothly across expand [0.45f..0.95f] so it is already settled before the
         // p = 0.990f artwork handoff, preventing any expand-completion halo ring flash.
         Box(
             modifier = Modifier
-                .fillMaxSize()
+                .size(width = fittedWidth, height = fittedHeight)
                 .graphicsLayer {
                     val b = ((breathScale.value - PAUSED_SCALE) / (PLAYING_SCALE - PAUSED_SCALE))
                         .coerceIn(0f, 1.15f)
@@ -229,77 +275,99 @@ fun AmNowPlayingArtwork(
                 },
         )
 
-        // Clipped artwork frame owning breathScale, continuous G2 corners, handoff alpha, and
-        // matching 0.5dp inner hairline border (1dp stroke centered on clipped outline).
+        // Untransformed fitted frame wrapper reports steady-state visual cover bounds for morphs,
+        // while the inner frame owns breathScale, G2 corners, handoff alpha, and cached hairline.
         Box(
             modifier = Modifier
-                .fillMaxSize()
-                .graphicsLayer {
-                    val s = breathScale.value
-                    scaleX = s
-                    scaleY = s
-                    alpha = artworkFrameAlpha?.invoke()?.coerceIn(0f, 1f) ?: 1f
-                }
-                .clip(shape)
-                .background(placeholderColor, shape)
-                .drawWithContent {
-                    drawContent()
-                    val outline = shape.createOutline(size, layoutDirection, this)
-                    drawOutline(
-                        outline = outline,
-                        color = borderColor,
-                        style = Stroke(width = 1.dp.toPx()),
-                    )
-                },
+                .size(width = fittedWidth, height = fittedHeight)
+                .then(
+                    if (onArtworkFramePositioned != null) {
+                        Modifier.onGloballyPositioned(onArtworkFramePositioned)
+                    } else {
+                        Modifier
+                    },
+                ),
             contentAlignment = Alignment.Center,
         ) {
-            if (placeholderContent != null) {
-                placeholderContent()
-            }
-
-            // Render Slot 0 and Slot 1 at fixed call sites with zIndex ordering so promoting
-            // activeSlot = targetSlot NEVER tears down or recreates the active AsyncImage Painter.
-            val slot0Visible = activeSlot == 0 || transitioningToSlot == 0
-            val slot1Visible = activeSlot == 1 || transitioningToSlot == 1
-
-            if (slot0Visible) {
-                val isSlot0Incoming = transitioningToSlot == 0
-                ArtworkCrossfadeSlot(
-                    coverRequest = slot0Request,
-                    contentDescription = if (!isSlot0Incoming) contentDescription else null,
-                    isIncoming = isSlot0Incoming,
-                    progressProvider = if (isSlot0Incoming) {
-                        { incomingProgress.value }
-                    } else {
-                        { 1f }
-                    },
-                    onReady = {
-                        if (transitioningToSlot == 0) {
-                            incomingReady = true
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        val s = breathScale.value
+                        scaleX = s
+                        scaleY = s
+                        alpha = artworkFrameAlpha?.invoke()?.coerceIn(0f, 1f) ?: 1f
+                    }
+                    .clip(shape)
+                    .background(placeholderColor, shape)
+                    .drawWithCache {
+                        val outline = shape.createOutline(size, layoutDirection, this)
+                        val stroke = Stroke(width = 1.dp.toPx())
+                        onDrawWithContent {
+                            drawContent()
+                            drawOutline(
+                                outline = outline,
+                                color = borderColor,
+                                style = stroke,
+                            )
                         }
                     },
-                    modifier = Modifier.zIndex(if (isSlot0Incoming) 1f else 0f),
-                )
-            }
+                contentAlignment = Alignment.Center,
+            ) {
+                if (placeholderContent != null) {
+                    placeholderContent()
+                }
 
-            if (slot1Visible) {
-                val isSlot1Incoming = transitioningToSlot == 1
-                ArtworkCrossfadeSlot(
-                    coverRequest = slot1Request,
-                    contentDescription = if (!isSlot1Incoming) contentDescription else null,
-                    isIncoming = isSlot1Incoming,
-                    progressProvider = if (isSlot1Incoming) {
-                        { incomingProgress.value }
-                    } else {
-                        { 1f }
-                    },
-                    onReady = {
-                        if (transitioningToSlot == 1) {
-                            incomingReady = true
-                        }
-                    },
-                    modifier = Modifier.zIndex(if (isSlot1Incoming) 1f else 0f),
-                )
+                // Render Slot 0 and Slot 1 at fixed call sites with zIndex ordering so promoting
+                // activeSlot = targetSlot NEVER tears down or recreates the active AsyncImage Painter.
+                val slot0Visible = activeSlot == 0 || transitioningToSlot == 0
+                val slot1Visible = activeSlot == 1 || transitioningToSlot == 1
+
+                if (slot0Visible) {
+                    val isSlot0Incoming = transitioningToSlot == 0
+                    ArtworkCrossfadeSlot(
+                        coverRequest = slot0Request,
+                        contentDescription = if (!isSlot0Incoming) contentDescription else null,
+                        isIncoming = isSlot0Incoming,
+                        progressProvider = if (isSlot0Incoming) {
+                            { incomingProgress.value }
+                        } else {
+                            { 1f }
+                        },
+                        onAspectRatioResolved = { ratio ->
+                            slot0AspectRatio = ratio
+                        },
+                        onReady = {
+                            if (transitioningToSlot == 0) {
+                                incomingReady = true
+                            }
+                        },
+                        modifier = Modifier.zIndex(if (isSlot0Incoming) 1f else 0f),
+                    )
+                }
+
+                if (slot1Visible) {
+                    val isSlot1Incoming = transitioningToSlot == 1
+                    ArtworkCrossfadeSlot(
+                        coverRequest = slot1Request,
+                        contentDescription = if (!isSlot1Incoming) contentDescription else null,
+                        isIncoming = isSlot1Incoming,
+                        progressProvider = if (isSlot1Incoming) {
+                            { incomingProgress.value }
+                        } else {
+                            { 1f }
+                        },
+                        onAspectRatioResolved = { ratio ->
+                            slot1AspectRatio = ratio
+                        },
+                        onReady = {
+                            if (transitioningToSlot == 1) {
+                                incomingReady = true
+                            }
+                        },
+                        modifier = Modifier.zIndex(if (isSlot1Incoming) 1f else 0f),
+                    )
+                }
             }
         }
     }
@@ -311,6 +379,7 @@ private fun ArtworkCrossfadeSlot(
     contentDescription: String?,
     isIncoming: Boolean,
     progressProvider: () -> Float,
+    onAspectRatioResolved: (Float) -> Unit,
     onReady: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -318,6 +387,7 @@ private fun ArtworkCrossfadeSlot(
     val context = LocalContext.current
     var retryAttempt by remember(coverRequest) { mutableIntStateOf(0) }
     var pendingRetry by remember(coverRequest) { mutableStateOf(false) }
+    var primaryLoaded by remember(coverRequest) { mutableStateOf(false) }
 
     LaunchedEffect(coverRequest, pendingRetry, retryAttempt) {
         if (!pendingRetry) return@LaunchedEffect
@@ -358,15 +428,25 @@ private fun ArtworkCrossfadeSlot(
                     scaleY = 1f
                 }
             },
+        contentAlignment = Alignment.Center,
     ) {
         // Persistent THUMBNAIL_240 underlay ensures the cover never drops to a solid blank gray
-        // placeholder if DETAIL_640 is still decoding or hits a transient network/cache error.
-        if (thumbRequest != null) {
+        // placeholder while DETAIL_640 is decoding, and unmounts once primary succeeds to avoid
+        // any aspect mismatch or extra GPU overdraw.
+        if (thumbRequest != null && !primaryLoaded) {
             AsyncImage(
                 model = thumbRequest,
                 contentDescription = null,
-                contentScale = ContentScale.Crop,
-                onSuccess = { onReady() },
+                contentScale = ContentScale.Fit,
+                onSuccess = { state ->
+                    if (!primaryLoaded) {
+                        resolveNaturalArtworkAspectRatio(
+                            widthPx = state.result.image.width,
+                            heightPx = state.result.image.height,
+                        )?.let(onAspectRatioResolved)
+                    }
+                    onReady()
+                },
                 modifier = Modifier.fillMaxSize(),
             )
         }
@@ -375,9 +455,14 @@ private fun ArtworkCrossfadeSlot(
             AsyncImage(
                 model = primaryRequest,
                 contentDescription = contentDescription,
-                contentScale = ContentScale.Crop,
-                onSuccess = {
+                contentScale = ContentScale.Fit,
+                onSuccess = { state ->
                     pendingRetry = false
+                    primaryLoaded = true
+                    resolveNaturalArtworkAspectRatio(
+                        widthPx = state.result.image.width,
+                        heightPx = state.result.image.height,
+                    )?.let(onAspectRatioResolved)
                     onReady()
                 },
                 onError = {
@@ -391,6 +476,25 @@ private fun ArtworkCrossfadeSlot(
             )
         }
     }
+}
+
+private fun resolveCachedAspectRatio(
+    context: android.content.Context,
+    coverRequest: SubsonicCoverRequest?,
+): Float? {
+    if (coverRequest == null) return null
+    val memCache = runCatching { SingletonImageLoader.get(context).memoryCache }.getOrNull() ?: return null
+    val candidateKeys = listOf(
+        coverRequest.stableCacheKey,
+        SubsonicCoverRequest(coverRequest.serverId, coverRequest.coverArtId, CoverArtTier.GRID_400).stableCacheKey,
+        SubsonicCoverRequest(coverRequest.serverId, coverRequest.coverArtId, CoverArtTier.THUMBNAIL_240).stableCacheKey,
+    )
+    for (key in candidateKeys) {
+        val image = memCache[MemoryCache.Key(key)]?.image ?: continue
+        val ratio = resolveNaturalArtworkAspectRatio(image.width, image.height)
+        if (ratio != null) return ratio
+    }
+    return null
 }
 
 private fun SubsonicCoverRequest.toZeroFlashCoilRequest(context: android.content.Context): ImageRequest {
@@ -416,6 +520,42 @@ private fun SubsonicCoverRequest.toZeroFlashCoilRequest(context: android.content
         .build()
 }
 
+internal data class FittedArtworkSize(
+    val width: Float,
+    val height: Float,
+)
+
+internal fun resolveNaturalArtworkAspectRatio(
+    widthPx: Int,
+    heightPx: Int,
+): Float? {
+    if (widthPx <= 0 || heightPx <= 0) return null
+    val raw = widthPx.toFloat() / heightPx.toFloat()
+    if (!raw.isFinite() || raw <= 0f) return null
+    return raw.coerceIn(MIN_ARTWORK_ASPECT_RATIO, MAX_ARTWORK_ASPECT_RATIO)
+}
+
+internal fun computeFittedArtworkSize(
+    maxWidth: Float,
+    maxHeight: Float,
+    aspectRatio: Float,
+): FittedArtworkSize {
+    if (!maxWidth.isFinite() || !maxHeight.isFinite() || maxWidth <= 0f || maxHeight <= 0f) {
+        return FittedArtworkSize(width = 0f, height = 0f)
+    }
+    val safeAspect = if (aspectRatio.isFinite() && aspectRatio > 0f) {
+        aspectRatio.coerceIn(MIN_ARTWORK_ASPECT_RATIO, MAX_ARTWORK_ASPECT_RATIO)
+    } else {
+        1f
+    }
+    val containerAspect = maxWidth / maxHeight
+    return if (safeAspect >= containerAspect) {
+        FittedArtworkSize(width = maxWidth, height = maxWidth / safeAspect)
+    } else {
+        FittedArtworkSize(width = maxHeight * safeAspect, height = maxHeight)
+    }
+}
+
 /**
  * Smoothly ramps the ambient artwork shadow across sheet expansion (`0.45f -> 0.95f`) using C1
  * smoothstep and caps peak playing opacity at `0.42f` so the halo settles well before the
@@ -431,6 +571,8 @@ internal fun computeAmbientShadowAlpha(
     return lerp(AMBIENT_SHADOW_PAUSED_ALPHA, AMBIENT_SHADOW_PLAYING_ALPHA, b) * smoothRamp
 }
 
+private const val MIN_ARTWORK_ASPECT_RATIO: Float = 0.25f
+private const val MAX_ARTWORK_ASPECT_RATIO: Float = 4.0f
 private const val PLAYING_SCALE: Float = 1.0f
 private const val PAUSED_SCALE: Float = 0.78f
 private const val AMBIENT_SHADOW_PAUSED_ALPHA: Float = 0.14f

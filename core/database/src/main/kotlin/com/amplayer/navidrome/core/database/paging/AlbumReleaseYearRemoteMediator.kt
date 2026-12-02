@@ -19,7 +19,7 @@ import kotlinx.coroutines.CancellationException
  * Paging 3 [RemoteMediator] that populates the local Room `albums` table for online servers when
  * browsing Library Albums sorted by release year.
  *
- * Fetches large, order-stable pages (`alphabeticalByName`, up to 500 per request) and upserts only
+ * Fetches order-stable name pages and upserts only
  * into `albums` / `album_artist_cross_ref` without modifying `album_list_entries`, allowing Room's
  * release-year SQL query to order the catalog consistently with offline & local libraries.
  */
@@ -79,17 +79,18 @@ class AlbumReleaseYearRemoteMediator(
             }
         }
 
+        val requestedSize = releaseYearRequestSize(offset, pageSize)
         return try {
             val remoteAlbums = apiClient.getAlbumList2(
                 serverId = serverId,
                 type = AlbumListType.ALPHABETICAL_BY_NAME,
-                size = pageSize,
+                size = requestedSize,
                 offset = offset,
                 musicFolderId = musicFolderId,
             )
 
             val uniqueAlbums = remoteAlbums.distinctBy { it.id }
-            val endOfPaginationReached = remoteAlbums.size < pageSize
+            val endOfPaginationReached = remoteAlbums.size < requestedSize
             val nextOffset = if (endOfPaginationReached) null else offset + remoteAlbums.size
 
             val normalizedAlbums = if (musicFolderId != null) {
@@ -134,6 +135,9 @@ class AlbumReleaseYearRemoteMediator(
 
     companion object {
         const val RELEASE_YEAR_SYNC_KEY: String = "RELEASE_YEAR_SYNC"
-        const val DEFAULT_SYNC_PAGE_SIZE: Int = 500
+        const val DEFAULT_SYNC_PAGE_SIZE: Int = 100
     }
 }
+
+internal fun releaseYearRequestSize(offset: Int, pageSize: Int): Int =
+    if (offset == 0) minOf(AlbumRemoteMediator.DEFAULT_PAGE_SIZE, pageSize) else pageSize

@@ -10,11 +10,13 @@ import com.amplayer.navidrome.core.model.Playlist
 import com.amplayer.navidrome.core.model.ServerConfig
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
+import com.amplayer.navidrome.core.subsonic.PlaylistAppendSnapshot
 import com.amplayer.navidrome.core.subsonic.PlaylistPrivacyException
 import com.amplayer.navidrome.core.subsonic.PrivatePlaylistCreationUnsupportedException
 import com.amplayer.navidrome.core.subsonic.ServerRepository
 import com.amplayer.navidrome.core.subsonic.SubsonicApiClient
 import com.amplayer.navidrome.core.subsonic.SubsonicApiException
+import com.amplayer.navidrome.core.subsonic.missingWritablePlaylistSongs
 import com.amplayer.navidrome.core.subsonic.supportsPrivatePlaylistCreation
 import com.amplayer.navidrome.core.subsonic.writeRestriction
 import com.amplayer.navidrome.core.subsonic.dto.SubsonicLyricsMapper
@@ -294,6 +296,40 @@ internal class DefaultSubsonicApiClient(
             endpointParams = listOf("playlistId" to playlistId) + changes,
             singleAttemptBaseUrl = baseUrl,
         )
+    }
+
+    override suspend fun appendMissingPlaylistSongs(
+        serverId: ServerId,
+        playlistId: String,
+        songIds: List<String>,
+    ): PlaylistAppendSnapshot {
+        require(playlistId.isNotBlank() && songIds.all { it.isNotBlank() })
+        val (server, secret) = requireServerAndSecret(serverId)
+        val baseUrl = httpExecutor.preferredBaseUrl(server)
+        val username = resolvePlaylistUsername(server, secret, baseUrl)
+            ?: throw SubsonicApiException(SubsonicApiException.ERROR_NOT_AUTHORIZED, "Could not verify the playlist account")
+        val dto = httpExecutor.executeAuthenticated(
+            server = server,
+            secret = secret,
+            endpoint = "getPlaylist",
+            endpointParams = listOf("id" to playlistId),
+            singleAttemptBaseUrl = baseUrl,
+        ).playlist ?: error("Subsonic getPlaylist response missing 'playlist' payload")
+        val current = SubsonicMappers.toPlaylistWithSongs(dto, serverId)
+        val missing = current.missingWritablePlaylistSongs(serverId, playlistId, username, songIds)
+        if (missing.isNotEmpty()) {
+            check(requireServer(serverId) == server && requireSecret(serverId) == secret) {
+                "Playlist credentials changed during the update"
+            }
+            httpExecutor.executeAuthenticated(
+                server = server,
+                secret = secret,
+                endpoint = "updatePlaylist",
+                endpointParams = listOf("playlistId" to playlistId) + missing.map { "songIdToAdd" to it },
+                singleAttemptBaseUrl = baseUrl,
+            )
+        }
+        return PlaylistAppendSnapshot(current, missing)
     }
 
     override suspend fun getGenres(serverId: ServerId): ImmutableList<Genre> {

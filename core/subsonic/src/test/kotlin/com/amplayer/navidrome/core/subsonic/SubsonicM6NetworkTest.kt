@@ -26,6 +26,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
@@ -384,7 +385,7 @@ class SubsonicM6NetworkTest {
             streamingClient.writeTimeoutMillis.toLong(),
         )
         assertSame(sharedClient.connectionPool, streamingClient.connectionPool)
-        assertSame(sharedClient.dispatcher, streamingClient.dispatcher)
+        assertNotSame(sharedClient.dispatcher, streamingClient.dispatcher)
         assertSame(sharedClient.sslSocketFactory, streamingClient.sslSocketFactory)
         assertSame(sharedClient.hostnameVerifier, streamingClient.hostnameVerifier)
         assertEquals(sharedClient.interceptors, streamingClient.interceptors)

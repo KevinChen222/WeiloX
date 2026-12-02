@@ -68,15 +68,26 @@ class RoomSyncMutationRepository @Inject constructor(
         }
     }
 
+    override suspend fun quarantineScrobble(id: Long) = syncMutationDao.quarantineScrobble(id)
+
     override suspend fun enqueueStarMutation(
         serverId: ServerId,
         targetType: StarTargetType,
         targetId: String,
         isStarred: Boolean,
         createdAtEpochMs: Long,
+    ): Long = enqueueStarMutation(serverId, targetType, targetId, isStarred, createdAtEpochMs, inFlightId = null)
+
+    override suspend fun enqueueStarMutation(
+        serverId: ServerId,
+        targetType: StarTargetType,
+        targetId: String,
+        isStarred: Boolean,
+        createdAtEpochMs: Long,
+        inFlightId: Long?,
     ): Long {
         require(targetId.isNotBlank()) { "targetId must not be blank" }
-        return syncMutationDao.insertStarMutation(
+        return syncMutationDao.enqueueStarMutation(
             PendingStarMutationEntity(
                 serverId = serverId.value,
                 targetType = targetType.name,
@@ -84,8 +95,11 @@ class RoomSyncMutationRepository @Inject constructor(
                 isStarred = isStarred,
                 createdAtEpochMs = createdAtEpochMs,
             ),
+            inFlightId,
         )
     }
+
+    override suspend fun compactStarMutations(serverId: ServerId) = syncMutationDao.compactStarMutations(serverId.value)
 
     override suspend fun getPendingStarMutations(
         serverId: ServerId,
@@ -104,6 +118,8 @@ class RoomSyncMutationRepository @Inject constructor(
             syncMutationDao.deleteStarMutations(chunk)
         }
     }
+
+    override suspend fun quarantineStarMutation(id: Long) = syncMutationDao.quarantineStarMutation(id)
 
     override suspend fun setAlbumStarredLocal(
         serverId: ServerId,

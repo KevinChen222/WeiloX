@@ -14,6 +14,7 @@ import com.amplayer.navidrome.core.model.ServerConfig
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.subsonic.SubsonicApiClient
+import com.amplayer.navidrome.core.subsonic.SubsonicApiException
 import com.amplayer.navidrome.core.subsonic.model.AlbumListType
 import com.amplayer.navidrome.core.subsonic.model.AlbumWithSongs
 import com.amplayer.navidrome.core.subsonic.model.ArtistWithAlbums
@@ -331,7 +332,7 @@ class ScrobbleTrackerTest {
     }
 
     @Test
-    fun trackSwitchCancelsOldBackoffAndAnnouncesNewTrackImmediately() = runTest {
+    fun trackSwitchCancelsOldBackoffAndNewTrackHonorsServerCooldown() = runTest {
         val fixture = Fixture(this)
         fixture.api.failuresLeft = 1
         val tracker = fixture.tracker
@@ -341,10 +342,90 @@ class ScrobbleTrackerTest {
         tracker.onTrackSelected(song(id = "new"))
         tracker.onPlaybackSample(0L, isPlaying = true)
         runCurrent()
+        assertEquals(listOf("old"), fixture.api.calls.flatMap { it.songIds })
+        advanceTimeBy(1_000L)
+        runCurrent()
         assertEquals(listOf("old", "new"), fixture.api.calls.flatMap { it.songIds })
         advanceTimeBy(60_000L)
         runCurrent()
         assertEquals(listOf("old", "new"), fixture.api.calls.flatMap { it.songIds })
+    }
+
+    @Test
+    fun continuousFailuresStopAfterThreeAttemptsAndPauseOrReconnectDoesNotResetBudget() = runTest {
+        val fixture = Fixture(this, shouldFail = true)
+        val tracker = fixture.tracker
+        tracker.onTrackSelected(song(durationMs = 2_000L))
+        tracker.onPlaybackSample(0L, isPlaying = true)
+        runCurrent()
+        fixture.advance(1_000L)
+        tracker.onPlaybackSample(1_000L, isPlaying = true)
+        advanceTimeBy(60_000L)
+        runCurrent()
+        assertEquals(3, fixture.api.calls.size)
+        assertEquals(1, fixture.submissions.size)
+
+        tracker.onPlaybackSample(1_000L, isPlaying = false)
+        tracker.onPlaybackSample(1_000L, isPlaying = true)
+        fixture.connected.value = false
+        runCurrent()
+        fixture.connected.value = true
+        advanceTimeBy(60_000L)
+        runCurrent()
+        assertEquals(3, fixture.api.calls.size)
+    }
+
+    @Test
+    fun retryAfterSuppressesSameServerAcrossTrackChangesWithoutBlockingAnotherServer() = runTest {
+        val fixture = Fixture(this)
+        val tracker = fixture.tracker
+        fixture.api.failure = SubsonicApiException(0, "busy", 429, 90_000L)
+        tracker.onTrackSelected(song(id = "limited"))
+        tracker.onPlaybackSample(0L, isPlaying = true)
+        runCurrent()
+        fixture.api.failure = null
+        tracker.onTrackSelected(song(id = "healthy", server = ServerId("other")))
+        tracker.onPlaybackSample(0L, isPlaying = true)
+        runCurrent()
+        tracker.onTrackSelected(song(id = "current"))
+        tracker.onPlaybackSample(0L, isPlaying = true)
+        advanceTimeBy(89_999L)
+        runCurrent()
+        assertEquals(listOf("limited", "healthy"), fixture.api.calls.flatMap { it.songIds })
+        advanceTimeBy(1L)
+        runCurrent()
+        assertEquals(listOf("limited", "healthy", "current"), fixture.api.calls.flatMap { it.songIds })
+    }
+
+    @Test
+    fun authenticationErrorStopsAnnouncementsForThePlaybackRound() = runTest {
+        val fixture = Fixture(this)
+        fixture.api.failure = SubsonicApiException(40, "credentials", 401)
+        fixture.tracker.onTrackSelected(song())
+        fixture.tracker.onPlaybackSample(0L, isPlaying = true)
+        runCurrent()
+        fixture.api.failure = null
+        fixture.connected.value = false
+        runCurrent()
+        fixture.connected.value = true
+        advanceTimeBy(120_000L)
+        runCurrent()
+        assertEquals(1, fixture.api.calls.size)
+    }
+
+    @Test
+    fun rapidSuccessfulTrackChangesCoalesceAtTheServerRequestLimit() = runTest {
+        val fixture = Fixture(this)
+        repeat(50) {
+            fixture.tracker.onTrackSelected(song(id = "track-$it"))
+            fixture.tracker.onPlaybackSample(0L, isPlaying = true)
+            runCurrent()
+        }
+        assertEquals(30, fixture.api.calls.size)
+        advanceTimeBy(30_000L)
+        runCurrent()
+        assertEquals(31, fixture.api.calls.size)
+        assertEquals(listOf("track-49"), fixture.api.calls.last().songIds)
     }
 
     @Test
@@ -439,7 +520,7 @@ class ScrobbleTrackerTest {
             submissionSink = { server, song, time -> submissions.add(Submission(server, song, time)) },
             canSendNowPlaying = combine(offlineMode, this.connected) { offlineMode, connected -> !offlineMode && connected },
             epochClockMs = { epochMs },
-            elapsedClockMs = { elapsedMs },
+            elapsedClockMs = { elapsedMs + scope.testScheduler.currentTime },
             scope = scope.backgroundScope,
         )
 
@@ -463,6 +544,7 @@ class ScrobbleTrackerTest {
     ) : BaseStubSubsonicApiClient() {
         val calls = mutableListOf<ScrobbleCall>()
         var failuresLeft = 0
+        var failure: Exception? = null
         var holdRequests = false
         var cancelledRequests = 0
 
@@ -480,6 +562,7 @@ class ScrobbleTrackerTest {
                     cancelledRequests++
                 }
             }
+            failure?.let { throw it }
             if (shouldFail || failuresLeft > 0) {
                 if (failuresLeft > 0) failuresLeft--
                 throw IOException("NAS unreachable")
@@ -491,6 +574,8 @@ class ScrobbleTrackerTest {
 internal class InMemorySyncMutationRepository : SyncMutationRepository {
     val scrobbles = mutableListOf<PendingScrobbleRecord>()
     val starMutations = mutableListOf<PendingStarMutation>()
+    val quarantinedScrobbles = mutableListOf<PendingScrobbleRecord>()
+    val quarantinedStars = mutableListOf<PendingStarMutation>()
     val albumStarredLocal = mutableMapOf<String, Boolean>()
     val artistStarredLocal = mutableMapOf<String, Boolean>()
     private var nextId = 1L
@@ -500,6 +585,9 @@ internal class InMemorySyncMutationRepository : SyncMutationRepository {
         songId: String,
         playedAtEpochMs: Long,
     ): Long {
+        (scrobbles + quarantinedScrobbles).firstOrNull {
+            it.serverId == serverId && it.songId == songId && it.playedAtEpochMs == playedAtEpochMs
+        }?.let { return it.id }
         val id = nextId++
         scrobbles.add(PendingScrobbleRecord(id, serverId, songId, playedAtEpochMs, 0))
         return id
@@ -509,7 +597,8 @@ internal class InMemorySyncMutationRepository : SyncMutationRepository {
         serverId: ServerId,
         limit: Int,
     ): ImmutableList<PendingScrobbleRecord> =
-        scrobbles.filter { it.serverId == serverId }.sortedBy { it.playedAtEpochMs }.take(limit).toImmutableList()
+        scrobbles.filter { it.serverId == serverId }.sortedWith(compareBy({ it.retryCount }, { it.playedAtEpochMs }, { it.id }))
+            .take(limit).toImmutableList()
 
     override suspend fun deleteScrobbles(ids: List<Long>) {
         val idSet = ids.toSet()
@@ -521,16 +610,44 @@ internal class InMemorySyncMutationRepository : SyncMutationRepository {
         scrobbles.replaceAll { rec -> if (rec.id in idSet) rec.copy(retryCount = rec.retryCount + 1) else rec }
     }
 
+    override suspend fun quarantineScrobble(id: Long) {
+        scrobbles.firstOrNull { it.id == id }?.let { quarantinedScrobbles.add(it) }
+        deleteScrobbles(listOf(id))
+    }
+
     override suspend fun enqueueStarMutation(
         serverId: ServerId,
         targetType: StarTargetType,
         targetId: String,
         isStarred: Boolean,
         createdAtEpochMs: Long,
+    ): Long = enqueueStarMutation(serverId, targetType, targetId, isStarred, createdAtEpochMs, null)
+
+    override suspend fun enqueueStarMutation(
+        serverId: ServerId,
+        targetType: StarTargetType,
+        targetId: String,
+        isStarred: Boolean,
+        createdAtEpochMs: Long,
+        inFlightId: Long?,
     ): Long {
+        starMutations.removeAll {
+            it.serverId == serverId && it.targetType == targetType && it.targetId == targetId && it.id != inFlightId
+        }
         val id = nextId++
         starMutations.add(PendingStarMutation(id, serverId, targetType, targetId, isStarred, createdAtEpochMs))
         return id
+    }
+
+    override suspend fun compactStarMutations(serverId: ServerId) {
+        val latest = starMutations.filter { it.serverId == serverId }.groupBy { it.targetType to it.targetId }
+            .values.map { rows -> rows.maxBy { it.id }.id }.toSet()
+        starMutations.removeAll { it.serverId == serverId && it.id !in latest }
+    }
+
+    override suspend fun quarantineStarMutation(id: Long) {
+        starMutations.firstOrNull { it.id == id }?.let { quarantinedStars.add(it) }
+        deleteStarMutations(listOf(id))
     }
 
     override suspend fun getPendingStarMutations(

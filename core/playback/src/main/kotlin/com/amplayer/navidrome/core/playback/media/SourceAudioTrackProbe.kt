@@ -32,6 +32,7 @@ class SourceAudioTrackProbe @Inject internal constructor(
     @SharedOkHttpClient sharedClient: OkHttpClient,
 ) {
     private val remoteProbe = HttpIsoAudioTrackProbe(sharedClient)
+    private val remoteTracks = RemoteTrackProbeCache()
 
     suspend fun tracks(song: Song, offlineMode: Boolean): List<AudioTrackInfo> = withContext(Dispatchers.IO) {
         try {
@@ -51,9 +52,10 @@ class SourceAudioTrackProbe @Inject internal constructor(
             }
             if (offlineMode || !song.isMp4Source()) return@withContext emptyList()
             ensureActive()
-            val url = urlProvider.buildDownloadUrl(song.serverId, song.id)?.toHttpUrlOrNull()
-                ?: return@withContext emptyList()
-            remoteProbe.tracks(url)
+            remoteTracks.get(ProbeSourceVersion(song)) {
+                val url = urlProvider.buildDownloadUrl(song.serverId, song.id)?.toHttpUrlOrNull()
+                if (url == null) emptyList() else remoteProbe.tracks(url)
+            }
         } catch (cancel: CancellationException) {
             throw cancel
         } catch (_: Exception) {

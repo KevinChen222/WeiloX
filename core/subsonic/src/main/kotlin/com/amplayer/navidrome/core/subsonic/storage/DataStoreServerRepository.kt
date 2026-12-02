@@ -17,7 +17,9 @@ import com.amplayer.navidrome.core.subsonic.SubsonicUrlNormalizer
 import com.amplayer.navidrome.core.subsonic.validateServerBackup
 import com.amplayer.navidrome.core.subsonic.dto.SubsonicMappers
 import com.amplayer.navidrome.core.subsonic.network.ServerEndpointResolver
+import com.amplayer.navidrome.core.subsonic.network.shareSubsonicRouteBudget
 import com.amplayer.navidrome.core.subsonic.network.SubsonicHttpExecutor
+import com.amplayer.navidrome.core.subsonic.network.cancelQueuedSubsonicCalls
 import com.amplayer.navidrome.core.subsonic.tls.CertificateFingerprint
 import com.amplayer.navidrome.core.subsonic.tls.TofuCertificateRegistry
 import kotlinx.collections.immutable.ImmutableList
@@ -92,6 +94,9 @@ internal class DataStoreServerRepository(
         runCatching {
             executor.execute {
                 for (client in clients) {
+                    runCatching { client.cancelQueuedSubsonicCalls() }
+                }
+                for (client in clients) {
                     runCatching { client.dispatcher.cancelAll() }
                     runCatching { client.connectionPool.evictAll() }
                 }
@@ -101,7 +106,9 @@ internal class DataStoreServerRepository(
 
     override val servers: Flow<ImmutableList<ServerConfig>> = dataStore.data.map { prefs ->
         val configs = decodeServers(prefs[SERVERS_KEY])
-        certificateRegistry.syncServers(configs.filterNot { it.isLocalFolder })
+        val remote = configs.filterNot { it.isLocalFolder }
+        remote.forEach { sharedOkHttpClient?.shareSubsonicRouteBudget(it.primaryUrl, it.fallbackUrl) }
+        certificateRegistry.syncServers(remote)
         configs
     }
 
@@ -140,6 +147,7 @@ internal class DataStoreServerRepository(
                 ?.takeIf { it.isNotEmpty() }
                 ?.let { CertificateFingerprint.formatColonHex(it) }
 
+            sharedOkHttpClient?.shareSubsonicRouteBudget(normalizedPrimary, normalizedFallback)
             val urlsToPin = listOfNotNull(normalizedPrimary, normalizedFallback)
             val serverId = draft.id ?: ServerId(UUID.randomUUID().toString())
 

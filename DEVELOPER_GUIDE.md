@@ -9,11 +9,11 @@
 > - 若仓库根目录存在本地未入库的 `DEVELOPER_GUIDE.local.md`（受 `.gitignore` 忽略），本机开发与 AI 协作时请**一并读取并遵守**其中的本机交付、设备调试与子代理协作约定；切勿将本机路径、端口、密钥或私有工作流写回本公开文档。
 > - **文档保鲜与防截断纪律（硬性）**：**每次功能/架构/配置更新都必须同步更新本文档**；更新时必须顺手排查并**删去已过时、被替代或重复的旧条目**，用现行架构与结论替换历史过程，控制全文精炼紧凑（目标保持在 **300 行以内**），避免文档无限膨胀导致后续会话读取截断。
 
-1. **当前版本与自动递增**：当前版本 **`1.18`**（`versionCode = 19`，`app/build.gradle.kts`）。每次代码/功能/动效更新交付时，自动递增 `versionName` **`+0.01`**（固定两位小数 `X.YY`）并同步 `versionCode` **`+1`**，且必须同步更新并精简本文档。
+1. **当前版本与自动递增**：当前版本 **`1.19`**（`versionCode = 20`，`app/build.gradle.kts`）。每次代码/功能/动效更新交付时，自动递增 `versionName` **`+0.01`**（固定两位小数 `X.YY`）并同步 `versionCode` **`+1`**，且必须同步更新并精简本文档。
 2. **标准构建与发布顺序**：
    - ① 本地运行全模块/相关模块 JVM 单测，编译 `arm64-v8a` Debug + Release APK（含 `:app:lintVitalRelease`）；本地存在未入库的 `keystore.properties`（或对应 `SIGNING_KEYSTORE_*` 环境变量）时，`:app:assembleRelease` 自动使用正式发布 Keystore（v2+v3）签名，与 GitHub Release 保持同签；未配置时回退 `debug` 签名，CI 侧由仓库 `SIGNING_KEYSTORE_*` Secrets 重签；
-   - ② 同步更新 `DEVELOPER_GUIDE.md` 并推送至 `origin/main`（https://github.com/KevinChen222/WeiloX）；
-   - ③ 手动触发 GitHub Actions `Build APK`（`workflow_dispatch`，`publish_release=true`）构建并发布 GitHub Release（仅展示带版本号的 Release APK + `SHA256SUMS.txt`，绝不混入 Debug 包；CI 严格仅保留 `workflow_dispatch`，严禁添加 `push`/`pull_request` 自动触发）。
+   - ② 同步更新 `DEVELOPER_GUIDE.md`（删除过期旧述，已实现功能直接融入主体架构章节），提交时在 commit 信息中简要说明本次更新内容，并推送至 `origin/main`（https://github.com/KevinChen222/WeiloX）；
+   - ③ 手动触发 GitHub Actions `Build APK`（`workflow_dispatch`，`publish_release=true`）构建并发布 GitHub Release，**每次发布均须附带简要更新说明**（通过 `-f release_notes="..."` 传入或自动复用本次 commit 说明；仅展示带版本号的 Release APK + `SHA256SUMS.txt`，绝不混入 Debug 包；CI 严格仅保留 `workflow_dispatch`，严禁添加 `push`/`pull_request` 自动触发）。
 3. **无头模拟器验收纪律**：
    - 多设备并存时**严禁执行裸 `adb`**，所有模拟器操作必须显式带 `-s emulator-5554`（或 `ADB_SERIAL=emulator-5554`）。
    - 启动模拟器**必须带 `-no-window` 后台无头运行**，优先复用 [scripts/run-emulator-test.sh](scripts/run-emulator-test.sh) 中的启动参数与 `pm_ready` / `wm dismiss-keyguard` 逻辑；用守护进程启动避免 shell 退出被回收。
@@ -63,7 +63,7 @@ flowchart TD
     LYR[":core:lyrics (0-Compose Parsers, @IntoSet Providers, Room Cache)"]
     PB[":core:playback (0-Compose Media3 Service, Cache, Offline, Scrobble, DSP)"]
     DB[":core:database (Room v4 SSOT, Paging 3, FTS4, Local Playlists)"]
-    SUB[":core:subsonic (OpenSubsonic REST, Auth, TOFU TLS, <=4 Sync Cap)"]
+    SUB[":core:subsonic (OpenSubsonic REST, Auth, TOFU TLS, 4-Slot Budget)"]
     MDL[":core:model (Pure JVM Domain Models, 0 Android Deps)"]
 
     BENCH -. "targetProjectPath" .-> APP
@@ -87,7 +87,7 @@ flowchart TD
 | :--- | :--- | :--- | :--- |
 | `:core:model` | `amplayer.jvm.library` | 无 | **纯 Kotlin JVM，0 Android 依赖**；全部模型在 `compose_stability_config.conf` 标记 Stable |
 | `:core:jelly` | `android.library`, `library.compose` | 无 | **Layer-0 纯物理底座**：0 `:core:designsystem-am`/`:core:model`/Hilt/M3/Coil/`backdrop` 依赖；收口 `JellyTimeScale`（`k'=k·f²`）、`JellyPhysics`、`JellyBloomMath`、`JellyZoomTransitionMath` |
-| `:core:subsonic` | `android.library`, `hilt` | `api(:core:model)` | OpenSubsonic 协议、动态盐/API Key 鉴权、TOFU TLS、双链路容灾、全局在线同步并发上限 **`<= 4`**；0 UI/DB 依赖 |
+| `:core:subsonic` | `android.library`, `hilt` | `api(:core:model)` | OpenSubsonic 协议、动态盐/API Key 鉴权、TOFU TLS、双链路容灾、按服统一 **4 并发**跨通道预算与封面同键缓存；0 UI/DB 依赖 |
 | `:core:database` | `android.library`, `hilt`, `room` | `api(:core:model)`, `api(:core:subsonic)` | Room v4 SSOT（22 表/12 DAO）；全部按 `serverId` 隔离；含设备本地歌单兜底（Subsonic 50 / HTTP 403 自动降级）与 `pending_scrobbles` |
 | `:core:playback` | `android.library`, `hilt` | `api(:core:model)`, `api(:core:database)`, `impl(:core:subsonic)` | **严格 0 Compose 依赖**；独立前景 `MediaLibraryService`、双层缓存/离线、`.cue` 切片/APE/FFmpeg 回退、Scrobble、DSP 与 Android Auto |
 | `:core:lyrics` | `android.library`, `hilt`, `serialization` | `api(:core:model)`, `impl(:core:subsonic)`, `impl(:core:database)` | **严格 0 Compose / 0 `:core:designsystem-am`**；多格式解析器、Hilt `@IntoSet` 多源回退、Room 缓存 |
@@ -97,7 +97,7 @@ flowchart TD
 | `:core:designsystem-am` | `android.library`, `library.compose`, `hilt` | `api(:core:model)`, `api(:core:liquidglass)`, `impl(:core:subsonic)` | 主题/字体/色彩/封面管线、分体底栏（含 4 态搜索变形）、AGSL 流体背景与 `AmMotion`/`AmJellyPhysics` 兼容门面 |
 | `:core:miniplayer` | `android.library`, `library.compose` | `api(:core:designsystem-am)` | 独立迷你播放器与单容器果冻形变宿主；0 `backdrop`/Room/Subsonic/Playback/Hilt 依赖 |
 | `:core:contextmenu` | `android.library`, `library.compose` | `api(:core:liquidmenu)`, `api(:core:designsystem-am)` | 面向 WeiloX 的菜单薄适配层（`244dp` / `34dp` 面板、顶部三列快捷条、组间细线）；0 业务/Hilt 依赖 |
-| `:core:lyrics-ui` | `android.library`, `library.compose` | `api(:core:model)`, `impl(:core:designsystem-am)` | 动态歌词 UI、60/120Hz 物理排版、逐字绘制、分享卡片、双 5s 焦点模式与 `LyricsControlsSheet`；0 `:core:lyrics`/Playback/Hilt 依赖 |
+| `:core:lyrics-ui` | `android.library`, `library.compose` | `api(:core:model)`, `impl(:core:designsystem-am)` | 动态歌词 UI、60/120Hz 物理排版、逐字绘制、翻译/发音悬浮胶囊、分享卡片、双 5s 焦点模式与精简 `LyricsControlsSheet`；0 `:core:lyrics`/Playback/Hilt 依赖 |
 | `:app` | `android.application`, `application.compose`, `hilt`, `aboutlibraries` | 全部 13 个 `:core:*` | 薄壳组装、导航、领域 ViewModel、页面 UI、Glance Widget、Shortcuts、SAF 备份与 Debug 隔离工具 |
 | `:benchmark` | `com.android.test`, `baselineprofile` | `targetProjectPath=":app"` | Macrobenchmark 与 Baseline Profile 生成器，不打入正式 APK |
 
@@ -116,23 +116,22 @@ flowchart TD
 - `ServerConfig.kt`（`ServerId`、`ServerConfig`、`AuthMode`、`OpenSubsonicCapabilities`）、`MusicModels.kt`（`Song`、`Album`、`Artist`、`ArtistRef`、`Playlist`、`Genre`、`MusicFolder`）、`AlbumSortOrder.kt`（`LibraryAlbumSortOrder`、`ArtistAlbumSortOrder`、`AlbumSortComparators` 缺失年份恒置末）、`AudioQuality.kt`、`PlaybackModels.kt`（`RepeatMode`、`QueueItem`、`QueueSection`、`QueueSourceContext`、`ReplayGainMode`）、`LyricsModels.kt`（`LyricsTrack`、`LyricLine`、`LyricWord`、`VoiceAgent`、`LyricsSource`、`LyricsDisplayPreferences`）。
 
 ### 3.2 `:core:subsonic`（`com.amplayer.navidrome.core.subsonic`）
-- **接口与池**：`SubsonicApiClient.kt`、`CoverArtUrlProvider.kt`、`ServerRepository.kt`、`ServerDraft.kt`、`SubsonicExceptions.kt`、`SubsonicUrlNormalizer.kt`、`SharedOkHttpClient.kt`、`StreamingOkHttpClient.kt`（共享连接池，延长超时至 15s/25s/30s 应对 NAS 唤醒）、`di/SubsonicModule.kt`。
-- **鉴权/安全/存储**：`auth/SubsonicAuthGenerator.kt`（动态盐 MD5 / API Key + `tokenInfo` 写权限校验）、`CredentialCipher.kt`（Keystore AES-GCM）、`storage/DataStoreServerRepository.kt` & `ServerBackupValidation.kt`（v2 备份导入导出并重加密落盘）、`tls/TofuTlsManager.kt`（SHA-256 指纹钉扎）。
-- **网络与映射**：`network/ServerEndpointResolver.kt`（LAN→WAN 自动切换）、`network/SubsonicHttpExecutor.kt`（`formPost` 协商）、`network/DefaultSubsonicApiClient.kt`（`songLyrics` v2 自动带 `enhanced=true` + 能力探活回写；在线同步并发上限 `<= 4`）、`network/DefaultCoverArtUrlProvider.kt`、`dto/SubsonicDtos.kt` & `SubsonicMappers.kt`、`dto/SubsonicLyricsDtos.kt` & `SubsonicLyricsMapper.kt`（Navidrome `cueLine`/`agents` UTF-8 字节偏移还原与旧结构兼容）。
+- **接口、预算与封面复用**：`SubsonicApiClient.kt`、`CoverArtUrlProvider.kt`、`ServerRepository.kt`、`SubsonicExceptions.kt`、`SubsonicUrlNormalizer.kt`、`SharedOkHttpClient.kt`、`StreamingOkHttpClient.kt`（共享连接池 + 15/25/30s 超时）、`network/SubsonicRequestBudget.kt`（按服统一 **4 并发**跨通道网络预算，涵盖 REST/封面/流/下载/歌词）、`HttpRetryAfter.kt`（`Retry-After` 退避）、`CoverArtworkCache.kt` & `CoverArtworkDiskStore.kt`（封面同键合并与磁盘复用）、`di/SubsonicModule.kt`。
+- **鉴权/安全/网络**：`auth/SubsonicAuthGenerator.kt`（动态盐 MD5 / API Key + `tokenInfo` 写权限校验）、`CredentialCipher.kt`（AES-GCM）、`storage/DataStoreServerRepository.kt` & `ServerBackupValidation.kt`（v2 备份重加密）、`tls/TofuTlsManager.kt`（SHA-256 指纹钉扎）、`network/ServerEndpointResolver.kt`（LAN→WAN 故障转移）、`network/SubsonicHttpExecutor.kt`（`formPost` 协商）、`network/DefaultSubsonicApiClient.kt`（`songLyrics` v2 + 能力探活回写）、`dto/SubsonicDtos.kt` & `SubsonicMappers.kt`、`dto/SubsonicLyricsDtos.kt` & `SubsonicLyricsMapper.kt`（Navidrome `cueLine`/`agents` 还原）。
 
 ### 3.3 `:core:database`（`com.amplayer.navidrome.core.database`）
 - `AmPlayerDatabase.kt`（v4，22 表 / 12 DAO）、`migration/DatabaseMigrations.kt`（`MIGRATION_1_2`..`3_4`）、`schemas/.../1.json..4.json`。
-- `dao/AlbumDao.kt`、`paging/AlbumRemoteMediator.kt` & `AlbumReleaseYearRemoteMediator.kt`（独立 `RELEASE_YEAR_SYNC` 键按发行年分页）、`repository/OfflineFirstLibraryRepository.kt`（含按 `serverId` 隔离的设备本地歌单持久化）、`search/FtsQuerySanitizer.kt` & `SearchCoordinator.kt`（本地 FTS4 + 远端 `search3` 合并去重）、`repository/RoomPlaybackPersistenceRepository.kt`、`RoomLyricsCacheRepository.kt`、`RoomOfflineDownloadStore.kt`、`RoomSyncMutationRepository.kt`。
+- `dao/AlbumDao.kt`、`paging/AlbumRemoteMediator.kt` & `AlbumReleaseYearRemoteMediator.kt`、`repository/FreshRequestCache.kt`（首页目录与详情短期 TTL + 同键请求合并）、`repository/OfflineFirstLibraryRepository.kt`（含按 `serverId` 隔离的设备本地歌单）、`search/FtsQuerySanitizer.kt` & `SearchCoordinator.kt`（FTS4 + `search3` 去重）、`repository/RoomPlaybackPersistenceRepository.kt`、`RoomLyricsCacheRepository.kt`、`RoomOfflineDownloadStore.kt`、`RoomSyncMutationRepository.kt`。
 
 ### 3.4 `:core:playback`（`com.amplayer.navidrome.core.playback`，0 Compose）
-- **服务与时钟**：`PlaybackService.kt`（前景 `MediaLibraryService`）、`PlaybackEngine.kt`、`PlaybackPositionInterpolator.kt`（单调锁相插值时钟，250ms 轮询实现零回跳 60/120Hz 歌词消费）、`DefaultPlaybackController.kt`、`PlaybackController.kt`、`PlaybackUiState.kt`（含按 period 透传的实际编码/解码器/AudioTrack 遥测 `audioTelemetry`）、`PlaybackSettings.kt`、`DataStorePlaybackSettingsRepository.kt`。
-- **流媒体/离线/缓存**：`stream/SubsonicMediaSourceFactory.kt`（`.cue` Media3 `ClippingConfiguration` 切片 + APE）、`DurationInjectingMediaSource.kt`、`TranscodeOffsetSeekController.kt`、`cache/*`、`buffer/AmLoadControlFactory.kt`（12 MB 上限）、`network/NetworkStreamPolicy.kt`（Wi-Fi 与蜂窝默认 `ORIGINAL` 原画直出）、`NasResilientLoadErrorPolicy.kt`（1/2/4/8s 退避）、`download/`（`OfflineStorageDirs` 严格隔离永久下载与 `SimpleCache`、`DynamicLruCacheEvictor`、`StreamCacheController`、`OfflineRangeDownloader`、`OfflineDownloadManager` 并发 2 + 缓存零流量拷贝、`UnifiedAudioDataSourceFactory`）。
-- **队列/同步/DSP/生态**：`queue/DualTierQueueManager.kt`、`crossfade/CrossfadeEngine.kt`、`autoplay/AutoplayRadioController.kt`、`sync/ScrobbleTracker.kt`（起播即报 NowPlaying、单调累计真实听歌时长、持久化优先 `pending_scrobbles`，日志标签 `WeiloXScrobble`）、`StarSyncManager.kt`、`OfflineSyncWorker.kt`、`dsp/`（`AmRenderersFactory` MediaCodec 优先 + FFmpeg 后备、`ReplayGainAudioProcessor`、`PlaybackSpeedConfig`、`AudioEffectsManager`）、`timer/SleepTimerController.kt`、`auto/*`、`lyrics/StatusBarLyricsBridge.kt` & `StatusBarLyricsSinks.kt`（默认关闭 0 IPC）、`compat/PromotedOngoingCompat.kt`、`media/MediaMetadataMapper.kt`、`media/WavEmbeddedArtworkExtractor.kt` & `media/probe/*`（ISO BMFF `stsz`/`stts` 精准码率探测）。
+- **服务与时钟**：`PlaybackService.kt`（前景 `MediaLibraryService`）、`PlaybackEngine.kt`、`PlaybackPositionInterpolator.kt`（单调锁相插值时钟，250ms 轮询实现零回跳 60/120Hz 歌词消费）、`DefaultPlaybackController.kt`、`PlaybackUiState.kt`（含按 period 透传的 `audioTelemetry`）、`PlaybackSettings.kt` & `DataStorePlaybackSettingsRepository.kt`。
+- **流媒体/离线/缓存**：`stream/SubsonicMediaSourceFactory.kt`（`.cue` 切片 + APE）、`DurationInjectingMediaSource.kt`、`TranscodeOffsetSeekController.kt`、`buffer/AmLoadControlFactory.kt`（12 MB 上限）、`network/NetworkStreamPolicy.kt`（默认 `ORIGINAL` 原画直出）、`NasResilientLoadErrorPolicy.kt`（1/2/4/8s 退避）、`download/`（`OfflineStorageDirs` 隔离永久下载与 `SimpleCache`、`OfflineRangeDownloader` 断点 `HTTP 206` 与 `Content-Range` 严格校验及半截文件清理、`OfflineDownloadManager` 支持即时取消/并发 2/缓存零流量拷贝、`UnifiedAudioDataSourceFactory`）。
+- **队列/同步/DSP/生态**：`queue/DualTierQueueManager.kt`、`crossfade/CrossfadeEngine.kt`、`autoplay/AutoplayRadioController.kt`、`sync/`（`SyncRequestBudget` 后台退避预算、`ScrobbleTracker` 持久化优先 `pending_scrobbles`、`StarSyncManager`、`OfflineSyncWorker`）、`dsp/`（`AmRenderersFactory` MediaCodec 优先 + FFmpeg 后备、`ReplayGainAudioProcessor`、`PlaybackSpeedConfig`、`AudioEffectsManager`）、`timer/SleepTimerController.kt`、`auto/*`、`lyrics/StatusBarLyricsBridge.kt`（默认关闭 0 IPC）、`compat/PromotedOngoingCompat.kt`、`media/MediaMetadataMapper.kt`（复用 `CoverArtworkCache` 通知封面）、`media/WavEmbeddedArtworkExtractor.kt`、`media/RemoteTrackProbeCache.kt` & `media/probe/*`（按需 ISO BMFF `stsz`/`stts` 精准码率探测与缓存）。
 
 ### 3.5 `:core:lyrics`（`com.amplayer.navidrome.core.lyrics`，0 Compose）
 - `parser/`（`LrcParser`、逐字 `EnhancedLrcParser` / `YrcParser` / `QrcParser` / `TtmlParser`、`LyricsParserRegistry`、`LyricsInterludeInjector`）。
-- `provider/`（`LyricsProvider` `@IntoSet`：`OpenSubsonicLyricsProvider` → `EmbeddedTagLyricsProvider` → 可选 `AmllTtmlDbLyricsProvider` → 可选 `LrcLibLyricsProvider`）。
-- `repository/DefaultLyricsRepository.kt`、`prefs/DataStoreLyricsPreferencesRepository.kt`、`di/LyricsModule.kt`。
+- `provider/`（`LyricsHttp` 外源请求守卫、`LyricsProvider` `@IntoSet`：`OpenSubsonicLyricsProvider` → `EmbeddedTagLyricsProvider` → 可选 `AmllTtmlDbLyricsProvider` → 可选 `LrcLibLyricsProvider`）。
+- `data/LyricsRepository.kt` & `repository/DefaultLyricsRepository.kt`（支持 `CACHE_ONLY`/`LOCAL_ONLY`/`ONLINE` 按需查找与缺失负缓存）、`prefs/DataStoreLyricsPreferencesRepository.kt`、`di/LyricsModule.kt`。
 
 ### 3.6 `:core:local-scanner`（`com.amplayer.navidrome.core.localscanner`，0 Compose）
 - 多文件夹清单管理（`LocalFolderManifest` 启停/追加/统计）、4 路并行元数据解析与增量缓存复用、散落单曲归类与封面回退（内嵌→同名图→目录封面→专辑回填）、RIFF/RF64 WAV 标签解析、Poweramp 风格扫描规则（多值 Chip 词边界分隔符、`UnSplit` 白名单、旧标签编码自动/手动切换、`.m3u` UTF-8 开关、`.cue` 虚拟分轨专辑）。
@@ -155,12 +154,12 @@ flowchart TD
 - **底栏与核心组件 (`components/`)**：
   - `AmMiniPlayerChromeMotion.kt`：双通道重叠弹簧规划器（`AmMiniPlayerChromeState`）。
   - `AmBottomChrome.kt` + `AmBottomTabCapsule.kt` + `AmBottomChromeMath.kt`：三文件高内聚分体底栏——展开态 `54dp` 主胶囊 + `54dp` 搜索圆钮 + `7dp` 间距，滚缩态 `44dp` 等高三件套；**4 态搜索无缝变形联动**（`AmDockSearchConfig`、`AmLiquidGlassSearchCapsule`、`AmCircularGlassCloseButton`、`computeSplitDockSearchRowGeometry` 恒定 `7dp` 间距、`computeDockSearchImeLiftPx` C1 连续布局相 IME 跟随、左侧胶囊支持 `collapsedTabOverride` 回跳上一主标签、键盘弹出时 MiniPlayer 淡出并布局相反向偏移防误触；非搜索态新增通道恒为 `0`，对原有动画 0 干扰/0 掉帧）；`adaptiveBackdrop` 同步驱动胶囊底色、静息遮罩与 5 阶底部渐变阴影。
-  - `AmMarqueeText.kt`、`AmPlaybackMotion.kt`（可逆 Play/Pause 形变、3 三角 Hermite 切歌丝带、收藏弹跳）、`AmTrackRowPress.kt`、`AmElasticSlider.kt`、`AmNowPlayingArtwork.kt`、`AppleMusicCollapsingTopBar.kt`、`AmHaptics.kt`、`AmFoundationComponents.kt`、`AmIcons.kt`（圆润实心小房子 `ListenNow` 等全套 SF Symbols 风格粗圆头矢量图标）、`AmImmersiveColorBackdrop.kt`、`AmNowPlayingEqualizerBars.kt`。
-- **封面与流体背景 (`cover/`, `fluid/`)**：`SubsonicCoverRequest.kt`、`SubsonicCoverFetcher.kt`（去盐缓存键 `cover:<serverId>:<coverArtId>:<sizePx>`）、`WavEmbeddedArtworkExtractor.kt`、`AmImageLoaderFactory.kt`（磁盘缓存配额 `64..2048 MB`，默认 `256 MB`）、`AmCoverArtwork.kt`、`fluid/FluidArtworkBackground.kt`（60fps 7 门控 AGSL 真实封面多层流体背景 + 16 槽预热 LRU + API 31–32/29–30 回退）。
+  - `AmMarqueeText.kt`、`AmPlaybackMotion.kt`（可逆 Play/Pause 形变、3 三角 Hermite 切歌丝带、收藏弹跳）、`AmTrackRowPress.kt`、`AmElasticSlider.kt`、`AmNowPlayingArtwork.kt`（按封面原始宽高比居中贴合圆角与阴影，防拉伸变形）、`AppleMusicCollapsingTopBar.kt`、`AmHaptics.kt`、`AmFoundationComponents.kt`、`AmIcons.kt`、`AmImmersiveColorBackdrop.kt`、`AmNowPlayingEqualizerBars.kt`。
+- **封面与流体背景 (`cover/`, `fluid/`)**：`SubsonicCoverRequest.kt`、`SubsonicCoverFetcher.kt`（去盐缓存键 `cover:<serverId>:<coverArtId>:<sizePx>`，经 `CoverArtworkCache` 同键合并）、`WavEmbeddedArtworkExtractor.kt`、`AmImageLoaderFactory.kt`（磁盘缓存配额 `64..2048 MB`，默认 `256 MB`）、`AmCoverArtwork.kt`、`fluid/FluidArtworkBackground.kt`（60fps 7 门控 AGSL 真实封面多层流体背景 + 16 槽预热 LRU + API 31–32/29–30 回退）。
 
 ### 3.11 `:core:miniplayer` & `:core:lyrics-ui`
 - `:core:miniplayer`：`MiniPlayerModels.kt`（`LocalMiniPlayerContentRevealProvider`）、`MiniPlayerMorphEngine.kt`（非对称四边果冻 + 速度自适应着陆回弹 + 双向一致光学交接）、`MiniPlayerSheetState.kt`（零壳层重组状态机 + 原子交接防叠暗 + `marqueeResetEpoch`）、`MiniPlayerBar.kt`、`UnifiedMiniPlayerHost.kt`。
-- `:core:lyrics-ui`：`NowPlayingLyricsSlot.kt`、`LyricsControlsAutoHide.kt`（与 `LyricManualScrollState` 解耦的双 5s 焦点状态机）、`LyricsControlsSheet.kt`（液态玻璃浮层，由歌词页 `•••` 唤起）、`AppleMusicLyricsView.kt`、`LyricsSpringPlacement.kt`（`LookaheadScope` + 逐行弹簧 + `+50ms`/行波浪级联）、`LyricsDepthBlurPool.kt`（96 槽量化景深模糊）、`LyricsLineRow.kt`、`KaraokeWordText.kt`（零 `saveLayer` 扫字：边缘词双槽乒乓 AGSL `RuntimeShader` + 长音节柔和辉光）、`InterludeDotsRow.kt`、`share/*`（无权限导出 PNG 歌词卡片）。
+- `:core:lyrics-ui`：`NowPlayingLyricsSlot.kt`、`LyricsControlsAutoHide.kt`（双 5s 焦点状态机 + 底部悬浮控件淡隐联动）、`LyricsFloatingActionControls.kt`（歌词页进度条上方左右对称「A/文」翻译与「ā+声波」发音浮层按钮，仅在 `graphicsLayer` 消费 alpha）、`LyricsControlsSheet.kt`（精简液态玻璃浮层，移除与悬浮按钮重复的翻译/发音开关）、`AppleMusicLyricsView.kt`、`LyricsSpringPlacement.kt`（`LookaheadScope` + 逐行弹簧 + `+50ms`/行波浪级联）、`LyricsDepthBlurPool.kt`（96 槽量化景深模糊）、`LyricsLineRow.kt`、`KaraokeWordText.kt`（零 `saveLayer` 扫字）、`InterludeDotsRow.kt`、`share/*`（无权限导出 PNG 歌词卡片）。
 
 ### 3.12 `:app`（`com.amplayer.navidrome`）
 - **入口与壳层**：`AmPlayerApp.kt`（Coil 初始化 + 启动器双图标别名自检）、`MainActivity.kt`（高刷锁 + Edge-to-Edge + Shortcuts + `onStop` 裁剪图片内存缓存）、`ui/AppleMusicAppShell.kt`（顶层壳层，提供 `LocalCustomAvatarPath` / `LocalLiquidBackdrop` / `LocalAmBottomChromePadding` 等）、`ui/AppShellBrowseHost.kt`（Layer 0 浏览宿主 + `SignedInBrowseBackHandler` 含搜索分级返回）、`ui/AppShellOverlayHosts.kt`（`AppShellBottomDockHost` 组装 `AmDockSearchConfig` 与零重组 IME 偏移、模态宿主、全屏播放页宿主与全局弹窗）、`ui/AmbientArtworkLoader.kt`。
@@ -170,7 +169,7 @@ flowchart TD
   - `ListenNowScreen.kt`（主页下拉刷新、自由横滑 Hero、`UserAvatarButton` 读取 `LocalCustomAvatarPath` 经 Coil 3 `AsyncImage(ContentScale.Crop)` 渲染自定义圆形头像，缺省/失败无缝回退首字，覆盖主页/资料库/搜索页三处入口）、`LibraryScreen.kt`（统一 22dp 线框图标、`ALL_ALBUMS` 发行时间排序、缩放锚点）、`SearchScreen.kt`（与底栏内置搜索胶囊 4 态联动：`!isSearchActive` 呈流派浏览网格，`isSearchActive` 呈最近搜索纵向列表或分组结果，不触发底栏滚缩）。
   - `AlbumDetailScreen.kt`（纯色沉浸封面底 + 独立状态栏极性适配 + 最多双曲风 `AlbumMetadataFormatter`）、`ArtistDetailScreen.kt`（1:1 顶满 Hero + 2 列按发行年专辑网格）、`PlaylistDetailScreen.kt`、`OnboardingServerScreen.kt`（支持首次启动直接导入 v2 备份）、`ServerManagementSheet.kt` & `AddServerScreen.kt`（支持 `imePadding`）。
   - `SettingsCenterSheet.kt` & `ui/settings/`（外观、双图标切换 `LauncherIconSwitcher`、`CustomAvatarSettingsSection`（`PickVisualMedia(ImageOnly)` 选图 + 一键恢复默认）、`CustomFontSettingsSection`、音质/播放效果、双配额存储、备份恢复、ColorOS 保活）及 `ui/local/LocalFolderManagerSection.kt` & `LocalScannerSettingsSection.kt`、`AppleMusicContextMenus.kt`（全应用 14 处歌单入口 + 歌词控件菜单项）、`common/ShareMediaHelper.kt`、`OpenSourceLicensesScreen.kt`。
-- **播放页 (`ui/player/`)**：`PlayerSheetScaffold.kt`（桥接 `:core:miniplayer`）、`NowPlayingFullScreen.kt` & `NowPlayingGoToSheet.kt`（竖屏三态共享常驻底部控台 + 3 枚纯图标底栏 + 歌名/歌手无底板 `liquidMenuTrigger` 直滑前往）、`NowPlayingControlsView.kt`、`NowPlayingCompactHeader.kt`、`NowPlayingQueueView.kt` & `NowPlayingDetailMotionMath.kt`（拖拽排序 + 歌词↔队列零重组切换）、`NowPlayingIcons.kt`（含 `Dolby Atmos` 双 D）、`PlayerMediaInfo*.kt`、`AudioQualityDialog.kt`（真实英文编码徽章 + 探测状态）、`PlayerExtrasSheet.kt`。
+- **播放页 (`ui/player/`)**：`PlayerSheetScaffold.kt`（桥接 `:core:miniplayer`）、`NowPlayingFullScreen.kt` & `NowPlayingGoToSheet.kt`（校准标准竖屏比例、原比例封面、去手势小白条固定底距 `44dp`、歌词面板可见性联动 `LyricsViewModel` 按需拉取、3 枚纯图标底栏与歌名/歌手无底板 `liquidMenuTrigger` 直滑前往）、`NowPlayingControlsView.kt`、`NowPlayingCompactHeader.kt`、`NowPlayingQueueView.kt` & `NowPlayingDetailMotionMath.kt`（顶部精简为随机/循环/自动三键 + 拖拽排序 + 歌词↔队列零重组切换）、`NowPlayingIcons.kt`（含重画双态歌词气泡图标与 `Dolby Atmos` 双 D）、`PlayerMediaInfo*.kt` & `PlayerSourceProbeViewModel.kt`（仅在打开 `AudioQualityDialog` 时按需触发 M4A/ISO Range 探测并 64 条 LRU 缓存，常态 0 探测）、`PlayerExtrasSheet.kt`（完整集成交叉淡入淡出开关与秒数调节、睡眠定时、倍速与均衡器）。
 - **生态与隔离**：`widget/AmGlanceWidget.kt`、`shortcuts/AmAppShortcuts.kt`、`backup/BackupManager.kt` & `BackupTransfer.kt`、`app/src/debug/.../debug/`（`DebugPerfHudOverlay`、`DebugEventRecorder`、`MotionLab*`）与 `app/src/release/.../debug/` 空桩、`app/src/main/baseline-prof.txt`。
 
 ### 3.13 `:benchmark`
@@ -180,21 +179,21 @@ flowchart TD
 
 ## 4. 五条核心端到端数据流
 
-1. **认证、TOFU 与 LAN→WAN 故障转移**：`OnboardingServerScreen` / `AddServerScreen` → `SubsonicUrlNormalizer` 保留子路径 → `TofuTlsManager` 首次指纹确认并钉扎 → `getOpenSubsonicExtensions` 探测能力 → 每请求动态盐/API Key + Keystore AES-GCM 持久化 → 主 URL 失败自动切备 URL。
-2. **Room v4 SSOT + Paging 3 + FTS4 + 去盐封面**：UI 仅观察 Room `Flow`/`PagingData`；搜索由 `SearchCoordinator` 先查 FTS4 毫秒出屏再异步合并 `search3`；封面用 `SubsonicCoverRequest` + `SubsonicCoverKeyer` 生成无盐键 `cover:<serverId>:<coverArtId>:<sizePx>`，四档解码（`240/400/640/64`）。
-3. **Media3 三级音频路由、DSP 与可靠 Scrobble**：
+1. **认证、TOFU 与按服统一 4 并发预算**：`OnboardingServerScreen` / `AddServerScreen` → `SubsonicUrlNormalizer` 保留子路径 → `TofuTlsManager` 指纹钉扎 → `getOpenSubsonicExtensions` 探活 → 动态盐/API Key + AES-GCM 持久化 → LAN→WAN 容灾；全链路 REST/封面/流/下载/歌词共享 `SubsonicRequestBudget`（按服统一 **4 并发**）与 `HttpRetryAfter` 退避。
+2. **Room v4 SSOT + 目录 TTL + 封面同键复用**：UI 仅观察 Room `Flow`/`PagingData`；首页目录与详情经 `FreshRequestCache` 短期 TTL 与同键合并减负；搜索先查 FTS4 毫秒出屏再合并 `search3`；Coil 封面、流体取色与媒体通知图统一经 `CoverArtworkCache` + `SubsonicCoverKeyer` 去盐同键合并并复用磁盘缓存，四档解码（`240/400/640/64`）。
+3. **Media3 三级音频路由、离线 206 校验与按需探测**：
 ```mermaid
 flowchart LR
     REQ["PlaybackStreamUri"] --> ROUTE["UnifiedAudioDataSourceFactory"]
-    ROUTE -->|"1. 永久下载"| FILE["filesDir/offline_downloads"]
+    ROUTE -->|"1. 永久下载(206校验/可取消)"| FILE["filesDir/offline_downloads"]
     ROUTE -->|"2. 离线模式"| CACHE_OFF["SimpleCache 只读 (0 网络)"]
     ROUTE -->|"3. 在线缓存"| CACHE_ON["cacheDir/audio_stream_cache"]
-    CACHE_ON -->|"Miss"| NET["@StreamingOkHttpClient (NAS 1/2/4/8s 重试)"]
+    CACHE_ON -->|"Miss"| NET["@StreamingOkHttpClient (4并发预算 + 1/2/4/8s退避)"]
     ROUTE -->|"4. timeOffset / 配额=0"| NET
-    FILE & CACHE_OFF & CACHE_ON & NET --> EXO["ExoPlayer (12MB LoadControl + ReplayGain + Crossfade + FFmpeg Fallback)"]
-    EXO --> SCROB["ScrobbleTracker (Persist-First)"] --> DBQ["Room pending_scrobbles / stars"] --> WORKER["OfflineSyncWorker"]
+    FILE & CACHE_OFF & CACHE_ON & NET --> EXO["ExoPlayer (12MB LoadControl + ReplayGain + Crossfade + FFmpeg)"]
+    EXO --> SCROB["ScrobbleTracker (Persist-First)"] --> DBQ["Room pending_scrobbles / stars"] --> WORKER["OfflineSyncWorker (SyncRequestBudget)"]
 ```
-4. **歌词多源回退与 120Hz 零重组渲染**：`LyricsViewModel` 先查 Room `song_lyrics_cache` → 顺序回退 `@IntoSet` 源 → 注入间奏点落库；UI 通过稳定 `PositionProvider` 函数引用驱动，绝不将高频 `positionMs` 放进 Compose `State`；`LookaheadScope` 波浪弹簧 + 96 槽景深模糊 + 双 5s 焦点状态机 + `LyricsControlsSheet` 浮层。
+4. **歌词按需订阅、负缓存与 120Hz 渲染**：`NowPlayingFullScreen` 将全屏展开+歌词模式+宿主前台状态同步给 `LyricsViewModel.setLyricsPanelVisible`；常态仅走 `CACHE_ONLY`，仅歌词页可见或状态栏歌词开启时按需触发 `@IntoSet` 多源回退并落库（含缺失负缓存）；UI 由稳定 `PositionProvider` 驱动，`LookaheadScope` 波浪弹簧 + 96 槽景深模糊 + 底部左右对称翻译/发音浮层按钮与双 5s 自动隐藏联动；M4A 原文件探测延迟至打开音频质量弹窗按需触发并 LRU 缓存。
 5. **分体底栏 4 态搜索 + 果冻单容器转场 + 统一 Liquid Glass**：
    - **搜索 4 态**：常规态 `[主页|资料库][🔍]` ↔ 搜索浏览态 `[回原Tab圆钮][搜索框]`（MiniPlayer 原位不动、恒定 `7dp` 间距、不强弹键盘）↔ 输入态 `[搜索框][✕]`（隐藏左圆钮与 MiniPlayer，layout phase `offset` 零重组跟随键盘）↔ 收键盘活跃态 `[回原Tab圆钮][搜索框][✕]`（恢复 MiniPlayer）；点 `✕` 回浏览态，点左圆钮回上一主标签。
    - **MiniPlayer ↔ 播放页**：单一 `MiniPlayerSheetState` + `MiniPlayerMorphEngine` 驱动非对称果冻形变与共享封面；`finalizeCollapseHandoff` 同帧原子切换零双层叠暗。
@@ -228,7 +227,7 @@ flowchart LR
 3. **重型底栏跨 IME 常驻挂载**：`AmSplitGlassBottomDock` 在键盘弹起期间保持挂载，仅靠布局偏移与透明度切换。
 4. **单 Pass GPU 模糊与时钟门控**：统一复用 `rememberQuantizedBlurEffectPool()`，退场归零 `renderEffect = null`；AGSL 流体背景与歌词绘制时钟在不可见/暂停/被遮挡时立刻停转。
 5. **不降级玻璃白闪**：形变与转场期间保持连续液态玻璃，依靠安全钳位与递归守卫防崩溃。
-6. **APK 体积与并发预算**：Release `arm64-v8a` 预算 `< 20 MB`（当前 `v1.18` 为 **11 MB**，含 FFmpeg `.so` 与 Baseline Profile）；在线 Navidrome/OpenSubsonic 同步并发严格 **`<= 4`**。
+6. **APK 体积与并发预算**：Release `arm64-v8a` 预算 `< 20 MB`（含 FFmpeg `.so` 与 Baseline Profile）；单服跨通道网络并发严格 **`<= 4`**（`SubsonicRequestBudget`）。
 
 ---
 
@@ -259,8 +258,8 @@ adb -s emulator-5554 shell am start -W -n com.amplayer.navidrome/.Launcher8Man
 # 验证核心功能、主页滑动与 0 崩溃/0 ANR：
 adb -s emulator-5554 logcat -d | grep -cE 'FATAL EXCEPTION|Fatal signal|ANR in com\.amplayer\.navidrome'
 
-# 5. 推送后手动触发 GitHub Actions 构建并发布 Release（严禁靠 push 自动触发）
-gh workflow run "Build APK" --ref main -f build_variant=release -f run_unit_tests=true -f publish_release=true
+# 5. 推送后手动触发 GitHub Actions 构建并发布 Release（严禁靠 push 自动触发；附简要更新说明，省略则复用 commit 说明）
+gh workflow run "Build APK" --ref main -f build_variant=release -f run_unit_tests=true -f publish_release=true -f release_notes="<简要更新说明>"
 
 # 6. 校验纯引擎 0 Compose 依赖
 JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64 bash ./gradlew \

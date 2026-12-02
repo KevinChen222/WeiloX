@@ -13,6 +13,8 @@ import coil3.fetch.Fetcher
 import coil3.fetch.SourceFetchResult
 import coil3.request.Options
 import com.amplayer.navidrome.core.subsonic.CoverArtUrlProvider
+import com.amplayer.navidrome.core.subsonic.CoverArtworkCache
+import com.amplayer.navidrome.core.subsonic.CoverArtworkKey
 import com.amplayer.navidrome.core.subsonic.SharedOkHttpClient
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -20,17 +22,10 @@ import java.io.IOException
 import java.net.URI
 import javax.inject.Inject
 import javax.inject.Singleton
-import kotlin.coroutines.resume
-import kotlin.coroutines.resumeWithException
 import kotlin.math.max
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
-import okhttp3.Call
-import okhttp3.Callback
 import okhttp3.OkHttpClient
-import okhttp3.Request
-import okhttp3.Response
 import okio.Buffer
 import okio.FileSystem
 import okio.buffer
@@ -38,11 +33,8 @@ import okio.buffer
 /**
  * Custom Coil 3 [Fetcher] for [SubsonicCoverRequest].
  *
- * Reads and writes Coil's [DiskCache] using the salt-free stable key
- * `cover:<serverId>:<coverArtId>:<sizePx>` so random Subsonic authentication salts never
- * invalidate disk cache hits. Supports both remote Navidrome / OpenSubsonic covers (via the
- * single [@SharedOkHttpClient] connection pool with dynamic TOFU TLS routing) and on-device
- * local folder covers (`local-art:audio:<uri>` / `local-art:img:<uri>`).
+ * Remote covers use the app-wide encoded artwork cache, shared with Media3 notifications.
+ * Local covers (`local-art:audio:<uri>` / `local-art:img:<uri>`) use Coil's disk cache.
  */
 class SubsonicCoverFetcher(
     private val data: SubsonicCoverRequest,
@@ -56,7 +48,29 @@ class SubsonicCoverFetcher(
         val cacheKey = options.diskCacheKey ?: SubsonicCoverKeyer.cacheKey(data)
         val diskCache = imageLoader.diskCache
 
-        // 1. Check salt-free disk cache snapshot before resolving local or remote artwork
+        if (!data.coverArtId.startsWith(LOCAL_ART_PREFIX)) {
+            val artwork = CoverArtworkCache.forContext(options.context).load(
+                key = CoverArtworkKey(data.serverId, data.coverArtId, data.tier.sizePx),
+                client = okHttpClient,
+                urlProvider = coverArtUrlProvider,
+                cachedSizes = if (data.tier == CoverArtTier.AMBIENT_64) {
+                    listOf(CoverArtTier.THUMBNAIL_240.sizePx, CoverArtTier.GRID_400.sizePx, CoverArtTier.DETAIL_640.sizePx)
+                } else {
+                    emptyList()
+                },
+                readDisk = options.diskCachePolicy.readEnabled,
+                writeDisk = options.diskCachePolicy.writeEnabled,
+                allowNetwork = options.networkCachePolicy.readEnabled,
+                readLegacy = diskCache?.let { cache -> { readLegacyCover(cache, cacheKey) } },
+            ) ?: return null
+            return SourceFetchResult(
+                source = ImageSource(source = Buffer().write(artwork.bytes), fileSystem = FileSystem.SYSTEM),
+                mimeType = artwork.mimeType,
+                dataSource = if (artwork.fromDisk) DataSource.DISK else DataSource.NETWORK,
+            )
+        }
+
+        // Local cover lookups retain their Coil cache keys and bitmap handling.
         if (options.diskCachePolicy.readEnabled && diskCache != null) {
             val snapshot = withContext(Dispatchers.IO) { diskCache.openSnapshot(cacheKey) }
             if (snapshot != null) {
@@ -83,72 +97,17 @@ class SubsonicCoverFetcher(
             }
         }
 
-        // 1b. Local on-device artwork (`local-art:img:<uri>` or `local-art:audio:<uri>`)
-        if (data.coverArtId.startsWith(LOCAL_ART_PREFIX)) {
-            return fetchLocalCoverArt(cacheKey = cacheKey, diskCache = diskCache)
+        return fetchLocalCoverArt(cacheKey = cacheKey, diskCache = diskCache)
+    }
+
+    private fun readLegacyCover(diskCache: DiskCache, cacheKey: String): ByteArray? = try {
+        diskCache.openSnapshot(cacheKey)?.use { snapshot ->
+            val size = diskCache.fileSystem.metadataOrNull(snapshot.data)?.size ?: 0L
+            if (size !in 1L..CoverArtworkCache.MAX_RESPONSE_BYTES.toLong()) return@use null
+            diskCache.fileSystem.source(snapshot.data).buffer().use { it.readByteArray(size) }
         }
-
-        // 2. Cache miss: build freshly authenticated getCoverArt URL with tier size
-        val resolvedUrl = coverArtUrlProvider.buildCoverArtUrl(
-            serverId = data.serverId,
-            coverArtId = data.coverArtId,
-            sizePx = data.tier.sizePx,
-        ) ?: return null
-
-        val request = Request.Builder()
-            .url(resolvedUrl)
-            .get()
-            .build()
-
-        val response = okHttpClient.newCall(request).await()
-        return withContext(Dispatchers.IO) {
-            response.use { res ->
-                if (!res.isSuccessful) {
-                    throw IOException("CoverArt HTTP ${res.code} for ${data.coverArtId}")
-                }
-                val body = res.body
-                val mediaType = body.contentType()
-                val mimeType = mediaType?.let { "${it.type}/${it.subtype}" }
-                if (mimeType != null &&
-                    (mimeType.contains("json", ignoreCase = true) || mimeType.contains("xml", ignoreCase = true))
-                ) {
-                    throw IOException("CoverArt returned error payload ($mimeType) for ${data.coverArtId}")
-                }
-
-                val bytes = body.bytes()
-                if (bytes.isEmpty()) {
-                    throw IOException("CoverArt returned empty payload for ${data.coverArtId}")
-                }
-
-                if (options.diskCachePolicy.writeEnabled && diskCache != null) {
-                    val snapshot = runCatching {
-                        writeBytesToDiskCache(diskCache, cacheKey, bytes)
-                    }.getOrNull()
-                    if (snapshot != null) {
-                        return@use SourceFetchResult(
-                            source = ImageSource(
-                                file = snapshot.data,
-                                fileSystem = diskCache.fileSystem,
-                                diskCacheKey = cacheKey,
-                                closeable = snapshot,
-                            ),
-                            mimeType = mimeType,
-                            dataSource = DataSource.NETWORK,
-                        )
-                    }
-                }
-
-                val buffer = Buffer().apply { write(bytes) }
-                SourceFetchResult(
-                    source = ImageSource(
-                        source = buffer,
-                        fileSystem = FileSystem.SYSTEM,
-                    ),
-                    mimeType = mimeType,
-                    dataSource = DataSource.NETWORK,
-                )
-            }
-        }
+    } catch (_: IOException) {
+        null
     }
 
     private suspend fun fetchLocalCoverArt(
@@ -308,27 +267,4 @@ class SubsonicCoverFetcher(
         private const val LOCAL_ART_JPEG_QUALITY: Int = 88
         private const val MIME_JPEG: String = "image/jpeg"
     }
-}
-
-private suspend fun Call.await(): Response = suspendCancellableCoroutine { continuation ->
-    continuation.invokeOnCancellation {
-        runCatching { cancel() }
-    }
-    enqueue(
-        object : Callback {
-            override fun onFailure(call: Call, e: IOException) {
-                if (continuation.isActive) {
-                    continuation.resumeWithException(e)
-                }
-            }
-
-            override fun onResponse(call: Call, response: Response) {
-                if (continuation.isActive) {
-                    continuation.resume(response)
-                } else {
-                    response.close()
-                }
-            }
-        },
-    )
 }

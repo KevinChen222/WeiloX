@@ -31,7 +31,7 @@ import org.junit.runner.RunWith
  * 2. Full-page cover color-extracted Album Detail -> play real audio
  * 3. Tap MiniPlayer -> continuous spring expansion into Fluid Full-Screen Now Playing
  * 4. Playback technical details from the badge and song metadata from the More menu
- * 5. Embedded 52dp Queue view + iOS 26 4-pill mode bar (Shuffle/Repeat/∞ Autoplay/Crossfade) + queue reorder (M4.8)
+ * 5. Embedded 52dp Queue view + 3-pill mode bar (Shuffle/Repeat/∞ Autoplay) + Extras toolbox Crossfade + queue reorder (M4.8)
  * 6. Lyrics placeholder toggle -> collapse sheet -> Avatar Settings Center -> Glass Tier & Theme -> Sign Out back to Onboarding
  */
 @RunWith(AndroidJUnit4::class)
@@ -144,7 +144,7 @@ class M4NowPlayingPhysicsUiTest {
         composeRule.onNodeWithTag("audio_quality_dialog").assertDoesNotExist()
         composeRule.onNodeWithText("好").performClick()
 
-        // 5. Switch to 52dp Embedded Queue + 4-pill mode bar + reorder + Crossfade + ∞ Autoplay (M4.8)
+        // 5. Switch to 52dp Embedded Queue + 3-pill mode bar + reorder + ∞ Autoplay (M4.8)
         composeRule.onNodeWithTag("now_playing_queue_btn").performClick()
         composeRule.waitUntil(timeoutMillis = 5_000L) {
             composeRule
@@ -154,16 +154,25 @@ class M4NowPlayingPhysicsUiTest {
         }
         composeRule.onNodeWithTag("now_playing_compact_header").assertIsDisplayed()
         composeRule.onNodeWithTag("now_playing_queue_mode_bar").assertIsDisplayed()
+        composeRule.onNodeWithTag("now_playing_crossfade_toggle").assertDoesNotExist()
+        composeRule.onNodeWithTag("now_playing_autoplay").performClick()
 
-        // Toggle Crossfade pill (0s -> 3s) and Autoplay ∞
-        composeRule.onNodeWithTag("now_playing_crossfade_toggle").performClick()
+        // Toggle Crossfade (0s -> 3s) inside the Playback Extras toolbox
+        composeRule.onNodeWithTag("now_playing_extras_btn").performClick()
         composeRule.waitUntil(timeoutMillis = 5_000L) {
             composeRule
-                .onAllNodesWithText("3s")
+                .onAllNodesWithTag("player_extras_sheet")
                 .fetchSemanticsNodes()
                 .isNotEmpty()
         }
-        composeRule.onNodeWithTag("now_playing_autoplay").performClick()
+        composeRule.onNodeWithTag("crossfade_enable_switch").performClick()
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            composeRule
+                .onAllNodesWithTag("crossfade_preset_3s")
+                .fetchSemanticsNodes()
+                .isNotEmpty()
+        }
+        composeRule.onNodeWithTag("player_extras_close").performClick()
 
         // Verify drag reorder handle exists on upcoming track & trigger bump reorder
         composeRule.waitUntil(timeoutMillis = 5_000L) {

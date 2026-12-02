@@ -19,6 +19,13 @@ class NasResilientLoadErrorPolicyTest {
 
     private val policy = NasResilientLoadErrorPolicy()
 
+    @Test fun honorsServerCooldownOrDefersToExplicitPlayback() {
+        assertEquals(12_000L, NasResilientLoadErrorPolicy.streamRetryDelay(2_000, "12"))
+        assertEquals(2_000L, NasResilientLoadErrorPolicy.streamRetryDelay(2_000, "1"))
+        assertEquals(2_000L, NasResilientLoadErrorPolicy.streamRetryDelay(2_000, "invalid"))
+        assertEquals(C.TIME_UNSET, NasResilientLoadErrorPolicy.streamRetryDelay(2_000, "3600"))
+    }
+
     @Test
     fun minimumRetryCountIsAtLeastFour() {
         assertTrue(policy.getMinimumLoadableRetryCount(C.DATA_TYPE_MEDIA) >= 4)

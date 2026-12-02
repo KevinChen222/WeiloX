@@ -7,46 +7,47 @@ import com.amplayer.navidrome.core.lyrics.provider.LyricsProvider
 import com.amplayer.navidrome.core.model.LyricsTrack
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.channelFlow
-import kotlinx.coroutines.flow.collectLatest
-import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
-/**
- * Snapshot emitted by [LyricsRepository.observeLyrics] for a single [Song].
- */
+/** Snapshot emitted by [LyricsRepository.observeLyrics] for a single [Song]. */
 data class LyricsLoadResult(
     val track: LyricsTrack? = null,
     val userOffsetMs: Long = 0L,
     val isLoading: Boolean = false,
 )
 
-/**
- * High-level cache-first lyrics repository orchestrating Room cache + Hilt `@IntoSet` provider chain.
- */
+enum class LyricsLookupMode {
+    CACHE_ONLY,
+    LOCAL_ONLY,
+    ONLINE,
+}
+
 interface LyricsRepository {
+    /** Observes the Room cache and fills misses using the configured provider chain. */
+    fun observeLyrics(song: Song): Flow<LyricsLoadResult> = observeLyrics(song, LyricsLookupMode.ONLINE)
 
-    /**
-     * Observes lyrics for [song]:
-     * 1. Emits immediately from local Room cache (including persisted per-song `userOffsetMs`).
-     * 2. On cache miss, executes registered [LyricsProvider]s in priority order and persists the
-     *    normalized [LyricsTrack] to Room so subsequent plays load instantaneously.
-     */
-    fun observeLyrics(song: Song): Flow<LyricsLoadResult>
+    fun observeLyrics(song: Song, mode: LyricsLookupMode): Flow<LyricsLoadResult>
 
-    /**
-     * Forces a fresh lookup across the priority provider chain, preserving existing `userOffsetMs`.
-     */
-    suspend fun refreshLyrics(song: Song): LyricsTrack?
+    /** Forces a fresh lookup, bypassing cooldowns but joining a compatible in-flight lookup. */
+    suspend fun refreshLyrics(song: Song): LyricsTrack? = refreshLyrics(song, LyricsLookupMode.ONLINE)
 
-    /**
-     * Updates and persists the per-song user timing offset (clamped to `-2000L..2000L` ms).
-     */
-    suspend fun updateUserOffsetMs(
-        serverId: ServerId,
-        songId: String,
-        offsetMs: Long,
-    )
+    suspend fun refreshLyrics(song: Song, mode: LyricsLookupMode): LyricsTrack?
+
+    suspend fun updateUserOffsetMs(serverId: ServerId, songId: String, offsetMs: Long)
 }
 
 internal class DefaultLyricsRepository(
@@ -54,115 +55,160 @@ internal class DefaultLyricsRepository(
     private val preferencesRepository: LyricsPreferencesRepository,
     providers: Set<@JvmSuppressWildcards LyricsProvider>,
     private val clockMs: () -> Long = System::currentTimeMillis,
+    private val elapsedMs: () -> Long = { System.nanoTime() / 1_000_000L },
 ) : LyricsRepository {
 
-    private val orderedProviders: List<LyricsProvider> = providers.sortedBy { it.priority }
+    private val orderedProviders = providers.sortedBy { it.priority }
+    private val lock = Any()
+    private val cacheWrites = Mutex()
+    private val flights = mutableMapOf<LookupKey, Flight>()
+    private val cooldowns = LinkedHashMap<LookupKey, Cooldown>(16, 0.75f, true)
 
-    override fun observeLyrics(song: Song): Flow<LyricsLoadResult> = channelFlow {
-        var fetchTriggered = false
-
-        cacheRepository.observeCachedLyrics(song.serverId, song.id).collectLatest { cached ->
-            val decoded = cached?.takeIf { it.formatVersion == CachedLyricsRecord.CURRENT_FORMAT_VERSION }?.let { rec ->
-                LyricsTrackSerializer.decode(
-                    payload = rec.payloadJson,
-                    songId = song.id,
-                    serverId = song.serverId,
-                    userOffsetMs = rec.userOffsetMs,
-                    overrideSource = rec.source,
-                )
+    override fun observeLyrics(song: Song, mode: LyricsLookupMode): Flow<LyricsLoadResult> = flow {
+        val observed = cacheRepository.observeCachedLyrics(song.serverId, song.id).map { cached ->
+            LyricsLoadResult(cached.decode(song), cached?.userOffsetMs ?: 0L)
+        }
+        if (mode != LyricsLookupMode.CACHE_ONLY) {
+            val initial = observed.first()
+            if (initial.track == null) {
+                emit(initial.copy(isLoading = true))
+                lookup(song, mode, force = false)
             }
+        }
+        emitAll(observed)
+    }
 
-            if (decoded != null) {
-                send(
-                    LyricsLoadResult(
-                        track = decoded,
-                        userOffsetMs = cached.userOffsetMs,
-                        isLoading = false,
-                    ),
-                )
-                return@collectLatest
+    override suspend fun refreshLyrics(song: Song, mode: LyricsLookupMode): LyricsTrack? =
+        if (mode == LyricsLookupMode.CACHE_ONLY) {
+            cacheRepository.getCachedLyrics(song.serverId, song.id).decode(song)
+        } else {
+            lookup(song, mode, force = true)
+        }
+
+    override suspend fun updateUserOffsetMs(serverId: ServerId, songId: String, offsetMs: Long) {
+        cacheWrites.withLock {
+            cacheRepository.updateUserOffsetMs(serverId, songId, CachedLyricsRecord.clampUserOffsetMs(offsetMs))
+        }
+    }
+
+    private suspend fun lookup(song: Song, mode: LyricsLookupMode, force: Boolean): LyricsTrack? {
+        val options = if (mode == LyricsLookupMode.ONLINE) {
+            val prefs = preferencesRepository.currentPreferences()
+            LyricsFetchOptions(enableLrcLib = prefs.enableLrcLib, enableAmllTtmlDb = prefs.enableAmllTtmlDb)
+        } else {
+            LyricsFetchOptions()
+        }
+        val key = LookupKey(song.serverId, song.id, mode, options)
+        val context = currentCoroutineContext()
+        val flight = synchronized(lock) {
+            context.ensureActive()
+            val existing = flights[key]?.takeUnless { it.result.isCompleted }
+            if (existing != null) {
+                existing.waiters++
+                existing
+            } else {
+                if (!force && cooldowns[key]?.let { elapsedMs() < it.untilMs } == true) return null
+                // Waiters own the request together. The last departing waiter cancels it.
+                val result = CoroutineScope(context.minusKey(Job)).async(start = CoroutineStart.LAZY) {
+                    fetchAndCache(song, key, force)
+                }
+                Flight(result).also { flights[key] = it }
             }
-
-            if (!fetchTriggered) {
-                fetchTriggered = true
-                send(
-                    LyricsLoadResult(
-                        track = null,
-                        userOffsetMs = cached?.userOffsetMs ?: 0L,
-                        isLoading = true,
-                    ),
-                )
-                launch {
-                    val fetched = fetchAndCache(song, existingUserOffsetMs = cached?.userOffsetMs ?: 0L)
-                    if (fetched == null) {
-                        send(
-                            LyricsLoadResult(
-                                track = null,
-                                userOffsetMs = cached?.userOffsetMs ?: 0L,
-                                isLoading = false,
-                            ),
-                        )
-                    }
+        }
+        try {
+            return flight.result.await()
+        } finally {
+            synchronized(lock) {
+                if (--flight.waiters == 0 && flights[key] === flight) {
+                    flights.remove(key)
+                    flight.result.cancel()
                 }
             }
         }
     }
 
-    override suspend fun refreshLyrics(song: Song): LyricsTrack? {
-        val existingOffset = cacheRepository.getCachedLyrics(song.serverId, song.id)?.userOffsetMs ?: 0L
-        return fetchAndCache(song, existingUserOffsetMs = existingOffset)
-    }
+    private suspend fun fetchAndCache(song: Song, key: LookupKey, force: Boolean): LyricsTrack? {
+        val context = currentCoroutineContext()
+        if (!force) cacheRepository.getCachedLyrics(song.serverId, song.id).decode(song)?.let { return it }
 
-    override suspend fun updateUserOffsetMs(
-        serverId: ServerId,
-        songId: String,
-        offsetMs: Long,
-    ) {
-        val clamped = CachedLyricsRecord.clampUserOffsetMs(offsetMs)
-        cacheRepository.updateUserOffsetMs(
-            serverId = serverId,
-            songId = songId,
-            userOffsetMs = clamped,
-        )
-    }
-
-    private suspend fun fetchAndCache(
-        song: Song,
-        existingUserOffsetMs: Long,
-    ): LyricsTrack? {
-        val prefs = preferencesRepository.currentPreferences()
-        val options = LyricsFetchOptions(
-            enableLrcLib = prefs.enableLrcLib,
-            enableAmllTtmlDb = prefs.enableAmllTtmlDb,
-        )
-
-        var resolved: LyricsTrack? = null
+        var failed = false
         for (provider in orderedProviders) {
-            val candidate = runCatching { provider.fetch(song, options) }.getOrNull()
-            if (candidate != null && !candidate.isEmpty) {
-                resolved = candidate
-                break
+            if (key.mode == LyricsLookupMode.LOCAL_ONLY && provider.requiresNetwork) continue
+            context.ensureActive()
+            val track = try {
+                provider.fetch(song, key.options)?.takeUnless { it.isEmpty }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                failed = true
+                null
+            } ?: continue
+
+            val adjustedTrack = saveTrack(song, track)
+            synchronized(lock) { cooldowns.remove(key) }
+            return adjustedTrack
+        }
+
+        if (key.mode == LyricsLookupMode.ONLINE) {
+            synchronized(lock) {
+                context.ensureActive()
+                val outcome = if (failed) LookupOutcome.ERROR else LookupOutcome.MISSING
+                cooldowns[key] = Cooldown(elapsedMs() + outcome.ttlMs)
+                if (cooldowns.size > MAX_COOLDOWNS) cooldowns.remove(cooldowns.keys.first())
             }
         }
-        val track = resolved ?: return null
+        return null
+    }
 
-        val clampedUserOffset = CachedLyricsRecord.clampUserOffsetMs(existingUserOffsetMs)
-        val record = CachedLyricsRecord(
-            serverId = song.serverId,
-            songId = song.id,
-            source = track.source,
-            language = track.language,
-            displayTitle = track.displayTitle,
-            displayArtist = track.displayArtist,
-            offsetMs = track.offsetMs,
-            userOffsetMs = clampedUserOffset,
-            isSynced = track.isSynced,
-            formatVersion = CachedLyricsRecord.CURRENT_FORMAT_VERSION,
-            payloadJson = LyricsTrackSerializer.encode(track),
-            cachedAtEpochMs = clockMs(),
-        )
-        cacheRepository.saveCachedLyrics(record)
+    private suspend fun saveTrack(song: Song, track: LyricsTrack): LyricsTrack {
+        val context = currentCoroutineContext()
+        context.ensureActive()
+        val payload = LyricsTrackSerializer.encode(track)
+        return cacheWrites.withLock {
+            val userOffset = cacheRepository.getCachedLyrics(song.serverId, song.id)?.userOffsetMs ?: 0L
+            val clampedOffset = CachedLyricsRecord.clampUserOffsetMs(userOffset)
+            context.ensureActive()
+            cacheRepository.saveCachedLyrics(
+                CachedLyricsRecord(
+                    serverId = song.serverId,
+                    songId = song.id,
+                    source = track.source,
+                    language = track.language,
+                    displayTitle = track.displayTitle,
+                    displayArtist = track.displayArtist,
+                    offsetMs = track.offsetMs,
+                    userOffsetMs = clampedOffset,
+                    isSynced = track.isSynced,
+                    formatVersion = CachedLyricsRecord.CURRENT_FORMAT_VERSION,
+                    payloadJson = payload,
+                    cachedAtEpochMs = clockMs(),
+                ),
+            )
+            track.copy(offsetMs = track.offsetMs + clampedOffset)
+        }
+    }
 
-        return track.copy(offsetMs = track.offsetMs + clampedUserOffset)
+    private fun CachedLyricsRecord?.decode(song: Song): LyricsTrack? =
+        this?.takeIf { it.formatVersion == CachedLyricsRecord.CURRENT_FORMAT_VERSION }?.let { record ->
+            LyricsTrackSerializer.decode(record.payloadJson, song.id, song.serverId, record.userOffsetMs, record.source)
+        }
+
+    private data class LookupKey(
+        val serverId: ServerId,
+        val songId: String,
+        val mode: LyricsLookupMode,
+        val options: LyricsFetchOptions,
+    )
+
+    private class Flight(val result: Deferred<LyricsTrack?>, var waiters: Int = 1)
+    private data class Cooldown(val untilMs: Long)
+
+    private enum class LookupOutcome(val ttlMs: Long) {
+        MISSING(5 * 60_000L),
+        ERROR(30_000L),
+    }
+
+    private companion object {
+        const val MAX_COOLDOWNS = 512
     }
 }

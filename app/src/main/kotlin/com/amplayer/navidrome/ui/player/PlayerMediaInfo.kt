@@ -19,12 +19,29 @@ internal data class PlayerMediaInfo(
 )
 
 @Composable
-internal fun rememberPlayerMediaInfo(song: Song?, playbackState: PlaybackUiState): PlayerMediaInfo {
+internal fun rememberPlayerMediaInfo(
+    song: Song?,
+    playbackState: PlaybackUiState,
+    shouldProbeSource: Boolean = false,
+): PlayerMediaInfo {
     val probe: PlayerSourceProbeViewModel = viewModel()
-    // Keying the state itself also clears the old result synchronously across track changes.
+    val cachedTracks = remember(song?.serverId, song?.id, song?.path, song?.sizeBytes, playbackState.offlineMode) {
+        song?.let { probe.cachedTracks(it, playbackState.offlineMode) }
+    }
+    // Keying the state by song identity clears stale results synchronously across track changes,
+    // while deferring remote HTTP M4A/ISO Range probes until the audio quality dialog is opened.
     val tracks by key(song?.serverId, song?.id, song?.path, song?.sizeBytes, playbackState.offlineMode) {
-        produceState<List<AudioTrackInfo>>(emptyList()) {
-            if (song != null) value = probe.tracks(song, playbackState.offlineMode)
+        produceState<List<AudioTrackInfo>>(
+            initialValue = cachedTracks.orEmpty(),
+            key1 = shouldProbeSource,
+        ) {
+            if (song != null && shouldProbeSource) {
+                value = probe.tracksIfRequested(
+                    song = song,
+                    offlineMode = playbackState.offlineMode,
+                    shouldProbe = true,
+                )
+            }
         }
     }
     val current = song != null && song.serverId == playbackState.currentSong?.serverId &&
@@ -34,7 +51,7 @@ internal fun rememberPlayerMediaInfo(song: Song?, playbackState: PlaybackUiState
     val sourceInput = telemetry?.input.takeIf { original }
     val appliedGainDb = playbackState.activeStreamSpec?.appliedReplayGainDb.takeIf { current && telemetry != null }
     val activeTranscodeProfile = playbackState.activeTranscodeProfile.takeIf {
-        current && song?.serverId?.isLocalFolderId != true
+        current && !song.serverId.isLocalFolderId
     }
     return remember(song, tracks, telemetry, sourceInput, appliedGainDb, activeTranscodeProfile) {
         val track = if (sourceInput == null && tracks.size == 1) tracks.single() else {

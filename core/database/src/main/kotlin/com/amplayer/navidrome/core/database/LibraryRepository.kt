@@ -149,6 +149,13 @@ interface LibraryRepository {
         musicFolderId: String? = null,
     ): Result<Unit>
 
+    /** Reconciles favorites under a shared TTL. Queue drains may supersede an older in-flight snapshot. */
+    suspend fun reconcileStarred(
+        serverId: ServerId,
+        musicFolderId: String? = null,
+        afterQueueDrain: Boolean = false,
+    ): Result<Unit> = refreshStarred(serverId, musicFolderId)
+
     fun observeMusicFolders(serverId: ServerId): Flow<ImmutableList<MusicFolder>>
 
     suspend fun refreshMusicFolders(serverId: ServerId): Result<Unit>
@@ -159,6 +166,28 @@ interface LibraryRepository {
         offlineOnly: Boolean = false,
         musicFolderId: String? = null,
     ): Flow<SearchUiResult>
+
+    /** Invalidates cached search results so the next collection can explicitly refresh them. */
+    fun invalidateSearch(serverId: ServerId) {}
+
+    /** Loads the head of the same NEWEST list used by album paging. */
+    suspend fun loadNewestAlbumsForHome(
+        serverId: ServerId,
+        musicFolderId: String?,
+        limit: Int,
+    ): Result<ImmutableList<Album>> = Result.failure(UnsupportedOperationException("Shared album paging unavailable"))
+
+    /** Refreshes the requested catalog section when its last successful refresh has expired. */
+    suspend fun refreshDirectoryIfStale(
+        serverId: ServerId,
+        section: LibraryDirectorySection,
+        musicFolderId: String? = null,
+    ): Result<Unit> = when (section) {
+        LibraryDirectorySection.MUSIC_FOLDERS -> refreshMusicFolders(serverId)
+        LibraryDirectorySection.GENRES -> refreshGenres(serverId)
+        LibraryDirectorySection.PLAYLISTS -> refreshPlaylists(serverId)
+        LibraryDirectorySection.ARTISTS -> refreshArtists(serverId, musicFolderId)
+    }
 
     suspend fun clearServerData(serverId: ServerId)
 
@@ -185,3 +214,5 @@ interface LibraryRepository {
         limit: Int = 12,
     ): ImmutableList<Album>
 }
+
+enum class LibraryDirectorySection { MUSIC_FOLDERS, GENRES, PLAYLISTS, ARTISTS }

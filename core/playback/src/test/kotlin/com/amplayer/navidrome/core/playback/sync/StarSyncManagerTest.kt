@@ -29,6 +29,8 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -153,6 +155,7 @@ class StarSyncManagerTest {
         assertEquals(0, scheduled)
     }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
     @Test
     fun replayFairlyDrainsMultiplePagesAndKeepsFailedServerRows() = runTest {
         val repo = InMemorySyncMutationRepository()
@@ -176,7 +179,14 @@ class StarSyncManagerTest {
         assertEquals(1, repo.getPendingScrobbles(unavailable).single().retryCount)
         assertEquals(1, repo.getPendingScrobbles(local).size)
 
+        // The first wake used 85 of this server's 90 request slots. An immediate wake
+        // uses the last five and leaves both the backlog and the unavailable server for retry.
+        assertEquals(OfflineSyncDelivery.Outcome.RETRY, delivery.drain(servers))
+        assertEquals(85, api.starEvents.size)
+        assertEquals(1, repo.getPendingScrobbles(unavailable).single().retryCount)
+        advanceTimeBy(30_000L)
         assertEquals(OfflineSyncDelivery.Outcome.MORE, delivery.drain(servers))
+        advanceTimeBy(30_000L)
         assertEquals(OfflineSyncDelivery.Outcome.RETRY, delivery.drain(servers))
         assertEquals((0..204).map { "star:song:star-$it" }, api.starEvents)
         assertTrue(repo.starMutations.isEmpty())
@@ -285,11 +295,162 @@ class StarSyncManagerTest {
         )
     }
 
-    private fun delivery(
+    @Test
+    fun offlineTogglesSendOnlyTheFinalValuePerTarget() = runTest {
+        val repo = InMemorySyncMutationRepository()
+        val api = RecordingStarAndScrobbleApi(online = false)
+        val library = FakeLibraryRepo()
+        val persistence = FakePersistenceRepo()
+        var timestamp = 100L
+        val manager = StarSyncManager(persistence, repo, library, api, {}, { !api.online }) { timestamp-- }
+        manager.setStarred(serverId, StarTargetType.SONG, "shared", true)
+        manager.setStarred(serverId, StarTargetType.SONG, "shared", false)
+        manager.setStarred(serverId, StarTargetType.ALBUM, "shared", true)
+        assertEquals(false, persistence.songStarred["shared"])
+        assertEquals(2, repo.starMutations.size)
+        api.online = true
+        assertEquals(OfflineSyncDelivery.Outcome.COMPLETE, OfflineSyncDelivery(repo, api, manager).drain(listOf(serverId)))
+        assertEquals(listOf("star:album:shared", "unstar:song:shared"), api.starEvents)
+        assertTrue(repo.starMutations.isEmpty())
+        assertEquals(1, library.refreshStarredCount)
+    }
+
+    @Test
+    fun aNewIntentCanPersistWhileItsPredecessorIsInFlightAndOnlyItIsReplayedNext() = runTest {
+        val repo = InMemorySyncMutationRepository()
+        val api = RecordingStarAndScrobbleApi(online = true)
+        val entered = CompletableDeferred<Unit>()
+        val finish = CompletableDeferred<Unit>()
+        api.beforeStar = { label -> if (label == "star:song:track") { entered.complete(Unit); finish.await() } }
+        val persistence = FakePersistenceRepo()
+        val manager = StarSyncManager(persistence, repo, FakeLibraryRepo(), api, {})
+        val first = launch { manager.setStarred(serverId, StarTargetType.SONG, "track", true) }
+        entered.await()
+        manager.setStarred(serverId, StarTargetType.SONG, "track", false)
+        assertEquals(false, persistence.songStarred["track"])
+        assertEquals(listOf(true, false), repo.starMutations.map { it.isStarred })
+        assertTrue(api.starEvents.isEmpty())
+        finish.complete(Unit)
+        first.join()
+        assertEquals(listOf(false), repo.starMutations.map { it.isStarred })
+        assertEquals(OfflineSyncDelivery.Outcome.COMPLETE, OfflineSyncDelivery(repo, api, manager).drain(listOf(serverId)))
+        assertEquals(listOf("star:song:track", "unstar:song:track"), api.starEvents)
+        assertTrue(repo.starMutations.isEmpty())
+    }
+
+    @Test
+    fun itemRejectionsAreQuarantinedAndHealthyRowsStillGetTheirOwnAck() = runTest {
+        val repo = InMemorySyncMutationRepository()
+        val api = RecordingStarAndScrobbleApi(online = true)
+        listOf("missing", "good").forEachIndexed { index, id ->
+            repo.enqueueStarMutation(serverId, StarTargetType.SONG, id, true, index.toLong())
+            repo.enqueueScrobble(serverId, id, index.toLong())
+        }
+        val notFound = SubsonicApiException(70, "missing", 404)
+        api.beforeStar = { if (it.endsWith(":missing")) throw notFound }
+        val attempts = mutableListOf<List<String>>()
+        api.beforeScrobble = { _, ids -> attempts.add(ids); if ("missing" in ids) throw notFound }
+        val delivery = delivery(repo, api)
+        assertEquals(OfflineSyncDelivery.Outcome.COMPLETE, delivery.drain(listOf(serverId)))
+        assertEquals(listOf(listOf("missing", "good"), listOf("missing"), listOf("good")), attempts)
+        assertEquals(listOf("star:song:good"), api.starEvents)
+        assertEquals(listOf(listOf("good") to listOf(1L)), api.scrobbleBatches)
+        assertEquals(listOf("missing"), repo.quarantinedStars.map { it.targetId })
+        assertEquals(listOf("missing"), repo.quarantinedScrobbles.map { it.songId })
+        assertTrue(repo.scrobbles.isEmpty())
+        assertTrue(repo.starMutations.isEmpty())
+        delivery.drain(listOf(serverId))
+        assertEquals(3, attempts.size)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun accountFailuresRetainBothQueuesAcrossWakeupsThenSendAfterRepair() = runTest {
+        for ((code, status) in listOf(40 to 401, 50 to 403)) {
+            val repo = InMemorySyncMutationRepository()
+            val api = RecordingStarAndScrobbleApi(online = true)
+            repo.enqueueStarMutation(serverId, StarTargetType.SONG, "starred", true, 0L)
+            repo.enqueueScrobble(serverId, "played", 0L)
+            var failure: Exception? = SubsonicApiException(code, "account", status)
+            api.beforeScrobble = { _, _ -> failure?.let { throw it } }
+            val delivery = delivery(repo, api)
+            repeat(20) { assertEquals(OfflineSyncDelivery.Outcome.RETRY, delivery.drain(listOf(serverId))) }
+            assertEquals(1, api.scrobbleServers.size)
+            assertTrue(api.starEvents.isEmpty())
+            assertEquals(1, repo.scrobbles.size)
+            assertEquals(1, repo.starMutations.size)
+            assertTrue(repo.quarantinedScrobbles.isEmpty())
+            assertTrue(repo.quarantinedStars.isEmpty())
+            failure = null
+            advanceTimeBy(60_000L)
+            assertEquals(OfflineSyncDelivery.Outcome.COMPLETE, delivery.drain(listOf(serverId)))
+            assertTrue(repo.scrobbles.isEmpty())
+            assertTrue(repo.starMutations.isEmpty())
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun star429DefersOnlineAndWorkerSubmissionsUntilRetryAfter() = runTest {
+        val repo = InMemorySyncMutationRepository()
+        val api = RecordingStarAndScrobbleApi(online = true)
+        var attempts = 0
+        api.beforeStar = { if (attempts++ == 0) throw SubsonicApiException(0, "rate limited", 429, 75_000L) }
+        val manager = StarSyncManager(FakePersistenceRepo(), repo, FakeLibraryRepo(), api, {}).also {
+            it.deliveryBudget = SyncRequestBudget(clockMs = { testScheduler.currentTime })
+        }
+        val delivery = OfflineSyncDelivery(repo, api, manager)
+        manager.setStarred(serverId, StarTargetType.SONG, "starred", true)
+        repo.enqueueScrobble(serverId, "played", 10L)
+        advanceTimeBy(74_999L)
+        delivery.sendOnlinePage(serverId) { true }
+        assertEquals(OfflineSyncDelivery.Outcome.RETRY, delivery.drain(listOf(serverId)))
+        assertEquals(1, attempts)
+        assertTrue(api.scrobbleServers.isEmpty())
+        advanceTimeBy(1L)
+        assertEquals(OfflineSyncDelivery.Outcome.COMPLETE, delivery.drain(listOf(serverId)))
+        assertEquals(2, attempts)
+        assertEquals(listOf(serverId), api.scrobbleServers)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun healthyBacklogSharesSlidingWindowAcrossWorkerAndOnlineWakeups() = runTest {
+        val repo = InMemorySyncMutationRepository()
+        val api = RecordingStarAndScrobbleApi(online = true)
+        repeat(420) { repo.enqueueScrobble(serverId, "played-$it", it.toLong()) }
+        val manager = StarSyncManager(FakePersistenceRepo(), repo, FakeLibraryRepo(), api, {}).also {
+            it.deliveryBudget = SyncRequestBudget(maxRequests = 2, clockMs = { testScheduler.currentTime })
+        }
+        val delivery = OfflineSyncDelivery(repo, api, manager)
+        delivery.sendOnlinePage(serverId) { true }
+        repeat(5) { assertEquals(OfflineSyncDelivery.Outcome.RETRY, delivery.drain(listOf(serverId))) }
+        assertEquals(2, api.scrobbleBatches.size)
+        assertEquals(320, repo.scrobbles.size)
+        advanceTimeBy(30_000L)
+        assertEquals(OfflineSyncDelivery.Outcome.RETRY, delivery.drain(listOf(serverId)))
+        assertEquals(4, api.scrobbleBatches.size)
+        advanceTimeBy(30_000L)
+        assertEquals(OfflineSyncDelivery.Outcome.RETRY, delivery.drain(listOf(serverId)))
+        advanceTimeBy(30_000L)
+        assertEquals(OfflineSyncDelivery.Outcome.RETRY, delivery.drain(listOf(serverId)))
+        advanceTimeBy(30_000L)
+        assertEquals(OfflineSyncDelivery.Outcome.COMPLETE, delivery.drain(listOf(serverId)))
+        assertEquals((0..419).map { "played-$it" }, api.scrobbleBatches.flatMap { it.first })
+        assertTrue(repo.scrobbles.isEmpty())
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private fun TestScope.delivery(
         repo: InMemorySyncMutationRepository,
         api: RecordingStarAndScrobbleApi,
         diagnostics: ScrobbleDiagnostics = ScrobbleDiagnostics(),
-    ) = OfflineSyncDelivery(repo, api, StarSyncManager(FakePersistenceRepo(), repo, FakeLibraryRepo(), api, {}), diagnostics)
+    ): OfflineSyncDelivery {
+        val manager = StarSyncManager(FakePersistenceRepo(), repo, FakeLibraryRepo(), api, {}).also {
+            it.deliveryBudget = SyncRequestBudget(clockMs = { testScheduler.currentTime })
+        }
+        return OfflineSyncDelivery(repo, api, manager, diagnostics)
+    }
 
     private class RecordingStarAndScrobbleApi(
         var online: Boolean,
@@ -299,6 +460,7 @@ class StarSyncManagerTest {
         val scrobbleBatches = mutableListOf<Pair<List<String>, List<Long>>>()
         val scrobbleServers = mutableListOf<ServerId>()
         var beforeScrobble: suspend (ServerId, List<String>) -> Unit = { _, _ -> }
+        var beforeStar: suspend (String) -> Unit = {}
 
         override suspend fun star(serverId: ServerId, songId: String?, albumId: String?, artistId: String?) {
             if (!online || failRemote) throw IOException("offline")
@@ -307,6 +469,7 @@ class StarSyncManagerTest {
                 albumId != null -> "star:album:$albumId"
                 else -> "star:artist:$artistId"
             }
+            beforeStar(label)
             starEvents.add(label)
         }
 
@@ -317,6 +480,7 @@ class StarSyncManagerTest {
                 albumId != null -> "unstar:album:$albumId"
                 else -> "unstar:artist:$artistId"
             }
+            beforeStar(label)
             starEvents.add(label)
         }
 
@@ -385,6 +549,11 @@ class StarSyncManagerTest {
         override fun observeGenres(serverId: ServerId): Flow<ImmutableList<Genre>> = flowOf(persistentListOf())
         override suspend fun refreshGenres(serverId: ServerId): Result<Unit> = Result.success(Unit)
         override fun observeStarred(serverId: ServerId): Flow<StarredItems> = flowOf(StarredItems())
+        override suspend fun reconcileStarred(serverId: ServerId, musicFolderId: String?, afterQueueDrain: Boolean): Result<Unit> {
+            assertTrue(afterQueueDrain)
+            return refreshStarred(serverId, musicFolderId)
+        }
+
         override suspend fun refreshStarred(serverId: ServerId, musicFolderId: String?): Result<Unit> {
             refreshStarredCount++
             return Result.success(Unit)

@@ -7,7 +7,10 @@ import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.ResolvingDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import com.amplayer.navidrome.core.subsonic.CoverArtUrlProvider
+import com.amplayer.navidrome.core.subsonic.network.SubsonicTraffic
+import com.amplayer.navidrome.core.subsonic.network.newSubsonicCall
 import kotlinx.coroutines.runBlocking
+import okhttp3.Call
 import okhttp3.OkHttpClient
 import java.io.IOException
 
@@ -22,7 +25,9 @@ class SubsonicResolvingDataSourceFactory(
     private val coverArtUrlProvider: CoverArtUrlProvider,
 ) : DataSource.Factory {
 
-    private val upstreamFactory: DataSource.Factory = OkHttpDataSource.Factory(okHttpClient)
+    private val upstreamFactory: DataSource.Factory = OkHttpDataSource.Factory(Call.Factory { request ->
+        okHttpClient.newSubsonicCall(request.newBuilder().tag(SubsonicTraffic::class.java, SubsonicTraffic.PLAYBACK).build())
+    })
 
     private val resolver = ResolvingDataSource.Resolver { dataSpec: DataSpec ->
         val rawUri = dataSpec.uri.toString()

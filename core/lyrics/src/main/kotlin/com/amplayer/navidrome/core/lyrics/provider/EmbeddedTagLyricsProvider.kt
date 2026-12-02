@@ -25,12 +25,13 @@ class EmbeddedTagLyricsProvider(
 
     override val priority: Int = PRIORITY
     override val source: LyricsSource = LyricsSource.EMBEDDED_TAG
+    override val requiresNetwork: Boolean = false
 
     override suspend fun fetch(
         song: Song,
         options: LyricsFetchOptions,
     ): LyricsTrack? {
-        val raw = runCatching { reader.readEmbeddedLyrics(song) }.getOrNull()?.trim()
+        val raw = reader.readEmbeddedLyrics(song)?.trim()
         if (raw.isNullOrEmpty()) return null
 
         return parserRegistry.parse(

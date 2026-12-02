@@ -15,6 +15,10 @@ import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.subsonic.SubsonicApiClient
 import com.amplayer.navidrome.core.subsonic.model.AlbumListType
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 /**
  * Paging 3 [RemoteMediator] that incrementally syncs `getAlbumList2` pages (`pageSize = 50`)
@@ -36,26 +40,51 @@ class AlbumRemoteMediator(
     private val filterKey: String = buildFilterKey(genre = genre, musicFolderId = musicFolderId)
     private val albumDao = database.albumDao()
     private val remoteKeyDao = database.remoteKeyDao()
+    private val loadLock = Mutex()
 
-    override suspend fun initialize(): InitializeAction {
-        val remoteKey = remoteKeyDao.getKey(
-            serverId = serverId.value,
-            listType = listType.name,
-            filterKey = filterKey,
-        ) ?: return InitializeAction.LAUNCH_INITIAL_REFRESH
-
-        val ageMs = clockMs() - remoteKey.lastUpdatedEpochMs
-        return if (ageMs in 0 until cacheTimeoutMs) {
-            InitializeAction.SKIP_INITIAL_REFRESH
-        } else {
-            InitializeAction.LAUNCH_INITIAL_REFRESH
-        }
+    override suspend fun initialize(): InitializeAction = if (freshKey() == null) {
+        InitializeAction.LAUNCH_INITIAL_REFRESH
+    } else {
+        InitializeAction.SKIP_INITIAL_REFRESH
     }
+
+    private suspend fun freshKey(): RemoteKeyEntity? =
+        remoteKeyDao.getKey(serverId.value, listType.name, filterKey)
+            ?.takeIf { clockMs() - it.lastUpdatedEpochMs in 0 until cacheTimeoutMs }
+
+    internal suspend fun refreshFirstPageIfStale() {
+        val result = loadLock.withLock { loadPage(LoadType.REFRESH, reuseFreshHead = true) }
+        if (result is MediatorResult.Error) throw result.throwable
+    }
+
+    /** Each Pager tracks its initial load separately while sharing the NEWEST page and Room lock. */
+    internal fun forNewestPager(): RemoteMediator<Int, AlbumWithRelations> =
+        object : RemoteMediator<Int, AlbumWithRelations>() {
+            private var initialRefreshPending = false
+
+            override suspend fun initialize(): InitializeAction = this@AlbumRemoteMediator.initialize().also {
+                initialRefreshPending = it == InitializeAction.LAUNCH_INITIAL_REFRESH
+            }
+
+            override suspend fun load(loadType: LoadType, state: PagingState<Int, AlbumWithRelations>): MediatorResult =
+                loadLock.withLock {
+                    val useFreshHead = loadType == LoadType.REFRESH && initialRefreshPending
+                    val result = loadPage(loadType, useFreshHead)
+                    if (loadType == LoadType.REFRESH) initialRefreshPending = false
+                    result
+                }
+        }
 
     override suspend fun load(
         loadType: LoadType,
         state: PagingState<Int, AlbumWithRelations>,
-    ): MediatorResult {
+    ): MediatorResult = loadLock.withLock { loadPage(loadType, reuseFreshHead = false) }
+
+    private suspend fun loadPage(loadType: LoadType, reuseFreshHead: Boolean): MediatorResult {
+        if (loadType == LoadType.REFRESH && reuseFreshHead) {
+            freshKey()?.let { return MediatorResult.Success(it.endOfPaginationReached) }
+        }
+        var headRefreshTimeMs: Long? = null
         val offset = when (loadType) {
             LoadType.REFRESH -> 0
             LoadType.PREPEND -> return MediatorResult.Success(endOfPaginationReached = true)
@@ -71,6 +100,7 @@ class AlbumRemoteMediator(
                 if (remoteKey.endOfPaginationReached || remoteKey.nextOffset == null) {
                     return MediatorResult.Success(endOfPaginationReached = true)
                 }
+                if (listType == AlbumListType.NEWEST) headRefreshTimeMs = remoteKey.lastUpdatedEpochMs
                 remoteKey.nextOffset
             }
         }
@@ -85,6 +115,8 @@ class AlbumRemoteMediator(
                 musicFolderId = musicFolderId,
             )
 
+            currentCoroutineContext().ensureActive()
+            check(remoteAlbums.all { it.serverId == serverId }) { "Album page belongs to a different server" }
             val uniqueAlbums = remoteAlbums.distinctBy { it.id }
             val endOfPaginationReached = remoteAlbums.size < pageSize ||
                 (listType == AlbumListType.RANDOM && loadType == LoadType.REFRESH)
@@ -139,7 +171,7 @@ class AlbumRemoteMediator(
                         listType = listType.name,
                         filterKey = filterKey,
                         nextOffset = nextOffset,
-                        lastUpdatedEpochMs = clockMs(),
+                        lastUpdatedEpochMs = headRefreshTimeMs ?: clockMs(),
                         endOfPaginationReached = endOfPaginationReached,
                     ),
                 )

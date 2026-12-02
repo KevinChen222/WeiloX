@@ -31,7 +31,7 @@ interface SyncMutationDao {
     @Query(
         """
         SELECT * FROM pending_scrobbles
-        WHERE serverId = :serverId
+        WHERE serverId = :serverId AND retryCount >= 0
         ORDER BY retryCount ASC, playedAtEpochMs ASC, id ASC
         LIMIT :limit
         """,
@@ -44,16 +44,47 @@ interface SyncMutationDao {
     @Query("UPDATE pending_scrobbles SET retryCount = retryCount + 1 WHERE id IN (:ids)")
     suspend fun incrementScrobbleRetry(ids: List<Long>)
 
+    @Query("UPDATE pending_scrobbles SET retryCount = -1 WHERE id = :id")
+    suspend fun quarantineScrobble(id: Long)
+
     @Query("DELETE FROM pending_scrobbles WHERE serverId = :serverId")
     suspend fun deleteScrobblesByServer(serverId: String)
 
     @Insert
     suspend fun insertStarMutation(entity: PendingStarMutationEntity): Long
 
+    @Transaction
+    suspend fun enqueueStarMutation(entity: PendingStarMutationEntity, inFlightId: Long?): Long {
+        deleteSupersededStarTarget(entity.serverId, entity.targetType, entity.targetId, inFlightId)
+        return insertStarMutation(entity)
+    }
+
+    @Query(
+        """
+        DELETE FROM pending_star_mutations
+        WHERE serverId = :serverId AND targetType = :targetType AND targetId = :targetId
+            AND (:inFlightId IS NULL OR id != :inFlightId)
+        """,
+    )
+    suspend fun deleteSupersededStarTarget(serverId: String, targetType: String, targetId: String, inFlightId: Long?)
+
+    @Query(
+        """
+        DELETE FROM pending_star_mutations
+        WHERE serverId = :serverId AND targetType IN ('SONG', 'ALBUM', 'ARTIST') AND EXISTS (
+            SELECT 1 FROM pending_star_mutations AS newer
+            WHERE newer.serverId = pending_star_mutations.serverId
+                AND newer.targetType = pending_star_mutations.targetType
+                AND newer.targetId = pending_star_mutations.targetId AND newer.id > pending_star_mutations.id
+        )
+        """,
+    )
+    suspend fun compactStarMutations(serverId: String)
+
     @Query(
         """
         SELECT * FROM pending_star_mutations
-        WHERE serverId = :serverId
+        WHERE serverId = :serverId AND targetType IN ('SONG', 'ALBUM', 'ARTIST')
         ORDER BY createdAtEpochMs ASC, id ASC
         LIMIT :limit
         """,
@@ -62,6 +93,10 @@ interface SyncMutationDao {
 
     @Query("DELETE FROM pending_star_mutations WHERE id IN (:ids)")
     suspend fun deleteStarMutations(ids: List<Long>)
+
+    // A prefixed target type keeps the original record for diagnostics without a schema change.
+    @Query("UPDATE pending_star_mutations SET targetType = 'REJECTED:' || targetType WHERE id = :id AND targetType IN ('SONG', 'ALBUM', 'ARTIST')")
+    suspend fun quarantineStarMutation(id: Long)
 
     @Query("DELETE FROM pending_star_mutations WHERE serverId = :serverId")
     suspend fun deleteStarMutationsByServer(serverId: String)

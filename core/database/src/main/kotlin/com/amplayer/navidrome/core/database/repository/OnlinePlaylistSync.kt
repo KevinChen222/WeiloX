@@ -6,7 +6,7 @@ import com.amplayer.navidrome.core.database.isDevicePlaylistId
 import com.amplayer.navidrome.core.model.Playlist
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
-import com.amplayer.navidrome.core.subsonic.SubsonicApiException
+import com.amplayer.navidrome.core.subsonic.PlaylistAppendSnapshot
 import com.amplayer.navidrome.core.subsonic.model.PlaylistWithSongs
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.sync.Mutex
@@ -17,8 +17,7 @@ internal class OnlinePlaylistSync(
     private val loadPlaylists: suspend (ServerId) -> List<Playlist>,
     private val loadPlaylist: suspend (ServerId, String) -> PlaylistWithSongs,
     private val createPlaylist: suspend (ServerId, String, List<String>) -> PlaylistWithSongs,
-    private val appendSongs: suspend (ServerId, String, List<String>) -> Unit,
-    private val resolveUsername: suspend (ServerId) -> String?,
+    private val appendMissingSongs: suspend (ServerId, String, List<String>) -> PlaylistAppendSnapshot,
     private val replaceList: suspend (ServerId, List<Playlist>) -> Unit,
     private val replaceDetail: suspend (PlaylistWithSongs) -> Unit,
 ) {
@@ -65,15 +64,11 @@ internal class OnlinePlaylistSync(
         val requested = validatedPlaylistSongs(serverId, songs)
         return withServerLock(serverId) {
             requireOnlinePlaylistId(playlistId)
-            val username = resolveUsername(serverId) ?: throw playlistPermissionDenied()
-            val current = readDetail(serverId, playlistId)
-            if (!current.playlist.isWritableBy(serverId, username)) throw playlistPermissionDenied()
-
-            val toAdd = missingPlaylistSongs(requested, current.songs).map { it.id }
+            val (current, toAdd) = appendMissingSongs(serverId, playlistId, requested.map { it.id })
             if (toAdd.isEmpty()) {
+                validateDetail(serverId, playlistId, current)
                 replaceDetail(current)
             } else {
-                appendSongs(serverId, playlistId, toAdd)
                 syncAfterWrite(playlistId) {
                     val detail = readDetail(serverId, playlistId)
                     check(detail.containsSongs(toAdd)) { "Updated playlist is missing newly added songs" }
@@ -111,9 +106,6 @@ private fun requireOnlinePlaylistId(playlistId: String) {
 
 private fun PlaylistWithSongs.containsSongs(ids: List<String>): Boolean =
     ids.isEmpty() || songs.mapTo(HashSet()) { it.id }.containsAll(ids)
-
-private fun playlistPermissionDenied(): SubsonicApiException =
-    SubsonicApiException(SubsonicApiException.ERROR_NOT_AUTHORIZED, "Playlist is not writable by this account")
 
 internal fun validatedPlaylistSongs(serverId: ServerId, songs: List<Song>): List<Song> {
     require(songs.all { it.serverId == serverId }) { "All songs must belong to the playlist's server" }

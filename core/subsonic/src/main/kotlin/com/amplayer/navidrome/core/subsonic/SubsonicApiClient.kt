@@ -98,6 +98,21 @@ interface SubsonicApiClient {
         songIndexesToRemove: List<Int> = emptyList(),
     ): Unit = throw UnsupportedOperationException("Playlist updates are not supported by this client")
 
+    /** Checks ownership on the current snapshot and appends missing IDs in one batch. */
+    suspend fun appendMissingPlaylistSongs(
+        serverId: ServerId,
+        playlistId: String,
+        songIds: List<String>,
+    ): PlaylistAppendSnapshot {
+        require(playlistId.isNotBlank() && songIds.all { it.isNotBlank() })
+        val username = getPlaylistUsername(serverId)?.takeIf { it.isNotBlank() }
+            ?: throw SubsonicApiException(SubsonicApiException.ERROR_NOT_AUTHORIZED, "Could not verify the playlist account")
+        val current = getPlaylist(serverId, playlistId)
+        val missing = current.missingWritablePlaylistSongs(serverId, playlistId, username, songIds)
+        if (missing.isNotEmpty()) updatePlaylist(serverId, playlistId, songIdsToAdd = missing)
+        return PlaylistAppendSnapshot(current, missing)
+    }
+
     suspend fun getGenres(
         serverId: ServerId,
     ): ImmutableList<Genre>
@@ -186,4 +201,22 @@ interface SubsonicApiClient {
         artist: String? = null,
         title: String? = null,
     ): SubsonicLegacyLyrics? = null
+}
+
+data class PlaylistAppendSnapshot(val before: PlaylistWithSongs, val addedSongIds: List<String>)
+
+internal fun PlaylistWithSongs.missingWritablePlaylistSongs(
+    serverId: ServerId,
+    playlistId: String,
+    username: String,
+    requestedIds: List<String>,
+): List<String> {
+    check(playlist.id == playlistId && playlist.serverId == serverId && songs.all { it.serverId == serverId }) {
+        "Playlist detail does not match the requested server and ID"
+    }
+    if (playlist.writeRestriction(username) != null) {
+        throw SubsonicApiException(SubsonicApiException.ERROR_NOT_AUTHORIZED, "Playlist is not writable by this account")
+    }
+    val existing = songs.mapTo(HashSet()) { it.id }
+    return requestedIds.filter(existing::add)
 }

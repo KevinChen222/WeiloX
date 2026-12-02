@@ -25,7 +25,6 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -68,6 +67,9 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.lerp
 import androidx.compose.ui.zIndex
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.amplayer.navidrome.core.contextmenu.LocalAmContextMenuState
 import com.amplayer.navidrome.core.designsystem.components.rememberAmHaptics
 import com.amplayer.navidrome.core.designsystem.cover.AmCoverArtwork
@@ -129,6 +131,12 @@ private enum class NowPlayingSubView {
     QUEUE,
     LYRICS,
 }
+
+internal fun resolveLyricsPanelVisible(
+    isExpanded: Boolean,
+    isLyricsMode: Boolean,
+    isHostStarted: Boolean,
+): Boolean = isExpanded && isLyricsMode && isHostStarted
 
 /**
  * Thin coordinator for the full-screen Apple Music Now Playing experience (`M4` + `M5`):
@@ -194,6 +202,7 @@ fun NowPlayingFullScreen(
     onCompactArtworkBoundsChanged: ((Rect?) -> Unit)? = null,
     onSubViewActiveChanged: ((Boolean) -> Unit)? = null,
     onCompactArtworkAnchorActiveChanged: ((Boolean) -> Unit)? = null,
+    onLyricsPanelVisibleChanged: ((Boolean) -> Unit)? = null,
     positionSource: PlaybackPositionSource? = null,
     modifier: Modifier = Modifier,
 ) {
@@ -235,8 +244,12 @@ fun NowPlayingFullScreen(
         Animatable(if (wideRightPanel == NowPlayingSubView.QUEUE) 1f else 0f)
     }
     val currentSong = playbackState.currentSong
-    val mediaInfo = rememberPlayerMediaInfo(currentSong, playbackState)
     var showQualityDialog by remember(currentSong?.serverId, currentSong?.id) { mutableStateOf(false) }
+    val mediaInfo = rememberPlayerMediaInfo(
+        song = currentSong,
+        playbackState = playbackState,
+        shouldProbeSource = isExpanded && showQualityDialog,
+    )
     var showExtrasSheet by rememberSaveable { mutableStateOf(false) }
     var showGoToSheet by rememberSaveable { mutableStateOf(false) }
     var isNavigatingGoToCollapse by remember { mutableStateOf(false) }
@@ -269,6 +282,24 @@ fun NowPlayingFullScreen(
     } else {
         subView == NowPlayingSubView.LYRICS
     }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var isHostStarted by remember(lifecycleOwner) {
+        mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))
+    }
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, _ ->
+            isHostStarted = lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        isHostStarted = lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    val isLyricsPanelVisible = resolveLyricsPanelVisible(
+        isExpanded = isExpanded,
+        isLyricsMode = isLyricsMode,
+        isHostStarted = isHostStarted,
+    )
+    val currentOnLyricsPanelVisibleChanged by rememberUpdatedState(onLyricsPanelVisibleChanged)
     val isSubViewActiveForSheet = isPortraitSubViewActive ||
         (showGoToSheet && !isNavigatingGoToCollapse) ||
         showShareSheet ||
@@ -309,8 +340,13 @@ fun NowPlayingFullScreen(
         }
     }
 
+    LaunchedEffect(isLyricsPanelVisible) {
+        currentOnLyricsPanelVisibleChanged?.invoke(isLyricsPanelVisible)
+    }
+
     DisposableEffect(Unit) {
         onDispose {
+            currentOnLyricsPanelVisibleChanged?.invoke(false)
             onSubViewActiveChanged?.invoke(false)
             onCompactArtworkAnchorActiveChanged?.invoke(false)
             onCompactArtworkBoundsChanged?.invoke(null)
@@ -694,8 +730,7 @@ fun NowPlayingFullScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .statusBarsPadding()
-                .navigationBarsPadding(),
+                .statusBarsPadding(),
         ) {
             // Top sheet drag handle bar + collapse target
             Box(
@@ -712,7 +747,7 @@ fun NowPlayingFullScreen(
                         onClick = onCollapse,
                     )
                     .testTag("now_playing_back")
-                    .padding(top = 10.dp, bottom = 8.dp),
+                    .padding(top = 8.dp, bottom = 6.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 Box(
@@ -764,7 +799,7 @@ fun NowPlayingFullScreen(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
-                        .padding(horizontal = 28.dp, vertical = 8.dp),
+                        .padding(start = 28.dp, end = 28.dp, top = 8.dp, bottom = 20.dp),
                     horizontalArrangement = Arrangement.spacedBy(28.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -852,17 +887,12 @@ fun NowPlayingFullScreen(
                             if (showWideQueue) {
                                 NowPlayingQueueView(
                                     playbackState = playbackState,
-                                    playbackSettings = playbackSettings,
                                     recentHistory = recentHistory,
                                     showHistorySection = showHistorySection,
                                     onToggleHistory = { showHistorySection = !showHistorySection },
                                     onToggleShuffle = onToggleShuffle,
                                     onCycleRepeatMode = onCycleRepeatMode,
                                     onToggleAutoplay = onToggleAutoplay,
-                                    onToggleCrossfade = {
-                                        val nextSec = if (playbackSettings.crossfadeDurationSec > 0) 0 else 3
-                                        onUpdateCrossfadeDurationSec(nextSec)
-                                    },
                                     onSkipToQueueIndex = onSkipToQueueIndex,
                                     onRemoveQueueItem = onRemoveQueueItem,
                                     onMoveQueueItem = onMoveQueueItem,
@@ -963,9 +993,10 @@ fun NowPlayingFullScreen(
                             rootCoordinatesProvider = { fullScreenRootCoords },
                             onGoToAnchorBoundsChanged = { controlsGoToAnchorRect = it },
                             hideArtworkForSubViewMorph = isMorphingArtwork,
+                            artworkHorizontalPadding = NOW_PLAYING_ARTWORK_HORIZONTAL_PADDING,
+                            controlsHorizontalPadding = NOW_PLAYING_HORIZONTAL_PADDING,
                             modifier = Modifier
                                 .fillMaxSize()
-                                .padding(horizontal = NOW_PLAYING_HORIZONTAL_PADDING)
                                 .padding(bottom = consoleMetrics.reservedHeight)
                                 .graphicsLayer {
                                     alpha = (1f - detailProgress.value).coerceIn(0f, 1f)
@@ -1031,17 +1062,12 @@ fun NowPlayingFullScreen(
                                 if (showQueuePanel) {
                                     NowPlayingQueueView(
                                         playbackState = playbackState,
-                                        playbackSettings = playbackSettings,
                                         recentHistory = recentHistory,
                                         showHistorySection = showHistorySection,
                                         onToggleHistory = { showHistorySection = !showHistorySection },
                                         onToggleShuffle = onToggleShuffle,
                                         onCycleRepeatMode = onCycleRepeatMode,
                                         onToggleAutoplay = onToggleAutoplay,
-                                        onToggleCrossfade = {
-                                            val nextSec = if (playbackSettings.crossfadeDurationSec > 0) 0 else 3
-                                            onUpdateCrossfadeDurationSec(nextSec)
-                                        },
                                         onSkipToQueueIndex = onSkipToQueueIndex,
                                         onRemoveQueueItem = onRemoveQueueItem,
                                         onMoveQueueItem = onMoveQueueItem,
@@ -1128,9 +1154,23 @@ fun NowPlayingFullScreen(
                                             onActiveLineIndexChanged = { idx ->
                                                 activeLyricsLineIndex = idx
                                             },
+                                            showFloatingActionButtons = true,
+                                            floatingActionBottomPadding = consoleMetrics.reservedHeight + 18.dp,
+                                            floatingActionHorizontalPadding = NOW_PLAYING_HORIZONTAL_PADDING,
+                                            floatingControlsAlphaProvider = {
+                                                LyricsControlsAutoHideMath.resolveFloatingControlsAlpha(
+                                                    controlsFadeShiftState.value,
+                                                )
+                                            },
                                             onSeekTo = onSeekTo,
-                                            onToggleTranslation = onToggleLyricsTranslation,
-                                            onToggleRomanization = onToggleLyricsRomanization,
+                                            onToggleTranslation = {
+                                                lyricsControlsInteractionEpoch += 1
+                                                onToggleLyricsTranslation()
+                                            },
+                                            onToggleRomanization = {
+                                                lyricsControlsInteractionEpoch += 1
+                                                onToggleLyricsRomanization()
+                                            },
                                             onAdjustOffsetMs = onAdjustLyricsOffsetMs,
                                             onResetOffsetMs = onResetLyricsOffsetMs,
                                             onRetryFetch = onRetryLyricsFetch,
@@ -1272,7 +1312,8 @@ fun NowPlayingFullScreen(
                                 showExtrasSheet = showExtrasSheet,
                                 hasActiveExtras = hasActiveSleepTimer ||
                                     eqState.isEnabled ||
-                                    abs(playbackState.playbackSpeed - 1.0f) > 0.02f,
+                                    abs(playbackState.playbackSpeed - 1.0f) > 0.02f ||
+                                    playbackSettings.crossfadeDurationSec > 0,
                                 bottomPadding = consoleMetrics.dockBottomPadding,
                                 onToggleLyrics = {
                                     haptics.tick()
@@ -1353,14 +1394,6 @@ fun NowPlayingFullScreen(
                 lyricsControlsInteractionEpoch += 1
                 showLyricsControlsSheet = false
             },
-            onToggleTranslation = {
-                lyricsControlsInteractionEpoch += 1
-                onToggleLyricsTranslation()
-            },
-            onToggleRomanization = {
-                lyricsControlsInteractionEpoch += 1
-                onToggleLyricsRomanization()
-            },
             onAdjustOffsetMs = { deltaMs ->
                 lyricsControlsInteractionEpoch += 1
                 onAdjustLyricsOffsetMs(deltaMs)
@@ -1426,6 +1459,8 @@ fun NowPlayingFullScreen(
             playbackSpeed = playbackState.playbackSpeed,
             lockPitch = playbackState.lockPitch,
             eqState = eqState,
+            crossfadeDurationSec = playbackSettings.crossfadeDurationSec,
+            onUpdateCrossfadeDurationSec = onUpdateCrossfadeDurationSec,
             onStartSleepTimer = onStartSleepTimer,
             onStartSleepTimerEndOfTrack = onStartSleepTimerEndOfTrack,
             onCancelSleepTimer = onCancelSleepTimer,
@@ -1458,13 +1493,7 @@ private fun NowPlayingBottomDock(
         horizontalArrangement = Arrangement.SpaceAround,
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        BottomDockIconButton(
-            icon = if (subView == NowPlayingSubView.LYRICS) {
-                NowPlayingIcons.LyricsBubbleFilled
-            } else {
-                NowPlayingIcons.LyricsBubble
-            },
-            contentDescription = "歌词",
+        LyricsBottomDockButton(
             active = subView == NowPlayingSubView.LYRICS,
             testTag = "now_playing_lyrics_btn",
             onClick = onToggleLyrics,

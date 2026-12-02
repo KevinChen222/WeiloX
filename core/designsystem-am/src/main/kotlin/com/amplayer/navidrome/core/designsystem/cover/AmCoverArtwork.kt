@@ -5,13 +5,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -29,7 +23,6 @@ import coil3.compose.AsyncImage
 import coil3.memory.MemoryCache
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.kyant.capsule.ContinuousRoundedRectangle
-import kotlinx.coroutines.delay
 
 /**
  * Apple Music style square album/artist artwork container using Kyant0/Capsule G2 continuous
@@ -55,16 +48,6 @@ fun AmCoverArtwork(
     placeholderContent: (@Composable () -> Unit)? = null,
 ) {
     val context = LocalContext.current
-    var retryAttempt by remember(request) { mutableIntStateOf(0) }
-    var pendingRetry by remember(request) { mutableStateOf(false) }
-
-    if (pendingRetry) {
-        LaunchedEffect(request, retryAttempt) {
-            delay(400L)
-            pendingRetry = false
-            retryAttempt += 1
-        }
-    }
 
     val isMemoryCached = remember(context, request) {
         if (request == null) {
@@ -77,7 +60,7 @@ fun AmCoverArtwork(
         }
     }
     val shouldLoadImage = request != null && (!deferColdLoad || isMemoryCached)
-    val imageRequest = remember(context, request, retryAttempt, shouldLoadImage, isMemoryCached) {
+    val imageRequest = remember(context, request, shouldLoadImage, isMemoryCached) {
         if (!shouldLoadImage) {
             null
         } else {
@@ -112,20 +95,12 @@ fun AmCoverArtwork(
             placeholderContent()
         }
         if (imageRequest != null) {
-            key(request, retryAttempt) {
-                AsyncImage(
-                    model = imageRequest,
-                    contentDescription = contentDescription,
-                    contentScale = ContentScale.Crop,
-                    onSuccess = { pendingRetry = false },
-                    onError = {
-                        if (retryAttempt < 1) {
-                            pendingRetry = true
-                        }
-                    },
-                    modifier = Modifier.fillMaxSize(),
-                )
-            }
+            AsyncImage(
+                model = imageRequest,
+                contentDescription = contentDescription,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
         }
     }
 }

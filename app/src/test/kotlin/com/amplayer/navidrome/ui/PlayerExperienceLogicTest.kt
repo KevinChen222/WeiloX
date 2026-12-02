@@ -140,6 +140,19 @@ class PlayerExperienceLogicTest {
         assertTrue(selectPrewarmNeighbors(queue, currentIndex = 99, radius = 2).isEmpty())
     }
 
+    @Test
+    fun `queue prewarm picks one distinct upcoming cover and never selects previous songs`() {
+        val queue = listOf(
+            song("previous", coverArtId = "cov-previous"),
+            song("current", coverArtId = "shared"),
+            song("same-album", coverArtId = "shared"),
+            song("next-album", coverArtId = "cov-next"),
+            song("outside-window", coverArtId = "cov-far"),
+        )
+        assertEquals("next-album", selectPrewarmNeighbors(queue, 1, forwardOnly = true).firstOrNull()?.id)
+        assertTrue(selectPrewarmNeighbors(queue, queue.lastIndex, forwardOnly = true).isEmpty())
+    }
+
     // -------------------------------------------------------------------------
     // 3. Fluid Background Crossfade Blend & Modal Clock Gating
     // -------------------------------------------------------------------------

@@ -19,10 +19,12 @@ import com.amplayer.navidrome.core.playback.cache.PlaybackStreamUri
 import com.amplayer.navidrome.core.playback.media.ape.LOCAL_APE_MIME
 import com.amplayer.navidrome.core.playback.media.ape.isLocalApe
 import com.amplayer.navidrome.core.subsonic.CoverArtUrlProvider
+import com.amplayer.navidrome.core.subsonic.CoverArtworkCache
+import com.amplayer.navidrome.core.subsonic.CoverArtworkKey
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
-import okhttp3.Request
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.net.URI
@@ -38,6 +40,8 @@ internal class MediaMetadataMapper(
     private val coverArtUrlProvider: CoverArtUrlProvider,
     private val context: Context? = null,
 ) {
+    private val artworkCache by lazy { CoverArtworkCache.forContext(context) }
+
     fun buildMediaItem(
         queueItem: PlaybackQueueItem,
         transcodeProfile: TranscodeProfile,
@@ -137,8 +141,7 @@ internal class MediaMetadataMapper(
     }
 
     /**
-     * Fetches cover art for [song] at `sizePx = 512` and guarantees decoded output bytes are
-     * bounded to `<= 512x512` to keep MediaSession binder transactions lightweight (M2.12).
+     * Reuses the shared detail cover and encodes it at <= 512x512 for the MediaSession.
      */
     suspend fun fetchBoundedArtworkBytes(song: Song): Pair<ByteArray?, String?> {
         val coverArtId = song.coverArtId?.takeIf { it.isNotBlank() } ?: return null to null
@@ -152,24 +155,22 @@ internal class MediaMetadataMapper(
             return bytes to null
         }
 
-        val url = coverArtUrlProvider.buildCoverArtUrl(
-            serverId = song.serverId,
-            coverArtId = coverArtId,
-            sizePx = MAX_ARTWORK_DIMENSION_PX,
-        ) ?: return null to null
-
-        val bytes = withContext(Dispatchers.IO) {
-            runCatching {
-                val request = Request.Builder().url(url).get().build()
-                okHttpClient.newCall(request).execute().use { response ->
-                    if (!response.isSuccessful) return@runCatching null
-                    val raw = response.body.bytes()
-                    if (raw.isEmpty()) return@runCatching null
-                    downscaleToMaxDimension(raw, MAX_ARTWORK_DIMENSION_PX)
-                }
-            }.getOrNull()
+        val bytes = try {
+            val encoded = artworkCache.load(
+                key = CoverArtworkKey(song.serverId, coverArtId, CoverArtworkCache.DETAIL_SIZE_PX),
+                client = okHttpClient,
+                urlProvider = coverArtUrlProvider,
+            ) ?: return null to null
+            withContext(Dispatchers.IO) {
+                downscaleToMaxDimension(encoded.bytes, MAX_ARTWORK_DIMENSION_PX)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
         }
-        return bytes to url
+        // Media3 consumers receive bytes only, so they cannot replay an authenticated URL.
+        return bytes to null
     }
 
     private fun extractLocalArtworkBytes(coverArtId: String): ByteArray? = runCatching {

@@ -5,10 +5,12 @@ import com.amplayer.navidrome.core.model.ServerConfig
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.subsonic.CertificatePinMismatchException
 import com.amplayer.navidrome.core.subsonic.SelfSignedCertException
+import com.amplayer.navidrome.core.subsonic.network.SubsonicRequestBudget
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 import okhttp3.ConnectionPool
+import okhttp3.Dispatcher
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Interceptor
 import okhttp3.OkHttpClient
@@ -504,7 +506,9 @@ object SharedOkHttpClientFactory {
         }
         val defaultHostnameVerifier = OkHttpClient().hostnameVerifier
         val connectionPool = ConnectionPool(5, 5, TimeUnit.MINUTES)
+        val budget = SubsonicRequestBudget()
         val client = OkHttpClient.Builder()
+            .dispatcher(newBudgetedDispatcher())
             .connectionPool(connectionPool)
             .connectTimeout(connectTimeoutSeconds, TimeUnit.SECONDS)
             .readTimeout(readTimeoutSeconds, TimeUnit.SECONDS)
@@ -513,6 +517,8 @@ object SharedOkHttpClientFactory {
             .hostnameVerifier(TofuHostnameVerifier(defaultHostnameVerifier, registry))
             .addInterceptor(ClientIdentityInterceptor(appVersionName))
             .addInterceptor(TofuExceptionUnwrappingInterceptor(registry))
+            .addInterceptor(budget)
+            .addNetworkInterceptor(budget.followupBudget)
             .build()
 
         registry.attachConnectionEvictor(
@@ -534,8 +540,8 @@ object SharedOkHttpClientFactory {
 
     /**
      * Derives a streaming-optimized [OkHttpClient] from [sharedClient] that shares the exact same
-     * [ConnectionPool], dispatcher, and TOFU TLS configuration, with relaxed connect/read timeouts
-     * to absorb home NAS drive spin-up latency.
+     * [ConnectionPool], request budget, and TOFU TLS configuration, with an independent
+     * dispatcher for Media3 playback.
      */
     fun createStreamingClient(
         sharedClient: OkHttpClient,
@@ -543,8 +549,16 @@ object SharedOkHttpClientFactory {
         readTimeoutSeconds: Long = STREAMING_READ_TIMEOUT_SECONDS,
         writeTimeoutSeconds: Long = STREAMING_WRITE_TIMEOUT_SECONDS,
     ): OkHttpClient = sharedClient.newBuilder()
+        .dispatcher(newBudgetedDispatcher())
         .connectTimeout(connectTimeoutSeconds, TimeUnit.SECONDS)
         .readTimeout(readTimeoutSeconds, TimeUnit.SECONDS)
         .writeTimeout(writeTimeoutSeconds, TimeUnit.SECONDS)
         .build()
+
+    private fun newBudgetedDispatcher() = Dispatcher().apply {
+        // Admitted calls already have per-authority limits. OkHttp's hostname-only and global
+        // queues would couple unrelated server budgets, including servers on different ports.
+        maxRequests = Int.MAX_VALUE
+        maxRequestsPerHost = Int.MAX_VALUE
+    }
 }

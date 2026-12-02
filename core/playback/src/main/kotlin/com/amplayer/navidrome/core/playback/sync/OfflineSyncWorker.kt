@@ -8,8 +8,8 @@ import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.ExistingWorkPolicy
 import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
-import androidx.work.Operation
 import androidx.work.PeriodicWorkRequestBuilder
+import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import androidx.work.await
@@ -24,11 +24,14 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -45,9 +48,18 @@ internal class WorkManagerOfflineSyncScheduler(
 ) : OfflineSyncScheduler {
     private val started = AtomicBoolean()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val wakeups = Channel<Unit>(Channel.CONFLATED)
+
+    init {
+        scope.launch {
+            for (wake in wakeups) {
+                attemptSync { enqueue(context) }
+            }
+        }
+    }
 
     override fun scheduleSync() {
-        attemptSync { enqueue(context) }
+        wakeups.trySend(Unit)
     }
 
     override fun startRecovery() {
@@ -74,8 +86,9 @@ internal class WorkManagerOfflineSyncScheduler(
         private const val INITIAL_BACKOFF_SECONDS = 15L
         const val RETRY_LANE = "retry_lane"
         private val connected = Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
+        private val eventWakeups = CoalescedSyncWakeups()
 
-        fun enqueue(context: Context, retryLane: Boolean = false): Operation {
+        suspend fun enqueue(context: Context, retryLane: Boolean = false) {
             val request = OneTimeWorkRequestBuilder<OfflineSyncWorker>()
                 .setConstraints(connected)
                 .setInputData(workDataOf(RETRY_LANE to retryLane))
@@ -83,8 +96,30 @@ internal class WorkManagerOfflineSyncScheduler(
                 .apply { if (retryLane) setInitialDelay(INITIAL_BACKOFF_SECONDS, TimeUnit.SECONDS) }
                 .build()
             val name = OfflineSyncWorker.UNIQUE_WORK_NAME + if (retryLane) "_retry" else ""
-            // A wakeup after a worker's final empty read still gets its own pass.
-            return WorkManager.getInstance(context).enqueueUniqueWork(name, ExistingWorkPolicy.APPEND_OR_REPLACE, request)
+            val workManager = WorkManager.getInstance(context)
+            if (retryLane) {
+                workManager.enqueueUniqueWork(name, ExistingWorkPolicy.KEEP, request).await()
+                return
+            }
+            eventWakeups.enqueue(
+                hasWaitingWork = {
+                    workManager.getWorkInfosForUniqueWorkFlow(name).first().any {
+                        it.state == WorkInfo.State.ENQUEUED || it.state == WorkInfo.State.BLOCKED
+                    }
+                },
+                append = { workManager.enqueueUniqueWork(name, ExistingWorkPolicy.APPEND_OR_REPLACE, request).await() },
+            )
+        }
+    }
+}
+
+/** One waiting pass is enough. A running pass may have made its final read already. */
+internal class CoalescedSyncWakeups {
+    private val lock = Mutex()
+
+    suspend fun enqueue(hasWaitingWork: suspend () -> Boolean, append: suspend () -> Unit) {
+        lock.withLock {
+            if (!hasWaitingWork()) append()
         }
     }
 }
@@ -115,11 +150,11 @@ class OfflineSyncWorker(appContext: Context, workerParams: WorkerParameters) : C
         return try {
             when (outcome) {
                 OfflineSyncDelivery.Outcome.COMPLETE -> Unit
-                OfflineSyncDelivery.Outcome.MORE -> WorkManagerOfflineSyncScheduler.enqueue(applicationContext).await()
+                OfflineSyncDelivery.Outcome.MORE -> WorkManagerOfflineSyncScheduler.enqueue(applicationContext)
                 OfflineSyncDelivery.Outcome.RETRY -> {
                     if (retryLane) return Result.retry()
                     // Fresh commits and healthy servers can run while failed requests back off.
-                    WorkManagerOfflineSyncScheduler.enqueue(applicationContext, retryLane = true).await()
+                    WorkManagerOfflineSyncScheduler.enqueue(applicationContext, retryLane = true)
                 }
             }
             Result.success()

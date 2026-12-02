@@ -946,6 +946,7 @@ private fun NowPlayingFullScreenHost(
         onCompactArtworkBoundsChanged = { morphAnchors.compactArtworkBounds = it },
         onSubViewActiveChanged = { morphAnchors.isNowPlayingSubViewActive = it },
         onCompactArtworkAnchorActiveChanged = { morphAnchors.isNowPlayingCompactArtworkActive = it },
+        onLyricsPanelVisibleChanged = lyricsViewModel::setLyricsPanelVisible,
     )
 }
 

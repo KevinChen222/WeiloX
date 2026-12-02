@@ -9,6 +9,7 @@ import com.amplayer.navidrome.core.model.Playlist
 import com.amplayer.navidrome.core.model.ServerConfig
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
+import com.amplayer.navidrome.core.subsonic.PlaylistAppendSnapshot
 import com.amplayer.navidrome.core.subsonic.SubsonicApiException
 import com.amplayer.navidrome.core.subsonic.model.PlaylistWithSongs
 import kotlinx.collections.immutable.toImmutableList
@@ -73,11 +74,13 @@ class OnlinePlaylistSyncTest {
         val result = f.sync.add(serverId, "p", listOf(song("x"), song("b"), song("b"), song("c")))
         assertEquals(PlaylistAddResult(2, 2), result)
         assertEquals(listOf(listOf("b", "c")), f.appends)
+        assertEquals(2, f.detailReads)
         val cached = f.cached.getValue(serverId to "p")
         assertEquals(listOf("x", "x", "a", "b", "c"), cached.songs.map { it.id })
         assertEquals(5, cached.playlist.songCount)
         assertEquals(PlaylistAddResult(0, 2), f.sync.add(serverId, "p", listOf(song("c"), song("a"))))
         assertEquals(1, f.appends.size)
+        assertEquals(3, f.detailReads)
         assertEquals(0, f.tokenInfoReads)
     }
 
@@ -244,29 +247,37 @@ class OnlinePlaylistSyncTest {
         val appends = mutableListOf<List<String>>()
         val remote = linkedMapOf<Pair<ServerId, String>, PlaylistWithSongs>()
         val cached = linkedMapOf<Pair<ServerId, String>, PlaylistWithSongs>()
+        private suspend fun loadPlaylist(id: ServerId, playlistId: String): PlaylistWithSongs {
+            detailReads++
+            return remote.getValue(id to playlistId).also { afterDetailSnapshot() }
+        }
+
         val sync = OnlinePlaylistSync(
             loadPlaylists = { id ->
                 remote.values.map { it.playlist }.filter { it.serverId == id }.also {
                     if (id == serverId) afterListSnapshot()
                 }
             },
-            loadPlaylist = { id, playlistId ->
-                detailReads++
-                remote.getValue(id to playlistId).also { afterDetailSnapshot() }
-            },
+            loadPlaylist = ::loadPlaylist,
             createPlaylist = { id, name, ids ->
                 creates++
                 detail(playlist("created-$creates").copy(serverId = id, name = name), *ids.toTypedArray()).also {
                     remote[id to it.playlist.id] = it
                 }
             },
-            appendSongs = { id, playlistId, ids ->
-                beforeAppend()
-                appends += ids
-                val old = remote.getValue(id to playlistId)
-                remote[id to playlistId] = detail(old.playlist, *(old.songs.map { it.id } + ids).toTypedArray())
+            appendMissingSongs = { id, playlistId, requestedIds ->
+                val username = authorization.currentUsername(id) ?: throw SubsonicApiException(50, "Unknown user")
+                val current = loadPlaylist(id, playlistId)
+                if (!current.playlist.isWritableBy(id, username)) throw SubsonicApiException(50, "Not writable")
+                val existing = current.songs.mapTo(HashSet()) { it.id }
+                val missing = requestedIds.filter(existing::add)
+                if (missing.isNotEmpty()) {
+                    beforeAppend()
+                    appends += missing
+                    remote[id to playlistId] = detail(current.playlist, *(current.songs.map { it.id } + missing).toTypedArray())
+                }
+                PlaylistAppendSnapshot(current, missing)
             },
-            resolveUsername = authorization::currentUsername,
             replaceList = { id, playlists ->
                 cached.entries.removeAll { (key, value) ->
                     key.first == id && !value.playlist.isDevicePlaylist && playlists.none { it.id == key.second }

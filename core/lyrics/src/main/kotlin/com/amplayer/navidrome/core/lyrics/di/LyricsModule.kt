@@ -77,9 +77,7 @@ internal object LyricsModule {
             if (song.serverId.isLocalFolderId && localPath != null) {
                 readLyricsFromLocalSource(context, localPath)?.let { return@withContext it }
             }
-            val downloaded = runCatching {
-                offlineDownloadStore.getDownload(song.serverId, song.id)
-            }.getOrNull()
+            val downloaded = offlineDownloadStore.getDownload(song.serverId, song.id)
             if (downloaded != null && downloaded.status == DownloadStatus.COMPLETED && downloaded.localFilePath.isNotBlank()) {
                 readLyricsFromLocalSource(context, downloaded.localFilePath)?.let { return@withContext it }
             }
