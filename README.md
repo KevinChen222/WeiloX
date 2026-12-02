@@ -25,6 +25,17 @@
 
 ---
 
+## 共同作者与致谢
+
+- 感谢 **[@ha7man88](https://github.com/ha7man88)** 为 WeiloX 设计并贡献应用图标包！
+- 感谢 **Gemini** 作为 AI 共同作者参与本项目的架构演进、性能优化与开发协作。
+
+## 友情链接
+
+- [**MewType Guide**](https://guide.mugendai-bangdream.top) — BanG Dream! 夢限大みゅーたいぷ（梦限大 MewType）非官方粉丝导航站，提供成员档案、配信日程、推文墙与熟肉库索引。
+
+---
+
 ## 界面预览
 
 <table>
@@ -173,19 +184,6 @@
 - `SIGNING_KEY_PASSWORD`：密钥密码
 
 当以上 4 项全部配置后，工作流会自动使用 Android SDK `apksigner` 对 Release APK 执行正式签名与验签。
-
----
-
-## 共同作者与致谢
-
-- 感谢 **[@ha7man88](https://github.com/ha7man88)** 为 WeiloX 设计并贡献 **`8MAN-W`**（默认）与 **`8MAN`**（备用）双桌面应用图标包！
-- 感谢 **Gemini** 作为 AI 共同作者参与本项目的架构演进、性能优化与开发协作。
-
----
-
-## 友情链接
-
-- [**MewType Guide**](https://guide.mugendai-bangdream.top) — BanG Dream! 夢限大みゅーたいぷ（梦限大 MewType）非官方粉丝导航站，提供成员档案、配信日程、推文墙与熟肉库索引。
 
 ---
 
