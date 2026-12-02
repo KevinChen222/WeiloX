@@ -1,11 +1,17 @@
 package com.amplayer.navidrome.ui
 
+import com.amplayer.navidrome.core.model.AudioFormat
 import com.amplayer.navidrome.core.model.AudioQualityBadge
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
+import com.amplayer.navidrome.core.playback.media.probe.AudioCodec
+import com.amplayer.navidrome.core.playback.media.probe.AudioTrackInfo
+import com.amplayer.navidrome.core.playback.media.probe.AudioTrackProfile
 import kotlinx.collections.immutable.persistentListOf
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class AlbumMetadataFormatterTest {
@@ -164,14 +170,19 @@ class AlbumMetadataFormatterTest {
     }
 
     @Test
-    fun `resolveAlbumQualityBadge and label prioritize Hi-Res then Lossless then known lossy`() {
+    fun `resolveAlbumQualityBadge and label prioritize Atmos then Hi-Res then Lossless then known lossy`() {
         val mp3Song = sampleSong(id = "s1", suffix = "mp3", bitRateKbps = 320)
         val flacSong = sampleSong(id = "s2", suffix = "flac", bitDepth = 16, samplingRateHz = 44_100)
         val hiResSong = sampleSong(id = "s3", suffix = "flac", bitDepth = 24, samplingRateHz = 96_000)
         val unknownSong = sampleSong(id = "s4", suffix = null, bitRateKbps = null)
+        val unknownWithBitrate = sampleSong(id = "s5", suffix = null, bitRateKbps = 258)
 
         assertNull(AlbumMetadataFormatter.resolveAlbumQualityBadge(emptyList()))
         assertNull(AlbumMetadataFormatter.resolveAlbumQualityBadge(listOf(unknownSong)))
+        assertNull(
+            "Unknown format without codec must never emit generic Audio 258kbps",
+            AlbumMetadataFormatter.resolveAlbumQualityBadge(listOf(unknownWithBitrate)),
+        )
 
         val hiResBadge = AlbumMetadataFormatter.resolveAlbumQualityBadge(listOf(mp3Song, flacSong, hiResSong))
         assertEquals(AudioQualityBadge.HiResLossless, hiResBadge)
@@ -182,7 +193,130 @@ class AlbumMetadataFormatterTest {
         assertEquals("无损", AlbumMetadataFormatter.resolveQualityLabel(losslessBadge))
 
         val lossyBadge = AlbumMetadataFormatter.resolveAlbumQualityBadge(listOf(unknownSong, mp3Song))
-        assertEquals("MP3 320k", AlbumMetadataFormatter.resolveQualityLabel(lossyBadge))
+        assertEquals("MP3 320kbps", AlbumMetadataFormatter.resolveQualityLabel(lossyBadge))
+    }
+
+    @Test
+    fun `album page formats lossy codecs as Codec plus audio bitrate and never generic Audio`() {
+        val aacSong = sampleSong(id = "aac", suffix = "aac", bitRateKbps = 256)
+        assertEquals("AAC 256kbps", AlbumMetadataFormatter.resolveQualityLabel(AlbumMetadataFormatter.resolveAlbumQualityBadge(listOf(aacSong))))
+
+        val opusSong = sampleSong(id = "opus", suffix = "opus", bitRateKbps = 160)
+        assertEquals("Opus 160kbps", AlbumMetadataFormatter.resolveQualityLabel(AlbumMetadataFormatter.resolveAlbumQualityBadge(listOf(opusSong))))
+
+        val oggSong = sampleSong(id = "ogg", suffix = "ogg", bitRateKbps = 192)
+        assertEquals("Vorbis 192kbps", AlbumMetadataFormatter.resolveQualityLabel(AlbumMetadataFormatter.resolveAlbumQualityBadge(listOf(oggSong))))
+
+        // Unprobed M4A container with server whole-file bitrate 258 never shows "Audio 258k",
+        // and once probed with true audio-track bitrate (256,000 bps) resolves to "AAC 256kbps".
+        val m4aAacSong = sampleSong(
+            id = "m4a-aac",
+            suffix = "m4a",
+            contentType = "audio/mp4",
+            bitRateKbps = 258,
+        )
+        val unprobedLabel = AlbumMetadataFormatter.resolveQualityLabel(
+            AlbumMetadataFormatter.resolveAlbumQualityBadge(listOf(m4aAacSong)),
+        )
+        assertFalse("Must never show generic Audio label, got $unprobedLabel", unprobedLabel.orEmpty().startsWith("Audio"))
+        assertEquals("M4A 258kbps", unprobedLabel)
+
+        val probedAacBadge = AlbumMetadataFormatter.resolveAlbumQualityBadge(
+            songs = listOf(m4aAacSong),
+            probedTracksBySongId = mapOf(
+                "m4a-aac" to AudioTrackInfo(
+                    codec = AudioCodec.AAC,
+                    profile = AudioTrackProfile.AAC_LC,
+                    averageBitrateBps = 256_000L,
+                    sampleRateHz = 44_100,
+                    channelCount = 2,
+                ),
+            ),
+        )
+        assertEquals(AudioQualityBadge.Lossy(AudioFormat.AAC, bitRateKbps = 256), probedAacBadge)
+        assertEquals("AAC 256kbps", AlbumMetadataFormatter.resolveQualityLabel(probedAacBadge))
+    }
+
+    @Test
+    fun `album page classifies ALAC identically to FLAC for Lossless and Hi-Res Lossless`() {
+        val alacCd = sampleSong(id = "alac-cd", suffix = "m4a", contentType = "audio/alac", bitDepth = 16, samplingRateHz = 44_100)
+        val alac48 = sampleSong(id = "alac-48", suffix = "alac", bitDepth = 24, samplingRateHz = 48_000)
+        val alacHiRes = sampleSong(id = "alac-hires", suffix = "m4a", contentType = "audio/alac", bitDepth = 24, samplingRateHz = 96_000)
+
+        assertEquals(AudioQualityBadge.Lossless, AlbumMetadataFormatter.resolveAlbumQualityBadge(listOf(alacCd)))
+        assertEquals("无损", AlbumMetadataFormatter.resolveQualityLabel(AlbumMetadataFormatter.resolveAlbumQualityBadge(listOf(alacCd))))
+        assertEquals(AudioQualityBadge.Lossless, AlbumMetadataFormatter.resolveAlbumQualityBadge(listOf(alac48)))
+        assertEquals(AudioQualityBadge.HiResLossless, AlbumMetadataFormatter.resolveAlbumQualityBadge(listOf(alacHiRes)))
+        assertEquals("高解析度无损", AlbumMetadataFormatter.resolveQualityLabel(AlbumMetadataFormatter.resolveAlbumQualityBadge(listOf(alacHiRes))))
+
+        // Probed ALAC inside generic audio/mp4 container resolves identically to FLAC
+        val m4aAlacSong = sampleSong(id = "m4a-alac", suffix = "m4a", contentType = "audio/mp4", bitRateKbps = 2400)
+        val probedCd = AlbumMetadataFormatter.resolveAlbumQualityBadge(
+            songs = listOf(m4aAlacSong),
+            probedTracksBySongId = mapOf(
+                "m4a-alac" to AudioTrackInfo(codec = AudioCodec.ALAC, bitDepth = 16, sampleRateHz = 44_100),
+            ),
+        )
+        assertEquals(AudioQualityBadge.Lossless, probedCd)
+        val probedHiRes = AlbumMetadataFormatter.resolveAlbumQualityBadge(
+            songs = listOf(m4aAlacSong),
+            probedTracksBySongId = mapOf(
+                "m4a-alac" to AudioTrackInfo(codec = AudioCodec.ALAC, bitDepth = 24, sampleRateHz = 96_000),
+            ),
+        )
+        assertEquals(AudioQualityBadge.HiResLossless, probedHiRes)
+    }
+
+    @Test
+    fun `album page recognizes eac3joc ac4ims ac4ajoc variants and probed tracks as Dolby Atmos`() {
+        val variants = listOf(
+            "eac3joc" to null,
+            "ac4ims" to null,
+            "ac4ajoc" to null,
+            "eac3-joc" to null,
+            "ec-3 joc" to null,
+            "ac-4 ims" to null,
+            "ac-4 ajoc" to null,
+            "eac3_joc" to null,
+            "m4a" to "audio/eac3-joc",
+            "m4a" to "audio/ac4-ims",
+            "m4a" to "audio/ac4-ajoc",
+            "m4a" to "audio/mp4; codecs=ac-4.02.02.00",
+            "m4a" to "audio/mp4; codecs=ac-4.02.01.00",
+            "m4a" to "audio/mp4; codecs=ec+3",
+        )
+        for ((suffix, contentType) in variants) {
+            val song = sampleSong(id = "atmos-$suffix-$contentType", suffix = suffix, contentType = contentType, bitRateKbps = 768)
+            val badge = AlbumMetadataFormatter.resolveAlbumQualityBadge(listOf(song))
+            assertEquals("Expected DolbyAtmos for suffix=$suffix contentType=$contentType", AudioQualityBadge.DolbyAtmos, badge)
+            assertEquals("Dolby Atmos", AlbumMetadataFormatter.resolveQualityLabel(badge))
+        }
+
+        // Probed tracks with EAC3_JOC, AC4_IMS, AC4_A_JOC profiles
+        val m4aSong = sampleSong(id = "m4a-atmos", suffix = "m4a", contentType = "audio/mp4", bitRateKbps = 768)
+        for (profile in listOf(AudioTrackProfile.EAC3_JOC, AudioTrackProfile.AC4_IMS, AudioTrackProfile.AC4_A_JOC)) {
+            val codec = if (profile == AudioTrackProfile.EAC3_JOC) AudioCodec.EAC3 else AudioCodec.AC4
+            val badge = AlbumMetadataFormatter.resolveAlbumQualityBadge(
+                songs = listOf(m4aSong),
+                probedTracksBySongId = mapOf("m4a-atmos" to AudioTrackInfo(codec = codec, profile = profile)),
+            )
+            assertEquals(AudioQualityBadge.DolbyAtmos, badge)
+        }
+    }
+
+    @Test
+    fun `selectSongForQualityProbe picks m4a container or local lossy and skips conclusive hi-res or atmos`() {
+        val m4aSong = sampleSong(id = "m4a", suffix = "m4a", contentType = "audio/mp4", bitRateKbps = 258)
+        val flacHiRes = sampleSong(id = "hires", suffix = "flac", bitDepth = 24, samplingRateHz = 96_000)
+        val atmosSong = sampleSong(id = "atmos", suffix = "eac3joc", bitRateKbps = 768)
+        val onlineMp3 = sampleSong(id = "mp3", suffix = "mp3", bitRateKbps = 320)
+        val localMp3 = onlineMp3.copy(id = "local-mp3", serverId = ServerId("${ServerId.LOCAL_PREFIX}music"))
+
+        assertEquals(m4aSong, AlbumMetadataFormatter.selectSongForQualityProbe(listOf(onlineMp3, m4aSong)))
+        assertNull(AlbumMetadataFormatter.selectSongForQualityProbe(listOf(flacHiRes, m4aSong)))
+        assertNull(AlbumMetadataFormatter.selectSongForQualityProbe(listOf(atmosSong, m4aSong)))
+        assertNull(AlbumMetadataFormatter.selectSongForQualityProbe(listOf(onlineMp3)))
+        assertEquals(localMp3, AlbumMetadataFormatter.selectSongForQualityProbe(listOf(localMp3)))
     }
 
     @Test
@@ -318,6 +452,7 @@ class AlbumMetadataFormatterTest {
     private fun sampleSong(
         id: String,
         suffix: String?,
+        contentType: String? = null,
         bitRateKbps: Int? = null,
         bitDepth: Int? = null,
         samplingRateHz: Int? = null,
@@ -328,6 +463,7 @@ class AlbumMetadataFormatterTest {
         displayArtist = "蔡健雅",
         genres = persistentListOf(),
         suffix = suffix,
+        contentType = contentType,
         bitRateKbps = bitRateKbps,
         bitDepth = bitDepth,
         samplingRateHz = samplingRateHz,

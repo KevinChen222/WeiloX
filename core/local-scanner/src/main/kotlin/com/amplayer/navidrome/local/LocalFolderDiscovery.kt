@@ -368,10 +368,19 @@ internal class LocalFolderDiscovery(private val context: Context) {
     private fun guessMimeType(filename: String): String? = when (filename.substringAfterLast('.', "").lowercase()) {
         "flac" -> "audio/flac"
         "mp3" -> "audio/mpeg"
-        "m4a", "alac", "aac" -> "audio/mp4"
-        "ogg" -> "audio/ogg"
+        "m4a", "mp4", "m4b" -> "audio/mp4"
+        "alac" -> "audio/alac"
+        "aac" -> "audio/aac"
+        "ogg", "oga" -> "audio/ogg"
         "opus" -> "audio/opus"
-        "wav" -> "audio/wav"
+        "wav", "wave" -> "audio/wav"
+        "aif", "aiff" -> "audio/aiff"
+        "ape" -> "audio/x-ape"
+        "eac3", "ec3" -> "audio/eac3"
+        "eac3joc" -> "audio/eac3-joc"
+        "ac4" -> "audio/ac4"
+        "ac4ims" -> "audio/ac4; codecs=ac-4.02.02"
+        "ac4ajoc" -> "audio/ac4; codecs=ac-4.02.01"
         else -> null
     }
 

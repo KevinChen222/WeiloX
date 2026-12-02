@@ -1,6 +1,8 @@
 package com.amplayer.navidrome.ui.player
 
 import com.amplayer.navidrome.core.model.AudioFormat
+import com.amplayer.navidrome.core.model.DolbyAtmosCodecMatcher
+import com.amplayer.navidrome.core.model.DolbyAtmosCodecProfile
 import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.model.TranscodeProfile
 import com.amplayer.navidrome.core.playback.PlaybackAudioDecoderMode
@@ -38,24 +40,32 @@ internal fun playerMediaInfo(
         ?.takeIf { it.isNotEmpty() }
         ?: AudioFormat.extractExtensionFromPath(song?.path)
 
+    val rawContentType = song?.contentType?.trim()?.takeIf { it.isNotEmpty() }
     val mime = sourceInput?.mimeType
         ?: track?.sampleMimeType
-        ?: song?.contentType?.substringBefore(';')?.trim()?.takeIf { it.isNotEmpty() }
+        ?: rawContentType?.substringBefore(';')?.trim()?.takeIf { it.isNotEmpty() }
     val parsedCodec = track?.codec?.takeUnless { it == AudioCodec.UNKNOWN }
-    val codec = parsedCodec ?: AudioCodec.fromMimeType(mime).takeUnless { it == AudioCodec.UNKNOWN }
-    val normalizedCodecs = sourceInput?.codecs?.trim()?.lowercase(Locale.ROOT)
-    val signaledProfile = when {
-        (codec == null || codec == AudioCodec.EAC3) && (
-            mime.equals("audio/eac3-joc", true) || mime.equals("audio/e-ac3-joc", true) ||
-                normalizedCodecs == "ec+3"
-            ) -> AudioTrackProfile.EAC3_JOC
-        (codec == null || codec == AudioCodec.AC4) && normalizedCodecs != null && (
-            normalizedCodecs.startsWith("ac-4.02.02") || normalizedCodecs == "ac-4.02.02"
-            ) -> AudioTrackProfile.AC4_IMS
-        (codec == null || codec == AudioCodec.AC4) && normalizedCodecs != null && (
-            normalizedCodecs.startsWith("ac-4.02.01") || normalizedCodecs == "ac-4.02.01"
-            ) -> AudioTrackProfile.AC4_A_JOC
-        else -> null
+    val detectedAtmos = DolbyAtmosCodecMatcher.detect(
+        suffix = effectiveSuffix,
+        contentType = sourceInput?.mimeType,
+        codecs = sourceInput?.codecs,
+    ) ?: DolbyAtmosCodecMatcher.detect(
+        suffix = effectiveSuffix,
+        contentType = rawContentType,
+    )
+    val inferredCodec = parsedCodec
+        ?: AudioCodec.fromMimeType(sourceInput?.mimeType ?: track?.sampleMimeType ?: rawContentType)
+            .takeUnless { it == AudioCodec.UNKNOWN }
+    val codec = inferredCodec ?: when (detectedAtmos) {
+        DolbyAtmosCodecProfile.EAC3_JOC -> AudioCodec.EAC3
+        DolbyAtmosCodecProfile.AC4_IMS, DolbyAtmosCodecProfile.AC4_A_JOC -> AudioCodec.AC4
+        null -> null
+    }
+    val signaledProfile = when (detectedAtmos) {
+        DolbyAtmosCodecProfile.EAC3_JOC -> AudioTrackProfile.EAC3_JOC.takeIf { codec == null || codec == AudioCodec.EAC3 }
+        DolbyAtmosCodecProfile.AC4_IMS -> AudioTrackProfile.AC4_IMS.takeIf { codec == null || codec == AudioCodec.AC4 }
+        DolbyAtmosCodecProfile.AC4_A_JOC -> AudioTrackProfile.AC4_A_JOC.takeIf { codec == null || codec == AudioCodec.AC4 }
+        null -> null
     }
     val profile = track?.profile ?: signaledProfile
     val isSourceAtmos = track?.dolbyAtmos == true || when (profile) {
@@ -74,7 +84,10 @@ internal fun playerMediaInfo(
         ?: song?.channelCount?.takeIf { it > 0 }
     val exactBitrateBps = (track?.averageBitrateBps ?: sourceInput?.bitrateBps?.toLong())?.takeIf { it > 0L }
 
-    val sourceFormat = AudioFormat.fromSuffixOrMime(suffix = effectiveSuffix, contentType = mime)
+    val sourceFormat = AudioFormat.fromSuffixOrMime(
+        suffix = effectiveSuffix,
+        contentType = sourceInput?.mimeType ?: track?.sampleMimeType ?: rawContentType,
+    )
     val isLocalSong = song?.serverId?.isLocalFolderId == true
     val effectiveTranscodeProfile = activeTranscodeProfile?.takeUnless { isLocalSong }
     val isContainerMp4 = (effectiveSuffix != null && effectiveSuffix in MP4_CONTAINER_SUFFIXES) ||

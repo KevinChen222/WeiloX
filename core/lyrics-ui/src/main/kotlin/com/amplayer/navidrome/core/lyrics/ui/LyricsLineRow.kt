@@ -42,6 +42,7 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.Hyphens
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextMotion
 import androidx.compose.ui.unit.dp
@@ -315,6 +316,8 @@ fun LyricsLineRow(
             letterSpacing = (-0.2).sp,
             textAlign = textAlign,
             textMotion = TextMotion.Animated,
+            lineBreak = LyricsWordLineBreak,
+            hyphens = Hyphens.None,
         )
     }
     val bgStyle = remember(bgFontSize, textAlign, lyricsFontFamily) {
@@ -326,6 +329,32 @@ fun LyricsLineRow(
             letterSpacing = (-0.15).sp,
             textAlign = textAlign,
             textMotion = TextMotion.Animated,
+            lineBreak = LyricsWordLineBreak,
+            hyphens = Hyphens.None,
+        )
+    }
+    val romanStyle = remember(textAlign, lyricsFontFamily) {
+        TextStyle(
+            fontFamily = lyricsFontFamily,
+            fontWeight = FontWeight.Medium,
+            fontSize = 13.sp,
+            lineHeight = 1.2.em,
+            textAlign = textAlign,
+            textMotion = TextMotion.Animated,
+            lineBreak = LyricsWordLineBreak,
+            hyphens = Hyphens.None,
+        )
+    }
+    val translationStyle = remember(textAlign, lyricsFontFamily) {
+        TextStyle(
+            fontFamily = lyricsFontFamily,
+            fontWeight = FontWeight.SemiBold,
+            fontSize = 17.sp,
+            lineHeight = 1.25.em,
+            textAlign = textAlign,
+            textMotion = TextMotion.Animated,
+            lineBreak = LyricsWordLineBreak,
+            hyphens = Hyphens.None,
         )
     }
 
@@ -372,7 +401,11 @@ fun LyricsLineRow(
         BoxWithConstraints(
             modifier = Modifier.fillMaxWidth(if (isSecondary) 0.86f else 0.92f),
         ) {
-            val maxWidthPx = with(density) { maxWidth.roundToPx() }
+            val maxWidthPx = if (constraints.hasBoundedWidth) {
+                constraints.maxWidth
+            } else {
+                with(density) { maxWidth.roundToPx() }
+            }
             Column(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalAlignment = horizontalAlignment,
@@ -384,14 +417,7 @@ fun LyricsLineRow(
                 ) {
                     Text(
                         text = line.romanization.orEmpty(),
-                        style = TextStyle(
-                            fontFamily = lyricsFontFamily,
-                            fontWeight = FontWeight.Medium,
-                            fontSize = 13.sp,
-                            lineHeight = 1.2.em,
-                            textAlign = textAlign,
-                            textMotion = TextMotion.Animated,
-                        ),
+                        style = romanStyle,
                         color = Color.White.copy(alpha = animatedRomanAlpha),
                         modifier = Modifier
                             .fillMaxWidth()
@@ -486,14 +512,7 @@ fun LyricsLineRow(
                 ) {
                     Text(
                         text = line.translation.orEmpty(),
-                        style = TextStyle(
-                            fontFamily = lyricsFontFamily,
-                            fontWeight = FontWeight.SemiBold,
-                            fontSize = 17.sp,
-                            lineHeight = 1.25.em,
-                            textAlign = textAlign,
-                            textMotion = TextMotion.Animated,
-                        ),
+                        style = translationStyle,
                         color = Color.White.copy(alpha = animatedTranslationAlpha),
                         modifier = Modifier
                             .fillMaxWidth()

@@ -83,12 +83,16 @@ object LyricsShareCardRenderer {
                 .obtain(line.text, 0, line.text.length, lyricPaint, contentWidth)
                 .setAlignment(Layout.Alignment.ALIGN_NORMAL)
                 .setLineSpacing(10f * scale, 1.05f)
+                .setBreakStrategy(Layout.BREAK_STRATEGY_SIMPLE)
+                .setHyphenationFrequency(Layout.HYPHENATION_FREQUENCY_NONE)
                 .build()
             val trans = if (model.includeTranslation && !line.translation.isNullOrBlank()) {
                 StaticLayout.Builder
                     .obtain(line.translation!!, 0, line.translation!!.length, translationPaint, contentWidth)
                     .setAlignment(Layout.Alignment.ALIGN_NORMAL)
                     .setLineSpacing(6f * scale, 1.0f)
+                    .setBreakStrategy(Layout.BREAK_STRATEGY_SIMPLE)
+                    .setHyphenationFrequency(Layout.HYPHENATION_FREQUENCY_NONE)
                     .build()
             } else {
                 null

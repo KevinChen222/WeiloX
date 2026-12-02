@@ -198,6 +198,30 @@ class AudioTrackProbeTest {
         assertEquals(PacketTiming(1152, 44100), mpegPacketTiming(mpeg))
         mpeg.limit(415)
         assertNull(mpegPacketTiming(mpeg))
+
+        // ADTS AAC frame: 44.1 kHz (index 4), 743-byte frame, 1 raw data block (1024 samples) -> ~256 kbps
+        val adtsFrame = ByteArray(743).apply {
+            this[0] = 0xff.toByte()
+            this[1] = 0xf1.toByte() // MPEG-4, layer 0, no CRC (7-byte header)
+            this[2] = 0x50.toByte() // profile AAC-LC, sampleRateIdx=4 (44.1kHz)
+            this[3] = (0x80 or ((743 ushr 11) and 0x03)).toByte()
+            this[4] = ((743 ushr 3) and 0xff).toByte()
+            this[5] = (((743 and 0x07) shl 5) or 0x1f).toByte()
+            this[6] = 0xfc.toByte() // 0 additional blocks -> 1024 samples
+        }
+        val adtsTiming = adtsPacketTiming(ByteBuffer.wrap(adtsFrame))!!
+        assertEquals(PacketTiming(1024, 44100), adtsTiming)
+        assertEquals(255_987L, averageBitrate(adtsFrame.size.toLong(), adtsTiming.samples, adtsTiming.sampleRate.toLong()))
+        assertNull(adtsPacketTiming(ByteBuffer.wrap(adtsFrame.copyOf(700))))
+    }
+
+    @Test fun codecFromMimeTypeHandlesDolbyAtmosAndCodecsParameters() {
+        assertEquals(AudioCodec.EAC3, AudioCodec.fromMimeType("audio/eac3joc"))
+        assertEquals(AudioCodec.AC4, AudioCodec.fromMimeType("audio/ac4-ims"))
+        assertEquals(AudioCodec.AC4, AudioCodec.fromMimeType("audio/ac4-ajoc"))
+        assertEquals(AudioCodec.ALAC, AudioCodec.fromMimeType("audio/mp4; codecs=alac"))
+        assertEquals(AudioCodec.AAC, AudioCodec.fromMimeType("audio/mp4; codecs=\"mp4a.40.2\""))
+        assertEquals(AudioCodec.UNKNOWN, AudioCodec.fromMimeType("audio/mp4"))
     }
 
     private fun track(

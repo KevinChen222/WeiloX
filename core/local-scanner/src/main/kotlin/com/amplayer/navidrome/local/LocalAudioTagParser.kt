@@ -272,7 +272,9 @@ object LocalAudioTagParser {
             trackNumber = wavTags.trackNumber ?: base.trackNumber,
             discNumber = wavTags.discNumber ?: base.discNumber,
             durationMs = base.durationMs.takeIf { it > 0L } ?: wavTags.durationMs ?: 0L,
-            bitRateKbps = base.bitRateKbps?.takeIf { it > 0 } ?: wavTags.bitRateKbps,
+            // Prefer WAV `fmt ` chunk byteRate (pure PCM audio stream rate) over MediaMetadataRetriever
+            // which may reflect total file size including embedded ID3 artwork.
+            bitRateKbps = wavTags.bitRateKbps?.takeIf { it > 0 } ?: base.bitRateKbps?.takeIf { it > 0 },
             samplingRateHz = base.samplingRateHz?.takeIf { it > 0 } ?: wavTags.samplingRateHz,
             bitDepth = base.bitDepth?.takeIf { it > 0 } ?: wavTags.bitDepth,
             channelCount = base.channelCount?.takeIf { it > 0 } ?: wavTags.channelCount,

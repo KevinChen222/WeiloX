@@ -22,13 +22,16 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.Hyphens
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.amplayer.navidrome.core.designsystem.cover.AmCoverArtwork
 import com.amplayer.navidrome.core.designsystem.cover.SubsonicCoverRequest
 import com.amplayer.navidrome.core.lyrics.ui.LyricsUiContract
+import com.amplayer.navidrome.core.lyrics.ui.LyricsWordLineBreak
 import com.amplayer.navidrome.core.model.LyricLine
 import com.kyant.capsule.ContinuousRoundedRectangle
 import kotlinx.collections.immutable.ImmutableList
@@ -102,9 +105,13 @@ internal fun LyricsShareCardPreview(
             Text(
                 text = line.text,
                 color = primaryColor,
-                fontSize = 18.sp,
-                lineHeight = 24.sp,
-                fontWeight = FontWeight.Bold,
+                style = TextStyle(
+                    fontSize = 18.sp,
+                    lineHeight = 24.sp,
+                    fontWeight = FontWeight.Bold,
+                    lineBreak = LyricsWordLineBreak,
+                    hyphens = Hyphens.None,
+                ),
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -112,7 +119,11 @@ internal fun LyricsShareCardPreview(
                 Text(
                     text = line.translation!!,
                     color = secondaryColor,
-                    fontSize = 12.sp,
+                    style = TextStyle(
+                        fontSize = 12.sp,
+                        lineBreak = LyricsWordLineBreak,
+                        hyphens = Hyphens.None,
+                    ),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -171,8 +182,12 @@ internal fun LyricsShareLineSelectorList(
                     Text(
                         text = line.text,
                         color = if (isSelected) Color.White else Color.White.copy(alpha = 0.72f),
-                        fontSize = 15.sp,
-                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                        style = TextStyle(
+                            fontSize = 15.sp,
+                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                            lineBreak = LyricsWordLineBreak,
+                            hyphens = Hyphens.None,
+                        ),
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -180,7 +195,11 @@ internal fun LyricsShareLineSelectorList(
                         Text(
                             text = line.translation!!,
                             color = Color.White.copy(alpha = 0.50f),
-                            fontSize = 12.sp,
+                            style = TextStyle(
+                                fontSize = 12.sp,
+                                lineBreak = LyricsWordLineBreak,
+                                hyphens = Hyphens.None,
+                            ),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )

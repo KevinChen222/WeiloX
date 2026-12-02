@@ -11,8 +11,8 @@ import java.nio.ByteBuffer
 internal fun measurePlatformTracks(extractor: MediaExtractor, tracks: List<AudioTrackInfo>): List<AudioTrackInfo> =
     tracks.map { info ->
         when (info.codec) {
-            AudioCodec.PCM -> info.copy(averageBitrateBps = pcmBitrate(info))
-            AudioCodec.AC3, AudioCodec.EAC3, AudioCodec.MP3, AudioCodec.MP2 ->
+            AudioCodec.PCM -> info.copy(averageBitrateBps = pcmBitrate(info) ?: info.averageBitrateBps)
+            AudioCodec.AC3, AudioCodec.EAC3, AudioCodec.MP3, AudioCodec.MP2, AudioCodec.AAC ->
                 measureFramedTrack(extractor, info)
             else -> info
         }
@@ -49,6 +49,7 @@ private fun measureFramedTrack(extractor: MediaExtractor, info: AudioTrackInfo):
             packet.position(0).limit(size.toInt())
             val timing = when (info.codec) {
                 AudioCodec.AC3, AudioCodec.EAC3 -> dolbyPacketTiming(packet, info.codec)
+                AudioCodec.AAC -> adtsPacketTiming(packet)
                 else -> mpegPacketTiming(packet)
             } ?: break
             joc = joc || timing.joc
@@ -67,11 +68,12 @@ private fun measureFramedTrack(extractor: MediaExtractor, info: AudioTrackInfo):
     } finally {
         extractor.unselectTrack(index)
     }
+    val measuredBitrate = sampleRate?.takeIf { complete }?.let { averageBitrate(totalBytes, totalSamples, it.toLong()) }
     return info.copy(
         profile = if (joc) AudioTrackProfile.EAC3_JOC else info.profile,
         dolbyAtmos = if (joc) true else info.dolbyAtmos,
         sampleRateHz = sampleRate,
-        averageBitrateBps = sampleRate?.takeIf { complete }?.let { averageBitrate(totalBytes, totalSamples, it.toLong()) },
+        averageBitrateBps = measuredBitrate ?: info.averageBitrateBps,
     )
 }
 
@@ -148,4 +150,36 @@ internal fun mpegPacketTiming(packet: ByteBuffer): PacketTiming? = parseOrNull {
         offset += frameSize
     }
     PacketTiming(samples, rate).takeIf { rate > 0 }
+}
+
+private val ADTS_SAMPLE_RATES = intArrayOf(
+    96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000, 7350,
+)
+
+internal fun adtsPacketTiming(packet: ByteBuffer): PacketTiming? = parseOrNull {
+    var offset = packet.position()
+    var samples = 0L
+    var rate = 0
+    while (offset < packet.limit()) {
+        require(packet.limit() - offset >= 7)
+        val b0 = packet.get(offset).toInt() and 0xff
+        val b1 = packet.get(offset + 1).toInt() and 0xff
+        require(b0 == 0xff && (b1 and 0xf6) == 0xf0) // 12-bit syncword + layer == 0
+        val headerSize = if ((b1 and 0x01) != 0) 7 else 9
+        val b2 = packet.get(offset + 2).toInt() and 0xff
+        val b3 = packet.get(offset + 3).toInt() and 0xff
+        val b4 = packet.get(offset + 4).toInt() and 0xff
+        val b5 = packet.get(offset + 5).toInt() and 0xff
+        val b6 = packet.get(offset + 6).toInt() and 0xff
+        val rateIndex = (b2 ushr 2) and 0x0f
+        val frameRate = ADTS_SAMPLE_RATES.getOrNull(rateIndex) ?: error("Invalid ADTS sample rate")
+        val frameLength = ((b3 and 0x03) shl 11) or (b4 shl 3) or ((b5 ushr 5) and 0x07)
+        require(frameLength in headerSize..(packet.limit() - offset))
+        val blocks = (b6 and 0x03) + 1
+        require(rate == 0 || rate == frameRate)
+        rate = frameRate
+        samples += blocks * 1024L
+        offset += frameLength
+    }
+    PacketTiming(samples, rate).takeIf { rate > 0 && samples > 0L }
 }

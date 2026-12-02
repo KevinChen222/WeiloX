@@ -33,6 +33,8 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.Hyphens
+import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
@@ -114,9 +116,16 @@ fun KaraokeWordText(
         LyricsPhysicsMath.KARAOKE_SWEEP_FEATHER_DP.dp.toPx()
     }
 
+    val resolvedTextStyle = remember(textStyle) {
+        textStyle.copy(
+            lineBreak = if (textStyle.lineBreak == LineBreak.Unspecified) LyricsWordLineBreak else textStyle.lineBreak,
+            hyphens = if (textStyle.hyphens == Hyphens.Unspecified) Hyphens.None else textStyle.hyphens,
+        )
+    }
+
     val preparedKaraoke = remember(
         line,
-        textStyle,
+        resolvedTextStyle,
         maxWidthPx,
         isRightAligned,
         topHeadroomPx,
@@ -129,7 +138,7 @@ fun KaraokeWordText(
             buildPreparedKaraokeLine(
                 line = line,
                 textMeasurer = textMeasurer,
-                textStyle = textStyle,
+                textStyle = resolvedTextStyle,
                 maxWidthPx = maxWidthPx.toFloat(),
                 isRightAligned = isRightAligned,
                 topHeadroomPx = topHeadroomPx,
@@ -202,13 +211,13 @@ fun KaraokeWordText(
         }
     }
 
-    val plainLayout = remember(line.text, textStyle, maxWidthPx, line.isWordSynced) {
+    val plainLayout = remember(line.text, resolvedTextStyle, maxWidthPx, line.isWordSynced) {
         if (line.isWordSynced || maxWidthPx <= 0 || line.text.isEmpty()) {
             null
         } else {
             textMeasurer.measure(
                 text = line.text,
-                style = textStyle,
+                style = resolvedTextStyle,
                 constraints = Constraints(maxWidth = maxWidthPx),
             )
         }
@@ -221,7 +230,7 @@ fun KaraokeWordText(
             plainLayout != null ->
                 plainLayout.size.height
             else ->
-                ceil(textStyle.lineHeight.toPx()).toInt()
+                ceil(resolvedTextStyle.lineHeight.toPx()).toInt()
         }
         px.toDp()
     }
@@ -237,7 +246,7 @@ fun KaraokeWordText(
                         ?: buildPreparedKaraokeLine(
                             line = line,
                             textMeasurer = textMeasurer,
-                            textStyle = textStyle,
+                            textStyle = resolvedTextStyle,
                             maxWidthPx = size.width,
                             isRightAligned = isRightAligned,
                             topHeadroomPx = topHeadroomPx,
@@ -251,7 +260,7 @@ fun KaraokeWordText(
                     plainLayout?.takeIf { it.layoutInput.constraints.maxWidth == widthInt }
                         ?: textMeasurer.measure(
                             text = line.text,
-                            style = textStyle,
+                            style = resolvedTextStyle,
                             constraints = Constraints(maxWidth = widthInt),
                         )
                 } else {

@@ -37,13 +37,15 @@ import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.designsystem.theme.tabularNumbers
 import com.kyant.capsule.ContinuousRoundedRectangle
 
+internal fun buildDolbyAtmosBadgeLabel(): AnnotatedString = buildAnnotatedString {
+    withStyle(SpanStyle(fontWeight = FontWeight.Bold)) { append("Dolby") }
+    append(' ')
+    withStyle(SpanStyle(fontWeight = FontWeight.Light)) { append("Atmos") }
+}
+
 internal fun buildQualityBadgeLabel(mediaInfo: PlayerMediaInfo): AnnotatedString =
     if (mediaInfo.isAtmos) {
-        buildAnnotatedString {
-            withStyle(SpanStyle(fontWeight = FontWeight.Bold)) { append("Dolby") }
-            append(' ')
-            withStyle(SpanStyle(fontWeight = FontWeight.Light)) { append("Atmos") }
-        }
+        buildDolbyAtmosBadgeLabel()
     } else {
         AnnotatedString(mediaInfo.badgeLabel.takeIf { it.isNotBlank() } ?: DEFAULT_QUALITY_BADGE_LABEL)
     }
@@ -57,7 +59,11 @@ internal fun NowPlayingMediaInfoDialog(
     val badgeLabel = remember(mediaInfo.isAtmos, mediaInfo.badgeLabel) {
         buildQualityBadgeLabel(mediaInfo)
     }
-    val badgeTint = Color.White.copy(alpha = 0.88f)
+    val badgeTint = if (mediaInfo.isAtmos) {
+        Color.White.copy(alpha = 0.92f)
+    } else {
+        Color.White.copy(alpha = 0.88f)
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -72,13 +78,21 @@ internal fun NowPlayingMediaInfoDialog(
                     color = Color.White,
                     modifier = Modifier.testTag("audio_quality_dialog"),
                 )
-                Row(
-                    modifier = Modifier
+                val badgeContainerModifier = if (mediaInfo.isAtmos) {
+                    // Apple Music-style borderless Dolby Atmos emblem without enclosing pill/frame.
+                    Modifier
+                        .wrapContentWidth()
+                        .height(22.dp)
+                } else {
+                    Modifier
                         .wrapContentWidth()
                         .height(22.dp)
                         .clip(badgeShape)
                         .background(Color.White.copy(alpha = 0.14f), badgeShape)
-                        .padding(horizontal = 8.dp),
+                        .padding(horizontal = 8.dp)
+                }
+                Row(
+                    modifier = badgeContainerModifier,
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
@@ -87,13 +101,13 @@ internal fun NowPlayingMediaInfoDialog(
                             painter = rememberVectorPainter(NowPlayingIcons.DolbyDoubleD),
                             contentDescription = null,
                             colorFilter = ColorFilter.tint(badgeTint),
-                            modifier = Modifier.size(width = 12.65.dp, height = 9.dp),
+                            modifier = Modifier.size(width = 13.5.dp, height = 9.6.dp),
                         )
                     }
                     Text(
                         text = badgeLabel,
                         style = AmTheme.typography.badgeMicro.copy(
-                            fontSize = 11.sp,
+                            fontSize = if (mediaInfo.isAtmos) 12.sp else 11.sp,
                             fontWeight = FontWeight.SemiBold,
                             lineHeight = 14.sp,
                         ),

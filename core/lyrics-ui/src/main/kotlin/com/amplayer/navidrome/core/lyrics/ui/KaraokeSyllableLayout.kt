@@ -4,12 +4,12 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.style.Hyphens
 import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.unit.Constraints
 import com.amplayer.navidrome.core.lyrics.physics.LyricsPhysicsMath
 import com.amplayer.navidrome.core.lyrics.physics.LyricsSweepMath
 import com.amplayer.navidrome.core.model.LyricLine
-import com.amplayer.navidrome.core.model.LyricWord
 
 internal data class PreparedKaraokeWord(
     val text: String,
@@ -98,82 +98,62 @@ internal fun buildPreparedKaraokeLine(
         return PreparedKaraokeLine(rows = emptyList(), totalHeightPx = 0f, isRtl = false)
     }
 
-    val contentStyle = textStyle.copy(textDirection = TextDirection.Content)
+    val contentStyle = textStyle.copy(
+        textDirection = TextDirection.Content,
+        lineBreak = LyricsWordLineBreak,
+        hyphens = Hyphens.None,
+    )
     val isRtl = line.words.any { containsRtlCharacters(it.text) }
-    val rawTokens = ArrayList<MeasuredWordToken>(line.words.size)
-
-    for (i in line.words.indices) {
-        val word = line.words[i]
-        val displayText = buildString {
-            append(word.text)
-            if (word.isTrailingSpace && !word.text.endsWith(" ") && i < line.words.lastIndex) {
-                append(' ')
-            }
-        }
-        if (displayText.isEmpty()) continue
-
-        val singleMeasured = textMeasurer.measure(
-            text = displayText,
+    val layoutCache = HashMap<String, TextLayoutResult>(line.words.size * 2)
+    fun measureCachedLayout(text: String): TextLayoutResult = layoutCache.getOrPut(text) {
+        textMeasurer.measure(
+            text = text,
             style = contentStyle,
             maxLines = 1,
             constraints = Constraints(maxWidth = Int.MAX_VALUE),
         )
-        if (singleMeasured.size.width <= maxWidthPx || displayText.length <= 1) {
-            rawTokens.add(
-                MeasuredWordToken(
-                    text = displayText,
-                    startTimeMs = word.startTimeMs,
-                    endTimeMs = word.endTimeMs,
-                    sweepStartMs = word.startTimeMs,
-                    sweepEndMs = word.endTimeMs,
-                    layout = singleMeasured,
-                    isLongSyllable = LyricsPhysicsMath.isLongSyllable(word),
-                ),
-            )
-        } else {
-            splitOversizedToken(
-                text = displayText,
-                word = word,
-                textMeasurer = textMeasurer,
-                style = contentStyle,
-                maxWidthPx = maxWidthPx,
-                out = rawTokens,
-            )
-        }
     }
 
-    if (rawTokens.isEmpty()) {
+    val wrappedRows = wrapKaraokeWords(
+        words = line.words,
+        maxWidthPx = maxWidthPx,
+        measureWidth = { text ->
+            if (text.isEmpty()) 0f else measureCachedLayout(text).size.width.toFloat()
+        },
+    )
+    if (wrappedRows.isEmpty()) {
         return PreparedKaraokeLine(rows = emptyList(), totalHeightPx = 0f, isRtl = isRtl)
     }
 
-    // Sanitize consecutive sweep spans in chronological order before visual row packing & RTL reversal.
-    val sanitizedSpans = LyricsSweepMath.sanitizeSweepSpans(
-        rawTokens.map { it.startTimeMs to it.endTimeMs },
-    )
-    for (i in rawTokens.indices) {
-        val span = sanitizedSpans[i]
-        val token = rawTokens[i]
-        if (token.sweepStartMs != span.startMs || token.sweepEndMs != span.endMs) {
-            rawTokens[i] = token.copy(sweepStartMs = span.startMs, sweepEndMs = span.endMs)
+    // Sanitize consecutive sweep spans in chronological order across all wrapped rows before
+    // visual RTL reversal so sweeping stays gap-free and monotonic.
+    val chronologicalSpans = ArrayList<Pair<Long, Long>>(wrappedRows.sumOf { it.size })
+    for (row in wrappedRows) {
+        for (token in row) {
+            chronologicalSpans.add(token.startTimeMs to token.endTimeMs)
         }
     }
+    val sanitizedSpans = LyricsSweepMath.sanitizeSweepSpans(chronologicalSpans)
 
-    val packedRows = ArrayList<MutableList<MeasuredWordToken>>(2)
-    var currentRow = ArrayList<MeasuredWordToken>()
-    var currentRowWidth = 0f
-
-    for (token in rawTokens) {
-        val tokenWidth = token.layout.size.width.toFloat()
-        if (currentRow.isNotEmpty() && currentRowWidth + tokenWidth > maxWidthPx) {
-            packedRows.add(currentRow)
-            currentRow = ArrayList()
-            currentRowWidth = 0f
+    val packedRows = ArrayList<List<MeasuredWordToken>>(wrappedRows.size)
+    var spanCursor = 0
+    for (row in wrappedRows) {
+        val measuredRow = ArrayList<MeasuredWordToken>(row.size)
+        for (token in row) {
+            val span = sanitizedSpans[spanCursor++]
+            measuredRow.add(
+                MeasuredWordToken(
+                    text = token.text,
+                    startTimeMs = token.startTimeMs,
+                    endTimeMs = token.endTimeMs,
+                    sweepStartMs = span.startMs,
+                    sweepEndMs = span.endMs,
+                    layout = measureCachedLayout(token.text),
+                    isLongSyllable = token.isLongSyllable,
+                ),
+            )
         }
-        currentRow.add(token)
-        currentRowWidth += tokenWidth
-    }
-    if (currentRow.isNotEmpty()) {
-        packedRows.add(currentRow)
+        packedRows.add(measuredRow)
     }
 
     val lineStepHeight = textMeasurer.measure("M", contentStyle).size.height.toFloat().coerceAtLeast(1f)
@@ -301,54 +281,4 @@ internal fun buildPreparedKaraokeLine(
         earliestAnimStartMs = lineEarliestAnim,
         latestAnimEndMs = lineLatestAnim,
     )
-}
-
-private fun splitOversizedToken(
-    text: String,
-    word: LyricWord,
-    textMeasurer: TextMeasurer,
-    style: TextStyle,
-    maxWidthPx: Float,
-    out: MutableList<MeasuredWordToken>,
-) {
-    val totalChars = text.length.coerceAtLeast(1)
-    val duration = (word.endTimeMs - word.startTimeMs).coerceAtLeast(0L)
-    val isLong = LyricsPhysicsMath.isLongSyllable(word)
-
-    var startIdx = 0
-    while (startIdx < totalChars) {
-        var endIdx = startIdx + 1
-        var bestLayout = textMeasurer.measure(
-            text = text.substring(startIdx, endIdx),
-            style = style,
-            maxLines = 1,
-            constraints = Constraints(maxWidth = Int.MAX_VALUE),
-        )
-        while (endIdx < totalChars) {
-            val candidate = textMeasurer.measure(
-                text = text.substring(startIdx, endIdx + 1),
-                style = style,
-                maxLines = 1,
-                constraints = Constraints(maxWidth = Int.MAX_VALUE),
-            )
-            if (candidate.size.width > maxWidthPx) break
-            bestLayout = candidate
-            endIdx++
-        }
-
-        val segStartMs = word.startTimeMs + (duration * startIdx) / totalChars
-        val segEndMs = word.startTimeMs + (duration * endIdx) / totalChars
-        out.add(
-            MeasuredWordToken(
-                text = text.substring(startIdx, endIdx),
-                startTimeMs = segStartMs,
-                endTimeMs = segEndMs.coerceAtLeast(segStartMs),
-                sweepStartMs = segStartMs,
-                sweepEndMs = segEndMs.coerceAtLeast(segStartMs),
-                layout = bestLayout,
-                isLongSyllable = isLong,
-            ),
-        )
-        startIdx = endIdx
-    }
 }

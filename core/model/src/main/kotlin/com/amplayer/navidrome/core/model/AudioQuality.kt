@@ -1,6 +1,93 @@
 package com.amplayer.navidrome.core.model
 
+import java.util.Locale
 import kotlin.math.pow
+
+/**
+ * Known Dolby Atmos elementary-stream / profile variants signaled via suffixes, MIME types, or
+ * RFC 6381 `codecs` parameters.
+ */
+enum class DolbyAtmosCodecProfile(val displayName: String) {
+    EAC3_JOC("E-AC-3 JOC"),
+    AC4_IMS("AC-4 IMS"),
+    AC4_A_JOC("AC-4 A-JOC"),
+}
+
+/**
+ * Pure-JVM matcher for Dolby Atmos codec/profile identifiers (`eac3joc`, `ac4ims`, `ac4ajoc` and
+ * normalized case, delimiter, MIME, and RFC 6381 `codecs` parameter variants).
+ */
+object DolbyAtmosCodecMatcher {
+
+    fun detect(
+        suffix: String? = null,
+        contentType: String? = null,
+        codecs: String? = null,
+    ): DolbyAtmosCodecProfile? {
+        detectFromCodecTokens(codecs)?.let { return it }
+        detectFromContentType(contentType)?.let { return it }
+        detectFromCodecTokens(suffix)?.let { return it }
+        return null
+    }
+
+    fun isDolbyAtmos(
+        suffix: String? = null,
+        contentType: String? = null,
+        codecs: String? = null,
+    ): Boolean = detect(suffix = suffix, contentType = contentType, codecs = codecs) != null
+
+    fun detectFromContentType(contentType: String?): DolbyAtmosCodecProfile? {
+        if (contentType.isNullOrBlank()) return null
+        val codecsParam = AudioFormat.extractCodecsParam(contentType)
+        detectFromCodecTokens(codecsParam)?.let { return it }
+        val baseMime = contentType.substringBefore(';').trim()
+        return detectSingleToken(baseMime)
+    }
+
+    fun detectFromCodecTokens(raw: String?): DolbyAtmosCodecProfile? {
+        if (raw.isNullOrBlank()) return null
+        for (part in raw.split(',')) {
+            detectSingleToken(part)?.let { return it }
+        }
+        return null
+    }
+
+    private fun detectSingleToken(raw: String): DolbyAtmosCodecProfile? {
+        val cleaned = raw
+            .trim()
+            .trim('"', '\'')
+            .lowercase(Locale.ROOT)
+            .removePrefix("audio/")
+            .removePrefix("video/")
+            .removePrefix("application/")
+            .removePrefix(".")
+            .trim()
+        if (cleaned.isEmpty()) return null
+
+        // RFC 6381 / ISO BMFF codec identifiers.
+        if (cleaned == "ec+3") return DolbyAtmosCodecProfile.EAC3_JOC
+        if (cleaned == "ac-4.02.02" || cleaned.startsWith("ac-4.02.02.")) {
+            return DolbyAtmosCodecProfile.AC4_IMS
+        }
+        if (cleaned == "ac-4.02.01" || cleaned.startsWith("ac-4.02.01.")) {
+            return DolbyAtmosCodecProfile.AC4_A_JOC
+        }
+
+        // Delimiter-insensitive alphanumeric form (handles eac3joc, eac3-joc, ec-3 joc, eac3_joc,
+        // ac4ims, ac-4 ims, ac4ajoc, ac-4 ajoc, ac-4 a-joc, etc.).
+        val compact = buildString(cleaned.length) {
+            for (ch in cleaned) {
+                if (ch.isLetterOrDigit()) append(ch)
+            }
+        }
+        return when (compact) {
+            "eac3joc", "ec3joc" -> DolbyAtmosCodecProfile.EAC3_JOC
+            "ac4ims" -> DolbyAtmosCodecProfile.AC4_IMS
+            "ac4ajoc" -> DolbyAtmosCodecProfile.AC4_A_JOC
+            else -> null
+        }
+    }
+}
 
 /**
  * Known audio container / codec formats supported by Navidrome streaming and transcoding.
@@ -26,7 +113,18 @@ enum class AudioFormat(
             suffix: String?,
             contentType: String? = null,
         ): AudioFormat {
-            val normalizedSuffix = suffix?.trim()?.lowercase()?.removePrefix(".")
+            val normalizedSuffix = suffix?.trim()?.lowercase(Locale.ROOT)?.removePrefix(".")
+            val codecsParam = extractCodecsParam(contentType)
+            val normalizedMime = contentType?.substringBefore(';')?.trim()?.lowercase(Locale.ROOT).orEmpty()
+
+            // Respect explicit codec overrides inside container suffixes like .ogg carrying Opus.
+            if (normalizedSuffix == "ogg" || normalizedSuffix == "oga") {
+                if ("opus" in normalizedMime || codecsParam?.contains("opus", ignoreCase = true) == true) {
+                    return OPUS
+                }
+                return OGG
+            }
+
             when (normalizedSuffix) {
                 "flac" -> return FLAC
                 "alac" -> return ALAC
@@ -35,10 +133,10 @@ enum class AudioFormat(
                 "opus" -> return OPUS
                 "aac" -> return AAC
                 "mp3" -> return MP3
-                "ogg", "oga" -> return OGG
             }
 
-            val normalizedMime = contentType?.substringBefore(';')?.trim()?.lowercase().orEmpty()
+            fromCodecsParam(codecsParam)?.let { return it }
+
             return when {
                 "flac" in normalizedMime -> FLAC
                 "alac" in normalizedMime -> ALAC
@@ -50,6 +148,101 @@ enum class AudioFormat(
                 "ogg" in normalizedMime || "vorbis" in normalizedMime -> OGG
                 else -> UNKNOWN
             }
+        }
+
+        /**
+         * Extracts the `codecs` parameter from a MIME string such as `audio/mp4; codecs="alac"`.
+         */
+        fun extractCodecsParam(contentType: String?): String? {
+            if (contentType.isNullOrBlank() || ';' !in contentType) return null
+            val params = contentType.substringAfter(';').split(';')
+            for (param in params) {
+                val trimmed = param.trim()
+                val eq = trimmed.indexOf('=')
+                if (eq <= 0) continue
+                val key = trimmed.substring(0, eq).trim()
+                if (key.equals("codecs", ignoreCase = true)) {
+                    return trimmed.substring(eq + 1).trim().trim('"', '\'').takeIf { it.isNotEmpty() }
+                }
+            }
+            return null
+        }
+
+        private fun fromCodecsParam(codecsParam: String?): AudioFormat? {
+            if (codecsParam.isNullOrBlank()) return null
+            for (part in codecsParam.split(',')) {
+                val token = part.trim().trim('"', '\'').lowercase(Locale.ROOT)
+                when {
+                    token == "alac" -> return ALAC
+                    token == "flac" -> return FLAC
+                    token == "opus" -> return OPUS
+                    token == "vorbis" -> return OGG
+                    token == "aac" || token.startsWith("mp4a.40") || token.startsWith("mp4a.67") -> return AAC
+                    token == "mp3" || token == "mp4a.6b" -> return MP3
+                }
+            }
+            return null
+        }
+
+        /**
+         * Returns true for lossless codecs outside the transcode-target [AudioFormat] enum
+         * (APE, WavPack, DSD, PCM, Dolby TrueHD).
+         */
+        fun isAdditionalLossless(
+            suffix: String?,
+            contentType: String? = null,
+        ): Boolean {
+            val ext = suffix?.trim()?.lowercase(Locale.ROOT)?.removePrefix(".")
+            if (ext in ADDITIONAL_LOSSLESS_SUFFIXES) return true
+            val mime = contentType?.substringBefore(';')?.trim()?.lowercase(Locale.ROOT).orEmpty()
+            return mime in ADDITIONAL_LOSSLESS_MIMES
+        }
+
+        /**
+         * Resolves a human-readable codec/format label for formats outside the core [AudioFormat]
+         * enum so known formats never degrade to generic `"Audio"`.
+         */
+        fun resolveKnownCodecLabel(
+            suffix: String?,
+            contentType: String? = null,
+        ): String? {
+            val mime = contentType?.substringBefore(';')?.trim()?.lowercase(Locale.ROOT).orEmpty()
+            when (mime) {
+                "audio/ac3", "audio/ac-3" -> return "AC-3"
+                "audio/eac3", "audio/ec-3", "audio/e-ac3" -> return "EAC-3"
+                "audio/ac4", "audio/ac-4" -> return "AC-4"
+                "audio/x-ms-wma", "audio/wma" -> return "WMA"
+                "audio/vnd.dts", "audio/dts", "audio/vnd.dts.hd", "audio/vnd.dts.uhd" -> return "DTS"
+                "audio/mpeg-l2", "audio/mp2" -> return "MP2"
+                "audio/3gpp", "audio/amr", "audio/amr-wb" -> return "AMR"
+                "audio/webm" -> return "WebM"
+            }
+            val ext = suffix?.trim()?.lowercase(Locale.ROOT)?.removePrefix(".")
+            return when (ext) {
+                "ac3" -> "AC-3"
+                "eac3", "ec3" -> "EAC-3"
+                "ac4" -> "AC-4"
+                "wma" -> "WMA"
+                "dts" -> "DTS"
+                "mp2" -> "MP2"
+                "amr" -> "AMR"
+                "m4a", "m4b" -> "M4A"
+                "mp4" -> "MP4"
+                "mka", "webm" -> "WebM"
+                else -> when (mime) {
+                    "audio/m4a", "audio/x-m4a" -> "M4A"
+                    "audio/mp4", "video/mp4", "application/mp4" -> "M4A"
+                    else -> null
+                }
+            }
+        }
+
+        /**
+         * Rounds an audio stream bitrate in bits per second to the nearest integer kbps.
+         */
+        fun bpsToRoundedKbps(bps: Long?): Int? {
+            if (bps == null || bps <= 0L) return null
+            return ((bps + 500L) / 1_000L).toInt().takeIf { it > 0 }
         }
 
         /**
@@ -67,9 +260,26 @@ enum class AudioFormat(
                 .substringAfterLast("%2f")
             val dotIndex = lastSegment.lastIndexOf('.')
             if (dotIndex <= 0 || dotIndex >= lastSegment.lastIndex) return null
-            val ext = lastSegment.substring(dotIndex + 1).lowercase()
-            return ext.takeIf { it.length in 1..6 && it.all(Char::isLetterOrDigit) }
+            val ext = lastSegment.substring(dotIndex + 1).lowercase(Locale.ROOT)
+            return ext.takeIf { it.length in 1..8 && it.all(Char::isLetterOrDigit) }
         }
+
+        private val ADDITIONAL_LOSSLESS_SUFFIXES = setOf("ape", "wv", "dsf", "dff", "pcm", "mlp")
+        private val ADDITIONAL_LOSSLESS_MIMES = setOf(
+            "audio/ape",
+            "audio/x-ape",
+            "audio/wavpack",
+            "audio/x-wavpack",
+            "audio/dsd",
+            "audio/x-dsd",
+            "audio/dsf",
+            "audio/x-dsf",
+            "audio/raw",
+            "audio/pcm",
+            "audio/true-hd",
+            "audio/truehd",
+            "audio/mlp",
+        )
     }
 }
 
@@ -195,11 +405,16 @@ data class ReplayGainInfo(
 }
 
 /**
- * Apple Music-style audio quality pill classification rendered on the Now Playing screen.
+ * Apple Music-style audio quality classification shared across Album Detail and playback metadata.
  */
 sealed interface AudioQualityBadge {
     val label: String
     val isLossless: Boolean
+
+    data object DolbyAtmos : AudioQualityBadge {
+        override val label: String = "Dolby Atmos"
+        override val isLossless: Boolean = false
+    }
 
     data object HiResLossless : AudioQualityBadge {
         override val label: String = "Hi-Res Lossless"
@@ -214,12 +429,19 @@ sealed interface AudioQualityBadge {
     data class Lossy(
         val format: AudioFormat,
         val bitRateKbps: Int? = null,
+        val codecLabel: String? = null,
     ) : AudioQualityBadge {
+        val effectiveCodecLabel: String
+            get() = codecLabel?.takeIf { it.isNotBlank() } ?: when (format) {
+                AudioFormat.OGG -> "Vorbis"
+                else -> format.displayName
+            }
+
         override val label: String
             get() = if (bitRateKbps != null && bitRateKbps > 0) {
-                "${format.displayName} ${bitRateKbps}k"
+                "$effectiveCodecLabel ${bitRateKbps}kbps"
             } else {
-                format.displayName
+                effectiveCodecLabel
             }
         override val isLossless: Boolean = false
     }
@@ -232,8 +454,14 @@ sealed interface AudioQualityBadge {
             require(bitRateKbps > 0) { "Transcoded bitRateKbps must be > 0" }
         }
 
+        private val effectiveCodecLabel: String
+            get() = when (format) {
+                AudioFormat.OGG -> "Vorbis"
+                else -> format.displayName
+            }
+
         override val label: String
-            get() = "${format.displayName} ${bitRateKbps}k"
+            get() = "$effectiveCodecLabel ${bitRateKbps}kbps"
         override val isLossless: Boolean = false
     }
 
@@ -247,6 +475,9 @@ sealed interface AudioQualityBadge {
             bitDepth: Int? = null,
             samplingRateHz: Int? = null,
             activeTranscodeProfile: TranscodeProfile? = null,
+            isDolbyAtmos: Boolean = false,
+            codecLabel: String? = null,
+            isLosslessSource: Boolean = sourceFormat.isLossless,
         ): AudioQualityBadge {
             if (activeTranscodeProfile != null && !activeTranscodeProfile.isOriginalStream) {
                 val targetFormat = activeTranscodeProfile.format
@@ -261,7 +492,11 @@ sealed interface AudioQualityBadge {
                 }
             }
 
-            if (sourceFormat.isLossless) {
+            if (isDolbyAtmos) {
+                return DolbyAtmos
+            }
+
+            if (isLosslessSource) {
                 val isHighSampleRate = (samplingRateHz ?: 0) >= HI_RES_MIN_SAMPLING_RATE_HZ
                 val isHighBitDepth = (bitDepth ?: 0) >= HI_RES_MIN_BIT_DEPTH
                 return if (isHighSampleRate && (bitDepth == null || isHighBitDepth)) {
@@ -271,7 +506,11 @@ sealed interface AudioQualityBadge {
                 }
             }
 
-            return Lossy(format = sourceFormat, bitRateKbps = bitRateKbps)
+            return Lossy(
+                format = sourceFormat,
+                bitRateKbps = bitRateKbps,
+                codecLabel = codecLabel,
+            )
         }
     }
 }

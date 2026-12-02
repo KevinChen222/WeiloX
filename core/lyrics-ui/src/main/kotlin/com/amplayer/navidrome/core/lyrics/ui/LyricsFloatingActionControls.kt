@@ -3,13 +3,13 @@ package com.amplayer.navidrome.core.lyrics.ui
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -43,7 +43,22 @@ import kotlin.math.cos
 import kotlin.math.sin
 
 /**
- * Pure Kotlin geometry and visibility-gating rules for the paired circular floating
+ * Visual color & backing recipe for a single lyrics floating toggle button.
+ *
+ * - Inactive: transparent background (no circular frame or shadow) with translucent white glyphs
+ *   matching the inactive Now Playing bottom-dock lyrics/queue icons.
+ * - Active: translucent white circular disc with inverted dark glyphs matching the active
+ *   bottom-left lyrics toggle button.
+ */
+@Immutable
+internal data class LyricsFloatingButtonStyle(
+    val containerColor: Color,
+    val iconTint: Color,
+    val showCircularBacking: Boolean,
+)
+
+/**
+ * Pure Kotlin geometry, styling, and visibility-gating rules for the paired circular floating
  * translation & pronunciation buttons docked above the Now Playing progress scrubber.
  */
 object LyricsFloatingActionMath {
@@ -53,6 +68,28 @@ object LyricsFloatingActionMath {
     const val FLOATING_DEFAULT_BOTTOM_PADDING_DP: Float = 16f
     const val INTERACTIVE_ALPHA_THRESHOLD: Float = 0.05f
     const val TAP_EXCLUSION_SLOP_DP: Float = 8f
+
+    // Use white@0f (not black@0f) for inactive container so active/inactive spring transitions
+    // interpolate purely in white alpha without passing through a dark grey intermediate frame.
+    internal val INACTIVE_CONTAINER_COLOR: Color = Color.White.copy(alpha = 0f)
+    internal val ACTIVE_CONTAINER_COLOR: Color = Color.White.copy(alpha = 0.78f)
+    internal val INACTIVE_ICON_TINT: Color = Color.White.copy(alpha = 0.62f)
+    internal val ACTIVE_ICON_TINT: Color = Color(0xFF1A1E24).copy(alpha = 0.90f)
+
+    internal fun resolveButtonStyle(active: Boolean): LyricsFloatingButtonStyle =
+        if (active) {
+            LyricsFloatingButtonStyle(
+                containerColor = ACTIVE_CONTAINER_COLOR,
+                iconTint = ACTIVE_ICON_TINT,
+                showCircularBacking = true,
+            )
+        } else {
+            LyricsFloatingButtonStyle(
+                containerColor = INACTIVE_CONTAINER_COLOR,
+                iconTint = INACTIVE_ICON_TINT,
+                showCircularBacking = false,
+            )
+        }
 
     /** Clamps raw floating overlay alpha into `[0f, 1f]`, treating non-finite values as hidden. */
     fun sanitizeAlpha(rawAlpha: Float): Float =
@@ -80,13 +117,6 @@ object LyricsFloatingActionMath {
         return inTranslation || inRomanization
     }
 }
-
-private val FloatingInactiveContainerColor = Color(0xFF1A1D23).copy(alpha = 0.48f)
-private val FloatingActiveContainerColor = Color.White.copy(alpha = 0.78f)
-private val FloatingInactiveBorderColor = Color.White.copy(alpha = 0.10f)
-private val FloatingActiveBorderColor = Color.Transparent
-private val FloatingInactiveIconTint = Color.White.copy(alpha = 0.92f)
-private val FloatingActiveIconTint = Color(0xFF1A1E24).copy(alpha = 0.90f)
 
 /**
  * Symmetrical circular floating action row docked above the playback scrubber:
@@ -176,19 +206,15 @@ private fun LyricsFloatingCircleButton(
 ) {
     val haptics = rememberAmHaptics()
     val stateSpring = remember { spring<Color>(dampingRatio = 0.85f, stiffness = 420f) }
+    val targetStyle = LyricsFloatingActionMath.resolveButtonStyle(active)
 
     val containerColor by animateColorAsState(
-        targetValue = if (active) FloatingActiveContainerColor else FloatingInactiveContainerColor,
+        targetValue = targetStyle.containerColor,
         animationSpec = stateSpring,
         label = "lyrics_floating_btn_bg",
     )
-    val borderColor by animateColorAsState(
-        targetValue = if (active) FloatingActiveBorderColor else FloatingInactiveBorderColor,
-        animationSpec = stateSpring,
-        label = "lyrics_floating_btn_border",
-    )
     val iconTint by animateColorAsState(
-        targetValue = if (active) FloatingActiveIconTint else FloatingInactiveIconTint,
+        targetValue = targetStyle.iconTint,
         animationSpec = stateSpring,
         label = "lyrics_floating_btn_icon",
     )
@@ -217,8 +243,7 @@ private fun LyricsFloatingCircleButton(
                 contentDescription = contentDescription,
             )
             .clip(CircleShape)
-            .background(color = containerColor, shape = CircleShape)
-            .border(width = 0.5.dp, color = borderColor, shape = CircleShape),
+            .background(color = containerColor, shape = CircleShape),
         contentAlignment = Alignment.Center,
     ) {
         iconContent(iconTint)

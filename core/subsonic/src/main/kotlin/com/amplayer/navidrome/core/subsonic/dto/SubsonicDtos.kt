@@ -137,6 +137,8 @@ internal data class ChildDto(
     val size: Long? = null,
     val suffix: String? = null,
     val contentType: String? = null,
+    val codec: String? = null,
+    val audioCodec: String? = null,
     val bitRate: Int? = null,
     val bitDepth: Int? = null,
     val samplingRate: Int? = null,

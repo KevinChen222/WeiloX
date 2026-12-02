@@ -3,6 +3,8 @@ package com.amplayer.navidrome.core.subsonic.dto
 import com.amplayer.navidrome.core.model.Album
 import com.amplayer.navidrome.core.model.Artist
 import com.amplayer.navidrome.core.model.ArtistRef
+import com.amplayer.navidrome.core.model.DolbyAtmosCodecMatcher
+import com.amplayer.navidrome.core.model.DolbyAtmosCodecProfile
 import com.amplayer.navidrome.core.model.Genre
 import com.amplayer.navidrome.core.model.MusicFolder
 import com.amplayer.navidrome.core.model.OpenSubsonicCapabilities
@@ -173,7 +175,10 @@ internal object SubsonicMappers {
             durationMs = (dto.duration ?: 0L).coerceAtLeast(0L) * 1_000L,
             sizeBytes = (dto.size ?: 0L).coerceAtLeast(0L),
             suffix = dto.suffix?.takeIf { it.isNotBlank() },
-            contentType = dto.contentType?.takeIf { it.isNotBlank() },
+            contentType = resolveContentType(
+                rawContentType = dto.contentType,
+                codecHint = dto.audioCodec?.takeIf { it.isNotBlank() } ?: dto.codec,
+            ),
             bitRateKbps = dto.bitRate?.takeIf { it > 0 },
             bitDepth = dto.bitDepth?.takeIf { it > 0 },
             samplingRateHz = dto.samplingRate?.takeIf { it > 0 },
@@ -295,6 +300,43 @@ internal object SubsonicMappers {
             it.hasData || it.trackPeak != null || it.albumPeak != null || it.baseGainDb != null
         }
     }
+
+    internal fun resolveContentType(rawContentType: String?, codecHint: String?): String? {
+        val cleanedMime = rawContentType?.trim()?.takeIf { it.isNotEmpty() }
+        val hint = codecHint?.trim()?.takeIf { it.isNotEmpty() } ?: return cleanedMime
+        val baseMime = cleanedMime?.substringBefore(';')?.trim()?.lowercase()
+        val isGenericContainer = baseMime == null || baseMime in GENERIC_CONTAINER_MIMES
+        if (!isGenericContainer) return cleanedMime
+
+        when (DolbyAtmosCodecMatcher.detectFromCodecTokens(hint)) {
+            DolbyAtmosCodecProfile.EAC3_JOC -> return "audio/eac3-joc"
+            DolbyAtmosCodecProfile.AC4_IMS -> return "audio/ac4; codecs=ac-4.02.02"
+            DolbyAtmosCodecProfile.AC4_A_JOC -> return "audio/ac4; codecs=ac-4.02.01"
+            null -> Unit
+        }
+        val normalized = hint.lowercase().removePrefix("audio/")
+        return when {
+            normalized == "alac" -> "audio/alac"
+            normalized == "aac" || normalized.startsWith("mp4a.40") -> "audio/mp4a-latm"
+            normalized == "flac" -> "audio/flac"
+            normalized == "opus" -> "audio/opus"
+            normalized == "vorbis" -> "audio/vorbis"
+            normalized == "mp3" -> "audio/mpeg"
+            normalized == "eac3" || normalized == "ec-3" || normalized == "e-ac3" -> "audio/eac3"
+            normalized == "ac3" || normalized == "ac-3" -> "audio/ac3"
+            normalized == "ac4" || normalized == "ac-4" -> "audio/ac4"
+            else -> cleanedMime
+        }
+    }
+
+    private val GENERIC_CONTAINER_MIMES = setOf(
+        "audio/mp4",
+        "video/mp4",
+        "application/mp4",
+        "audio/m4a",
+        "audio/x-m4a",
+        "application/octet-stream",
+    )
 
     internal fun parseIsoTimestampMs(raw: String?): Long? {
         val trimmed = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null

@@ -152,13 +152,42 @@ data class Song(
             contentType = contentType,
         )
 
-    val sourceQualityBadge: AudioQualityBadge
-        get() = AudioQualityBadge.resolve(
-            sourceFormat = audioFormat,
-            bitRateKbps = bitRateKbps,
-            bitDepth = bitDepth,
-            samplingRateHz = samplingRateHz,
+    val isDolbyAtmos: Boolean
+        get() = DolbyAtmosCodecMatcher.isDolbyAtmos(
+            suffix = suffix?.takeIf { it.isNotBlank() } ?: AudioFormat.extractExtensionFromPath(path),
+            contentType = contentType,
         )
+
+    val sourceQualityBadge: AudioQualityBadge
+        get() {
+            val effectiveSuffix = suffix?.takeIf { it.isNotBlank() } ?: AudioFormat.extractExtensionFromPath(path)
+            val format = audioFormat
+            val atmos = DolbyAtmosCodecMatcher.isDolbyAtmos(
+                suffix = effectiveSuffix,
+                contentType = contentType,
+            )
+            val lossless = format.isLossless || AudioFormat.isAdditionalLossless(
+                suffix = effectiveSuffix,
+                contentType = contentType,
+            )
+            val fallbackCodecLabel = if (format == AudioFormat.UNKNOWN && !lossless && !atmos) {
+                AudioFormat.resolveKnownCodecLabel(
+                    suffix = effectiveSuffix,
+                    contentType = contentType,
+                )
+            } else {
+                null
+            }
+            return AudioQualityBadge.resolve(
+                sourceFormat = format,
+                bitRateKbps = bitRateKbps,
+                bitDepth = bitDepth,
+                samplingRateHz = samplingRateHz,
+                isDolbyAtmos = atmos,
+                codecLabel = fallbackCodecLabel,
+                isLosslessSource = lossless,
+            )
+        }
 
     /**
      * Resolves navigable track artist targets: OpenSubsonic `artists[]`, falling back to

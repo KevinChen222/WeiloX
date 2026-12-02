@@ -1304,6 +1304,7 @@ internal class PlaybackEngine(
     private fun buildActiveStreamSpec(
         song: Song?,
         profile: TranscodeProfile,
+        audioTelemetry: PlaybackAudioTelemetry? = null,
     ): AudioStreamSpec? {
         if (song == null) return null
         val effectiveProfile = if (song.serverId.isLocalFolderId) {
@@ -1312,26 +1313,47 @@ internal class PlaybackEngine(
             profile
         }
         val isTranscoded = !effectiveProfile.isOriginalStream
-        val activeFormat = if (isTranscoded) effectiveProfile.format else song.audioFormat
-        val activeBitRate = if (isTranscoded && effectiveProfile.maxBitRateKbps > 0) {
-            effectiveProfile.maxBitRateKbps
-        } else {
-            song.bitRateKbps
+        val observedOriginalInput = audioTelemetry?.input?.takeIf {
+            song.serverId.isLocalFolderId || audioTelemetry.isSourceOriginal == true
         }
+        val effectiveSourceFormat = song.audioFormat.takeUnless { it == AudioFormat.UNKNOWN }
+            ?: observedOriginalInput?.mimeType?.let { AudioFormat.fromSuffixOrMime(suffix = null, contentType = it) }
+            ?: AudioFormat.UNKNOWN
+        val activeFormat = if (isTranscoded) effectiveProfile.format else effectiveSourceFormat
+        val observedAudioBitRateKbps = AudioFormat.bpsToRoundedKbps(
+            (if (isTranscoded) audioTelemetry?.input?.bitrateBps else observedOriginalInput?.bitrateBps)?.toLong(),
+        )
+        val activeBitRate = if (isTranscoded && effectiveProfile.maxBitRateKbps > 0) {
+            observedAudioBitRateKbps ?: effectiveProfile.maxBitRateKbps
+        } else {
+            observedAudioBitRateKbps ?: song.bitRateKbps
+        }
+        val isDolbyAtmos = !isTranscoded && (
+            song.isDolbyAtmos ||
+                com.amplayer.navidrome.core.model.DolbyAtmosCodecMatcher.isDolbyAtmos(
+                    contentType = observedOriginalInput?.mimeType,
+                    codecs = observedOriginalInput?.codecs,
+                )
+            )
+        val effectiveBitDepth = observedOriginalInput?.bitDepth ?: song.bitDepth
+        val effectiveSampleRateHz = observedOriginalInput?.sampleRateHz ?: song.samplingRateHz
         val badge = AudioQualityBadge.resolve(
-            sourceFormat = song.audioFormat,
-            bitRateKbps = song.bitRateKbps,
-            bitDepth = song.bitDepth,
-            samplingRateHz = song.samplingRateHz,
+            sourceFormat = effectiveSourceFormat,
+            bitRateKbps = activeBitRate,
+            bitDepth = effectiveBitDepth,
+            samplingRateHz = effectiveSampleRateHz,
             activeTranscodeProfile = effectiveProfile,
+            isDolbyAtmos = isDolbyAtmos,
+            isLosslessSource = effectiveSourceFormat.isLossless ||
+                AudioFormat.isAdditionalLossless(song.suffix, observedOriginalInput?.mimeType ?: song.contentType),
         )
         return AudioStreamSpec(
-            sourceFormat = song.audioFormat,
+            sourceFormat = effectiveSourceFormat,
             activeFormat = activeFormat,
             bitRateKbps = activeBitRate,
-            bitDepth = if (isTranscoded) null else song.bitDepth,
-            samplingRateHz = if (isTranscoded) null else song.samplingRateHz,
-            channelCount = song.channelCount,
+            bitDepth = if (isTranscoded) null else effectiveBitDepth,
+            samplingRateHz = if (isTranscoded) null else effectiveSampleRateHz,
+            channelCount = observedOriginalInput?.channelCount ?: song.channelCount,
             fileSizeBytes = song.sizeBytes.takeIf { it > 0L },
             isTranscoded = isTranscoded,
             appliedReplayGainDb = replayGainAudioProcessor.currentAppliedGainDb,
@@ -1375,7 +1397,7 @@ internal class PlaybackEngine(
                 positionMs = positionMs,
                 durationMs = durationMs,
                 queueSnapshot = snapshot,
-                activeStreamSpec = buildActiveStreamSpec(currentSong, profile),
+                activeStreamSpec = buildActiveStreamSpec(currentSong, profile, audioTelemetry),
                 audioTelemetry = audioTelemetry,
                 isMeteredNetwork = networkStreamPolicy.isMetered.value,
                 activeTranscodeProfile = profile,

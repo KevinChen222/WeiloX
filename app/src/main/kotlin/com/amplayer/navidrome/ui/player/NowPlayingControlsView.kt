@@ -740,27 +740,40 @@ internal fun NowPlayingProgressSection(
                 val badgeLabel = remember(mediaInfo.isAtmos, mediaInfo.badgeLabel) {
                     buildQualityBadgeLabel(mediaInfo)
                 }
-                val badgeTint = Color.White.copy(alpha = 0.78f)
+                val badgeTint = if (mediaInfo.isAtmos) {
+                    Color.White.copy(alpha = 0.88f)
+                } else {
+                    Color.White.copy(alpha = 0.78f)
+                }
+                val badgeModifier = Modifier
+                    .fillMaxWidth(0.64f)
+                    .wrapContentWidth()
+                    .height(20.dp)
+                    .testTag("${testTagPrefix}_quality_badge")
+                    .liquidInteractiveGlass(
+                        onClick = {
+                            haptics.tick()
+                            onQualityBadgeClick()
+                        },
+                        shape = badgeShape,
+                        allowVerticalScrollYield = false,
+                        role = Role.Button,
+                        highlightColor = Color.White,
+                        isLightSurface = false,
+                    )
+                    .then(
+                        if (mediaInfo.isAtmos) {
+                            // Apple Music-style borderless Dolby Atmos emblem without enclosing pill/frame.
+                            Modifier.padding(horizontal = 4.dp)
+                        } else {
+                            Modifier
+                                .clip(badgeShape)
+                                .background(Color.White.copy(alpha = 0.13f), badgeShape)
+                                .padding(horizontal = 7.dp)
+                        },
+                    )
                 Row(
-                    modifier = Modifier
-                        .fillMaxWidth(0.64f)
-                        .wrapContentWidth()
-                        .height(20.dp)
-                        .testTag("${testTagPrefix}_quality_badge")
-                        .liquidInteractiveGlass(
-                            onClick = {
-                                haptics.tick()
-                                onQualityBadgeClick()
-                            },
-                            shape = badgeShape,
-                            allowVerticalScrollYield = false,
-                            role = Role.Button,
-                            highlightColor = Color.White,
-                            isLightSurface = false,
-                        )
-                        .clip(badgeShape)
-                        .background(Color.White.copy(alpha = 0.13f), badgeShape)
-                        .padding(horizontal = 7.dp),
+                    modifier = badgeModifier,
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
@@ -769,13 +782,13 @@ internal fun NowPlayingProgressSection(
                             painter = rememberVectorPainter(NowPlayingIcons.DolbyDoubleD),
                             contentDescription = null,
                             colorFilter = ColorFilter.tint(badgeTint),
-                            modifier = Modifier.size(width = 12.65.dp, height = 9.dp),
+                            modifier = Modifier.size(width = 13.dp, height = 9.25.dp),
                         )
                     }
                     Text(
                         text = badgeLabel,
                         style = AmTheme.typography.badgeMicro.copy(
-                            fontSize = 10.5.sp,
+                            fontSize = if (mediaInfo.isAtmos) 11.sp else 10.5.sp,
                             fontWeight = FontWeight.SemiBold,
                             lineHeight = 13.sp,
                         ),

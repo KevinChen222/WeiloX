@@ -4,6 +4,8 @@ import android.content.Context
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.net.Uri
+import com.amplayer.navidrome.core.model.DolbyAtmosCodecMatcher
+import com.amplayer.navidrome.core.model.DolbyAtmosCodecProfile
 import java.io.FileInputStream
 import java.io.IOException
 
@@ -71,12 +73,19 @@ object AudioTrackProbe {
                     val mime = format.getString(MediaFormat.KEY_MIME) ?: continue
                     if (!mime.startsWith("audio/", ignoreCase = true)) continue
                     val codec = AudioCodec.fromMimeType(mime)
-                    val joc = isJocMime(mime)
+                    val atmosProfile = when (DolbyAtmosCodecMatcher.detectFromContentType(mime)) {
+                        DolbyAtmosCodecProfile.EAC3_JOC -> AudioTrackProfile.EAC3_JOC
+                        DolbyAtmosCodecProfile.AC4_IMS -> AudioTrackProfile.AC4_IMS
+                        DolbyAtmosCodecProfile.AC4_A_JOC -> AudioTrackProfile.AC4_A_JOC
+                        null -> null
+                    }
                     val channels = format.positiveInt(MediaFormat.KEY_CHANNEL_COUNT)
+                    val formatTrackBitrateBps = format.positiveInt(MediaFormat.KEY_BIT_RATE)?.toLong()
                     var info = AudioTrackInfo(
                         codec = codec,
-                        profile = AudioTrackProfile.EAC3_JOC.takeIf { joc },
-                        dolbyAtmos = true.takeIf { joc },
+                        profile = atmosProfile,
+                        dolbyAtmos = true.takeIf { atmosProfile != null },
+                        averageBitrateBps = formatTrackBitrateBps,
                         sampleRateHz = format.positiveInt(MediaFormat.KEY_SAMPLE_RATE),
                         channelCount = channels,
                         trackId = format.positiveInt(MediaFormat.KEY_TRACK_ID)?.toLong(),

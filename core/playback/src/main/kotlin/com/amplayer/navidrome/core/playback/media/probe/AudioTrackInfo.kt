@@ -1,6 +1,10 @@
 package com.amplayer.navidrome.core.playback.media.probe
 
+import com.amplayer.navidrome.core.model.AudioFormat
+import com.amplayer.navidrome.core.model.DolbyAtmosCodecMatcher
+import com.amplayer.navidrome.core.model.DolbyAtmosCodecProfile
 import java.math.BigInteger
+import java.util.Locale
 
 enum class AudioCodec(val mimeType: String?) {
     AAC("audio/mp4a-latm"), ALAC("audio/alac"), FLAC("audio/flac"), MP3("audio/mpeg"), MP2("audio/mpeg-L2"),
@@ -10,8 +14,9 @@ enum class AudioCodec(val mimeType: String?) {
 
     companion object {
         fun fromMimeType(mimeType: String?): AudioCodec {
-            val mime = mimeType?.trim()?.lowercase()
-            return when (mime) {
+            val raw = mimeType?.trim()?.takeIf { it.isNotEmpty() } ?: return UNKNOWN
+            val mime = raw.substringBefore(';').trim().lowercase(Locale.ROOT)
+            val direct = when (mime) {
                 "audio/aac", "audio/aac-adts", "audio/x-aac" -> AAC
                 "audio/x-alac" -> ALAC
                 "audio/x-flac" -> FLAC
@@ -19,21 +24,40 @@ enum class AudioCodec(val mimeType: String?) {
                 "audio/mp2" -> MP2
                 "audio/pcm" -> PCM
                 "audio/ac-3" -> AC3
-                "audio/ec-3", "audio/e-ac3", "audio/eac3-joc", "audio/e-ac3-joc" -> EAC3
-                "audio/ac-4" -> AC4
+                "audio/ec-3", "audio/e-ac3", "audio/eac3-joc", "audio/e-ac3-joc",
+                "audio/eac3joc", "audio/ec3-joc", "audio/ec3joc", "audio/e-ac-3-joc" -> EAC3
+                "audio/ac-4", "audio/ac4-ims", "audio/ac4ims", "audio/ac-4-ims",
+                "audio/ac4-ajoc", "audio/ac4ajoc", "audio/ac-4-ajoc", "audio/ac-4-a-joc" -> AC4
                 "audio/truehd", "audio/mlp" -> TRUEHD
                 "audio/dts", "audio/vnd.dts.hd", "audio/vnd.dts.uhd" -> DTS
                 "audio/x-ape" -> APE
                 "audio/amr" -> AMR_NB
                 "audio/x-dsd", "audio/dsf", "audio/x-dsf" -> DSD
-                else -> entries.firstOrNull { mime != null && it.mimeType?.lowercase() == mime } ?: UNKNOWN
+                else -> entries.firstOrNull { it.mimeType?.lowercase(Locale.ROOT) == mime } ?: UNKNOWN
+            }
+            if (direct != UNKNOWN) return direct
+
+            // Resolve codec from RFC 6381 `codecs=...` parameter when wrapped in a container MIME.
+            val codecsParam = AudioFormat.extractCodecsParam(raw) ?: return UNKNOWN
+            return when (DolbyAtmosCodecMatcher.detectFromCodecTokens(codecsParam)) {
+                DolbyAtmosCodecProfile.EAC3_JOC -> EAC3
+                DolbyAtmosCodecProfile.AC4_IMS, DolbyAtmosCodecProfile.AC4_A_JOC -> AC4
+                null -> when (AudioFormat.fromSuffixOrMime(suffix = null, contentType = raw)) {
+                    AudioFormat.ALAC -> ALAC
+                    AudioFormat.FLAC -> FLAC
+                    AudioFormat.OPUS -> OPUS
+                    AudioFormat.AAC -> AAC
+                    AudioFormat.MP3 -> MP3
+                    AudioFormat.OGG -> VORBIS
+                    else -> UNKNOWN
+                }
             }
         }
     }
 }
 
 internal fun isJocMime(mimeType: String?): Boolean =
-    mimeType?.trim()?.lowercase() in setOf("audio/eac3-joc", "audio/e-ac3-joc")
+    DolbyAtmosCodecMatcher.detectFromContentType(mimeType) == DolbyAtmosCodecProfile.EAC3_JOC
 
 enum class AudioTrackProfile(val displayName: String) {
     AAC_MAIN("AAC Main"),

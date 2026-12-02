@@ -22,13 +22,11 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -44,6 +42,7 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
@@ -58,13 +57,16 @@ import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -118,11 +120,12 @@ private sealed interface QueueDisplayEntry {
 
 /**
  * Embedded Up Next & History queue panel (`M4.8`):
- * - 3 equal-width high-contrast translucent pill toggles (`Shuffle / Repeat / ∞ Autoplay`).
- * - Borderless `48dp` artwork track rows with iOS full-bleed press highlight, silky 120Hz
- *   finger-locked drag-to-reorder on the rightmost three-bar handle (unified across sections with
- *   synchronous optimistic reordering, edge auto-scrolling, and spring drop settle), tappable
- *   playback history, and vertical top/bottom `BlendMode.DstIn` edge fade mask.
+ * - 3 equal-width icon-only translucent pill toggles (`Shuffle / Repeat / ∞ Autoplay`).
+ * - Borderless `48dp` artwork track rows with iOS full-bleed press highlight, Apple-style
+ *   swipe-left reveal with minimalist outline trash removal, silky 120Hz finger-locked
+ *   drag-to-reorder on the rightmost three-bar handle (unified across sections with synchronous
+ *   optimistic reordering, edge auto-scrolling, and spring drop settle), tappable playback
+ *   history, and vertical top/bottom `BlendMode.DstIn` edge fade mask.
  */
 @Composable
 internal fun NowPlayingQueueView(
@@ -144,6 +147,23 @@ internal fun NowPlayingQueueView(
     val motionConfig = LocalAmMotionConfig.current
     val coroutineScope = rememberCoroutineScope()
     val listState = rememberLazyListState()
+    val swipeCoordinator = rememberQueueSwipeCoordinator()
+
+    val revealWidthPx = with(density) { QueueSwipeRevealMath.REVEAL_WIDTH_DP.dp.toPx() }
+    val maxOverswipePx = with(density) { QueueSwipeRevealMath.MAX_OVERSWIPE_DP.dp.toPx() }
+    val flingThresholdPxPerSec = with(density) {
+        QueueSwipeRevealMath.FLING_VELOCITY_THRESHOLD_DP_PER_SEC.dp.toPx()
+    }
+    val maxInitialVelocityPxPerSec = with(density) {
+        QueueSwipeRevealMath.MAX_INITIAL_SPRING_VELOCITY_DP_PER_SEC.dp.toPx()
+    }
+
+    // Smoothly close any open swipe-to-delete row when vertical scrolling starts.
+    LaunchedEffect(listState.isScrollInProgress) {
+        if (listState.isScrollInProgress) {
+            swipeCoordinator.closeAll()
+        }
+    }
 
     val snapshot = playbackState.queueSnapshot
     val minMoveIndex = (snapshot.currentIndex + 1).coerceAtLeast(0)
@@ -171,6 +191,7 @@ internal fun NowPlayingQueueView(
     // Clear post-drop optimistic cache as soon as the real snapshot updates, or cancel active drag
     // if the queue advances / mutates externally (e.g., current track finishes).
     LaunchedEffect(snapshot.currentIndex, baseUpcomingIds) {
+        swipeCoordinator.pruneMissing(baseUpcomingIds)
         val activeId = draggedItemId
         if (activeId == null) {
             optimisticUpcoming = null
@@ -297,14 +318,16 @@ internal fun NowPlayingQueueView(
             modifier = Modifier
                 .fillMaxWidth()
                 .testTag("now_playing_queue_mode_bar"),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            horizontalArrangement = Arrangement.spacedBy(QueueModePillMetrics.PILL_SPACING_DP.dp),
         ) {
             QueueModeGlassPill(
                 icon = AmIcons.Shuffle,
-                label = "随机",
+                iconSize = QueueModePillMetrics.ICON_SIZE_DP.dp,
+                contentDescription = if (playbackState.isShuffleEnabled) "关闭随机播放" else "开启随机播放",
                 active = playbackState.isShuffleEnabled,
                 testTag = "now_playing_shuffle",
                 onClick = {
+                    swipeCoordinator.closeAll()
                     haptics.tick()
                     onToggleShuffle()
                 },
@@ -316,14 +339,16 @@ internal fun NowPlayingQueueView(
                 } else {
                     AmIcons.Repeat
                 },
-                label = when (playbackState.repeatMode) {
-                    RepeatMode.OFF -> "循环"
-                    RepeatMode.ALL -> "列表"
-                    RepeatMode.ONE -> "单曲"
+                iconSize = QueueModePillMetrics.ICON_SIZE_DP.dp,
+                contentDescription = when (playbackState.repeatMode) {
+                    RepeatMode.OFF -> "循环播放：关"
+                    RepeatMode.ALL -> "列表循环"
+                    RepeatMode.ONE -> "单曲循环"
                 },
                 active = playbackState.repeatMode != RepeatMode.OFF,
                 testTag = "now_playing_repeat",
                 onClick = {
+                    swipeCoordinator.closeAll()
                     haptics.tick()
                     onCycleRepeatMode()
                 },
@@ -331,10 +356,12 @@ internal fun NowPlayingQueueView(
             )
             QueueModeGlassPill(
                 icon = AmIcons.Infinity,
-                label = "自动",
+                iconSize = QueueModePillMetrics.INFINITY_ICON_SIZE_DP.dp,
+                contentDescription = if (playbackState.isAutoplayEnabled) "关闭自动播放" else "开启自动播放",
                 active = playbackState.isAutoplayEnabled,
                 testTag = "now_playing_autoplay",
                 onClick = {
+                    swipeCoordinator.closeAll()
                     haptics.tick()
                     onToggleAutoplay()
                 },
@@ -371,6 +398,7 @@ internal fun NowPlayingQueueView(
                 val historyLabel = if (showHistorySection) "隐藏历史" else "播放历史 (${recentHistory.size})"
                 LiquidGlassButton(
                     onClick = {
+                        swipeCoordinator.closeAll()
                         haptics.tick()
                         onToggleHistory()
                     },
@@ -440,6 +468,10 @@ internal fun NowPlayingQueueView(
                         song = song,
                         showDivider = idx < displayedHistory.lastIndex,
                         onClick = {
+                            if (swipeCoordinator.hasOpenRow) {
+                                swipeCoordinator.closeAll()
+                                return@QueueHistoryRow
+                            }
                             haptics.tick()
                             val queueHistoryIdx = snapshot.items.indexOfFirst {
                                 it.song.id == song.id && it.song.serverId == song.serverId
@@ -482,7 +514,13 @@ internal fun NowPlayingQueueView(
                             rowTestTag = entry.rowTestTag,
                             showDivider = entry.showDivider,
                             isDragging = isDraggingThis,
+                            isAnyRowDragging = draggedItemId != null,
                             isElevated = isDraggingThis || isSettlingThis,
+                            isSwipeOpen = swipeCoordinator.isItemOpen(item.queueItemId),
+                            revealWidthPx = revealWidthPx,
+                            maxOverswipePx = maxOverswipePx,
+                            flingThresholdPxPerSec = flingThresholdPxPerSec,
+                            maxInitialVelocityPxPerSec = maxInitialVelocityPxPerSec,
                             translationYProvider = {
                                 when {
                                     isDraggingThis && dragHasValidAnchor -> {
@@ -501,11 +539,23 @@ internal fun NowPlayingQueueView(
                                 }
                             },
                             onClick = {
-                                if (draggedItemId == null && entry.absoluteIndex >= 0) {
+                                if (swipeCoordinator.hasOpenRow) {
+                                    swipeCoordinator.closeAll()
+                                } else if (draggedItemId == null && entry.absoluteIndex >= 0) {
                                     onSkipToQueueIndex(entry.absoluteIndex)
                                 }
                             },
+                            onSwipeStart = {
+                                swipeCoordinator.onSwipeStart(item.queueItemId)
+                            },
+                            onSwipeSettled = { snappedOpen ->
+                                if (snappedOpen) {
+                                    haptics.segmentTick()
+                                }
+                                swipeCoordinator.onSwipeSettled(item.queueItemId, snappedOpen)
+                            },
                             onBumpUp = {
+                                swipeCoordinator.closeAll()
                                 val currentIdx = latestIndexById[item.queueItemId] ?: return@QueueTrackRow
                                 if (currentIdx > latestMinMove) {
                                     haptics.segmentTick()
@@ -513,6 +563,7 @@ internal fun NowPlayingQueueView(
                                 }
                             },
                             onDragStart = {
+                                swipeCoordinator.closeAll()
                                 val startIdx = latestIndexById[item.queueItemId] ?: return@QueueTrackRow
                                 val itemInfo = listState.layoutInfo.visibleItemsInfo
                                     .firstOrNull { it.key == entry.key }
@@ -589,7 +640,11 @@ internal fun NowPlayingQueueView(
                                     }
                                 }
                             },
-                            onRemove = { onRemoveQueueItem(item.queueItemId) },
+                            onRemove = {
+                                haptics.confirm()
+                                swipeCoordinator.onItemDeleted(item.queueItemId)
+                                onRemoveQueueItem(item.queueItemId)
+                            },
                             modifier = if (isDraggingThis || isSettlingThis) {
                                 Modifier.zIndex(20f)
                             } else {
@@ -763,9 +818,17 @@ private fun QueueTrackRow(
     rowTestTag: String,
     showDivider: Boolean,
     isDragging: Boolean,
+    isAnyRowDragging: Boolean,
     isElevated: Boolean,
+    isSwipeOpen: Boolean,
+    revealWidthPx: Float,
+    maxOverswipePx: Float,
+    flingThresholdPxPerSec: Float,
+    maxInitialVelocityPxPerSec: Float,
     translationYProvider: () -> Float,
     onClick: () -> Unit,
+    onSwipeStart: () -> Unit,
+    onSwipeSettled: (snappedOpen: Boolean) -> Unit,
     onBumpUp: () -> Unit,
     onDragStart: () -> Unit,
     onDragDelta: (Float) -> Unit,
@@ -773,11 +836,15 @@ private fun QueueTrackRow(
     onRemove: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val haptics = rememberAmHaptics()
     val motionConfig = LocalAmMotionConfig.current
     val viewConfig = LocalViewConfiguration.current
     val rowInteraction = remember { MutableInteractionSource() }
     val pressIndication = amTrackRowPressIndication(tint = Color.White, alpha = 0.12f)
+    val swipeRowState = rememberQueueSwipeRowState(
+        itemKey = item.queueItemId,
+        isSwipeOpen = isSwipeOpen,
+        revealWidthPx = revealWidthPx,
+    )
 
     val latestOnBumpUp by rememberUpdatedState(onBumpUp)
     val latestOnDragStart by rememberUpdatedState(onDragStart)
@@ -812,148 +879,167 @@ private fun QueueTrackRow(
                 }
             },
     ) {
-        Row(
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .testTag(rowTestTag)
-                .clip(AmShapes.SearchField)
-                .background(Color.White.copy(alpha = dragSurfaceAlpha))
-                .then(
-                    if (dragBorderAlpha > 0.005f) {
-                        Modifier.border(
-                            width = 0.5.dp,
-                            color = Color.White.copy(alpha = dragBorderAlpha),
-                            shape = AmShapes.SearchField,
-                        )
-                    } else {
-                        Modifier
-                    },
-                )
-                .clickable(
-                    interactionSource = rowInteraction,
-                    indication = pressIndication,
-                    onClick = onClick,
-                )
-                .padding(horizontal = 4.dp, vertical = 7.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                .clipToBounds(),
         ) {
-            AmCoverArtwork(
-                request = item.song.coverArtId?.let {
-                    SubsonicCoverRequest(item.song.serverId, it, CoverArtTier.THUMBNAIL_240)
-                },
-                contentDescription = item.song.title,
-                shape = AmShapes.ArtworkThumb,
-                modifier = Modifier.size(48.dp),
+            QueueSwipeTrashRevealLayer(
+                itemKey = item.queueItemId,
+                revealWidthPx = revealWidthPx,
+                maxOverswipePx = maxOverswipePx,
+                offsetProvider = { swipeRowState.currentOffsetPx() },
+                onDelete = onRemove,
+                modifier = Modifier.matchParentSize(),
             )
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = item.song.title,
-                    style = AmTheme.typography.body.copy(fontWeight = FontWeight.Medium),
-                    color = Color.White,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Spacer(modifier = Modifier.height(1.dp))
-                Text(
-                    text = item.song.displayArtist,
-                    style = AmTheme.typography.subhead.copy(fontSize = 13.sp),
-                    color = Color.White.copy(alpha = 0.65f),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
 
-            Box(
+            Row(
                 modifier = Modifier
-                    .size(34.dp)
-                    .testTag("queue_remove_${item.queueItemId}")
-                    .clip(CircleShape)
-                    .clickable {
-                        haptics.tick()
-                        onRemove()
-                    },
-                contentAlignment = Alignment.Center,
-            ) {
-                Image(
-                    painter = rememberVectorPainter(AmIcons.Close),
-                    contentDescription = "从待播清单移除",
-                    colorFilter = ColorFilter.tint(Color.White.copy(alpha = 0.56f)),
-                    modifier = Modifier.size(14.dp),
-                )
-            }
-
-            // Rightmost three-bar drag handle:
-            // 1. Keyed ONLY by stable `item.queueItemId` inside a unified LazyColumn `items` block
-            //    so cross-section reordering never disposes or cancels the gesture.
-            // 2. Consumes `down` immediately so parent sheet collapse, LazyColumn scroll, and row
-            //    press-ripple never compete with handle dragging, while single-tap still bumps up.
-            val dragTouchSlopPx = (viewConfig.touchSlop * 0.30f).coerceIn(4f, 10f)
-            Box(
-                modifier = Modifier
-                    .size(width = 40.dp, height = 44.dp)
-                    .testTag("queue_drag_${item.song.id}")
+                    .fillMaxWidth()
+                    .graphicsLayer {
+                        translationX = swipeRowState.currentOffsetPx()
+                    }
+                    .testTag(rowTestTag)
                     .semantics {
-                        role = Role.Button
-                        contentDescription = "拖动调整顺序"
-                        if (absoluteIndex > minMoveIndex) {
-                            onClick(label = "上移一位") {
-                                latestOnBumpUp()
+                        customActions = listOf(
+                            CustomAccessibilityAction(label = "从待播清单移除") {
+                                onRemove()
                                 true
+                            },
+                        )
+                    }
+                    .clip(AmShapes.SearchField)
+                    .background(Color.White.copy(alpha = dragSurfaceAlpha))
+                    .then(
+                        if (dragBorderAlpha > 0.005f) {
+                            Modifier.border(
+                                width = 0.5.dp,
+                                color = Color.White.copy(alpha = dragBorderAlpha),
+                                shape = AmShapes.SearchField,
+                            )
+                        } else {
+                            Modifier
+                        },
+                    )
+                    .clickable(
+                        interactionSource = rowInteraction,
+                        indication = pressIndication,
+                        onClick = onClick,
+                    )
+                    .queueHorizontalSwipeGesture(
+                        itemKey = item.queueItemId,
+                        enabled = !isDragging && !isAnyRowDragging,
+                        revealWidthPx = revealWidthPx,
+                        maxOverswipePx = maxOverswipePx,
+                        flingThresholdPxPerSec = flingThresholdPxPerSec,
+                        maxInitialVelocityPxPerSec = maxInitialVelocityPxPerSec,
+                        rowState = swipeRowState,
+                        onSwipeStart = onSwipeStart,
+                        onSwipeSettled = onSwipeSettled,
+                    )
+                    .padding(horizontal = 4.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                AmCoverArtwork(
+                    request = item.song.coverArtId?.let {
+                        SubsonicCoverRequest(item.song.serverId, it, CoverArtTier.THUMBNAIL_240)
+                    },
+                    contentDescription = item.song.title,
+                    shape = AmShapes.ArtworkThumb,
+                    modifier = Modifier.size(48.dp),
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = item.song.title,
+                        style = AmTheme.typography.body.copy(fontWeight = FontWeight.Medium),
+                        color = Color.White,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Spacer(modifier = Modifier.height(1.dp))
+                    Text(
+                        text = item.song.displayArtist,
+                        style = AmTheme.typography.subhead.copy(fontSize = 13.sp),
+                        color = Color.White.copy(alpha = 0.65f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+
+                // Rightmost three-bar drag handle:
+                // 1. Keyed ONLY by stable `item.queueItemId` inside a unified LazyColumn `items` block
+                //    so cross-section reordering never disposes or cancels the gesture.
+                // 2. Consumes `down` immediately so parent sheet collapse, LazyColumn scroll, horizontal
+                //    swipe-to-delete, and row press-ripple never compete with handle dragging, while
+                //    single-tap still bumps up.
+                val dragTouchSlopPx = (viewConfig.touchSlop * 0.30f).coerceIn(4f, 10f)
+                Box(
+                    modifier = Modifier
+                        .size(width = 40.dp, height = 44.dp)
+                        .testTag("queue_drag_${item.song.id}")
+                        .semantics {
+                            role = Role.Button
+                            contentDescription = "拖动调整顺序"
+                            if (absoluteIndex > minMoveIndex) {
+                                onClick(label = "上移一位") {
+                                    latestOnBumpUp()
+                                    true
+                                }
                             }
                         }
-                    }
-                    .pointerInput(item.queueItemId) {
-                        awaitEachGesture {
-                            val down = awaitFirstDown(requireUnconsumed = false)
-                            down.consume()
-                            var dragStarted = false
-                            var totalTravelY = 0f
-                            var pointerId = down.id
+                        .pointerInput(item.queueItemId) {
+                            awaitEachGesture {
+                                val down = awaitFirstDown(requireUnconsumed = false)
+                                down.consume()
+                                var dragStarted = false
+                                var totalTravelY = 0f
+                                var pointerId = down.id
 
-                            try {
-                                while (true) {
-                                    val event = awaitPointerEvent()
-                                    val change = event.changes.firstOrNull { it.id == pointerId }
-                                        ?: event.changes.firstOrNull()
-                                        ?: break
-                                    pointerId = change.id
-                                    if (!change.pressed) {
+                                try {
+                                    while (true) {
+                                        val event = awaitPointerEvent()
+                                        val change = event.changes.firstOrNull { it.id == pointerId }
+                                            ?: event.changes.firstOrNull()
+                                            ?: break
+                                        pointerId = change.id
+                                        if (!change.pressed) {
+                                            change.consume()
+                                            if (!dragStarted) {
+                                                latestOnBumpUp()
+                                            }
+                                            break
+                                        }
+                                        // Convert local delta back to exact root screen pixels (compensating liftScale).
+                                        val dy = change.positionChange().y * latestLiftScale
                                         change.consume()
                                         if (!dragStarted) {
-                                            latestOnBumpUp()
+                                            totalTravelY += dy
+                                            if (abs(totalTravelY) >= dragTouchSlopPx) {
+                                                dragStarted = true
+                                                latestOnDragStart()
+                                                latestOnDragDelta(totalTravelY)
+                                            }
+                                        } else if (dy != 0f) {
+                                            latestOnDragDelta(dy)
                                         }
-                                        break
                                     }
-                                    // Convert local delta back to exact root screen pixels (compensating liftScale).
-                                    val dy = change.positionChange().y * latestLiftScale
-                                    change.consume()
-                                    if (!dragStarted) {
-                                        totalTravelY += dy
-                                        if (abs(totalTravelY) >= dragTouchSlopPx) {
-                                            dragStarted = true
-                                            latestOnDragStart()
-                                            latestOnDragDelta(totalTravelY)
-                                        }
-                                    } else if (dy != 0f) {
-                                        latestOnDragDelta(dy)
+                                } finally {
+                                    if (dragStarted) {
+                                        latestOnDragEnd()
                                     }
-                                }
-                            } finally {
-                                if (dragStarted) {
-                                    latestOnDragEnd()
                                 }
                             }
-                        }
-                    },
-                contentAlignment = Alignment.Center,
-            ) {
-                Image(
-                    painter = rememberVectorPainter(AmIcons.DragHandle),
-                    contentDescription = null,
-                    colorFilter = ColorFilter.tint(Color.White.copy(alpha = handleTintAlpha)),
-                    modifier = Modifier.size(21.dp),
-                )
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Image(
+                        painter = rememberVectorPainter(AmIcons.DragHandle),
+                        contentDescription = null,
+                        colorFilter = ColorFilter.tint(Color.White.copy(alpha = handleTintAlpha)),
+                        modifier = Modifier.size(21.dp),
+                    )
+                }
             }
         }
         if (showDivider) {
@@ -968,14 +1054,15 @@ private fun QueueTrackRow(
 @Composable
 private fun QueueModeGlassPill(
     icon: ImageVector,
-    label: String,
+    iconSize: Dp,
+    contentDescription: String,
     active: Boolean,
     testTag: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val contentTint by animateColorAsState(
-        targetValue = if (active) Color(0xFF16161B) else Color.White,
+        targetValue = if (active) Color(0xFF16161B) else Color.White.copy(alpha = 0.92f),
         animationSpec = spring(dampingRatio = 0.85f, stiffness = 420f),
         label = "queue_pill_fg",
     )
@@ -989,25 +1076,18 @@ private fun QueueModeGlassPill(
         refractionHeight = 10.dp,
         refractionAmount = 20.dp,
         allowVerticalScrollYield = false,
-        contentDescription = label,
-        contentPadding = PaddingValues(horizontal = 8.dp),
-        minHeight = 42.dp,
+        contentDescription = contentDescription,
+        contentPadding = PaddingValues(0.dp),
+        minHeight = QueueModePillMetrics.PILL_HEIGHT_DP.dp,
         modifier = modifier
-            .height(42.dp)
+            .height(QueueModePillMetrics.PILL_HEIGHT_DP.dp)
             .testTag(testTag),
     ) {
         Image(
             painter = rememberVectorPainter(icon),
             contentDescription = null,
             colorFilter = ColorFilter.tint(contentTint),
-            modifier = Modifier.size(16.dp),
-        )
-        Spacer(modifier = Modifier.width(4.dp))
-        Text(
-            text = label,
-            style = AmTheme.typography.caption1.copy(fontWeight = FontWeight.SemiBold),
-            color = contentTint,
-            maxLines = 1,
+            modifier = Modifier.size(iconSize),
         )
     }
 }

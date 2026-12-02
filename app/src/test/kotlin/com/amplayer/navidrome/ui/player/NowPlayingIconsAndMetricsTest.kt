@@ -288,6 +288,12 @@ class NowPlayingIconsAndMetricsTest {
             "audio/eac3" to "ec+3",
             "audio/ac4" to "ac-4.02.02.00",
             "audio/ac4" to "ac-4.02.01.00",
+            "audio/mp4" to "eac3joc",
+            "audio/mp4" to "ac4ims",
+            "audio/mp4" to "ac4ajoc",
+            "audio/mp4" to "ec-3 joc",
+            "audio/mp4" to "ac-4 ims",
+            "audio/mp4" to "ac-4 ajoc",
         )) {
             val signaledInput = PlaybackAudioInput(mimeType = codecMime, codecs = codecId)
             val info = playerMediaInfo(
@@ -304,6 +310,40 @@ class NowPlayingIconsAndMetricsTest {
             assertTrue("Expected Dolby Atmos for $codecMime / $codecId", info.isAtmos)
             assertEquals(DOLBY_ATMOS_BADGE_LABEL, info.badgeLabel)
         }
+
+        // Suffix/contentType variants for eac3joc / ac4ims / ac4ajoc without probe or telemetry
+        for (variant in listOf("eac3joc", "ac4ims", "ac4ajoc", "eac3-joc", "ec-3 joc", "ac-4 ims", "ac-4 ajoc", "eac3_joc")) {
+            val atmosBySuffix = m4aNoDepth.copy(id = "atmos-$variant", suffix = variant, contentType = null)
+            val info = playerMediaInfo(atmosBySuffix, track = null, sourceInput = null, telemetry = null)
+            assertTrue("Expected Dolby Atmos for suffix '$variant'", info.isAtmos)
+            assertEquals(DOLBY_ATMOS_BADGE_LABEL, info.badgeLabel)
+        }
+
+        // Probed audio-track bitrate (256 kb/s) overrides inflated whole-file Song.bitRateKbps (258)
+        val aacWithFileBitrate258 = Song(
+            id = "aac-258-file",
+            serverId = srv,
+            title = "AAC 256",
+            displayArtist = "Artist",
+            suffix = "m4a",
+            contentType = "audio/mp4",
+            bitRateKbps = 258,
+        )
+        val probedAac256 = playerMediaInfo(
+            aacWithFileBitrate258,
+            track = AudioTrackInfo(
+                codec = AudioCodec.AAC,
+                profile = AudioTrackProfile.AAC_LC,
+                averageBitrateBps = 256_000L,
+                sampleRateHz = 44_100,
+                channelCount = 2,
+            ),
+            sourceInput = null,
+            telemetry = null,
+        )
+        assertEquals("AAC", probedAac256.badgeLabel)
+        assertEquals("256 kb/s", probedAac256.sourceRows.toMap()["平均音频码率"])
+        assertEquals(null, probedAac256.sourceRows.toMap()["参考码率"])
 
         // Lossy formats in cold-start paused state show clean English codec names
         val mp3Info = playerMediaInfo(

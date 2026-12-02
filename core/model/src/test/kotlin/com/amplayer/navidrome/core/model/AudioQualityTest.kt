@@ -166,13 +166,166 @@ class AudioQualityTest {
             activeTranscodeProfile = TranscodeProfile(format = AudioFormat.OPUS, maxBitRateKbps = 160),
         )
         assertEquals(AudioQualityBadge.Transcoded(AudioFormat.OPUS, 160), cellularTranscoded)
-        assertEquals("Opus 160k", cellularTranscoded.label)
+        assertEquals("Opus 160kbps", cellularTranscoded.label)
         assertFalse(cellularTranscoded.isLossless)
 
         val mp3Lossy = AudioQualityBadge.resolve(
             sourceFormat = AudioFormat.MP3,
             bitRateKbps = 320,
         )
-        assertEquals("MP3 320k", mp3Lossy.label)
+        assertEquals("MP3 320kbps", mp3Lossy.label)
+
+        val aacLossy = AudioQualityBadge.resolve(
+            sourceFormat = AudioFormat.AAC,
+            bitRateKbps = 256,
+        )
+        assertEquals("AAC 256kbps", aacLossy.label)
+
+        val vorbisLossy = AudioQualityBadge.resolve(
+            sourceFormat = AudioFormat.OGG,
+            bitRateKbps = 192,
+        )
+        assertEquals("Vorbis 192kbps", vorbisLossy.label)
+    }
+
+    @Test
+    fun alacUsesIdenticalLosslessAndHiResStrategyAsFlac() {
+        val cases = listOf(
+            Triple(16, 44_100, AudioQualityBadge.Lossless),
+            Triple(16, 48_000, AudioQualityBadge.Lossless),
+            Triple(24, 48_000, AudioQualityBadge.Lossless),
+            Triple(24, 88_200, AudioQualityBadge.HiResLossless),
+            Triple(24, 96_000, AudioQualityBadge.HiResLossless),
+            Triple(24, 192_000, AudioQualityBadge.HiResLossless),
+            Triple(null, 96_000, AudioQualityBadge.HiResLossless),
+            Triple(null, 44_100, AudioQualityBadge.Lossless),
+        )
+        for ((depth, rate, expected) in cases) {
+            val flacBadge = AudioQualityBadge.resolve(AudioFormat.FLAC, bitDepth = depth, samplingRateHz = rate)
+            val alacBadge = AudioQualityBadge.resolve(AudioFormat.ALAC, bitDepth = depth, samplingRateHz = rate)
+            assertEquals("ALAC must match FLAC for $depth-bit / $rate Hz", flacBadge, alacBadge)
+            assertEquals(expected, alacBadge)
+            assertTrue(alacBadge.isLossless)
+        }
+
+        // ALAC signaled via audio/alac or RFC 6381 codecs=alac inside .m4a
+        val alacM4aSong = Song(
+            id = "alac-m4a-hires",
+            serverId = ServerId("srv"),
+            title = "ALAC Hi-Res",
+            displayArtist = "Artist",
+            suffix = "m4a",
+            contentType = "audio/mp4; codecs=\"alac\"",
+            bitDepth = 24,
+            samplingRateHz = 96_000,
+        )
+        assertEquals(AudioFormat.ALAC, alacM4aSong.audioFormat)
+        assertEquals(AudioQualityBadge.HiResLossless, alacM4aSong.sourceQualityBadge)
+    }
+
+    @Test
+    fun dolbyAtmosMatcherRecognizesEac3JocAc4ImsAc4AjocAndVariants() {
+        val eac3Variants = listOf(
+            "eac3joc",
+            "EAC3JOC",
+            "eac3-joc",
+            "eac3_joc",
+            "ec-3 joc",
+            "E-AC-3 JOC",
+            "ec3joc",
+            "audio/eac3-joc",
+            "audio/e-ac3-joc",
+            "ec+3",
+        )
+        for (variant in eac3Variants) {
+            assertEquals(
+                "Expected EAC3_JOC for $variant",
+                DolbyAtmosCodecProfile.EAC3_JOC,
+                DolbyAtmosCodecMatcher.detect(suffix = variant),
+            )
+            assertTrue(DolbyAtmosCodecMatcher.isDolbyAtmos(contentType = variant))
+        }
+
+        val ac4ImsVariants = listOf(
+            "ac4ims",
+            "AC4IMS",
+            "ac4-ims",
+            "ac4_ims",
+            "ac-4 ims",
+            "AC-4 IMS",
+            "audio/ac4-ims",
+            "ac-4.02.02",
+            "ac-4.02.02.00",
+        )
+        for (variant in ac4ImsVariants) {
+            assertEquals(
+                "Expected AC4_IMS for $variant",
+                DolbyAtmosCodecProfile.AC4_IMS,
+                DolbyAtmosCodecMatcher.detect(codecs = variant),
+            )
+        }
+
+        val ac4AjocVariants = listOf(
+            "ac4ajoc",
+            "AC4AJOC",
+            "ac4-ajoc",
+            "ac4_ajoc",
+            "ac-4 ajoc",
+            "AC-4 A-JOC",
+            "audio/ac4-ajoc",
+            "ac-4.02.01",
+            "ac-4.02.01.00",
+        )
+        for (variant in ac4AjocVariants) {
+            assertEquals(
+                "Expected AC4_A_JOC for $variant",
+                DolbyAtmosCodecProfile.AC4_A_JOC,
+                DolbyAtmosCodecMatcher.detect(codecs = variant),
+            )
+        }
+
+        // Content-Type with RFC 6381 codecs parameter
+        assertEquals(
+            DolbyAtmosCodecProfile.AC4_IMS,
+            DolbyAtmosCodecMatcher.detect(contentType = "audio/ac4; codecs=\"ac-4.02.02.00\""),
+        )
+        assertEquals(
+            DolbyAtmosCodecProfile.AC4_A_JOC,
+            DolbyAtmosCodecMatcher.detect(contentType = "audio/mp4; codecs=ac-4.02.01.00"),
+        )
+        assertEquals(
+            DolbyAtmosCodecProfile.EAC3_JOC,
+            DolbyAtmosCodecMatcher.detect(contentType = "audio/mp4; codecs=ec+3"),
+        )
+
+        // Plain non-Atmos codecs must not falsely match Atmos
+        for (nonAtmos in listOf("eac3", "ec-3", "ac4", "ac-4", "ac3", "aac", "alac", "flac", "mp3", "m4a", "audio/mp4")) {
+            assertFalse("Must not classify $nonAtmos as Dolby Atmos", DolbyAtmosCodecMatcher.isDolbyAtmos(suffix = nonAtmos, contentType = nonAtmos))
+        }
+
+        // Song.sourceQualityBadge resolves Dolby Atmos for eac3joc/ac4ims/ac4ajoc
+        for (suffix in listOf("eac3joc", "ac4ims", "ac4ajoc")) {
+            val atmosSong = Song(
+                id = "atmos-$suffix",
+                serverId = ServerId("srv"),
+                title = "Spatial Track",
+                displayArtist = "Artist",
+                suffix = suffix,
+                bitRateKbps = 768,
+            )
+            assertTrue(atmosSong.isDolbyAtmos)
+            assertEquals(AudioQualityBadge.DolbyAtmos, atmosSong.sourceQualityBadge)
+        }
+    }
+
+    @Test
+    fun bpsToRoundedKbpsRoundsToNearestKbpsWithoutTruncating() {
+        assertEquals(256, AudioFormat.bpsToRoundedKbps(256_000L))
+        assertEquals(256, AudioFormat.bpsToRoundedKbps(255_800L))
+        assertEquals(256, AudioFormat.bpsToRoundedKbps(256_499L))
+        assertEquals(257, AudioFormat.bpsToRoundedKbps(256_500L))
+        assertEquals(null, AudioFormat.bpsToRoundedKbps(0L))
+        assertEquals(null, AudioFormat.bpsToRoundedKbps(-128_000L))
+        assertEquals(null, AudioFormat.bpsToRoundedKbps(null))
     }
 }

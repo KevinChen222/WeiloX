@@ -538,4 +538,15 @@ class SubsonicDtoAndApiClientTest {
         assertTrue(repository.saveLocalFolderServer("   ", folderUri).isFailure)
         assertTrue(repository.saveLocalFolderServer("Valid", "   ").isFailure)
     }
+
+    @Test
+    fun `resolveContentType enriches generic mp4 container with optional server codec hints`() {
+        assertEquals("audio/alac", com.amplayer.navidrome.core.subsonic.dto.SubsonicMappers.resolveContentType("audio/mp4", "alac"))
+        assertEquals("audio/mp4a-latm", com.amplayer.navidrome.core.subsonic.dto.SubsonicMappers.resolveContentType("audio/mp4", "aac"))
+        assertEquals("audio/eac3-joc", com.amplayer.navidrome.core.subsonic.dto.SubsonicMappers.resolveContentType("audio/mp4", "eac3joc"))
+        assertEquals("audio/ac4; codecs=ac-4.02.02", com.amplayer.navidrome.core.subsonic.dto.SubsonicMappers.resolveContentType("audio/mp4", "ac4ims"))
+        assertEquals("audio/ac4; codecs=ac-4.02.01", com.amplayer.navidrome.core.subsonic.dto.SubsonicMappers.resolveContentType("audio/mp4", "ac4ajoc"))
+        assertEquals("audio/mp4", com.amplayer.navidrome.core.subsonic.dto.SubsonicMappers.resolveContentType("audio/mp4", null))
+        assertEquals("audio/flac", com.amplayer.navidrome.core.subsonic.dto.SubsonicMappers.resolveContentType("audio/flac", "aac"))
+    }
 }

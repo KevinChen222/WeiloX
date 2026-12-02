@@ -38,10 +38,13 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -127,6 +130,7 @@ import com.amplayer.navidrome.core.liquidmenu.liquidMenuTrigger
 import com.amplayer.navidrome.core.liquidmenu.rememberLiquidMenuTriggerBloomState
 import com.amplayer.navidrome.core.model.Album
 import com.amplayer.navidrome.core.model.ArtistRef
+import com.amplayer.navidrome.core.model.AudioQualityBadge
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.subsonic.model.AlbumWithSongs
@@ -136,6 +140,8 @@ import com.amplayer.navidrome.ui.navigation.BindDockScrollMinimization
 import com.amplayer.navidrome.ui.navigation.LocalIsNavTransitioning
 import com.amplayer.navidrome.ui.navigation.albumCoverSwipeDismiss
 import com.amplayer.navidrome.ui.player.NowPlayingIcons
+import com.amplayer.navidrome.ui.player.PlayerSourceProbeViewModel
+import com.amplayer.navidrome.ui.player.buildDolbyAtmosBadgeLabel
 import com.amplayer.navidrome.ui.playlists.LocalPlaylistActions
 import com.kyant.capsule.ContinuousCapsule
 import kotlinx.collections.immutable.ImmutableList
@@ -223,6 +229,48 @@ fun AlbumDetailScreen(
 
     val album = albumDetail?.album ?: albumSummary
     val songs = albumDetail?.songs.orEmpty()
+    val sourceProbe: PlayerSourceProbeViewModel = viewModel()
+    val probeCandidate = remember(songs) {
+        AlbumMetadataFormatter.selectSongForQualityProbe(songs)
+    }
+    val cachedProbedTracks = remember(
+        probeCandidate?.serverId,
+        probeCandidate?.id,
+        probeCandidate?.path,
+        probeCandidate?.sizeBytes,
+        offlineMode,
+    ) {
+        probeCandidate?.let { sourceProbe.cachedTracks(it, offlineMode) }.orEmpty()
+    }
+    val probedTracks by key(
+        probeCandidate?.serverId,
+        probeCandidate?.id,
+        probeCandidate?.path,
+        probeCandidate?.sizeBytes,
+        offlineMode,
+    ) {
+        produceState(
+            initialValue = cachedProbedTracks,
+            key1 = isZoomTransitioning,
+        ) {
+            if (probeCandidate != null && !isZoomTransitioning) {
+                value = sourceProbe.tracksIfRequested(
+                    song = probeCandidate,
+                    offlineMode = offlineMode,
+                    shouldProbe = true,
+                )
+            }
+        }
+    }
+    val albumQualityBadge = remember(songs, probeCandidate?.id, probedTracks) {
+        val selectedTrack = AlbumMetadataFormatter.selectPrimaryProbedTrack(probedTracks)
+        val probedBySongId = if (probeCandidate != null && selectedTrack != null) {
+            mapOf(probeCandidate.id to selectedTrack)
+        } else {
+            emptyMap()
+        }
+        AlbumMetadataFormatter.resolveAlbumQualityBadge(songs, probedBySongId)
+    }
     val ambient = rememberAmbientArtwork(
         serverId = album?.serverId,
         coverArtId = album?.coverArtId,
@@ -566,11 +614,10 @@ fun AlbumDetailScreen(
                                     fallbackSongGenres = fallbackSongGenres,
                                 )
                             }
-                            val qualityBadge = remember(songs) {
-                                AlbumMetadataFormatter.resolveAlbumQualityBadge(songs)
-                            }
-                            val isLosslessQuality = qualityBadge?.isLossless == true
-                            val qualityLabel = AlbumMetadataFormatter.resolveQualityLabel(qualityBadge)
+                            val isDolbyAtmosQuality = albumQualityBadge is AudioQualityBadge.DolbyAtmos
+                            val isLosslessQuality = albumQualityBadge?.isLossless == true
+                            val qualityLabel = AlbumMetadataFormatter.resolveQualityLabel(albumQualityBadge)
+                            val dolbyAtmosLabel = remember { buildDolbyAtmosBadgeLabel() }
                             if (metaPrefix.isNotEmpty() || qualityLabel != null) {
                                 Spacer(modifier = Modifier.height(5.dp))
                                 val metaStyle = AmTheme.typography.caption1.copy(
@@ -601,22 +648,50 @@ fun AlbumDetailScreen(
                                         )
                                     }
                                     if (qualityLabel != null) {
-                                        if (isLosslessQuality) {
-                                            Image(
-                                                painter = rememberVectorPainter(NowPlayingIcons.Lossless),
-                                                contentDescription = null,
-                                                colorFilter = ColorFilter.tint(metaInk),
-                                                modifier = Modifier.size(width = 17.dp, height = 10.dp),
-                                            )
-                                            Spacer(modifier = Modifier.width(4.dp))
+                                        when {
+                                            isDolbyAtmosQuality -> {
+                                                // Borderless Apple Music-style Dolby Atmos mark.
+                                                Image(
+                                                    painter = rememberVectorPainter(NowPlayingIcons.DolbyDoubleD),
+                                                    contentDescription = null,
+                                                    colorFilter = ColorFilter.tint(metaInk),
+                                                    modifier = Modifier.size(width = 14.dp, height = 10.dp),
+                                                )
+                                                Spacer(modifier = Modifier.width(4.dp))
+                                                Text(
+                                                    text = dolbyAtmosLabel,
+                                                    style = metaStyle,
+                                                    color = metaInk,
+                                                    maxLines = 1,
+                                                    softWrap = false,
+                                                )
+                                            }
+                                            isLosslessQuality -> {
+                                                Image(
+                                                    painter = rememberVectorPainter(NowPlayingIcons.Lossless),
+                                                    contentDescription = null,
+                                                    colorFilter = ColorFilter.tint(metaInk),
+                                                    modifier = Modifier.size(width = 17.dp, height = 10.dp),
+                                                )
+                                                Spacer(modifier = Modifier.width(4.dp))
+                                                Text(
+                                                    text = qualityLabel,
+                                                    style = metaStyle,
+                                                    color = metaInk,
+                                                    maxLines = 1,
+                                                    softWrap = false,
+                                                )
+                                            }
+                                            else -> {
+                                                Text(
+                                                    text = qualityLabel,
+                                                    style = metaStyle,
+                                                    color = metaInk,
+                                                    maxLines = 1,
+                                                    softWrap = false,
+                                                )
+                                            }
                                         }
-                                        Text(
-                                            text = qualityLabel,
-                                            style = metaStyle,
-                                            color = metaInk,
-                                            maxLines = 1,
-                                            softWrap = false,
-                                        )
                                     }
                                 }
                             }
