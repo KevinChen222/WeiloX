@@ -140,6 +140,48 @@ class PlaylistEditorTest {
         assertEquals(songs, library.calls.single().songs)
     }
 
+    @Test fun partialAlbumCacheRejectsWhenRefreshFails() = runBlocking {
+        val album = Album("album", online, "Album", displayArtist = "Artist", songCount = 12)
+        library.cached = AlbumWithSongs(album, songs.take(1).toImmutableList())
+        library.albumRefreshError = java.io.IOException("offline")
+        editor.setServer(online)
+        editor.addAlbum(album)
+        assertEquals(1, library.refreshes)
+        assertNull(editor.draft.value)
+        assertEquals("无法读取专辑曲目，请稍后重试", editor.messages.first())
+    }
+
+    @Test fun localAlbumUsesCacheDirectlyWithoutRefresh() {
+        val localSongs = listOf(song("l1", local), song("l2", local))
+        val album = Album("local-album", local, "Local Album", displayArtist = "Artist", songCount = 12)
+        library.cached = AlbumWithSongs(album, localSongs.toImmutableList())
+        editor.setServer(local)
+        editor.addAlbum(album)
+        assertEquals(0, library.refreshes)
+        assertEquals(localSongs, editor.draft.value!!.songs)
+    }
+
+    @Test fun unknownSongCountAlbumFallsBackToCacheWhenRefreshFails() {
+        val album = Album("unknown-count", online, "Album", displayArtist = "Artist", songCount = 0)
+        library.cached = AlbumWithSongs(album, songs.toImmutableList())
+        library.albumRefreshError = java.io.IOException("offline")
+        editor.setServer(online)
+        editor.addAlbum(album)
+        assertEquals(1, library.refreshes)
+        assertEquals(songs, editor.draft.value!!.songs)
+    }
+
+    @Test fun staleSummaryWithFresherCompleteCacheUsesCacheWithoutRefresh() {
+        val thirteenSongs = (1..13).map { song("s$it") }
+        val summaryAlbum = Album("stale-summary", online, "Album", displayArtist = "Artist", songCount = 12)
+        val cachedAlbum = summaryAlbum.copy(songCount = 13)
+        library.cached = AlbumWithSongs(cachedAlbum, thirteenSongs.toImmutableList())
+        editor.setServer(online)
+        editor.addAlbum(summaryAlbum)
+        assertEquals(0, library.refreshes)
+        assertEquals(thirteenSongs, editor.draft.value!!.songs)
+    }
+
     @Test fun rejectsMixedLibrariesAndStaleTargetsAndIgnoresRepeatedSubmit() {
         editor.setServer(online)
         editor.add(listOf(song("a"), song("a", local)))
@@ -167,12 +209,13 @@ class PlaylistEditorTest {
         var addResult = PlaylistAddResult(1, 0)
         var cached: AlbumWithSongs? = null
         lateinit var complete: AlbumWithSongs
+        var albumRefreshError: Exception? = null
         var refreshes = 0
 
         override fun observeAlbumDetail(serverId: ServerId, albumId: String) = flowOf(cached)
         override suspend fun refreshAlbumDetail(serverId: ServerId, albumId: String): Result<AlbumWithSongs> {
             refreshes++
-            return Result.success(complete)
+            return albumRefreshError?.let { Result.failure(it) } ?: Result.success(complete)
         }
 
         override suspend fun createOnlinePlaylist(serverId: ServerId, name: String, songs: List<Song>) = create("createRemote", serverId, name, songs, remoteError)

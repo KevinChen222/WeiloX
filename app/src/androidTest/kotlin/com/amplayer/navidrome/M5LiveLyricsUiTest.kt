@@ -132,18 +132,10 @@ class M5LiveLyricsUiTest {
         // Verify long intro (6000ms) injected interlude dots row
         composeRule.onAllNodesWithTag("lyrics_interlude_dots").onFirst().assertIsDisplayed()
 
-        // 4. Open "歌词控件" from the top-right `•••` menu and toggle bilingual translation off/on
-        composeRule.onNodeWithTag("now_playing_compact_more").performClick()
+        // 4. Toggle bilingual translation off/on directly via the floating translation button over lyrics
         composeRule.waitUntil(timeoutMillis = 5_000L) {
             composeRule
-                .onAllNodesWithTag("context_menu_action_lyrics_controls")
-                .fetchSemanticsNodes()
-                .isNotEmpty()
-        }
-        composeRule.onNodeWithTag("context_menu_action_lyrics_controls").performClick()
-        composeRule.waitUntil(timeoutMillis = 5_000L) {
-            composeRule
-                .onAllNodesWithTag("lyrics_controls_sheet")
+                .onAllNodesWithTag("lyrics_toggle_translation")
                 .fetchSemanticsNodes()
                 .isNotEmpty()
         }
@@ -162,7 +154,21 @@ class M5LiveLyricsUiTest {
                 .isNotEmpty()
         }
 
-        // 5. Adjust per-song timing offset +0.2s live inside LyricsControlsSheet
+        // 5. Open "歌词控件" from the top-right `•••` menu and adjust per-song timing offset +0.2s
+        composeRule.onNodeWithTag("now_playing_compact_more", useUnmergedTree = true).performClick()
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            composeRule
+                .onAllNodesWithTag("context_menu_action_lyrics_controls")
+                .fetchSemanticsNodes()
+                .isNotEmpty()
+        }
+        composeRule.onNodeWithTag("context_menu_action_lyrics_controls").performClick()
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            composeRule
+                .onAllNodesWithTag("lyrics_controls_sheet")
+                .fetchSemanticsNodes()
+                .isNotEmpty()
+        }
         composeRule.onNodeWithTag("lyrics_offset_plus").performClick()
         composeRule.onNodeWithTag("lyrics_offset_plus").performClick()
         composeRule.waitUntil(timeoutMillis = 5_000L) {
@@ -184,7 +190,7 @@ class M5LiveLyricsUiTest {
         composeRule.onNodeWithTag("lyrics_line_1").performClick()
 
         // 7. Re-open LyricsControlsSheet -> Open Lyrics Share Card Sheet & verify poster preview + line selection
-        composeRule.onNodeWithTag("now_playing_compact_more").performClick()
+        composeRule.onNodeWithTag("now_playing_compact_more", useUnmergedTree = true).performClick()
         composeRule.waitUntil(timeoutMillis = 5_000L) {
             composeRule
                 .onAllNodesWithTag("context_menu_action_lyrics_controls")
@@ -235,6 +241,20 @@ class M5LiveLyricsUiTest {
 
         composeRule.onNodeWithTag("settings_center_list").performScrollToKey("settings_sign_out")
         composeRule.onNodeWithTag("settings_logout_button").performClick()
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            composeRule
+                .onAllNodesWithText("移除")
+                .fetchSemanticsNodes()
+                .isNotEmpty()
+        }
+        composeRule.onNodeWithText("移除").performClick()
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            composeRule
+                .onAllNodesWithTag("server_delete_confirm")
+                .fetchSemanticsNodes()
+                .isNotEmpty()
+        }
+        composeRule.onNodeWithTag("server_delete_confirm").performClick()
         composeRule.waitUntil(timeoutMillis = 8_000L) {
             composeRule
                 .onAllNodesWithTag("onboarding_server_screen")

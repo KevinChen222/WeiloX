@@ -12,6 +12,7 @@ dependencies {
     api(projects.core.model)
     implementation(projects.core.database)
     implementation(projects.core.lyrics)
+    implementation(project(":core:media-container"))
     implementation(libs.androidx.datastore.preferences)
     implementation(libs.kotlinx.collections.immutable)
     implementation(libs.kotlinx.coroutines.android)

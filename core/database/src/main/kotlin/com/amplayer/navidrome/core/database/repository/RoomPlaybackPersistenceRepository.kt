@@ -80,11 +80,11 @@ class RoomPlaybackPersistenceRepository @Inject constructor(
 
     override suspend fun loadQueueSnapshot(
         serverId: ServerId,
-    ): PlaybackQueueSnapshot? {
-        val state = playbackDao.getQueueState(serverId.value) ?: return null
+    ): PlaybackQueueSnapshot? = database.withTransaction {
+        val state = playbackDao.getQueueState(serverId.value) ?: return@withTransaction null
         val itemEntities = playbackDao.getQueueItems(serverId.value)
         if (itemEntities.isEmpty()) {
-            return assemblePlaybackQueueSnapshot(
+            return@withTransaction assemblePlaybackQueueSnapshot(
                 state = state,
                 itemEntities = emptyList(),
                 songsById = emptyMap(),
@@ -104,7 +104,7 @@ class RoomPlaybackPersistenceRepository @Inject constructor(
                     }
             }
 
-        return assemblePlaybackQueueSnapshot(
+        assemblePlaybackQueueSnapshot(
             state = state,
             itemEntities = itemEntities,
             songsById = songsById,

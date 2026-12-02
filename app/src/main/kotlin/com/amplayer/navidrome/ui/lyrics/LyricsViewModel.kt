@@ -15,8 +15,11 @@ import com.amplayer.navidrome.core.playback.PlaybackSettingsRepository
 import com.amplayer.navidrome.core.playback.network.NetworkStreamPolicy
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -39,21 +42,41 @@ import kotlinx.coroutines.launch
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 @HiltViewModel
-class LyricsViewModel @Inject constructor(
+class LyricsViewModel internal constructor(
     private val playbackController: PlaybackController,
     private val lyricsRepository: LyricsRepository,
     private val lyricsPreferencesRepository: LyricsPreferencesRepository,
     playbackSettingsRepository: PlaybackSettingsRepository,
     networkStreamPolicy: NetworkStreamPolicy,
+    scopeOverride: CoroutineScope?,
 ) : ViewModel() {
+
+    @Inject
+    constructor(
+        playbackController: PlaybackController,
+        lyricsRepository: LyricsRepository,
+        lyricsPreferencesRepository: LyricsPreferencesRepository,
+        playbackSettingsRepository: PlaybackSettingsRepository,
+        networkStreamPolicy: NetworkStreamPolicy,
+    ) : this(
+        playbackController = playbackController,
+        lyricsRepository = lyricsRepository,
+        lyricsPreferencesRepository = lyricsPreferencesRepository,
+        playbackSettingsRepository = playbackSettingsRepository,
+        networkStreamPolicy = networkStreamPolicy,
+        scopeOverride = null,
+    )
+
+    private val scope: CoroutineScope = scopeOverride ?: viewModelScope
 
     // Null keeps retry usable for older hosts that haven't connected panel visibility yet.
     private val panelVisible = MutableStateFlow<Boolean?>(null)
     private val refreshRequests = MutableSharedFlow<LyricsSongKey>(extraBufferCapacity = 1)
+    private val offsetCommands = Channel<OffsetCommand>(Channel.UNLIMITED)
 
     val preferences: StateFlow<LyricsPreferences> = lyricsPreferencesRepository.preferences
         .stateIn(
-            scope = viewModelScope,
+            scope = scope,
             started = SharingStarted.WhileSubscribed(5_000L),
             initialValue = LyricsPreferences(),
         )
@@ -93,7 +116,7 @@ class LyricsViewModel @Inject constructor(
             showRomanization = prefs.showRomanization,
         )
     }.stateIn(
-        scope = viewModelScope,
+        scope = scope,
         // The host collects even in controls and queue mode. Request modes alone gate providers.
         started = SharingStarted.Eagerly,
         initialValue = LyricsUiState(),
@@ -106,7 +129,7 @@ class LyricsViewModel @Inject constructor(
 
     init {
         // M6.12: Forward active lyric line to StatusBarLyricsBridge ONLY when explicitly enabled
-        viewModelScope.launch {
+        scope.launch {
             combine(
                 playbackController.playbackState,
                 lyricsState,
@@ -131,6 +154,30 @@ class LyricsViewModel @Inject constructor(
                 }
             }
         }
+
+        // Process offset deltas and resets sequentially in tap order without reading stale UI state.
+        scope.launch {
+            for (command in offsetCommands) {
+                try {
+                    when (command) {
+                        is OffsetCommand.Adjust -> lyricsRepository.adjustUserOffsetMs(
+                            serverId = command.serverId,
+                            songId = command.songId,
+                            deltaMs = command.deltaMs,
+                        )
+                        is OffsetCommand.Reset -> lyricsRepository.updateUserOffsetMs(
+                            serverId = command.serverId,
+                            songId = command.songId,
+                            offsetMs = 0L,
+                        )
+                    }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Throwable) {
+                    // Preserve the consumer loop so later offset commands still execute.
+                }
+            }
+        }
     }
 
     /** Zero-recomposition high-precision read for `AppleMusicLyricsView`'s `PositionProvider` lambda. */
@@ -138,40 +185,37 @@ class LyricsViewModel @Inject constructor(
 
     fun toggleTranslation() {
         val next = !preferences.value.showTranslation
-        viewModelScope.launch {
+        scope.launch {
             lyricsPreferencesRepository.setShowTranslation(next)
         }
     }
 
     fun toggleRomanization() {
         val next = !preferences.value.showRomanization
-        viewModelScope.launch {
+        scope.launch {
             lyricsPreferencesRepository.setShowRomanization(next)
         }
     }
 
     fun adjustOffsetMs(deltaMs: Long) {
-        val state = lyricsState.value
-        val song = state.song ?: return
-        val nextOffset = (state.userOffsetMs + deltaMs).coerceIn(MIN_OFFSET_MS, MAX_OFFSET_MS)
-        viewModelScope.launch {
-            lyricsRepository.updateUserOffsetMs(
+        val song = lyricsState.value.song ?: return
+        offsetCommands.trySend(
+            OffsetCommand.Adjust(
                 serverId = song.serverId,
                 songId = song.id,
-                offsetMs = nextOffset,
-            )
-        }
+                deltaMs = deltaMs,
+            ),
+        )
     }
 
     fun resetOffsetMs() {
         val song = lyricsState.value.song ?: return
-        viewModelScope.launch {
-            lyricsRepository.updateUserOffsetMs(
+        offsetCommands.trySend(
+            OffsetCommand.Reset(
                 serverId = song.serverId,
                 songId = song.id,
-                offsetMs = 0L,
-            )
-        }
+            ),
+        )
     }
 
     fun refreshLyrics() {
@@ -180,32 +224,43 @@ class LyricsViewModel @Inject constructor(
     }
 
     fun setEnableLrcLib(enabled: Boolean) {
-        viewModelScope.launch {
+        scope.launch {
             lyricsPreferencesRepository.setEnableLrcLib(enabled)
         }
     }
 
     fun setEnableAmllTtmlDb(enabled: Boolean) {
-        viewModelScope.launch {
+        scope.launch {
             lyricsPreferencesRepository.setEnableAmllTtmlDb(enabled)
         }
     }
 
     fun setShowTranslation(show: Boolean) {
-        viewModelScope.launch {
+        scope.launch {
             lyricsPreferencesRepository.setShowTranslation(show)
         }
     }
 
     fun setShowRomanization(show: Boolean) {
-        viewModelScope.launch {
+        scope.launch {
             lyricsPreferencesRepository.setShowRomanization(show)
         }
     }
 
-    companion object {
-        private const val MIN_OFFSET_MS = -2_000L
-        private const val MAX_OFFSET_MS = 2_000L
+    private sealed interface OffsetCommand {
+        val serverId: ServerId
+        val songId: String
+
+        data class Adjust(
+            override val serverId: ServerId,
+            override val songId: String,
+            val deltaMs: Long,
+        ) : OffsetCommand
+
+        data class Reset(
+            override val serverId: ServerId,
+            override val songId: String,
+        ) : OffsetCommand
     }
 }
 

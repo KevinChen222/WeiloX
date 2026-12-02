@@ -184,10 +184,16 @@ class BackupManagerTest {
             listOf(profile, profile.copy(id = "other")),
             listOf(profile, profile.copy(isActive = false)),
             listOf(profile.copy(primaryUrl = "http://music.example.com")),
+            listOf(profile.copy(primaryUrl = "https://music.example.com?a=1")),
+            listOf(profile.copy(primaryUrl = "https://music.example.com/app/#/login")),
+            listOf(profile.copy(primaryUrl = "https://user:pass@music.example.com")),
             listOf(profile.copy(fallbackUrl = "file:///tmp")),
             listOf(profile.copy(fallbackUrls = listOf("file:///tmp"))),
+            listOf(profile.copy(fallbackUrls = listOf("https://b1.example.com?x=1"))),
+            listOf(profile.copy(fallbackUrls = listOf("https://b1.example.com#frag"))),
             listOf(profile.copy(fallbackUrls = listOf(" "))),
             listOf(profile.copy(fallbackUrls = listOf("https://b1.example.com", "https://b1.example.com"))),
+            listOf(profile.copy(fallbackUrls = listOf("https://b1.example.com", "https://B1.example.com:443/rest/"))),
             listOf(profile.copy(pinnedCertSha256 = "not-a-pin")),
             listOf(profile.copy(
                 id = "local:library",
@@ -314,6 +320,59 @@ class BackupManagerTest {
         val failure = BackupManager.decode(invalid).exceptionOrNull()
         assertEquals("Invalid backup JSON", failure?.message)
         assertEquals(null, failure?.cause)
+    }
+
+    @Test
+    fun restoreCanonicalizesBackupUrlsWhilePreservingExplicitPort443AndLegacySingleFallback() = runBlocking {
+        val backupJson = """
+            {
+              "schemaVersion": 2,
+              "exportedAtEpochMs": 1735000000000,
+              "themeModeName": "DARK",
+              "servers": [
+                {
+                  "id": "explicit-443",
+                  "name": "Explicit 443",
+                  "primaryUrl": "  https://MUSIC.EXAMPLE.COM:443/navidrome///rest/  ",
+                  "fallbackUrls": [
+                    "  https://BACKUP.example.com:443/sub/rest/ ",
+                    " https://plain.example.com/sub/ "
+                  ],
+                  "username": "listener",
+                  "authModeName": "SUBSONIC_TOKEN_SALT",
+                  "isActive": true,
+                  "credential": "<password>"
+                },
+                {
+                  "id": "legacy-same-fallback",
+                  "name": "Legacy V2 Duplicate",
+                  "primaryUrl": "https://legacy.example.com/sub",
+                  "fallbackUrl": "https://LEGACY.example.com:443/sub/rest/",
+                  "username": "listener",
+                  "authModeName": "SUBSONIC_TOKEN_SALT",
+                  "isActive": false,
+                  "credential": "<password-2>"
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val decoded = BackupManager.decode(backupJson).getOrThrow()
+        val target = TestServerRepository()
+        BackupManager.restoreServers(decoded, target)
+
+        val restored443 = target.restored[0].config
+        assertEquals("https://music.example.com:443/navidrome", restored443.primaryUrl)
+        assertEquals("https://backup.example.com:443/sub", restored443.fallbackUrl)
+        assertEquals(
+            listOf("https://backup.example.com:443/sub", "https://plain.example.com/sub"),
+            restored443.fallbackUrls,
+        )
+
+        val restoredLegacy = target.restored[1].config
+        assertEquals("https://legacy.example.com/sub", restoredLegacy.primaryUrl)
+        assertEquals("https://legacy.example.com:443/sub", restoredLegacy.fallbackUrl)
+        assertEquals(listOf("https://legacy.example.com:443/sub"), restoredLegacy.fallbackUrls)
     }
 
     private class TestServerRepository(private val entries: List<ServerBackupEntry> = emptyList()) : ServerRepository {

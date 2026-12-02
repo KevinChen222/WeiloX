@@ -1,19 +1,22 @@
 package com.amplayer.navidrome.core.playback.media.probe
 
+import com.amplayer.navidrome.core.mediacontainer.IsoBox
+import com.amplayer.navidrome.core.mediacontainer.IsoContainerWalker
+import com.amplayer.navidrome.core.mediacontainer.boxes as containerBoxes
+import com.amplayer.navidrome.core.mediacontainer.fourCc as containerFourCc
+import com.amplayer.navidrome.core.mediacontainer.payload as containerPayload
+import com.amplayer.navidrome.core.mediacontainer.u16 as containerU16
+import com.amplayer.navidrome.core.mediacontainer.u32 as containerU32
+import com.amplayer.navidrome.core.mediacontainer.u8 as containerU8
 import java.nio.ByteBuffer
 import java.nio.channels.FileChannel
 
 /** Reads a seekable ISO BMFF asset. Offsets are relative to the asset, including for SAF file slices. */
 internal object IsoAudioTracks {
     fun read(channel: FileChannel, start: Long, length: Long): List<AudioTrackInfo>? {
-        if (start < 0 || length < 8 || length > Long.MAX_VALUE - start) return null
-        return read(length) { offset, target ->
-            val initialPosition = target.position()
-            while (target.hasRemaining()) {
-                val filePosition = start + offset + (target.position() - initialPosition)
-                if (channel.read(target, filePosition) <= 0) throw java.io.EOFException()
-            }
-        }
+        val summary = IsoContainerWalker.read(channel, start, length) ?: return null
+        val movie = summary.moov ?: return null
+        return parseMovie(movie, summary.fragmented, summary.mediaBytes)
     }
 
     /**
@@ -22,58 +25,14 @@ internal object IsoAudioTracks {
      * Advance the buffer with put/read operations and leave flipping to this parser. Read errors propagate.
      */
     fun read(length: Long, readAt: (Long, ByteBuffer) -> Unit): List<AudioTrackInfo>? {
-        if (length < 8) return null
-        fun readFully(offset: Long, target: ByteBuffer) {
-            val end = target.limit()
-            if (!target.hasRemaining()) return
-            readAt(offset, target)
-            if (target.limit() != end || target.position() != end) throw java.io.EOFException("Incomplete ISO BMFF range")
-            target.flip()
-        }
-
-        var position = 0L
-        var mediaBytes = 0L
-        var movie: ByteBuffer? = null
-        var fragmented = false
-        val header = ByteBuffer.allocate(16)
-        var boxCount = 0
-        while (position < length) {
-            if (++boxCount > 4096 || length - position < 8) return null
-            header.clear().limit(8)
-            readFully(position, header)
-            val size32 = header.u32
-            val type = header.fourCc()
-            var headerSize = 8
-            val size = when (size32) {
-                0L -> length - position
-                1L -> {
-                    if (length - position < 16) return null
-                    header.clear().limit(8)
-                    readFully(position + 8, header)
-                    headerSize = 16
-                    header.long
-                }
-                else -> size32
-            }
-            if (size < headerSize || size > length - position) return null
-            val payloadSize = size - headerSize
-            when (type) {
-                "moov" -> {
-                    if (movie != null || payloadSize > 24 * 1024 * 1024) return null
-                    movie = ByteBuffer.allocate(payloadSize.toInt())
-                    readFully(position + headerSize, movie)
-                }
-                "moof" -> fragmented = true
-                "mdat" -> mediaBytes += payloadSize
-            }
-            position += size
-        }
-        return movie?.let { parseMovie(it, fragmented, mediaBytes) }
+        val summary = IsoContainerWalker.read(length, readAt) ?: return null
+        val movie = summary.moov ?: return null
+        return parseMovie(movie, summary.fragmented, summary.mediaBytes)
     }
 
     private fun parseMovie(movie: ByteBuffer, fragmented: Boolean, mediaBytes: Long): List<AudioTrackInfo>? =
         parseOrNull {
-            val children = movie.boxes()
+            val children = movie.duplicate().boxes()
             val complete = !fragmented && children.none { it.type == "mvex" }
             children.filter { it.type == "trak" }.mapNotNull { track ->
                 parseOrNull { parseTrack(track.payload, complete, mediaBytes) }
@@ -187,36 +146,14 @@ internal object IsoAudioTracks {
     private fun ByteBuffer.readTrackId(): Long? = readTimeScale()?.takeIf { it > 0 }
 }
 
-internal data class ProbeBox(val type: String, val payload: ByteBuffer)
+internal typealias ProbeBox = IsoBox
 
-internal fun ByteBuffer.boxes(): List<ProbeBox> = buildList {
-    while (hasRemaining()) {
-        require(size < 4096 && remaining() >= 8)
-        val size32 = u32
-        val type = fourCc()
-        val payloadSize = when (size32) {
-            0L -> remaining().toLong()
-            1L -> {
-                val extendedSize = long
-                require(extendedSize >= 16)
-                extendedSize - 16
-            }
-            else -> size32 - 8
-        }
-        require(payloadSize in 0..remaining().toLong())
-        val end = position() + payloadSize.toInt()
-        add(ProbeBox(type, duplicate().apply { limit(end) }.slice()))
-        position(end)
-    }
-}
-
-internal fun List<ProbeBox>.payload(type: String): ByteBuffer? =
-    singleOrNull { it.type == type }?.payload?.duplicate()
-
-internal val ByteBuffer.u8 get() = get().toInt() and 0xff
-internal val ByteBuffer.u16 get() = short.toInt() and 0xffff
-internal val ByteBuffer.u32 get() = int.toLong() and 0xffff_ffffL
-internal fun ByteBuffer.fourCc(): String = ByteArray(4).also(::get).toString(Charsets.ISO_8859_1)
+internal fun ByteBuffer.boxes(): List<ProbeBox> = containerBoxes()
+internal fun List<ProbeBox>.payload(type: String): ByteBuffer? = containerPayload(type)
+internal val ByteBuffer.u8: Int get() = containerU8()
+internal val ByteBuffer.u16: Int get() = containerU16()
+internal val ByteBuffer.u32: Long get() = containerU32()
+internal fun ByteBuffer.fourCc(): String = containerFourCc()
 
 internal inline fun <T> parseOrNull(parse: () -> T): T? = try {
     parse()

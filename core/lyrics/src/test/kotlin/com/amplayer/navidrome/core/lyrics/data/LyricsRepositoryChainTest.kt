@@ -491,9 +491,94 @@ class LyricsRepositoryChainTest {
         assertNull(provider.fetch(localSong, LyricsFetchOptions()))
         assertEquals(0, api.getLyricsBySongIdCalls)
     }
+
+    @Test
+    fun adjustUserOffsetMsOnMissingRowCreatesPlaceholderPreservedBySubsequentFetch() = runTest {
+        val cache = FakeLyricsCacheRepository()
+        val fetchedTrack = LyricsTrack(
+            songId = testSong.id,
+            serverId = serverId,
+            lines = persistentListOf(LyricLine(startTimeMs = 1_000L, text = "Fetched line")),
+            source = LyricsSource.OPEN_SUBSONIC_STRUCTURED,
+            isSynced = true,
+        )
+        val provider = CountingProvider { fetchedTrack }
+        val repo = DefaultLyricsRepository(cache, FakeLyricsPreferencesRepository(), setOf(provider))
+
+        repo.adjustUserOffsetMs(serverId, testSong.id, 100L)
+        repo.adjustUserOffsetMs(serverId, testSong.id, 100L)
+
+        val placeholder = cache.getCachedLyrics(serverId, testSong.id)
+        assertNotNull(placeholder)
+        assertEquals(0, placeholder?.formatVersion)
+        assertEquals(200L, placeholder?.userOffsetMs)
+
+        // Placeholder row decodes to track=null, so online lookup still runs and preserves +200ms.
+        val cacheOnly = repo.observeLyrics(testSong, LyricsLookupMode.CACHE_ONLY).first()
+        assertNull(cacheOnly.track)
+        assertEquals(200L, cacheOnly.userOffsetMs)
+
+        val loaded = repo.observeLyrics(testSong).first { !it.isLoading && it.track != null }
+        assertEquals(1, provider.calls.size)
+        assertEquals(200L, loaded.userOffsetMs)
+        assertEquals(200L, loaded.track?.offsetMs)
+        assertEquals(CachedLyricsRecord.CURRENT_FORMAT_VERSION, cache.getCachedLyrics(serverId, testSong.id)?.formatVersion)
+    }
+
+    @Test
+    fun resetOffsetOnMissingRowDoesNotCreatePlaceholder() = runTest {
+        val cache = FakeLyricsCacheRepository()
+        val repo = DefaultLyricsRepository(cache, FakeLyricsPreferencesRepository(), emptySet())
+
+        repo.updateUserOffsetMs(serverId, testSong.id, 0L)
+        assertNull(cache.getCachedLyrics(serverId, testSong.id))
+    }
+
+    @Test
+    fun concurrentSaveTrackAndAdjustUserOffsetSerializeUnderCacheWrites() = runTest {
+        val saveStarted = CompletableDeferred<Unit>()
+        val allowSaveFinish = CompletableDeferred<Unit>()
+        var blockNextSave = true
+        val cache = FakeLyricsCacheRepository(
+            onSave = {
+                if (blockNextSave) {
+                    blockNextSave = false
+                    saveStarted.complete(Unit)
+                    allowSaveFinish.await()
+                }
+            },
+        )
+        val track = LyricsTrack(
+            songId = testSong.id,
+            serverId = serverId,
+            lines = persistentListOf(LyricLine(startTimeMs = 1_000L, text = "Synced")),
+            source = LyricsSource.OPEN_SUBSONIC_STRUCTURED,
+            isSynced = true,
+        )
+        val provider = CountingProvider { track }
+        val repo = DefaultLyricsRepository(cache, FakeLyricsPreferencesRepository(), setOf(provider))
+
+        val refresh = async { repo.refreshLyrics(testSong) }
+        saveStarted.await()
+
+        // While saveTrack holds cacheWrites, queue an incremental adjustment.
+        val adjust = async { repo.adjustUserOffsetMs(serverId, testSong.id, 150L) }
+        runCurrent()
+        assertEquals(false, adjust.isCompleted)
+
+        allowSaveFinish.complete(Unit)
+        refresh.await()
+        adjust.await()
+
+        val finalState = repo.observeLyrics(testSong, LyricsLookupMode.CACHE_ONLY).first()
+        assertEquals(150L, finalState.userOffsetMs)
+        assertEquals(150L, finalState.track?.offsetMs)
+    }
 }
 
-private class FakeLyricsCacheRepository : LyricsCacheRepository {
+private class FakeLyricsCacheRepository(
+    private val onSave: (suspend () -> Unit)? = null,
+) : LyricsCacheRepository {
     private val store = MutableStateFlow<Map<Pair<ServerId, String>, CachedLyricsRecord>>(emptyMap())
 
     override fun observeCachedLyrics(serverId: ServerId, songId: String): Flow<CachedLyricsRecord?> =
@@ -503,18 +588,49 @@ private class FakeLyricsCacheRepository : LyricsCacheRepository {
         store.value[serverId to songId]
 
     override suspend fun saveCachedLyrics(record: CachedLyricsRecord) {
+        onSave?.invoke()
         store.value = store.value + ((record.serverId to record.songId) to record)
     }
 
     override suspend fun updateUserOffsetMs(serverId: ServerId, songId: String, userOffsetMs: Long) {
-        val current = store.value[serverId to songId] ?: return
         val clamped = CachedLyricsRecord.clampUserOffsetMs(userOffsetMs)
-        store.value = store.value + ((serverId to songId) to current.copy(userOffsetMs = clamped))
+        val current = store.value[serverId to songId]
+        if (current != null) {
+            store.value = store.value + ((serverId to songId) to current.copy(userOffsetMs = clamped))
+        } else if (clamped != 0L) {
+            store.value = store.value + ((serverId to songId) to placeholderRecord(serverId, songId, clamped))
+        }
+    }
+
+    override suspend fun adjustUserOffsetMs(serverId: ServerId, songId: String, deltaMs: Long): Long {
+        val current = store.value[serverId to songId]
+        val base = CachedLyricsRecord.clampUserOffsetMs(current?.userOffsetMs ?: 0L)
+        val boundedDelta = deltaMs.coerceIn(
+            CachedLyricsRecord.MIN_USER_OFFSET_MS * 2L,
+            CachedLyricsRecord.MAX_USER_OFFSET_MS * 2L,
+        )
+        val clamped = CachedLyricsRecord.clampUserOffsetMs(base + boundedDelta)
+        if (current != null) {
+            store.value = store.value + ((serverId to songId) to current.copy(userOffsetMs = clamped))
+        } else if (clamped != 0L) {
+            store.value = store.value + ((serverId to songId) to placeholderRecord(serverId, songId, clamped))
+        }
+        return clamped
     }
 
     override suspend fun deleteCachedLyrics(serverId: ServerId, songId: String) {
         store.value = store.value - (serverId to songId)
     }
+
+    private fun placeholderRecord(serverId: ServerId, songId: String, offsetMs: Long) = CachedLyricsRecord(
+        serverId = serverId,
+        songId = songId,
+        source = LyricsSource.LOCAL_CACHE,
+        userOffsetMs = offsetMs,
+        formatVersion = 0,
+        payloadJson = "",
+        cachedAtEpochMs = 0L,
+    )
 }
 
 private class FakeLyricsPreferencesRepository(

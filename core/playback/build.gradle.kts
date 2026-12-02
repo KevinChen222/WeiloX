@@ -18,6 +18,7 @@ dependencies {
     api(projects.core.model)
     implementation(projects.core.subsonic)
     api(projects.core.database)
+    implementation(project(":core:media-container"))
     implementation(libs.kotlinx.collections.immutable)
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.androidx.core.ktx)

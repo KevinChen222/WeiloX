@@ -177,11 +177,11 @@ class M4NowPlayingPhysicsUiTest {
         // Verify drag reorder handle exists on upcoming track & trigger bump reorder
         composeRule.waitUntil(timeoutMillis = 5_000L) {
             composeRule
-                .onAllNodesWithTag("queue_drag_sg-m4-3")
+                .onAllNodesWithTag("queue_drag_sg-m4-3", useUnmergedTree = true)
                 .fetchSemanticsNodes()
                 .isNotEmpty()
         }
-        composeRule.onNodeWithTag("queue_drag_sg-m4-3").performClick()
+        composeRule.onNodeWithTag("queue_drag_sg-m4-3", useUnmergedTree = true).performClick()
 
         // Toggle Live Lyrics sub-view (now backed by :core:lyrics AppleMusicLyricsView)
         composeRule.onNodeWithTag("now_playing_lyrics_btn").performClick()
@@ -209,6 +209,20 @@ class M4NowPlayingPhysicsUiTest {
         // Sign out and verify smooth return to Onboarding
         composeRule.onNodeWithTag("settings_center_list").performScrollToKey("settings_sign_out")
         composeRule.onNodeWithTag("settings_logout_button").performClick()
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            composeRule
+                .onAllNodesWithText("移除")
+                .fetchSemanticsNodes()
+                .isNotEmpty()
+        }
+        composeRule.onNodeWithText("移除").performClick()
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            composeRule
+                .onAllNodesWithTag("server_delete_confirm")
+                .fetchSemanticsNodes()
+                .isNotEmpty()
+        }
+        composeRule.onNodeWithTag("server_delete_confirm").performClick()
         composeRule.waitUntil(timeoutMillis = 8_000L) {
             composeRule
                 .onAllNodesWithTag("onboarding_server_screen")

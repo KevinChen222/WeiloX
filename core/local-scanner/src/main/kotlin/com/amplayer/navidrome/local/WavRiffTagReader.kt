@@ -84,6 +84,22 @@ object WavRiffTagReader {
         readSource(ChannelByteSource(channel), LocalTextDecoder.decoding(tagEncoding))
     }.getOrNull()
 
+    fun read(
+        channel: SeekableByteChannel,
+        startOffset: Long,
+        length: Long,
+        tagEncoding: String = "AUTO",
+    ): WavTagMetadata? = runCatching {
+        val slice = resolveLogicalFileSlice(startOffset, length, channel.size()) ?: return null
+        val originalPos = channel.position()
+        try {
+            val bounded = BoundedSeekableByteChannel(channel, slice.startOffset, slice.length)
+            readSource(ChannelByteSource(bounded), LocalTextDecoder.decoding(tagEncoding))
+        } finally {
+            runCatching { channel.position(originalPos) }
+        }
+    }.getOrNull()
+
     fun read(stream: InputStream, tagEncoding: String = "AUTO"): WavTagMetadata? = runCatching {
         readSource(StreamByteSource(stream), LocalTextDecoder.decoding(tagEncoding))
     }.getOrNull()

@@ -14,7 +14,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.util.concurrent.ConcurrentHashMap
 
-/** Persists optimistic favorites and serializes each server's online writes and queue replay. */
+/** Persists optimistic favorites and serializes each server's local/online writes and queue replay. */
 class StarSyncManager(
     private val persistenceRepository: PlaybackPersistenceRepository,
     private val syncMutationRepository: SyncMutationRepository,
@@ -36,11 +36,13 @@ class StarSyncManager(
     }
 
     suspend fun setStarred(serverId: ServerId, targetType: StarTargetType, targetId: String, isStarred: Boolean) {
+        val state = servers.computeIfAbsent(serverId) { ServerState() }
         if (serverId.isLocalFolderId) {
-            setLocalStarred(serverId, targetType, targetId, isStarred, clockMs())
+            state.queue.withLock {
+                setLocalStarred(serverId, targetType, targetId, isStarred, clockMs())
+            }
             return
         }
-        val state = servers.computeIfAbsent(serverId) { ServerState() }
         state.queue.withLock {
             withContext(NonCancellable) {
                 val now = clockMs()

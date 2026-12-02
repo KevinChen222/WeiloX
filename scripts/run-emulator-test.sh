@@ -211,16 +211,8 @@ cd "${PROJECT_ROOT}"
 
 # 0. Run all-module JVM unit tests first (fast feedback before booting emulator)
 if [[ "${SKIP_UNIT_TESTS}" -ne 1 ]]; then
-    log "Running all-module JVM unit tests..."
-    bash ./gradlew \
-        :core:model:test \
-        :core:subsonic:testDebugUnitTest \
-        :core:database:testDebugUnitTest \
-        :core:playback:testDebugUnitTest \
-        :core:designsystem-am:testDebugUnitTest \
-        :core:lyrics:testDebugUnitTest \
-        :app:testDebugUnitTest \
-        --no-daemon
+    log "Running all-module JVM unit tests (verifyJvm)..."
+    bash ./gradlew verifyJvm --no-daemon
 fi
 
 # 1. Start or reuse local emulator (never target attached physical phones)

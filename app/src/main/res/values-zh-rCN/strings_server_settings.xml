@@ -46,6 +46,8 @@
     <string name="server_settings_api_error">服务器返回错误（%1$d）：%2$s</string>
     <string name="server_settings_pin_error">TLS 证书指纹与已保存的指纹不一致，连接已拦截。</string>
     <string name="server_settings_http_error">请启用「允许局域网 HTTP 明文连接」后重试。</string>
+    <string name="server_settings_url_query_fragment_error">服务器地址不能包含查询参数（?）或锚点（#），请仅填写服务器地址及可选子路径。</string>
+    <string name="server_settings_duplicate_url_error">主地址与备用地址不能指向相同的服务器线路。</string>
     <string name="server_settings_connection_error">连接失败：%1$s</string>
     <string name="server_settings_tofu_title">信任自签 HTTPS 证书（TOFU）？</string>
     <string name="server_settings_tofu_body">请核对未受系统信任的证书的 SHA-256 指纹。信任后将为此服务器固定该指纹。</string>

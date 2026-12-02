@@ -46,7 +46,7 @@ class BaselineProfileGenerator {
             exerciseHomeAndLibraryScroll()
 
             // 3 & 4. MiniPlayer expansion, live lyrics toggle/scroll, queue toggle, and collapse
-            exerciseMiniPlayerExpandAndLyricsToggle()
+            exerciseMiniPlayerExpandAndLyricsToggle(strict = false)
         }
     }
 }

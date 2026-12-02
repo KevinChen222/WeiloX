@@ -8,7 +8,9 @@ import com.amplayer.navidrome.core.database.LibraryRepository
 import com.amplayer.navidrome.core.model.ServerConfig
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.subsonic.CertificatePinMismatchException
+import com.amplayer.navidrome.core.subsonic.DuplicateServerUrlsException
 import com.amplayer.navidrome.core.subsonic.InsecureHttpNotAllowedException
+import com.amplayer.navidrome.core.subsonic.InvalidServerUrlQueryOrFragmentException
 import com.amplayer.navidrome.core.subsonic.SelfSignedCertException
 import com.amplayer.navidrome.core.subsonic.ServerDraft
 import com.amplayer.navidrome.core.subsonic.ServerRepository
@@ -464,6 +466,10 @@ class ServerSessionViewModel internal constructor(
             apiError != null -> text(R.string.server_settings_api_error, apiError.code, apiError.message.orEmpty())
             findCause<CertificatePinMismatchException>(error) != null -> text(R.string.server_settings_pin_error)
             findCause<InsecureHttpNotAllowedException>(error) != null -> text(R.string.server_settings_http_error)
+            findCause<InvalidServerUrlQueryOrFragmentException>(error) != null ->
+                text(R.string.server_settings_url_query_fragment_error)
+            findCause<DuplicateServerUrlsException>(error) != null ->
+                text(R.string.server_settings_duplicate_url_error)
             else -> text(R.string.server_settings_connection_error, error.javaClass.simpleName)
         }
     }

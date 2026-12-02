@@ -92,3 +92,18 @@ class CertificatePinMismatchException(
 class InsecureHttpNotAllowedException(
     val url: String,
 ) : IllegalArgumentException("Plaintext HTTP is not allowed unless allowInsecureHttp is enabled: $url")
+
+/**
+ * Raised when a server URL includes `?query` or `#fragment` components (for example, a web UI
+ * login link such as `/app/#/login`).
+ */
+class InvalidServerUrlQueryOrFragmentException(
+    val url: String,
+) : IllegalArgumentException("Server URL must not contain query or fragment components: $url")
+
+/**
+ * Raised when a server's primary and fallback URLs resolve to duplicate endpoints.
+ */
+class DuplicateServerUrlsException(
+    message: String = "Server URLs must be distinct",
+) : IllegalArgumentException(message)

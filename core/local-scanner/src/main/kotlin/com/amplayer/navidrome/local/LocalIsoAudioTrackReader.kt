@@ -1,7 +1,15 @@
 package com.amplayer.navidrome.local
 
+import com.amplayer.navidrome.core.mediacontainer.IsoBox
+import com.amplayer.navidrome.core.mediacontainer.IsoContainerSummary
+import com.amplayer.navidrome.core.mediacontainer.IsoContainerWalker
+import com.amplayer.navidrome.core.mediacontainer.boxes
+import com.amplayer.navidrome.core.mediacontainer.fourCc
+import com.amplayer.navidrome.core.mediacontainer.payload
+import com.amplayer.navidrome.core.mediacontainer.u16
+import com.amplayer.navidrome.core.mediacontainer.u32
+import com.amplayer.navidrome.core.mediacontainer.u8
 import com.amplayer.navidrome.core.model.AudioFormat
-import java.io.EOFException
 import java.math.BigInteger
 import java.nio.ByteBuffer
 import java.nio.channels.FileChannel
@@ -26,73 +34,30 @@ internal data class LocalIsoAudioTrackSummary(
 internal object LocalIsoAudioTrackReader {
     fun read(channel: FileChannel, start: Long = 0L, length: Long = channel.size() - start): LocalIsoAudioTrackSummary? {
         if (start < 0L || length < 8L || length > Long.MAX_VALUE - start) return null
-        return read(length) { offset, target ->
-            val initialPosition = target.position()
-            while (target.hasRemaining()) {
-                val filePosition = start + offset + (target.position() - initialPosition)
-                if (channel.read(target, filePosition) <= 0) throw EOFException()
-            }
-        }
+        val summary = try {
+            IsoContainerWalker.read(channel, start, length)
+        } catch (_: Exception) {
+            return null
+        } ?: return null
+        return parseSummary(summary)
     }
 
     internal fun read(length: Long, readAt: (Long, ByteBuffer) -> Unit): LocalIsoAudioTrackSummary? {
-        if (length < 8L) return null
-        fun readFully(offset: Long, target: ByteBuffer) {
-            val end = target.limit()
-            if (!target.hasRemaining()) return
-            readAt(offset, target)
-            if (target.limit() != end || target.position() != end) throw EOFException()
-            target.flip()
-        }
-
-        var position = 0L
-        var mediaBytes = 0L
-        var movie: ByteBuffer? = null
-        var fragmented = false
-        val header = ByteBuffer.allocate(16)
-        var boxCount = 0
-        try {
-            while (position < length) {
-                if (++boxCount > 4096 || length - position < 8L) return null
-                header.clear().limit(8)
-                readFully(position, header)
-                val size32 = header.u32
-                val type = header.fourCc()
-                var headerSize = 8
-                val size = when (size32) {
-                    0L -> length - position
-                    1L -> {
-                        if (length - position < 16L) return null
-                        header.clear().limit(8)
-                        readFully(position + 8L, header)
-                        headerSize = 16
-                        header.long
-                    }
-                    else -> size32
-                }
-                if (size < headerSize || size > length - position) return null
-                val payloadSize = size - headerSize
-                when (type) {
-                    "moov" -> {
-                        if (movie != null || payloadSize > MAX_MOOV_BYTES) return null
-                        movie = ByteBuffer.allocate(payloadSize.toInt())
-                        readFully(position + headerSize, movie)
-                    }
-                    "moof" -> fragmented = true
-                    "mdat" -> mediaBytes += payloadSize
-                }
-                position += size
-            }
+        val summary = try {
+            IsoContainerWalker.read(length, readAt)
         } catch (_: Exception) {
             return null
-        }
+        } ?: return null
+        return parseSummary(summary)
+    }
 
-        val moov = movie ?: return null
+    private fun parseSummary(summary: IsoContainerSummary): LocalIsoAudioTrackSummary? {
+        val moov = summary.moov ?: return null
         val tracks = parseOrNull {
-            val children = moov.boxes()
-            val complete = !fragmented && children.none { it.type == "mvex" }
+            val children = moov.duplicate().boxes()
+            val complete = !summary.fragmented && children.none { it.type == "mvex" }
             children.filter { it.type == "trak" }.mapNotNull { trak ->
-                parseOrNull { parseAudioTrack(trak.payload, complete, mediaBytes) }
+                parseOrNull { parseAudioTrack(trak.payload, complete, summary.mediaBytes) }
             }
         }.orEmpty()
         if (tracks.isEmpty()) return null
@@ -141,7 +106,7 @@ internal object LocalIsoAudioTrackReader {
 
     private fun parseFirstAudioEntry(stsd: ByteBuffer): ParsedSampleEntry? {
         require(stsd.int == 0)
-        val count = stsd.u32
+        val count = stsd.u32()
         val entries = stsd.boxes()
         require(count == entries.size.toLong())
         val first = entries.firstOrNull() ?: return null
@@ -165,7 +130,7 @@ internal object LocalIsoAudioTrackReader {
         val base = ParsedSampleEntry(fourCc = entry.type, mimeType = baseMime)
         return parseOrNull {
             val header = entry.payload.duplicate()
-            val version = header.apply { position(8) }.u16
+            val version = header.apply { position(8) }.u16()
             val extensionStart = when (version) {
                 0 -> 28
                 1 -> 44
@@ -186,10 +151,10 @@ internal object LocalIsoAudioTrackReader {
                 "ec-3" -> parseEc3(base, extensions.payload("dec3"), btrtAvg)
                 "ac-4" -> parseAc4(base, extensions.payload("dac4"), btrtAvg)
                 "Opus" -> extensions.payload("dOps")?.let { config ->
-                    if (config.u8 == 0) {
+                    if (config.u8() == 0) {
                         base.copy(
                             sampleRateHz = 48_000,
-                            channelCount = config.u8.takeIf { it > 0 },
+                            channelCount = config.u8().takeIf { it > 0 },
                             fallbackBitrateBps = btrtAvg,
                         )
                     } else {
@@ -197,7 +162,7 @@ internal object LocalIsoAudioTrackReader {
                     }
                 } ?: base.copy(fallbackBitrateBps = btrtAvg)
                 "fLaC" -> extensions.payload("dfLa")?.let { config ->
-                    if (config.int != 0 || config.u8 and 0x7f != 0 || config.u8 != 0 || config.u16 != 34) {
+                    if (config.int != 0 || config.u8() and 0x7f != 0 || config.u8() != 0 || config.u16() != 34) {
                         base.copy(fallbackBitrateBps = btrtAvg)
                     } else {
                         parseFlacStreamInfo(base, config.slice()).copy(fallbackBitrateBps = btrtAvg)
@@ -205,8 +170,8 @@ internal object LocalIsoAudioTrackReader {
                 } ?: base.copy(fallbackBitrateBps = btrtAvg)
                 else -> if (version <= 1 && baseMime == "audio/raw") {
                     header.position(16)
-                    val channels = header.u16.takeIf { it > 0 }
-                    val sampleSize = header.u16
+                    val channels = header.u16().takeIf { it > 0 }
+                    val sampleSize = header.u16()
                     val explicitSize = when (entry.type) {
                         "in24" -> 24
                         "in32", "fl32" -> 32
@@ -215,7 +180,7 @@ internal object LocalIsoAudioTrackReader {
                     }
                     base.copy(
                         channelCount = channels,
-                        sampleRateHz = header.apply { position(24) }.u16.takeIf { it > 0 },
+                        sampleRateHz = header.apply { position(24) }.u16().takeIf { it > 0 },
                         bitDepth = explicitSize ?: sampleSize.takeIf { it > 0 && entry.type in setOf("sowt", "twos") },
                         fallbackBitrateBps = btrtAvg,
                     )
@@ -230,7 +195,7 @@ internal object LocalIsoAudioTrackReader {
         if (data.remaining() < 12) return null
         data.int // bufferSizeDB
         data.int // maxBitrate
-        return data.u32.takeIf { it > 0L }
+        return data.u32().takeIf { it > 0L }
     }
 
     private fun parseAlac(base: ParsedSampleEntry, data: ByteBuffer): ParsedSampleEntry {
@@ -238,8 +203,8 @@ internal object LocalIsoAudioTrackReader {
         require(data.remaining() >= 24)
         val start = data.position()
         data.position(start + 4)
-        require(data.u8 == 0)
-        val bitDepth = data.u8.takeIf { it in setOf(16, 20, 24, 32) }
+        require(data.u8() == 0)
+        val bitDepth = data.u8().takeIf { it in setOf(16, 20, 24, 32) }
         val channels = (data.get(start + 9).toInt() and 0xff).takeIf { it in 1..8 }
         val rate = data.getInt(start + 20).takeIf { it > 0 }
         return base.copy(bitDepth = bitDepth, channelCount = channels, sampleRateHz = rate)
@@ -259,15 +224,15 @@ internal object LocalIsoAudioTrackReader {
         require(data.int == 0)
         val es = data.readDescriptor(3) ?: return base.copy(fallbackBitrateBps = btrtAvg)
         es.short // ES_ID
-        val flags = es.u8
+        val flags = es.u8()
         if (flags and 0x80 != 0) es.short
         if (flags and 0x40 != 0) es.position(es.position() + 1 + (es.get(es.position()).toInt() and 0xff))
         if (flags and 0x20 != 0) es.short
         val config = es.readDescriptor(4) ?: return base.copy(fallbackBitrateBps = btrtAvg)
-        val objectType = config.u8
+        val objectType = config.u8()
         val esdsAvgBitrate = if (config.remaining() >= 12) {
             config.position(config.position() + 8) // streamType(1) + bufferSizeDB(3) + maxBitrate(4)
-            config.u32.takeIf { it > 0L }
+            config.u32().takeIf { it > 0L }
         } else {
             null
         }
@@ -517,14 +482,14 @@ internal object LocalIsoAudioTrackReader {
         if (count == 0L || bytes > mediaBytes) return null
         val times = table.payload("stts") ?: return null
         require(times.int == 0)
-        val entries = times.u32
+        val entries = times.u32()
         require(entries * 8L == times.remaining().toLong())
         var samplesTimed = 0L
         var duration = 0L
         val dolbyUnit = dolbyAccessUnitDuration(entry, timeScale)
         repeat(entries.toInt()) { index ->
-            val samples = times.u32
-            val delta = times.u32
+            val samples = times.u32()
+            val delta = times.u32()
             require(samples > 0L && delta > 0L && samples <= count - samplesTimed)
             if (dolbyUnit != null && delta != dolbyUnit) {
                 require(index == entries.toInt() - 1 && samples == 1L && delta < dolbyUnit)
@@ -546,8 +511,8 @@ internal object LocalIsoAudioTrackReader {
     private fun IsoBox.readSampleSizes(): Pair<Long, Long> {
         val data = payload
         require(data.int == 0)
-        val field = data.u32
-        val count = data.u32
+        val field = data.u32()
+        val count = data.u32()
         if (type == "stsz" && field != 0L) {
             require(!data.hasRemaining())
             return count to Math.multiplyExact(count, field)
@@ -558,13 +523,13 @@ internal object LocalIsoAudioTrackReader {
         var bytes = 0L
         when (width) {
             4L -> repeat(data.remaining()) { i ->
-                val packed = data.u8
+                val packed = data.u8()
                 bytes += packed ushr 4
                 if (i * 2L + 1 < count) bytes += packed and 0x0f
             }
-            8L -> repeat(count.toInt()) { bytes += data.u8 }
-            16L -> repeat(count.toInt()) { bytes += data.u16 }
-            32L -> repeat(count.toInt()) { bytes += data.u32 }
+            8L -> repeat(count.toInt()) { bytes += data.u8() }
+            16L -> repeat(count.toInt()) { bytes += data.u16() }
+            32L -> repeat(count.toInt()) { bytes += data.u32() }
         }
         return count to bytes
     }
@@ -580,10 +545,10 @@ internal object LocalIsoAudioTrackReader {
     }
 
     private fun ByteBuffer.readDescriptor(expectedTag: Int): ByteBuffer? {
-        if (!hasRemaining() || u8 != expectedTag) return null
+        if (!hasRemaining() || u8() != expectedTag) return null
         var length = 0
         repeat(4) {
-            val next = u8
+            val next = u8()
             length = (length shl 7) or (next and 0x7f)
             if (next and 0x80 == 0) {
                 require(length <= remaining())
@@ -593,37 +558,11 @@ internal object LocalIsoAudioTrackReader {
         return null
     }
 
-    private fun ByteBuffer.readTimeScale(): Long? = when (u8) {
-        0 -> apply { position(12) }.u32.takeIf { it > 0L }
-        1 -> apply { position(20) }.u32.takeIf { it > 0L }
+    private fun ByteBuffer.readTimeScale(): Long? = when (u8()) {
+        0 -> apply { position(12) }.u32().takeIf { it > 0L }
+        1 -> apply { position(20) }.u32().takeIf { it > 0L }
         else -> null
     }
-
-    private data class IsoBox(val type: String, val payload: ByteBuffer)
-
-    private fun ByteBuffer.boxes(): List<IsoBox> = buildList {
-        while (hasRemaining()) {
-            require(size < 4096 && remaining() >= 8)
-            val size32 = u32
-            val type = fourCc()
-            val payloadSize = when (size32) {
-                0L -> remaining().toLong()
-                1L -> {
-                    val extended = long
-                    require(extended >= 16L)
-                    extended - 16L
-                }
-                else -> size32 - 8L
-            }
-            require(payloadSize in 0L..remaining().toLong())
-            val end = position() + payloadSize.toInt()
-            add(IsoBox(type, duplicate().apply { limit(end) }.slice()))
-            position(end)
-        }
-    }
-
-    private fun List<IsoBox>.payload(type: String): ByteBuffer? =
-        singleOrNull { it.type == type }?.payload?.duplicate()
 
     private class IsoBits(private val bytes: ByteBuffer) {
         private var position = 0
@@ -667,11 +606,6 @@ internal object LocalIsoAudioTrackReader {
         }
     }
 
-    private val ByteBuffer.u8 get() = get().toInt() and 0xff
-    private val ByteBuffer.u16 get() = short.toInt() and 0xffff
-    private val ByteBuffer.u32 get() = int.toLong() and 0xffff_ffffL
-    private fun ByteBuffer.fourCc(): String = ByteArray(4).also(::get).toString(Charsets.ISO_8859_1)
-
     private inline fun <T> parseOrNull(parse: () -> T): T? = try {
         parse()
     } catch (_: IllegalArgumentException) {
@@ -684,7 +618,6 @@ internal object LocalIsoAudioTrackReader {
         null
     }
 
-    private const val MAX_MOOV_BYTES = 24L * 1024L * 1024L
     private val AAC_RATES = intArrayOf(96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000, 7350)
     private val DOLBY_RATES = intArrayOf(48000, 44100, 32000)
     private val DOLBY_CHANNELS = intArrayOf(2, 1, 2, 3, 3, 4, 4, 5)

@@ -25,6 +25,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.amplayer.navidrome.R
 import com.amplayer.navidrome.core.contextmenu.AmContextMenuHost
 import com.amplayer.navidrome.core.contextmenu.rememberAmContextMenuState
 import com.amplayer.navidrome.core.designsystem.components.AmDockBackdropScrollSignal
@@ -263,6 +264,7 @@ fun AppleMusicAppShell(
 
                     PlaylistEditorHost(playlistEditorViewModel, activeServerId)
                     CustomArtworkFeedbackHost(uiSettingsViewModel)
+                    AlbumPlaybackNoticeHost(libraryBrowseViewModel)
 
                     // Global dialogs
                     AppShellGlobalDialogsHost(
@@ -390,6 +392,26 @@ private fun CustomArtworkFeedbackHost(uiSettingsViewModel: UiSettingsViewModel) 
                 context.getString(event.message.toStringRes()),
                 Toast.LENGTH_SHORT,
             ).show()
+        }
+    }
+}
+
+@Composable
+private fun AlbumPlaybackNoticeHost(libraryBrowseViewModel: LibraryBrowseViewModel) {
+    val context = LocalContext.current
+    LaunchedEffect(libraryBrowseViewModel, context) {
+        libraryBrowseViewModel.albumPlaybackNotices.collect { notice ->
+            val message = when (notice) {
+                is AlbumPlaybackNotice.PartialCacheFallback -> context.getString(
+                    R.string.album_quick_play_partial_cache_notice,
+                    notice.cachedCount,
+                    notice.expectedCount,
+                )
+                AlbumPlaybackNotice.LoadFailed -> context.getString(
+                    R.string.album_quick_play_load_failed,
+                )
+            }
+            Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
         }
     }
 }

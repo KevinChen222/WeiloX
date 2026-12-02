@@ -9,6 +9,7 @@ import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.ServerKind
 import com.amplayer.navidrome.core.subsonic.ServerBackupEntry
 import com.amplayer.navidrome.core.subsonic.ServerRepository
+import com.amplayer.navidrome.core.subsonic.normalizeAndValidateServerBackup
 import com.amplayer.navidrome.core.subsonic.validateServerBackup
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
@@ -144,7 +145,7 @@ object BackupManager {
         requireSupportedVersion(payload.schemaVersion)
         // Version 1 listed servers for reference and did not preserve IDs or credentials.
         if (payload.schemaVersion == LEGACY_SCHEMA_VERSION) return emptyList()
-        return payload.servers.map { it.toEntry() }.also(::validateServerBackup)
+        return normalizeAndValidateServerBackup(payload.servers.map { it.toEntry() })
     }
 
     private fun requireSupportedVersion(version: Int) {

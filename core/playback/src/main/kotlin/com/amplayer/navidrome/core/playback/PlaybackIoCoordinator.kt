@@ -1,0 +1,294 @@
+package com.amplayer.navidrome.core.playback
+
+import android.util.Log
+import com.amplayer.navidrome.core.database.StarTargetType
+import com.amplayer.navidrome.core.model.ServerId
+import com.amplayer.navidrome.core.model.Song
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.launch
+
+/**
+ * Serializes secondary playback background IO operations across dedicated FIFO lanes so rapid UI
+ * interactions cannot reorder mutations or race with observer-triggered updates.
+ *
+ * All caller-thread arguments (including play-history timestamps) are frozen synchronously on
+ * enqueue before handing off to single-consumer channels running on [scope].
+ */
+internal class PlaybackIoCoordinator(
+    scope: CoroutineScope,
+    private val setStarred: suspend (
+        serverId: ServerId,
+        targetType: StarTargetType,
+        targetId: String,
+        isStarred: Boolean,
+    ) -> Unit,
+    private val settingsRepository: PlaybackSettingsRepository,
+    private val updateStreamCacheQuota: suspend (limitMb: Int) -> Unit,
+    private val clearStreamCacheAction: suspend () -> Unit,
+    private val recordPlayHistoryAction: suspend (
+        song: Song,
+        playedAtEpochMs: Long,
+        durationPlayedMs: Long,
+    ) -> Unit,
+    initialAppliedCacheQuotaMb: Int = PlaybackSettings.DEFAULT_CACHE_SIZE_LIMIT_MB,
+    private val clockMs: () -> Long = System::currentTimeMillis,
+    private val onError: (operation: String, error: Throwable) -> Unit = ::defaultErrorLogger,
+) {
+    private data class StarCommand(
+        val serverId: ServerId,
+        val targetType: StarTargetType,
+        val targetId: String,
+        val isStarred: Boolean,
+    )
+
+    private sealed interface SettingsCommand {
+        data class UpdatePlaybackSpeed(val speed: Float) : SettingsCommand
+        data class UpdateLockPitch(val lockPitch: Boolean) : SettingsCommand
+        data class UpdateOfflineMode(val enabled: Boolean) : SettingsCommand
+        data class UpdateStatusBarLyricsEnabled(val enabled: Boolean) : SettingsCommand
+        data class UpdateCacheSizeLimitMb(val limitMb: Int) : SettingsCommand
+    }
+
+    private sealed interface CacheCommand {
+        data class UpdateQuota(val limitMb: Int) : CacheCommand
+        data object ClearStreamCache : CacheCommand
+    }
+
+    private data class HistoryCommand(
+        val song: Song,
+        val playedAtEpochMs: Long,
+        val durationPlayedMs: Long,
+    )
+
+    // Owned exclusively by cacheLane's single consumer coroutine.
+    private var lastAppliedCacheQuotaMb: Int = clampCacheQuotaMb(initialAppliedCacheQuotaMb)
+
+    private val starLane = SequentialLane<StarCommand>(
+        laneName = "star",
+        scope = scope,
+        onError = onError,
+        operationLabel = { cmd ->
+            "setStarred(${cmd.serverId.value}/${cmd.targetType}:${cmd.targetId}=${cmd.isStarred})"
+        },
+        execute = { cmd ->
+            setStarred(cmd.serverId, cmd.targetType, cmd.targetId, cmd.isStarred)
+        },
+    )
+
+    private val settingsLane = SequentialLane<SettingsCommand>(
+        laneName = "settings",
+        scope = scope,
+        onError = onError,
+        operationLabel = { cmd ->
+            when (cmd) {
+                is SettingsCommand.UpdatePlaybackSpeed -> "updatePlaybackSpeed(${cmd.speed})"
+                is SettingsCommand.UpdateLockPitch -> "updateLockPitch(${cmd.lockPitch})"
+                is SettingsCommand.UpdateOfflineMode -> "updateOfflineMode(${cmd.enabled})"
+                is SettingsCommand.UpdateStatusBarLyricsEnabled -> "updateStatusBarLyricsEnabled(${cmd.enabled})"
+                is SettingsCommand.UpdateCacheSizeLimitMb -> "updateCacheSizeLimitMb(${cmd.limitMb})"
+            }
+        },
+        execute = { cmd ->
+            when (cmd) {
+                is SettingsCommand.UpdatePlaybackSpeed -> settingsRepository.updatePlaybackSpeed(cmd.speed)
+                is SettingsCommand.UpdateLockPitch -> settingsRepository.updateLockPitch(cmd.lockPitch)
+                is SettingsCommand.UpdateOfflineMode -> settingsRepository.updateOfflineMode(cmd.enabled)
+                is SettingsCommand.UpdateStatusBarLyricsEnabled ->
+                    settingsRepository.updateStatusBarLyricsEnabled(cmd.enabled)
+                is SettingsCommand.UpdateCacheSizeLimitMb -> settingsRepository.updateCacheSizeLimitMb(cmd.limitMb)
+            }
+        },
+    )
+
+    private val cacheLane = SequentialLane<CacheCommand>(
+        laneName = "cache",
+        scope = scope,
+        onError = onError,
+        operationLabel = { cmd ->
+            when (cmd) {
+                is CacheCommand.UpdateQuota -> "updateStreamCacheQuotaMb(${cmd.limitMb})"
+                CacheCommand.ClearStreamCache -> "clearStreamCache"
+            }
+        },
+        execute = { cmd ->
+            when (cmd) {
+                is CacheCommand.UpdateQuota -> {
+                    if (cmd.limitMb != lastAppliedCacheQuotaMb) {
+                        updateStreamCacheQuota(cmd.limitMb)
+                        lastAppliedCacheQuotaMb = cmd.limitMb
+                    }
+                }
+
+                CacheCommand.ClearStreamCache -> {
+                    clearStreamCacheAction()
+                }
+            }
+        },
+    )
+
+    private val historyLane = SequentialLane<HistoryCommand>(
+        laneName = "history",
+        scope = scope,
+        onError = onError,
+        operationLabel = { cmd ->
+            "recordPlayHistory(${cmd.song.serverId.value}:${cmd.song.id})"
+        },
+        execute = { cmd ->
+            recordPlayHistoryAction(cmd.song, cmd.playedAtEpochMs, cmd.durationPlayedMs)
+        },
+    )
+
+    fun enqueueStarMutation(
+        serverId: ServerId,
+        targetType: StarTargetType,
+        targetId: String,
+        isStarred: Boolean,
+    ) {
+        starLane.enqueue(
+            StarCommand(
+                serverId = serverId,
+                targetType = targetType,
+                targetId = targetId,
+                isStarred = isStarred,
+            ),
+        )
+    }
+
+    fun setPlaybackSpeed(speed: Float) {
+        settingsLane.enqueue(SettingsCommand.UpdatePlaybackSpeed(speed))
+    }
+
+    fun setLockPitch(lockPitch: Boolean) {
+        settingsLane.enqueue(SettingsCommand.UpdateLockPitch(lockPitch))
+    }
+
+    fun setOfflineMode(enabled: Boolean) {
+        settingsLane.enqueue(SettingsCommand.UpdateOfflineMode(enabled))
+    }
+
+    fun setStatusBarLyricsEnabled(enabled: Boolean) {
+        settingsLane.enqueue(SettingsCommand.UpdateStatusBarLyricsEnabled(enabled))
+    }
+
+    fun clearStreamCache() {
+        cacheLane.enqueue(CacheCommand.ClearStreamCache)
+    }
+
+    fun updateStreamCacheQuotaMb(limitMb: Int) {
+        val clampedMb = clampCacheQuotaMb(limitMb)
+        settingsLane.enqueue(SettingsCommand.UpdateCacheSizeLimitMb(clampedMb))
+        cacheLane.enqueue(CacheCommand.UpdateQuota(clampedMb))
+    }
+
+    fun syncStreamCacheQuotaFromSettings(limitMb: Int) {
+        cacheLane.enqueue(CacheCommand.UpdateQuota(clampCacheQuotaMb(limitMb)))
+    }
+
+    fun recordPlayHistory(song: Song, durationPlayedMs: Long = 0L) {
+        // Freeze the timestamp on the calling thread so delayed IO never records a stale time.
+        val playedAtEpochMs = clockMs()
+        historyLane.enqueue(
+            HistoryCommand(
+                song = song,
+                playedAtEpochMs = playedAtEpochMs,
+                durationPlayedMs = durationPlayedMs,
+            ),
+        )
+    }
+
+    internal suspend fun awaitIdle() {
+        val barriers = listOf(
+            starLane.enqueueBarrier(),
+            settingsLane.enqueueBarrier(),
+            cacheLane.enqueueBarrier(),
+            historyLane.enqueueBarrier(),
+        )
+        barriers.forEach { it.await() }
+    }
+
+    private class SequentialLane<T : Any>(
+        private val laneName: String,
+        scope: CoroutineScope,
+        private val onError: (operation: String, error: Throwable) -> Unit,
+        private val operationLabel: (T) -> String,
+        private val execute: suspend (T) -> Unit,
+    ) {
+        private sealed interface Entry<out T> {
+            data class Work<T>(val payload: T) : Entry<T>
+            data class Barrier(val done: CompletableDeferred<Unit>) : Entry<Nothing>
+        }
+
+        private val channel = Channel<Entry<T>>(Channel.UNLIMITED)
+
+        private val consumerJob: Job = scope.launch {
+            for (entry in channel) {
+                when (entry) {
+                    is Entry.Work -> {
+                        try {
+                            execute(entry.payload)
+                        } catch (ce: CancellationException) {
+                            throw ce
+                        } catch (t: Throwable) {
+                            onError(operationLabel(entry.payload), t)
+                        }
+                    }
+
+                    is Entry.Barrier -> {
+                        entry.done.complete(Unit)
+                    }
+                }
+            }
+        }.also { job ->
+            job.invokeOnCompletion { cause ->
+                channel.close(cause)
+                drainAndCancelPending(cause)
+            }
+        }
+
+        fun enqueue(payload: T) {
+            channel.trySend(Entry.Work(payload))
+        }
+
+        fun enqueueBarrier(): CompletableDeferred<Unit> {
+            val done = CompletableDeferred<Unit>()
+            if (!consumerJob.isActive || !channel.trySend(Entry.Barrier(done)).isSuccess) {
+                throw CancellationException("PlaybackIoCoordinator $laneName lane is closed")
+            }
+            return done
+        }
+
+        private fun drainAndCancelPending(cause: Throwable?) {
+            val cancellation = (cause as? CancellationException)
+                ?: CancellationException("PlaybackIoCoordinator $laneName lane closed").apply {
+                    if (cause != null) initCause(cause)
+                }
+            while (true) {
+                val pending = channel.tryReceive().getOrNull() ?: break
+                if (pending is Entry.Barrier) {
+                    pending.done.cancel(cancellation)
+                }
+            }
+        }
+    }
+
+    private companion object {
+        const val TAG = "PlaybackIoCoordinator"
+
+        fun clampCacheQuotaMb(limitMb: Int): Int = limitMb.coerceIn(
+            PlaybackSettings.MIN_CACHE_SIZE_LIMIT_MB,
+            PlaybackSettings.MAX_CACHE_SIZE_LIMIT_MB,
+        )
+
+        fun defaultErrorLogger(operation: String, error: Throwable) {
+            try {
+                Log.w(TAG, "Playback IO $operation failed", error)
+            } catch (_: RuntimeException) {
+                // Ignore unmocked android.util.Log when exercised under JVM unit tests.
+            }
+        }
+    }
+}

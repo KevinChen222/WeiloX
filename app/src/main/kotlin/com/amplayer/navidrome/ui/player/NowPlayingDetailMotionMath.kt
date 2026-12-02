@@ -16,6 +16,19 @@ internal object NowPlayingDetailSwitchMath {
     const val SWITCH_SPRING_STIFFNESS: Float = 360f
     const val MAX_HORIZONTAL_SHIFT_DP: Float = 22f
     const val MIN_RECEDING_SCALE: Float = 0.97f
+    const val QUEUE_MOUNT_THRESHOLD: Float = 0.004f
+    const val LYRICS_UNMOUNT_THRESHOLD: Float = 0.996f
+
+    enum class Panel {
+        LYRICS,
+        QUEUE,
+    }
+
+    data class PanelLayerPolicy(
+        val isTarget: Boolean,
+        val isOutgoing: Boolean,
+        val zIndex: Float,
+    )
 
     data class Frame(
         val lyricsAlpha: Float,
@@ -27,6 +40,38 @@ internal object NowPlayingDetailSwitchMath {
         val queueScale: Float,
         val isQueueMounted: Boolean,
     )
+
+    fun targetProgressFor(panel: Panel): Float = when (panel) {
+        Panel.LYRICS -> 0f
+        Panel.QUEUE -> 1f
+    }
+
+    fun isLyricsMounted(progress: Float): Boolean =
+        progress.coerceIn(0f, 1f) < LYRICS_UNMOUNT_THRESHOLD
+
+    fun isQueueMounted(progress: Float): Boolean =
+        progress.coerceIn(0f, 1f) > QUEUE_MOUNT_THRESHOLD
+
+    fun shouldMountPanel(
+        panel: Panel,
+        progress: Float,
+        target: Panel,
+    ): Boolean = when (panel) {
+        Panel.LYRICS -> isLyricsMounted(progress) || target == Panel.LYRICS
+        Panel.QUEUE -> isQueueMounted(progress) || target == Panel.QUEUE
+    }
+
+    fun panelLayerPolicy(
+        panel: Panel,
+        target: Panel,
+    ): PanelLayerPolicy {
+        val isTarget = panel == target
+        return PanelLayerPolicy(
+            isTarget = isTarget,
+            isOutgoing = !isTarget,
+            zIndex = if (isTarget) 1f else 0f,
+        )
+    }
 
     fun computeFrame(progress: Float): Frame {
         val p = progress.coerceIn(0f, 1f)
@@ -49,11 +94,11 @@ internal object NowPlayingDetailSwitchMath {
             lyricsAlpha = lyricsAlpha,
             lyricsOffsetDp = lyricsOffsetDp,
             lyricsScale = lyricsScale,
-            isLyricsMounted = p < 0.996f,
+            isLyricsMounted = isLyricsMounted(p),
             queueAlpha = queueAlpha,
             queueOffsetDp = queueOffsetDp,
             queueScale = queueScale,
-            isQueueMounted = p > 0.004f,
+            isQueueMounted = isQueueMounted(p),
         )
     }
 

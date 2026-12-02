@@ -1,18 +1,36 @@
 package com.amplayer.navidrome.ui.lyrics
 
+import com.amplayer.navidrome.core.database.CachedLyricsRecord
 import com.amplayer.navidrome.core.lyrics.data.LyricsLoadResult
 import com.amplayer.navidrome.core.lyrics.data.LyricsLookupMode
+import com.amplayer.navidrome.core.lyrics.data.LyricsPreferences
+import com.amplayer.navidrome.core.lyrics.data.LyricsPreferencesRepository
 import com.amplayer.navidrome.core.lyrics.data.LyricsRepository
 import com.amplayer.navidrome.core.model.LyricsTrack
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
+import com.amplayer.navidrome.core.playback.PlaybackController
+import com.amplayer.navidrome.core.playback.PlaybackSettings
+import com.amplayer.navidrome.core.playback.PlaybackSettingsRepository
+import com.amplayer.navidrome.core.playback.PlaybackUiState
+import com.amplayer.navidrome.core.playback.network.NetworkStreamPolicy
+import java.io.IOException
+import java.lang.reflect.Proxy
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onSubscription
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -96,6 +114,173 @@ class LyricsViewModelDemandTest {
         }
     }
 
+    @Test
+    fun rapidAdjustmentsWhileFirstWriteAndFlowEchoAreDelayedAccumulateWithoutLostUpdates() = runBlocking {
+        withTimeout(5_000L) {
+            val firstWriteStarted = CompletableDeferred<Unit>()
+            val allowFirstWrite = CompletableDeferred<Unit>()
+            val repo = DelayedOffsetLyricsRepository(
+                autoEchoFlow = false,
+                firstWriteStarted = firstWriteStarted,
+                allowFirstWrite = allowFirstWrite,
+            )
+            withLyricsViewModel(repo) { viewModel, playbackState ->
+                playbackState.value = PlaybackUiState(currentSong = firstSong)
+                viewModel.lyricsState.first { it.song == firstSong }
+
+                viewModel.adjustOffsetMs(100L)
+                firstWriteStarted.await()
+                assertEquals(0L, viewModel.lyricsState.value.userOffsetMs)
+
+                viewModel.adjustOffsetMs(100L)
+                allowFirstWrite.complete(Unit)
+
+                assertEquals(firstSong.lyricsKey() to 100L, repo.completedWrites.receive())
+                assertEquals(firstSong.lyricsKey() to 200L, repo.completedWrites.receive())
+                assertEquals(200L, repo.persistedOffset(firstSong))
+
+                repo.flushFlowEcho()
+                assertEquals(200L, viewModel.lyricsState.first { it.userOffsetMs == 200L }.userOffsetMs)
+            }
+        }
+    }
+
+    @Test
+    fun adjustResetAndNegativeAdjustExecuteInExactOrder() = runBlocking {
+        withTimeout(5_000L) {
+            val firstWriteStarted = CompletableDeferred<Unit>()
+            val allowFirstWrite = CompletableDeferred<Unit>()
+            val repo = DelayedOffsetLyricsRepository(
+                autoEchoFlow = true,
+                firstWriteStarted = firstWriteStarted,
+                allowFirstWrite = allowFirstWrite,
+            )
+            withLyricsViewModel(repo) { viewModel, playbackState ->
+                playbackState.value = PlaybackUiState(currentSong = firstSong)
+                viewModel.lyricsState.first { it.song == firstSong }
+
+                viewModel.adjustOffsetMs(100L)
+                firstWriteStarted.await()
+                viewModel.resetOffsetMs()
+                viewModel.adjustOffsetMs(-100L)
+                allowFirstWrite.complete(Unit)
+
+                assertEquals(firstSong.lyricsKey() to 100L, repo.completedWrites.receive())
+                assertEquals(firstSong.lyricsKey() to 0L, repo.completedWrites.receive())
+                assertEquals(firstSong.lyricsKey() to -100L, repo.completedWrites.receive())
+                assertEquals(-100L, repo.persistedOffset(firstSong))
+                assertEquals(-100L, viewModel.lyricsState.first { it.userOffsetMs == -100L }.userOffsetMs)
+            }
+        }
+    }
+
+    @Test
+    fun adjustmentsClampAtBoundariesBeforeApplyingSubsequentDelta() = runBlocking {
+        withTimeout(5_000L) {
+            val firstWriteStarted = CompletableDeferred<Unit>()
+            val allowFirstWrite = CompletableDeferred<Unit>()
+            val repo = DelayedOffsetLyricsRepository(
+                autoEchoFlow = false,
+                firstWriteStarted = firstWriteStarted,
+                allowFirstWrite = allowFirstWrite,
+            )
+            withLyricsViewModel(repo) { viewModel, playbackState ->
+                playbackState.value = PlaybackUiState(currentSong = firstSong)
+                viewModel.lyricsState.first { it.song == firstSong }
+
+                viewModel.adjustOffsetMs(1_500L)
+                firstWriteStarted.await()
+                viewModel.adjustOffsetMs(1_000L)
+                viewModel.adjustOffsetMs(-100L)
+                viewModel.resetOffsetMs()
+                viewModel.adjustOffsetMs(-1_500L)
+                viewModel.adjustOffsetMs(-1_000L)
+                viewModel.adjustOffsetMs(100L)
+                allowFirstWrite.complete(Unit)
+
+                val observed = List(7) { repo.completedWrites.receive().second }
+                assertEquals(listOf(1_500L, 2_000L, 1_900L, 0L, -1_500L, -2_000L, -1_900L), observed)
+
+                repo.flushFlowEcho()
+                assertEquals(-1_900L, viewModel.lyricsState.first { it.userOffsetMs == -1_900L }.userOffsetMs)
+            }
+        }
+    }
+
+    @Test
+    fun rapidSongSwitchKeepsPendingOffsetCommandsBoundToOriginalSong() = runBlocking {
+        withTimeout(5_000L) {
+            val firstWriteStarted = CompletableDeferred<Unit>()
+            val allowFirstWrite = CompletableDeferred<Unit>()
+            val repo = DelayedOffsetLyricsRepository(
+                autoEchoFlow = true,
+                firstWriteStarted = firstWriteStarted,
+                allowFirstWrite = allowFirstWrite,
+            )
+            withLyricsViewModel(repo) { viewModel, playbackState ->
+                playbackState.value = PlaybackUiState(currentSong = firstSong)
+                viewModel.lyricsState.first { it.song == firstSong }
+
+                viewModel.adjustOffsetMs(100L)
+                firstWriteStarted.await()
+                viewModel.adjustOffsetMs(100L)
+
+                playbackState.value = PlaybackUiState(currentSong = nextSong)
+                viewModel.lyricsState.first { it.song == nextSong }
+                viewModel.adjustOffsetMs(-100L)
+
+                allowFirstWrite.complete(Unit)
+
+                assertEquals(firstSong.lyricsKey() to 100L, repo.completedWrites.receive())
+                assertEquals(firstSong.lyricsKey() to 200L, repo.completedWrites.receive())
+                assertEquals(nextSong.lyricsKey() to -100L, repo.completedWrites.receive())
+                assertEquals(200L, repo.persistedOffset(firstSong))
+                assertEquals(-100L, repo.persistedOffset(nextSong))
+                assertEquals(-100L, viewModel.lyricsState.first { it.song == nextSong && it.userOffsetMs == -100L }.userOffsetMs)
+            }
+        }
+    }
+
+    @Test
+    fun singleOffsetWriteFailureDoesNotStopSubsequentCommands() = runBlocking {
+        withTimeout(5_000L) {
+            val repo = DelayedOffsetLyricsRepository(autoEchoFlow = true).apply {
+                failNextWrite = IOException("storage temporarily busy")
+            }
+            withLyricsViewModel(repo) { viewModel, playbackState ->
+                playbackState.value = PlaybackUiState(currentSong = firstSong)
+                viewModel.lyricsState.first { it.song == firstSong }
+
+                viewModel.adjustOffsetMs(100L)
+                viewModel.adjustOffsetMs(100L)
+
+                assertEquals(firstSong.lyricsKey() to 100L, repo.completedWrites.receive())
+                assertEquals(100L, viewModel.lyricsState.first { it.userOffsetMs == 100L }.userOffsetMs)
+            }
+        }
+    }
+
+    private suspend fun withLyricsViewModel(
+        repository: LyricsRepository,
+        block: suspend (LyricsViewModel, MutableStateFlow<PlaybackUiState>) -> Unit,
+    ) {
+        val vmScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val playbackState = MutableStateFlow(PlaybackUiState())
+        val viewModel = LyricsViewModel(
+            playbackController = FakePlaybackController(playbackState),
+            lyricsRepository = repository,
+            lyricsPreferencesRepository = FakeLyricsPreferencesRepository(),
+            playbackSettingsRepository = FakePlaybackSettingsRepository(),
+            networkStreamPolicy = FakeNetworkStreamPolicy(),
+            scopeOverride = vmScope,
+        )
+        try {
+            block(viewModel, playbackState)
+        } finally {
+            vmScope.cancel()
+        }
+    }
+
     private fun request(song: Song, panel: Boolean?, statusBar: Boolean = false, online: Boolean = true) =
         LyricsRequest.forPlayback(song, panel, statusBar, online)
 
@@ -126,5 +311,103 @@ class LyricsViewModelDemandTest {
         }
 
         override suspend fun updateUserOffsetMs(serverId: ServerId, songId: String, offsetMs: Long) = Unit
+
+        override suspend fun adjustUserOffsetMs(serverId: ServerId, songId: String, deltaMs: Long) = Unit
+    }
+
+    private class DelayedOffsetLyricsRepository(
+        private val autoEchoFlow: Boolean = true,
+        private val firstWriteStarted: CompletableDeferred<Unit>? = null,
+        private val allowFirstWrite: CompletableDeferred<Unit>? = null,
+    ) : LyricsRepository {
+        private val persistedOffsets = MutableStateFlow<Map<LyricsSongKey, Long>>(emptyMap())
+        private val echoedOffsets = MutableStateFlow<Map<LyricsSongKey, Long>>(emptyMap())
+        private var blockedFirstWrite = false
+
+        var failNextWrite: Throwable? = null
+        val completedWrites = Channel<Pair<LyricsSongKey, Long>>(Channel.UNLIMITED)
+
+        fun persistedOffset(song: Song): Long = persistedOffsets.value[song.lyricsKey()] ?: 0L
+
+        fun flushFlowEcho() {
+            echoedOffsets.value = persistedOffsets.value
+        }
+
+        override fun observeLyrics(song: Song, mode: LyricsLookupMode): Flow<LyricsLoadResult> =
+            echoedOffsets.map { offsets ->
+                LyricsLoadResult(userOffsetMs = offsets[song.lyricsKey()] ?: 0L)
+            }
+
+        override suspend fun refreshLyrics(song: Song, mode: LyricsLookupMode): LyricsTrack? = null
+
+        override suspend fun updateUserOffsetMs(serverId: ServerId, songId: String, offsetMs: Long) {
+            awaitFirstWriteGateIfNeeded()
+            failNextWrite?.let { failure ->
+                failNextWrite = null
+                throw failure
+            }
+            val key = serverId to songId
+            val clamped = CachedLyricsRecord.clampUserOffsetMs(offsetMs)
+            persistedOffsets.value = persistedOffsets.value + (key to clamped)
+            if (autoEchoFlow) {
+                echoedOffsets.value = persistedOffsets.value
+            }
+            completedWrites.send(key to clamped)
+        }
+
+        override suspend fun adjustUserOffsetMs(serverId: ServerId, songId: String, deltaMs: Long) {
+            awaitFirstWriteGateIfNeeded()
+            failNextWrite?.let { failure ->
+                failNextWrite = null
+                throw failure
+            }
+            val key = serverId to songId
+            val current = persistedOffsets.value[key] ?: 0L
+            val clamped = CachedLyricsRecord.clampUserOffsetMs(current + deltaMs)
+            persistedOffsets.value = persistedOffsets.value + (key to clamped)
+            if (autoEchoFlow) {
+                echoedOffsets.value = persistedOffsets.value
+            }
+            completedWrites.send(key to clamped)
+        }
+
+        private suspend fun awaitFirstWriteGateIfNeeded() {
+            if (!blockedFirstWrite && allowFirstWrite != null) {
+                blockedFirstWrite = true
+                firstWriteStarted?.complete(Unit)
+                allowFirstWrite.await()
+            }
+        }
+    }
+
+    private class FakePlaybackController(
+        override val playbackState: StateFlow<PlaybackUiState>,
+    ) : PlaybackController by unusedProxy() {
+        override fun updateLiveLyricLine(text: String?) = Unit
+    }
+
+    private class FakePlaybackSettingsRepository : PlaybackSettingsRepository by unusedProxy() {
+        override val settings: Flow<PlaybackSettings> = MutableStateFlow(PlaybackSettings())
+    }
+
+    private class FakeLyricsPreferencesRepository : LyricsPreferencesRepository {
+        private val state = MutableStateFlow(LyricsPreferences())
+        override val preferences: Flow<LyricsPreferences> = state
+        override suspend fun currentPreferences(): LyricsPreferences = state.value
+        override suspend fun setEnableLrcLib(enabled: Boolean) { state.value = state.value.copy(enableLrcLib = enabled) }
+        override suspend fun setEnableAmllTtmlDb(enabled: Boolean) { state.value = state.value.copy(enableAmllTtmlDb = enabled) }
+        override suspend fun setShowTranslation(show: Boolean) { state.value = state.value.copy(showTranslation = show) }
+        override suspend fun setShowRomanization(show: Boolean) { state.value = state.value.copy(showRomanization = show) }
+    }
+
+    private class FakeNetworkStreamPolicy : NetworkStreamPolicy {
+        override val isMetered: StateFlow<Boolean> = MutableStateFlow(false)
+    }
+
+    companion object {
+        private inline fun <reified T : Any> unusedProxy(): T = Proxy.newProxyInstance(
+            T::class.java.classLoader,
+            arrayOf(T::class.java),
+        ) { _, method, _ -> error("Unexpected call to ${T::class.simpleName}.${method.name}") } as T
     }
 }

@@ -1,14 +1,17 @@
 package com.amplayer.navidrome.core.playback.media.probe
 
+import com.amplayer.navidrome.core.mediacontainer.IsoContainerWalker
 import java.io.EOFException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.nio.channels.FileChannel
 import java.nio.file.Files
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class AudioTrackProbeTest {
@@ -224,6 +227,165 @@ class AudioTrackProbeTest {
         assertEquals(AudioCodec.UNKNOWN, AudioCodec.fromMimeType("audio/mp4"))
     }
 
+    @Test fun multiTrackMp4ReturnsBothStereoAacAndDolbyAtmosTracks() {
+        val stereoAac = track(
+            id = 1,
+            type = "mp4a",
+            config = box("esds", buildEsdsAacLc44100Stereo(avgBitrate = 256_000)),
+            sampleSizes = intArrayOf(743, 743),
+            times = intArrayOf(2, 1024),
+            rate = 44_100,
+        )
+        val atmosEc3 = track(
+            id = 2,
+            type = "ec-3",
+            config = box("dec3", dec3(peakKbps = 768, joc = true)),
+            sampleSizes = intArrayOf(3072, 3072),
+            times = intArrayOf(2, 1536),
+            rate = 48_000,
+        )
+        val tracks = readIso(mp4(stereoAac, atmosEc3, dataSize = 10_000))
+        assertEquals(listOf(1L, 2L), tracks.map { it.trackId })
+
+        val stereo = tracks[0]
+        assertEquals(AudioCodec.AAC, stereo.codec)
+        assertEquals(AudioTrackProfile.AAC_LC, stereo.profile)
+        assertNull(stereo.dolbyAtmos)
+        assertEquals(44_100, stereo.sampleRateHz)
+        assertEquals(2, stereo.channelCount)
+        assertEquals("FL / FR", stereo.channelLayout)
+        assertEquals(255_987L, stereo.averageBitrateBps)
+
+        val atmos = tracks[1]
+        assertEquals(AudioCodec.EAC3, atmos.codec)
+        assertEquals(AudioTrackProfile.EAC3_JOC, atmos.profile)
+        assertEquals(true, atmos.dolbyAtmos)
+        assertEquals(48_000, atmos.sampleRateHz)
+        assertEquals(6, atmos.channelCount)
+        assertEquals("FL / FR / FC / LFE / SL / SR", atmos.channelLayout)
+        assertEquals(768_000L, atmos.averageBitrateBps)
+    }
+
+    @Test fun fileChannelNonZeroStartOffsetPreservesChannelPosition() {
+        val movie = mp4(
+            track(5, "ec-3", box("dec3", dec3(peakKbps = 768, joc = true)), intArrayOf(3072, 3072), intArrayOf(2, 1536)),
+            dataSize = 10_000,
+        )
+        val prefix = ByteArray(17) { 0x44 }
+        val suffix = ByteArray(11) { 0x55 }
+        val path = Files.createTempFile("audio-probe-offset", ".mp4")
+        try {
+            Files.write(path, prefix + movie + suffix)
+            FileChannel.open(path).use { channel ->
+                channel.position(5L)
+                val tracks = IsoAudioTracks.read(channel, prefix.size.toLong(), movie.size.toLong())!!
+                assertEquals(5L, channel.position())
+                assertEquals(5L, tracks.single().trackId)
+                assertEquals(AudioTrackProfile.EAC3_JOC, tracks.single().profile)
+                assertEquals(768_000L, tracks.single().averageBitrateBps)
+            }
+        } finally {
+            Files.deleteIfExists(path)
+        }
+    }
+
+    @Test fun truncatedFileChannelPropagatesEofException() {
+        val full = mp4(
+            track(1, "ec-3", box("dec3", dec3(peakKbps = 768, joc = true)), intArrayOf(3072, 3072), intArrayOf(2, 1536)),
+            dataSize = 10_000,
+        )
+        val path = Files.createTempFile("audio-probe-truncated", ".mp4")
+        try {
+            Files.write(path, full.copyOf(full.size / 2))
+            FileChannel.open(path).use { channel ->
+                assertThrows(EOFException::class.java) {
+                    IsoAudioTracks.read(channel, 0L, full.size.toLong())
+                }
+            }
+        } finally {
+            Files.deleteIfExists(path)
+        }
+    }
+
+    @Test fun sixtyFourBitExtendedBoxesDecodeAudioTracksAndBitrate() {
+        val atmosTrack = track(
+            id = 7,
+            type = "ec-3",
+            config = box("dec3", dec3(peakKbps = 768, joc = true)),
+            sampleSizes = intArrayOf(3072, 3072),
+            times = intArrayOf(2, 1536),
+            rate = 48_000,
+        )
+        val file = box("ftyp", ByteArray(4)) +
+            box64("mdat", ByteArray(10_000)) +
+            box64("moov", atmosTrack)
+
+        val tracks = readIso(file)
+        assertEquals(7L, tracks.single().trackId)
+        assertEquals(AudioCodec.EAC3, tracks.single().codec)
+        assertEquals(AudioTrackProfile.EAC3_JOC, tracks.single().profile)
+        assertEquals(true, tracks.single().dolbyAtmos)
+        assertEquals(768_000L, tracks.single().averageBitrateBps)
+    }
+
+    @Test fun fragmentedMp4WithMoofReturnsTracksWithNullBitrate() {
+        val atmosTrack = track(
+            id = 3,
+            type = "ec-3",
+            config = box("dec3", dec3(peakKbps = 768, joc = true)),
+            sampleSizes = intArrayOf(3072, 3072),
+            times = intArrayOf(2, 1536),
+            rate = 48_000,
+        )
+        val fragmented = box("ftyp", ByteArray(4)) +
+            box("moov", atmosTrack) +
+            box("moof", ByteArray(16)) +
+            box("mdat", ByteArray(10_000))
+
+        val tracks = readIso(fragmented)
+        assertEquals(3L, tracks.single().trackId)
+        assertEquals(AudioCodec.EAC3, tracks.single().codec)
+        assertEquals(AudioTrackProfile.EAC3_JOC, tracks.single().profile)
+        assertEquals(true, tracks.single().dolbyAtmos)
+        assertNull(tracks.single().averageBitrateBps)
+    }
+
+    @Test fun oversizedMoovReturnsNullWithoutReadingPayload() {
+        val ftyp = box("ftyp", ByteArray(0))
+        val oversizedPayload = IsoContainerWalker.MAX_MOOV_BYTES + 1L
+        val moovHeader = boxHeader64("moov", 16L + oversizedPayload)
+        val total = ftyp.size.toLong() + 16L + oversizedPayload
+
+        val result = IsoAudioTracks.read(total) { offset, target ->
+            val count = target.remaining()
+            assertTrue("Should not read oversized moov payload", count <= 8)
+            when (offset) {
+                0L -> target.put(ftyp, 0, count)
+                8L -> target.put(moovHeader, 0, count)
+                16L -> target.put(moovHeader, 8, count)
+                else -> throw AssertionError("Unexpected read offset=$offset")
+            }
+        }
+        assertNull(result)
+    }
+
+    private fun buildEsdsAacLc44100Stereo(avgBitrate: Int): ByteArray {
+        val asc = byteArrayOf(0x12, 0x10) // AAC-LC, 44.1kHz, stereo
+        val decSpecificInfo = byteArrayOf(0x05, asc.size.toByte()) + asc
+        val decConfigBody = ByteBuffer.allocate(13 + decSpecificInfo.size).apply {
+            put(0x40) // MPEG-4 Audio
+            put(0x15) // audio stream
+            put(0); put(0); put(0) // bufferSizeDB
+            putInt(avgBitrate)
+            putInt(avgBitrate)
+            put(decSpecificInfo)
+        }.array()
+        val decConfig = byteArrayOf(0x04, decConfigBody.size.toByte()) + decConfigBody
+        val esBody = byteArrayOf(0x00, 0x01, 0x00) + decConfig
+        val esDesc = byteArrayOf(0x03, esBody.size.toByte()) + esBody
+        return ints(0) + esDesc
+    }
+
     private fun track(
         id: Int,
         type: String,
@@ -295,6 +457,12 @@ class AudioTrackProbeTest {
     }.array()
 
     private fun box(type: String, payload: ByteArray): ByteArray = ints(payload.size + 8) + type.toByteArray() + payload
+
+    private fun boxHeader64(type: String, size64: Long): ByteArray =
+        ByteBuffer.allocate(16).putInt(1).put(type.toByteArray()).putLong(size64).array()
+
+    private fun box64(type: String, payload: ByteArray): ByteArray =
+        boxHeader64(type, payload.size.toLong() + 16L) + payload
 
     private fun chunk(type: String, payload: ByteArray): ByteArray =
         type.toByteArray() + ByteBuffer.allocate(8).putLong(payload.size.toLong()).array() + payload + ByteArray(payload.size % 2)

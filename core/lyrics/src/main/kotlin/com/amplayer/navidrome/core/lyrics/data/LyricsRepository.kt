@@ -48,6 +48,8 @@ interface LyricsRepository {
     suspend fun refreshLyrics(song: Song, mode: LyricsLookupMode): LyricsTrack?
 
     suspend fun updateUserOffsetMs(serverId: ServerId, songId: String, offsetMs: Long)
+
+    suspend fun adjustUserOffsetMs(serverId: ServerId, songId: String, deltaMs: Long)
 }
 
 internal class DefaultLyricsRepository(
@@ -88,6 +90,12 @@ internal class DefaultLyricsRepository(
     override suspend fun updateUserOffsetMs(serverId: ServerId, songId: String, offsetMs: Long) {
         cacheWrites.withLock {
             cacheRepository.updateUserOffsetMs(serverId, songId, CachedLyricsRecord.clampUserOffsetMs(offsetMs))
+        }
+    }
+
+    override suspend fun adjustUserOffsetMs(serverId: ServerId, songId: String, deltaMs: Long) {
+        cacheWrites.withLock {
+            cacheRepository.adjustUserOffsetMs(serverId, songId, deltaMs)
         }
     }
 

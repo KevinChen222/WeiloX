@@ -46,6 +46,8 @@
     <string name="server_settings_api_error">Server error (%1$d): %2$s</string>
     <string name="server_settings_pin_error">The TLS fingerprint does not match the saved fingerprint. The connection was blocked.</string>
     <string name="server_settings_http_error">Enable unencrypted HTTP and try again.</string>
+    <string name="server_settings_url_query_fragment_error">Server URL cannot include query parameters (?) or fragments (#). Enter only the server address and optional subpath.</string>
+    <string name="server_settings_duplicate_url_error">Primary and backup URLs cannot point to the same server address.</string>
     <string name="server_settings_connection_error">Connection failed: %1$s</string>
     <string name="server_settings_tofu_title">Trust the self-signed HTTPS certificate (TOFU)?</string>
     <string name="server_settings_tofu_body">Check the SHA-256 fingerprint of the untrusted certificate. Trusting it pins this fingerprint for the server.</string>

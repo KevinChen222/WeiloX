@@ -4,6 +4,7 @@ import androidx.room.Dao
 import androidx.room.Query
 import androidx.room.Transaction
 import androidx.room.Upsert
+import com.amplayer.navidrome.core.database.CachedLyricsRecord
 import com.amplayer.navidrome.core.database.entity.SongLyricsCacheEntity
 import com.amplayer.navidrome.core.model.LyricsSource
 import kotlinx.coroutines.flow.Flow
@@ -53,6 +54,71 @@ interface LyricsCacheDao {
         """,
     )
     suspend fun updateUserOffsetMs(serverId: String, songId: String, userOffsetMs: Long): Int
+
+    @Transaction
+    suspend fun setUserOffsetMs(
+        serverId: String,
+        songId: String,
+        userOffsetMs: Long,
+        nowEpochMs: Long,
+    ): Long {
+        val clamped = CachedLyricsRecord.clampUserOffsetMs(userOffsetMs)
+        val updatedRows = updateUserOffsetMs(
+            serverId = serverId,
+            songId = songId,
+            userOffsetMs = clamped,
+        )
+        if (updatedRows == 0 && clamped != 0L) {
+            upsert(
+                SongLyricsCacheEntity(
+                    serverId = serverId,
+                    songId = songId,
+                    source = LyricsSource.LOCAL_CACHE.name,
+                    rawPayload = "",
+                    cachedAtEpochMs = nowEpochMs,
+                    userOffsetMs = clamped,
+                    formatVersion = 0,
+                ),
+            )
+        }
+        return clamped
+    }
+
+    @Transaction
+    suspend fun adjustUserOffsetMs(
+        serverId: String,
+        songId: String,
+        deltaMs: Long,
+        nowEpochMs: Long,
+    ): Long {
+        val existing = getBySongId(serverId = serverId, songId = songId)
+        val current = CachedLyricsRecord.clampUserOffsetMs(existing?.userOffsetMs ?: 0L)
+        val boundedDelta = deltaMs.coerceIn(
+            CachedLyricsRecord.MIN_USER_OFFSET_MS * 2L,
+            CachedLyricsRecord.MAX_USER_OFFSET_MS * 2L,
+        )
+        val clamped = CachedLyricsRecord.clampUserOffsetMs(current + boundedDelta)
+        if (existing != null) {
+            updateUserOffsetMs(
+                serverId = serverId,
+                songId = songId,
+                userOffsetMs = clamped,
+            )
+        } else if (clamped != 0L) {
+            upsert(
+                SongLyricsCacheEntity(
+                    serverId = serverId,
+                    songId = songId,
+                    source = LyricsSource.LOCAL_CACHE.name,
+                    rawPayload = "",
+                    cachedAtEpochMs = nowEpochMs,
+                    userOffsetMs = clamped,
+                    formatVersion = 0,
+                ),
+            )
+        }
+        return clamped
+    }
 
     @Transaction
     suspend fun restoreUserOffsets(

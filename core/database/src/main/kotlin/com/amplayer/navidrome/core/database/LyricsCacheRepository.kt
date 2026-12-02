@@ -61,6 +61,12 @@ interface LyricsCacheRepository {
         userOffsetMs: Long,
     )
 
+    suspend fun adjustUserOffsetMs(
+        serverId: ServerId,
+        songId: String,
+        deltaMs: Long,
+    ): Long
+
     suspend fun deleteCachedLyrics(
         serverId: ServerId,
         songId: String,

@@ -20,6 +20,7 @@ enableFeaturePreview("TYPESAFE_PROJECT_ACCESSORS")
 
 include(":app")
 include(":core:model")
+include(":core:media-container")
 include(":core:jelly")
 include(":core:subsonic")
 include(":core:database")

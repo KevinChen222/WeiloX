@@ -10,6 +10,8 @@ import com.amplayer.navidrome.core.lyrics.provider.EmbeddedAudioLyricsExtractor
 import com.amplayer.navidrome.core.model.AudioFormat
 import java.io.File
 import java.io.FileInputStream
+import java.io.InputStream
+import java.nio.channels.FileChannel
 import kotlinx.coroutines.CancellationException
 
 internal class LocalAudioMetadataReader(private val context: Context) {
@@ -226,9 +228,12 @@ internal class LocalAudioMetadataReader(private val context: Context) {
             return runCatching {
                 context.contentResolver.openAssetFileDescriptor(uri, "r")?.use { afd ->
                     afd.createInputStream().use { fis ->
-                        val length = afd.declaredLength.takeIf { it >= 0L }
-                            ?: (fis.channel.size() - afd.startOffset)
-                        LocalIsoAudioTrackReader.read(fis.channel, afd.startOffset, length)
+                        val slice = resolveLogicalFileSlice(
+                            startOffset = afd.startOffset,
+                            declaredLength = afd.declaredLength,
+                            physicalSize = fis.channel.size(),
+                        ) ?: return@use null
+                        LocalIsoAudioTrackReader.read(fis.channel, slice.startOffset, slice.length)
                     }
                 }
             }.getOrNull()
@@ -295,20 +300,24 @@ internal class LocalAudioMetadataReader(private val context: Context) {
         else -> null
     }
 
-    private fun readEmbeddedContainerLyrics(uri: Uri, directFile: File?): String? {
-        if (directFile != null) return EmbeddedAudioLyricsExtractor.read(directFile)
+    private inline fun <T> readSeekableContentSliceOrStream(
+        uri: Uri,
+        readSlice: (FileChannel, LogicalFileSlice) -> T?,
+        readStream: (InputStream) -> T?,
+    ): T? {
         if (uri.scheme == "content") {
             var seekableAttempted = false
             val seekableResult = runCatching {
-                context.contentResolver.openFileDescriptor(uri, "r")?.use { pfd ->
-                    FileInputStream(pfd.fileDescriptor).use { fis ->
+                context.contentResolver.openAssetFileDescriptor(uri, "r")?.use { afd ->
+                    afd.createInputStream().use { fis ->
                         val channel = fis.channel
-                        if (channel.size() > 0L) {
-                            seekableAttempted = true
-                            EmbeddedAudioLyricsExtractor.read(channel)
-                        } else {
-                            null
-                        }
+                        val slice = resolveLogicalFileSlice(
+                            startOffset = afd.startOffset,
+                            declaredLength = afd.declaredLength,
+                            physicalSize = channel.size(),
+                        ) ?: return@use null
+                        seekableAttempted = true
+                        readSlice(channel, slice)
                     }
                 }
             }.getOrNull()
@@ -316,9 +325,22 @@ internal class LocalAudioMetadataReader(private val context: Context) {
         }
         return runCatching {
             context.contentResolver.openInputStream(uri)?.use { stream ->
-                EmbeddedAudioLyricsExtractor.read(stream)
+                readStream(stream)
             }
         }.getOrNull()
+    }
+
+    private fun readEmbeddedContainerLyrics(uri: Uri, directFile: File?): String? {
+        if (directFile != null) return EmbeddedAudioLyricsExtractor.read(directFile)
+        return readSeekableContentSliceOrStream(
+            uri = uri,
+            readSlice = { channel, slice ->
+                EmbeddedAudioLyricsExtractor.read(
+                    BoundedSeekableByteChannel(channel, slice.startOffset, slice.length),
+                )
+            },
+            readStream = { stream -> EmbeddedAudioLyricsExtractor.read(stream) },
+        )
     }
 
     private fun readEmbeddedContainerCopyright(
@@ -327,54 +349,24 @@ internal class LocalAudioMetadataReader(private val context: Context) {
         tagEncoding: String,
     ): String? {
         if (directFile != null) return LocalContainerCopyrightReader.read(directFile, tagEncoding)
-        if (uri.scheme == "content") {
-            var seekableAttempted = false
-            val seekableResult = runCatching {
-                context.contentResolver.openFileDescriptor(uri, "r")?.use { pfd ->
-                    FileInputStream(pfd.fileDescriptor).use { fis ->
-                        val channel = fis.channel
-                        if (channel.size() > 0L) {
-                            seekableAttempted = true
-                            LocalContainerCopyrightReader.read(channel, tagEncoding)
-                        } else {
-                            null
-                        }
-                    }
-                }
-            }.getOrNull()
-            if (seekableAttempted) return seekableResult
-        }
-        return runCatching {
-            context.contentResolver.openInputStream(uri)?.use { stream ->
-                LocalContainerCopyrightReader.read(stream, tagEncoding)
-            }
-        }.getOrNull()
+        return readSeekableContentSliceOrStream(
+            uri = uri,
+            readSlice = { channel, slice ->
+                LocalContainerCopyrightReader.read(channel, slice.startOffset, slice.length, tagEncoding)
+            },
+            readStream = { stream -> LocalContainerCopyrightReader.read(stream, tagEncoding) },
+        )
     }
 
     private fun readWavTags(uri: Uri, directFile: File?, tagEncoding: String): WavTagMetadata? {
         if (directFile != null) return WavRiffTagReader.read(directFile, tagEncoding)
-        if (uri.scheme == "content") {
-            var seekableAttempted = false
-            val seekableResult = runCatching {
-                context.contentResolver.openFileDescriptor(uri, "r")?.use { pfd ->
-                    FileInputStream(pfd.fileDescriptor).use { fis ->
-                        val channel = fis.channel
-                        if (channel.size() > 0L) {
-                            seekableAttempted = true
-                            WavRiffTagReader.read(channel, tagEncoding)
-                        } else {
-                            null
-                        }
-                    }
-                }
-            }.getOrNull()
-            if (seekableAttempted) return seekableResult
-        }
-        return runCatching {
-            context.contentResolver.openInputStream(uri)?.use { stream ->
-                WavRiffTagReader.read(stream, tagEncoding)
-            }
-        }.getOrNull()
+        return readSeekableContentSliceOrStream(
+            uri = uri,
+            readSlice = { channel, slice ->
+                WavRiffTagReader.read(channel, slice.startOffset, slice.length, tagEncoding)
+            },
+            readStream = { stream -> WavRiffTagReader.read(stream, tagEncoding) },
+        )
     }
 
     private companion object {

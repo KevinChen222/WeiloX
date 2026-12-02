@@ -10,11 +10,12 @@ import com.amplayer.navidrome.core.model.ServerConfig
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.ServerKind
 import com.amplayer.navidrome.core.subsonic.CredentialCipher
+import com.amplayer.navidrome.core.subsonic.DuplicateServerUrlsException
 import com.amplayer.navidrome.core.subsonic.ServerBackupEntry
 import com.amplayer.navidrome.core.subsonic.ServerDraft
 import com.amplayer.navidrome.core.subsonic.ServerRepository
 import com.amplayer.navidrome.core.subsonic.SubsonicUrlNormalizer
-import com.amplayer.navidrome.core.subsonic.validateServerBackup
+import com.amplayer.navidrome.core.subsonic.normalizeAndValidateServerBackup
 import com.amplayer.navidrome.core.subsonic.dto.SubsonicMappers
 import com.amplayer.navidrome.core.subsonic.network.ServerEndpointResolver
 import com.amplayer.navidrome.core.subsonic.network.shareSubsonicRouteBudget
@@ -136,7 +137,12 @@ internal class DataStoreServerRepository(
                 SubsonicUrlNormalizer.normalizeBaseUrl(it, draft.allowInsecureHttp)
             }.toImmutableList()
             val urlsToPin = listOf(normalizedPrimary) + normalizedFallbacks
-            require(urlsToPin.distinct().size == urlsToPin.size) { "Server URLs must be distinct" }
+            val canonicalKeys = urlsToPin.map { url ->
+                SubsonicUrlNormalizer.canonicalEndpointKey(url, draft.allowInsecureHttp)
+            }
+            if (canonicalKeys.distinct().size != canonicalKeys.size) {
+                throw DuplicateServerUrlsException()
+            }
 
             val serverId = draft.id ?: ServerId(UUID.randomUUID().toString())
             val secretKey = credentialKey(serverId)
@@ -360,9 +366,9 @@ internal class DataStoreServerRepository(
     override suspend fun restoreBackupServers(entries: List<ServerBackupEntry>): Unit = withContext(Dispatchers.IO) {
         if (entries.isEmpty()) return@withContext
 
-        validateServerBackup(entries)
-        val imported = entries.associateBy { it.config.id }
-        val activeId = entries.single { it.config.isActive }.config.id
+        val normalizedEntries = normalizeAndValidateServerBackup(entries)
+        val imported = normalizedEntries.associateBy { it.config.id }
+        val activeId = normalizedEntries.single { it.config.isActive }.config.id
         val encryptedCredentials = imported.mapValues { (_, entry) ->
             entry.credential?.let(credentialCipher::encrypt)
         }
@@ -371,7 +377,7 @@ internal class DataStoreServerRepository(
         dataStore.edit { prefs ->
             val current = decodeServers(prefs[SERVERS_KEY], strict = true)
             replacesExistingServer = current.any { it.id in imported }
-            val merged = entries.map { it.config } + current.filterNot { it.id in imported }
+            val merged = normalizedEntries.map { it.config } + current.filterNot { it.id in imported }
             prefs[SERVERS_KEY] = encodeServers(merged.map { it.copy(isActive = it.id == activeId) })
             encryptedCredentials.forEach { (id, encrypted) ->
                 val key = credentialKey(id)

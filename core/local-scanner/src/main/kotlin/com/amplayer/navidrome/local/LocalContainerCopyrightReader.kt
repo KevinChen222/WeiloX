@@ -37,10 +37,20 @@ object LocalContainerCopyrightReader {
     }.getOrNull()
 
     fun read(channel: SeekableByteChannel, tagEncoding: String = "AUTO"): String? = runCatching {
+        read(channel, startOffset = 0L, length = channel.size(), tagEncoding = tagEncoding)
+    }.getOrNull()
+
+    fun read(
+        channel: SeekableByteChannel,
+        startOffset: Long,
+        length: Long,
+        tagEncoding: String = "AUTO",
+    ): String? = runCatching {
+        val slice = resolveLogicalFileSlice(startOffset, length, channel.size()) ?: return null
         val originalPos = channel.position()
         try {
-            channel.position(0L)
-            readSource(ChannelSource(channel), tagEncoding)
+            val bounded = BoundedSeekableByteChannel(channel, slice.startOffset, slice.length)
+            readSource(ChannelSource(bounded), tagEncoding)
         } finally {
             runCatching { channel.position(originalPos) }
         }

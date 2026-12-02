@@ -83,6 +83,72 @@ class RoomLyricsCacheRepositoryTest {
         assertTrue(record.payloadJson == "{}")
     }
 
+    @Test
+    fun `adjustUserOffsetMs accumulates deltas with clamping and overflow protection`() = runTest {
+        val dao = InMemoryLyricsCacheDao()
+        val repository = RoomLyricsCacheRepository(dao, clockMs = { 5_000L })
+
+        repository.saveCachedLyrics(
+            CachedLyricsRecord(
+                serverId = serverA,
+                songId = "song-1",
+                source = LyricsSource.OPEN_SUBSONIC_STRUCTURED,
+                userOffsetMs = 0L,
+                isSynced = true,
+                formatVersion = CachedLyricsRecord.CURRENT_FORMAT_VERSION,
+                payloadJson = """{"lines":[]}""",
+                cachedAtEpochMs = 1_000L,
+            ),
+        )
+
+        assertEquals(100L, repository.adjustUserOffsetMs(serverA, "song-1", 100L))
+        assertEquals(200L, repository.adjustUserOffsetMs(serverA, "song-1", 100L))
+        assertEquals(2_000L, repository.adjustUserOffsetMs(serverA, "song-1", 3_000L))
+        assertEquals(1_900L, repository.adjustUserOffsetMs(serverA, "song-1", -100L))
+        assertEquals(-2_000L, repository.adjustUserOffsetMs(serverA, "song-1", Long.MIN_VALUE))
+        assertEquals(-1_900L, repository.adjustUserOffsetMs(serverA, "song-1", 100L))
+        assertEquals(2_000L, repository.adjustUserOffsetMs(serverA, "song-1", Long.MAX_VALUE))
+
+        val stored = repository.getCachedLyrics(serverA, "song-1")
+        assertEquals(2_000L, stored?.userOffsetMs)
+        assertEquals(CachedLyricsRecord.CURRENT_FORMAT_VERSION, stored?.formatVersion)
+        assertEquals("""{"lines":[]}""", stored?.payloadJson)
+    }
+
+    @Test
+    fun `adjustUserOffsetMs and updateUserOffsetMs handle missing rows with placeholder semantics`() = runTest {
+        val dao = InMemoryLyricsCacheDao()
+        val repository = RoomLyricsCacheRepository(dao, clockMs = { 9_000L })
+
+        // Reset or zero delta on a missing row must not insert an empty placeholder row.
+        repository.updateUserOffsetMs(serverA, "song-missing", 0L)
+        assertNull(repository.getCachedLyrics(serverA, "song-missing"))
+        assertEquals(0L, repository.adjustUserOffsetMs(serverA, "song-missing", 0L))
+        assertNull(repository.getCachedLyrics(serverA, "song-missing"))
+
+        // Non-zero adjustment on a missing row creates a formatVersion=0 placeholder.
+        assertEquals(100L, repository.adjustUserOffsetMs(serverA, "song-missing", 100L))
+        val placeholder = repository.getCachedLyrics(serverA, "song-missing")
+        assertEquals(100L, placeholder?.userOffsetMs)
+        assertEquals(0, placeholder?.formatVersion)
+        assertEquals("", placeholder?.payloadJson)
+        assertEquals(LyricsSource.LOCAL_CACHE, placeholder?.source)
+        assertEquals(9_000L, placeholder?.cachedAtEpochMs)
+        assertNull(repository.getCachedLyrics(serverB, "song-missing"))
+
+        // Subsequent adjustments and resets mutate the existing placeholder row cleanly.
+        assertEquals(200L, repository.adjustUserOffsetMs(serverA, "song-missing", 100L))
+        repository.updateUserOffsetMs(serverA, "song-missing", 0L)
+        assertEquals(0L, repository.getCachedLyrics(serverA, "song-missing")?.userOffsetMs)
+
+        // Direct non-zero update on a missing row also creates a formatVersion=0 placeholder.
+        repository.updateUserOffsetMs(serverB, "song-missing", -300L)
+        val serverBPlaceholder = repository.getCachedLyrics(serverB, "song-missing")
+        assertEquals(-300L, serverBPlaceholder?.userOffsetMs)
+        assertEquals(0, serverBPlaceholder?.formatVersion)
+        assertEquals("", serverBPlaceholder?.payloadJson)
+    }
+
     private class InMemoryLyricsCacheDao : LyricsCacheDao {
         private val store = MutableStateFlow<Map<Pair<String, String>, SongLyricsCacheEntity>>(emptyMap())
 

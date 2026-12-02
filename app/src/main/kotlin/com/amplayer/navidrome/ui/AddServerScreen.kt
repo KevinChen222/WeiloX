@@ -55,7 +55,6 @@ import com.amplayer.navidrome.core.model.AuthMode
 import com.amplayer.navidrome.core.model.ServerConfig
 import com.amplayer.navidrome.core.subsonic.ServerDraft
 import com.amplayer.navidrome.core.subsonic.SubsonicUrlNormalizer
-import java.net.URI
 
 @Composable
 internal fun AddServerScreen(
@@ -309,10 +308,7 @@ internal fun AddServerScreen(
     }
 }
 
-private fun httpsAuthority(url: String): String? = runCatching {
-    val uri = URI(SubsonicUrlNormalizer.normalizeBaseUrl(url))
-    uri.authority.takeIf { uri.scheme == "https" }
-}.getOrNull()
+private fun httpsAuthority(url: String): String? = SubsonicUrlNormalizer.httpsAuthorityOrNull(url)
 
 @Composable
 private fun FolderOption(name: String, selected: Boolean, enabled: Boolean, tag: String, onSelect: () -> Unit) {

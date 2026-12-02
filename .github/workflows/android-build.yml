@@ -65,23 +65,7 @@ jobs:
 
       - name: Run all-module JVM unit tests
         if: ${{ inputs.run_unit_tests }}
-        run: |
-          ./gradlew \
-            :core:model:test \
-            :core:jelly:testDebugUnitTest \
-            :core:subsonic:testDebugUnitTest \
-            :core:database:testDebugUnitTest \
-            :core:playback:testDebugUnitTest \
-            :core:liquidglass:testDebugUnitTest \
-            :core:liquidmenu:testDebugUnitTest \
-            :core:designsystem-am:testDebugUnitTest \
-            :core:miniplayer:testDebugUnitTest \
-            :core:contextmenu:testDebugUnitTest \
-            :core:local-scanner:testDebugUnitTest \
-            :core:lyrics:testDebugUnitTest \
-            :core:lyrics-ui:testDebugUnitTest \
-            :app:testDebugUnitTest \
-            --no-daemon --stacktrace
+        run: ./gradlew verifyJvm --no-daemon --stacktrace
 
       - name: Build Debug APKs
         if: ${{ inputs.build_variant == 'debug' || inputs.build_variant == 'both' }}

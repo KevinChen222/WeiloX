@@ -6,6 +6,8 @@ import androidx.paging.PagingState
 import androidx.paging.RemoteMediator
 import androidx.room.withTransaction
 import com.amplayer.navidrome.core.database.AmPlayerDatabase
+import com.amplayer.navidrome.core.database.dao.AlbumDao
+import com.amplayer.navidrome.core.database.dao.RemoteKeyDao
 import com.amplayer.navidrome.core.database.entity.AlbumWithRelations
 import com.amplayer.navidrome.core.database.entity.RemoteKeyEntity
 import com.amplayer.navidrome.core.database.mapper.toArtistCrossRefs
@@ -14,6 +16,10 @@ import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.subsonic.SubsonicApiClient
 import com.amplayer.navidrome.core.subsonic.model.AlbumListType
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 /**
  * Paging 3 [RemoteMediator] that populates the local Room `albums` table for online servers when
@@ -24,22 +30,44 @@ import kotlinx.coroutines.CancellationException
  * release-year SQL query to order the catalog consistently with offline & local libraries.
  */
 @OptIn(ExperimentalPagingApi::class)
-class AlbumReleaseYearRemoteMediator(
+class AlbumReleaseYearRemoteMediator internal constructor(
     private val serverId: ServerId,
     private val musicFolderId: String?,
-    private val database: AmPlayerDatabase,
+    private val albumDao: AlbumDao,
+    private val remoteKeyDao: RemoteKeyDao,
+    private val runInTransaction: suspend (suspend () -> Unit) -> Unit,
     private val apiClient: SubsonicApiClient,
     private val pageSize: Int = DEFAULT_SYNC_PAGE_SIZE,
     private val cacheTimeoutMs: Long = AlbumRemoteMediator.DEFAULT_CACHE_TIMEOUT_MS,
     private val clockMs: () -> Long = System::currentTimeMillis,
 ) : RemoteMediator<Int, AlbumWithRelations>() {
 
+    constructor(
+        serverId: ServerId,
+        musicFolderId: String?,
+        database: AmPlayerDatabase,
+        apiClient: SubsonicApiClient,
+        pageSize: Int = DEFAULT_SYNC_PAGE_SIZE,
+        cacheTimeoutMs: Long = AlbumRemoteMediator.DEFAULT_CACHE_TIMEOUT_MS,
+        clockMs: () -> Long = System::currentTimeMillis,
+    ) : this(
+        serverId = serverId,
+        musicFolderId = musicFolderId,
+        albumDao = database.albumDao(),
+        remoteKeyDao = database.remoteKeyDao(),
+        runInTransaction = { block -> database.withTransaction { block() } },
+        apiClient = apiClient,
+        pageSize = pageSize,
+        cacheTimeoutMs = cacheTimeoutMs,
+        clockMs = clockMs,
+    )
+
     private val filterKey: String = AlbumRemoteMediator.buildFilterKey(
         genre = null,
         musicFolderId = musicFolderId,
     )
-    private val albumDao = database.albumDao()
-    private val remoteKeyDao = database.remoteKeyDao()
+    private val ttlMode: PagingTtlMode = PagingTtlMode.SLIDING_ACTIVITY
+    private val loadLock = Mutex()
 
     override suspend fun initialize(): InitializeAction {
         val remoteKey = remoteKeyDao.getKey(
@@ -48,8 +76,13 @@ class AlbumReleaseYearRemoteMediator(
             filterKey = filterKey,
         ) ?: return InitializeAction.LAUNCH_INITIAL_REFRESH
 
-        val ageMs = clockMs() - remoteKey.lastUpdatedEpochMs
-        return if (ageMs in 0 until cacheTimeoutMs) {
+        return if (
+            isRemoteKeyFresh(
+                lastUpdatedEpochMs = remoteKey.lastUpdatedEpochMs,
+                nowMs = clockMs(),
+                cacheTimeoutMs = cacheTimeoutMs,
+            )
+        ) {
             InitializeAction.SKIP_INITIAL_REFRESH
         } else {
             InitializeAction.LAUNCH_INITIAL_REFRESH
@@ -59,7 +92,10 @@ class AlbumReleaseYearRemoteMediator(
     override suspend fun load(
         loadType: LoadType,
         state: PagingState<Int, AlbumWithRelations>,
-    ): MediatorResult {
+    ): MediatorResult = loadLock.withLock { loadPage(loadType) }
+
+    private suspend fun loadPage(loadType: LoadType): MediatorResult {
+        var existingTimestampMs: Long? = null
         val offset = when (loadType) {
             LoadType.REFRESH -> 0
             LoadType.PREPEND -> return MediatorResult.Success(endOfPaginationReached = true)
@@ -75,6 +111,7 @@ class AlbumReleaseYearRemoteMediator(
                 if (remoteKey.endOfPaginationReached || remoteKey.nextOffset == null) {
                     return MediatorResult.Success(endOfPaginationReached = true)
                 }
+                existingTimestampMs = remoteKey.lastUpdatedEpochMs
                 remoteKey.nextOffset
             }
         }
@@ -88,6 +125,11 @@ class AlbumReleaseYearRemoteMediator(
                 offset = offset,
                 musicFolderId = musicFolderId,
             )
+
+            currentCoroutineContext().ensureActive()
+            check(remoteAlbums.all { it.serverId == serverId }) {
+                "Album page belongs to a different server"
+            }
 
             val uniqueAlbums = remoteAlbums.distinctBy { it.id }
             val endOfPaginationReached = remoteAlbums.size < requestedSize
@@ -104,7 +146,7 @@ class AlbumReleaseYearRemoteMediator(
             val albumEntities = normalizedAlbums.map { it.toEntity() }
             val artistRefs = normalizedAlbums.flatMap { it.toArtistCrossRefs() }
 
-            database.withTransaction {
+            runInTransaction {
                 if (albumEntities.isNotEmpty()) {
                     albumDao.upsertAlbumsWithRefs(
                         serverId = serverId.value,
@@ -120,7 +162,11 @@ class AlbumReleaseYearRemoteMediator(
                         listType = RELEASE_YEAR_SYNC_KEY,
                         filterKey = filterKey,
                         nextOffset = nextOffset,
-                        lastUpdatedEpochMs = clockMs(),
+                        lastUpdatedEpochMs = ttlMode.resolveTimestampMs(
+                            loadType = loadType,
+                            existingTimestampMs = existingTimestampMs,
+                            clockMs = clockMs,
+                        ),
                         endOfPaginationReached = endOfPaginationReached,
                     ),
                 )

@@ -1,9 +1,14 @@
 package com.amplayer.navidrome.local
 
+import com.amplayer.navidrome.core.mediacontainer.IsoContainerWalker
+import java.io.EOFException
 import java.nio.ByteBuffer
+import java.nio.channels.FileChannel
+import java.nio.file.Files
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -153,6 +158,195 @@ class LocalIsoAudioTrackReaderTest {
         assertEquals(1411, merged.bitRateKbps)
     }
 
+    @Test
+    fun multiTrackMp4PrefersDolbyAtmosOverStereoFallback() {
+        val stereoAac = track(
+            id = 1,
+            type = "mp4a",
+            config = box("esds", buildEsdsAacLc44100Stereo(avgBitrate = 256_000)),
+            sampleSizes = intArrayOf(743, 743),
+            times = intArrayOf(2, 1024),
+            rate = 44_100,
+        )
+        val atmosEc3 = track(
+            id = 2,
+            type = "ec-3",
+            config = box("dec3", dec3(peakKbps = 768, joc = true)),
+            sampleSizes = intArrayOf(3072, 3072),
+            times = intArrayOf(2, 1536),
+            rate = 48_000,
+        )
+        val file = mp4(stereoAac, atmosEc3, dataSize = 10_000)
+
+        val summary = readIso(file)
+        assertNotNull(summary)
+        summary!!
+        assertEquals("audio/eac3-joc", summary.mimeType)
+        assertTrue(summary.isDolbyAtmos)
+        assertEquals(768, summary.bitRateKbps)
+        assertEquals(48_000, summary.sampleRateHz)
+        assertEquals(6, summary.channelCount)
+    }
+
+    @Test
+    fun fileChannelNonZeroStartOffsetReadsSliceWithoutMutatingChannelPosition() {
+        val cookie = ByteBuffer.allocate(28).apply {
+            put(9, 24)
+            put(13, 2)
+            putInt(24, 96_000)
+        }.array()
+        val file = mp4(
+            track(
+                id = 1,
+                type = "alac",
+                config = box("alac", cookie),
+                sampleSizes = intArrayOf(12_000, 12_000),
+                times = intArrayOf(2, 4096),
+                rate = 96_000,
+            ),
+            dataSize = 30_000,
+        )
+        val prefix = ByteArray(19) { 0x11 }
+        val suffix = ByteArray(13) { 0x22 }
+        val temp = Files.createTempFile("local-iso-slice", ".m4a")
+        try {
+            Files.write(temp, prefix + file + suffix)
+            FileChannel.open(temp).use { channel ->
+                channel.position(7L)
+                val summary = LocalIsoAudioTrackReader.read(
+                    channel = channel,
+                    start = prefix.size.toLong(),
+                    length = file.size.toLong(),
+                )
+                assertEquals(7L, channel.position())
+                assertNotNull(summary)
+                assertEquals("audio/alac", summary!!.mimeType)
+                assertEquals(24, summary.bitDepth)
+                assertEquals(96_000, summary.sampleRateHz)
+                assertEquals(2250, summary.bitRateKbps)
+            }
+        } finally {
+            Files.deleteIfExists(temp)
+        }
+    }
+
+    @Test
+    fun truncatedStreamReturnsNull() {
+        val file = mp4(
+            track(
+                id = 1,
+                type = "ec-3",
+                config = box("dec3", dec3(peakKbps = 768, joc = true)),
+                sampleSizes = intArrayOf(3072, 3072),
+                times = intArrayOf(2, 1536),
+                rate = 48_000,
+            ),
+            dataSize = 10_000,
+        )
+        assertNull(
+            LocalIsoAudioTrackReader.read(file.size.toLong()) { _, target ->
+                target.put(0)
+            },
+        )
+        assertNull(
+            LocalIsoAudioTrackReader.read(file.size.toLong()) { _, _ ->
+                throw EOFException("truncated")
+            },
+        )
+        val temp = Files.createTempFile("local-iso-truncated", ".m4a")
+        try {
+            Files.write(temp, file.copyOf(file.size / 2))
+            FileChannel.open(temp).use { channel ->
+                assertNull(LocalIsoAudioTrackReader.read(channel, 0L, file.size.toLong()))
+            }
+        } finally {
+            Files.deleteIfExists(temp)
+        }
+    }
+
+    @Test
+    fun sixtyFourBitExtendedBoxesExtractAudioTrack() {
+        val atmosTrack = track(
+            id = 1,
+            type = "ec-3",
+            config = box("dec3", dec3(peakKbps = 768, joc = true)),
+            sampleSizes = intArrayOf(3072, 3072),
+            times = intArrayOf(2, 1536),
+            rate = 48_000,
+        )
+        val file = box("ftyp", ByteArray(4)) +
+            box64("mdat", ByteArray(10_000)) +
+            box64("moov", atmosTrack)
+
+        val summary = readIso(file)
+        assertNotNull(summary)
+        assertEquals("audio/eac3-joc", summary!!.mimeType)
+        assertTrue(summary.isDolbyAtmos)
+        assertEquals(768, summary.bitRateKbps)
+    }
+
+    @Test
+    fun fragmentedMp4WithMoofUsesCodecFallbackBitrateInsteadOfIncompleteSampleTable() {
+        val aacTrack = track(
+            id = 1,
+            type = "mp4a",
+            config = box("esds", buildEsdsAacLc44100Stereo(avgBitrate = 256_000)),
+            sampleSizes = intArrayOf(100, 100), // Would measure ~34 kbps if treated as complete
+            times = intArrayOf(2, 1024),
+            rate = 44_100,
+        )
+        val fragmentedAac = box("ftyp", ByteArray(4)) +
+            box("moov", aacTrack) +
+            box("moof", ByteArray(16)) +
+            box("mdat", ByteArray(10_000))
+
+        val aacSummary = readIso(fragmentedAac)
+        assertNotNull(aacSummary)
+        assertEquals("audio/mp4a-latm", aacSummary!!.mimeType)
+        assertEquals(256, aacSummary.bitRateKbps)
+        assertEquals(44_100, aacSummary.sampleRateHz)
+        assertEquals(2, aacSummary.channelCount)
+
+        val ec3Track = track(
+            id = 1,
+            type = "ec-3",
+            config = box("dec3", dec3(peakKbps = 768, joc = true)),
+            sampleSizes = intArrayOf(3072, 3072),
+            times = intArrayOf(2, 1536),
+            rate = 48_000,
+        )
+        val fragmentedEc3 = box("ftyp", ByteArray(4)) +
+            box("moov", ec3Track) +
+            box("moof", ByteArray(16)) +
+            box("mdat", ByteArray(10_000))
+
+        val ec3Summary = readIso(fragmentedEc3)
+        assertNotNull(ec3Summary)
+        assertEquals("audio/eac3-joc", ec3Summary!!.mimeType)
+        assertTrue(ec3Summary.isDolbyAtmos)
+        assertNull(ec3Summary.averageBitrateBps)
+    }
+
+    @Test
+    fun oversizedMoovIsSafelyRejectedWithoutReadingPayload() {
+        val ftyp = box("ftyp", ByteArray(0))
+        val oversizedPayload = IsoContainerWalker.MAX_MOOV_BYTES + 1L
+        val moovHeader = boxHeader64("moov", 16L + oversizedPayload)
+        val total = ftyp.size.toLong() + 16L + oversizedPayload
+
+        val summary = LocalIsoAudioTrackReader.read(total) { offset, target ->
+            val count = target.remaining()
+            assertTrue("Should not read oversized moov payload", count <= 8)
+            when (offset) {
+                0L -> target.put(ftyp, 0, count)
+                8L -> target.put(moovHeader, 0, count)
+                16L -> target.put(moovHeader, 8, count)
+                else -> throw AssertionError("Unexpected read offset=$offset")
+            }
+        }
+        assertNull(summary)
+    }
+
     private fun readIso(bytes: ByteArray): LocalIsoAudioTrackSummary? =
         LocalIsoAudioTrackReader.read(bytes.size.toLong()) { offset, target ->
             target.put(bytes, offset.toInt(), target.remaining())
@@ -226,6 +420,12 @@ class LocalIsoAudioTrackReaderTest {
 
     private fun box(type: String, payload: ByteArray): ByteArray =
         ints(payload.size + 8) + type.toByteArray() + payload
+
+    private fun boxHeader64(type: String, size64: Long): ByteArray =
+        ByteBuffer.allocate(16).putInt(1).put(type.toByteArray()).putLong(size64).array()
+
+    private fun box64(type: String, payload: ByteArray): ByteArray =
+        boxHeader64(type, payload.size.toLong() + 16L) + payload
 
     private fun bits(write: BitWriter.() -> Unit): ByteArray = BitWriter().apply(write).bytes()
 

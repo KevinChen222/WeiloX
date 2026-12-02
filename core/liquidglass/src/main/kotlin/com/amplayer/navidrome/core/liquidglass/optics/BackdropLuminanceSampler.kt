@@ -890,6 +890,116 @@ private suspend fun captureSettledBackdropSample(
 }
 
 /**
+ * Tracks exclusive occupancy of a reusable `PixelCopy` destination bitmap across cancellable
+ * coroutines, asynchronous `PixelCopy` callbacks, and `release()` lifecycle teardown.
+ *
+ * - An in-flight bitmap lease is never handed to another request and never recycled while in-flight.
+ * - If a new sample starts while a prior request is still in-flight (e.g. after coroutine
+ *   cancellation), a fresh bitmap is allocated and the superseded bitmap is recycled once its late
+ *   callback finishes.
+ * - `release()` recycles any idle pooled bitmap immediately and defers recycling in-flight leases
+ *   until their callbacks (or synchronous submission failures) complete.
+ */
+internal class PixelCopyBitmapLeasePool<B : Any>(
+    private val createBitmap: () -> B,
+    private val isRecycled: (B) -> Boolean,
+    private val recycleBitmap: (B) -> Unit,
+    private val onAllDrainedAfterRelease: () -> Unit = {},
+) {
+    internal class Lease<B : Any> internal constructor(
+        val bitmap: B,
+        private val pool: PixelCopyBitmapLeasePool<B>,
+    ) {
+        private var finished = false
+
+        internal fun markFinishedLocked(): Boolean {
+            if (finished) return false
+            finished = true
+            return true
+        }
+
+        fun complete() {
+            pool.completeLease(this)
+        }
+    }
+
+    private val lock = Any()
+    private var released = false
+    private var idleBitmap: B? = null
+    private val activeLeases = LinkedHashSet<Lease<B>>()
+
+    fun acquire(): Lease<B>? = synchronized(lock) {
+        if (released) return null
+        val candidate = idleBitmap?.also { idleBitmap = null }?.takeUnless(isRecycled)
+            ?: createBitmap()
+        val lease = Lease(candidate, this)
+        activeLeases.add(lease)
+        lease
+    }
+
+    fun <R> withBitmapIfValid(lease: Lease<B>, block: (B) -> R): R? = synchronized(lock) {
+        if (released || !activeLeases.contains(lease) || isRecycled(lease.bitmap)) {
+            return null
+        }
+        block(lease.bitmap)
+    }
+
+    private fun completeLease(lease: Lease<B>) {
+        var bitmapToRecycle: B? = null
+        var notifyDrained = false
+        synchronized(lock) {
+            if (!lease.markFinishedLocked()) return
+            activeLeases.remove(lease)
+            val bmp = lease.bitmap
+            if (!isRecycled(bmp)) {
+                if (released || idleBitmap != null || activeLeases.isNotEmpty()) {
+                    bitmapToRecycle = bmp
+                } else {
+                    idleBitmap = bmp
+                }
+            }
+            if (released && activeLeases.isEmpty()) {
+                notifyDrained = true
+            }
+        }
+        bitmapToRecycle?.let { bmp ->
+            if (!isRecycled(bmp)) {
+                recycleBitmap(bmp)
+            }
+        }
+        if (notifyDrained) {
+            onAllDrainedAfterRelease()
+        }
+    }
+
+    fun release() {
+        var bitmapToRecycle: B? = null
+        var notifyDrained = false
+        synchronized(lock) {
+            if (released) return
+            released = true
+            bitmapToRecycle = idleBitmap
+            idleBitmap = null
+            if (activeLeases.isEmpty()) {
+                notifyDrained = true
+            }
+        }
+        bitmapToRecycle?.let { bmp ->
+            if (!isRecycled(bmp)) {
+                recycleBitmap(bmp)
+            }
+        }
+        if (notifyDrained) {
+            onAllDrainedAfterRelease()
+        }
+    }
+
+    internal fun activeLeaseCount(): Int = synchronized(lock) { activeLeases.size }
+
+    internal fun hasIdleBitmap(): Boolean = synchronized(lock) { idleBitmap != null }
+}
+
+/**
  * Pre-allocated reusable `PixelCopy` bitmap & background `HandlerThread` so fallback sampling
  * never allocates per frame and never blocks the 120Hz UI thread.
  */
@@ -897,16 +1007,21 @@ private class PixelCopyProbeResources(
     private val width: Int,
     private val height: Int,
 ) {
-    private val lock = Any()
+    private val threadLock = Any()
     private var released = false
     private var thread: HandlerThread? = null
     private var handler: Handler? = null
-    private var bitmap: Bitmap? = null
-    private val pixelBuffer = IntArray(width * height)
 
-    private fun ensureInitialized(): Pair<Handler, Bitmap>? = synchronized(lock) {
+    private val bitmapPool = PixelCopyBitmapLeasePool(
+        createBitmap = { Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888) },
+        isRecycled = { it.isRecycled },
+        recycleBitmap = { it.recycle() },
+        onAllDrainedAfterRelease = ::quitHandlerThreadSafely,
+    )
+
+    private fun ensureHandler(): Handler? = synchronized(threadLock) {
         if (released) return null
-        val h = handler ?: HandlerThread(
+        handler ?: HandlerThread(
             "am-dock-luma",
             Process.THREAD_PRIORITY_BACKGROUND,
         ).let { ht ->
@@ -914,9 +1029,14 @@ private class PixelCopyProbeResources(
             thread = ht
             Handler(ht.looper).also { handler = it }
         }
-        val bmp = bitmap?.takeUnless { it.isRecycled }
-            ?: Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888).also { bitmap = it }
-        h to bmp
+    }
+
+    private fun quitHandlerThreadSafely() {
+        synchronized(threadLock) {
+            thread?.quitSafely()
+            thread = null
+            handler = null
+        }
     }
 
     suspend fun sampleWindowRect(
@@ -924,45 +1044,54 @@ private class PixelCopyProbeResources(
         srcRect: AndroidRect,
         config: BackdropLuminanceConfig,
     ): BackdropLuminanceSample? {
-        val (bgHandler, destBitmap) = ensureInitialized() ?: return null
-        val copyResult = suspendCancellableCoroutine<Int> { cont ->
+        val bgHandler = ensureHandler() ?: return null
+        val lease = bitmapPool.acquire() ?: return null
+        val copiedPixels = suspendCancellableCoroutine<IntArray?> { cont ->
             val started = runCatching {
                 PixelCopy.request(
                     window,
                     srcRect,
-                    destBitmap,
+                    lease.bitmap,
                     { resultCode ->
+                        val pixels = try {
+                            if (resultCode == PixelCopy.SUCCESS && cont.isActive) {
+                                bitmapPool.withBitmapIfValid(lease) { bmp ->
+                                    IntArray(width * height).also { buf ->
+                                        bmp.getPixels(buf, 0, width, 0, 0, width, height)
+                                    }
+                                }
+                            } else {
+                                null
+                            }
+                        } finally {
+                            lease.complete()
+                        }
                         if (cont.isActive) {
-                            cont.resume(resultCode)
+                            cont.resume(pixels)
                         }
                     },
                     bgHandler,
                 )
             }
-            if (started.isFailure && cont.isActive) {
-                cont.resume(PixelCopy.ERROR_UNKNOWN)
+            if (started.isFailure) {
+                lease.complete()
+                if (cont.isActive) {
+                    cont.resume(null)
+                }
             }
         }
-        if (copyResult != PixelCopy.SUCCESS) return null
+        val pixels = copiedPixels ?: return null
         return withContext(Dispatchers.Default) {
-            synchronized(lock) {
-                if (released || destBitmap.isRecycled) return@withContext null
-                destBitmap.getPixels(pixelBuffer, 0, width, 0, 0, width, height)
-            }
-            analyzeBackdropPixels(pixelBuffer, config)
+            analyzeBackdropPixels(pixels, config)
         }
     }
 
     fun release() {
-        synchronized(lock) {
+        synchronized(threadLock) {
             if (released) return
             released = true
-            bitmap?.let { if (!it.isRecycled) it.recycle() }
-            bitmap = null
-            thread?.quitSafely()
-            thread = null
-            handler = null
         }
+        bitmapPool.release()
     }
 }
 

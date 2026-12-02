@@ -12,3 +12,20 @@ plugins {
     alias(libs.plugins.aboutlibraries) apply false
     alias(libs.plugins.androidx.baselineprofile) apply false
 }
+
+val verifyJvm = tasks.register("verifyJvm") {
+    group = "verification"
+    description = "Runs JVM unit tests across all Android application/library and pure JVM modules."
+}
+
+subprojects {
+    pluginManager.withPlugin("com.android.application") {
+        verifyJvm.configure { dependsOn("${this@subprojects.path}:testDebugUnitTest") }
+    }
+    pluginManager.withPlugin("com.android.library") {
+        verifyJvm.configure { dependsOn("${this@subprojects.path}:testDebugUnitTest") }
+    }
+    pluginManager.withPlugin("org.jetbrains.kotlin.jvm") {
+        verifyJvm.configure { dependsOn("${this@subprojects.path}:test") }
+    }
+}

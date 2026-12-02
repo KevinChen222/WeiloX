@@ -7,6 +7,7 @@ plugins {
     id("amplayer.android.hilt")
     alias(libs.plugins.kotlin.serialization)
     alias(libs.plugins.aboutlibraries)
+    alias(libs.plugins.androidx.baselineprofile)
 }
 
 val releaseKeystoreProperties = Properties().apply {
@@ -39,8 +40,8 @@ android {
 
     defaultConfig {
         applicationId = "com.amplayer.navidrome"
-        versionCode = 24
-        versionName = "1.23"
+        versionCode = 28
+        versionName = "1.27"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -89,9 +90,25 @@ android {
         }
     }
 
+    // Synthetic release-derived variants created by `androidx.baselineprofile`
+    // (`benchmarkRelease`, `nonMinifiedRelease`) share Release no-op debug stubs.
+    sourceSets.matching {
+        it.name == "benchmarkRelease" || it.name == "nonMinifiedRelease"
+    }.configureEach {
+        kotlin.srcDir("src/release/kotlin")
+    }
+
+    // Separate `com.android.test` benchmark/profile runs require a single target APK per install;
+    // keep per-ABI splits enabled for all standard Debug/Release builds.
+    val isBenchmarkOrProfileTask = gradle.startParameter.taskNames.any { task ->
+        task.contains("benchmark", ignoreCase = true) ||
+            task.contains("BaselineProfile", ignoreCase = true) ||
+            task.contains("NonMinified", ignoreCase = true)
+    } || project.findProperty("disableAbiSplits")?.toString()?.toBoolean() == true
+
     splits {
         abi {
-            isEnable = true
+            isEnable = !isBenchmarkOrProfileTask
             reset()
             include("arm64-v8a", "x86_64")
             isUniversalApk = false
@@ -116,6 +133,10 @@ aboutLibraries {
     }
 }
 
+baselineProfile {
+    automaticGenerationDuringBuild = false
+}
+
 dependencies {
     implementation(project(":core:model"))
     implementation(project(":core:subsonic"))
@@ -134,6 +155,7 @@ dependencies {
     implementation(libs.androidx.lifecycle.runtime.compose)
     implementation(libs.androidx.lifecycle.viewmodel.compose)
     implementation(libs.androidx.profileinstaller)
+    baselineProfile(project(":benchmark"))
     implementation(libs.androidx.glance.appwidget)
     implementation(libs.androidx.glance.material3)
     implementation(libs.androidx.compose.ui)

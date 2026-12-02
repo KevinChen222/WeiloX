@@ -6,6 +6,8 @@ import androidx.paging.PagingState
 import androidx.paging.RemoteMediator
 import androidx.room.withTransaction
 import com.amplayer.navidrome.core.database.AmPlayerDatabase
+import com.amplayer.navidrome.core.database.dao.AlbumDao
+import com.amplayer.navidrome.core.database.dao.RemoteKeyDao
 import com.amplayer.navidrome.core.database.entity.AlbumListEntryEntity
 import com.amplayer.navidrome.core.database.entity.AlbumWithRelations
 import com.amplayer.navidrome.core.database.entity.RemoteKeyEntity
@@ -25,21 +27,46 @@ import kotlinx.coroutines.sync.withLock
  * into Room inside a single database transaction while the UI observes Room exclusively.
  */
 @OptIn(ExperimentalPagingApi::class)
-class AlbumRemoteMediator(
+class AlbumRemoteMediator internal constructor(
     private val serverId: ServerId,
     private val listType: AlbumListType,
     private val genre: String?,
     private val musicFolderId: String?,
-    private val database: AmPlayerDatabase,
+    private val albumDao: AlbumDao,
+    private val remoteKeyDao: RemoteKeyDao,
+    private val runInTransaction: suspend (suspend () -> Unit) -> Unit,
     private val apiClient: SubsonicApiClient,
     private val pageSize: Int = DEFAULT_PAGE_SIZE,
     private val cacheTimeoutMs: Long = DEFAULT_CACHE_TIMEOUT_MS,
     private val clockMs: () -> Long = System::currentTimeMillis,
 ) : RemoteMediator<Int, AlbumWithRelations>() {
 
+    constructor(
+        serverId: ServerId,
+        listType: AlbumListType,
+        genre: String?,
+        musicFolderId: String?,
+        database: AmPlayerDatabase,
+        apiClient: SubsonicApiClient,
+        pageSize: Int = DEFAULT_PAGE_SIZE,
+        cacheTimeoutMs: Long = DEFAULT_CACHE_TIMEOUT_MS,
+        clockMs: () -> Long = System::currentTimeMillis,
+    ) : this(
+        serverId = serverId,
+        listType = listType,
+        genre = genre,
+        musicFolderId = musicFolderId,
+        albumDao = database.albumDao(),
+        remoteKeyDao = database.remoteKeyDao(),
+        runInTransaction = { block -> database.withTransaction { block() } },
+        apiClient = apiClient,
+        pageSize = pageSize,
+        cacheTimeoutMs = cacheTimeoutMs,
+        clockMs = clockMs,
+    )
+
     private val filterKey: String = buildFilterKey(genre = genre, musicFolderId = musicFolderId)
-    private val albumDao = database.albumDao()
-    private val remoteKeyDao = database.remoteKeyDao()
+    private val ttlMode: PagingTtlMode = listType.pagingTtlMode()
     private val loadLock = Mutex()
 
     override suspend fun initialize(): InitializeAction = if (freshKey() == null) {
@@ -50,7 +77,13 @@ class AlbumRemoteMediator(
 
     private suspend fun freshKey(): RemoteKeyEntity? =
         remoteKeyDao.getKey(serverId.value, listType.name, filterKey)
-            ?.takeIf { clockMs() - it.lastUpdatedEpochMs in 0 until cacheTimeoutMs }
+            ?.takeIf {
+                isRemoteKeyFresh(
+                    lastUpdatedEpochMs = it.lastUpdatedEpochMs,
+                    nowMs = clockMs(),
+                    cacheTimeoutMs = cacheTimeoutMs,
+                )
+            }
 
     internal suspend fun refreshFirstPageIfStale() {
         val result = loadLock.withLock { loadPage(LoadType.REFRESH, reuseFreshHead = true) }
@@ -84,7 +117,7 @@ class AlbumRemoteMediator(
         if (loadType == LoadType.REFRESH && reuseFreshHead) {
             freshKey()?.let { return MediatorResult.Success(it.endOfPaginationReached) }
         }
-        var headRefreshTimeMs: Long? = null
+        var existingTimestampMs: Long? = null
         val offset = when (loadType) {
             LoadType.REFRESH -> 0
             LoadType.PREPEND -> return MediatorResult.Success(endOfPaginationReached = true)
@@ -100,7 +133,7 @@ class AlbumRemoteMediator(
                 if (remoteKey.endOfPaginationReached || remoteKey.nextOffset == null) {
                     return MediatorResult.Success(endOfPaginationReached = true)
                 }
-                if (listType == AlbumListType.NEWEST) headRefreshTimeMs = remoteKey.lastUpdatedEpochMs
+                existingTimestampMs = remoteKey.lastUpdatedEpochMs
                 remoteKey.nextOffset
             }
         }
@@ -142,7 +175,7 @@ class AlbumRemoteMediator(
                 )
             }
 
-            database.withTransaction {
+            runInTransaction {
                 if (loadType == LoadType.REFRESH) {
                     remoteKeyDao.deleteKey(
                         serverId = serverId.value,
@@ -172,7 +205,11 @@ class AlbumRemoteMediator(
                         listType = listType.name,
                         filterKey = filterKey,
                         nextOffset = nextOffset,
-                        lastUpdatedEpochMs = headRefreshTimeMs ?: clockMs(),
+                        lastUpdatedEpochMs = ttlMode.resolveTimestampMs(
+                            loadType = loadType,
+                            existingTimestampMs = existingTimestampMs,
+                            clockMs = clockMs,
+                        ),
                         endOfPaginationReached = endOfPaginationReached,
                     ),
                 )
@@ -193,4 +230,54 @@ class AlbumRemoteMediator(
         fun buildFilterKey(genre: String?, musicFolderId: String?): String =
             "genre=${genre.orEmpty()}|folder=${musicFolderId.orEmpty()}"
     }
+}
+
+internal enum class PagingTtlMode {
+    /**
+     * Dynamic head-freshness TTL: `APPEND` preserves the `lastUpdatedEpochMs` recorded by the
+     * head `REFRESH` so deep scrolling does not postpone refreshing offset 0 beyond the TTL.
+     */
+    HEAD_REFRESH,
+
+    /**
+     * Sliding activity TTL: `APPEND` updates `lastUpdatedEpochMs` to the current clock so deep
+     * browsing past the TTL preserves `nextOffset` when returning to the screen.
+     */
+    SLIDING_ACTIVITY,
+    ;
+
+    fun resolveTimestampMs(
+        loadType: LoadType,
+        existingTimestampMs: Long?,
+        clockMs: () -> Long,
+    ): Long = when (this) {
+        HEAD_REFRESH -> if (loadType == LoadType.APPEND && existingTimestampMs != null) {
+            existingTimestampMs
+        } else {
+            clockMs()
+        }
+
+        SLIDING_ACTIVITY -> clockMs()
+    }
+}
+
+internal fun AlbumListType.pagingTtlMode(): PagingTtlMode = when (this) {
+    AlbumListType.NEWEST,
+    AlbumListType.RECENT,
+    AlbumListType.FREQUENT -> PagingTtlMode.HEAD_REFRESH
+
+    AlbumListType.ALPHABETICAL_BY_NAME,
+    AlbumListType.STARRED,
+    AlbumListType.BY_GENRE,
+    AlbumListType.RANDOM -> PagingTtlMode.SLIDING_ACTIVITY
+}
+
+internal fun isRemoteKeyFresh(
+    lastUpdatedEpochMs: Long,
+    nowMs: Long,
+    cacheTimeoutMs: Long,
+): Boolean {
+    if (cacheTimeoutMs <= 0L || nowMs < lastUpdatedEpochMs) return false
+    val ageMs = nowMs - lastUpdatedEpochMs
+    return ageMs in 0L until cacheTimeoutMs
 }

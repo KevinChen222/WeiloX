@@ -58,6 +58,114 @@ class NowPlayingDetailMotionMathTest {
     }
 
     @Test
+    fun `NowPlayingDetailSwitchMath mount thresholds enforce exact boundaries and clamp out-of-range progress`() {
+        assertEquals(0.004f, NowPlayingDetailSwitchMath.QUEUE_MOUNT_THRESHOLD, 1e-6f)
+        assertEquals(0.996f, NowPlayingDetailSwitchMath.LYRICS_UNMOUNT_THRESHOLD, 1e-6f)
+        assertEquals(0f, NowPlayingDetailSwitchMath.targetProgressFor(NowPlayingDetailSwitchMath.Panel.LYRICS), 1e-6f)
+        assertEquals(1f, NowPlayingDetailSwitchMath.targetProgressFor(NowPlayingDetailSwitchMath.Panel.QUEUE), 1e-6f)
+
+        // Exact endpoints and out-of-range clamping
+        for (p in listOf(-0.25f, 0f)) {
+            assertTrue("Lyrics must be mounted at p=$p", NowPlayingDetailSwitchMath.isLyricsMounted(p))
+            assertFalse("Queue must be unmounted at p=$p", NowPlayingDetailSwitchMath.isQueueMounted(p))
+            val frame = NowPlayingDetailSwitchMath.computeFrame(p)
+            assertTrue(frame.isLyricsMounted)
+            assertFalse(frame.isQueueMounted)
+        }
+        for (p in listOf(1f, 1.25f)) {
+            assertFalse("Lyrics must be unmounted at p=$p", NowPlayingDetailSwitchMath.isLyricsMounted(p))
+            assertTrue("Queue must be mounted at p=$p", NowPlayingDetailSwitchMath.isQueueMounted(p))
+            val frame = NowPlayingDetailSwitchMath.computeFrame(p)
+            assertFalse(frame.isLyricsMounted)
+            assertTrue(frame.isQueueMounted)
+        }
+
+        // Exact queue mount boundary (0.004f exclusive -> 0.0041f mounted)
+        assertFalse(NowPlayingDetailSwitchMath.isQueueMounted(0.004f))
+        assertTrue(NowPlayingDetailSwitchMath.isLyricsMounted(0.004f))
+        assertFalse(NowPlayingDetailSwitchMath.computeFrame(0.004f).isQueueMounted)
+        assertTrue(NowPlayingDetailSwitchMath.computeFrame(0.004f).isLyricsMounted)
+
+        assertTrue(NowPlayingDetailSwitchMath.isQueueMounted(0.0041f))
+        assertTrue(NowPlayingDetailSwitchMath.isLyricsMounted(0.0041f))
+        assertTrue(NowPlayingDetailSwitchMath.computeFrame(0.0041f).isQueueMounted)
+        assertTrue(NowPlayingDetailSwitchMath.computeFrame(0.0041f).isLyricsMounted)
+
+        // Exact lyrics unmount boundary (0.9959f mounted -> 0.996f unmounted)
+        assertTrue(NowPlayingDetailSwitchMath.isLyricsMounted(0.9959f))
+        assertTrue(NowPlayingDetailSwitchMath.isQueueMounted(0.9959f))
+        assertTrue(NowPlayingDetailSwitchMath.computeFrame(0.9959f).isLyricsMounted)
+        assertTrue(NowPlayingDetailSwitchMath.computeFrame(0.9959f).isQueueMounted)
+
+        assertFalse(NowPlayingDetailSwitchMath.isLyricsMounted(0.996f))
+        assertTrue(NowPlayingDetailSwitchMath.isQueueMounted(0.996f))
+        assertFalse(NowPlayingDetailSwitchMath.computeFrame(0.996f).isLyricsMounted)
+        assertTrue(NowPlayingDetailSwitchMath.computeFrame(0.996f).isQueueMounted)
+    }
+
+    @Test
+    fun `NowPlayingDetailSwitchMath mid-transition reversal flips target policy without transform discontinuity`() {
+        val lyrics = NowPlayingDetailSwitchMath.Panel.LYRICS
+        val queue = NowPlayingDetailSwitchMath.Panel.QUEUE
+
+        // Before motion begins, switching target forces the incoming panel mounted immediately.
+        assertTrue(NowPlayingDetailSwitchMath.shouldMountPanel(queue, progress = 0f, target = queue))
+        assertTrue(NowPlayingDetailSwitchMath.shouldMountPanel(lyrics, progress = 1f, target = lyrics))
+
+        // Mid-flight LYRICS -> QUEUE at p = 0.5f: Queue is target on top, Lyrics is outgoing behind.
+        val beforeFrame = NowPlayingDetailSwitchMath.computeFrame(0.5f)
+        val queueBefore = NowPlayingDetailSwitchMath.panelLayerPolicy(queue, target = queue)
+        val lyricsBefore = NowPlayingDetailSwitchMath.panelLayerPolicy(lyrics, target = queue)
+        assertTrue(queueBefore.isTarget)
+        assertFalse(queueBefore.isOutgoing)
+        assertEquals(1f, queueBefore.zIndex, 1e-6f)
+        assertFalse(lyricsBefore.isTarget)
+        assertTrue(lyricsBefore.isOutgoing)
+        assertEquals(0f, lyricsBefore.zIndex, 1e-6f)
+        assertTrue(NowPlayingDetailSwitchMath.shouldMountPanel(queue, progress = 0.5f, target = queue))
+        assertTrue(NowPlayingDetailSwitchMath.shouldMountPanel(lyrics, progress = 0.5f, target = queue))
+
+        // Mid-transition reversal back to LYRICS at the exact same p = 0.5f:
+        // layer ownership flips cleanly while the visual transform frame stays C0-continuous.
+        val afterFrame = NowPlayingDetailSwitchMath.computeFrame(0.5f)
+        assertEquals(beforeFrame, afterFrame)
+
+        val lyricsAfter = NowPlayingDetailSwitchMath.panelLayerPolicy(lyrics, target = lyrics)
+        val queueAfter = NowPlayingDetailSwitchMath.panelLayerPolicy(queue, target = lyrics)
+        assertTrue(lyricsAfter.isTarget)
+        assertFalse(lyricsAfter.isOutgoing)
+        assertEquals(1f, lyricsAfter.zIndex, 1e-6f)
+        assertFalse(queueAfter.isTarget)
+        assertTrue(queueAfter.isOutgoing)
+        assertEquals(0f, queueAfter.zIndex, 1e-6f)
+
+        // Reverse progression from 0.5f back to 0f settles monotonically and unmounts Queue at 0.004f.
+        val reverseSamples = listOf(0.5f, 0.4f, 0.25f, 0.1f, 0.0041f, 0.004f, 0f)
+        var prev = afterFrame
+        for (p in reverseSamples) {
+            val f = NowPlayingDetailSwitchMath.computeFrame(p)
+            assertTrue("lyricsAlpha should rise on reversal", f.lyricsAlpha >= prev.lyricsAlpha - 1e-5f)
+            assertTrue("queueAlpha should fall on reversal", f.queueAlpha <= prev.queueAlpha + 1e-5f)
+            assertTrue("lyricsOffsetDp should move toward 0", f.lyricsOffsetDp >= prev.lyricsOffsetDp - 1e-5f)
+            assertTrue("queueOffsetDp should recede toward +MAX", f.queueOffsetDp >= prev.queueOffsetDp - 1e-5f)
+            assertTrue("lyricsScale should rise toward 1", f.lyricsScale >= prev.lyricsScale - 1e-5f)
+            assertTrue("queueScale should recede toward MIN", f.queueScale <= prev.queueScale + 1e-5f)
+            assertTrue(NowPlayingDetailSwitchMath.shouldMountPanel(lyrics, progress = p, target = lyrics))
+            assertEquals(
+                p > NowPlayingDetailSwitchMath.QUEUE_MOUNT_THRESHOLD,
+                NowPlayingDetailSwitchMath.shouldMountPanel(queue, progress = p, target = lyrics),
+            )
+            prev = f
+        }
+        assertEquals(1f, prev.lyricsAlpha, 1e-4f)
+        assertEquals(0f, prev.lyricsOffsetDp, 1e-4f)
+        assertEquals(1f, prev.lyricsScale, 1e-4f)
+        assertEquals(0f, prev.queueAlpha, 1e-4f)
+        assertEquals(NowPlayingDetailSwitchMath.MAX_HORIZONTAL_SHIFT_DP, prev.queueOffsetDp, 1e-4f)
+        assertEquals(NowPlayingDetailSwitchMath.MIN_RECEDING_SCALE, prev.queueScale, 1e-4f)
+    }
+
+    @Test
     fun `QueueDragReorderMath swaps by finger-anchored visualTop and applies cross-section optimistic moves`() {
         val slots = listOf(
             QueueDragReorderMath.VisibleQueueSlot("q1", absoluteIndex = 1, topPx = 30, heightPx = 100),

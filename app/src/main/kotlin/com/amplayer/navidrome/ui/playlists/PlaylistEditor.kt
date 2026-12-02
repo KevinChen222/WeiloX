@@ -10,6 +10,8 @@ import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.subsonic.PlaylistPrivacyException
 import com.amplayer.navidrome.core.subsonic.PrivatePlaylistCreationUnsupportedException
 import com.amplayer.navidrome.core.subsonic.isPlaylistPermissionDenied
+import com.amplayer.navidrome.ui.AlbumCacheCompleteness
+import com.amplayer.navidrome.ui.classifyAlbumCacheCompleteness
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.channels.Channel
@@ -72,10 +74,16 @@ internal class PlaylistEditor(
             try {
                 val cached = library.observeAlbumDetail(album.serverId, album.id).first()
                 // An album summary or partially cached search result is not the entire track list.
-                val cachedComplete = cached != null && cached.songs.isNotEmpty() &&
-                    cached.songs.size == cached.album.songCount && cached.songs.size == album.songCount
-                val detail = cached?.takeIf { album.serverId.isLocalFolderId || cachedComplete }
-                    ?: library.refreshAlbumDetail(album.serverId, album.id).getOrThrow()
+                val detail = when (classifyAlbumCacheCompleteness(album, cached)) {
+                    is AlbumCacheCompleteness.Complete -> cached!!
+                    is AlbumCacheCompleteness.UnknownCompleteness -> {
+                        val refreshed = library.refreshAlbumDetail(album.serverId, album.id).getOrNull()
+                        refreshed?.takeIf { it.songs.isNotEmpty() } ?: cached!!
+                    }
+                    is AlbumCacheCompleteness.Partial,
+                    AlbumCacheCompleteness.Empty,
+                    -> library.refreshAlbumDetail(album.serverId, album.id).getOrThrow()
+                }
                 if (mutableDraft.value !== loading) return@launch
                 mutableDraft.value = null
                 if (detail.album.id == album.id && detail.songs.all { it.serverId == album.serverId }) add(detail.songs)

@@ -303,6 +303,8 @@ class DataStoreServerRepositoryTest {
             listOf("file:///tmp"),
             listOf("http://backup.example.com/tunes"),
             listOf("https://name:key@backup.example.com/tunes"),
+            listOf("https://backup.example.com/tunes?a=1"),
+            listOf("https://backup.example.com/app/#/login"),
             listOf("https://MUSIC.example.com:443/tunes/rest/"),
             listOf(valid, "$valid//rest/"),
         )
@@ -310,8 +312,159 @@ class DataStoreServerRepositoryTest {
             val result = repository.testAndSaveServer(draft.copy(fallbackUrls = fallbacks))
             assertTrue("Expected a local validation failure for $fallbacks", result.exceptionOrNull() is IllegalArgumentException)
         }
+        assertTrue(
+            repository.testAndSaveServer(draft.copy(primaryUrl = "https://music.example.com/app/#/login"))
+                .exceptionOrNull() is InvalidServerUrlQueryOrFragmentException,
+        )
+        assertTrue(
+            repository.testAndSaveServer(draft.copy(fallbackUrls = listOf("https://MUSIC.example.com:443/tunes/rest/")))
+                .exceptionOrNull() is DuplicateServerUrlsException,
+        )
         assertEquals(0, server.requestCount)
         assertTrue(repository.servers.first().isEmpty())
+    }
+
+    @Test
+    fun `restoreBackupServers persists canonicalized URLs, preserves explicit 443, and enforces unified validation`() = runTest {
+        val repository = newRepository(tempFolder.newFile("restore_canonical.preferences_pb"), backgroundScope, AesGcmJvmCredentialCipher())
+        val rawPin = List(32) { "ab" }.joinToString("")
+        val expectedPin = List(32) { "AB" }.joinToString(":")
+        val unnormalized = ServerBackupEntry(
+            config = ServerConfig(
+                id = ServerId("srv-443"),
+                name = "Cloud NAS",
+                primaryUrl = "  https://MUSIC.EXAMPLE.COM:443/navidrome///rest/  ",
+                fallbackUrl = " https://LEGACY-IGNORED.example.com ",
+                fallbackUrls = listOf(
+                    "  https://BACKUP-A.example.com:443/sub//rest/ ",
+                    " https://backup-b.example.com/music/ ",
+                ),
+                username = "alice",
+                isActive = true,
+                pinnedCertSha256 = rawPin,
+            ),
+            credential = "<secret>",
+        )
+        val legacySingleDup = ServerBackupEntry(
+            config = ServerConfig(
+                id = ServerId("srv-legacy-v2"),
+                name = "Legacy V2",
+                primaryUrl = "https://legacy.example.com:443/sub/",
+                fallbackUrl = "https://legacy.example.com/sub",
+                fallbackUrls = listOf("https://legacy.example.com/sub"),
+                username = "bob",
+                isActive = false,
+            ),
+            credential = "<secret-2>",
+        )
+
+        repository.restoreBackupServers(listOf(unnormalized, legacySingleDup))
+        val restored = repository.servers.first()
+        val restoredPrimary = restored.first { it.id == ServerId("srv-443") }
+        assertEquals("https://music.example.com:443/navidrome", restoredPrimary.primaryUrl)
+        assertEquals("https://backup-a.example.com:443/sub", restoredPrimary.fallbackUrl)
+        assertEquals(
+            listOf("https://backup-a.example.com:443/sub", "https://backup-b.example.com/music"),
+            restoredPrimary.fallbackUrls,
+        )
+        assertEquals(expectedPin, restoredPrimary.pinnedCertSha256)
+
+        val restoredLegacy = restored.first { it.id == ServerId("srv-legacy-v2") }
+        assertEquals("https://legacy.example.com:443/sub", restoredLegacy.primaryUrl)
+        assertEquals("https://legacy.example.com/sub", restoredLegacy.fallbackUrl)
+        assertEquals(listOf("https://legacy.example.com/sub"), restoredLegacy.fallbackUrls)
+
+        // Unified rejections in backup validation: query, fragment, credentials, http without opt-in, multi-fallback dup.
+        val baseEntry = ServerBackupEntry(
+            config = ServerConfig(
+                id = ServerId("srv-invalid"),
+                name = "Invalid",
+                primaryUrl = "https://music.example.com",
+                username = "alice",
+                isActive = true,
+            ),
+            credential = "<secret>",
+        )
+        assertTrue(
+            runCatching {
+                repository.restoreBackupServers(listOf(baseEntry.copy(config = baseEntry.config.copy(primaryUrl = "https://music.example.com?a=1"))))
+            }.exceptionOrNull() is InvalidServerUrlQueryOrFragmentException,
+        )
+        assertTrue(
+            runCatching {
+                repository.restoreBackupServers(listOf(baseEntry.copy(config = baseEntry.config.copy(primaryUrl = "https://music.example.com/#/login"))))
+            }.exceptionOrNull() is InvalidServerUrlQueryOrFragmentException,
+        )
+        assertTrue(
+            runCatching {
+                repository.restoreBackupServers(listOf(baseEntry.copy(config = baseEntry.config.copy(primaryUrl = "http://music.example.com"))))
+            }.exceptionOrNull() is InsecureHttpNotAllowedException,
+        )
+        assertTrue(
+            runCatching {
+                repository.restoreBackupServers(listOf(baseEntry.copy(config = baseEntry.config.copy(primaryUrl = "https://u:p@music.example.com"))))
+            }.exceptionOrNull() is IllegalArgumentException,
+        )
+        assertTrue(
+            runCatching {
+                repository.restoreBackupServers(
+                    listOf(
+                        baseEntry.copy(
+                            config = baseEntry.config.copy(
+                                primaryUrl = "https://music.example.com/sub",
+                                fallbackUrl = "https://music.example.com:443/sub",
+                                fallbackUrls = listOf("https://music.example.com:443/sub", "https://other.example.com/sub"),
+                            ),
+                        ),
+                    ),
+                )
+            }.exceptionOrNull() is DuplicateServerUrlsException,
+        )
+    }
+
+    @Test
+    fun `editing existing server routes preserves explicit 443 and keeps stored credential when routes omit or keep port`() = runTest {
+        val repository = newRepository(tempFolder.newFile("edit_route_443.preferences_pb"), backgroundScope, AesGcmJvmCredentialCipher())
+        val reachableRoute = server.url("/navidrome").toString()
+        enqueueOkHandshake()
+        val initial = repository.testAndSaveServer(
+            ServerDraft(
+                name = "Home NAS",
+                primaryUrl = reachableRoute,
+                fallbackUrls = listOf("https://wan.example.com:443/navidrome/"),
+                username = "alice",
+                secret = "saved-password",
+                allowInsecureHttp = true,
+            ),
+        ).getOrThrow()
+
+        assertEquals(listOf("https://wan.example.com:443/navidrome"), initial.fallbackUrls)
+        assertEquals("https://wan.example.com:443/navidrome", initial.fallbackUrl)
+
+        // Edit routes without re-entering password: keep explicit :443 on one route and omit port on another.
+        enqueueOkHandshake()
+        val edited = repository.testAndSaveServer(
+            ServerDraft(
+                id = initial.id,
+                name = initial.name,
+                primaryUrl = reachableRoute,
+                fallbackUrls = listOf(
+                    "https://wan.example.com:443/navidrome",
+                    "https://backup.example.com/navidrome",
+                ),
+                username = initial.username,
+                secret = "",
+                authMode = initial.authMode,
+                allowInsecureHttp = true,
+            ),
+        ).getOrThrow()
+
+        assertEquals(
+            listOf("https://wan.example.com:443/navidrome", "https://backup.example.com/navidrome"),
+            edited.fallbackUrls,
+        )
+        assertEquals("saved-password", repository.getDecryptedSecret(initial.id))
+        assertEquals(edited, repository.servers.first().single())
     }
 
     private fun backupServer(id: String, credential: String) = ServerBackupEntry(

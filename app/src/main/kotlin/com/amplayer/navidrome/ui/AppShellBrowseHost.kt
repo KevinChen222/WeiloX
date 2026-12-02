@@ -29,6 +29,7 @@ import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.zIndex
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.paging.compose.LazyPagingItems
 import androidx.paging.compose.collectAsLazyPagingItems
 import com.amplayer.navidrome.core.contextmenu.AmContextMenuState
@@ -57,6 +58,7 @@ import com.amplayer.navidrome.ui.navigation.BrowseDetailScrollStates
 import com.amplayer.navidrome.ui.navigation.BrowseRoute
 import com.amplayer.navidrome.ui.navigation.IosParallaxNavHost
 import com.amplayer.navidrome.ui.navigation.rememberBrowseDetailScrollStates
+import com.amplayer.navidrome.ui.player.PlayerSourceProbeViewModel
 import kotlinx.collections.immutable.ImmutableList
 
 /**
@@ -827,6 +829,14 @@ private fun AlbumDetailRouteHost(
     val trackIndicator by libraryBrowseViewModel.activeTrackIndicator.collectAsStateWithLifecycle()
     val offlineMode by uiSettingsViewModel.offlineMode.collectAsStateWithLifecycle()
     val downloadedSongIds by downloadsViewModel.downloadedSongIds.collectAsStateWithLifecycle()
+    val sourceProbe: PlayerSourceProbeViewModel = viewModel()
+    val albumQualityBadge = rememberAlbumQualityBadge(
+        songs = albumRouteState.detail?.songs.orEmpty(),
+        offlineMode = offlineMode,
+        isZoomTransitioning = isZoomTransitioning,
+        cachedTracks = sourceProbe::cachedTracks,
+        probeTracks = sourceProbe::tracks,
+    )
 
     AlbumDetailScreen(
         albumSummary = albumRouteState.summary,
@@ -850,6 +860,7 @@ private fun AlbumDetailRouteHost(
         onPlayAlbumLater = libraryBrowseViewModel::playAlbumLater,
         handleSystemBack = false,
         onScrollMinimizedChanged = navState::updateDockMinimized,
+        albumQualityBadge = albumQualityBadge,
         isZoomTransitioning = isZoomTransitioning,
         hideHeroArtworkProvider = hideHeroArtworkProvider,
         topChromeAlphaProvider = topChromeAlphaProvider,

@@ -50,6 +50,7 @@ import com.amplayer.navidrome.core.playback.timer.SleepTimerController
 import com.amplayer.navidrome.core.playback.timer.SleepTimerState
 import com.amplayer.navidrome.core.subsonic.ServerRepository
 import kotlinx.collections.immutable.ImmutableList
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -92,6 +93,18 @@ internal class PlaybackEngine(
 ) {
     private val mainScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val queuePersistenceWriter = QueuePersistenceWriter(
+        repository = persistenceRepository,
+        scope = ioScope,
+    )
+    private val ioCoordinator = PlaybackIoCoordinator(
+        scope = ioScope,
+        setStarred = starSyncManager::setStarred,
+        settingsRepository = settingsRepository,
+        updateStreamCacheQuota = streamCacheController::updateQuotaMb,
+        clearStreamCacheAction = streamCacheController::clearStreamCache,
+        recordPlayHistoryAction = persistenceRepository::recordPlayHistory,
+    )
 
     private val queueManager = DualTierQueueManager()
     private val seekController = TranscodeOffsetSeekController()
@@ -103,9 +116,6 @@ internal class PlaybackEngine(
 
     @Volatile
     private var currentSettings: PlaybackSettings = PlaybackSettings()
-
-    @Volatile
-    private var lastAppliedCacheLimitMb: Int = PlaybackSettings.DEFAULT_CACHE_SIZE_LIMIT_MB
 
     @Volatile
     private var serversById: Map<ServerId, ServerConfig> = emptyMap()
@@ -209,6 +219,7 @@ internal class PlaybackEngine(
             if (newIndex in snapshot.items.indices && newIndex != snapshot.currentIndex) {
                 val updated = queueManager.skipToIndex(newIndex)
                 onActiveTrackBecameCurrent(updated, recordHistory = true)
+                persistSnapshotAsync(updated)
             } else {
                 onActiveTrackBecameCurrent(snapshot, recordHistory = false)
             }
@@ -275,10 +286,7 @@ internal class PlaybackEngine(
                 if (updated.offlineMode) autoplayFetchJob?.cancel()
                 player?.setPlaybackParameters(updated.speedConfig.toPlaybackParameters())
                 statusBarLyricsBridge.setEnabled(updated.statusBarLyricsEnabled)
-                if (updated.cacheSizeLimitMb != lastAppliedCacheLimitMb) {
-                    lastAppliedCacheLimitMb = updated.cacheSizeLimitMb
-                    ioScope.launch { streamCacheController.updateQuotaMb(updated.cacheSizeLimitMb) }
-                }
+                ioCoordinator.syncStreamCacheQuotaFromSettings(updated.cacheSizeLimitMb)
                 applyReplayGainForCurrent(queueManager.currentSnapshot)
                 refreshUiState()
             }
@@ -417,7 +425,9 @@ internal class PlaybackEngine(
                 refreshUiState()
             }
         } else {
-            flushPositionAsync()
+            mainScope.launch {
+                flushPositionAsync()
+            }
         }
     }
 
@@ -792,42 +802,30 @@ internal class PlaybackEngine(
         notifySessionCustomLayout(updated)
         refreshUiState()
 
-        ioScope.launch {
-            runCatching {
-                starSyncManager.setStarred(
-                    serverId = song.serverId,
-                    targetType = StarTargetType.SONG,
-                    targetId = song.id,
-                    isStarred = newStarred,
-                )
-            }
-        }
+        ioCoordinator.enqueueStarMutation(
+            serverId = song.serverId,
+            targetType = StarTargetType.SONG,
+            targetId = song.id,
+            isStarred = newStarred,
+        )
     }
 
     fun toggleFavoriteAlbum(album: Album) {
-        ioScope.launch {
-            runCatching {
-                starSyncManager.setStarred(
-                    serverId = album.serverId,
-                    targetType = StarTargetType.ALBUM,
-                    targetId = album.id,
-                    isStarred = !album.isStarred,
-                )
-            }
-        }
+        ioCoordinator.enqueueStarMutation(
+            serverId = album.serverId,
+            targetType = StarTargetType.ALBUM,
+            targetId = album.id,
+            isStarred = !album.isStarred,
+        )
     }
 
     fun toggleFavoriteArtist(artist: Artist) {
-        ioScope.launch {
-            runCatching {
-                starSyncManager.setStarred(
-                    serverId = artist.serverId,
-                    targetType = StarTargetType.ARTIST,
-                    targetId = artist.id,
-                    isStarred = !artist.isStarred,
-                )
-            }
-        }
+        ioCoordinator.enqueueStarMutation(
+            serverId = artist.serverId,
+            targetType = StarTargetType.ARTIST,
+            targetId = artist.id,
+            isStarred = !artist.isStarred,
+        )
     }
 
     fun startSleepTimer(minutes: Int) = sleepTimerController.startMinutes(minutes)
@@ -837,11 +835,11 @@ internal class PlaybackEngine(
     fun cancelSleepTimer() = sleepTimerController.cancel()
 
     fun setPlaybackSpeed(speed: Float) {
-        ioScope.launch { settingsRepository.updatePlaybackSpeed(speed) }
+        ioCoordinator.setPlaybackSpeed(speed)
     }
 
     fun setLockPitch(lockPitch: Boolean) {
-        ioScope.launch { settingsRepository.updateLockPitch(lockPitch) }
+        ioCoordinator.setLockPitch(lockPitch)
     }
 
     fun setEqEnabled(enabled: Boolean) = audioEffectsManager.setEnabled(enabled)
@@ -855,7 +853,7 @@ internal class PlaybackEngine(
         audioEffectsManager.createSystemEqualizerIntent(packageName)
 
     fun setOfflineMode(enabled: Boolean) {
-        ioScope.launch { settingsRepository.updateOfflineMode(enabled) }
+        ioCoordinator.setOfflineMode(enabled)
     }
 
     fun observeDownloads(serverId: ServerId): Flow<ImmutableList<OfflineDownloadRecord>> =
@@ -893,21 +891,18 @@ internal class PlaybackEngine(
     fun getOfflineDownloadsUsedBytes(): Long = streamCacheController.getOfflineDownloadsUsedBytes()
 
     fun clearStreamCache() {
-        ioScope.launch { streamCacheController.clearStreamCache() }
+        ioCoordinator.clearStreamCache()
     }
 
     fun updateStreamCacheQuotaMb(limitMb: Int) {
-        ioScope.launch {
-            settingsRepository.updateCacheSizeLimitMb(limitMb)
-            streamCacheController.updateQuotaMb(limitMb)
-        }
+        ioCoordinator.updateStreamCacheQuotaMb(limitMb)
     }
 
     fun triggerOfflineSync() = syncScheduler.scheduleSync()
 
     fun setStatusBarLyricsEnabled(enabled: Boolean) {
         statusBarLyricsBridge.setEnabled(enabled)
-        ioScope.launch { settingsRepository.updateStatusBarLyricsEnabled(enabled) }
+        ioCoordinator.setStatusBarLyricsEnabled(enabled)
     }
 
     fun updateLiveLyricLine(text: String?) {
@@ -1068,15 +1063,7 @@ internal class PlaybackEngine(
             autoplayRadioController.recordPlayedSong(song.id)
             if (recordHistory && lastRecordedHistoryItemId != currentItem.queueItemId) {
                 lastRecordedHistoryItemId = currentItem.queueItemId
-                ioScope.launch {
-                    runCatching {
-                        persistenceRepository.recordPlayHistory(
-                            song = song,
-                            playedAtEpochMs = System.currentTimeMillis(),
-                            durationPlayedMs = 0L,
-                        )
-                    }
-                }
+                ioCoordinator.recordPlayHistory(song = song, durationPlayedMs = 0L)
             }
             fetchArtworkForCurrentTrack(snapshot.currentIndex, currentItem)
         }
@@ -1231,9 +1218,13 @@ internal class PlaybackEngine(
     private suspend fun restorePersistedQueueIfNeeded(serverId: ServerId) {
         if (hasAttemptedColdRestore && queueManager.currentSnapshot.items.isNotEmpty()) return
         hasAttemptedColdRestore = true
-        val restored = runCatching {
-            persistenceRepository.loadQueueSnapshot(serverId)
-        }.getOrNull() ?: return
+        val restored = try {
+            queuePersistenceWriter.loadQueueSnapshot(serverId)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
+            null
+        } ?: return
 
         if (restored.items.isEmpty() || queueManager.currentSnapshot.items.isNotEmpty()) return
 
@@ -1423,11 +1414,7 @@ internal class PlaybackEngine(
             ?: snapshot.items.firstOrNull()?.song?.serverId
             ?: activeServerId
             ?: return
-        ioScope.launch {
-            runCatching {
-                persistenceRepository.saveQueueSnapshot(serverId, snapshot)
-            }
-        }
+        queuePersistenceWriter.enqueueSnapshot(serverId = serverId, snapshot = snapshot)
     }
 
     private fun flushPositionAsync() {
@@ -1436,15 +1423,11 @@ internal class PlaybackEngine(
         if (snapshot.currentIndex < 0) return
         val positionMs = currentEffectivePositionMs(player, currentSong)
         queueManager.updatePositionMs(positionMs)
-        ioScope.launch {
-            runCatching {
-                persistenceRepository.updatePlaybackPosition(
-                    serverId = currentSong.serverId,
-                    currentIndex = snapshot.currentIndex,
-                    positionMs = positionMs,
-                )
-            }
-        }
+        queuePersistenceWriter.enqueuePosition(
+            serverId = currentSong.serverId,
+            currentIndex = snapshot.currentIndex,
+            positionMs = positionMs,
+        )
     }
 
     private inline fun runWithPlayer(crossinline block: () -> Unit) {

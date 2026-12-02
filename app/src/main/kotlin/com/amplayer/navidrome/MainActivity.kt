@@ -8,10 +8,16 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.windowsizeclass.ExperimentalMaterial3WindowSizeClassApi
 import androidx.compose.material3.windowsizeclass.WindowWidthSizeClass
 import androidx.compose.material3.windowsizeclass.calculateWindowSizeClass
+import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.testTagsAsResourceId
 import coil3.SingletonImageLoader
 import com.amplayer.navidrome.core.playback.PlaybackController
 import com.amplayer.navidrome.shortcuts.AmAppShortcuts
@@ -40,7 +46,7 @@ class MainActivity : ComponentActivity() {
     private val lyricsViewModel: LyricsViewModel by viewModels()
     private val downloadsViewModel: DownloadsViewModel by viewModels()
 
-    @OptIn(ExperimentalMaterial3WindowSizeClassApi::class)
+    @OptIn(ExperimentalMaterial3WindowSizeClassApi::class, ExperimentalComposeUiApi::class)
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         requestHighestRefreshRateMode()
@@ -52,27 +58,33 @@ class MainActivity : ComponentActivity() {
             val isWideLayout = windowSizeClass.widthSizeClass == WindowWidthSizeClass.Expanded ||
                 configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
 
-            AppleMusicAppShell(
-                serverSessionViewModel = serverSessionViewModel,
-                libraryBrowseViewModel = libraryBrowseViewModel,
-                uiSettingsViewModel = uiSettingsViewModel,
-                playlistEditorViewModel = playlistEditorViewModel,
-                lyricsViewModel = lyricsViewModel,
-                downloadsViewModel = downloadsViewModel,
-                initialShortcutAction = launchShortcutAction,
-                isWideLayout = isWideLayout,
-                onDarkModeResolved = { isDark ->
-                    val style = if (isDark) {
-                        SystemBarStyle.dark(AndroidColor.TRANSPARENT)
-                    } else {
-                        SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
-                    }
-                    enableEdgeToEdge(
-                        statusBarStyle = style,
-                        navigationBarStyle = style,
-                    )
-                },
-            )
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .semantics { testTagsAsResourceId = true },
+            ) {
+                AppleMusicAppShell(
+                    serverSessionViewModel = serverSessionViewModel,
+                    libraryBrowseViewModel = libraryBrowseViewModel,
+                    uiSettingsViewModel = uiSettingsViewModel,
+                    playlistEditorViewModel = playlistEditorViewModel,
+                    lyricsViewModel = lyricsViewModel,
+                    downloadsViewModel = downloadsViewModel,
+                    initialShortcutAction = launchShortcutAction,
+                    isWideLayout = isWideLayout,
+                    onDarkModeResolved = { isDark ->
+                        val style = if (isDark) {
+                            SystemBarStyle.dark(AndroidColor.TRANSPARENT)
+                        } else {
+                            SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
+                        }
+                        enableEdgeToEdge(
+                            statusBarStyle = style,
+                            navigationBarStyle = style,
+                        )
+                    },
+                )
+            }
         }
     }
 

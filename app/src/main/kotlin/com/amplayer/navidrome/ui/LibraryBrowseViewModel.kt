@@ -52,6 +52,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
@@ -68,6 +69,7 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -372,6 +374,9 @@ class LibraryBrowseViewModel internal constructor(
 
     private val _listenNowSections = MutableStateFlow(ListenNowSectionsState())
     val listenNowSections: StateFlow<ListenNowSectionsState> = _listenNowSections.asStateFlow()
+
+    private val _albumPlaybackNotices = Channel<AlbumPlaybackNotice>(Channel.BUFFERED)
+    val albumPlaybackNotices: Flow<AlbumPlaybackNotice> = _albumPlaybackNotices.receiveAsFlow()
 
     // Route-scoped detail states (isolated by DetailRouteKey so concurrent transition layers
     // such as outgoing Album A and incoming Album B never overwrite each other)
@@ -744,17 +749,31 @@ class LibraryBrowseViewModel internal constructor(
     fun playAlbumByFetch(album: Album, shuffle: Boolean = false, playNextOnly: Boolean = false) {
         val epoch = sessionCoordinator.currentEpoch()
         scope.launch {
-            val detail = libraryRepository.refreshAlbumDetail(album.serverId, album.id).getOrNull()
-                ?: libraryRepository.observeAlbumDetail(album.serverId, album.id).firstOrNull()
+            val refreshed = libraryRepository.refreshAlbumDetail(album.serverId, album.id).getOrNull()
+            val cached = if (refreshed?.songs.isNullOrEmpty()) {
+                libraryRepository.observeAlbumDetail(album.serverId, album.id).firstOrNull()
+            } else {
+                null
+            }
             if (!sessionCoordinator.isSessionCurrent(epoch, album.serverId)) return@launch
-            val songs = detail?.songs.orEmpty()
-            if (songs.isNotEmpty()) {
+            val resolution = resolveAlbumQuickPlay(
+                summaryAlbum = album,
+                refreshed = refreshed,
+                cached = cached,
+            )
+            if (resolution.songs.isNotEmpty()) {
                 if (playNextOnly) {
-                    playbackController.playNext(songs)
+                    playbackController.playNext(resolution.songs)
                 } else {
-                    playbackController.playAlbum(album, songs, startIndex = 0, shuffle = shuffle)
+                    playbackController.playAlbum(
+                        album = album,
+                        songs = resolution.songs,
+                        startIndex = 0,
+                        shuffle = shuffle,
+                    )
                 }
             }
+            resolution.notice?.let { _albumPlaybackNotices.trySend(it) }
         }
     }
 

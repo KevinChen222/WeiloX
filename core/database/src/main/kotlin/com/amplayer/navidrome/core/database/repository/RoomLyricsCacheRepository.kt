@@ -12,9 +12,18 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 @Singleton
-class RoomLyricsCacheRepository @Inject constructor(
+class RoomLyricsCacheRepository internal constructor(
     private val lyricsCacheDao: LyricsCacheDao,
+    private val clockMs: () -> Long = System::currentTimeMillis,
 ) : LyricsCacheRepository {
+
+    @Inject
+    constructor(
+        lyricsCacheDao: LyricsCacheDao,
+    ) : this(
+        lyricsCacheDao = lyricsCacheDao,
+        clockMs = System::currentTimeMillis,
+    )
 
     override fun observeCachedLyrics(
         serverId: ServerId,
@@ -39,12 +48,24 @@ class RoomLyricsCacheRepository @Inject constructor(
         songId: String,
         userOffsetMs: Long,
     ) {
-        lyricsCacheDao.updateUserOffsetMs(
+        lyricsCacheDao.setUserOffsetMs(
             serverId = serverId.value,
             songId = songId,
-            userOffsetMs = CachedLyricsRecord.clampUserOffsetMs(userOffsetMs),
+            userOffsetMs = userOffsetMs,
+            nowEpochMs = clockMs(),
         )
     }
+
+    override suspend fun adjustUserOffsetMs(
+        serverId: ServerId,
+        songId: String,
+        deltaMs: Long,
+    ): Long = lyricsCacheDao.adjustUserOffsetMs(
+        serverId = serverId.value,
+        songId = songId,
+        deltaMs = deltaMs,
+        nowEpochMs = clockMs(),
+    )
 
     override suspend fun deleteCachedLyrics(
         serverId: ServerId,

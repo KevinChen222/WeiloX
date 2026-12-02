@@ -38,13 +38,10 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -126,7 +123,6 @@ import com.amplayer.navidrome.ui.navigation.BindDockScrollMinimization
 import com.amplayer.navidrome.ui.navigation.LocalIsNavTransitioning
 import com.amplayer.navidrome.ui.navigation.albumCoverSwipeDismiss
 import com.amplayer.navidrome.ui.player.NowPlayingIcons
-import com.amplayer.navidrome.ui.player.PlayerSourceProbeViewModel
 import com.amplayer.navidrome.ui.player.buildDolbyAtmosBadgeLabel
 import com.amplayer.navidrome.ui.playlists.LocalPlaylistActions
 import com.kyant.capsule.ContinuousCapsule
@@ -173,6 +169,7 @@ fun AlbumDetailScreen(
     handleSystemBack: Boolean = true,
     onScrollMinimizedChanged: (Boolean) -> Unit = {},
     albumDescription: String? = null,
+    albumQualityBadge: AudioQualityBadge? = null,
     isZoomTransitioning: Boolean = false,
     hideHeroArtworkProvider: (() -> Boolean)? = null,
     topChromeAlphaProvider: (() -> Float)? = null,
@@ -215,48 +212,6 @@ fun AlbumDetailScreen(
 
     val album = albumDetail?.album ?: albumSummary
     val songs = albumDetail?.songs.orEmpty()
-    val sourceProbe: PlayerSourceProbeViewModel = viewModel()
-    val probeCandidate = remember(songs) {
-        AlbumMetadataFormatter.selectSongForQualityProbe(songs)
-    }
-    val cachedProbedTracks = remember(
-        probeCandidate?.serverId,
-        probeCandidate?.id,
-        probeCandidate?.path,
-        probeCandidate?.sizeBytes,
-        offlineMode,
-    ) {
-        probeCandidate?.let { sourceProbe.cachedTracks(it, offlineMode) }.orEmpty()
-    }
-    val probedTracks by key(
-        probeCandidate?.serverId,
-        probeCandidate?.id,
-        probeCandidate?.path,
-        probeCandidate?.sizeBytes,
-        offlineMode,
-    ) {
-        produceState(
-            initialValue = cachedProbedTracks,
-            key1 = isZoomTransitioning,
-        ) {
-            if (probeCandidate != null && !isZoomTransitioning) {
-                value = sourceProbe.tracksIfRequested(
-                    song = probeCandidate,
-                    offlineMode = offlineMode,
-                    shouldProbe = true,
-                )
-            }
-        }
-    }
-    val albumQualityBadge = remember(songs, probeCandidate?.id, probedTracks) {
-        val selectedTrack = AlbumMetadataFormatter.selectPrimaryProbedTrack(probedTracks)
-        val probedBySongId = if (probeCandidate != null && selectedTrack != null) {
-            mapOf(probeCandidate.id to selectedTrack)
-        } else {
-            emptyMap()
-        }
-        AlbumMetadataFormatter.resolveAlbumQualityBadge(songs, probedBySongId)
-    }
     val ambient = rememberAmbientArtwork(
         serverId = album?.serverId,
         coverArtId = album?.coverArtId,
