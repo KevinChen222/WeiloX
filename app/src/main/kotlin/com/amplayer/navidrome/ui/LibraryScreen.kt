@@ -17,12 +17,15 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
@@ -89,6 +92,7 @@ import com.amplayer.navidrome.core.designsystem.components.AmNowPlayingEqualizer
 import com.amplayer.navidrome.core.designsystem.components.AmPillButton
 import com.amplayer.navidrome.core.designsystem.components.AmPinnedGlassTopBar
 import com.amplayer.navidrome.core.designsystem.components.LocalAmBottomChromePadding
+import com.amplayer.navidrome.core.designsystem.components.LocalAmBrowseBackdropAllowed
 import com.amplayer.navidrome.core.contextmenu.LocalAmContextMenuState
 import com.amplayer.navidrome.core.contextmenu.amContextMenuTrigger
 import com.amplayer.navidrome.core.designsystem.components.rememberAmHaptics
@@ -100,6 +104,9 @@ import com.amplayer.navidrome.core.designsystem.motion.amElasticPullStretch
 import com.amplayer.navidrome.core.designsystem.theme.AmShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.designsystem.theme.tabularNumbers
+import com.amplayer.navidrome.core.jelly.JellyZoomPhase
+import com.amplayer.navidrome.core.liquidglass.optics.liquidGlassSource
+import com.amplayer.navidrome.core.liquidglass.optics.rememberLiquidBackdrop
 import com.amplayer.navidrome.core.model.Album
 import com.amplayer.navidrome.core.model.AlbumSortComparators
 import com.amplayer.navidrome.core.model.Artist
@@ -124,6 +131,7 @@ import com.amplayer.navidrome.ui.local.LocalFolderManagerCard
 import com.amplayer.navidrome.ui.navigation.AlbumTileBoundsRef
 import com.amplayer.navidrome.ui.navigation.AlbumZoomAnchor
 import com.amplayer.navidrome.ui.navigation.BindDockScrollMinimization
+import com.amplayer.navidrome.ui.navigation.LocalAlbumZoomController
 import com.amplayer.navidrome.ui.navigation.LocalAlbumZoomTopOcclusionPx
 import com.amplayer.navidrome.ui.navigation.LocalIsNavTransitioning
 import com.amplayer.navidrome.ui.navigation.albumZoomSourceArtwork
@@ -279,6 +287,17 @@ fun LibraryRootScreen(
     }
 
     val pinnedTopBarBottomPx = remember { mutableFloatStateOf(0f) }
+    val browseBackdropAllowed = LocalAmBrowseBackdropAllowed.current
+    val albumZoomController = LocalAlbumZoomController.current
+    val isOccludedByAlbumZoom = albumZoomController != null &&
+        albumZoomController.isActive &&
+        albumZoomController.phase == JellyZoomPhase.SETTLED
+    val topBarBackdrop = rememberLiquidBackdrop()
+    var isTopBarGlassVisible by remember { mutableStateOf(false) }
+    val pinnedTopBarSamplingEnabled = (collapseState.isPinned || isTopBarGlassVisible) &&
+        !isNavTransitioning &&
+        !isOccludedByAlbumZoom &&
+        browseBackdropAllowed()
 
     CompositionLocalProvider(
         LocalAlbumZoomTopOcclusionPx provides {
@@ -296,6 +315,8 @@ fun LibraryRootScreen(
             state = listState,
             modifier = Modifier
                 .fillMaxSize()
+                .liquidGlassSource(topBarBackdrop, enabled = pinnedTopBarSamplingEnabled)
+                .background(colors.bgCanvas)
                 .amElasticPullStretch(collapseState.pullOverscrollPx)
                 .testTag("library_root_list"),
             contentPadding = PaddingValues(bottom = bottomClearance + 16.dp),
@@ -517,6 +538,9 @@ fun LibraryRootScreen(
         AmPinnedGlassTopBar(
             title = "资料库",
             visible = collapseState.isPinned,
+            backdrop = topBarBackdrop,
+            canSampleBackdrop = { pinnedTopBarSamplingEnabled },
+            onGlassVisibleChanged = { isTopBarGlassVisible = it },
             modifier = Modifier.onGloballyPositioned { coords ->
                 if (coords.isAttached) {
                     pinnedTopBarBottomPx.floatValue = coords.boundsInRoot().bottom
@@ -750,10 +774,11 @@ fun LibrarySubPageScreen(
     }
 
     val showAzBar = subPage == LibrarySubPage.ALL_ARTISTS || subPage == LibrarySubPage.ALL_ALBUMS
+    val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val contentPadding = PaddingValues(
         start = 20.dp,
         end = if (showAzBar) 34.dp else 20.dp,
-        top = 12.dp,
+        top = statusBarTop + AmTheme.spacing.pinnedTopBarHeight + 12.dp,
         bottom = bottomClearance + 16.dp,
     )
 
@@ -763,6 +788,23 @@ fun LibrarySubPageScreen(
         rememberLargeTitleCollapseState(activeListState!!)
     }
 
+    val browseBackdropAllowed = LocalAmBrowseBackdropAllowed.current
+    val albumZoomController = LocalAlbumZoomController.current
+    val isOccludedByAlbumZoom = albumZoomController != null &&
+        albumZoomController.isActive &&
+        albumZoomController.phase == JellyZoomPhase.SETTLED
+    val topBarBackdrop = rememberLiquidBackdrop()
+    var isTopBarGlassVisible by remember { mutableStateOf(true) }
+    val isTopBarVisible = true
+    val pinnedTopBarSamplingEnabled = (isTopBarVisible || isTopBarGlassVisible) &&
+        !isNavTransitioning &&
+        !isOccludedByAlbumZoom &&
+        browseBackdropAllowed()
+    val pinnedTopBarBottomPx = remember { mutableFloatStateOf(0f) }
+
+    CompositionLocalProvider(
+        LocalAlbumZoomTopOcclusionPx provides { pinnedTopBarBottomPx.floatValue },
+    ) {
     Box(
         modifier = modifier
             .fillMaxSize()
@@ -770,14 +812,18 @@ fun LibrarySubPageScreen(
             .background(colors.bgCanvas)
             .nestedScroll(collapseState.overscrollConnection),
     ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .liquidGlassSource(topBarBackdrop, enabled = pinnedTopBarSamplingEnabled)
+                .background(colors.bgCanvas),
+        ) {
         if (activeGridState != null) {
             LazyVerticalGrid(
                 columns = GridCells.Fixed(2),
                 state = activeGridState,
                 modifier = Modifier
                     .fillMaxSize()
-                    .statusBarsPadding()
-                    .padding(top = AmTheme.spacing.pinnedTopBarHeight)
                     .amElasticPullStretch(collapseState.pullOverscrollPx),
                 contentPadding = contentPadding,
                 horizontalArrangement = Arrangement.spacedBy(14.dp),
@@ -1016,8 +1062,6 @@ fun LibrarySubPageScreen(
                 state = activeListState,
                 modifier = Modifier
                     .fillMaxSize()
-                    .statusBarsPadding()
-                    .padding(top = AmTheme.spacing.pinnedTopBarHeight)
                     .amElasticPullStretch(collapseState.pullOverscrollPx),
                 contentPadding = contentPadding,
             ) {
@@ -1331,6 +1375,7 @@ fun LibrarySubPageScreen(
             }
         }
         }
+        }
 
         // Right-edge draggable A-Z + # quick alphabet index bar with O-Haptics ticks
         if (showAzBar) {
@@ -1377,7 +1422,15 @@ fun LibrarySubPageScreen(
 
         AmPinnedGlassTopBar(
             title = pageTitle,
-            visible = true,
+            visible = isTopBarVisible,
+            backdrop = topBarBackdrop,
+            canSampleBackdrop = { pinnedTopBarSamplingEnabled },
+            onGlassVisibleChanged = { isTopBarGlassVisible = it },
+            modifier = Modifier.onGloballyPositioned { coords ->
+                if (coords.isAttached) {
+                    pinnedTopBarBottomPx.floatValue = coords.boundsInRoot().bottom
+                }
+            },
             onBackClick = onBack,
             backLabel = "资料库",
             actions = {
@@ -1396,6 +1449,7 @@ fun LibrarySubPageScreen(
                 }
             },
         )
+    }
     }
 }
 

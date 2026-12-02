@@ -123,41 +123,49 @@ data class LiquidOpticsSpec(
 @Immutable
 data class LiquidOpticsPresets(
     val surfaceDefault: LiquidOpticsSpec = LiquidOpticsSpec(
-        blurRadius = 22.dp,
+        blurRadius = UNIFIED_BLUR_RADIUS,
         refractionHeight = 10.dp,
         refractionAmount = 20.dp,
     ),
     val buttonDefault: LiquidOpticsSpec = LiquidOpticsSpec(
-        blurRadius = 6.dp,
+        blurRadius = UNIFIED_BLUR_RADIUS,
         refractionHeight = 12.dp,
         refractionAmount = 24.dp,
     ),
     val circleButtonDefault: LiquidOpticsSpec = LiquidOpticsSpec(
-        blurRadius = 6.dp,
+        blurRadius = UNIFIED_BLUR_RADIUS,
         refractionHeight = 11.dp,
         refractionAmount = 22.dp,
     ),
     val onArtworkButton: LiquidOpticsSpec = LiquidOpticsSpec(
-        blurRadius = 5.dp,
+        blurRadius = UNIFIED_BLUR_RADIUS,
         refractionHeight = 8.dp,
         refractionAmount = 16.dp,
     ),
     val dockCapsule: LiquidOpticsSpec = LiquidOpticsSpec(
-        blurRadius = 10.dp,
+        blurRadius = UNIFIED_BLUR_RADIUS,
         refractionHeight = 12.dp,
         refractionAmount = 24.dp,
     ),
     val miniPlayerCapsule: LiquidOpticsSpec = LiquidOpticsSpec(
-        blurRadius = 10.dp,
+        blurRadius = UNIFIED_BLUR_RADIUS,
         refractionHeight = 12.dp,
         refractionAmount = 24.dp,
     ),
     val contextMenuPanel: LiquidOpticsSpec = LiquidOpticsSpec(
-        blurRadius = 9.dp,
+        blurRadius = UNIFIED_BLUR_RADIUS,
         refractionHeight = 18.dp,
         refractionAmount = 34.dp,
         depthEffect = true,
         chromaticAberration = true,
+        vibrancy = true,
+    ),
+    val pinnedTopBar: LiquidOpticsSpec = LiquidOpticsSpec(
+        blurRadius = UNIFIED_BLUR_RADIUS,
+        refractionHeight = 0.dp,
+        refractionAmount = 0.dp,
+        depthEffect = false,
+        chromaticAberration = false,
         vibrancy = true,
     ),
     val buttonPressRefractionHeightBoost: Float = 0.38f,
@@ -175,6 +183,7 @@ data class LiquidOpticsPresets(
     val gateDockRestingLens: Boolean = true,
 ) {
     companion object {
+        val UNIFIED_BLUR_RADIUS: Dp = 4.dp
         val Default: LiquidOpticsPresets = LiquidOpticsPresets()
     }
 }

@@ -3,6 +3,7 @@ package com.amplayer.navidrome.core.miniplayer
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
+import com.amplayer.navidrome.core.designsystem.components.resolveDockGlassTint
 import com.amplayer.navidrome.core.designsystem.motion.AmJellyPhysics
 import com.amplayer.navidrome.core.designsystem.theme.AmDarkColors
 import com.amplayer.navidrome.core.designsystem.theme.AmLightColors
@@ -11,6 +12,7 @@ import com.amplayer.navidrome.core.liquidglass.components.resolveLiquidGlassSurf
 import com.amplayer.navidrome.core.liquidglass.tokens.DynamicGlassTint
 import com.amplayer.navidrome.core.liquidglass.tokens.GlassSurfaceRole
 import com.amplayer.navidrome.core.liquidglass.tokens.LiquidGlassPalette
+import com.amplayer.navidrome.core.liquidglass.tokens.ResolvedGlassEngine
 import kotlin.math.abs
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -949,12 +951,20 @@ class MiniPlayerMorphEngineTest {
     @Test
     fun `resolveVesselMorphBlurPlan enables 0_5x blur on API 33+ when blur is at least 8px and guards invalid inputs`() {
         val qhdPlan = resolveVesselMorphBlurPlan(
-            requestedBlurPx = 37.5f,
+            requestedBlurPx = 15f, // 4dp @ 3.75x QHD+
             hasBackdrop = true,
             sdkInt = 37,
         )
         assertTrue(qhdPlan.useHalfRes)
-        assertEquals(18.75f, qhdPlan.effectiveBlurPx, 0.001f)
+        assertEquals(7.5f, qhdPlan.effectiveBlurPx, 0.001f)
+
+        val fhdPlan = resolveVesselMorphBlurPlan(
+            requestedBlurPx = 12f, // 4dp @ 3.0x FHD+
+            hasBackdrop = true,
+            sdkInt = 35,
+        )
+        assertTrue(fhdPlan.useHalfRes)
+        assertEquals(6f, fhdPlan.effectiveBlurPx, 0.001f)
 
         val smallBlurPlan = resolveVesselMorphBlurPlan(
             requestedBlurPx = 6f,
@@ -1235,5 +1245,139 @@ class MiniPlayerMorphEngineTest {
         val invalid = MiniPlayerMorphEngine.fitRectToAspectRatio(box, Float.NaN)
         assertEquals(400f, invalid.width, 1e-3f)
         assertEquals(400f, invalid.height, 1e-3f)
+    }
+
+    @Test
+    fun `resolveRestingGlassTokens synchronizes with dock backdropDarkness for zero-delta p=0 handoff`() {
+        val samplePalette = LiquidGlassPalette(
+            anchorColor = Color(0xFF4A3520),
+            accentColorLight = Color(0xFFFA2D48),
+            accentColorDark = Color(0xFFFF375F),
+        )
+
+        // 1. Neutral Light & Dark themes: MiniPlayer follows exact resolveDockGlassTint(isMiniPlayer = true)
+        val lightBright = MiniPlayerMorphEngine.resolveRestingGlassTokens(
+            dynamicPalette = null,
+            isDarkSurface = false,
+            glassTintBar = AmLightColors.glassTintBar,
+            glassBorderHighlight = AmLightColors.glassBorderHighlight,
+            defaultSurfaceTint = AmLightColors.glassTintBar,
+            backdropDarkness = 0f,
+        )
+        val lightDark = MiniPlayerMorphEngine.resolveRestingGlassTokens(
+            dynamicPalette = null,
+            isDarkSurface = false,
+            glassTintBar = AmLightColors.glassTintBar,
+            glassBorderHighlight = AmLightColors.glassBorderHighlight,
+            defaultSurfaceTint = AmLightColors.glassTintBar,
+            backdropDarkness = 1f,
+        )
+        assertTrue(
+            "Light MiniPlayer becomes clearer over dark artwork (${lightDark.backdropFill.alpha} < ${lightBright.backdropFill.alpha})",
+            lightDark.backdropFill.alpha < lightBright.backdropFill.alpha,
+        )
+        assertEquals(
+            resolveDockGlassTint(
+                colors = AmLightColors,
+                engine = ResolvedGlassEngine.LIQUID_GLASS_BACKDROP,
+                isMiniPlayer = true,
+                palette = null,
+                backdropDarkness = 0f,
+            ),
+            lightBright.backdropFill,
+        )
+        assertEquals(
+            resolveDockGlassTint(
+                colors = AmLightColors,
+                engine = ResolvedGlassEngine.LIQUID_GLASS_BACKDROP,
+                isMiniPlayer = true,
+                palette = null,
+                backdropDarkness = 1f,
+            ),
+            lightDark.backdropFill,
+        )
+
+        val darkBright = MiniPlayerMorphEngine.resolveRestingGlassTokens(
+            dynamicPalette = null,
+            isDarkSurface = true,
+            glassTintBar = AmDarkColors.glassTintBar,
+            glassBorderHighlight = AmDarkColors.glassBorderHighlight,
+            defaultSurfaceTint = AmDarkColors.glassTintBar,
+            backdropDarkness = 0f,
+        )
+        val darkDark = MiniPlayerMorphEngine.resolveRestingGlassTokens(
+            dynamicPalette = null,
+            isDarkSurface = true,
+            glassTintBar = AmDarkColors.glassTintBar,
+            glassBorderHighlight = AmDarkColors.glassBorderHighlight,
+            defaultSurfaceTint = AmDarkColors.glassTintBar,
+            backdropDarkness = 1f,
+        )
+        assertTrue(
+            "Dark MiniPlayer deepens over bright covers (${darkBright.backdropFill.alpha} > ${darkDark.backdropFill.alpha})",
+            darkBright.backdropFill.alpha > darkDark.backdropFill.alpha,
+        )
+        assertEquals(
+            resolveDockGlassTint(
+                colors = AmDarkColors,
+                engine = ResolvedGlassEngine.LIQUID_GLASS_BACKDROP,
+                isMiniPlayer = true,
+                palette = null,
+                backdropDarkness = 0f,
+            ),
+            darkBright.backdropFill,
+        )
+        assertEquals(
+            resolveDockGlassTint(
+                colors = AmDarkColors,
+                engine = ResolvedGlassEngine.LIQUID_GLASS_BACKDROP,
+                isMiniPlayer = true,
+                palette = null,
+                backdropDarkness = 1f,
+            ),
+            darkDark.backdropFill,
+        )
+
+        // 2. Shared p = 0f handoff parity (MiniPlayerBar vs UnifiedMiniPlayerHost) across palettes,
+        //    darkness values, and API 29-32 static fallback cap (0.36 light / 0.42 dark)
+        for (isDark in listOf(false, true)) {
+            val colors = if (isDark) AmDarkColors else AmLightColors
+            val maxStaticAlpha = if (isDark) 0.42f else 0.36f
+            for (palette in listOf(null, samplePalette)) {
+                for (darkness in listOf(null, 0f, 0.35f, 0.75f, 1f, Float.NaN)) {
+                    val barTokens = MiniPlayerMorphEngine.resolveRestingGlassTokens(
+                        dynamicPalette = palette,
+                        isDarkSurface = isDark,
+                        glassTintBar = colors.glassTintBar,
+                        glassBorderHighlight = colors.glassBorderHighlight,
+                        defaultSurfaceTint = colors.glassTintBar,
+                        backdropDarkness = darkness,
+                    )
+                    val hostTokens = MiniPlayerMorphEngine.resolveRestingGlassTokens(
+                        dynamicPalette = palette,
+                        isDarkSurface = isDark,
+                        glassTintBar = colors.glassTintBar,
+                        glassBorderHighlight = colors.glassBorderHighlight,
+                        defaultSurfaceTint = colors.glassTintBar,
+                        backdropDarkness = darkness,
+                    )
+                    assertEquals("p=0f handoff must yield identical resting tokens", barTokens, hostTokens)
+                    assertEquals(
+                        resolveDockGlassTint(
+                            colors = colors,
+                            engine = ResolvedGlassEngine.LIQUID_GLASS_BACKDROP,
+                            isMiniPlayer = true,
+                            palette = palette,
+                            backdropDarkness = darkness,
+                        ),
+                        barTokens.backdropFill,
+                    )
+                    assertTrue(
+                        "Static fallback fill must stay <= $maxStaticAlpha (got ${barTokens.fallbackFill.alpha})",
+                        barTokens.fallbackFill.alpha <= maxStaticAlpha + 0.005f,
+                    )
+                }
+            }
+        }
     }
 }

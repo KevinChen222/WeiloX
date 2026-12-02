@@ -20,24 +20,27 @@ import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 @Stable
 class LiquidBackdrop internal constructor(
     internal val raw: LayerBackdrop,
+    internal val recordingToken: Any = raw,
 )
 
 val LocalLiquidBackdrop: ProvidableCompositionLocal<LiquidBackdrop?> =
     staticCompositionLocalOf { null }
 
 /**
- * Remembers a single offscreen [LiquidBackdrop] capture handle wrapped with
- * [LiquidBackdropRecordingGuard] so nested glass surfaces can never self-sample while the
- * backdrop layer is recording.
+ * Remembers a single offscreen [LiquidBackdrop] capture handle wrapped with a per-backdrop
+ * [LiquidBackdropRecordingGuard] token so nested glass surfaces never self-sample while this
+ * backdrop layer is recording, while sibling nested backdrops inside an outer source remain safe
+ * to sample.
  */
 @Composable
 fun rememberLiquidBackdrop(): LiquidBackdrop {
+    val recordingToken = remember { Any() }
     val raw = rememberLayerBackdrop {
-        LiquidBackdropRecordingGuard.whileRecording {
+        LiquidBackdropRecordingGuard.whileRecording(recordingToken) {
             drawContent()
         }
     }
-    return remember(raw) { LiquidBackdrop(raw) }
+    return remember(raw, recordingToken) { LiquidBackdrop(raw, recordingToken) }
 }
 
 /**

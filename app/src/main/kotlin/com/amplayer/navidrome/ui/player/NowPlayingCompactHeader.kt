@@ -53,6 +53,7 @@ import com.amplayer.navidrome.core.liquidglass.components.LiquidGlassButton
 import com.amplayer.navidrome.core.liquidglass.components.LiquidGlassStyle
 import com.amplayer.navidrome.core.liquidglass.components.liquidGlassSurface
 import com.amplayer.navidrome.core.liquidglass.components.liquidInteractiveGlass
+import com.amplayer.navidrome.core.liquidglass.tuning.LocalLiquidGlassTuning
 import com.amplayer.navidrome.core.liquidmenu.liquidMenuTrigger
 import com.amplayer.navidrome.core.miniplayer.LocalMiniPlayerContentRevealProvider
 import com.amplayer.navidrome.core.miniplayer.LocalMiniPlayerHeroArtworkVisibleProvider
@@ -237,6 +238,7 @@ internal fun CircularArtworkMenuTriggerButton(
     enabled: Boolean = true,
     onOpenMenu: (Rect, String) -> Unit,
 ) {
+    val onArtworkBlur = LocalLiquidGlassTuning.current.optics.onArtworkButton.blurRadius
     Box(
         modifier = Modifier
             .size(NOW_PLAYING_CIRCLE_BUTTON_SIZE)
@@ -255,7 +257,7 @@ internal fun CircularArtworkMenuTriggerButton(
             )
             .liquidGlassSurface(
                 shape = CircleShape,
-                blurRadius = 5.dp,
+                blurRadius = onArtworkBlur,
                 tintColor = Color.White.copy(alpha = 0.14f),
                 showBorder = false,
                 refractionHeight = 6.dp,
@@ -283,6 +285,7 @@ internal fun CircularArtworkPillButton(
     onClick: () -> Unit,
     extraScaleProvider: (() -> Float)? = null,
 ) {
+    val onArtworkBlur = LocalLiquidGlassTuning.current.optics.onArtworkButton.blurRadius
     Box(
         modifier = Modifier
             .size(NOW_PLAYING_CIRCLE_BUTTON_SIZE)
@@ -298,7 +301,7 @@ internal fun CircularArtworkPillButton(
             )
             .liquidGlassSurface(
                 shape = CircleShape,
-                blurRadius = 5.dp,
+                blurRadius = onArtworkBlur,
                 tintColor = if (activeBg) Color.White.copy(alpha = 0.26f) else Color.White.copy(alpha = 0.14f),
                 showBorder = false,
                 refractionHeight = 6.dp,
@@ -436,14 +439,15 @@ internal fun WidePanelPill(
     testTag: String,
     onClick: () -> Unit,
 ) {
+    val onArtworkOptics = LocalLiquidGlassTuning.current.optics.onArtworkButton
     LiquidGlassButton(
         onClick = onClick,
         shape = AmShapes.Pill,
         style = if (selected) LiquidGlassStyle.PROMINENT_LIGHT else LiquidGlassStyle.ON_ARTWORK,
         tintColor = if (selected) Color.White else Color.White.copy(alpha = 0.14f),
-        blurRadius = 5.dp,
-        refractionHeight = 8.dp,
-        refractionAmount = 16.dp,
+        blurRadius = onArtworkOptics.blurRadius,
+        refractionHeight = onArtworkOptics.refractionHeight,
+        refractionAmount = onArtworkOptics.refractionAmount,
         allowVerticalScrollYield = false,
         contentDescription = label,
         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 7.dp),

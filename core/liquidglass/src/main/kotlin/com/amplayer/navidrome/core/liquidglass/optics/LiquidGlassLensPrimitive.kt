@@ -187,7 +187,7 @@ fun Modifier.liquidBackdropSurface(
             },
             layerBlock = layerBlock,
             onDrawBackdrop = { drawBg ->
-                val safeToSample = !LiquidBackdropRecordingGuard.isRecording() &&
+                val safeToSample = !LiquidBackdropRecordingGuard.isRecording(backdrop.recordingToken) &&
                     size.width.isFinite() &&
                     size.height.isFinite() &&
                     size.minDimension >= LIQUID_GLASS_MIN_DIMENSION_PX &&

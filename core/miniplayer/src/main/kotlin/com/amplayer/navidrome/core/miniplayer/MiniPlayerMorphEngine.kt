@@ -4,15 +4,16 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.util.lerp
+import com.amplayer.navidrome.core.designsystem.components.resolveDockGlassTint
 import com.amplayer.navidrome.core.designsystem.cover.CoverArtTier
 import com.amplayer.navidrome.core.designsystem.cover.SubsonicCoverRequest
 import com.amplayer.navidrome.core.designsystem.motion.AmJellyDeformation
 import com.amplayer.navidrome.core.designsystem.motion.AmJellyPhysics
 import com.amplayer.navidrome.core.designsystem.motion.AmJellySpringProfile
 import com.amplayer.navidrome.core.liquidglass.components.resolveLiquidGlassSurfaceAppearance
-import com.amplayer.navidrome.core.liquidglass.tokens.DynamicGlassTint
-import com.amplayer.navidrome.core.liquidglass.tokens.GlassSurfaceRole
+import com.amplayer.navidrome.core.liquidglass.components.resolveStaticFallbackGlassMaxAlpha
 import com.amplayer.navidrome.core.liquidglass.tokens.LiquidGlassPalette
+import com.amplayer.navidrome.core.liquidglass.tokens.ResolvedGlassEngine
 import kotlin.math.abs
 
 /**
@@ -539,8 +540,9 @@ object MiniPlayerMorphEngine {
 
     /**
      * Resolves the exact resting Liquid Glass fill and fallback tokens shared between
-     * [MiniPlayerBar] and [UnifiedMiniPlayerHost] so `p = 0f` handoff has zero tint or border delta
-     * on both API 33+ hardware backdrop and API 29–32 / no-backdrop fallback pipelines.
+     * [MiniPlayerBar] and [UnifiedMiniPlayerHost] using the same adaptive [resolveDockGlassTint]
+     * luminance formula as the split bottom dock, guaranteeing zero tint or border delta at
+     * `p = 0f` handoff on both API 33+ hardware backdrop and API 29–32 / no-backdrop pipelines.
      */
     fun resolveRestingGlassTokens(
         dynamicPalette: LiquidGlassPalette?,
@@ -548,19 +550,24 @@ object MiniPlayerMorphEngine {
         glassTintBar: Color,
         glassBorderHighlight: Color,
         defaultSurfaceTint: Color,
+        backdropDarkness: Float? = null,
     ): MiniPlayerRestingGlassTokens {
-        val dynamicTokens = DynamicGlassTint.resolve(
-            role = GlassSurfaceRole.MINI_PLAYER,
-            palette = dynamicPalette,
+        val backdropFill = resolveDockGlassTint(
             isDarkSurface = isDarkSurface,
+            glassTintBar = glassTintBar,
+            engine = ResolvedGlassEngine.LIQUID_GLASS_BACKDROP,
+            isMiniPlayer = true,
+            palette = dynamicPalette,
+            backdropDarkness = backdropDarkness,
         )
-        val fallbackBaseTint = if (dynamicPalette != null) {
-            dynamicTokens.primaryFill.copy(
-                alpha = (dynamicTokens.primaryFill.alpha + 0.14f).coerceIn(0.46f, 0.66f),
-            )
-        } else {
-            glassTintBar
-        }
+        val fallbackBaseTint = resolveDockGlassTint(
+            isDarkSurface = isDarkSurface,
+            glassTintBar = glassTintBar,
+            engine = ResolvedGlassEngine.FEATHER_STATIC,
+            isMiniPlayer = true,
+            palette = dynamicPalette,
+            backdropDarkness = backdropDarkness,
+        )
         val fallbackAppearance = resolveLiquidGlassSurfaceAppearance(
             tintColor = fallbackBaseTint,
             defaultTintBarColor = defaultSurfaceTint,
@@ -571,11 +578,11 @@ object MiniPlayerMorphEngine {
         )
         val fallbackFill = fallbackAppearance.tintColor.copy(
             alpha = fallbackAppearance.tintColor.alpha.coerceAtMost(
-                if (isDarkSurface) 0.42f else 0.36f,
+                resolveStaticFallbackGlassMaxAlpha(isDark = isDarkSurface),
             ),
         )
         return MiniPlayerRestingGlassTokens(
-            backdropFill = dynamicTokens.primaryFill,
+            backdropFill = backdropFill,
             fallbackBaseTint = fallbackBaseTint,
             fallbackFill = fallbackFill,
             fallbackBorderTop = fallbackAppearance.borderTop,

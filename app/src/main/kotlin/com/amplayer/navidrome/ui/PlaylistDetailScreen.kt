@@ -67,6 +67,7 @@ import com.amplayer.navidrome.core.designsystem.components.AmIcons
 import com.amplayer.navidrome.core.designsystem.components.AmNowPlayingEqualizerBars
 import com.amplayer.navidrome.core.designsystem.components.AmPinnedGlassTopBar
 import com.amplayer.navidrome.core.designsystem.components.LocalAmBottomChromePadding
+import com.amplayer.navidrome.core.designsystem.components.LocalAmBrowseBackdropAllowed
 import com.amplayer.navidrome.core.designsystem.components.amTrackRowPressIndication
 import com.amplayer.navidrome.core.designsystem.components.rememberLargeTitleCollapseState
 import com.amplayer.navidrome.core.designsystem.cover.AmCoverArtwork
@@ -76,6 +77,7 @@ import com.amplayer.navidrome.core.designsystem.motion.amElasticPullStretch
 import com.amplayer.navidrome.core.designsystem.theme.AmShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.designsystem.theme.tabularNumbers
+import com.amplayer.navidrome.core.jelly.JellyZoomPhase
 import com.amplayer.navidrome.core.liquidglass.components.LiquidGlassButton
 import com.amplayer.navidrome.core.liquidglass.components.LiquidGlassStyle
 import com.amplayer.navidrome.core.liquidglass.optics.LocalLiquidBackdrop
@@ -96,6 +98,7 @@ import com.amplayer.navidrome.ui.common.PlaylistCustomCoverPolicy
 import com.amplayer.navidrome.ui.common.rememberCustomImagePicker
 import com.amplayer.navidrome.ui.common.rememberWritablePlaylistIds
 import com.amplayer.navidrome.ui.navigation.BindDockScrollMinimization
+import com.amplayer.navidrome.ui.navigation.LocalAlbumZoomController
 import com.amplayer.navidrome.ui.navigation.LocalIsNavTransitioning
 import com.amplayer.navidrome.ui.playlists.LocalPlaylistActions
 import com.amplayer.navidrome.ui.playlists.storageLabel
@@ -149,6 +152,16 @@ fun PlaylistDetailScreen(
     )
     val playlistBgBackdrop = rememberLiquidBackdrop()
     val playlistScrollBackdrop = rememberLiquidBackdrop()
+    val browseBackdropAllowed = LocalAmBrowseBackdropAllowed.current
+    val albumZoomController = LocalAlbumZoomController.current
+    val isOccludedByAlbumZoom = albumZoomController != null &&
+        albumZoomController.isActive &&
+        albumZoomController.phase == JellyZoomPhase.SETTLED
+    var isTopBarGlassVisible by remember { mutableStateOf(false) }
+    val stageVisible = !isOccludedByAlbumZoom && browseBackdropAllowed()
+    val pinnedTopBarSamplingEnabled = (collapseState.isPinned || isTopBarGlassVisible) &&
+        !isNavTransitioning &&
+        stageVisible
 
     val playlist = playlistDetail?.playlist ?: playlistSummary
     val songs = playlistDetail?.songs.orEmpty()
@@ -205,12 +218,12 @@ fun PlaylistDetailScreen(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .liquidGlassSource(playlistScrollBackdrop),
+                .liquidGlassSource(playlistScrollBackdrop, enabled = pinnedTopBarSamplingEnabled),
         ) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .liquidGlassSource(playlistBgBackdrop)
+                    .liquidGlassSource(playlistBgBackdrop, enabled = stageVisible)
                     .background(colors.bgCanvas),
             )
 
@@ -512,54 +525,55 @@ fun PlaylistDetailScreen(
             }
         }
 
-        CompositionLocalProvider(LocalLiquidBackdrop provides playlistScrollBackdrop) {
-            AmPinnedGlassTopBar(
-                title = playlist?.name ?: "播放列表",
-                visible = collapseState.isPinned,
-                onBackClick = onBack,
-                backLabel = "返回",
-                actions = {
-                    if (playlist != null && playlistMoreActions.isNotEmpty()) {
-                        Box(
-                            modifier = Modifier
-                                .size(40.dp)
-                                .testTag("playlist_detail_more")
-                                .semantics {
-                                    role = Role.Button
-                                    contentDescription = moreContentDesc
-                                }
-                                .amContextMenuAnchorTrigger(
-                                    onTap = null,
-                                    isInScrollableContainer = false,
-                                    bloomShape = CircleShape,
-                                    anchorId = PLAYLIST_DETAIL_MORE_ANCHOR_ID,
-                                    onOpenMenu = { anchorY, anchorBounds ->
-                                        contextMenu?.show(
-                                            header = null,
-                                            actions = playlistMoreActions,
-                                            anchorYFraction = anchorY,
-                                            anchorBoundsInRoot = anchorBounds,
-                                            anchorId = PLAYLIST_DETAIL_MORE_ANCHOR_ID,
-                                            isDarkSurface = colors.isDark,
-                                            ambientPalette = null,
-                                            backdrop = appMenuBackdrop,
-                                            onAction = handlePlaylistMoreAction,
-                                        )
-                                    },
-                                ),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Image(
-                                painter = rememberVectorPainter(AmIcons.MoreHorizontal),
-                                contentDescription = null,
-                                colorFilter = ColorFilter.tint(colors.brandPrimary),
-                                modifier = Modifier.size(20.dp),
-                            )
-                        }
+        AmPinnedGlassTopBar(
+            title = playlist?.name ?: "播放列表",
+            visible = collapseState.isPinned,
+            backdrop = playlistScrollBackdrop,
+            canSampleBackdrop = { pinnedTopBarSamplingEnabled },
+            onGlassVisibleChanged = { isTopBarGlassVisible = it },
+            onBackClick = onBack,
+            backLabel = "返回",
+            actions = {
+                if (playlist != null && playlistMoreActions.isNotEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .testTag("playlist_detail_more")
+                            .semantics {
+                                role = Role.Button
+                                contentDescription = moreContentDesc
+                            }
+                            .amContextMenuAnchorTrigger(
+                                onTap = null,
+                                isInScrollableContainer = false,
+                                bloomShape = CircleShape,
+                                anchorId = PLAYLIST_DETAIL_MORE_ANCHOR_ID,
+                                onOpenMenu = { anchorY, anchorBounds ->
+                                    contextMenu?.show(
+                                        header = null,
+                                        actions = playlistMoreActions,
+                                        anchorYFraction = anchorY,
+                                        anchorBoundsInRoot = anchorBounds,
+                                        anchorId = PLAYLIST_DETAIL_MORE_ANCHOR_ID,
+                                        isDarkSurface = colors.isDark,
+                                        ambientPalette = null,
+                                        backdrop = appMenuBackdrop,
+                                        onAction = handlePlaylistMoreAction,
+                                    )
+                                },
+                            ),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Image(
+                            painter = rememberVectorPainter(AmIcons.MoreHorizontal),
+                            contentDescription = null,
+                            colorFilter = ColorFilter.tint(colors.brandPrimary),
+                            modifier = Modifier.size(20.dp),
+                        )
                     }
-                },
-            )
-        }
+                }
+            },
+        )
     }
     }
 }

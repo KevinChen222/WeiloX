@@ -23,15 +23,22 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.ProvidableCompositionLocal
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.TransformOrigin
@@ -47,9 +54,14 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import com.amplayer.navidrome.core.designsystem.motion.AmSheetReboundPhysics
+import com.amplayer.navidrome.core.designsystem.theme.AmColors
 import com.amplayer.navidrome.core.designsystem.theme.AmMotion
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
-import com.amplayer.navidrome.core.liquidglass.components.liquidGlassSurface
+import com.amplayer.navidrome.core.liquidglass.optics.LiquidBackdrop
+import com.amplayer.navidrome.core.liquidglass.optics.LiquidBackdropEffects
+import com.amplayer.navidrome.core.liquidglass.optics.liquidBackdropSurface
+import com.amplayer.navidrome.core.liquidglass.tokens.LocalLiquidGlassTier
+import com.amplayer.navidrome.core.liquidglass.tuning.LocalLiquidGlassTuning
 import kotlin.math.abs
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -309,10 +321,58 @@ fun AmLargeTitleHeader(
     )
 }
 
+private const val PINNED_TOP_BAR_VISIBILITY_THRESHOLD: Float = 0.005f
+
+/**
+ * Zero-recomposition provider supplied by the app shell indicating whether Layer-0 browse
+ * surfaces are currently unobstructed (e.g. full-screen Now Playing is not settled-expanded
+ * and no opaque modal overlay covers the browse stage).
+ */
+val LocalAmBrowseBackdropAllowed: ProvidableCompositionLocal<() -> Boolean> =
+    staticCompositionLocalOf { { true } }
+
+@Immutable
+internal data class PinnedTopBarGlassPalette(
+    val liveTopColor: Color,
+    val liveBottomColor: Color,
+    val fallbackTopColor: Color,
+    val fallbackBottomColor: Color,
+)
+
+internal fun resolvePinnedTopBarGlassPalette(colors: AmColors): PinnedTopBarGlassPalette {
+    val liveBase = when {
+        colors.isOled -> Color(0xFF0A0A0C)
+        colors.isDark -> Color(0xFF1A1A1E)
+        else -> Color(0xFFF3F3F7)
+    }
+    val liveTopAlpha = when {
+        colors.isOled -> 0.58f
+        colors.isDark -> 0.52f
+        else -> 0.56f
+    }
+    val liveBottomAlpha = when {
+        colors.isOled -> 0.46f
+        colors.isDark -> 0.42f
+        else -> 0.44f
+    }
+    return PinnedTopBarGlassPalette(
+        liveTopColor = liveBase.copy(alpha = liveTopAlpha),
+        liveBottomColor = liveBase.copy(alpha = liveBottomAlpha),
+        fallbackTopColor = colors.glassFallbackBar.copy(alpha = 0.94f),
+        fallbackBottomColor = colors.glassTintBar.copy(alpha = 0.88f),
+    )
+}
+
 /**
  * Fixed pinned top navigation bar (`statusBarsPadding` + `44.dp`) whose centered `17sp SemiBold`
- * inline title, frosted glass backdrop, and bottom `0.5dp` hairline divider spring-fade in cleanly
- * once [visible] becomes true (`APPLE_MUSIC_UI_SPEC.md` §1.3).
+ * inline title, live `4.dp` refraction-free frosted glass backdrop, and bottom `0.5dp` hairline
+ * divider spring-fade in cleanly once [visible] becomes true (`APPLE_MUSIC_UI_SPEC.md` §1.3).
+ *
+ * When [backdrop] is attached and live hardware glass is active (API 33+), samples the sibling
+ * scrolling list with `LocalLiquidGlassTuning.current.optics.pinnedTopBar` (`4.dp` blur, `0.dp`
+ * refraction, vibrancy enabled). When [backdrop] is `null`, sampling is paused via
+ * [canSampleBackdrop], or on API 29–32 static fallback, renders a high-opacity static gradient
+ * (`0.94 -> 0.88`) so the inline title never collides with unblurred scrolling text.
  */
 @Composable
 fun AmPinnedGlassTopBar(
@@ -322,50 +382,88 @@ fun AmPinnedGlassTopBar(
     onBackClick: (() -> Unit)? = null,
     backLabel: String = "返回",
     blurEnabled: Boolean = true,
+    backdrop: LiquidBackdrop? = null,
+    canSampleBackdrop: (() -> Boolean)? = null,
+    onGlassVisibleChanged: ((Boolean) -> Unit)? = null,
     actions: (@Composable RowScope.() -> Unit)? = null,
 ) {
     val colors = AmTheme.colors
     val spacing = AmTheme.spacing
-    val barAlpha by animateFloatAsState(
+    val glassTier = LocalLiquidGlassTier.current
+    val pinnedOptics = LocalLiquidGlassTuning.current.optics.pinnedTopBar
+    val barAlphaState = animateFloatAsState(
         targetValue = if (visible) 1f else 0f,
         animationSpec = AmMotion.SoftFadeSpring,
         label = "am_pinned_top_bar_alpha",
     )
+    val isGlassVisible by remember(barAlphaState) {
+        derivedStateOf { barAlphaState.value > PINNED_TOP_BAR_VISIBILITY_THRESHOLD }
+    }
+    val currentOnGlassVisibleChanged by rememberUpdatedState(onGlassVisibleChanged)
+    val currentCanSampleBackdrop by rememberUpdatedState(canSampleBackdrop)
+
+    LaunchedEffect(isGlassVisible) {
+        currentOnGlassVisibleChanged?.invoke(isGlassVisible)
+    }
+    DisposableEffect(Unit) {
+        onDispose { currentOnGlassVisibleChanged?.invoke(false) }
+    }
 
     Box(
         modifier = modifier.fillMaxWidth(),
     ) {
-        // Frosted glass backdrop + 0.5dp bottom hairline only mounted/drawn when barAlpha > 0
-        if (barAlpha > 0.005f) {
-            val topBarFrostedBrush = remember(colors.glassFallbackBar, colors.glassTintBar) {
+        // Live 4dp refraction-free glass backdrop + 0.5dp bottom hairline mounted only while visible
+        if (isGlassVisible) {
+            val palette = remember(colors) { resolvePinnedTopBarGlassPalette(colors) }
+            val liveTopBarBrush = remember(palette.liveTopColor, palette.liveBottomColor) {
                 Brush.verticalGradient(
-                    colors = listOf(
-                        colors.glassFallbackBar.copy(alpha = 0.94f),
-                        colors.glassTintBar.copy(alpha = 0.88f),
-                    ),
+                    colors = listOf(palette.liveTopColor, palette.liveBottomColor),
+                )
+            }
+            val fallbackTopBarBrush = remember(palette.fallbackTopColor, palette.fallbackBottomColor) {
+                Brush.verticalGradient(
+                    colors = listOf(palette.fallbackTopColor, palette.fallbackBottomColor),
                 )
             }
             Box(
                 modifier = Modifier
                     .matchParentSize()
-                    .graphicsLayer { alpha = barAlpha }
-                    .liquidGlassSurface(
-                        shape = RectangleShape,
-                        blurRadius = 22.dp,
-                        tintColor = colors.glassTintBar,
-                        borderColor = colors.separatorHairline,
+                    .liquidBackdropSurface(
+                        backdrop = backdrop,
+                        shape = { RectangleShape },
                         blurEnabled = blurEnabled,
-                        showBorder = false,
-                        // Pinned top bar lives inside the browsing LiquidBackdrop source tree and
-                        // uses RectangleShape, so render translucent veil cleanly without self-sampling.
-                        backdrop = null,
-                    )
-                    .background(brush = topBarFrostedBrush),
+                        glassTier = glassTier,
+                        effects = { _ ->
+                            if (currentCanSampleBackdrop?.invoke() == false) {
+                                LiquidBackdropEffects.Disabled
+                            } else {
+                                LiquidBackdropEffects(
+                                    blurRadiusPx = pinnedOptics.blurRadius.toPx(),
+                                    refractionHeightPx = pinnedOptics.refractionHeight.toPx(),
+                                    refractionAmountPx = pinnedOptics.refractionAmount.toPx(),
+                                    depthEffect = pinnedOptics.depthEffect,
+                                    chromaticAberration = pinnedOptics.chromaticAberration,
+                                    applyVibrancy = pinnedOptics.vibrancy,
+                                )
+                            }
+                        },
+                        layerBlock = { alpha = barAlphaState.value },
+                        canSampleBackdrop = { currentCanSampleBackdrop?.invoke() != false },
+                        onDrawSurface = {
+                            val canSample = currentCanSampleBackdrop?.invoke() != false
+                            drawRect(brush = if (canSample) liveTopBarBrush else fallbackTopBarBrush)
+                        },
+                        fallback = {
+                            this
+                                .graphicsLayer { alpha = barAlphaState.value }
+                                .background(brush = fallbackTopBarBrush)
+                        },
+                    ),
             )
             AmHairlineDivider(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
-                    .graphicsLayer { alpha = barAlpha },
+                    .graphicsLayer { alpha = barAlphaState.value },
             )
         }
 
@@ -417,7 +515,7 @@ fun AmPinnedGlassTopBar(
                 modifier = Modifier
                     .align(Alignment.Center)
                     .fillMaxWidth(0.56f)
-                    .graphicsLayer { alpha = barAlpha },
+                    .graphicsLayer { alpha = barAlphaState.value },
             )
 
             if (actions != null) {

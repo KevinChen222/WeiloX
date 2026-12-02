@@ -1,11 +1,11 @@
 package com.amplayer.navidrome.core.miniplayer
 
 import android.os.Build
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
@@ -74,6 +74,7 @@ import com.amplayer.navidrome.core.designsystem.components.AmIcons
 import com.amplayer.navidrome.core.designsystem.components.AmMiniPlayerChromeMath
 import com.amplayer.navidrome.core.designsystem.components.AmPlayPauseMorphIcon
 import com.amplayer.navidrome.core.designsystem.components.AmSkipRibbonIcon
+import com.amplayer.navidrome.core.designsystem.components.LocalDockBackdropDarkness
 import com.amplayer.navidrome.core.designsystem.components.rememberAmHaptics
 import com.amplayer.navidrome.core.designsystem.cover.SubsonicCoverRequest
 import com.amplayer.navidrome.core.designsystem.cover.toCoilImageRequest
@@ -86,13 +87,11 @@ import com.amplayer.navidrome.core.liquidglass.optics.LiquidBackdrop
 import com.amplayer.navidrome.core.liquidglass.optics.LocalLiquidBackdrop
 import com.amplayer.navidrome.core.liquidglass.optics.rememberQuantizedBlurEffectPool
 import com.amplayer.navidrome.core.liquidglass.tokens.LiquidGlassTier
-import com.amplayer.navidrome.core.liquidglass.tokens.LocalBottomBarBlurRadiusDp
 import com.amplayer.navidrome.core.liquidglass.tokens.LocalLiquidGlassEnvironment
 import com.amplayer.navidrome.core.liquidglass.tokens.LocalLiquidGlassPalette
 import com.amplayer.navidrome.core.liquidglass.tokens.LocalLiquidGlassTier
 import com.amplayer.navidrome.core.liquidglass.tokens.ResolvedGlassEngine
 import com.amplayer.navidrome.core.liquidglass.tokens.resolveGlassEngine
-import com.amplayer.navidrome.core.liquidglass.tuning.BottomBarBlurDefaults
 import com.amplayer.navidrome.core.liquidglass.tuning.LocalLiquidGlassTuning
 import com.kyant.capsule.ContinuousRoundedRectangle
 import kotlin.math.abs
@@ -130,6 +129,7 @@ fun MiniPlayerBar(
     marqueeResetKey: Any = Unit,
     onMiniArtworkBoundsChanged: ((androidx.compose.ui.geometry.Rect) -> Unit)? = null,
     onMiniContainerBoundsChanged: ((androidx.compose.ui.geometry.Rect) -> Unit)? = null,
+    backdropDarkness: Float? = LocalDockBackdropDarkness.current,
 ) {
     val colors = AmTheme.colors
     val haptics = rememberAmHaptics()
@@ -291,6 +291,7 @@ fun MiniPlayerBar(
         colors.glassTintBar,
         colors.glassBorderHighlight,
         glassEnv.defaultSurfaceTint,
+        backdropDarkness,
     ) {
         MiniPlayerMorphEngine.resolveRestingGlassTokens(
             dynamicPalette = dynamicPalette,
@@ -298,6 +299,7 @@ fun MiniPlayerBar(
             glassTintBar = colors.glassTintBar,
             glassBorderHighlight = colors.glassBorderHighlight,
             defaultSurfaceTint = glassEnv.defaultSurfaceTint,
+            backdropDarkness = backdropDarkness,
         )
     }
     val baseMiniTint = if (miniGlassEngine == ResolvedGlassEngine.LIQUID_GLASS_BACKDROP) {
@@ -305,22 +307,19 @@ fun MiniPlayerBar(
     } else {
         restingGlassTokens.fallbackBaseTint
     }
-    // Subtle luminous specular lift on press (keeps container rect 100% unscaled so drag-start
-    // hands off from exact pixel bounds with zero cover jump!).
-    val targetMiniTint = if (pressed) {
-        baseMiniTint.copy(alpha = (baseMiniTint.alpha + 0.08f).coerceAtMost(0.75f))
+    // Subtle luminous specular lift on press while resting fill tracks dock backdropDarkness
+    // directly with zero lag, keeping container bounds unscaled and p = 0f handoff pixel-exact.
+    val pressAlphaBoost by animateFloatAsState(
+        targetValue = if (pressed) 0.08f else 0f,
+        animationSpec = tween(durationMillis = 160),
+        label = "mini_player_bar_press_alpha",
+    )
+    val miniTint = if (pressAlphaBoost > 0.001f) {
+        baseMiniTint.copy(alpha = (baseMiniTint.alpha + pressAlphaBoost).coerceAtMost(0.75f))
     } else {
         baseMiniTint
     }
-    val miniTint by animateColorAsState(
-        targetValue = targetMiniTint,
-        animationSpec = tween(durationMillis = 160),
-        label = "mini_player_bar_tint",
-    )
-    val bottomBarBlurRadiusDp = LocalBottomBarBlurRadiusDp.current
-    val miniBlur = BottomBarBlurDefaults.resolveEffectiveBlurDp(
-        requestedRadiusDp = bottomBarBlurRadiusDp,
-    )
+    val miniOptics = optics.miniPlayerCapsule
 
     Row(
         modifier = modifier
@@ -337,15 +336,15 @@ fun MiniPlayerBar(
             }
             .liquidGlassSurface(
                 shape = AmShapes.Pill,
-                blurRadius = miniBlur,
+                blurRadius = miniOptics.blurRadius,
                 tintColor = miniTint,
                 borderColor = colors.glassBorderHighlight,
                 blurEnabled = blurEnabled,
                 showBorder = true,
                 glassTier = glassTier,
                 backdrop = backdrop,
-                refractionHeight = optics.miniPlayerCapsule.refractionHeight,
-                refractionAmount = optics.miniPlayerCapsule.refractionAmount,
+                refractionHeight = miniOptics.refractionHeight,
+                refractionAmount = miniOptics.refractionAmount,
                 canSampleBackdrop = { !currentHideMiniPlayer() },
             )
             .then(gestureModifier)

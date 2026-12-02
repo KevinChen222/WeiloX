@@ -1,41 +1,110 @@
 package com.amplayer.navidrome.data
 
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.floatPreferencesKey
+import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.stringPreferencesKey
+import java.io.File
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 
 class AppUiPreferencesBottomBarBlurTest {
+    @get:Rule val folder = TemporaryFolder()
 
     @Test
-    fun `snapshot defaults expose 10dp bottom bar blur and unset custom font`() {
+    fun `snapshot defaults expose unified glass tier and unset custom font`() {
         val snapshot = AppUiPrefsSnapshot()
-        assertEquals(10f, snapshot.bottomBarBlurRadiusDp, 1e-4f)
+        assertEquals(AppUiPrefsSnapshot.DEFAULT_THEME_MODE_NAME, snapshot.themeModeName)
+        assertEquals(AppUiPrefsSnapshot.DEFAULT_GLASS_TIER_NAME, snapshot.glassTierName)
         assertNull(snapshot.customFontPath)
         assertNull(snapshot.customFontName)
     }
 
     @Test
-    fun `clampBottomBarBlurRadiusDp enforces 0 through 32 dp and handles non-finite values`() {
-        assertEquals(0f, AppUiPrefsSnapshot.clampBottomBarBlurRadiusDp(-12f), 1e-4f)
-        assertEquals(0f, AppUiPrefsSnapshot.clampBottomBarBlurRadiusDp(0f), 1e-4f)
-        assertEquals(10f, AppUiPrefsSnapshot.clampBottomBarBlurRadiusDp(10f), 1e-4f)
-        assertEquals(18f, AppUiPrefsSnapshot.clampBottomBarBlurRadiusDp(18f), 1e-4f)
-        assertEquals(32f, AppUiPrefsSnapshot.clampBottomBarBlurRadiusDp(32f), 1e-4f)
-        assertEquals(32f, AppUiPrefsSnapshot.clampBottomBarBlurRadiusDp(99f), 1e-4f)
-        assertEquals(10f, AppUiPrefsSnapshot.clampBottomBarBlurRadiusDp(Float.NaN), 1e-4f)
-        assertEquals(10f, AppUiPrefsSnapshot.clampBottomBarBlurRadiusDp(Float.POSITIVE_INFINITY), 1e-4f)
-        assertEquals(10f, AppUiPrefsSnapshot.clampBottomBarBlurRadiusDp(Float.NEGATIVE_INFINITY), 1e-4f)
+    fun `legacy bottom_bar_blur_radius_dp key is silently ignored when reading and updating preferences`() = runBlocking {
+        val file = File(folder.root, "legacy_blur_prefs.preferences_pb")
+        val legacyBlurKey = floatPreferencesKey("bottom_bar_blur_radius_dp")
+        val legacyGlassTierKey = stringPreferencesKey("glass_tier")
+        val themeKey = stringPreferencesKey("theme_mode")
+        val fontPathKey = stringPreferencesKey("custom_font_path")
+        val fontNameKey = stringPreferencesKey("custom_font_name")
+        val imageCacheLimitKey = intPreferencesKey("image_cache_limit_mb")
+
+        withDataStore(file) { store ->
+            store.edit { prefs ->
+                prefs[legacyBlurKey] = 18f
+                prefs[legacyGlassTierKey] = "LEGACY_FROSTED"
+                prefs[themeKey] = "DARK"
+                prefs[fontPathKey] = "/data/user/0/app/files/custom_fonts/inter.ttf"
+                prefs[fontNameKey] = "Inter"
+                prefs[imageCacheLimitKey] = 512
+            }
+        }
+
+        withDataStore(file) { store ->
+            val repo = AppUiPreferencesRepository(dataStore = store, context = null)
+            val snapshot = repo.preferences.first()
+            assertEquals("DARK", snapshot.themeModeName)
+            assertEquals(AppUiPrefsSnapshot.DEFAULT_GLASS_TIER_NAME, snapshot.glassTierName)
+            assertEquals("/data/user/0/app/files/custom_fonts/inter.ttf", snapshot.customFontPath)
+            assertEquals("Inter", snapshot.customFontName)
+            assertEquals(512, snapshot.imageCacheLimitMb)
+
+            repo.setThemeModeName("OLED_BLACK")
+            assertEquals("OLED_BLACK", repo.preferences.first().themeModeName)
+        }
+    }
+
+    @Test
+    fun `legacy boundary and non-finite bottom_bar_blur_radius_dp values never throw`() = runBlocking {
+        val legacyBlurKey = floatPreferencesKey("bottom_bar_blur_radius_dp")
+        val legacyValues = listOf(0f, 32f, -12f, Float.NaN, Float.POSITIVE_INFINITY)
+
+        legacyValues.forEachIndexed { index, legacyValue ->
+            val file = File(folder.root, "legacy_blur_edge_$index.preferences_pb")
+            withDataStore(file) { store ->
+                store.edit { prefs ->
+                    prefs[legacyBlurKey] = legacyValue
+                }
+            }
+            withDataStore(file) { store ->
+                val repo = AppUiPreferencesRepository(dataStore = store, context = null)
+                val snapshot = repo.preferences.first()
+                assertEquals(AppUiPrefsSnapshot.DEFAULT_THEME_MODE_NAME, snapshot.themeModeName)
+                assertEquals(AppUiPrefsSnapshot.DEFAULT_GLASS_TIER_NAME, snapshot.glassTierName)
+            }
+        }
     }
 
     @Test
     fun `snapshot stores custom font path and display name`() {
         val snapshot = AppUiPrefsSnapshot(
-            bottomBarBlurRadiusDp = 16f,
             customFontPath = "/data/user/0/app/files/custom_fonts/inter.ttf",
             customFontName = "Inter",
         )
-        assertEquals(16f, snapshot.bottomBarBlurRadiusDp, 1e-4f)
         assertEquals("/data/user/0/app/files/custom_fonts/inter.ttf", snapshot.customFontPath)
         assertEquals("Inter", snapshot.customFontName)
+    }
+
+    private suspend fun withDataStore(file: File, block: suspend (DataStore<Preferences>) -> Unit) {
+        val job = Job()
+        try {
+            val store = PreferenceDataStoreFactory.create(scope = CoroutineScope(Dispatchers.IO + job)) { file }
+            block(store)
+        } finally {
+            job.cancelAndJoin()
+        }
     }
 }

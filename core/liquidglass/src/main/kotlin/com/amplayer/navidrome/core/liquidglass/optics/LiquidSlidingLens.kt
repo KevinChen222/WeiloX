@@ -153,7 +153,7 @@ data class LiquidSlidingLensFrame(
     val highlightAngleDeg: Float = 45f,
     val localFingerX: Float = 0f,
     val localFingerY: Float = 0f,
-    /** Optional per-frame blur radius override (e.g. TabBar blur slider scaling). */
+    /** Optional per-frame blur radius override (e.g. TabBar lens continuous rest-to-active fade). */
     val blurDpOverride: Float? = null,
     val canSampleBackdrop: Boolean = true,
 )

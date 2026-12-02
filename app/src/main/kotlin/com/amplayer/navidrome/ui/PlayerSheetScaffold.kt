@@ -141,6 +141,7 @@ fun PlayerSheetOverlay(
     backdrop: LiquidBackdrop? = LocalLiquidBackdrop.current,
     miniPlayerData: MiniPlayerUiData? = null,
     compactMode: Boolean = false,
+    backdropDarknessProvider: () -> Float? = { null },
     modifier: Modifier = Modifier,
     content: @Composable (expandProgress: () -> Float, isExpanded: Boolean) -> Unit,
 ) {
@@ -161,6 +162,7 @@ fun PlayerSheetOverlay(
         backdrop = backdrop,
         miniPlayerData = miniPlayerData,
         compactMode = compactMode,
+        backdropDarknessProvider = backdropDarknessProvider,
         modifier = modifier,
         content = content,
     )

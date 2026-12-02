@@ -4,6 +4,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.unit.dp
 import com.amplayer.navidrome.core.liquidglass.tokens.LiquidGlassPalette
+import com.amplayer.navidrome.core.liquidglass.tuning.LiquidOpticsPresets
 import com.amplayer.navidrome.core.liquidglass.tuning.LiquidPressHighlightTuning
 import kotlin.math.max
 import kotlin.math.min
@@ -21,7 +22,11 @@ class DetailCornerGlassControlsTest {
         assertEquals(20.dp, DetailCornerChromeMetrics.HorizontalPadding)
         assertEquals(6.dp, DetailCornerChromeMetrics.TopOffset)
         assertEquals(28.dp, DetailCornerChromeMetrics.TopBarCenterOffsetFromStatusBar)
-        assertEquals(6.dp, DetailCornerChromeMetrics.BlurRadius)
+        assertEquals(4.dp, DetailCornerChromeMetrics.BlurRadius)
+        assertEquals(
+            LiquidOpticsPresets.Default.buttonDefault.blurRadius,
+            DetailCornerChromeMetrics.BlurRadius,
+        )
         assertEquals(12.dp, DetailCornerChromeMetrics.RefractionHeight)
         assertEquals(24.dp, DetailCornerChromeMetrics.RefractionAmount)
     }

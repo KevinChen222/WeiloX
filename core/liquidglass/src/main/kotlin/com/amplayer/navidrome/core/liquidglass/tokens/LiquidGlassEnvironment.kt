@@ -6,7 +6,6 @@ import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import com.amplayer.navidrome.core.jelly.JellyTimeScale
-import com.amplayer.navidrome.core.liquidglass.tuning.BottomBarBlurDefaults
 
 /**
  * Theme-neutral runtime environment bridged into `:core:liquidglass` by the host design system
@@ -79,10 +78,3 @@ val LocalLiquidGlassEnvironment: ProvidableCompositionLocal<LiquidGlassEnvironme
  */
 val LocalLiquidGlassPalette: ProvidableCompositionLocal<LiquidGlassPalette?> =
     compositionLocalOf { null }
-
-/**
- * Propagates the user-configured bottom-bar Liquid Glass blur radius (in dp, `0f..32f`, default `10f`)
- * to the TabBar capsule, Search circle, MiniPlayerBar, and UnifiedMiniPlayerHost morph vessel.
- */
-val LocalBottomBarBlurRadiusDp: ProvidableCompositionLocal<Float> =
-    compositionLocalOf { BottomBarBlurDefaults.DEFAULT_RADIUS_DP }

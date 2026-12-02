@@ -223,17 +223,26 @@ class LiquidMenuTriggerGestureAndCalibrationTest {
     @Test
     fun surfaceAndBloomCalibrationStayWithinRefinedTranslucentBounds() {
         val darkColors = LiquidMenuSurfaceColors.resolve(isDarkSurface = true, palette = null)
+        assertEquals(0.44f, darkColors.topFill.alpha, 0.005f)
+        assertEquals(0.48f, darkColors.bottomFill.alpha, 0.005f)
         assertTrue(
-            "Dark top fill alpha must be in 0.45..0.49, got ${darkColors.topFill.alpha}",
-            darkColors.topFill.alpha in 0.44f..0.50f,
+            "Dark live fill alphas must stay within 0.42..0.48",
+            darkColors.topFill.alpha in 0.42f..0.48f && darkColors.bottomFill.alpha in 0.42f..0.48f,
         )
-        assertTrue(
-            "Dark bottom fill alpha must be in 0.45..0.49, got ${darkColors.bottomFill.alpha}",
-            darkColors.bottomFill.alpha in 0.44f..0.50f,
-        )
-        assertEquals(0.86f, darkColors.fallbackTopFill.alpha, 0.01f)
+        assertEquals(0.86f, darkColors.fallbackTopFill.alpha, 0.005f)
+        assertEquals(0.86f, darkColors.fallbackBottomFill.alpha, 0.005f)
         assertEquals(0.48f, darkColors.shadowColor.alpha, 0.01f)
         assertTrue("Rim hairline must stay <= 0.12f", darkColors.borderSpecTopLeft.alpha <= 0.125f)
+
+        val lightColors = LiquidMenuSurfaceColors.resolve(isDarkSurface = false, palette = null)
+        assertEquals(0.58f, lightColors.topFill.alpha, 0.005f)
+        assertEquals(0.54f, lightColors.bottomFill.alpha, 0.005f)
+        assertTrue(
+            "Light live fill alphas must stay within 0.54..0.60",
+            lightColors.topFill.alpha in 0.54f..0.60f && lightColors.bottomFill.alpha in 0.54f..0.60f,
+        )
+        assertEquals(0.86f, lightColors.fallbackTopFill.alpha, 0.005f)
+        assertEquals(0.84f, lightColors.fallbackBottomFill.alpha, 0.005f)
 
         // Sliding pill high-contrast alphas for Light & Dark modes
         assertEquals(0.28f, LiquidMenuSlidingPillState.DARK_PILL_ALPHA, 0.005f)

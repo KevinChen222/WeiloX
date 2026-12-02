@@ -67,7 +67,6 @@ import com.amplayer.navidrome.ui.downloads.StorageStatsSnapshot
 import com.amplayer.navidrome.ui.local.LocalFolderManagerCard
 import com.amplayer.navidrome.ui.local.LocalScannerSettingsSection
 import android.widget.Toast
-import com.amplayer.navidrome.ui.settings.SettingsSlider
 import com.amplayer.navidrome.ui.settings.NetworkQualitySection
 import com.amplayer.navidrome.ui.settings.PlaybackSettingsSection
 import com.amplayer.navidrome.ui.settings.SettingsCacheQuotaBlock
@@ -77,7 +76,6 @@ import com.amplayer.navidrome.ui.settings.rememberSettingsBackupSection
 import com.amplayer.navidrome.ui.settings.AppLauncherIconSelector
 import com.amplayer.navidrome.ui.settings.ColorOsKeepAliveHelper
 import com.amplayer.navidrome.ui.settings.LauncherIconSwitcher
-import kotlin.math.roundToInt
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
@@ -101,9 +99,7 @@ fun SettingsCenterScreen(
     onBack: () -> Unit,
     onSelectThemeMode: (AmThemeMode) -> Unit,
     onSelectGlassTier: (LiquidGlassTier) -> Unit = {},
-    bottomBarBlurRadiusDp: Float = AppUiPrefsSnapshot.DEFAULT_BOTTOM_BAR_BLUR_RADIUS_DP,
     fontSection: @Composable () -> Unit,
-    onSetBottomBarBlurRadiusDp: (Float) -> Unit = {},
     onUpdateWifiProfile: (TranscodeProfile) -> Unit,
     onUpdateCellularProfile: (TranscodeProfile) -> Unit,
     onUpdateReplayGainMode: (ReplayGainMode) -> Unit,
@@ -237,7 +233,7 @@ fun SettingsCenterScreen(
                 }
             }
 
-            // Appearance: Theme Mode & Bottom Bar Blur
+            // Appearance: Theme Mode & App Launcher Icon
             item(key = "settings_appearance") {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     SettingsSectionHeader("外观")
@@ -264,19 +260,6 @@ fun SettingsCenterScreen(
                                     modifier = Modifier.testTag("theme_mode_segmented"),
                                 )
                             }
-
-                            AmHairlineDivider()
-
-                            SettingsSlider(
-                                title = "底栏模糊程度",
-                                value = AppUiPrefsSnapshot.clampBottomBarBlurRadiusDp(bottomBarBlurRadiusDp),
-                                range = AppUiPrefsSnapshot.MIN_BOTTOM_BAR_BLUR_RADIUS_DP..AppUiPrefsSnapshot.MAX_BOTTOM_BAR_BLUR_RADIUS_DP,
-                                step = 1f,
-                                format = { "${it.roundToInt()} dp" },
-                                onCommit = { onSetBottomBarBlurRadiusDp(it.roundToInt().toFloat()) },
-                                tag = "setting_bottom_bar_blur",
-                                default = AppUiPrefsSnapshot.DEFAULT_BOTTOM_BAR_BLUR_RADIUS_DP,
-                            )
 
                             AmHairlineDivider()
 

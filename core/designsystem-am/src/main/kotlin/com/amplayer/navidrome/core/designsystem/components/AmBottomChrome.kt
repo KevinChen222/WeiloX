@@ -15,7 +15,11 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.ProvidableCompositionLocal
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -45,6 +49,13 @@ import com.amplayer.navidrome.core.liquidglass.optics.rememberAdaptiveDockBackdr
 import com.amplayer.navidrome.core.liquidglass.optics.rememberDockBackdropProbeBounds
 import com.amplayer.navidrome.core.liquidglass.tokens.LiquidGlassTier
 import com.amplayer.navidrome.core.liquidglass.tokens.LocalLiquidGlassTier
+
+/**
+ * Behind-dock luminance darkness factor (`0f` over bright light surfaces .. `1f` over dark
+ * surfaces, or `null` outside a bottom dock) provided by [AmSplitGlassBottomDock] to its
+ * `miniPlayerSlot` so the floating MiniPlayer matches the dock's real-time glass translucency.
+ */
+val LocalDockBackdropDarkness: ProvidableCompositionLocal<Float?> = compositionLocalOf { null }
 
 /**
  * iOS 26 split Liquid Glass floating TabBar:
@@ -239,6 +250,7 @@ fun AmSplitGlassBottomDock(
     isScrolling: Boolean = LocalAmDockBackdropScrollSignal.current?.isScrolling ?: false,
     backdropSampleTriggerKey: Any = LocalAmDockBackdropScrollSignal.current?.sampleTriggerEpoch ?: 0,
     searchConfig: AmDockSearchConfig? = null,
+    onBackdropDarknessChanged: ((Float) -> Unit)? = null,
     miniPlayerSlot: (@Composable (compactMode: Boolean, modifier: Modifier) -> Unit)? = null,
 ) {
     val haptics = rememberAmHaptics()
@@ -400,6 +412,16 @@ fun AmSplitGlassBottomDock(
         isScrolling = isScrolling,
         sampleTriggerKey = backdropSampleTriggerKey to targetCompactMode,
     )
+    val currentBackdropDarkness = adaptiveBackdrop.darknessFactor
+    val currentOnBackdropDarknessChanged by rememberUpdatedState(onBackdropDarknessChanged)
+    val lastReportedBackdropDarkness = remember { FloatArray(1) { Float.NaN } }
+    SideEffect {
+        val callback = currentOnBackdropDarknessChanged
+        if (callback != null && lastReportedBackdropDarkness[0] != currentBackdropDarkness) {
+            lastReportedBackdropDarkness[0] = currentBackdropDarkness
+            callback(currentBackdropDarkness)
+        }
+    }
     val edgeScrimTokens = remember(
         colors.isDark,
         colors.bgCanvas,
@@ -640,7 +662,9 @@ fun AmSplitGlassBottomDock(
                     alpha = miniPlayerSearchImeAlpha
                 }
 
-            miniPlayerSlot(hClamped >= 0.55f, slotModifier)
+            CompositionLocalProvider(LocalDockBackdropDarkness provides currentBackdropDarkness) {
+                miniPlayerSlot(hClamped >= 0.55f, slotModifier)
+            }
         }
     }
 }

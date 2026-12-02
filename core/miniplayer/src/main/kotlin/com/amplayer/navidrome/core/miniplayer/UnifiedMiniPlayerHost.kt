@@ -23,6 +23,7 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -68,10 +69,8 @@ import com.amplayer.navidrome.core.liquidglass.optics.LiquidBackdrop
 import com.amplayer.navidrome.core.liquidglass.optics.LiquidBackdropEffects
 import com.amplayer.navidrome.core.liquidglass.optics.LocalLiquidBackdrop
 import com.amplayer.navidrome.core.liquidglass.optics.liquidBackdropSurface
-import com.amplayer.navidrome.core.liquidglass.tokens.LocalBottomBarBlurRadiusDp
 import com.amplayer.navidrome.core.liquidglass.tokens.LocalLiquidGlassEnvironment
 import com.amplayer.navidrome.core.liquidglass.tokens.LocalLiquidGlassPalette
-import com.amplayer.navidrome.core.liquidglass.tuning.BottomBarBlurDefaults
 import com.amplayer.navidrome.core.liquidglass.tuning.LocalLiquidGlassTuning
 import kotlin.coroutines.cancellation.CancellationException
 
@@ -214,7 +213,7 @@ private fun resolveCachedMorphAspectRatio(
  *   (`frame.containerJelly`) is consumed exclusively by the sibling optical glass vessel.
  * - **100% pixel-identical Liquid Glass & border handoff**: The sibling glass vessel uses a
  *   dynamically placed local G2 `ContinuousRoundedRectangle` / `AmShapes.Pill` supporting live
- *   `vibrancy + blur(LocalBottomBarBlurRadiusDp) + lens(12dp*w, 22dp*w) + Highlight(0.65dp, 45°)` matching
+ *   `vibrancy + blur(optics.miniPlayerCapsule.blurRadius) + Highlight(0.75dp, 45°)` matching
  *   [MiniPlayerBar], and hides atomically with `hideRestingMiniPlayer = false` (zero double-glass
  *   overlap flash).
  * - **100% regular & compact chrome parity**: Renders the exact shared [MiniPlayerChromeContent]
@@ -240,6 +239,7 @@ fun UnifiedMiniPlayerHost(
     backdrop: LiquidBackdrop? = LocalLiquidBackdrop.current,
     miniPlayerData: MiniPlayerUiData? = null,
     compactMode: Boolean = false,
+    backdropDarknessProvider: () -> Float? = { null },
     modifier: Modifier = Modifier,
     content: @Composable (expandProgress: () -> Float, isExpanded: Boolean) -> Unit,
 ) {
@@ -451,24 +451,45 @@ fun UnifiedMiniPlayerHost(
         }
 
         // Match MiniPlayerBar's exact resting Liquid Glass tokens on both hardware backdrop
-        // (API 33+) and fallback (API 29-32 / no-backdrop) pipelines. Layer 3 crossfades the real
-        // Now Playing FluidArtworkBackground directly over this resting glass vessel via
-        // frame.fullBackgroundAlpha (1f -> 0f), guaranteeing a C2-smooth convex color blend with
-        // zero fake intermediate gradient detour and zero mid-collapse backdrop/blur/vibrancy pop.
-        val restingGlassTokens = remember(
+        // (API 33+) and fallback (API 29-32 / no-backdrop) pipelines. Reading
+        // `backdropDarknessProvider()` lazily inside draw passes avoids recomposing this host
+        // when behind-dock luminance updates while preserving 0-delta p = 0f handoff.
+        val currentBackdropDarknessProvider by rememberUpdatedState(backdropDarknessProvider)
+        val restingTokensCache = remember(
             dynamicGlassPalette,
             colors.isDark,
             colors.glassTintBar,
             colors.glassBorderHighlight,
             glassEnv.defaultSurfaceTint,
         ) {
-            MiniPlayerMorphEngine.resolveRestingGlassTokens(
-                dynamicPalette = dynamicGlassPalette,
-                isDarkSurface = colors.isDark,
-                glassTintBar = colors.glassTintBar,
-                glassBorderHighlight = colors.glassBorderHighlight,
-                defaultSurfaceTint = glassEnv.defaultSurfaceTint,
-            )
+            object {
+                var initialized = false
+                var lastDarkness: Float? = null
+                var tokens: MiniPlayerRestingGlassTokens = MiniPlayerMorphEngine.resolveRestingGlassTokens(
+                    dynamicPalette = dynamicGlassPalette,
+                    isDarkSurface = colors.isDark,
+                    glassTintBar = colors.glassTintBar,
+                    glassBorderHighlight = colors.glassBorderHighlight,
+                    defaultSurfaceTint = glassEnv.defaultSurfaceTint,
+                    backdropDarkness = null,
+                )
+            }
+        }
+        fun currentRestingGlassTokens(): MiniPlayerRestingGlassTokens {
+            val darkness = currentBackdropDarknessProvider()
+            if (!restingTokensCache.initialized || restingTokensCache.lastDarkness != darkness) {
+                restingTokensCache.initialized = true
+                restingTokensCache.lastDarkness = darkness
+                restingTokensCache.tokens = MiniPlayerMorphEngine.resolveRestingGlassTokens(
+                    dynamicPalette = dynamicGlassPalette,
+                    isDarkSurface = colors.isDark,
+                    glassTintBar = colors.glassTintBar,
+                    glassBorderHighlight = colors.glassBorderHighlight,
+                    defaultSurfaceTint = glassEnv.defaultSurfaceTint,
+                    backdropDarkness = darkness,
+                )
+            }
+            return restingTokensCache.tokens
         }
         val miniArtBorderColor = colors.artworkBorder
         val heroArtBorderColor = Color.White.copy(alpha = 0.10f)
@@ -490,10 +511,7 @@ fun UnifiedMiniPlayerHost(
         // composited across all 120Hz expand/collapse frames (0 VkImage resizes, 0 per-frame
         // 1440p re-blur!), while the outer `graphicsLayer` drives live `DynamicMorphContainerShape`
         // clipping, `containerJelly` deformation, tint fill, and 45-degree specular rim at 120Hz.
-        val bottomBarBlurRadiusDp = LocalBottomBarBlurRadiusDp.current
-        val morphBlurDp = BottomBarBlurDefaults.resolveEffectiveBlurDp(
-            requestedRadiusDp = bottomBarBlurRadiusDp,
-        )
+        val morphBlurDp = optics.miniPlayerCapsule.blurRadius
         val fixedMorphBlurPx = with(density) { morphBlurDp.toPx() }
 
         fun isVesselVisibleOwner(progress: Float = sheetState.progress): Boolean {
@@ -550,8 +568,8 @@ fun UnifiedMiniPlayerHost(
             if (isVesselBackdropMounted) {
                 // Static blurred backdrop node reading ZERO per-frame spring state so Skia Vulkan
                 // reuses its cached RenderNode across 120Hz frames. When blur radius >= 8px
-                // (e.g. default 10dp = 37.5px on QHD+), Nyquist theorem guarantees 0.5x sampling
-                // with 0.5x blur radius + 2x bilinear GPU upscale is visually indistinguishable
+                // (e.g. unified 4dp = 12px..16px on FHD+/QHD+), Nyquist theorem guarantees 0.5x
+                // sampling with 0.5x blur radius + 2x bilinear GPU upscale matches full-res blur
                 // while cutting GPU fill-rate and VRAM by 4x (1.12M vs 4.49M pixels on 1440p).
                 val blurPlan = resolveVesselMorphBlurPlan(
                     requestedBlurPx = fixedMorphBlurPx,
@@ -589,7 +607,9 @@ fun UnifiedMiniPlayerHost(
                             null
                         },
                         fallback = {
-                            this.background(restingGlassTokens.fallbackFill)
+                            this.drawBehind {
+                                drawRect(currentRestingGlassTokens().fallbackFill)
+                            }
                         },
                     ),
                 )
@@ -608,13 +628,14 @@ fun UnifiedMiniPlayerHost(
                             activeOwner = isVesselVisibleOwner(p),
                         )
                         if (optical.vesselLayerAlpha <= 0.001f) return@drawBehind
+                        val restingTokens = currentRestingGlassTokens()
                         val rect = f.containerRect
                         val maxR = (minOf(rect.width, rect.height) * 0.5f).coerceAtLeast(0f)
                         val cr = f.containerCornerRadiusPx.coerceIn(0f, maxR)
                         if (backdrop != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                             drawRect(
-                                color = restingGlassTokens.backdropFill.copy(
-                                    alpha = restingGlassTokens.backdropFill.alpha * f.morphSurfaceAlpha,
+                                color = restingTokens.backdropFill.copy(
+                                    alpha = restingTokens.backdropFill.alpha * f.morphSurfaceAlpha,
                                 ),
                                 topLeft = rect.topLeft,
                                 size = rect.size,
@@ -642,11 +663,11 @@ fun UnifiedMiniPlayerHost(
                             if (borderWeight > 0.01f && rect.width > 2f && rect.height > 2f) {
                                 val borderBrush = Brush.verticalGradient(
                                     colors = listOf(
-                                        restingGlassTokens.fallbackBorderTop.copy(
-                                            alpha = restingGlassTokens.fallbackBorderTop.alpha * borderWeight,
+                                        restingTokens.fallbackBorderTop.copy(
+                                            alpha = restingTokens.fallbackBorderTop.alpha * borderWeight,
                                         ),
-                                        restingGlassTokens.fallbackBorderBottom.copy(
-                                            alpha = restingGlassTokens.fallbackBorderBottom.alpha * borderWeight,
+                                        restingTokens.fallbackBorderBottom.copy(
+                                            alpha = restingTokens.fallbackBorderBottom.alpha * borderWeight,
                                         ),
                                     ),
                                     startY = rect.top,
@@ -924,9 +945,9 @@ internal data class VesselMorphBlurPlan(
 
 /**
  * Resolves the Nyquist-lossless half-resolution blur plan for the fixed full-viewport morph
- * vessel backdrop. On API 33+ with hardware backdrop and blur >= 8px (e.g. 10dp = 37.5px on
- * QHD+), 0.5x backdrop sampling with half blur radius + 2x bilinear GPU upscale matches full-res
- * blur while cutting fill-rate and VRAM by 4x.
+ * vessel backdrop. On API 33+ with hardware backdrop and blur >= 8px (e.g. unified 4dp = 12px..16px
+ * on FHD+/QHD+), 0.5x backdrop sampling with half blur radius + 2x bilinear GPU upscale matches
+ * full-res blur while cutting fill-rate and VRAM by 4x.
  */
 internal fun resolveVesselMorphBlurPlan(
     requestedBlurPx: Float,

@@ -5,13 +5,11 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
-import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.amplayer.navidrome.core.designsystem.cover.AmImageLoaderFactory
-import com.amplayer.navidrome.core.liquidglass.tuning.BottomBarBlurDefaults
 import com.amplayer.navidrome.core.model.ServerId
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.io.IOException
@@ -51,7 +49,6 @@ data class AppUiPrefsSnapshot(
     val glassTierName: String = DEFAULT_GLASS_TIER_NAME,
     val hiddenLibraryCategories: ImmutableSet<LibraryCategoryKey> = emptySet<LibraryCategoryKey>().toImmutableSet(),
     val recentSearches: ImmutableList<String> = persistentListOf(),
-    val bottomBarBlurRadiusDp: Float = DEFAULT_BOTTOM_BAR_BLUR_RADIUS_DP,
     val customFontPath: String? = null,
     val customFontName: String? = null,
     val imageCacheLimitMb: Int = DEFAULT_IMAGE_CACHE_LIMIT_MB,
@@ -72,18 +69,12 @@ data class AppUiPrefsSnapshot(
     companion object {
         const val DEFAULT_THEME_MODE_NAME = "SYSTEM"
         const val DEFAULT_GLASS_TIER_NAME = "ULTRA_LIQUID_GLASS"
-        const val DEFAULT_BOTTOM_BAR_BLUR_RADIUS_DP = BottomBarBlurDefaults.DEFAULT_RADIUS_DP
-        const val MIN_BOTTOM_BAR_BLUR_RADIUS_DP = BottomBarBlurDefaults.MIN_RADIUS_DP
-        const val MAX_BOTTOM_BAR_BLUR_RADIUS_DP = BottomBarBlurDefaults.MAX_RADIUS_DP
         const val DEFAULT_IMAGE_CACHE_LIMIT_MB = AmImageLoaderFactory.DEFAULT_DISK_CACHE_QUOTA_MB
         const val MIN_IMAGE_CACHE_LIMIT_MB = AmImageLoaderFactory.MIN_DISK_CACHE_QUOTA_MB
         const val MAX_IMAGE_CACHE_LIMIT_MB = AmImageLoaderFactory.MAX_DISK_CACHE_QUOTA_MB
 
         fun clampImageCacheLimitMb(limitMb: Int): Int =
             AmImageLoaderFactory.clampQuotaMb(limitMb)
-
-        fun clampBottomBarBlurRadiusDp(radiusDp: Float): Float =
-            BottomBarBlurDefaults.clampRadiusDp(radiusDp)
     }
 }
 
@@ -117,10 +108,6 @@ class AppUiPreferencesRepository internal constructor(
                 .map { it.trim() }
                 .filter { it.isNotEmpty() }
                 .toImmutableList()
-            val bottomBarBlurRadiusDp = AppUiPrefsSnapshot.clampBottomBarBlurRadiusDp(
-                prefs[KEY_BOTTOM_BAR_BLUR_RADIUS_DP]
-                    ?: AppUiPrefsSnapshot.DEFAULT_BOTTOM_BAR_BLUR_RADIUS_DP,
-            )
             val customFontPath = prefs[KEY_CUSTOM_FONT_PATH]?.takeIf { it.isNotBlank() }
             val customFontName = prefs[KEY_CUSTOM_FONT_NAME]?.takeIf { it.isNotBlank() }
             val imageCacheLimitMb = AppUiPrefsSnapshot.clampImageCacheLimitMb(
@@ -134,7 +121,6 @@ class AppUiPreferencesRepository internal constructor(
                 glassTierName = glassTierName,
                 hiddenLibraryCategories = hiddenKeys,
                 recentSearches = searches,
-                bottomBarBlurRadiusDp = bottomBarBlurRadiusDp,
                 customFontPath = customFontPath,
                 customFontName = customFontName,
                 customAvatarPath = prefs[KEY_CUSTOM_AVATAR_PATH]?.takeIf { it.isNotBlank() },
@@ -154,13 +140,6 @@ class AppUiPreferencesRepository internal constructor(
     suspend fun setGlassTierName(name: String) {
         dataStore.edit { prefs ->
             prefs[KEY_GLASS_TIER] = AppUiPrefsSnapshot.DEFAULT_GLASS_TIER_NAME
-        }
-    }
-
-    suspend fun setBottomBarBlurRadiusDp(radiusDp: Float) {
-        val clamped = AppUiPrefsSnapshot.clampBottomBarBlurRadiusDp(radiusDp)
-        dataStore.edit { prefs ->
-            prefs[KEY_BOTTOM_BAR_BLUR_RADIUS_DP] = clamped
         }
     }
 
@@ -295,7 +274,6 @@ class AppUiPreferencesRepository internal constructor(
         val KEY_GLASS_TIER = stringPreferencesKey("glass_tier")
         val KEY_HIDDEN_LIBRARY_CATEGORIES = stringSetPreferencesKey("hidden_library_categories")
         val KEY_RECENT_SEARCHES = stringPreferencesKey("recent_searches")
-        val KEY_BOTTOM_BAR_BLUR_RADIUS_DP = floatPreferencesKey("bottom_bar_blur_radius_dp")
         val KEY_CUSTOM_FONT_PATH = stringPreferencesKey("custom_font_path")
         val KEY_CUSTOM_AVATAR_PATH = stringPreferencesKey("custom_avatar_path")
         val KEY_CUSTOM_PLAYLIST_COVERS = stringPreferencesKey("custom_playlist_covers_json")

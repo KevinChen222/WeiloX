@@ -328,6 +328,12 @@ private fun Modifier.liquidGlassButtonVisualLayer(
         disabledFactor = disabledFactor,
         defaultBrandAccent = env.defaultBrandAccent,
     )
+    val fallbackTints = resolveStaticFallbackButtonTints(
+        style = style,
+        tintColor = tintColor,
+        liveTints = liveTints,
+        isDark = env.isDark,
+    )
     val lensSupported = isLiquidGlassLensSupportedShape(shape)
 
     return this.liquidBackdropSurface(
@@ -449,10 +455,10 @@ private fun Modifier.liquidGlassButtonVisualLayer(
                 .clip(shape)
                 .drawWithContent {
                     val def = state.currentDeformation(size, density, reducedMotion)
-                    if (liveTints.secondaryScrim.alpha > 0.001f) {
-                        drawRect(color = liveTints.secondaryScrim)
+                    if (fallbackTints.secondaryScrim.alpha > 0.001f) {
+                        drawRect(color = fallbackTints.secondaryScrim)
                     }
-                    drawRect(color = liveTints.primaryFill)
+                    drawRect(color = fallbackTints.primaryFill)
                     drawContent()
                     drawDualContrastGlassContour(
                         shape = shape,
@@ -532,4 +538,26 @@ fun resolveDynamicButtonTints(
             )
         }
     }
+}
+
+/**
+ * Aligns API 29-32 / no-backdrop static fallback fills for translucent [LiquidGlassStyle.CLEAR]
+ * buttons with [resolveStaticFallbackGlassMaxAlpha] (`0.36f` light / `0.42f` dark) so circular
+ * glass buttons match adjacent [Modifier.liquidGlassSurface] capsules, while preserving opaque
+ * card tints (`alpha >= 0.99f`), [LiquidGlassStyle.PROMINENT_LIGHT],
+ * [LiquidGlassStyle.PROMINENT_TINTED], and [LiquidGlassStyle.ON_ARTWORK].
+ */
+fun resolveStaticFallbackButtonTints(
+    style: LiquidGlassStyle,
+    tintColor: Color,
+    liveTints: LiquidButtonResolvedTints,
+    isDark: Boolean,
+): LiquidButtonResolvedTints {
+    if (style != LiquidGlassStyle.CLEAR) return liveTints
+    if (tintColor.isSpecified && tintColor.alpha >= 0.99f) return liveTints
+    val maxAlpha = resolveStaticFallbackGlassMaxAlpha(isDark = isDark)
+    if (liveTints.primaryFill.alpha <= maxAlpha) return liveTints
+    return liveTints.copy(
+        primaryFill = liveTints.primaryFill.copy(alpha = maxAlpha),
+    )
 }

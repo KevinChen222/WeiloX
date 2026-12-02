@@ -8,6 +8,7 @@ import kotlin.math.min
 
 const val LIQUID_GLASS_MIN_DIMENSION_PX: Float = 4f
 const val LIQUID_GLASS_MIN_LENS_DIMENSION_PX: Float = 8f
+const val LIQUID_GLASS_MIN_BLUR_PX: Float = 0.05f
 
 /**
  * Validated, bounds-clamped optical parameters passed into `kyant0:backdrop`'s `blur()` and
@@ -66,7 +67,7 @@ fun computeSafeLiquidGlassEffects(
         )
     }
 
-    val safeBlur = if (blurRadiusPx.isFinite() && blurRadiusPx > 0.5f) {
+    val safeBlur = if (blurRadiusPx.isFinite() && blurRadiusPx > LIQUID_GLASS_MIN_BLUR_PX) {
         blurRadiusPx.coerceAtMost(max(minDim * 0.65f, 1f))
     } else {
         0f
@@ -105,24 +106,64 @@ fun computeSafeLiquidGlassEffects(
 }
 
 /**
- * Thread-local re-entrancy guard tracking when a [LiquidBackdrop] is actively recording its source
- * tree into its offscreen `GraphicsLayer`. Any descendant sampling the backdrop while recording
- * skips sampling cleanly, eliminating recursive RenderNode self-draw crashes.
+ * Thread-local re-entrancy guard tracking which [LiquidBackdrop] layers are actively recording
+ * their source trees into offscreen `GraphicsLayer`s.
+ *
+ * - Per-token checks (`isRecording(token)`) block recursive self-draw of a backdrop into itself
+ *   while allowing nested sibling glass surfaces (e.g. a pinned top bar or detail corner controls
+ *   inside an outer browse backdrop) to sample their own already-recorded sibling backdrop without
+ *   having their RenderNode overwritten empty during the outer layer's recording pass.
+ * - Zero-arg `isRecording()` reports whether any backdrop recording is active on the current
+ *   thread (e.g. for behind-dock luminance capture probes).
  */
 object LiquidBackdropRecordingGuard {
-    private val recordingDepth: ThreadLocal<Int> = object : ThreadLocal<Int>() {
+    private val anonymousDepth: ThreadLocal<Int> = object : ThreadLocal<Int>() {
         override fun initialValue(): Int = 0
     }
+    private val activeBackdrops: ThreadLocal<ArrayList<Any>> = object : ThreadLocal<ArrayList<Any>>() {
+        override fun initialValue(): ArrayList<Any> = ArrayList(4)
+    }
 
-    fun isRecording(): Boolean = (recordingDepth.get() ?: 0) > 0
+    fun isRecording(): Boolean {
+        val anon = anonymousDepth.get() ?: 0
+        if (anon > 0) return true
+        val list = activeBackdrops.get()
+        return list != null && list.isNotEmpty()
+    }
 
-    fun <T> whileRecording(block: () -> T): T {
-        val prev = recordingDepth.get() ?: 0
-        recordingDepth.set(prev + 1)
+    fun isRecording(backdropToken: Any): Boolean {
+        val anon = anonymousDepth.get() ?: 0
+        if (anon > 0) return true
+        val list = activeBackdrops.get() ?: return false
+        for (i in 0 until list.size) {
+            if (list[i] === backdropToken) return true
+        }
+        return false
+    }
+
+    fun <T> whileRecording(block: () -> T): T = whileRecording(backdropToken = null, block = block)
+
+    fun <T> whileRecording(
+        backdropToken: Any?,
+        block: () -> T,
+    ): T {
+        if (backdropToken == null) {
+            val prev = anonymousDepth.get() ?: 0
+            anonymousDepth.set(prev + 1)
+            return try {
+                block()
+            } finally {
+                anonymousDepth.set(prev)
+            }
+        }
+        val list = activeBackdrops.get() ?: ArrayList<Any>(4).also { activeBackdrops.set(it) }
+        list.add(backdropToken)
         return try {
             block()
         } finally {
-            recordingDepth.set(prev)
+            if (list.isNotEmpty()) {
+                list.removeAt(list.lastIndex)
+            }
         }
     }
 }

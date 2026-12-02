@@ -84,6 +84,7 @@ import com.amplayer.navidrome.core.designsystem.theme.LocalAmMotionConfig
 import com.amplayer.navidrome.core.designsystem.theme.tabularNumbers
 import com.amplayer.navidrome.core.liquidglass.components.LiquidGlassButton
 import com.amplayer.navidrome.core.liquidglass.components.LiquidGlassStyle
+import com.amplayer.navidrome.core.liquidglass.tuning.LocalLiquidGlassTuning
 import com.amplayer.navidrome.core.model.PlaybackQueueItem
 import com.amplayer.navidrome.core.model.QueueSection
 import com.amplayer.navidrome.core.model.RepeatMode
@@ -396,6 +397,7 @@ internal fun NowPlayingQueueView(
             }
             if (recentHistory.isNotEmpty()) {
                 val historyLabel = if (showHistorySection) "隐藏历史" else "播放历史 (${recentHistory.size})"
+                val onArtworkBlur = LocalLiquidGlassTuning.current.optics.onArtworkButton.blurRadius
                 LiquidGlassButton(
                     onClick = {
                         swipeCoordinator.closeAll()
@@ -404,7 +406,7 @@ internal fun NowPlayingQueueView(
                     },
                     shape = AmShapes.Pill,
                     style = LiquidGlassStyle.ON_ARTWORK,
-                    blurRadius = 5.dp,
+                    blurRadius = onArtworkBlur,
                     refractionHeight = 7.dp,
                     refractionAmount = 14.dp,
                     allowVerticalScrollYield = false,
@@ -1063,12 +1065,13 @@ private fun QueueModeGlassPill(
         label = "queue_pill_fg",
     )
 
+    val onArtworkBlur = LocalLiquidGlassTuning.current.optics.onArtworkButton.blurRadius
     LiquidGlassButton(
         onClick = onClick,
         shape = AmShapes.Pill,
         style = if (active) LiquidGlassStyle.PROMINENT_LIGHT else LiquidGlassStyle.ON_ARTWORK,
         tintColor = if (active) Color.White else Color.White.copy(alpha = 0.16f),
-        blurRadius = 5.dp,
+        blurRadius = onArtworkBlur,
         refractionHeight = 10.dp,
         refractionAmount = 20.dp,
         allowVerticalScrollYield = false,

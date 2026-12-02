@@ -11,9 +11,13 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import com.amplayer.navidrome.core.liquidglass.components.LIQUID_GLASS_STATIC_FALLBACK_MAX_ALPHA_DARK
+import com.amplayer.navidrome.core.liquidglass.components.LIQUID_GLASS_STATIC_FALLBACK_MAX_ALPHA_LIGHT
 import com.amplayer.navidrome.core.liquidglass.components.LiquidGlassStyle
 import com.amplayer.navidrome.core.liquidglass.components.resolveDynamicButtonTints
 import com.amplayer.navidrome.core.liquidglass.components.resolveLiquidGlassSurfaceAppearance
+import com.amplayer.navidrome.core.liquidglass.components.resolveStaticFallbackButtonTints
+import com.amplayer.navidrome.core.liquidglass.components.resolveStaticFallbackGlassMaxAlpha
 import com.amplayer.navidrome.core.liquidglass.tokens.GlassSurfaceRole
 import com.amplayer.navidrome.core.liquidglass.tokens.LiquidGlassPalette
 import org.junit.Assert.assertEquals
@@ -142,6 +146,171 @@ class LiquidGlassSafetyAndLensTest {
             }
         }
         assertFalse("Recording guard must reset cleanly after exception", LiquidBackdropRecordingGuard.isRecording())
+    }
+
+    @Test
+    fun `computeSafeLiquidGlassEffects preserves sub-0_5px blur above LIQUID_GLASS_MIN_BLUR_PX for smooth lens fade`() {
+        val aboveFloor = listOf(0.06f, 0.12f, 0.25f, 0.45f, 0.50f)
+        aboveFloor.forEach { radiusPx ->
+            val safe = computeSafeLiquidGlassEffects(
+                widthPx = 360f,
+                heightPx = 156f,
+                blurRadiusPx = radiusPx,
+                refractionHeightPx = 30f,
+                refractionAmountPx = 60f,
+                shapeSupportedForLens = true,
+            )
+            assertFalse(safe.skipAllEffects)
+            assertEquals(
+                "Sub-0.5px blur ($radiusPx) must pass through continuously without cutoff pop",
+                radiusPx,
+                safe.blurRadiusPx,
+                1e-4f,
+            )
+        }
+
+        val atOrBelowFloor = listOf(LIQUID_GLASS_MIN_BLUR_PX, 0.02f, 0f, -1f, Float.NaN)
+        atOrBelowFloor.forEach { radiusPx ->
+            val safe = computeSafeLiquidGlassEffects(
+                widthPx = 360f,
+                heightPx = 156f,
+                blurRadiusPx = radiusPx,
+                refractionHeightPx = 30f,
+                refractionAmountPx = 60f,
+                shapeSupportedForLens = true,
+            )
+            assertFalse(safe.skipAllEffects)
+            assertEquals("Blur <= LIQUID_GLASS_MIN_BLUR_PX ($radiusPx) collapses to 0f", 0f, safe.blurRadiusPx, 1e-4f)
+        }
+    }
+
+    @Test
+    fun `LiquidBackdropRecordingGuard isolates sibling backdrop tokens while blocking self-recursion`() {
+        val outerToken = Any()
+        val innerToken = Any()
+
+        assertFalse(LiquidBackdropRecordingGuard.isRecording())
+        assertFalse(LiquidBackdropRecordingGuard.isRecording(outerToken))
+        assertFalse(LiquidBackdropRecordingGuard.isRecording(innerToken))
+
+        LiquidBackdropRecordingGuard.whileRecording(outerToken) {
+            assertTrue(LiquidBackdropRecordingGuard.isRecording())
+            assertTrue("Outer backdrop must block self-recursion", LiquidBackdropRecordingGuard.isRecording(outerToken))
+            assertFalse("Sibling inner backdrop stays sampleable during outer recording", LiquidBackdropRecordingGuard.isRecording(innerToken))
+
+            LiquidBackdropRecordingGuard.whileRecording(innerToken) {
+                assertTrue(LiquidBackdropRecordingGuard.isRecording())
+                assertTrue(LiquidBackdropRecordingGuard.isRecording(outerToken))
+                assertTrue(LiquidBackdropRecordingGuard.isRecording(innerToken))
+            }
+
+            assertTrue(LiquidBackdropRecordingGuard.isRecording(outerToken))
+            assertFalse(LiquidBackdropRecordingGuard.isRecording(innerToken))
+        }
+
+        assertFalse(LiquidBackdropRecordingGuard.isRecording())
+        assertFalse(LiquidBackdropRecordingGuard.isRecording(outerToken))
+        assertFalse(LiquidBackdropRecordingGuard.isRecording(innerToken))
+
+        // Anonymous recording blocks all tokens for backward compatibility
+        LiquidBackdropRecordingGuard.whileRecording {
+            assertTrue(LiquidBackdropRecordingGuard.isRecording())
+            assertTrue(LiquidBackdropRecordingGuard.isRecording(outerToken))
+            assertTrue(LiquidBackdropRecordingGuard.isRecording(innerToken))
+        }
+        assertFalse(LiquidBackdropRecordingGuard.isRecording())
+
+        // Token stack cleans up safely on exception
+        runCatching {
+            LiquidBackdropRecordingGuard.whileRecording(outerToken) {
+                error("simulated nested draw failure")
+            }
+        }
+        assertFalse(LiquidBackdropRecordingGuard.isRecording())
+        assertFalse(LiquidBackdropRecordingGuard.isRecording(outerToken))
+    }
+
+    @Test
+    fun `resolveStaticFallbackButtonTints aligns translucent CLEAR buttons without mutating opaque or prominent styles`() {
+        assertEquals(LIQUID_GLASS_STATIC_FALLBACK_MAX_ALPHA_LIGHT, resolveStaticFallbackGlassMaxAlpha(isDark = false), 1e-5f)
+        assertEquals(LIQUID_GLASS_STATIC_FALLBACK_MAX_ALPHA_DARK, resolveStaticFallbackGlassMaxAlpha(isDark = true), 1e-5f)
+
+        // Translucent CLEAR button (e.g. dock search circle at 0.72f) caps to 0.36f light / 0.42f dark
+        val lightDockTint = Color.White.copy(alpha = 0.72f)
+        val lightLive = resolveDynamicButtonTints(
+            style = LiquidGlassStyle.CLEAR,
+            tintColor = lightDockTint,
+            palette = null,
+            isDark = false,
+        )
+        val lightFallback = resolveStaticFallbackButtonTints(
+            style = LiquidGlassStyle.CLEAR,
+            tintColor = lightDockTint,
+            liveTints = lightLive,
+            isDark = false,
+        )
+        assertEquals(0.36f, lightFallback.primaryFill.alpha, 0.005f)
+
+        val darkDockTint = Color(0xFF1C1C1E).copy(alpha = 0.72f)
+        val darkLive = resolveDynamicButtonTints(
+            style = LiquidGlassStyle.CLEAR,
+            tintColor = darkDockTint,
+            palette = null,
+            isDark = true,
+        )
+        val darkFallback = resolveStaticFallbackButtonTints(
+            style = LiquidGlassStyle.CLEAR,
+            tintColor = darkDockTint,
+            liveTints = darkLive,
+            isDark = true,
+        )
+        assertEquals(0.42f, darkFallback.primaryFill.alpha, 0.005f)
+
+        // Already translucent CLEAR below cap is preserved untouched
+        val airyClearTint = Color.White.copy(alpha = 0.28f)
+        val airyLive = resolveDynamicButtonTints(
+            style = LiquidGlassStyle.CLEAR,
+            tintColor = airyClearTint,
+            palette = null,
+            isDark = false,
+        )
+        assertEquals(
+            airyLive,
+            resolveStaticFallbackButtonTints(LiquidGlassStyle.CLEAR, airyClearTint, airyLive, isDark = false),
+        )
+
+        // Intentionally opaque card button (alpha >= 0.99f) stays untouched even when disabled
+        val opaqueCardTint = Color(0xFF2C2C2E)
+        val opaqueLive = resolveDynamicButtonTints(
+            style = LiquidGlassStyle.CLEAR,
+            tintColor = opaqueCardTint,
+            palette = null,
+            isDark = true,
+            disabledFactor = 0.55f,
+        )
+        assertEquals(
+            opaqueLive,
+            resolveStaticFallbackButtonTints(LiquidGlassStyle.CLEAR, opaqueCardTint, opaqueLive, isDark = true),
+        )
+
+        // PROMINENT_LIGHT, PROMINENT_TINTED, and ON_ARTWORK remain untouched
+        listOf(
+            LiquidGlassStyle.PROMINENT_LIGHT,
+            LiquidGlassStyle.PROMINENT_TINTED,
+            LiquidGlassStyle.ON_ARTWORK,
+        ).forEach { style ->
+            val live = resolveDynamicButtonTints(
+                style = style,
+                tintColor = Color.Unspecified,
+                palette = null,
+                isDark = true,
+            )
+            assertEquals(
+                "Style $style must not be capped by CLEAR static fallback",
+                live,
+                resolveStaticFallbackButtonTints(style, Color.Unspecified, live, isDark = true),
+            )
+        }
     }
 
     @Test

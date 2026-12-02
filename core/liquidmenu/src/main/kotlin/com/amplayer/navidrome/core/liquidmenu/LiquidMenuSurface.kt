@@ -69,9 +69,13 @@ data class LiquidMenuSurfaceColors(
     val edgeGlowTint: Color,
 ) {
     companion object {
-        const val DARK_TOP_FILL_ALPHA: Float = 0.45f
-        const val DARK_BOTTOM_FILL_ALPHA: Float = 0.49f
+        const val DARK_TOP_FILL_ALPHA: Float = 0.44f
+        const val DARK_BOTTOM_FILL_ALPHA: Float = 0.48f
         const val DARK_FALLBACK_FILL_ALPHA: Float = 0.86f
+        const val LIGHT_TOP_FILL_ALPHA: Float = 0.58f
+        const val LIGHT_BOTTOM_FILL_ALPHA: Float = 0.54f
+        const val LIGHT_FALLBACK_TOP_FILL_ALPHA: Float = 0.86f
+        const val LIGHT_FALLBACK_BOTTOM_FILL_ALPHA: Float = 0.84f
         const val DARK_SHADOW_ALPHA: Float = 0.48f
         const val DARK_RIM_HAIRLINE_MAX_ALPHA: Float = 0.12f
 
@@ -104,10 +108,10 @@ data class LiquidMenuSurfaceColors(
                 val topColor = lerp(Color(0xFFF8F8FA), dynamic.primaryFill.copy(alpha = 1f), 0.35f)
                 val bottomColor = lerp(Color(0xFFF0F1F6), dynamic.secondaryFill.copy(alpha = 1f), 0.35f)
                 LiquidMenuSurfaceColors(
-                    topFill = topColor.copy(alpha = 0.62f),
-                    bottomFill = bottomColor.copy(alpha = 0.58f),
-                    fallbackTopFill = topColor.copy(alpha = 0.88f),
-                    fallbackBottomFill = bottomColor.copy(alpha = 0.86f),
+                    topFill = topColor.copy(alpha = LIGHT_TOP_FILL_ALPHA),
+                    bottomFill = bottomColor.copy(alpha = LIGHT_BOTTOM_FILL_ALPHA),
+                    fallbackTopFill = topColor.copy(alpha = LIGHT_FALLBACK_TOP_FILL_ALPHA),
+                    fallbackBottomFill = bottomColor.copy(alpha = LIGHT_FALLBACK_BOTTOM_FILL_ALPHA),
                     shadowColor = Color.Black.copy(alpha = 0.22f),
                     borderSpecTopLeft = Color.White.copy(alpha = 0.22f),
                     borderSpecBottomRight = Color.White.copy(alpha = 0.14f),
@@ -156,8 +160,9 @@ internal object LiquidMenuShadowMath {
  * [Modifier.liquidBackdropSurface] at live physical dimensions:
  * - Continuous squircle (`ContinuousRoundedRectangle(cornerRadiusDp.dp)`) morphing dynamically
  *   from overrounded droplet to final `34.dp` radius.
- * - Calibrated translucent glass fill (`0.45f–0.49f` dark, `0.86f` API 29-32 fallback) allowing
- *   vivid live artwork refraction around the curved `34.dp` perimeter while keeping white text crisp.
+ * - Calibrated translucent glass fill (`0.44f–0.48f` dark, `0.58f–0.54f` light; `0.86f` dark /
+ *   `0.86f–0.84f` light on API 29-32 fallback) allowing live 4dp artwork refraction around the
+ *   curved `34.dp` perimeter while keeping menu text crisp across busy backdrops.
  * - Dynamic launch & overscroll perimeter lens refraction driven by [edgeLensBoostProvider] and
  *   [flexFrameProvider] (`* (1f + 0.30f * edgeGlowIntensity)`).
  * - Smoothly blooming exterior drop shadow (`shadowRadius = 24.dp`, `shadowOffsetY = 8.dp`) driven

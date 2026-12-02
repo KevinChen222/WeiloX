@@ -230,6 +230,7 @@ internal fun BoxScope.AppShellBottomDockHost(
     morphAnchors: PlayerMorphAnchorState,
     glassTier: LiquidGlassTier,
     liquidBackdrop: LiquidBackdrop,
+    onBackdropDarknessChanged: ((Float) -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
@@ -394,6 +395,7 @@ internal fun BoxScope.AppShellBottomDockHost(
         glassTier = glassTier,
         backdrop = liquidBackdrop,
         sheetExpandProgress = { playerSheetState.progress },
+        onBackdropDarknessChanged = onBackdropDarknessChanged,
         modifier = Modifier
             .align(Alignment.BottomCenter)
             .fillMaxWidth()
@@ -617,7 +619,6 @@ private fun SettingsModalHost(
         serverCount = servers.size,
         themeMode = themeMode,
         glassTier = glassTier,
-        bottomBarBlurRadiusDp = uiPrefs.bottomBarBlurRadiusDp,
         avatarSection = { CustomAvatarSettingsSection(viewModel = uiSettingsViewModel) },
         fontSection = { CustomFontSettingsSection(viewModel = uiSettingsViewModel) },
         playbackSettings = playbackSettings,
@@ -627,7 +628,6 @@ private fun SettingsModalHost(
         onBack = { navState.closeModal() },
         onSelectThemeMode = uiSettingsViewModel::setThemeMode,
         onSelectGlassTier = uiSettingsViewModel::setGlassTier,
-        onSetBottomBarBlurRadiusDp = uiSettingsViewModel::setBottomBarBlurRadiusDp,
         onUpdateWifiProfile = uiSettingsViewModel::updateWifiProfile,
         onUpdateCellularProfile = uiSettingsViewModel::updateCellularProfile,
         onUpdateReplayGainMode = uiSettingsViewModel::updateReplayGainMode,
@@ -785,6 +785,7 @@ internal fun AppShellPlayerOverlayHost(
     albumZoomController: AlbumZoomController? = null,
     morphAnchors: PlayerMorphAnchorState,
     isWideLayout: Boolean,
+    backdropDarknessProvider: () -> Float? = { null },
 ) {
     val amColors = AmTheme.colors
     val contextMenu = LocalAmContextMenuState.current
@@ -843,6 +844,7 @@ internal fun AppShellPlayerOverlayHost(
         interceptBackForSubView = morphAnchors.isNowPlayingSubViewActive,
         miniPlayerData = currentMiniPlayerData,
         compactMode = morphAnchors.isMiniPlayerCompact,
+        backdropDarknessProvider = backdropDarknessProvider,
     ) { expandProgress, isExpanded ->
         NowPlayingFullScreenHost(
             activeServerId = activeServerId,

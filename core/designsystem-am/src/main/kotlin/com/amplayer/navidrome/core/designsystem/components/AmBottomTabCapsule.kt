@@ -102,7 +102,6 @@ import com.amplayer.navidrome.core.liquidglass.tokens.DynamicGlassTint
 import com.amplayer.navidrome.core.liquidglass.tokens.GlassSurfaceRole
 import com.amplayer.navidrome.core.liquidglass.tokens.LiquidGlassPalette
 import com.amplayer.navidrome.core.liquidglass.tokens.LiquidGlassTier
-import com.amplayer.navidrome.core.liquidglass.tokens.LocalBottomBarBlurRadiusDp
 import com.amplayer.navidrome.core.liquidglass.tokens.LocalLiquidGlassPalette
 import com.amplayer.navidrome.core.liquidglass.tokens.ResolvedGlassEngine
 import com.amplayer.navidrome.core.liquidglass.tokens.resolveGlassEngine
@@ -114,8 +113,14 @@ import kotlin.math.max
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.coroutines.launch
 
-internal fun resolveDockGlassTint(
-    colors: AmColors,
+/**
+ * Resolves the adaptive translucent glass tint shared by the split bottom dock capsules,
+ * circular dock buttons, and floating MiniPlayer so all bottom chrome surfaces respond in
+ * lockstep to real behind-dock luminance (`backdropDarkness`) and dynamic artwork palettes.
+ */
+fun resolveDockGlassTint(
+    isDarkSurface: Boolean,
+    glassTintBar: Color,
     engine: ResolvedGlassEngine,
     isMiniPlayer: Boolean = false,
     palette: LiquidGlassPalette? = null,
@@ -125,21 +130,21 @@ internal fun resolveDockGlassTint(
     val dynamicTokens = DynamicGlassTint.resolve(
         role = role,
         palette = palette,
-        isDarkSurface = colors.isDark,
+        isDarkSurface = isDarkSurface,
     )
     val baseFill = when {
         engine == ResolvedGlassEngine.LIQUID_GLASS_BACKDROP -> dynamicTokens.primaryFill
         palette != null -> dynamicTokens.primaryFill.copy(
             alpha = (dynamicTokens.primaryFill.alpha + 0.14f).coerceIn(0.46f, 0.66f),
         )
-        else -> colors.glassTintBar
+        else -> glassTintBar
     }
     if (backdropDarkness == null || !backdropDarkness.isFinite()) {
         return baseFill
     }
     val darkness = backdropDarkness.coerceIn(0f, 1f)
     if (engine == ResolvedGlassEngine.LIQUID_GLASS_BACKDROP && palette == null) {
-        return if (colors.isDark) {
+        return if (isDarkSurface) {
             val overBright = Color(0xFF121216).copy(alpha = if (isMiniPlayer) 0.50f else 0.48f)
             val overDark = Color(0xFF1A1A1E).copy(alpha = if (isMiniPlayer) 0.38f else 0.36f)
             lerpColor(overBright, overDark, darkness)
@@ -149,7 +154,7 @@ internal fun resolveDockGlassTint(
             lerpColor(overBright, overDark, darkness)
         }
     }
-    val deltaAlpha = if (colors.isDark) {
+    val deltaAlpha = if (isDarkSurface) {
         lerp(0.05f, 0f, darkness)
     } else {
         lerp(0.02f, -0.05f, darkness)
@@ -157,9 +162,20 @@ internal fun resolveDockGlassTint(
     return baseFill.copy(alpha = (baseFill.alpha + deltaAlpha).coerceIn(0.32f, 0.72f))
 }
 
-private fun resolveDockGlassBlur(
-    requestedRadiusDp: Float = BottomBarBlurDefaults.DEFAULT_RADIUS_DP,
-): Dp = BottomBarBlurDefaults.resolveEffectiveBlurDp(requestedRadiusDp = requestedRadiusDp)
+fun resolveDockGlassTint(
+    colors: AmColors,
+    engine: ResolvedGlassEngine,
+    isMiniPlayer: Boolean = false,
+    palette: LiquidGlassPalette? = null,
+    backdropDarkness: Float? = null,
+): Color = resolveDockGlassTint(
+    isDarkSurface = colors.isDark,
+    glassTintBar = colors.glassTintBar,
+    engine = engine,
+    isMiniPlayer = isMiniPlayer,
+    palette = palette,
+    backdropDarkness = backdropDarkness,
+)
 
 @Composable
 internal fun AmLiquidGlassPrimaryTabCapsule(
@@ -278,8 +294,7 @@ internal fun AmLiquidGlassPrimaryTabCapsule(
         palette = dynamicPalette,
         backdropDarkness = backdropDarkness,
     )
-    val bottomBarBlurRadiusDp = LocalBottomBarBlurRadiusDp.current
-    val dockBlur = resolveDockGlassBlur(requestedRadiusDp = bottomBarBlurRadiusDp)
+    val dockOptics = opticsTuning.dockCapsule
     val morphAlphas = computeTabCapsuleMorphAlphas(expandFraction)
 
     BoxWithConstraints(
@@ -715,15 +730,15 @@ internal fun AmLiquidGlassPrimaryTabCapsule(
                 }
                 .liquidGlassSurface(
                     shape = AmShapes.Pill,
-                    blurRadius = dockBlur,
+                    blurRadius = dockOptics.blurRadius,
                     tintColor = dockTint,
                     borderColor = colors.glassBorderHighlight,
                     blurEnabled = blurEnabled,
                     showBorder = true,
                     glassTier = glassTier,
                     backdrop = backdrop,
-                    refractionHeight = 12.dp,
-                    refractionAmount = 24.dp,
+                    refractionHeight = dockOptics.refractionHeight,
+                    refractionAmount = dockOptics.refractionAmount,
                     canSampleBackdrop = canSampleBackdrop,
                 )
                 .clip(AmShapes.Pill)
@@ -814,8 +829,7 @@ internal fun AmLiquidGlassPrimaryTabCapsule(
                             pressScaleY = 1.34f,
                         )
                         val lensBlurDp = BottomBarBlurDefaults.resolveTabLensBlurDp(
-                            requestedRadiusDp = bottomBarBlurRadiusDp,
-                            liquidIntensity = liquid,
+                            activeProgress = liquid,
                         )
                         LiquidSlidingLensFrame(
                             liquidIntensity = liquid,
@@ -1097,8 +1111,7 @@ internal fun AmCircularGlassTabButton(
         palette = dynamicPalette,
         backdropDarkness = backdropDarkness,
     )
-    val bottomBarBlurRadiusDp = LocalBottomBarBlurRadiusDp.current
-    val circleBlur = resolveDockGlassBlur(requestedRadiusDp = bottomBarBlurRadiusDp)
+    val dockOptics = LocalLiquidGlassTuning.current.optics.dockCapsule
     val activeCircleFill = resolveTabLensSurfaceTokens(
         isDark = colors.isDark,
         liquidIntensity = 0f,
@@ -1112,9 +1125,9 @@ internal fun AmCircularGlassTabButton(
         tintColor = circleTint,
         backdrop = if (blurEnabled) backdrop else null,
         glassTier = effectiveTier,
-        blurRadius = circleBlur,
-        refractionHeight = 12.dp,
-        refractionAmount = 24.dp,
+        blurRadius = dockOptics.blurRadius,
+        refractionHeight = dockOptics.refractionHeight,
+        refractionAmount = dockOptics.refractionAmount,
         allowVerticalScrollYield = false,
         role = Role.Tab,
         canSampleBackdrop = canSampleBackdrop,
@@ -1260,9 +1273,10 @@ internal fun AmLiquidGlassSearchCapsule(
     val density = LocalDensity.current
     val reducedMotion = rememberReducedMotion()
     val keyboardController = LocalSoftwareKeyboardController.current
-    val highlightTuning = LocalLiquidGlassTuning.current.pressHighlight
+    val glassTuning = LocalLiquidGlassTuning.current
+    val highlightTuning = glassTuning.pressHighlight
+    val dockOptics = glassTuning.optics.dockCapsule
     val dynamicPalette = LocalLiquidGlassPalette.current
-    val bottomBarBlurRadiusDp = LocalBottomBarBlurRadiusDp.current
     val buttonState = rememberLiquidButtonState()
 
     val effectiveTier = if (blurEnabled) glassTier else LiquidGlassTier.FEATHER_STATIC
@@ -1279,7 +1293,6 @@ internal fun AmLiquidGlassSearchCapsule(
         palette = dynamicPalette,
         backdropDarkness = backdropDarkness,
     )
-    val capsuleBlur = resolveDockGlassBlur(requestedRadiusDp = bottomBarBlurRadiusDp)
 
     var lastHandledFocusToken by remember { mutableIntStateOf(focusRequestToken) }
     LaunchedEffect(isSearchMode, isSearchActive, focusRequestToken) {
@@ -1363,15 +1376,15 @@ internal fun AmLiquidGlassSearchCapsule(
                 }
                 .liquidGlassSurface(
                     shape = AmShapes.Pill,
-                    blurRadius = capsuleBlur,
+                    blurRadius = dockOptics.blurRadius,
                     tintColor = capsuleTint,
                     borderColor = colors.glassBorderHighlight,
                     blurEnabled = blurEnabled,
                     showBorder = true,
                     glassTier = effectiveTier,
                     backdrop = if (blurEnabled) backdrop else null,
-                    refractionHeight = 12.dp,
-                    refractionAmount = 24.dp,
+                    refractionHeight = dockOptics.refractionHeight,
+                    refractionAmount = dockOptics.refractionAmount,
                     canSampleBackdrop = canSampleBackdrop,
                 )
                 .clip(AmShapes.Pill)
@@ -1520,8 +1533,7 @@ internal fun AmCircularGlassCloseButton(
         palette = dynamicPalette,
         backdropDarkness = backdropDarkness,
     )
-    val bottomBarBlurRadiusDp = LocalBottomBarBlurRadiusDp.current
-    val circleBlur = resolveDockGlassBlur(requestedRadiusDp = bottomBarBlurRadiusDp)
+    val dockOptics = LocalLiquidGlassTuning.current.optics.dockCapsule
 
     LiquidGlassCircleButton(
         onClick = onClick,
@@ -1530,9 +1542,9 @@ internal fun AmCircularGlassCloseButton(
         tintColor = circleTint,
         backdrop = if (blurEnabled) backdrop else null,
         glassTier = effectiveTier,
-        blurRadius = circleBlur,
-        refractionHeight = 12.dp,
-        refractionAmount = 24.dp,
+        blurRadius = dockOptics.blurRadius,
+        refractionHeight = dockOptics.refractionHeight,
+        refractionAmount = dockOptics.refractionAmount,
         allowVerticalScrollYield = false,
         role = Role.Button,
         canSampleBackdrop = canSampleBackdrop,

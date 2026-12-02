@@ -48,10 +48,10 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 /**
- * Dedicated domain ViewModel for appearance, custom font, blur/backdrop preferences,
- * library category visibility, recent search history, and playback audio settings.
+ * Dedicated domain ViewModel for appearance, custom font, library category visibility,
+ * recent search history, and playback audio settings.
  *
- * Exposes narrow `distinctUntilChanged` slices (e.g. [customFontPath], [bottomBarBlurRadiusDp],
+ * Exposes narrow `distinctUntilChanged` slices (e.g. [customFontPath], [themeMode],
  * [offlineMode]) so root and child Compose hosts only subscribe to the fields they render.
  */
 @HiltViewModel
@@ -135,15 +135,6 @@ class UiSettingsViewModel internal constructor(
             initialValue = null,
         )
 
-    val bottomBarBlurRadiusDp: StateFlow<Float> = uiPrefs
-        .map { it.bottomBarBlurRadiusDp }
-        .distinctUntilChanged()
-        .stateIn(
-            scope = scope,
-            started = SharingStarted.WhileSubscribed(5_000L),
-            initialValue = AppUiPrefsSnapshot.DEFAULT_BOTTOM_BAR_BLUR_RADIUS_DP,
-        )
-
     val hiddenLibraryCategories: StateFlow<ImmutableSet<LibraryCategoryKey>> = uiPrefs
         .map { it.hiddenLibraryCategories }
         .distinctUntilChanged()
@@ -188,12 +179,6 @@ class UiSettingsViewModel internal constructor(
     fun setGlassTier(tier: LiquidGlassTier) {
         scope.launch {
             uiPreferencesRepository.setGlassTierName(AppUiPrefsSnapshot.DEFAULT_GLASS_TIER_NAME)
-        }
-    }
-
-    fun setBottomBarBlurRadiusDp(radiusDp: Float) {
-        scope.launch {
-            uiPreferencesRepository.setBottomBarBlurRadiusDp(radiusDp)
         }
     }
 

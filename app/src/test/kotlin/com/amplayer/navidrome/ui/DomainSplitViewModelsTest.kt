@@ -423,7 +423,6 @@ class DomainSplitViewModelsTest {
             )
 
             settingsVm.setThemeMode(AmThemeMode.OLED_BLACK)
-            settingsVm.setBottomBarBlurRadiusDp(14f)
             settingsVm.setCustomFont("/tmp/myfont.ttf", "MyFont")
             settingsVm.toggleLibraryCategory(LibraryCategoryKey.GENRES)
             settingsVm.recordRecentSearch("Radiohead")
@@ -432,7 +431,6 @@ class DomainSplitViewModelsTest {
 
             withTimeout(3_000L) {
                 assertEquals(AmThemeMode.OLED_BLACK, settingsVm.themeMode.first { it == AmThemeMode.OLED_BLACK })
-                assertEquals(14f, settingsVm.bottomBarBlurRadiusDp.first { it == 14f }, 1e-4f)
                 assertEquals("/tmp/myfont.ttf", settingsVm.customFontPath.first { it == "/tmp/myfont.ttf" })
                 assertTrue(LibraryCategoryKey.GENRES in settingsVm.hiddenLibraryCategories.first { it.isNotEmpty() })
                 assertEquals(listOf("Radiohead"), settingsVm.recentSearches.first { it.isNotEmpty() })

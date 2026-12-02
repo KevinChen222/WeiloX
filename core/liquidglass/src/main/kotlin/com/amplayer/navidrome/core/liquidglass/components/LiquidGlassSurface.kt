@@ -114,7 +114,9 @@ fun Modifier.liquidGlassSurface(
         },
         fallback = {
             val clearVeil = appearance.tintColor.copy(
-                alpha = appearance.tintColor.alpha.coerceAtMost(if (env.isDark) 0.42f else 0.36f),
+                alpha = appearance.tintColor.alpha.coerceAtMost(
+                    resolveStaticFallbackGlassMaxAlpha(isDark = env.isDark),
+                ),
             )
             this
                 .clip(shape)
@@ -154,6 +156,17 @@ fun Modifier.onArtworkGlassPill(
         .background(color = tintColor, shape = shape)
         .border(width = 0.5.dp, brush = highlightBrush, shape = shape)
 }
+
+const val LIQUID_GLASS_STATIC_FALLBACK_MAX_ALPHA_LIGHT: Float = 0.36f
+const val LIQUID_GLASS_STATIC_FALLBACK_MAX_ALPHA_DARK: Float = 0.42f
+
+/**
+ * Maximum fill opacity applied to clear translucent glass surfaces and buttons on API 29-32 or
+ * no-backdrop static fallback so adjacent capsules and circular buttons render with unified
+ * translucency.
+ */
+fun resolveStaticFallbackGlassMaxAlpha(isDark: Boolean): Float =
+    if (isDark) LIQUID_GLASS_STATIC_FALLBACK_MAX_ALPHA_DARK else LIQUID_GLASS_STATIC_FALLBACK_MAX_ALPHA_LIGHT
 
 @Immutable
 data class LiquidGlassSurfaceAppearance(

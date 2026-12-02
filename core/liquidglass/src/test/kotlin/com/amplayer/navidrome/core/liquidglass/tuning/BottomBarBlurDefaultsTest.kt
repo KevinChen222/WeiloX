@@ -10,47 +10,46 @@ import org.junit.Test
 class BottomBarBlurDefaultsTest {
 
     @Test
-    fun `clampRadiusDp enforces 0 through 32 dp bounds and guards non-finite values`() {
-        assertEquals(0f, BottomBarBlurDefaults.clampRadiusDp(-5f), 1e-4f)
-        assertEquals(0f, BottomBarBlurDefaults.clampRadiusDp(0f), 1e-4f)
-        assertEquals(10f, BottomBarBlurDefaults.clampRadiusDp(10f), 1e-4f)
-        assertEquals(24.5f, BottomBarBlurDefaults.clampRadiusDp(24.5f), 1e-4f)
-        assertEquals(32f, BottomBarBlurDefaults.clampRadiusDp(32f), 1e-4f)
-        assertEquals(32f, BottomBarBlurDefaults.clampRadiusDp(80f), 1e-4f)
-        assertEquals(10f, BottomBarBlurDefaults.clampRadiusDp(Float.NaN), 1e-4f)
-        assertEquals(10f, BottomBarBlurDefaults.clampRadiusDp(Float.POSITIVE_INFINITY), 1e-4f)
-        assertEquals(10f, BottomBarBlurDefaults.clampRadiusDp(Float.NEGATIVE_INFINITY), 1e-4f)
+    fun `unified blur baseline is fixed at 4dp and TabBar lens fades continuously from 1_2dp to 0dp`() {
+        assertEquals(4f, BottomBarBlurDefaults.UNIFIED_BLUR_RADIUS_DP, 1e-4f)
+        assertEquals(1.2f, BottomBarBlurDefaults.TAB_LENS_REST_BLUR_DP, 1e-4f)
+        assertEquals(0f, BottomBarBlurDefaults.TAB_LENS_ACTIVE_BLUR_DP, 1e-4f)
+
+        assertEquals(1.2f, BottomBarBlurDefaults.resolveTabLensBlurDp(0f), 1e-4f)
+        assertEquals(0.6f, BottomBarBlurDefaults.resolveTabLensBlurDp(0.5f), 1e-4f)
+        assertEquals(0f, BottomBarBlurDefaults.resolveTabLensBlurDp(1f), 1e-4f)
+        assertEquals(1.2f, BottomBarBlurDefaults.resolveTabLensBlurDp(-0.5f), 1e-4f)
+        assertEquals(0f, BottomBarBlurDefaults.resolveTabLensBlurDp(1.5f), 1e-4f)
+        assertEquals(1.2f, BottomBarBlurDefaults.resolveTabLensBlurDp(Float.NaN), 1e-4f)
+        assertEquals(1.2f, BottomBarBlurDefaults.resolveTabLensBlurDp(Float.POSITIVE_INFINITY), 1e-4f)
+        assertEquals(1.2f, BottomBarBlurDefaults.resolveTabLensBlurDp(Float.NEGATIVE_INFINITY), 1e-4f)
+
+        // Verify strict monotonic C0 continuity across [0f, 1f] with zero hard cutoff jump
+        val steps = 120
+        var prevBlurDp = BottomBarBlurDefaults.resolveTabLensBlurDp(0f)
+        var maxDeltaDp = 0f
+        for (i in 1..steps) {
+            val progress = i / steps.toFloat()
+            val blurDp = BottomBarBlurDefaults.resolveTabLensBlurDp(progress)
+            assertTrue(
+                "Tab lens blur must decrease monotonically at progress=$progress ($prevBlurDp -> $blurDp)",
+                blurDp <= prevBlurDp + 1e-5f,
+            )
+            maxDeltaDp = maxOf(maxDeltaDp, prevBlurDp - blurDp)
+            prevBlurDp = blurDp
+        }
+        assertEquals(0f, prevBlurDp, 1e-5f)
+        assertTrue("Per-step blur delta must stay smooth without cutoff snap (got $maxDeltaDp)", maxDeltaDp <= 0.02f)
     }
 
     @Test
-    fun `resolveEffectiveBlurDp collapses values at or below 0_5dp to 0dp so blur is safely skipped`() {
-        assertEquals(0.dp, BottomBarBlurDefaults.resolveEffectiveBlurDp(0f))
-        assertEquals(0.dp, BottomBarBlurDefaults.resolveEffectiveBlurDp(0.5f))
-        assertEquals(0.dp, BottomBarBlurDefaults.resolveEffectiveBlurDp(-2f))
-    }
-
-    @Test
-    fun `resolveEffectiveBlurDp preserves 10dp default baseline and scales up to 32dp`() {
-        assertEquals(10.dp, BottomBarBlurDefaults.resolveEffectiveBlurDp(BottomBarBlurDefaults.DEFAULT_RADIUS_DP))
-        assertEquals(32.dp, BottomBarBlurDefaults.resolveEffectiveBlurDp(32f))
-    }
-
-    @Test
-    fun `resolveTabLensBlurDp matches 3dp rest and 1dp active at default and zeroes out at 0dp`() {
-        assertEquals(3f, BottomBarBlurDefaults.resolveTabLensBlurDp(10f, 0f), 1e-4f)
-        assertEquals(1f, BottomBarBlurDefaults.resolveTabLensBlurDp(10f, 1f), 1e-4f)
-        assertEquals(0f, BottomBarBlurDefaults.resolveTabLensBlurDp(0f, 0f), 1e-4f)
-        assertEquals(0f, BottomBarBlurDefaults.resolveTabLensBlurDp(0f, 1f), 1e-4f)
-        assertEquals(3f, BottomBarBlurDefaults.resolveTabLensBlurDp(Float.NaN, Float.NaN), 1e-4f)
-    }
-
-    @Test
-    fun `zero dp bottom bar blur passes safely through computeSafeLiquidGlassEffects without disabling lens`() {
-        val resolvedDp = BottomBarBlurDefaults.resolveEffectiveBlurDp(0f)
+    fun `zero dp active lens blur passes safely through computeSafeLiquidGlassEffects without disabling lens`() {
+        val resolvedDp = BottomBarBlurDefaults.resolveTabLensBlurDp(1f)
+        assertEquals(0f, resolvedDp, 1e-4f)
         val safe = computeSafeLiquidGlassEffects(
             widthPx = 600f,
             heightPx = 156f,
-            blurRadiusPx = resolvedDp.value * 3f,
+            blurRadiusPx = resolvedDp * 3f,
             refractionHeightPx = 36f,
             refractionAmountPx = 66f,
             shapeSupportedForLens = true,
@@ -61,7 +60,7 @@ class BottomBarBlurDefaultsTest {
     }
 
     @Test
-    fun `LiquidGlassTuning defaults calibrate calm press highlights, crisp context menu optics, and safe scaling`() {
+    fun `LiquidGlassTuning defaults unify all optics presets to 4dp blur including zero-refraction pinnedTopBar`() {
         val defaultTuning = LiquidGlassTuning.Default
         val press = defaultTuning.pressHighlight
         assertEquals(0.45f, press.masterBrightnessScale, 1e-5f)
@@ -77,14 +76,38 @@ class BottomBarBlurDefaultsTest {
         assertEquals(0.34f, press.backdropHighlightPeakAlphaDark, 1e-5f)
 
         val optics = defaultTuning.optics
+        assertEquals(4.dp, LiquidOpticsPresets.UNIFIED_BLUR_RADIUS)
         assertTrue("Resting dock lens gating defaults to true for quiet resting mask", optics.gateDockRestingLens)
-        assertEquals(22.dp, optics.surfaceDefault.blurRadius)
-        assertEquals(6.dp, optics.buttonDefault.blurRadius)
-        assertEquals(9.dp, optics.contextMenuPanel.blurRadius)
+
+        // All 8 glass presets unify to 4dp blur
+        assertEquals(4.dp, optics.surfaceDefault.blurRadius)
+        assertEquals(4.dp, optics.buttonDefault.blurRadius)
+        assertEquals(4.dp, optics.circleButtonDefault.blurRadius)
+        assertEquals(4.dp, optics.onArtworkButton.blurRadius)
+        assertEquals(4.dp, optics.dockCapsule.blurRadius)
+        assertEquals(4.dp, optics.miniPlayerCapsule.blurRadius)
+        assertEquals(4.dp, optics.contextMenuPanel.blurRadius)
+        assertEquals(4.dp, optics.pinnedTopBar.blurRadius)
+
+        // Dock & mini-player capsule refraction presets
+        assertEquals(12.dp, optics.dockCapsule.refractionHeight)
+        assertEquals(24.dp, optics.dockCapsule.refractionAmount)
+        assertEquals(12.dp, optics.miniPlayerCapsule.refractionHeight)
+        assertEquals(24.dp, optics.miniPlayerCapsule.refractionAmount)
+
+        // Context menu optical depth & vibrancy
         assertEquals(18.dp, optics.contextMenuPanel.refractionHeight)
         assertEquals(34.dp, optics.contextMenuPanel.refractionAmount)
         assertTrue(optics.contextMenuPanel.vibrancy)
         assertTrue(optics.contextMenuPanel.chromaticAberration)
+
+        // Pinned top bar: 4dp real blur with zero edge refraction and vibrancy enabled
+        assertEquals(0.dp, optics.pinnedTopBar.refractionHeight)
+        assertEquals(0.dp, optics.pinnedTopBar.refractionAmount)
+        assertFalse(optics.pinnedTopBar.depthEffect)
+        assertFalse(optics.pinnedTopBar.chromaticAberration)
+        assertTrue(optics.pinnedTopBar.vibrancy)
+
         assertEquals(0.30f, optics.surfaceHighlightAlpha, 1e-5f)
 
         val dimmed = LiquidPressHighlightTuning(masterBrightnessScale = 0.5f, lensSheenBrightnessScale = 0.8f)

@@ -78,6 +78,7 @@ import com.amplayer.navidrome.core.liquidglass.tokens.GlassSurfaceRole
 import com.amplayer.navidrome.core.liquidglass.tokens.LiquidGlassPalette
 import com.amplayer.navidrome.core.liquidglass.tokens.LiquidGlassTier
 import com.amplayer.navidrome.core.liquidglass.tokens.LocalLiquidGlassTier
+import com.amplayer.navidrome.core.liquidglass.tuning.LiquidOpticsPresets
 import com.amplayer.navidrome.core.liquidglass.tuning.LiquidPressHighlightTuning
 import com.amplayer.navidrome.core.liquidglass.tuning.LocalLiquidGlassTuning
 import com.amplayer.navidrome.core.liquidmenu.LocalLiquidMenuDragSession
@@ -105,9 +106,9 @@ internal object DetailCornerChromeMetrics {
     val MoreIconSize: Dp = 24.dp
     val MoreIconOffsetX: Dp = 1.dp
 
-    val BlurRadius: Dp = 6.dp
-    val RefractionHeight: Dp = 12.dp
-    val RefractionAmount: Dp = 24.dp
+    val BlurRadius: Dp = LiquidOpticsPresets.Default.buttonDefault.blurRadius
+    val RefractionHeight: Dp = LiquidOpticsPresets.Default.buttonDefault.refractionHeight
+    val RefractionAmount: Dp = LiquidOpticsPresets.Default.buttonDefault.refractionAmount
 
     const val MODE_TRANSITION_DURATION_MS: Int = 180
 }
@@ -461,10 +462,10 @@ internal fun DetailCornerTopBar(
  * Unified `44dp` circular Liquid Glass Back (`<`) corner control shared by [AlbumDetailScreen]
  * and [ArtistDetailScreen].
  *
- * Uses live API 33+ optical backdrop refraction (`blur = 6dp`, `refraction = 12/24dp`) over the
- * full scrollable canvas + hero + list layer, interactive directional liquid stretch/rebound touch
- * physics, dual-contrast glass contour, zero-recomposition draw-phase light/dark interpolation, and
- * clean translucent static fallback on API 29–32.
+ * Uses live API 33+ optical backdrop refraction (`optics.buttonDefault`: `blur = 4dp`,
+ * `refraction = 12/24dp`) over the full scrollable canvas + hero + list layer, interactive
+ * directional liquid stretch/rebound touch physics, dual-contrast glass contour, zero-recomposition
+ * draw-phase light/dark interpolation, and clean translucent static fallback on API 29–32.
  */
 @Composable
 internal fun DetailCornerBackButton(
@@ -483,6 +484,7 @@ internal fun DetailCornerBackButton(
     val tuning = LocalLiquidGlassTuning.current
     val pressHighlightTuning = tuning.pressHighlight
     val optics = tuning.optics
+    val buttonOptics = optics.buttonDefault
     val buttonState = rememberLiquidButtonState()
     val animatedGlass = rememberAnimatedDetailCornerGlassState(spec)
     val lensSupported = remember { isLiquidGlassLensSupportedShape(CircleShape) }
@@ -515,13 +517,14 @@ internal fun DetailCornerBackButton(
                         } else {
                             val pressBoost = buttonState.pressProgress.coerceIn(0f, 1.15f)
                             LiquidBackdropEffects(
-                                blurRadiusPx = DetailCornerChromeMetrics.BlurRadius.toPx(),
-                                refractionHeightPx = DetailCornerChromeMetrics.RefractionHeight.toPx() *
+                                blurRadiusPx = buttonOptics.blurRadius.toPx(),
+                                refractionHeightPx = buttonOptics.refractionHeight.toPx() *
                                     (1f + pressBoost * optics.buttonPressRefractionHeightBoost),
-                                refractionAmountPx = DetailCornerChromeMetrics.RefractionAmount.toPx() *
+                                refractionAmountPx = buttonOptics.refractionAmount.toPx() *
                                     (1f + pressBoost * optics.buttonPressRefractionAmountBoost),
-                                depthEffect = true,
-                                chromaticAberration = true,
+                                depthEffect = buttonOptics.depthEffect,
+                                chromaticAberration = buttonOptics.chromaticAberration,
+                                applyVibrancy = buttonOptics.vibrancy,
                             )
                         }
                     },
@@ -692,7 +695,9 @@ internal fun DetailCornerActionCapsule(
 ) {
     val moreBloomState = rememberLiquidMenuTriggerBloomState()
     val dragSession = LocalLiquidMenuDragSession.current
-    val pressHighlightTuning = LocalLiquidGlassTuning.current.pressHighlight
+    val tuning = LocalLiquidGlassTuning.current
+    val pressHighlightTuning = tuning.pressHighlight
+    val buttonOptics = tuning.optics.buttonDefault
     val capsuleLensSupported = remember { isLiquidGlassLensSupportedShape(ContinuousCapsule) }
     val animatedGlass = rememberAnimatedDetailCornerGlassState(spec)
     val currentCanSample by rememberUpdatedState(canSampleBackdrop)
@@ -749,11 +754,12 @@ internal fun DetailCornerActionCapsule(
                         LiquidBackdropEffects.Disabled
                     } else {
                         LiquidBackdropEffects(
-                            blurRadiusPx = DetailCornerChromeMetrics.BlurRadius.toPx(),
-                            refractionHeightPx = DetailCornerChromeMetrics.RefractionHeight.toPx(),
-                            refractionAmountPx = DetailCornerChromeMetrics.RefractionAmount.toPx(),
-                            depthEffect = true,
-                            chromaticAberration = true,
+                            blurRadiusPx = buttonOptics.blurRadius.toPx(),
+                            refractionHeightPx = buttonOptics.refractionHeight.toPx(),
+                            refractionAmountPx = buttonOptics.refractionAmount.toPx(),
+                            depthEffect = buttonOptics.depthEffect,
+                            chromaticAberration = buttonOptics.chromaticAberration,
+                            applyVibrancy = buttonOptics.vibrancy,
                         )
                     }
                 },

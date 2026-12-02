@@ -12,6 +12,7 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -34,6 +35,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.SolidColor
@@ -53,15 +56,31 @@ import com.amplayer.navidrome.core.designsystem.theme.AmShapes
 import com.amplayer.navidrome.core.designsystem.theme.tabularNumbers
 import com.amplayer.navidrome.core.liquidglass.components.LiquidGlassButton
 import com.amplayer.navidrome.core.liquidglass.components.LiquidGlassStyle
-import com.amplayer.navidrome.core.liquidglass.components.liquidGlassSurface
 import com.amplayer.navidrome.core.liquidglass.optics.LiquidBackdrop
+import com.amplayer.navidrome.core.liquidglass.optics.LiquidBackdropEffects
+import com.amplayer.navidrome.core.liquidglass.optics.LiquidBackdropHighlight
 import com.amplayer.navidrome.core.liquidglass.optics.LocalLiquidBackdrop
-import com.amplayer.navidrome.core.liquidglass.tokens.GlassSurfaceRole
+import com.amplayer.navidrome.core.liquidglass.optics.isLiquidGlassLensSupportedShape
+import com.amplayer.navidrome.core.liquidglass.optics.liquidBackdropSurface
+import com.amplayer.navidrome.core.liquidglass.tokens.LocalLiquidGlassTier
+import com.amplayer.navidrome.core.liquidglass.tuning.LocalLiquidGlassTuning
 import com.kyant.capsule.ContinuousRoundedRectangle
 
 private val SheetActiveInk = Color(0xFF16161B)
 private val SheetCardShape = ContinuousRoundedRectangle(24.dp)
 private val SheetSectionDivider = Color.White.copy(alpha = 0.10f)
+
+internal object LyricsControlsSheetColors {
+    val BaseFillColor: Color = Color(0xFF1A1A20)
+    const val LIVE_FILL_ALPHA: Float = 0.48f
+    const val FALLBACK_FILL_ALPHA: Float = 0.86f
+    val ScrimColor: Color = Color.Black.copy(alpha = 0.22f)
+    val BorderTopColor: Color = Color.White.copy(alpha = 0.22f)
+    val BorderBottomColor: Color = Color.White.copy(alpha = 0.12f)
+
+    fun resolveFillColor(isLiveGlass: Boolean): Color =
+        BaseFillColor.copy(alpha = if (isLiveGlass) LIVE_FILL_ALPHA else FALLBACK_FILL_ALPHA)
+}
 
 /**
  * Compact translucent Liquid Glass floating panel triggered from the Lyrics page top-right
@@ -86,6 +105,10 @@ fun LyricsControlsSheet(
     modifier: Modifier = Modifier,
 ) {
     val liquidBackdrop = LocalLiquidBackdrop.current
+    val glassTier = LocalLiquidGlassTier.current
+    val tuning = LocalLiquidGlassTuning.current
+    val surfaceOptics = tuning.optics.surfaceDefault
+    val onArtworkBlur = tuning.optics.onArtworkButton.blurRadius
     val track = uiState.track
     val hasTrack = track != null && !track.isEmpty
     val isSynced = track?.isSynced == true
@@ -98,11 +121,22 @@ fun LyricsControlsSheet(
     ) {
         val scrimInteraction = remember { MutableInteractionSource() }
         val cardInteraction = remember { MutableInteractionSource() }
+        val liveFill = remember { LyricsControlsSheetColors.resolveFillColor(isLiveGlass = true) }
+        val fallbackFill = remember { LyricsControlsSheetColors.resolveFillColor(isLiveGlass = false) }
+        val fallbackBorderBrush = remember {
+            Brush.verticalGradient(
+                colors = listOf(
+                    LyricsControlsSheetColors.BorderTopColor,
+                    LyricsControlsSheetColors.BorderBottomColor,
+                ),
+            )
+        }
+        val lensShapeSupported = remember { isLiquidGlassLensSupportedShape(SheetCardShape) }
 
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color.Black.copy(alpha = 0.22f))
+                .background(LyricsControlsSheetColors.ScrimColor)
                 .clickable(
                     interactionSource = scrimInteraction,
                     indication = null,
@@ -128,15 +162,43 @@ fun LyricsControlsSheet(
                         ),
                     )
                     .testTag("lyrics_controls_sheet")
-                    .liquidGlassSurface(
-                        shape = SheetCardShape,
-                        blurRadius = 16.dp,
-                        tintColor = Color(0xFF1A1A20).copy(alpha = 0.58f),
-                        borderColor = Color.White.copy(alpha = 0.22f),
+                    .liquidBackdropSurface(
                         backdrop = liquidBackdrop,
-                        refractionHeight = 10.dp,
-                        refractionAmount = 20.dp,
-                        dynamicRole = GlassSurfaceRole.ON_ARTWORK_BUTTON,
+                        shape = { SheetCardShape },
+                        glassTier = glassTier,
+                        effects = { _ ->
+                            LiquidBackdropEffects(
+                                blurRadiusPx = surfaceOptics.blurRadius.toPx(),
+                                refractionHeightPx = surfaceOptics.refractionHeight.toPx(),
+                                refractionAmountPx = surfaceOptics.refractionAmount.toPx(),
+                                depthEffect = surfaceOptics.depthEffect,
+                                chromaticAberration = surfaceOptics.chromaticAberration,
+                                applyVibrancy = surfaceOptics.vibrancy,
+                            )
+                        },
+                        highlight = {
+                            if (lensShapeSupported) {
+                                LiquidBackdropHighlight(
+                                    width = tuning.optics.surfaceHighlightWidth,
+                                    blurRadius = tuning.optics.surfaceHighlightBlur,
+                                    alpha = tuning.optics.surfaceHighlightAlpha,
+                                    color = Color.White.copy(alpha = tuning.optics.surfaceHighlightColorAlpha),
+                                    angle = 45f,
+                                    falloff = tuning.optics.surfaceHighlightFalloff,
+                                )
+                            } else {
+                                null
+                            }
+                        },
+                        onDrawSurface = {
+                            drawRect(color = liveFill)
+                        },
+                        fallback = {
+                            this
+                                .clip(SheetCardShape)
+                                .background(color = fallbackFill, shape = SheetCardShape)
+                                .border(width = 0.5.dp, brush = fallbackBorderBrush, shape = SheetCardShape)
+                        },
                     )
                     .clickable(
                         interactionSource = cardInteraction,
@@ -168,7 +230,7 @@ fun LyricsControlsSheet(
                             style = LiquidGlassStyle.ON_ARTWORK,
                             tintColor = Color.White.copy(alpha = 0.14f),
                             backdrop = liquidBackdrop,
-                            blurRadius = 4.dp,
+                            blurRadius = onArtworkBlur,
                             refractionHeight = 6.dp,
                             refractionAmount = 12.dp,
                             allowVerticalScrollYield = false,
@@ -277,6 +339,7 @@ private fun SheetTimingOffsetRow(
     onAdjustOffsetMs: (Long) -> Unit,
     onResetOffsetMs: () -> Unit,
 ) {
+    val onArtworkBlur = LocalLiquidGlassTuning.current.optics.onArtworkButton.blurRadius
     val hasOffset = userOffsetMs != 0L
     val formatted = formatOffsetSeconds(userOffsetMs)
     val valueTint by animateColorAsState(
@@ -296,7 +359,7 @@ private fun SheetTimingOffsetRow(
             style = LiquidGlassStyle.ON_ARTWORK,
             tintColor = Color.White.copy(alpha = 0.16f),
             backdrop = backdrop,
-            blurRadius = 5.dp,
+            blurRadius = onArtworkBlur,
             refractionHeight = 7.dp,
             refractionAmount = 14.dp,
             allowVerticalScrollYield = false,
@@ -330,7 +393,7 @@ private fun SheetTimingOffsetRow(
             style = if (hasOffset) LiquidGlassStyle.PROMINENT_LIGHT else LiquidGlassStyle.ON_ARTWORK,
             tintColor = if (hasOffset) Color.White else Color.White.copy(alpha = 0.22f),
             backdrop = backdrop,
-            blurRadius = 5.dp,
+            blurRadius = onArtworkBlur,
             refractionHeight = 7.dp,
             refractionAmount = 14.dp,
             allowVerticalScrollYield = false,
@@ -356,7 +419,7 @@ private fun SheetTimingOffsetRow(
             style = LiquidGlassStyle.ON_ARTWORK,
             tintColor = Color.White.copy(alpha = 0.16f),
             backdrop = backdrop,
-            blurRadius = 5.dp,
+            blurRadius = onArtworkBlur,
             refractionHeight = 7.dp,
             refractionAmount = 14.dp,
             allowVerticalScrollYield = false,
@@ -395,6 +458,7 @@ private fun SheetActionButton(
     onClick: () -> Unit,
 ) {
     val contentAlpha = if (enabled) 0.94f else 0.40f
+    val onArtworkBlur = LocalLiquidGlassTuning.current.optics.onArtworkButton.blurRadius
     LiquidGlassButton(
         onClick = onClick,
         enabled = enabled,
@@ -402,7 +466,7 @@ private fun SheetActionButton(
         style = LiquidGlassStyle.ON_ARTWORK,
         tintColor = Color.White.copy(alpha = if (enabled) 0.15f else 0.08f),
         backdrop = backdrop,
-        blurRadius = 5.dp,
+        blurRadius = onArtworkBlur,
         refractionHeight = 7.dp,
         refractionAmount = 14.dp,
         allowVerticalScrollYield = false,

@@ -31,6 +31,7 @@ import com.amplayer.navidrome.core.designsystem.theme.tabularNumbers
 import com.amplayer.navidrome.core.liquidglass.components.LiquidGlassButton
 import com.amplayer.navidrome.core.liquidglass.components.LiquidGlassStyle
 import com.amplayer.navidrome.core.liquidglass.optics.LocalLiquidBackdrop
+import com.amplayer.navidrome.core.liquidglass.tuning.LocalLiquidGlassTuning
 
 /**
  * Manual-scroll center timeline guide line & clickable Liquid Glass jump capsule.
@@ -42,6 +43,7 @@ internal fun ManualTimelineIndicator(
     modifier: Modifier = Modifier,
 ) {
     val liquidBackdrop = LocalLiquidBackdrop.current
+    val onArtworkBlur = LocalLiquidGlassTuning.current.optics.onArtworkButton.blurRadius
     val formattedTimestamp = formatLyricsTimestamp(timestampMs)
 
     Row(
@@ -63,7 +65,7 @@ internal fun ManualTimelineIndicator(
             style = LiquidGlassStyle.ON_ARTWORK,
             tintColor = Color.White.copy(alpha = 0.16f),
             backdrop = liquidBackdrop,
-            blurRadius = 5.dp,
+            blurRadius = onArtworkBlur,
             refractionHeight = 7.dp,
             refractionAmount = 14.dp,
             allowVerticalScrollYield = false,
@@ -125,6 +127,7 @@ internal fun LyricsEmptyPlaceholder(
             )
         }
         if (actionLabel != null && onAction != null) {
+            val onArtworkOptics = LocalLiquidGlassTuning.current.optics.onArtworkButton
             Spacer(modifier = Modifier.height(16.dp))
             LiquidGlassButton(
                 onClick = onAction,
@@ -132,9 +135,9 @@ internal fun LyricsEmptyPlaceholder(
                 style = LiquidGlassStyle.ON_ARTWORK,
                 tintColor = Color.White.copy(alpha = 0.16f),
                 backdrop = liquidBackdrop,
-                blurRadius = 5.dp,
-                refractionHeight = 8.dp,
-                refractionAmount = 16.dp,
+                blurRadius = onArtworkOptics.blurRadius,
+                refractionHeight = onArtworkOptics.refractionHeight,
+                refractionAmount = onArtworkOptics.refractionAmount,
                 allowVerticalScrollYield = false,
                 contentDescription = actionLabel,
                 contentPadding = PaddingValues(horizontal = 18.dp, vertical = 9.dp),

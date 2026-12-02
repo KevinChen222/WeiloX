@@ -57,6 +57,7 @@ import java.io.File
 import com.amplayer.navidrome.core.designsystem.components.AmLargeTitleHeader
 import com.amplayer.navidrome.core.designsystem.components.AmPinnedGlassTopBar
 import com.amplayer.navidrome.core.designsystem.components.LocalAmBottomChromePadding
+import com.amplayer.navidrome.core.designsystem.components.LocalAmBrowseBackdropAllowed
 import com.amplayer.navidrome.core.contextmenu.LocalAmContextMenuState
 import com.amplayer.navidrome.core.contextmenu.amContextMenuTrigger
 import com.amplayer.navidrome.core.designsystem.components.rememberLargeTitleCollapseState
@@ -65,6 +66,9 @@ import com.amplayer.navidrome.core.designsystem.cover.CoverArtTier
 import com.amplayer.navidrome.core.designsystem.cover.SubsonicCoverRequest
 import com.amplayer.navidrome.core.designsystem.theme.AmShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
+import com.amplayer.navidrome.core.jelly.JellyZoomPhase
+import com.amplayer.navidrome.core.liquidglass.optics.liquidGlassSource
+import com.amplayer.navidrome.core.liquidglass.optics.rememberLiquidBackdrop
 import com.amplayer.navidrome.core.model.Album
 import com.amplayer.navidrome.core.model.ArtistRef
 import com.amplayer.navidrome.core.model.ServerConfig
@@ -74,7 +78,9 @@ import com.amplayer.navidrome.ui.navigation.AlbumTileBoundsRef
 import com.amplayer.navidrome.ui.navigation.AlbumZoomAnchor
 import com.amplayer.navidrome.ui.navigation.AlbumZoomEditorialOverlay
 import com.amplayer.navidrome.ui.navigation.BindDockScrollMinimization
+import com.amplayer.navidrome.ui.navigation.LocalAlbumZoomController
 import com.amplayer.navidrome.ui.navigation.LocalAlbumZoomTopOcclusionPx
+import com.amplayer.navidrome.ui.navigation.LocalIsNavTransitioning
 import com.amplayer.navidrome.ui.navigation.albumZoomSourceArtwork
 import com.amplayer.navidrome.ui.playlists.LocalPlaylistActions
 import com.kyant.capsule.ContinuousRoundedRectangle
@@ -193,6 +199,18 @@ fun ListenNowScreen(
 
     val avatarInitial = activeServer.username.trim().take(1).uppercase().ifEmpty { "A" }
     val pinnedTopBarBottomPx = remember { mutableFloatStateOf(0f) }
+    val isNavTransitioning = LocalIsNavTransitioning.current
+    val browseBackdropAllowed = LocalAmBrowseBackdropAllowed.current
+    val albumZoomController = LocalAlbumZoomController.current
+    val isOccludedByAlbumZoom = albumZoomController != null &&
+        albumZoomController.isActive &&
+        albumZoomController.phase == JellyZoomPhase.SETTLED
+    val topBarBackdrop = rememberLiquidBackdrop()
+    var isTopBarGlassVisible by remember { mutableStateOf(false) }
+    val pinnedTopBarSamplingEnabled = (collapseState.isPinned || isTopBarGlassVisible) &&
+        !isNavTransitioning &&
+        !isOccludedByAlbumZoom &&
+        browseBackdropAllowed()
 
     CompositionLocalProvider(
         LocalAlbumZoomTopOcclusionPx provides {
@@ -222,6 +240,8 @@ fun ListenNowScreen(
             state = listState,
             modifier = Modifier
                 .fillMaxSize()
+                .liquidGlassSource(topBarBackdrop, enabled = pinnedTopBarSamplingEnabled)
+                .background(colors.bgCanvas)
                 .testTag("m0_home_list"),
             contentPadding = PaddingValues(bottom = bottomClearance + 20.dp),
             verticalArrangement = Arrangement.spacedBy(24.dp),
@@ -425,6 +445,9 @@ fun ListenNowScreen(
         AmPinnedGlassTopBar(
             title = "主页",
             visible = collapseState.isPinned,
+            backdrop = topBarBackdrop,
+            canSampleBackdrop = { pinnedTopBarSamplingEnabled },
+            onGlassVisibleChanged = { isTopBarGlassVisible = it },
             modifier = Modifier.onGloballyPositioned { coords ->
                 if (coords.isAttached) {
                     pinnedTopBarBottomPx.floatValue = coords.boundsInRoot().bottom

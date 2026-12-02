@@ -30,6 +30,7 @@ import com.amplayer.navidrome.core.contextmenu.AmContextMenuHost
 import com.amplayer.navidrome.core.contextmenu.rememberAmContextMenuState
 import com.amplayer.navidrome.core.designsystem.components.AmDockBackdropScrollSignal
 import com.amplayer.navidrome.core.designsystem.components.LocalAmBottomChromePadding
+import com.amplayer.navidrome.core.designsystem.components.LocalAmBrowseBackdropAllowed
 import com.amplayer.navidrome.core.designsystem.components.LocalAmDockBackdropScrollSignal
 import com.amplayer.navidrome.core.designsystem.components.amBottomChromeHeight
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
@@ -38,7 +39,6 @@ import com.amplayer.navidrome.core.designsystem.theme.AppleMusicTheme
 import com.amplayer.navidrome.core.jelly.JellyZoomPhase
 import com.amplayer.navidrome.core.liquidglass.optics.LocalLiquidBackdrop
 import com.amplayer.navidrome.core.liquidglass.optics.rememberLiquidBackdrop
-import com.amplayer.navidrome.core.liquidglass.tokens.LocalBottomBarBlurRadiusDp
 import com.amplayer.navidrome.core.liquidglass.tokens.LocalLiquidGlassTier
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.data.rememberCustomFontFamily
@@ -83,7 +83,6 @@ fun AppleMusicAppShell(
     val themeMode by uiSettingsViewModel.themeMode.collectAsStateWithLifecycle()
     val glassTier by uiSettingsViewModel.glassTier.collectAsStateWithLifecycle()
     val customFontPath by uiSettingsViewModel.customFontPath.collectAsStateWithLifecycle()
-    val bottomBarBlurRadiusDp by uiSettingsViewModel.bottomBarBlurRadiusDp.collectAsStateWithLifecycle()
     val activeServerId by serverSessionViewModel.activeServerId.collectAsStateWithLifecycle()
     val hasCurrentSong by libraryBrowseViewModel.hasCurrentSong.collectAsStateWithLifecycle()
 
@@ -92,6 +91,16 @@ fun AppleMusicAppShell(
     val albumZoomController = rememberAlbumZoomController()
     val morphAnchors = rememberPlayerMorphAnchorState()
     val dockBackdropScrollSignal = remember { AmDockBackdropScrollSignal() }
+    val dockBackdropDarkness = remember { mutableStateOf<Float?>(null) }
+    val onDockBackdropDarknessChanged: (Float) -> Unit = remember(dockBackdropDarkness) {
+        { dockBackdropDarkness.value = it }
+    }
+    val dockBackdropDarknessProvider: () -> Float? = remember(dockBackdropDarkness) {
+        { dockBackdropDarkness.value }
+    }
+    val isBrowseBackdropAllowed: () -> Boolean = remember(playerSheetState, navState) {
+        { !playerSheetState.isSettledExpanded && !navState.isModalOpen }
+    }
     val albumBackdropPolarityRegistry = remember { AlbumBackdropPolarityRegistry() }
 
     val isSignedIn = activeServerId != null
@@ -192,8 +201,8 @@ fun AppleMusicAppShell(
             LocalAmM0Colors provides bridgedM0Colors,
             LocalPlaylistActions provides playlistEditorViewModel.editor,
             LocalAmBottomChromePadding provides bottomChromeClearance,
+            LocalAmBrowseBackdropAllowed provides isBrowseBackdropAllowed,
             LocalAmDockBackdropScrollSignal provides dockBackdropScrollSignal,
-            LocalBottomBarBlurRadiusDp provides bottomBarBlurRadiusDp,
             LocalLiquidGlassTier provides glassTier,
             LocalLiquidBackdrop provides liquidBackdrop,
             LocalAlbumZoomController provides albumZoomController,
@@ -230,6 +239,7 @@ fun AppleMusicAppShell(
                                 morphAnchors = morphAnchors,
                                 glassTier = glassTier,
                                 liquidBackdrop = liquidBackdrop,
+                                onBackdropDarknessChanged = onDockBackdropDarknessChanged,
                             )
                         }
                     }
@@ -257,6 +267,7 @@ fun AppleMusicAppShell(
                         albumZoomController = albumZoomController,
                         morphAnchors = morphAnchors,
                         isWideLayout = isWideLayout,
+                        backdropDarknessProvider = dockBackdropDarknessProvider,
                     )
 
                     // Layer 3: Debug-only floating performance HUD (eliminated in Release)

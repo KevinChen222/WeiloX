@@ -73,6 +73,7 @@ import com.amplayer.navidrome.core.designsystem.components.AmLargeTitleHeader
 import com.amplayer.navidrome.core.designsystem.components.AmNowPlayingEqualizerBars
 import com.amplayer.navidrome.core.designsystem.components.AmPinnedGlassTopBar
 import com.amplayer.navidrome.core.designsystem.components.LocalAmBottomChromePadding
+import com.amplayer.navidrome.core.designsystem.components.LocalAmBrowseBackdropAllowed
 import com.amplayer.navidrome.core.designsystem.components.rememberLargeTitleCollapseState
 import com.amplayer.navidrome.core.designsystem.cover.AmCoverArtwork
 import com.amplayer.navidrome.core.designsystem.cover.CoverArtTier
@@ -80,6 +81,9 @@ import com.amplayer.navidrome.core.designsystem.cover.SubsonicCoverRequest
 import com.amplayer.navidrome.core.designsystem.motion.amElasticPullStretch
 import com.amplayer.navidrome.core.designsystem.theme.AmShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
+import com.amplayer.navidrome.core.jelly.JellyZoomPhase
+import com.amplayer.navidrome.core.liquidglass.optics.liquidGlassSource
+import com.amplayer.navidrome.core.liquidglass.optics.rememberLiquidBackdrop
 import com.amplayer.navidrome.core.model.Album
 import com.amplayer.navidrome.core.model.Artist
 import com.amplayer.navidrome.core.model.ArtistRef
@@ -88,6 +92,8 @@ import com.amplayer.navidrome.core.model.ServerConfig
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.ui.common.ArtistAvatarArtwork
+import com.amplayer.navidrome.ui.navigation.LocalAlbumZoomController
+import com.amplayer.navidrome.ui.navigation.LocalIsNavTransitioning
 import com.amplayer.navidrome.ui.playlists.LocalPlaylistActions
 import kotlin.math.abs
 import kotlinx.collections.immutable.ImmutableList
@@ -188,6 +194,7 @@ fun SearchScreen(
                     sampleAlbums = sampleAlbums,
                     genreCoverLookup = genreCoverLookup,
                     listState = listState,
+                    isPageActive = !isSearchActive,
                     onOpenSettings = onOpenSettings,
                     onOpenGenre = onOpenGenre,
                 )
@@ -228,12 +235,26 @@ private fun SearchBrowseContent(
     sampleAlbums: ImmutableList<Album>,
     genreCoverLookup: Map<String, SubsonicCoverRequest>,
     listState: LazyListState,
+    isPageActive: Boolean,
     onOpenSettings: (() -> Unit)?,
     onOpenGenre: (String) -> Unit,
 ) {
     val colors = AmTheme.colors
     val bottomClearance = LocalAmBottomChromePadding.current
+    val isNavTransitioning = LocalIsNavTransitioning.current
+    val browseBackdropAllowed = LocalAmBrowseBackdropAllowed.current
+    val albumZoomController = LocalAlbumZoomController.current
+    val isOccludedByAlbumZoom = albumZoomController != null &&
+        albumZoomController.isActive &&
+        albumZoomController.phase == JellyZoomPhase.SETTLED
     val collapseState = rememberLargeTitleCollapseState(listState)
+    val topBarBackdrop = rememberLiquidBackdrop()
+    var isTopBarGlassVisible by remember { mutableStateOf(false) }
+    val pinnedTopBarSamplingEnabled = (collapseState.isPinned || isTopBarGlassVisible) &&
+        isPageActive &&
+        !isNavTransitioning &&
+        !isOccludedByAlbumZoom &&
+        browseBackdropAllowed()
 
     Box(
         modifier = Modifier
@@ -245,8 +266,9 @@ private fun SearchBrowseContent(
             state = listState,
             modifier = Modifier
                 .fillMaxSize()
-                .amElasticPullStretch(collapseState.pullOverscrollPx)
+                .liquidGlassSource(topBarBackdrop, enabled = pinnedTopBarSamplingEnabled)
                 .background(colors.bgCanvas)
+                .amElasticPullStretch(collapseState.pullOverscrollPx)
                 .testTag("search_list"),
             contentPadding = PaddingValues(bottom = bottomClearance + 16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
@@ -322,6 +344,9 @@ private fun SearchBrowseContent(
         AmPinnedGlassTopBar(
             title = "搜索",
             visible = collapseState.isPinned,
+            backdrop = topBarBackdrop,
+            canSampleBackdrop = { pinnedTopBarSamplingEnabled },
+            onGlassVisibleChanged = { isTopBarGlassVisible = it },
         )
     }
 }

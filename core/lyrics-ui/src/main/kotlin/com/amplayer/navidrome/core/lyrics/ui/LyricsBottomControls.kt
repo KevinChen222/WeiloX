@@ -36,6 +36,7 @@ import com.amplayer.navidrome.core.liquidglass.components.LiquidGlassButton
 import com.amplayer.navidrome.core.liquidglass.components.LiquidGlassStyle
 import com.amplayer.navidrome.core.liquidglass.optics.LiquidBackdrop
 import com.amplayer.navidrome.core.liquidglass.optics.LocalLiquidBackdrop
+import com.amplayer.navidrome.core.liquidglass.tuning.LocalLiquidGlassTuning
 import java.util.Locale
 
 private val LyricsPillActiveInk = Color(0xFF16161B)
@@ -202,6 +203,7 @@ private fun TimingOffsetGlassControls(
             onClick = { onAdjustOffsetMs(-LyricsUiContract.OFFSET_STEP_MS) },
         )
 
+        val onArtworkOptics = LocalLiquidGlassTuning.current.optics.onArtworkButton
         LiquidGlassButton(
             onClick = onResetOffsetMs,
             enabled = hasOffset,
@@ -209,9 +211,9 @@ private fun TimingOffsetGlassControls(
             style = if (hasOffset) LiquidGlassStyle.PROMINENT_LIGHT else LiquidGlassStyle.ON_ARTWORK,
             tintColor = if (hasOffset) Color.White else Color.White.copy(alpha = 0.24f),
             backdrop = backdrop,
-            blurRadius = 5.dp,
-            refractionHeight = 8.dp,
-            refractionAmount = 16.dp,
+            blurRadius = onArtworkOptics.blurRadius,
+            refractionHeight = onArtworkOptics.refractionHeight,
+            refractionAmount = onArtworkOptics.refractionAmount,
             allowVerticalScrollYield = false,
             contentDescription = "歌词时间偏移 $formattedOffset",
             contentPadding = PaddingValues(horizontal = 10.dp),
@@ -246,15 +248,16 @@ private fun OffsetStepGlassButton(
     backdrop: LiquidBackdrop?,
     onClick: () -> Unit,
 ) {
+    val onArtworkOptics = LocalLiquidGlassTuning.current.optics.onArtworkButton
     LiquidGlassButton(
         onClick = onClick,
         shape = AmShapes.Pill,
         style = LiquidGlassStyle.ON_ARTWORK,
         tintColor = Color.White.copy(alpha = 0.16f),
         backdrop = backdrop,
-        blurRadius = 5.dp,
-        refractionHeight = 8.dp,
-        refractionAmount = 16.dp,
+        blurRadius = onArtworkOptics.blurRadius,
+        refractionHeight = onArtworkOptics.refractionHeight,
+        refractionAmount = onArtworkOptics.refractionAmount,
         allowVerticalScrollYield = false,
         contentDescription = contentDescription,
         contentPadding = PaddingValues(horizontal = 9.dp),
@@ -283,15 +286,16 @@ private fun GlassControlPill(
     contentPadding: PaddingValues = PaddingValues(horizontal = 12.dp),
     content: @Composable RowScope.() -> Unit,
 ) {
+    val onArtworkOptics = LocalLiquidGlassTuning.current.optics.onArtworkButton
     LiquidGlassButton(
         onClick = onClick,
         shape = AmShapes.Pill,
         style = if (active) LiquidGlassStyle.PROMINENT_LIGHT else LiquidGlassStyle.ON_ARTWORK,
         tintColor = if (active) Color.White else Color.White.copy(alpha = 0.16f),
         backdrop = backdrop,
-        blurRadius = 5.dp,
-        refractionHeight = 8.dp,
-        refractionAmount = 16.dp,
+        blurRadius = onArtworkOptics.blurRadius,
+        refractionHeight = onArtworkOptics.refractionHeight,
+        refractionAmount = onArtworkOptics.refractionAmount,
         allowVerticalScrollYield = false,
         contentDescription = contentDescription,
         contentPadding = contentPadding,

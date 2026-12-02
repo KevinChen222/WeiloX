@@ -62,13 +62,14 @@ class DynamicGlassTintTest {
         )
 
         listOf(oled, neutralDark, purple, warm, warmOnLightTheme).forEach { tokens ->
-            assertTrue("primaryFill alpha ${tokens.primaryFill.alpha} must be in [0.40, 0.58]", tokens.primaryFill.alpha in 0.40f..0.58f)
-            assertTrue("secondaryFill alpha ${tokens.secondaryFill.alpha} must be in [0.45, 0.58]", tokens.secondaryFill.alpha in 0.45f..0.58f)
+            // Allow +/- 0.005f headroom for Compose 8-bit ARGB Color channel quantization
+            assertTrue("primaryFill alpha ${tokens.primaryFill.alpha} must be in [0.415, 0.485]", tokens.primaryFill.alpha in 0.415f..0.485f)
+            assertTrue("secondaryFill alpha ${tokens.secondaryFill.alpha} must be in [0.455, 0.525]", tokens.secondaryFill.alpha in 0.455f..0.525f)
             assertTrue("Specular top border should be brighter than bottom rim", tokens.borderTop.alpha > tokens.borderBottom.alpha)
         }
 
-        assertTrue("Light context menu primaryFill alpha ${brightLight.primaryFill.alpha} must be <= 0.72", brightLight.primaryFill.alpha <= 0.72f)
-        assertTrue("Light context menu secondaryFill alpha ${brightLight.secondaryFill.alpha} must be <= 0.72", brightLight.secondaryFill.alpha <= 0.72f)
+        assertTrue("Light context menu primaryFill alpha ${brightLight.primaryFill.alpha} must be in [0.535, 0.605]", brightLight.primaryFill.alpha in 0.535f..0.605f)
+        assertTrue("Light context menu secondaryFill alpha ${brightLight.secondaryFill.alpha} must be in [0.535, 0.605]", brightLight.secondaryFill.alpha in 0.535f..0.605f)
         assertTrue("Light context menu uses dark primary ink", brightLight.labelPrimary.red < 0.15f)
 
         assertTrue("Purple veil should be slightly richer than OLED dark", purple.primaryFill.alpha > oled.primaryFill.alpha)
