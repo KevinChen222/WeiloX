@@ -1,6 +1,8 @@
 package com.amplayer.navidrome.core.subsonic
 
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.stringPreferencesKey
 import com.amplayer.navidrome.core.model.AuthMode
 import com.amplayer.navidrome.core.model.OpenSubsonicCapabilities
 import com.amplayer.navidrome.core.model.ServerConfig
@@ -28,6 +30,7 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
 import java.security.GeneralSecurityException
+import java.util.concurrent.TimeUnit
 
 class DataStoreServerRepositoryTest {
 
@@ -145,6 +148,7 @@ class DataStoreServerRepositoryTest {
             entry.copy(config = entry.config.copy(
                 authMode = AuthMode.OPEN_SUBSONIC_API_KEY,
                 fallbackUrl = "https://fallback.example.com/navidrome",
+                fallbackUrls = listOf("https://fallback.example.com/navidrome", "https://mirror.example.com/music"),
                 pinnedCertSha256 = List(32) { "AB" }.joinToString(":"),
                 musicFolderId = "folder-42",
                 capabilities = OpenSubsonicCapabilities(apiKeyAuthenticationVersion = 1),
@@ -210,6 +214,8 @@ class DataStoreServerRepositoryTest {
             listOf(replacement, newServer.copy(config = newServer.config.copy(isActive = true))),
             listOf(replacement.copy(config = replacement.config.copy(isActive = false)), newServer),
             listOf(replacement, newServer.copy(config = newServer.config.copy(primaryUrl = "javascript:invalid"))),
+            listOf(replacement, newServer.copy(config = newServer.config.copy(fallbackUrls = listOf("https://valid.example.com", "file:///tmp")))),
+            listOf(replacement, newServer.copy(config = newServer.config.copy(fallbackUrls = listOf("https://dup.example.com", "https://dup.example.com/rest")))),
         )
         for (entries in invalidBatches) {
             assertTrue(runCatching { repository.restoreBackupServers(entries) }.isFailure)
@@ -217,6 +223,95 @@ class DataStoreServerRepositoryTest {
             assertEquals(listOf(existing), repository.exportBackupServers())
         }
         assertEquals(0, server.requestCount)
+    }
+
+    @Test
+    fun `edits an inactive legacy server in place and preserves its encrypted credential`() = runTest {
+        val file = tempFolder.newFile("server_edit.preferences_pb")
+        val dataStore = PreferenceDataStoreFactory.create(scope = backgroundScope, produceFile = { file })
+        val cipher = AesGcmJvmCredentialCipher()
+        val encrypted = cipher.encrypt("saved-api-key")
+        val credentialKey = stringPreferencesKey("cred_legacy")
+        val primary = server.url("/music").toString()
+        val legacyFallback = server.url("/old-fallback").toString()
+        dataStore.edit { prefs ->
+            prefs[credentialKey] = encrypted
+            prefs[stringPreferencesKey("servers_v1")] = """
+                {"servers":[
+                    {"id":"legacy","name":"Legacy","username":"alice","authMode":"OPEN_SUBSONIC_API_KEY",
+                     "primaryUrl":"$primary","fallbackUrl":"$legacyFallback","allowInsecureHttp":true,"musicFolderId":"42"},
+                    {"id":"active","name":"Active","username":"bob","primaryUrl":"$primary","isActive":true}
+                ]}
+            """.trimIndent()
+        }
+        val registry = TofuCertificateRegistry()
+        val client = SharedOkHttpClientFactory.create(registry, TEST_APP_VERSION_NAME)
+        val resolver = ServerEndpointResolver()
+        val repository = DataStoreServerRepository(dataStore, cipher, json, registry, resolver,
+            SubsonicHttpExecutor(client, json, registry, resolver))
+        val before = repository.servers.first()
+        val existing = before.first()
+        assertEquals(listOf(legacyFallback), existing.fallbackUrls)
+        val alternates = listOf(server.url("/backup-b").toString(), server.url("/backup-a").toString())
+        val draft = ServerDraft(
+            id = existing.id,
+            name = "Edited",
+            primaryUrl = primary,
+            username = existing.username,
+            secret = "",
+            authMode = existing.authMode,
+            allowInsecureHttp = true,
+            fallbackUrls = alternates.map { " $it/rest/ " },
+        )
+        enqueueOkHandshake()
+        repository.testServerConnection(draft).getOrThrow()
+        assertEquals(before, repository.servers.first())
+        assertEquals(encrypted, dataStore.data.first()[credentialKey])
+        repeat(2) { checkNotNull(server.takeRequest(1, TimeUnit.SECONDS)) }
+
+        enqueueOkHandshake()
+        val edited = repository.testAndSaveServer(draft).getOrThrow()
+        assertEquals(alternates, edited.fallbackUrls)
+        assertEquals("42", edited.musicFolderId)
+        assertFalse(edited.isActive)
+        assertEquals(listOf(edited, before.last()), repository.servers.first())
+        assertEquals(before.last(), repository.activeServer.first())
+        assertEquals(encrypted, dataStore.data.first()[credentialKey])
+        checkNotNull(server.takeRequest(1, TimeUnit.SECONDS))
+        val ping = checkNotNull(server.takeRequest(1, TimeUnit.SECONDS))
+        assertEquals("saved-api-key", ping.requestUrl?.queryParameter("apiKey"))
+
+        enqueueOkHandshake()
+        val cleared = repository.testAndSaveServer(draft.copy(fallbackUrls = emptyList(), secret = "new-api-key")).getOrThrow()
+        assertEquals(emptyList<String>(), cleared.fallbackUrls)
+        assertEquals(cleared, repository.servers.first().first())
+        assertEquals("new-api-key", repository.getDecryptedSecret(existing.id))
+
+        server.enqueue(MockResponse().setResponseCode(401))
+        assertTrue(repository.testAndSaveServer(draft.copy(secret = "wrong-api-key")).isFailure)
+        assertEquals(cleared, repository.servers.first().first())
+        assertEquals("new-api-key", repository.getDecryptedSecret(existing.id))
+    }
+
+    @Test
+    fun `rejects invalid or duplicate fallback URLs before any connection`() = runTest {
+        val repository = newRepository(tempFolder.newFile("invalid_fallbacks.preferences_pb"), backgroundScope, AesGcmJvmCredentialCipher())
+        val draft = ServerDraft(name = "Home", primaryUrl = "https://music.example.com/tunes", username = "alice", secret = "key")
+        val valid = "https://backup.example.com/tunes"
+        val invalidLists = listOf(
+            listOf(" "),
+            listOf("file:///tmp"),
+            listOf("http://backup.example.com/tunes"),
+            listOf("https://name:key@backup.example.com/tunes"),
+            listOf("https://MUSIC.example.com:443/tunes/rest/"),
+            listOf(valid, "$valid//rest/"),
+        )
+        for (fallbacks in invalidLists) {
+            val result = repository.testAndSaveServer(draft.copy(fallbackUrls = fallbacks))
+            assertTrue("Expected a local validation failure for $fallbacks", result.exceptionOrNull() is IllegalArgumentException)
+        }
+        assertEquals(0, server.requestCount)
+        assertTrue(repository.servers.first().isEmpty())
     }
 
     private fun backupServer(id: String, credential: String) = ServerBackupEntry(

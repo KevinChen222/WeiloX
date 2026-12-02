@@ -1,9 +1,12 @@
 package com.amplayer.navidrome.core.designsystem.cover
 
+import com.amplayer.navidrome.core.model.Album
 import com.amplayer.navidrome.core.model.ServerId
+import com.amplayer.navidrome.core.model.Song
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -24,6 +27,20 @@ class SubsonicCoverKeyerTest {
         assertFalse(firstKey.contains("salt"))
         assertFalse(firstKey.contains("token"))
         assertFalse(firstKey.contains("apiKey"))
+    }
+
+    @Test
+    fun `typed requests carry catalogue metadata independently of the image key`() {
+        val server = ServerId("library")
+        val tier = CoverArtTier.GRID_400
+        val album = Album("record", server, "Live", displayArtist = "Band", coverArtId = "opaque-art")
+        val song = Song("track", server, "Track", albumId = album.id, albumTitle = album.title,
+            displayArtist = "Soloist", displayAlbumArtist = "Band", coverArtId = "mf-track")
+        val request = requireNotNull(SubsonicCoverRequest.from(song, tier))
+        assertEquals(SubsonicCoverRequest.from(album, tier)?.album, request.album)
+        assertEquals("cover:library:mf-track:400", request.stableCacheKey)
+        assertNull(SubsonicCoverRequest.from(song.copy(coverArtId = " "), tier))
+        assertNull(SubsonicCoverRequest.from(song.copy(serverId = ServerId("local:folder")), tier)?.album)
     }
 
     @Test

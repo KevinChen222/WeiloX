@@ -161,6 +161,7 @@ class AlbumRemoteMediator(
                         serverId = serverId.value,
                         albums = albumEntities,
                         artistRefs = artistRefs,
+                        preserveMissingCopyright = true,
                     )
                     albumDao.upsertListEntries(listEntries)
                 }

@@ -54,15 +54,14 @@ import com.amplayer.navidrome.core.database.isDevicePlaylist
 import com.amplayer.navidrome.core.designsystem.components.AmIcons
 import com.amplayer.navidrome.core.designsystem.components.AmPillButton
 import com.amplayer.navidrome.core.designsystem.components.AmTintedPillButton
-import com.amplayer.navidrome.core.designsystem.cover.AmCoverArtwork
 import com.amplayer.navidrome.core.designsystem.cover.CoverArtTier
-import com.amplayer.navidrome.core.designsystem.cover.SubsonicCoverRequest
 import com.amplayer.navidrome.core.designsystem.theme.AmShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.liquidglass.components.LiquidGlassButton
 import com.amplayer.navidrome.core.liquidglass.components.liquidGlassSurface
 import com.amplayer.navidrome.core.liquidglass.optics.LocalLiquidBackdrop
 import com.amplayer.navidrome.core.model.Playlist
+import com.amplayer.navidrome.ui.common.PlaylistCoverArtwork
 
 @Composable
 internal fun PlaylistEditorDialog(
@@ -380,10 +379,9 @@ private fun PlaylistEditorRow(playlist: Playlist, enabled: Boolean, onClick: () 
         tintColor = colors.surfaceElevated,
         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
     ) {
-        AmCoverArtwork(
-            request = playlist.coverArtId?.let {
-                SubsonicCoverRequest(playlist.serverId, it, CoverArtTier.THUMBNAIL_240)
-            },
+        PlaylistCoverArtwork(
+            playlist = playlist,
+            tier = CoverArtTier.THUMBNAIL_240,
             contentDescription = null,
             shape = AmShapes.ArtworkThumb,
             modifier = Modifier.size(44.dp),

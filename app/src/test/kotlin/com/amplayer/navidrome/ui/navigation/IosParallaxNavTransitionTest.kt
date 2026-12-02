@@ -638,4 +638,53 @@ class IosParallaxNavTransitionTest {
         assertEquals(60f, resolveAdaptiveRefreshRateTarget(isActiveMotion = true, maxSupportedRefreshRateHz = Float.NaN), 1e-4f)
         assertEquals(0f, resolveAdaptiveRefreshRateTarget(isActiveMotion = false, maxSupportedRefreshRateHz = 120f), 1e-4f)
     }
+
+    @Test
+    fun suppressedOutgoingOverrideSlidesIncomingArtistOverPromotedAlbumAndReversesCleanlyOnMidFlightBack() {
+        val state = IosNavTransitionState(initialState = "tab_listen_now", initialKey = "tab_listen_now")
+
+        // Zoomed Album A -> Artist Y: outgoing override is promoted Album A, suppressed so live zoom
+        // overlay handles the outgoing parallax shift with zero flash of tab_listen_now.
+        val started = state.onTargetChanged(
+            nextState = "entry_2_artist_Y",
+            nextKey = "entry_2_artist_Y",
+            isRootSwitch = false,
+            isForward = true,
+            currentProgress = 1f,
+            outgoingOverrideState = "entry_1_album_A",
+            outgoingOverrideKey = "entry_1_album_A",
+            suppressOutgoing = true,
+        )
+        assertTrue(started)
+        assertTrue(state.isTransitioning)
+        assertTrue(state.isSuppressingOutgoing)
+        assertEquals(NavTransitionMode.PUSH, state.mode)
+        assertEquals("entry_1_album_A", state.outgoingKey)
+        assertEquals("entry_2_artist_Y", state.activeKey)
+        assertEquals(0f, state.pendingStartProgress, 1e-4f)
+        assertTrue(state.activeLayerZIndex() > state.outgoingLayerZIndex())
+
+        // Mid-flight Back pops to promoted Album A: exact reversal resumes from 1 - 0.35 = 0.65 and
+        // immediately releases suppression so IosParallaxNavHost renders both layers cleanly.
+        val reversed = state.onTargetChanged(
+            nextState = "entry_1_album_A",
+            nextKey = "entry_1_album_A",
+            isRootSwitch = false,
+            isForward = false,
+            currentProgress = 0.35f,
+        )
+        assertTrue(reversed)
+        assertFalse(state.isSuppressingOutgoing)
+        assertEquals(NavTransitionMode.POP, state.mode)
+        assertEquals("entry_1_album_A", state.activeKey)
+        assertEquals("entry_2_artist_Y", state.outgoingKey)
+        assertEquals(0.65f, state.pendingStartProgress, 1e-4f)
+        assertTrue(state.outgoingLayerZIndex() > state.activeLayerZIndex())
+
+        state.onTransitionFinished(state.transitionVersion)
+        assertFalse(state.isTransitioning)
+        assertFalse(state.isSuppressingOutgoing)
+        assertNull(state.outgoingState)
+        assertEquals("entry_1_album_A", state.activeKey)
+    }
 }

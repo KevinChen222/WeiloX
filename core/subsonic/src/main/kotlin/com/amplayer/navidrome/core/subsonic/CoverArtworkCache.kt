@@ -34,6 +34,7 @@ class EncodedCoverArtwork internal constructor(
     val bytes: ByteArray,
     val mimeType: String?,
     val fromDisk: Boolean,
+    val fromMemory: Boolean = false,
 )
 
 /** App-wide remote cover repository, independent of Coil and bitmap decoding. */
@@ -43,13 +44,18 @@ class CoverArtworkCache internal constructor(
     private val jitterMs: (Long) -> Long = { delayMs -> Random.nextLong(delayMs / 4 + 1) },
 ) {
     private val lock = Any()
+    private val storageLock = Any()
+    private val memory = CoverArtworkMemoryStore()
+    @Volatile private var storageGeneration = 0L
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val flights = mutableMapOf<FlightKey, Flight>()
+    private val albumFlights = mutableMapOf<AlbumFlightKey, MutableSet<Flight>>()
     private val failures = LinkedHashMap<CoverArtworkKey, FailureWindow>(16, 0.75f, true)
 
     /**
-     * Only the primary size may go to the network. [cachedSizes] can satisfy a request from disk
-     * at other acceptable sizes without warming those sizes on a miss.
+     * [album] enables reuse across cover IDs when the cached or in-flight tier is large enough.
+     * [cachedSizes] also allows the caller to look up its own cover ID at specific alternate sizes.
+     * Memory policy defaults to the corresponding disk policy for callers with one cache policy.
      */
     suspend fun load(
         key: CoverArtworkKey,
@@ -60,47 +66,105 @@ class CoverArtworkCache internal constructor(
         writeDisk: Boolean = true,
         allowNetwork: Boolean = true,
         readLegacy: (() -> ByteArray?)? = null,
+        album: CoverArtworkAlbum? = null,
+        readMemory: Boolean = readDisk,
+        writeMemory: Boolean = writeDisk,
     ): EncodedCoverArtwork? {
-        if (key.serverId.isLocalFolderId || key.coverArtId.isBlank() || key.sizePx <= 0) return null
+        if (key.serverId.isLocalFolderId || key.coverArtId.isBlank() ||
+            key.coverArtId.startsWith("local-art:") || key.sizePx <= 0
+        ) return null
         currentCoroutineContext().ensureActive()
-        if (readDisk && cachedSizes.isNotEmpty()) {
+        val policy = LoadPolicy(readDisk, writeDisk, allowNetwork, readMemory, writeMemory, storageGeneration)
+        val explicitId = !album?.albumId.isNullOrBlank()
+        val tags = album?.tagKeyFor(key.serverId)
+        val alias = if (!explicitId && tags != null) resolveAlias(tags, policy) else null
+        // Inferred IDs can only be read. A no-ID fetch must never publish bytes under an explicit ID.
+        val albumKey = if (explicitId) album.keyFor(key.serverId) else tags.takeIf { alias == null }
+        val group = albumKey?.let { AlbumFlightKey(it, policy) }
+        val request = FlightKey(key, policy, group, (alias as? CoverArtworkAlbumAlias.Unique)?.album)
+        val explicitTags = tags.takeIf { explicitId }
+        if ((readDisk || readMemory) && cachedSizes.isNotEmpty()) {
             val cached = withContext(Dispatchers.IO) {
-                readDisk(key)?.let { return@withContext it }
+                readCached(request, explicitTags)?.let { return@withContext it }
                 for (size in cachedSizes) {
-                    readDisk(key.copy(sizePx = size))?.let { return@withContext it }
+                    val alternate = key.copy(sizePx = size)
+                    val hit = readExactMemory(alternate, albumKey, explicitTags, policy)
+                        ?: readExactDisk(alternate, albumKey, explicitTags, policy)
+                    if (hit != null) return@withContext hit
                 }
                 null
             }
             if (cached != null) return cached
         }
-        val flightKey = FlightKey(key, readDisk, writeDisk, allowNetwork)
-        val flight = synchronized(lock) {
-            val existing = flights[flightKey]
-            if (existing != null) {
-                existing.waiters++
-                existing
-            } else {
-                val created = Flight()
-                created.result = scope.async(start = CoroutineStart.LAZY) {
-                    try {
-                        loadOnce(flightKey, client, urlProvider, readLegacy)
-                    } finally {
-                        synchronized(lock) { flights.remove(flightKey, created) }
-                    }
+        val flight = acquireFlight(request, client, urlProvider, readLegacy, explicitTags, joinAlbum = true)
+        val result = awaitFlight(flight)
+        if (result != null || flight.request == request) return result
+        // A missing or unavailable cover ID must not suppress a different ID's own request.
+        return awaitFlight(acquireFlight(request, client, urlProvider, readLegacy, explicitTags, joinAlbum = false))
+    }
+
+    private suspend fun resolveAlias(tags: CoverArtworkAlbumKey, policy: LoadPolicy): CoverArtworkAlbumAlias? {
+        if (!policy.readDisk || disk == null) return memory.aliasFor(tags)
+        return withContext(Dispatchers.IO) {
+            synchronized(storageLock) {
+                val known = memory.aliasFor(tags)
+                val alias = mergeAlbumAliases(known, disk.readAlias(tags))
+                if (alias != null && alias != known && policy.writeMemory && policy.generation == storageGeneration) {
+                    memory.rememberAlias(tags, alias)
                 }
-                flights[flightKey] = created
-                created
+                alias
             }
         }
+    }
+
+    private fun acquireFlight(
+        request: FlightKey,
+        client: OkHttpClient,
+        urlProvider: CoverArtUrlProvider,
+        readLegacy: (() -> ByteArray?)?,
+        explicitTags: CoverArtworkAlbumKey?,
+        joinAlbum: Boolean,
+    ): Flight = synchronized(lock) {
+        val group = request.group
+        val existing = flights[request] ?: if (joinAlbum && group != null) {
+            albumFlights[group]?.asSequence()?.filter { it.request.key.sizePx >= request.key.sizePx }
+                ?.minByOrNull { it.request.key.sizePx }
+        } else null
+        if (existing != null) {
+            existing.waiters++
+            return@synchronized existing
+        }
+        val created = Flight(request)
+        created.result = scope.async(start = CoroutineStart.LAZY) {
+            try {
+                loadOnce(request, client, urlProvider, readLegacy, explicitTags)
+            } finally {
+                synchronized(lock) { removeFlight(created) }
+            }
+        }
+        flights[request] = created
+        if (group != null) albumFlights.getOrPut(group) { mutableSetOf() }.add(created)
+        created
+    }
+
+    private suspend fun awaitFlight(flight: Flight): EncodedCoverArtwork? {
         return try {
             flight.result.await()
         } finally {
             synchronized(lock) {
-                if (--flight.waiters == 0 && flights.remove(flightKey, flight)) {
-                    flight.result.cancel()
-                }
+                if (--flight.waiters == 0 && removeFlight(flight)) flight.result.cancel()
             }
         }
+    }
+
+    private fun removeFlight(flight: Flight): Boolean {
+        if (!flights.remove(flight.request, flight)) return false
+        flight.request.group?.let { group ->
+            val members = albumFlights[group] ?: return@let
+            members.remove(flight)
+            if (members.isEmpty()) albumFlights.remove(group)
+        }
+        return true
     }
 
     private suspend fun loadOnce(
@@ -108,17 +172,21 @@ class CoverArtworkCache internal constructor(
         client: OkHttpClient,
         urlProvider: CoverArtUrlProvider,
         readLegacy: (() -> ByteArray?)?,
+        explicitTags: CoverArtworkAlbumKey?,
     ): EncodedCoverArtwork? {
         val key = request.key
-        if (request.readDisk) {
-            readDisk(key)?.let { return it }
+        val policy = request.policy
+        val album = request.group?.album
+        readCached(request, explicitTags)?.let { return it }
+        if (policy.readDisk) {
             val legacy = readLegacy?.invoke()?.takeIf { it.size in 1..MAX_RESPONSE_BYTES }
             if (legacy != null) {
-                if (request.writeDisk) writeDisk(key, legacy)
-                return EncodedCoverArtwork(legacy, null, fromDisk = true)
+                val artwork = EncodedCoverArtwork(legacy, null, fromDisk = true)
+                rememberExact(key, album, explicitTags, policy, artwork, writePayload = true)
+                return artwork
             }
         }
-        if (!request.allowNetwork || isCoolingDown(key)) return null
+        if (!policy.allowNetwork || isCoolingDown(key)) return null
 
         val result = try {
             val url = urlProvider.buildCoverArtUrl(key.serverId, key.coverArtId, key.sizePx) ?: return null
@@ -133,7 +201,7 @@ class CoverArtworkCache internal constructor(
         currentCoroutineContext().ensureActive()
         return when (result) {
             is Download.Success -> {
-                if (request.writeDisk) writeDisk(key, result.artwork.bytes)
+                rememberExact(key, album, explicitTags, policy, result.artwork, writePayload = true)
                 synchronized(lock) { failures.remove(key) }
                 result.artwork
             }
@@ -144,15 +212,99 @@ class CoverArtworkCache internal constructor(
         }
     }
 
-    private fun readDisk(key: CoverArtworkKey): EncodedCoverArtwork? =
-        disk?.read(key)?.let { EncodedCoverArtwork(it, null, fromDisk = true) }
-
-    private fun writeDisk(key: CoverArtworkKey, bytes: ByteArray) {
-        try {
-            disk?.write(key, bytes)
-        } catch (_: IOException) {
-            // A full or unavailable cache volume does not invalidate a successful download.
+    private fun readCached(request: FlightKey, explicitTags: CoverArtworkAlbumKey?): EncodedCoverArtwork? {
+        val key = request.key
+        val policy = request.policy
+        val primary = request.group?.album
+        val album = request.inferredAlbum ?: primary
+        readExactMemory(key, primary, explicitTags, policy)?.let { return it }
+        if (policy.readMemory && album != null) memory.readAlbum(album, key.sizePx)?.let {
+            if (explicitTags != null) rememberAlbum(album, explicitTags, policy.copy(writeDisk = false))
+            return it
         }
+        if (!policy.readDisk) return null
+        readExactDisk(key, primary, explicitTags, policy)?.let { return it }
+        if (album == null) return null
+        val hit = disk?.readAlbum(album, key.sizePx) ?: return null
+        val artwork = EncodedCoverArtwork(hit.bytes, null, fromDisk = true)
+        rememberAlbum(album, explicitTags, policy, hit.sizePx, artwork)
+        return artwork
+    }
+
+    private fun readExactMemory(
+        key: CoverArtworkKey,
+        album: CoverArtworkAlbumKey?,
+        explicitTags: CoverArtworkAlbumKey?,
+        policy: LoadPolicy,
+    ): EncodedCoverArtwork? {
+        if (!policy.readMemory) return null
+        val artwork = memory.read(key) ?: return null
+        if (album != null) rememberExact(key, album, explicitTags, policy.copy(writeDisk = false), artwork, writePayload = false)
+        return artwork
+    }
+
+    private fun readExactDisk(
+        key: CoverArtworkKey,
+        album: CoverArtworkAlbumKey?,
+        explicitTags: CoverArtworkAlbumKey?,
+        policy: LoadPolicy,
+    ): EncodedCoverArtwork? {
+        if (!policy.readDisk) return null
+        val bytes = disk?.read(key) ?: return null
+        val artwork = EncodedCoverArtwork(bytes, null, fromDisk = true)
+        rememberExact(key, album, explicitTags, policy, artwork, writePayload = false)
+        return artwork
+    }
+
+    private fun rememberExact(
+        key: CoverArtworkKey,
+        album: CoverArtworkAlbumKey?,
+        explicitTags: CoverArtworkAlbumKey?,
+        policy: LoadPolicy,
+        artwork: EncodedCoverArtwork,
+        writePayload: Boolean,
+    ) {
+        if (!policy.writeMemory && !policy.writeDisk) return
+        synchronized(storageLock) {
+            if (policy.generation != storageGeneration) return
+            if (policy.writeMemory) memory.put(key, album, artwork)
+            if (policy.writeDisk) {
+                try {
+                    if (writePayload) disk?.write(key, artwork.bytes, album)
+                    else if (album != null) disk?.remember(key, album)
+                } catch (_: IOException) {
+                    // A full or unavailable cache volume does not invalidate a successful download.
+                }
+            }
+            if (album != null) rememberAlias(album, explicitTags, policy)
+        }
+    }
+
+    private fun rememberAlbum(
+        album: CoverArtworkAlbumKey,
+        explicitTags: CoverArtworkAlbumKey?,
+        policy: LoadPolicy,
+        sizePx: Int = 0,
+        artwork: EncodedCoverArtwork? = null,
+    ) {
+        if (!policy.writeMemory && !policy.writeDisk) return
+        synchronized(storageLock) {
+            if (policy.generation != storageGeneration) return
+            if (policy.writeMemory && artwork != null) memory.putAlbum(album, sizePx, artwork)
+            rememberAlias(album, explicitTags, policy)
+        }
+    }
+
+    private fun rememberAlias(album: CoverArtworkAlbumKey, explicitTags: CoverArtworkAlbumKey?, policy: LoadPolicy) {
+        if (explicitTags == null) return
+        if (policy.writeMemory) memory.rememberAlias(explicitTags, CoverArtworkAlbumAlias.Unique(album))
+        if (policy.writeDisk) disk?.rememberAlias(explicitTags, album)
+    }
+
+    internal fun clearDisk() = synchronized(storageLock) {
+        storageGeneration++
+        memory.clear()
+        disk?.trim(0L)
     }
 
     private fun isCoolingDown(key: CoverArtworkKey): Boolean = synchronized(lock) {
@@ -174,14 +326,25 @@ class CoverArtworkCache internal constructor(
         while (failures.size > MAX_FAILURE_ENTRIES) failures.remove(failures.keys.first())
     }
 
-    private data class FlightKey(
-        val key: CoverArtworkKey,
+    private data class LoadPolicy(
         val readDisk: Boolean,
         val writeDisk: Boolean,
         val allowNetwork: Boolean,
+        val readMemory: Boolean,
+        val writeMemory: Boolean,
+        val generation: Long,
     )
 
-    private class Flight {
+    private data class FlightKey(
+        val key: CoverArtworkKey,
+        val policy: LoadPolicy,
+        val group: AlbumFlightKey?,
+        val inferredAlbum: CoverArtworkAlbumKey?,
+    )
+
+    private data class AlbumFlightKey(val album: CoverArtworkAlbumKey, val policy: LoadPolicy)
+
+    private class Flight(val request: FlightKey) {
         var waiters = 1
         lateinit var result: Deferred<EncodedCoverArtwork?>
     }
@@ -217,7 +380,7 @@ class CoverArtworkCache internal constructor(
         }
 
         fun clearDisk(context: Context) {
-            forContext(context).disk?.trim(0L)
+            forContext(context).clearDisk()
         }
     }
 }

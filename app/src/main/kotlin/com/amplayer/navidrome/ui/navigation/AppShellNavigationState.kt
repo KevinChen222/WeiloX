@@ -3,6 +3,7 @@ package com.amplayer.navidrome.ui.navigation
 import android.os.SystemClock
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -28,6 +29,17 @@ enum class AppShellModalOverlay {
     DOWNLOADS,
     LICENSES,
 }
+
+/**
+ * Paired outgoing parent override created when promoting a zoomed overlay route (e.g. AlbumDetail)
+ * directly underneath an incoming pushed route (e.g. ArtistDetail) so the parallax transition
+ * animates directly over the promoted route instead of flashing back to the previous page.
+ */
+@Immutable
+data class PendingOutgoingRouteOverride(
+    val targetEntryId: Long,
+    val promotedOutgoingEntry: NavStackEntry,
+)
 
 /**
  * Snapshot-backed geometry & anchor flags shared between the Bottom Dock MiniPlayer and
@@ -118,6 +130,9 @@ class AppShellNavigationState(
         private set
 
     var lastNavWasRootSwitch by mutableStateOf(true)
+        private set
+
+    var pendingOutgoingOverride by mutableStateOf<PendingOutgoingRouteOverride?>(null)
         private set
 
     val currentEntry: NavStackEntry
@@ -229,6 +244,7 @@ class AppShellNavigationState(
         )
         if (!outcome.changed) return false
 
+        pendingOutgoingOverride = null
         nextNavEntryId = outcome.nextEntryId
         lastNavForward = outcome.isForward
         lastNavWasRootSwitch = false
@@ -240,8 +256,64 @@ class AppShellNavigationState(
         return true
     }
 
+    /**
+     * Atomically promotes [promotedRoute] (e.g. a zoomed `AlbumDetail`) onto [backStack] right
+     * beneath [targetRoute] (e.g. `ArtistDetail`) and records [pendingOutgoingOverride] so
+     * [IosParallaxNavHost] transitions directly over [promotedRoute] with zero flash back to the
+     * prior browse page, and pressing Back from [targetRoute] returns cleanly to [promotedRoute].
+     */
+    fun pushRoutePromotingParent(
+        promotedRoute: BrowseRoute,
+        targetRoute: BrowseRoute,
+        onSyncRoute: (BrowseRoute) -> Unit = {},
+    ): BrowsePromotePushOutcome? {
+        val nowMs = uptimeMsProvider()
+        val topRoute = backStack.lastOrNull()?.route
+        val isAccidentalDoublePush = topRoute == targetRoute && (nowMs - lastPushUptimeMs) < DOUBLE_PUSH_DEBOUNCE_MS
+        if (isAccidentalDoublePush) return null
+
+        val outcome = BrowseBackStackLogic.pushPromotingParent(
+            backStack = backStack,
+            promotedRoute = promotedRoute,
+            targetRoute = targetRoute,
+            nextEntryId = nextNavEntryId,
+        )
+        if (!outcome.changed) return null
+
+        nextNavEntryId = outcome.nextEntryId
+        lastNavForward = outcome.isForward
+        lastNavWasRootSwitch = false
+        lastPushUptimeMs = nowMs
+        val targetEntry = outcome.targetEntry
+        val promotedEntry = outcome.promotedOutgoingEntry
+        pendingOutgoingOverride = if (targetEntry != null && promotedEntry != null) {
+            PendingOutgoingRouteOverride(
+                targetEntryId = targetEntry.id,
+                promotedOutgoingEntry = promotedEntry,
+            )
+        } else {
+            null
+        }
+        if (!outcome.isForward) {
+            backStack.lastOrNull()?.route?.let(onSyncRoute)
+        }
+        eventLogger(
+            "NAV",
+            "Promote+Push -> $promotedRoute -> $targetRoute (forward=${outcome.isForward}, depth=${backStack.size})",
+        )
+        return outcome
+    }
+
+    fun clearPendingOutgoingOverride(targetEntryId: Long? = null) {
+        val current = pendingOutgoingOverride ?: return
+        if (targetEntryId == null || current.targetEntryId == targetEntryId) {
+            pendingOutgoingOverride = null
+        }
+    }
+
     fun popRoute(onSyncRoute: (BrowseRoute) -> Unit = {}): Boolean {
         if (backStack.size <= 1) return false
+        pendingOutgoingOverride = null
         lastNavForward = false
         lastNavWasRootSwitch = false
         val popped = backStack.removeAt(backStack.lastIndex)
@@ -300,6 +372,7 @@ class AppShellNavigationState(
     }
 
     private fun resetBackStackToRoot() {
+        pendingOutgoingOverride = null
         if (backStack.size == 1 && backStack[0].id == 0L && backStack[0].route == BrowseRoute.TabRoot) {
             return
         }

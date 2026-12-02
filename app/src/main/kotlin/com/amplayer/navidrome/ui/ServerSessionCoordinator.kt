@@ -164,6 +164,16 @@ class ServerSessionCoordinator internal constructor(
         return epoch
     }
 
+    /** Rejects requests using the old settings of the active server while preserving its queue. */
+    internal fun invalidateEditedServer(serverId: ServerId) {
+        synchronized(stateLock) {
+            if (activeSessionServerId != serverId) return
+            epochCounter += 1L
+        }
+        isolationListeners.forEach { listener -> listener(serverId) }
+        disconnectAllConnections()
+    }
+
     private fun performIsolation(nextServerId: ServerId?) {
         stopLocalWatching()
         isolationListeners.forEach { listener -> listener(nextServerId) }

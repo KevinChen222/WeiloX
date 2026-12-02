@@ -51,6 +51,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -73,12 +74,14 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.paging.LoadState
 import androidx.paging.compose.LazyPagingItems
+import com.amplayer.navidrome.R
 import com.amplayer.navidrome.core.designsystem.components.AmHairlineDivider
 import com.amplayer.navidrome.core.designsystem.components.AmIcons
 import com.amplayer.navidrome.core.designsystem.components.AmLargeTitleHeader
@@ -110,6 +113,13 @@ import com.amplayer.navidrome.core.subsonic.model.AlbumListType
 import com.amplayer.navidrome.data.LibraryCategoryKey
 import com.amplayer.navidrome.local.LocalFolderManifestCodec
 import com.amplayer.navidrome.local.LocalFolderStats
+import com.amplayer.navidrome.ui.common.ArtistAvatarArtwork
+import com.amplayer.navidrome.ui.common.LocalCustomArtworkController
+import com.amplayer.navidrome.ui.common.LocalCustomArtworkState
+import com.amplayer.navidrome.ui.common.PlaylistCoverArtwork
+import com.amplayer.navidrome.ui.common.PlaylistCustomCoverPolicy
+import com.amplayer.navidrome.ui.common.rememberCustomImagePicker
+import com.amplayer.navidrome.ui.common.rememberWritablePlaylistIds
 import com.amplayer.navidrome.ui.local.LocalFolderManagerCard
 import com.amplayer.navidrome.ui.navigation.AlbumTileBoundsRef
 import com.amplayer.navidrome.ui.navigation.AlbumZoomAnchor
@@ -567,7 +577,23 @@ fun LibrarySubPageScreen(
     val isNavTransitioning = LocalIsNavTransitioning.current
     val contextMenu = LocalAmContextMenuState.current
     val playlistActions = LocalPlaylistActions.current
+    val customArtworkState = LocalCustomArtworkState.current
+    val customArtworkController = LocalCustomArtworkController.current
     val createPlaylistServerId = activeServer?.id?.takeIf { subPage == LibrarySubPage.ALL_PLAYLISTS }
+    val writablePlaylistIds = rememberWritablePlaylistIds(createPlaylistServerId)
+    var pendingCoverServerId by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingCoverPlaylistId by rememberSaveable { mutableStateOf<String?>(null) }
+    val launchPlaylistCoverPicker = rememberCustomImagePicker { uri ->
+        val srvId = pendingCoverServerId?.takeIf { it.isNotBlank() }?.let(::ServerId)
+        val plId = pendingCoverPlaylistId?.takeIf { it.isNotBlank() }
+        pendingCoverServerId = null
+        pendingCoverPlaylistId = null
+        if (srvId != null && plId != null) {
+            customArtworkController?.importPlaylistCover(srvId, plId, uri)
+        }
+    }
+    val customPlaylistCoverLabel = stringResource(R.string.custom_playlist_cover_action)
+    val resetPlaylistCoverLabel = stringResource(R.string.reset_playlist_cover_action)
     val scope = rememberCoroutineScope()
     var activeIndexLetter by remember { mutableStateOf<Char?>(null) }
 
@@ -1011,10 +1037,9 @@ fun LibrarySubPageScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
-                            AmCoverArtwork(
-                                request = artist.coverArtId?.let {
-                                    SubsonicCoverRequest(artist.serverId, it, CoverArtTier.THUMBNAIL_240)
-                                },
+                            ArtistAvatarArtwork(
+                                artist = artist,
+                                tier = CoverArtTier.THUMBNAIL_240,
                                 contentDescription = artist.name,
                                 shape = CircleShape,
                                 deferColdLoad = isNavTransitioning,
@@ -1048,6 +1073,9 @@ fun LibrarySubPageScreen(
 
                 LibrarySubPage.ALL_PLAYLISTS -> {
                     itemsIndexed(items = overview.playlists, key = { _, p -> p.id }) { index, playlist ->
+                        val canCustomizeCover = customArtworkController != null &&
+                            PlaylistCustomCoverPolicy.canCustomizeCover(playlist, writablePlaylistIds, activeServer)
+                        val hasCustomCover = customArtworkState.hasPlaylistCover(playlist.serverId, playlist.id)
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -1061,6 +1089,18 @@ fun LibrarySubPageScreen(
                                             onPlayNow = { onPlayPlaylistQuick(it, false) },
                                             onShuffle = { onPlayPlaylistQuick(it, true) },
                                             onOpenDetail = onOpenPlaylist,
+                                            canCustomizeCover = canCustomizeCover,
+                                            hasCustomCover = hasCustomCover,
+                                            customCoverLabel = customPlaylistCoverLabel,
+                                            resetCoverLabel = resetPlaylistCoverLabel,
+                                            onCustomizeCover = { target ->
+                                                pendingCoverServerId = target.serverId.value
+                                                pendingCoverPlaylistId = target.id
+                                                launchPlaylistCoverPicker()
+                                            },
+                                            onResetCover = { target ->
+                                                customArtworkController?.resetPlaylistCover(target.serverId, target.id)
+                                            },
                                         )
                                     },
                                 )
@@ -1068,10 +1108,9 @@ fun LibrarySubPageScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
-                            AmCoverArtwork(
-                                request = playlist.coverArtId?.let {
-                                    SubsonicCoverRequest(playlist.serverId, it, CoverArtTier.THUMBNAIL_240)
-                                },
+                            PlaylistCoverArtwork(
+                                playlist = playlist,
+                                tier = CoverArtTier.THUMBNAIL_240,
                                 contentDescription = playlist.name,
                                 shape = AmShapes.ArtworkThumb,
                                 deferColdLoad = isNavTransitioning,
@@ -1178,9 +1217,7 @@ fun LibrarySubPageScreen(
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             AmCoverArtwork(
-                                request = song.coverArtId?.let {
-                                    SubsonicCoverRequest(song.serverId, it, CoverArtTier.THUMBNAIL_240)
-                                },
+                                request = SubsonicCoverRequest.from(song, CoverArtTier.THUMBNAIL_240),
                                 contentDescription = song.title,
                                 shape = AmShapes.ArtworkThumb,
                                 deferColdLoad = isNavTransitioning,
@@ -1495,9 +1532,7 @@ private fun LibraryGridAlbumCard(
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         AmCoverArtwork(
-            request = album.coverArtId?.let {
-                SubsonicCoverRequest(album.serverId, it, CoverArtTier.GRID_400)
-            },
+            request = SubsonicCoverRequest.from(album, CoverArtTier.GRID_400),
             contentDescription = album.title,
             shape = AmShapes.ArtworkCard,
             deferColdLoad = deferColdLoad,

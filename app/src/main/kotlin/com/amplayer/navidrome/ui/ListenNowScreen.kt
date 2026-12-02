@@ -506,10 +506,8 @@ private fun HeroAlbumCard(
 ) {
     val colors = AmTheme.colors
     val heroShape = remember { RoundedCornerShape(16.dp) }
-    val coverRequest = remember(album.serverId, album.coverArtId) {
-        album.coverArtId?.let {
-            SubsonicCoverRequest(album.serverId, it, CoverArtTier.DETAIL_640)
-        }
+    val coverRequest = remember(album) {
+        SubsonicCoverRequest.from(album, CoverArtTier.DETAIL_640)
     }
     // Seamless full-bleed cover card without redundant outer border (eliminates top hairline seam)
     Box(
@@ -657,10 +655,8 @@ private fun AlbumHorizontalCarousel(
                         ),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    val albumCoverRequest = remember(album.serverId, album.coverArtId) {
-                        album.coverArtId?.let {
-                            SubsonicCoverRequest(album.serverId, it, CoverArtTier.GRID_400)
-                        }
+                    val albumCoverRequest = remember(album) {
+                        SubsonicCoverRequest.from(album, CoverArtTier.GRID_400)
                     }
                     AmCoverArtwork(
                         request = albumCoverRequest,
@@ -724,10 +720,8 @@ private fun RecentSongsCarousel(
                         ),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    val songCoverRequest = remember(song.serverId, song.coverArtId) {
-                        song.coverArtId?.let {
-                            SubsonicCoverRequest(song.serverId, it, CoverArtTier.THUMBNAIL_240)
-                        }
+                    val songCoverRequest = remember(song) {
+                        SubsonicCoverRequest.from(song, CoverArtTier.THUMBNAIL_240)
                     }
                     AmCoverArtwork(
                         request = songCoverRequest,

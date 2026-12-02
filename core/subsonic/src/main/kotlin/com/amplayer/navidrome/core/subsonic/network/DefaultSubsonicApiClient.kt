@@ -54,7 +54,7 @@ internal class DefaultSubsonicApiClient(
         pinnedCertSha256: String?,
     ): OpenSubsonicCapabilities = httpExecutor.probeOpenSubsonicExtensions(
         baseUrl = baseUrl,
-        fallbackUrl = fallbackUrl,
+        fallbackUrls = listOfNotNull(fallbackUrl?.takeIf { it.isNotBlank() }),
         allowInsecureHttp = allowInsecureHttp,
         pinnedCertSha256 = pinnedCertSha256,
         serverId = null,
@@ -571,7 +571,7 @@ internal class DefaultSubsonicApiClient(
         val probed = try {
             httpExecutor.probeOpenSubsonicExtensions(
                 baseUrl = server.primaryUrl,
-                fallbackUrl = server.fallbackUrl,
+                fallbackUrls = server.fallbackUrls,
                 allowInsecureHttp = server.allowInsecureHttp,
                 pinnedCertSha256 = server.pinnedCertSha256,
                 serverId = server.id,

@@ -185,6 +185,9 @@ class BackupManagerTest {
             listOf(profile, profile.copy(isActive = false)),
             listOf(profile.copy(primaryUrl = "http://music.example.com")),
             listOf(profile.copy(fallbackUrl = "file:///tmp")),
+            listOf(profile.copy(fallbackUrls = listOf("file:///tmp"))),
+            listOf(profile.copy(fallbackUrls = listOf(" "))),
+            listOf(profile.copy(fallbackUrls = listOf("https://b1.example.com", "https://b1.example.com"))),
             listOf(profile.copy(pinnedCertSha256 = "not-a-pin")),
             listOf(profile.copy(
                 id = "local:library",
@@ -216,6 +219,93 @@ class BackupManagerTest {
         assertTrue(BackupManager.readFromStream(oversized).isFailure)
         assertEquals(BackupManager.MAX_BACKUP_BYTES + 1, oversized.bytesRead)
         assertTrue(oversized.closed)
+    }
+
+    @Test
+    fun roundTripPreservesZeroOneAndMultipleFallbackUrlsInOrder() = runBlocking {
+        val noFallbacks = ServerConfig(
+            id = ServerId("no-fallbacks"),
+            name = "Direct Server",
+            primaryUrl = "https://primary.example.com",
+            fallbackUrl = null,
+            fallbackUrls = emptyList(),
+            username = "listener",
+            isActive = true,
+        )
+        val singleFallback = ServerConfig(
+            id = ServerId("single-fallback"),
+            name = "Single Fallback",
+            primaryUrl = "https://primary-one.example.com",
+            fallbackUrl = "https://backup-one.example.com",
+            fallbackUrls = listOf("https://backup-one.example.com"),
+            username = "listener",
+        )
+        val multiFallbacks = ServerConfig(
+            id = ServerId("multi-fallbacks"),
+            name = "Multi Fallback",
+            primaryUrl = "https://primary-multi.example.com",
+            fallbackUrl = "https://backup-first.example.com",
+            fallbackUrls = listOf(
+                "https://backup-first.example.com",
+                "https://backup-second.example.com/music",
+                "https://backup-third.example.com:8443",
+            ),
+            username = "listener",
+        )
+        val entries = listOf(
+            ServerBackupEntry(noFallbacks, "<pw-0>"),
+            ServerBackupEntry(singleFallback, "<pw-1>"),
+            ServerBackupEntry(multiFallbacks, "<pw-2>"),
+        )
+
+        val payload = BackupManager.withServers(AmPlayerBackupPayload(), TestServerRepository(entries))
+        assertEquals(null, payload.servers[0].fallbackUrl)
+        assertEquals(emptyList<String>(), payload.servers[0].fallbackUrls)
+        assertEquals("https://backup-one.example.com", payload.servers[1].fallbackUrl)
+        assertEquals(listOf("https://backup-one.example.com"), payload.servers[1].fallbackUrls)
+        assertEquals("https://backup-first.example.com", payload.servers[2].fallbackUrl)
+        assertEquals(
+            listOf(
+                "https://backup-first.example.com",
+                "https://backup-second.example.com/music",
+                "https://backup-third.example.com:8443",
+            ),
+            payload.servers[2].fallbackUrls,
+        )
+
+        val decoded = BackupManager.decode(BackupManager.encode(payload)).getOrThrow()
+        val target = TestServerRepository()
+        BackupManager.restoreServers(decoded, target)
+        assertEquals(entries, target.restored)
+    }
+
+    @Test
+    fun legacyVersionTwoSingleFallbackUrlRestoresIntoFallbackUrls() = runBlocking {
+        val legacyV2Json = """
+            {
+              "schemaVersion": 2,
+              "exportedAtEpochMs": 1735000000000,
+              "themeModeName": "DARK",
+              "servers": [{
+                "id": "legacy-v2-server",
+                "name": "Legacy V2",
+                "primaryUrl": "https://primary.example.com",
+                "fallbackUrl": "https://legacy-fallback.example.com",
+                "username": "listener",
+                "authModeName": "SUBSONIC_TOKEN_SALT",
+                "isActive": true,
+                "credential": "<password>"
+              }]
+            }
+        """.trimIndent()
+
+        val decoded = BackupManager.decode(legacyV2Json).getOrThrow()
+        val target = TestServerRepository()
+        BackupManager.restoreServers(decoded, target)
+
+        val restoredConfig = target.restored.single().config
+        assertEquals("https://legacy-fallback.example.com", restoredConfig.fallbackUrl)
+        assertEquals(listOf("https://legacy-fallback.example.com"), restoredConfig.fallbackUrls)
     }
 
     @Test

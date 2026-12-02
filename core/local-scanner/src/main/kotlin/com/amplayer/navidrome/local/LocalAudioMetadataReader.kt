@@ -158,7 +158,15 @@ internal class LocalAudioMetadataReader(private val context: Context) {
             }
             else -> {
                 val embedded = readEmbeddedContainerLyrics(uri, directFile)
-                if (embedded != null) trackEnriched.copy(embeddedLyrics = embedded) else trackEnriched
+                val copyright = readEmbeddedContainerCopyright(uri, directFile, tagEncoding)
+                if (embedded != null || copyright != null) {
+                    trackEnriched.copy(
+                        embeddedLyrics = embedded ?: trackEnriched.embeddedLyrics,
+                        copyright = copyright ?: trackEnriched.copyright,
+                    )
+                } else {
+                    trackEnriched
+                }
             }
         }
     }
@@ -309,6 +317,36 @@ internal class LocalAudioMetadataReader(private val context: Context) {
         return runCatching {
             context.contentResolver.openInputStream(uri)?.use { stream ->
                 EmbeddedAudioLyricsExtractor.read(stream)
+            }
+        }.getOrNull()
+    }
+
+    private fun readEmbeddedContainerCopyright(
+        uri: Uri,
+        directFile: File?,
+        tagEncoding: String,
+    ): String? {
+        if (directFile != null) return LocalContainerCopyrightReader.read(directFile, tagEncoding)
+        if (uri.scheme == "content") {
+            var seekableAttempted = false
+            val seekableResult = runCatching {
+                context.contentResolver.openFileDescriptor(uri, "r")?.use { pfd ->
+                    FileInputStream(pfd.fileDescriptor).use { fis ->
+                        val channel = fis.channel
+                        if (channel.size() > 0L) {
+                            seekableAttempted = true
+                            LocalContainerCopyrightReader.read(channel, tagEncoding)
+                        } else {
+                            null
+                        }
+                    }
+                }
+            }.getOrNull()
+            if (seekableAttempted) return seekableResult
+        }
+        return runCatching {
+            context.contentResolver.openInputStream(uri)?.use { stream ->
+                LocalContainerCopyrightReader.read(stream, tagEncoding)
             }
         }.getOrNull()
     }

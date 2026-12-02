@@ -1035,6 +1035,95 @@ class JellyZoomTransitionMathTest {
     }
 
     @Test
+    fun `reversingFromTightClose matches normal settled close frame-for-frame and lands cleanly at p=1`() {
+        val emulatorHero = Rect(175f, 330f, 906f, 1061f)
+        val cases = listOf(
+            "square" to sourceTile,
+            "portrait" to Rect(53f, 600f, 767f, 1440f),
+        )
+        for ((label, src) in cases) {
+            val cornerDp = if (src.height > src.width) 16f else 12f
+            for (p in listOf(0.05f, 0.15f, 0.32f, 0.55f, 0.78f, 0.92f)) {
+                val closingFrame = JellyZoomTransitionMath.computeFrame(
+                    rawProgress = p,
+                    offsetPx = Offset.Zero,
+                    phase = JellyZoomPhase.CLOSING,
+                    sourceArtworkRect = src,
+                    fullViewportRect = viewport,
+                    targetHeroArtworkRect = emulatorHero,
+                    sourceCornerDp = cornerDp,
+                    screenCornerRadiusPx = 108f,
+                    densityPxPerDp = 2.625f,
+                )
+                val reversedOpenFrame = JellyZoomTransitionMath.computeFrame(
+                    rawProgress = p,
+                    offsetPx = Offset.Zero,
+                    phase = JellyZoomPhase.OPENING,
+                    sourceArtworkRect = src,
+                    fullViewportRect = viewport,
+                    targetHeroArtworkRect = emulatorHero,
+                    sourceCornerDp = cornerDp,
+                    screenCornerRadiusPx = 108f,
+                    densityPxPerDp = 2.625f,
+                    reversingFromTightClose = true,
+                )
+                assertEquals("$label container left jump at p=$p", closingFrame.containerRect.left, reversedOpenFrame.containerRect.left, 0.01f)
+                assertEquals("$label container top jump at p=$p", closingFrame.containerRect.top, reversedOpenFrame.containerRect.top, 0.01f)
+                assertEquals("$label container right jump at p=$p", closingFrame.containerRect.right, reversedOpenFrame.containerRect.right, 0.01f)
+                assertEquals("$label container bottom jump at p=$p", closingFrame.containerRect.bottom, reversedOpenFrame.containerRect.bottom, 0.01f)
+                assertEquals("$label corner jump at p=$p", closingFrame.containerCornerRadiusPx, reversedOpenFrame.containerCornerRadiusPx, 0.01f)
+                assertEquals("$label artwork jump at p=$p", closingFrame.artworkRect, reversedOpenFrame.artworkRect)
+                assertEquals("$label detail alpha jump at p=$p", closingFrame.detailContentAlpha, reversedOpenFrame.detailContentAlpha, 0.0001f)
+                assertEquals("$label backing alpha jump at p=$p", closingFrame.cardBackgroundAlpha, reversedOpenFrame.cardBackgroundAlpha, 0.0001f)
+                assertEquals("$label top chrome jump at p=$p", closingFrame.topChromeAlpha, reversedOpenFrame.topChromeAlpha, 0.0001f)
+                assertEquals("$label scrim jump at p=$p", closingFrame.backdropScrimAlpha, reversedOpenFrame.backdropScrimAlpha, 0.0001f)
+                assertEquals("$label overlay jump at p=$p", closingFrame.sourceOverlayAlpha, reversedOpenFrame.sourceOverlayAlpha, 0.0001f)
+                assertEquals("$label zoom jump at p=$p", closingFrame.contentZoom, reversedOpenFrame.contentZoom, 0.0001f)
+            }
+
+            val fullOpen = JellyZoomTransitionMath.computeFrame(
+                rawProgress = 1f,
+                offsetPx = Offset.Zero,
+                phase = JellyZoomPhase.OPENING,
+                sourceArtworkRect = src,
+                fullViewportRect = viewport,
+                targetHeroArtworkRect = emulatorHero,
+                sourceCornerDp = cornerDp,
+                screenCornerRadiusPx = 108f,
+                densityPxPerDp = 2.625f,
+                reversingFromTightClose = true,
+            )
+            assertEquals("$label p=1 container matches full viewport", viewport, fullOpen.containerRect)
+            assertEquals("$label p=1 artwork matches hero", emulatorHero, fullOpen.artworkRect)
+            assertEquals(1f, fullOpen.detailContentAlpha, 0.001f)
+            assertEquals(1f, fullOpen.topChromeAlpha, 0.001f)
+            assertEquals(1f, fullOpen.cardBackgroundAlpha, 0.001f)
+            assertEquals(0f, fullOpen.sourceOverlayAlpha, 0.001f)
+        }
+    }
+
+    @Test
+    fun `isClosingDetailContentVisible matches detailContentAlpha zero thresholds across all closing modes`() {
+        // Normal settled close fades detail out completely at p <= 0.24f
+        assertTrue(JellyZoomTransitionMath.isClosingDetailContentVisible(0.30f, false, false, false))
+        assertFalse(JellyZoomTransitionMath.isClosingDetailContentVisible(0.24f, false, false, false))
+        assertFalse(JellyZoomTransitionMath.isClosingDetailContentVisible(0.10f, false, false, false))
+
+        // Drag-dismiss close fades detail out at p <= 0.14f
+        assertTrue(JellyZoomTransitionMath.isClosingDetailContentVisible(0.20f, true, false, false))
+        assertFalse(JellyZoomTransitionMath.isClosingDetailContentVisible(0.14f, true, false, false))
+
+        // Scrolled-hero and mid-open closes fade detail out at p <= 0.12f
+        assertTrue(JellyZoomTransitionMath.isClosingDetailContentVisible(0.18f, false, true, false))
+        assertFalse(JellyZoomTransitionMath.isClosingDetailContentVisible(0.12f, false, true, false))
+        assertTrue(JellyZoomTransitionMath.isClosingDetailContentVisible(0.18f, false, false, true))
+        assertFalse(JellyZoomTransitionMath.isClosingDetailContentVisible(0.12f, false, false, true))
+
+        // NaN safety
+        assertFalse(JellyZoomTransitionMath.isClosingDetailContentVisible(Float.NaN, false, false, false))
+    }
+
+    @Test
     fun `NaN inputs never produce NaN geometry`() {
         val frame = JellyZoomTransitionMath.computeFrame(
             rawProgress = Float.NaN,

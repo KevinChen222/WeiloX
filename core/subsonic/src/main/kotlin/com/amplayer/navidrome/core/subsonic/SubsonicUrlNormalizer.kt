@@ -26,6 +26,10 @@ object SubsonicUrlNormalizer {
         val parsed = trimmed.toHttpUrlOrNull()
             ?: throw IllegalArgumentException("Invalid server URL: $trimmed")
 
+        require(parsed.username.isEmpty() && parsed.password.isEmpty()) {
+            "Server URL must not contain credentials"
+        }
+
         val scheme = parsed.scheme.lowercase()
         require(scheme == "https" || scheme == "http") {
             "Unsupported server URL scheme '$scheme': $trimmed"

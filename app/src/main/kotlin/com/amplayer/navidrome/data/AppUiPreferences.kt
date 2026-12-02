@@ -12,13 +12,16 @@ import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.amplayer.navidrome.core.designsystem.cover.AmImageLoaderFactory
 import com.amplayer.navidrome.core.liquidglass.tuning.BottomBarBlurDefaults
+import com.amplayer.navidrome.core.model.ServerId
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.io.IOException
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.collections.immutable.ImmutableList
+import kotlinx.collections.immutable.ImmutableMap
 import kotlinx.collections.immutable.ImmutableSet
 import kotlinx.collections.immutable.persistentListOf
+import kotlinx.collections.immutable.persistentMapOf
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.collections.immutable.toImmutableSet
 import kotlinx.coroutines.Dispatchers
@@ -53,7 +56,14 @@ data class AppUiPrefsSnapshot(
     val customFontName: String? = null,
     val imageCacheLimitMb: Int = DEFAULT_IMAGE_CACHE_LIMIT_MB,
     val customAvatarPath: String? = null,
+    val customPlaylistCovers: ImmutableMap<String, String> = persistentMapOf(),
+    val customArtistImages: ImmutableMap<String, String> = persistentMapOf(),
 ) {
+    val customArtworkState: CustomArtworkState
+        get() = CustomArtworkState(
+            playlistCovers = customPlaylistCovers,
+            artistImages = customArtistImages,
+        )
     val visibleLibraryCategories: ImmutableList<LibraryCategoryKey>
         get() = LibraryCategoryKey.entries
             .filterNot { it in hiddenLibraryCategories }
@@ -128,6 +138,8 @@ class AppUiPreferencesRepository internal constructor(
                 customFontPath = customFontPath,
                 customFontName = customFontName,
                 customAvatarPath = prefs[KEY_CUSTOM_AVATAR_PATH]?.takeIf { it.isNotBlank() },
+                customPlaylistCovers = CustomArtworkMapCodec.decode(prefs[KEY_CUSTOM_PLAYLIST_COVERS]),
+                customArtistImages = CustomArtworkMapCodec.decode(prefs[KEY_CUSTOM_ARTIST_IMAGES]),
                 imageCacheLimitMb = imageCacheLimitMb,
             )
         }
@@ -157,6 +169,57 @@ class AppUiPreferencesRepository internal constructor(
             if (path.isNullOrBlank()) prefs.remove(KEY_CUSTOM_AVATAR_PATH)
             else prefs[KEY_CUSTOM_AVATAR_PATH] = path
         }
+    }
+
+    suspend fun setCustomArtworkPath(
+        kind: CustomArtworkKind,
+        serverId: ServerId,
+        entityId: String,
+        path: String?,
+    ): Map<String, String> {
+        val prefKey = when (kind) {
+            CustomArtworkKind.PLAYLIST_COVER -> KEY_CUSTOM_PLAYLIST_COVERS
+            CustomArtworkKind.ARTIST_IMAGE -> KEY_CUSTOM_ARTIST_IMAGES
+        }
+        val storageKey = CustomArtworkKey.encode(serverId, entityId)
+        var result: Map<String, String> = emptyMap()
+        dataStore.edit { prefs ->
+            val updated = CustomArtworkMapCodec.decode(prefs[prefKey]).toMutableMap()
+            val cleanPath = path?.trim()?.takeIf { it.isNotEmpty() }
+            if (cleanPath == null) {
+                updated.remove(storageKey)
+            } else {
+                updated[storageKey] = cleanPath
+            }
+            val encoded = CustomArtworkMapCodec.encode(updated)
+            if (encoded == null) {
+                prefs.remove(prefKey)
+            } else {
+                prefs[prefKey] = encoded
+            }
+            result = updated
+        }
+        return result
+    }
+
+    suspend fun clearCustomArtworkForServer(
+        serverId: ServerId,
+    ): Pair<Map<String, String>, Map<String, String>> {
+        var remainingPlaylists: Map<String, String> = emptyMap()
+        var remainingArtists: Map<String, String> = emptyMap()
+        dataStore.edit { prefs ->
+            val playlists = CustomArtworkMapCodec.decode(prefs[KEY_CUSTOM_PLAYLIST_COVERS])
+                .filterKeys { !CustomArtworkKey.matchesServer(it, serverId) }
+            val artists = CustomArtworkMapCodec.decode(prefs[KEY_CUSTOM_ARTIST_IMAGES])
+                .filterKeys { !CustomArtworkKey.matchesServer(it, serverId) }
+            CustomArtworkMapCodec.encode(playlists)?.let { prefs[KEY_CUSTOM_PLAYLIST_COVERS] = it }
+                ?: prefs.remove(KEY_CUSTOM_PLAYLIST_COVERS)
+            CustomArtworkMapCodec.encode(artists)?.let { prefs[KEY_CUSTOM_ARTIST_IMAGES] = it }
+                ?: prefs.remove(KEY_CUSTOM_ARTIST_IMAGES)
+            remainingPlaylists = playlists
+            remainingArtists = artists
+        }
+        return remainingPlaylists to remainingArtists
     }
 
     suspend fun setCustomFont(path: String, displayName: String) {
@@ -235,6 +298,8 @@ class AppUiPreferencesRepository internal constructor(
         val KEY_BOTTOM_BAR_BLUR_RADIUS_DP = floatPreferencesKey("bottom_bar_blur_radius_dp")
         val KEY_CUSTOM_FONT_PATH = stringPreferencesKey("custom_font_path")
         val KEY_CUSTOM_AVATAR_PATH = stringPreferencesKey("custom_avatar_path")
+        val KEY_CUSTOM_PLAYLIST_COVERS = stringPreferencesKey("custom_playlist_covers_json")
+        val KEY_CUSTOM_ARTIST_IMAGES = stringPreferencesKey("custom_artist_images_json")
         val KEY_CUSTOM_FONT_NAME = stringPreferencesKey("custom_font_name")
         val KEY_IMAGE_CACHE_LIMIT_MB = intPreferencesKey("image_cache_limit_mb")
         const val SEARCH_SEPARATOR = "\u001F"

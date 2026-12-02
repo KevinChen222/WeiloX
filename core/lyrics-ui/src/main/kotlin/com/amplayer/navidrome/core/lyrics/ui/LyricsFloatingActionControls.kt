@@ -38,9 +38,24 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
 import com.amplayer.navidrome.core.designsystem.components.rememberAmHaptics
 import com.amplayer.navidrome.core.liquidglass.components.liquidInteractiveGlass
+import com.amplayer.navidrome.core.model.LyricsTrack
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
+
+/**
+ * Visibility state for the translation and pronunciation/romanization toggle buttons based on
+ * whether the currently loaded [LyricsTrack] actually provides non-blank translation / phonetic
+ * annotations.
+ */
+@Immutable
+data class LyricsBilingualButtonsVisibility(
+    val showTranslationButton: Boolean,
+    val showRomanizationButton: Boolean,
+) {
+    val hasAnyButton: Boolean
+        get() = showTranslationButton || showRomanizationButton
+}
 
 /**
  * Visual color & backing recipe for a single lyrics floating toggle button.
@@ -100,6 +115,38 @@ object LyricsFloatingActionMath {
         sanitizeAlpha(rawAlpha) > INTERACTIVE_ALPHA_THRESHOLD
 
     /**
+     * Resolves which translation / pronunciation toggle buttons should be rendered for [track].
+     * Each button is shown only when a non-empty track provides at least one line with non-blank
+     * content for that annotation channel.
+     */
+    fun resolveButtonsVisibility(track: LyricsTrack?): LyricsBilingualButtonsVisibility =
+        resolveButtonsVisibility(
+            hasLyricsTrack = track != null && !track.isEmpty,
+            hasTranslation = track?.hasTranslation == true,
+            hasRomanization = track?.hasRomanization == true,
+        )
+
+    /**
+     * Resolves button visibility from precomputed track presence and channel availability flags.
+     */
+    fun resolveButtonsVisibility(
+        hasLyricsTrack: Boolean,
+        hasTranslation: Boolean,
+        hasRomanization: Boolean,
+    ): LyricsBilingualButtonsVisibility {
+        if (!hasLyricsTrack) {
+            return LyricsBilingualButtonsVisibility(
+                showTranslationButton = false,
+                showRomanizationButton = false,
+            )
+        }
+        return LyricsBilingualButtonsVisibility(
+            showTranslationButton = hasTranslation,
+            showRomanizationButton = hasRomanization,
+        )
+    }
+
+    /**
      * Checks whether a pointer-down position in the lyrics viewport belongs to an interactive
      * floating action button and must therefore be excluded from lower-half auto-hide taps.
      */
@@ -120,8 +167,10 @@ object LyricsFloatingActionMath {
 
 /**
  * Symmetrical circular floating action row docked above the playback scrubber:
- * - Left: Translation display toggle (`A / 文` overlapping speech bubbles)
- * - Right: Pronunciation / romanization display toggle (`ā` phonetic speech bubble + sound waves)
+ * - Left: Translation display toggle (`A / 文` overlapping speech bubbles), rendered only when
+ *   the current lyrics track contains translation text.
+ * - Right: Pronunciation / romanization display toggle (`ā` phonetic speech bubble + sound waves),
+ *   rendered only when the current lyrics track contains pronunciation/romanization text.
  *
  * Reads [alphaProvider] solely in `graphicsLayer` and a thresholded `derivedStateOf` so 120Hz
  * auto-hide fades incur zero per-frame recomposition while disabling clicks when hidden.
@@ -130,9 +179,7 @@ object LyricsFloatingActionMath {
 internal fun LyricsFloatingActionBar(
     showTranslation: Boolean,
     showRomanization: Boolean,
-    hasTranslation: Boolean,
-    hasRomanization: Boolean,
-    hasLyricsTrack: Boolean,
+    visibility: LyricsBilingualButtonsVisibility,
     alphaProvider: () -> Float,
     onToggleTranslation: () -> Unit,
     onToggleRomanization: () -> Unit,
@@ -140,6 +187,8 @@ internal fun LyricsFloatingActionBar(
     onRomanizationButtonPositioned: (LayoutCoordinates) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    if (!visibility.hasAnyButton) return
+
     val latestAlphaProvider by rememberUpdatedState(alphaProvider)
     val isInteractive by remember {
         derivedStateOf { LyricsFloatingActionMath.isInteractive(latestAlphaProvider()) }
@@ -151,44 +200,48 @@ internal fun LyricsFloatingActionBar(
         },
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        LyricsFloatingCircleButton(
-            active = showTranslation,
-            enabled = isInteractive,
-            contentDescription = if (showTranslation) "隐藏翻译" else "显示翻译",
-            stateDescriptionText = if (hasLyricsTrack && !hasTranslation) "当前歌词无翻译" else null,
-            testTag = "lyrics_toggle_translation",
-            onClick = {
-                if (LyricsFloatingActionMath.isInteractive(latestAlphaProvider())) {
-                    onToggleTranslation()
-                }
-            },
-            modifier = Modifier.onGloballyPositioned(onTranslationButtonPositioned),
-        ) { iconTint ->
-            LyricsTranslationIcon(
-                tint = iconTint,
-                modifier = Modifier.size(LyricsFloatingActionMath.FLOATING_ICON_SIZE_DP.dp),
-            )
+        if (visibility.showTranslationButton) {
+            LyricsFloatingCircleButton(
+                active = showTranslation,
+                enabled = isInteractive,
+                contentDescription = if (showTranslation) "隐藏翻译" else "显示翻译",
+                stateDescriptionText = null,
+                testTag = "lyrics_toggle_translation",
+                onClick = {
+                    if (LyricsFloatingActionMath.isInteractive(latestAlphaProvider())) {
+                        onToggleTranslation()
+                    }
+                },
+                modifier = Modifier.onGloballyPositioned(onTranslationButtonPositioned),
+            ) { iconTint ->
+                LyricsTranslationIcon(
+                    tint = iconTint,
+                    modifier = Modifier.size(LyricsFloatingActionMath.FLOATING_ICON_SIZE_DP.dp),
+                )
+            }
         }
 
         Spacer(modifier = Modifier.weight(1f))
 
-        LyricsFloatingCircleButton(
-            active = showRomanization,
-            enabled = isInteractive,
-            contentDescription = if (showRomanization) "隐藏发音" else "显示发音",
-            stateDescriptionText = if (hasLyricsTrack && !hasRomanization) "当前歌词无发音" else null,
-            testTag = "lyrics_toggle_romanization",
-            onClick = {
-                if (LyricsFloatingActionMath.isInteractive(latestAlphaProvider())) {
-                    onToggleRomanization()
-                }
-            },
-            modifier = Modifier.onGloballyPositioned(onRomanizationButtonPositioned),
-        ) { iconTint ->
-            LyricsPronunciationIcon(
-                tint = iconTint,
-                modifier = Modifier.size(LyricsFloatingActionMath.FLOATING_ICON_SIZE_DP.dp),
-            )
+        if (visibility.showRomanizationButton) {
+            LyricsFloatingCircleButton(
+                active = showRomanization,
+                enabled = isInteractive,
+                contentDescription = if (showRomanization) "隐藏发音" else "显示发音",
+                stateDescriptionText = null,
+                testTag = "lyrics_toggle_romanization",
+                onClick = {
+                    if (LyricsFloatingActionMath.isInteractive(latestAlphaProvider())) {
+                        onToggleRomanization()
+                    }
+                },
+                modifier = Modifier.onGloballyPositioned(onRomanizationButtonPositioned),
+            ) { iconTint ->
+                LyricsPronunciationIcon(
+                    tint = iconTint,
+                    modifier = Modifier.size(LyricsFloatingActionMath.FLOATING_ICON_SIZE_DP.dp),
+                )
+            }
         }
     }
 }

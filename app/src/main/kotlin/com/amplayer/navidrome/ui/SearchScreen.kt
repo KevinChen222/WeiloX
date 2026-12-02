@@ -87,6 +87,7 @@ import com.amplayer.navidrome.core.model.Genre
 import com.amplayer.navidrome.core.model.ServerConfig
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
+import com.amplayer.navidrome.ui.common.ArtistAvatarArtwork
 import com.amplayer.navidrome.ui.playlists.LocalPlaylistActions
 import kotlin.math.abs
 import kotlinx.collections.immutable.ImmutableList
@@ -154,11 +155,12 @@ fun SearchScreen(
     val genreCoverLookup = remember(sampleAlbums) {
         buildMap<String, SubsonicCoverRequest> {
             sampleAlbums.forEach { album ->
-                val coverId = album.coverArtId ?: return@forEach
+                val coverRequest = SubsonicCoverRequest.from(album, CoverArtTier.THUMBNAIL_240)
+                    ?: return@forEach
                 album.genres.forEach { g ->
                     putIfAbsent(
                         g.lowercase(),
-                        SubsonicCoverRequest(album.serverId, coverId, CoverArtTier.THUMBNAIL_240),
+                        coverRequest,
                     )
                 }
             }
@@ -303,9 +305,7 @@ private fun SearchBrowseContent(
                                 genre = genre,
                                 coverRequest = genreCoverLookup[genre.name.lowercase()]
                                     ?: sampleAlbums.firstOrNull()?.let { a ->
-                                        a.coverArtId?.let {
-                                            SubsonicCoverRequest(a.serverId, it, CoverArtTier.THUMBNAIL_240)
-                                        }
+                                        SubsonicCoverRequest.from(a, CoverArtTier.THUMBNAIL_240)
                                     },
                                 onClick = { onOpenGenre(genre.name) },
                                 modifier = Modifier.weight(1f),
@@ -627,10 +627,9 @@ private fun SearchActiveContent(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
-                            AmCoverArtwork(
-                                request = artist.coverArtId?.let {
-                                    SubsonicCoverRequest(artist.serverId, it, CoverArtTier.THUMBNAIL_240)
-                                },
+                            ArtistAvatarArtwork(
+                                artist = artist,
+                                tier = CoverArtTier.THUMBNAIL_240,
                                 contentDescription = artist.name,
                                 shape = CircleShape,
                                 modifier = Modifier.size(44.dp),
@@ -707,9 +706,7 @@ private fun SearchActiveContent(
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
                             AmCoverArtwork(
-                                request = album.coverArtId?.let {
-                                    SubsonicCoverRequest(album.serverId, it, CoverArtTier.THUMBNAIL_240)
-                                },
+                                request = SubsonicCoverRequest.from(album, CoverArtTier.THUMBNAIL_240),
                                 contentDescription = album.title,
                                 shape = AmShapes.ArtworkThumb,
                                 modifier = Modifier.size(46.dp),
@@ -784,9 +781,7 @@ private fun SearchActiveContent(
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
                             AmCoverArtwork(
-                                request = song.coverArtId?.let {
-                                    SubsonicCoverRequest(song.serverId, it, CoverArtTier.THUMBNAIL_240)
-                                },
+                                request = SubsonicCoverRequest.from(song, CoverArtTier.THUMBNAIL_240),
                                 contentDescription = song.title,
                                 shape = AmShapes.ArtworkThumb,
                                 modifier = Modifier.size(44.dp),

@@ -7,8 +7,6 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -26,7 +24,6 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -44,10 +41,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
@@ -55,38 +50,33 @@ import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
-import androidx.compose.ui.graphics.drawOutline
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.path
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.role
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.util.lerp
 import coil3.SingletonImageLoader
 import coil3.compose.AsyncImage
 import coil3.memory.MemoryCache
+import coil3.request.ImageRequest
+import coil3.request.crossfade
+import com.amplayer.navidrome.R
 import com.amplayer.navidrome.core.contextmenu.AmContextMenuAction
 import com.amplayer.navidrome.core.contextmenu.LocalAmContextMenuState
 import com.amplayer.navidrome.core.contextmenu.amContextMenuTrigger
 import com.amplayer.navidrome.core.designsystem.components.AmIcons
 import com.amplayer.navidrome.core.designsystem.components.LocalAmBottomChromePadding
-import com.amplayer.navidrome.core.designsystem.components.amTrackRowPressIndication
 import com.amplayer.navidrome.core.designsystem.components.rememberLargeTitleCollapseState
 import com.amplayer.navidrome.core.designsystem.cover.AmCoverArtwork
 import com.amplayer.navidrome.core.designsystem.cover.CoverArtTier
@@ -94,26 +84,12 @@ import com.amplayer.navidrome.core.designsystem.cover.SubsonicCoverRequest
 import com.amplayer.navidrome.core.designsystem.cover.toCoilImageRequest
 import com.amplayer.navidrome.core.designsystem.motion.amElasticPullStretch
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
-import com.amplayer.navidrome.core.liquidglass.components.LiquidGlassCircleButton
-import com.amplayer.navidrome.core.liquidglass.components.LiquidGlassStyle
-import com.amplayer.navidrome.core.liquidglass.optics.LiquidBackdropEffects
-import com.amplayer.navidrome.core.liquidglass.optics.LiquidBackdropHighlight
-import com.amplayer.navidrome.core.liquidglass.optics.LiquidBackdropShadow
 import com.amplayer.navidrome.core.liquidglass.optics.LocalLiquidBackdrop
-import com.amplayer.navidrome.core.liquidglass.optics.isLiquidGlassLensSupportedShape
-import com.amplayer.navidrome.core.liquidglass.optics.liquidBackdropSurface
 import com.amplayer.navidrome.core.liquidglass.optics.liquidGlassSource
 import com.amplayer.navidrome.core.liquidglass.optics.rememberLiquidBackdrop
-import com.amplayer.navidrome.core.liquidglass.physics.drawDualContrastGlassContour
 import com.amplayer.navidrome.core.liquidglass.physics.liquidButtonGesture
 import com.amplayer.navidrome.core.liquidglass.physics.rememberLiquidButtonState
-import com.amplayer.navidrome.core.liquidglass.tokens.DynamicGlassTint
-import com.amplayer.navidrome.core.liquidglass.tokens.GlassSurfaceRole
 import com.amplayer.navidrome.core.liquidglass.tokens.LocalLiquidGlassTier
-import com.amplayer.navidrome.core.liquidglass.tuning.LocalLiquidGlassTuning
-import com.amplayer.navidrome.core.liquidmenu.LocalLiquidMenuDragSession
-import com.amplayer.navidrome.core.liquidmenu.liquidMenuTrigger
-import com.amplayer.navidrome.core.liquidmenu.rememberLiquidMenuTriggerBloomState
 import com.amplayer.navidrome.core.model.Album
 import com.amplayer.navidrome.core.model.AlbumSortComparators
 import com.amplayer.navidrome.core.model.Artist
@@ -121,27 +97,26 @@ import com.amplayer.navidrome.core.model.ArtistAlbumSortOrder
 import com.amplayer.navidrome.core.model.ArtistRef
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.subsonic.model.ArtistWithAlbums
+import com.amplayer.navidrome.ui.common.CustomArtworkIcons
+import com.amplayer.navidrome.ui.common.LocalCustomArtworkController
+import com.amplayer.navidrome.ui.common.LocalCustomArtworkState
+import com.amplayer.navidrome.ui.common.rememberCustomImagePicker
 import com.amplayer.navidrome.ui.navigation.AlbumTileBoundsRef
 import com.amplayer.navidrome.ui.navigation.AlbumZoomAnchor
 import com.amplayer.navidrome.ui.navigation.BindDockScrollMinimization
+import com.amplayer.navidrome.ui.navigation.LocalIsNavTransitioning
 import com.amplayer.navidrome.ui.navigation.albumZoomSourceArtwork
 import com.amplayer.navidrome.ui.playlists.LocalPlaylistActions
-import com.kyant.capsule.ContinuousCapsule
 import com.kyant.capsule.ContinuousRoundedRectangle
+import java.io.File
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.toImmutableList
 
-private val ARTIST_TOP_BAR_CONTROL_HEIGHT = 42.dp
-private val ARTIST_TOP_BAR_HORIZONTAL_PADDING = 18.dp
-private val ARTIST_TOP_BAR_PILL_BUTTON_WIDTH = 49.dp
 private val ARTIST_CONTENT_HORIZONTAL_PADDING = 20.dp
 private val ARTIST_HERO_PLAY_BUTTON_SIZE = 40.dp
 private val ARTIST_ALBUM_GRID_COLUMN_GAP = 12.dp
 private val ARTIST_ALBUM_GRID_ROW_GAP = 20.dp
 private const val ARTIST_ALBUM_CARD_CORNER_DP = 10f
-private val ARTIST_GLASS_BLUR_RADIUS = 6.dp
-private val ARTIST_GLASS_REFRACTION_HEIGHT = 12.dp
-private val ARTIST_GLASS_REFRACTION_AMOUNT = 24.dp
 
 /**
  * Artist Detail screen calibrated to the reference layout:
@@ -149,7 +124,7 @@ private val ARTIST_GLASS_REFRACTION_AMOUNT = 24.dp
  *   artist name and bottom-right 40dp red circular Play CTA.
  * - Clean Light/Dark system canvas below the hero displaying ONLY the Albums ("专辑") 2-column
  *   grid sorted newest-to-oldest by release year by default (`RELEASE_YEAR_DESC`).
- * - Floating adaptive Liquid Glass top controls (42dp `<` circle + merged `[ ☆ | ••• ]` pill)
+ * - Floating adaptive Liquid Glass top controls (44dp `<` circle + 104×44dp `[ ☆ | ••• ]` pill)
  *   sampling the live scrollable canvas + hero layer.
  */
 @Composable
@@ -180,10 +155,13 @@ fun ArtistDetailScreen(
     val view = LocalView.current
     val density = LocalDensity.current
     val glassTier = LocalLiquidGlassTier.current
+    val isNavTransitioning = LocalIsNavTransitioning.current
     val bottomClearance = LocalAmBottomChromePadding.current
     val contextMenu = LocalAmContextMenuState.current
     val appMenuBackdrop = LocalLiquidBackdrop.current
     val playlistActions = LocalPlaylistActions.current
+    val customArtworkState = LocalCustomArtworkState.current
+    val customArtworkController = LocalCustomArtworkController.current
 
     BindDockScrollMinimization(
         listState = listState,
@@ -203,6 +181,27 @@ fun ArtistDetailScreen(
 
     val artist = artistDetail?.artist ?: artistSummary
     val artistKey = artist?.id ?: artistSummary?.id
+    val customArtistImagePath = artist?.let {
+        customArtworkState.artistImagePath(it.serverId, it.id)
+    }
+    val customArtistImageRequest = remember(context, customArtistImagePath) {
+        customArtistImagePath?.let { path ->
+            ImageRequest.Builder(context)
+                .data(File(path))
+                .memoryCacheKey("custom_artwork:HERO:$path")
+                .placeholderMemoryCacheKey("custom_artwork:${CoverArtTier.THUMBNAIL_240.name}:$path")
+                .crossfade(0)
+                .build()
+        }
+    }
+    var customArtistHeroFailed by remember(customArtistImagePath) { mutableStateOf(false) }
+    val launchArtistPhotoPicker = rememberCustomImagePicker { uri ->
+        artist?.let { target ->
+            customArtworkController?.importArtistImage(target.serverId, target.id, uri)
+        }
+    }
+    val customArtistPhotoLabel = stringResource(R.string.custom_artist_photo_action)
+    val resetArtistPhotoLabel = stringResource(R.string.reset_artist_photo_action)
     var localSortOrder by rememberSaveable(artistKey, initialSortOrder) {
         mutableStateOf(initialSortOrder)
     }
@@ -224,13 +223,13 @@ fun ArtistDetailScreen(
             order = selectedSortOrder,
         )
     }
-    val heroCoverId = artist?.coverArtId ?: defaultSortedAlbums.firstOrNull()?.coverArtId
-    val heroServerId = artist?.serverId ?: defaultSortedAlbums.firstOrNull()?.serverId
-    val heroCoverRequest = remember(heroServerId, heroCoverId) {
-        if (heroCoverId != null && heroServerId != null) {
-            SubsonicCoverRequest(heroServerId, heroCoverId, CoverArtTier.DETAIL_640)
+    val heroFallbackAlbum = defaultSortedAlbums.firstOrNull()
+    val heroCoverRequest = remember(artist?.serverId, artist?.coverArtId, heroFallbackAlbum) {
+        val artistCoverId = artist?.coverArtId?.takeUnless(String::isBlank)
+        if (artistCoverId != null) {
+            SubsonicCoverRequest(artist.serverId, artistCoverId, CoverArtTier.DETAIL_640)
         } else {
-            null
+            heroFallbackAlbum?.let { SubsonicCoverRequest.from(it, CoverArtTier.DETAIL_640) }
         }
     }
     val heroImageRequest = remember(context, heroCoverRequest) {
@@ -292,40 +291,46 @@ fun ArtistDetailScreen(
             .nestedScroll(collapseState.overscrollConnection),
     ) {
         val heroHeightPx = with(density) { maxWidth.toPx().coerceAtLeast(1f) }
-        val topBarMidYPx = with(density) { (statusBarTopDp + 32.dp).toPx() }
+        val topBarMidYPx = with(density) {
+            (statusBarTopDp + DetailCornerChromeMetrics.TopBarCenterOffsetFromStatusBar).toPx()
+        }
         val isOverHero by remember(listState, heroHeightPx, topBarMidYPx) {
             derivedStateOf {
-                listState.firstVisibleItemIndex == 0 &&
-                    listState.firstVisibleItemScrollOffset < (heroHeightPx - topBarMidYPx).coerceAtLeast(0f)
+                resolveArtistTopBarIsOverHero(
+                    firstVisibleItemIndex = listState.firstVisibleItemIndex,
+                    firstVisibleItemScrollOffsetPx = listState.firstVisibleItemScrollOffset,
+                    heroHeightPx = heroHeightPx,
+                    topBarCenterYPx = topBarMidYPx,
+                )
             }
         }
 
         val topBarIconColor by animateColorAsState(
             targetValue = if (isOverHero) Color.White else colors.labelPrimary,
-            animationSpec = tween(durationMillis = 180),
+            animationSpec = tween(durationMillis = DetailCornerChromeMetrics.MODE_TRANSITION_DURATION_MS),
             label = "artist_topbar_icon_color",
         )
         val topFeatherAlpha by animateFloatAsState(
             targetValue = if (isOverHero) 0f else 1f,
-            animationSpec = tween(durationMillis = 180),
+            animationSpec = tween(durationMillis = DetailCornerChromeMetrics.MODE_TRANSITION_DURATION_MS),
             label = "artist_topbar_feather_alpha",
         )
         val isLightTopBarGlass = !isOverHero && !colors.isDark
-        val topBarGlassStyle = if (isOverHero) LiquidGlassStyle.ON_ARTWORK else LiquidGlassStyle.CLEAR
-        val topPillGlassTokens = remember(isOverHero, colors.isDark) {
-            DynamicGlassTint.resolve(
-                role = if (isOverHero) GlassSurfaceRole.ON_ARTWORK_BUTTON else GlassSurfaceRole.CLEAR_CONTROL,
+        val cornerGlassSpec = remember(isLightTopBarGlass, isOverHero) {
+            resolveDetailCornerGlassSpec(
+                isLightSurface = isLightTopBarGlass,
                 palette = null,
-                isDarkSurface = isOverHero || colors.isDark,
+                isOverHeroArtwork = isOverHero,
             )
         }
+        val backdropRecordingEnabled = !isNavTransitioning
 
         // Layer A+B: Live LiquidBackdrop source wrapping the clean canvas + full-bleed hero + albums grid
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .background(colors.bgCanvas)
-                .liquidGlassSource(activeGlassBackdrop),
+                .liquidGlassSource(activeGlassBackdrop, enabled = backdropRecordingEnabled),
         ) {
             LazyColumn(
                 state = listState,
@@ -353,7 +358,15 @@ fun ArtistDetailScreen(
                                 fontWeight = FontWeight.Bold,
                                 color = colors.labelTertiary,
                             )
-                            if (heroImageRequest != null) {
+                            if (customArtistImageRequest != null && !customArtistHeroFailed) {
+                                AsyncImage(
+                                    model = customArtistImageRequest,
+                                    contentDescription = artist?.name,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize(),
+                                    onError = { customArtistHeroFailed = true },
+                                )
+                            } else if (heroImageRequest != null) {
                                 AsyncImage(
                                     model = heroImageRequest,
                                     contentDescription = artist?.name,
@@ -532,9 +545,7 @@ fun ArtistDetailScreen(
                                             ),
                                     ) {
                                         AmCoverArtwork(
-                                            request = album.coverArtId?.let {
-                                                SubsonicCoverRequest(album.serverId, it, CoverArtTier.GRID_400)
-                                            },
+                                            request = SubsonicCoverRequest.from(album, CoverArtTier.GRID_400),
                                             contentDescription = album.title,
                                             shape = albumCardShape,
                                             borderColor = colors.artworkBorder,
@@ -600,46 +611,22 @@ fun ArtistDetailScreen(
                 .background(topFeatherBrush),
         )
 
-        // Layer C: Floating adaptive Liquid Glass top controls (42dp `<` circle + matched `[ ☆ | ••• ]` pill)
-        Box(
-            modifier = Modifier
-                .align(Alignment.TopCenter)
-                .fillMaxWidth()
-                .statusBarsPadding()
-                .height(54.dp)
-                .padding(horizontal = ARTIST_TOP_BAR_HORIZONTAL_PADDING),
+        // Layer C: Floating adaptive Liquid Glass top controls (44dp `<` circle + 104×44dp `[ ☆ | ••• ]` pill)
+        DetailCornerTopBar(
+            modifier = Modifier.align(Alignment.TopCenter),
         ) {
-            LiquidGlassCircleButton(
+            DetailCornerBackButton(
                 onClick = onBack,
-                contentDescription = "返回",
-                size = ARTIST_TOP_BAR_CONTROL_HEIGHT,
-                style = topBarGlassStyle,
+                spec = cornerGlassSpec,
+                iconTint = topBarIconColor,
                 backdrop = activeGlassBackdrop,
                 glassTier = glassTier,
-                blurRadius = ARTIST_GLASS_BLUR_RADIUS,
-                refractionHeight = ARTIST_GLASS_REFRACTION_HEIGHT,
-                refractionAmount = ARTIST_GLASS_REFRACTION_AMOUNT,
-                allowVerticalScrollYield = false,
-                modifier = Modifier
-                    .align(Alignment.CenterStart)
-                    .testTag("artist_detail_back"),
-            ) {
-                Image(
-                    painter = rememberVectorPainter(ArtistPageIcons.ChevronLeft),
-                    contentDescription = null,
-                    colorFilter = ColorFilter.tint(topBarIconColor),
-                    modifier = Modifier
-                        .size(19.dp)
-                        .offset(x = (-1).dp),
-                )
-            }
+                canSampleBackdrop = { backdropRecordingEnabled },
+                testTag = "artist_detail_back",
+                modifier = Modifier.align(Alignment.CenterStart),
+            )
 
             // Right merged Liquid Glass pill: `[ ☆ | ••• ]`
-            val moreBloomState = rememberLiquidMenuTriggerBloomState()
-            val dragSession = LocalLiquidMenuDragSession.current
-            val pressHighlightTuning = LocalLiquidGlassTuning.current.pressHighlight
-            val capsuleLensSupported = remember { isLiquidGlassLensSupportedShape(ContinuousCapsule) }
-            var capsuleBoundsInRoot by remember { mutableStateOf<Rect?>(null) }
             val isStarred = artist?.isStarred == true
 
             val openArtistMoreMenu: (Rect) -> Unit = { bounds ->
@@ -651,6 +638,10 @@ fun ArtistDetailScreen(
                     isStarred = isStarred,
                     selectedSortOrder = selectedSortOrder,
                     activeTint = colors.brandPrimary,
+                    canCustomizePhoto = artist != null && customArtworkController != null,
+                    hasCustomPhoto = customArtistImagePath != null,
+                    customPhotoLabel = customArtistPhotoLabel,
+                    resetPhotoLabel = resetArtistPhotoLabel,
                 )
                 contextMenu?.show(
                     header = null,
@@ -669,6 +660,10 @@ fun ArtistDetailScreen(
                                 sortedAlbums.firstOrNull()?.let { onPlayAlbumQuick(it, true, false) }
                             ARTIST_MENU_ACTION_FAVORITE ->
                                 artist?.let { onToggleFavoriteArtist?.invoke(it) }
+                            ARTIST_MENU_ACTION_CUSTOM_PHOTO ->
+                                launchArtistPhotoPicker()
+                            ARTIST_MENU_ACTION_RESET_PHOTO ->
+                                artist?.let { customArtworkController?.resetArtistImage(it.serverId, it.id) }
                             else -> resolveArtistAlbumSortOrderFromMenuAction(action.id)
                                 ?.let(updateSortOrder)
                         }
@@ -676,250 +671,33 @@ fun ArtistDetailScreen(
                 )
             }
 
-            Row(
-                modifier = Modifier
-                    .align(Alignment.CenterEnd)
-                    .height(ARTIST_TOP_BAR_CONTROL_HEIGHT)
-                    .onGloballyPositioned { coords ->
-                        if (coords.isAttached) {
-                            capsuleBoundsInRoot = coords.boundsInRoot()
-                        }
-                    }
-                    .graphicsLayer {
-                        val isHidden = dragSession?.isAnchorHidden(ARTIST_DETAIL_MORE_ANCHOR_ID) == true
-                        if (isHidden) {
-                            scaleX = 1f
-                            scaleY = 1f
-                            alpha = 0f
-                        } else {
-                            val lift = lerp(1f, 1.07f, moreBloomState.pressProgress)
-                            scaleX = lift
-                            scaleY = lift
-                            alpha = 1f
-                        }
-                    }
-                    .liquidBackdropSurface(
-                        backdrop = activeGlassBackdrop,
-                        shape = { ContinuousCapsule },
-                        glassTier = glassTier,
-                        effects = { _ ->
-                            LiquidBackdropEffects(
-                                blurRadiusPx = ARTIST_GLASS_BLUR_RADIUS.toPx(),
-                                refractionHeightPx = ARTIST_GLASS_REFRACTION_HEIGHT.toPx(),
-                                refractionAmountPx = ARTIST_GLASS_REFRACTION_AMOUNT.toPx(),
-                                depthEffect = true,
-                                chromaticAberration = true,
-                            )
-                        },
-                        highlight = {
-                            if (!capsuleLensSupported) {
-                                null
-                            } else {
-                                val isHidden = dragSession?.isAnchorHidden(ARTIST_DETAIL_MORE_ANCHOR_ID) == true
-                                val boost = if (isHidden) 0f else moreBloomState.pressProgress.coerceIn(0f, 1f)
-                                LiquidBackdropHighlight(
-                                    width = lerp(0.65f, 1.45f, boost).dp,
-                                    blurRadius = lerp(0.6f, 1.4f, boost).dp,
-                                    alpha = pressHighlightTuning.scaledAlpha(
-                                        lerp(
-                                            if (isLightTopBarGlass) {
-                                                pressHighlightTuning.backdropHighlightBaseAlphaLight
-                                            } else {
-                                                pressHighlightTuning.backdropHighlightBaseAlphaDark
-                                            },
-                                            if (isLightTopBarGlass) {
-                                                pressHighlightTuning.backdropHighlightPeakAlphaLight
-                                            } else {
-                                                pressHighlightTuning.backdropHighlightPeakAlphaDark
-                                            },
-                                            boost,
-                                        ),
-                                    ),
-                                    color = Color.White.copy(
-                                        alpha = if (isLightTopBarGlass) {
-                                            pressHighlightTuning.backdropHighlightColorAlphaLight
-                                        } else {
-                                            pressHighlightTuning.backdropHighlightColorAlphaDark
-                                        },
-                                    ),
-                                    angle = 45f,
-                                    falloff = 1.15f,
-                                )
-                            }
-                        },
-                        shadow = {
-                            val isHidden = dragSession?.isAnchorHidden(ARTIST_DETAIL_MORE_ANCHOR_ID) == true
-                            val boost = if (isHidden) 0f else moreBloomState.pressProgress.coerceIn(0f, 1f)
-                            LiquidBackdropShadow(
-                                radius = lerp(8f, 14f, boost).dp,
-                                color = Color.Black.copy(
-                                    alpha = lerp(
-                                        if (isLightTopBarGlass) 0.10f else 0.14f,
-                                        if (isLightTopBarGlass) 0.18f else 0.24f,
-                                        boost,
-                                    ),
-                                ),
-                                alpha = 1f,
-                            )
-                        },
-                        onDrawSurface = {
-                            if (topPillGlassTokens.secondaryFill.alpha > 0.001f) {
-                                drawRect(topPillGlassTokens.secondaryFill)
-                            }
-                            drawRect(topPillGlassTokens.primaryFill)
-                        },
-                        onDrawFront = {
-                            val isHidden = dragSession?.isAnchorHidden(ARTIST_DETAIL_MORE_ANCHOR_ID) == true
-                            drawDualContrastGlassContour(
-                                shape = ContinuousCapsule,
-                                isLightSurface = isLightTopBarGlass,
-                                edgeBoost = if (isHidden) 0f else moreBloomState.pressProgress.coerceIn(0f, 1f),
-                                tuning = pressHighlightTuning,
-                            )
-                        },
-                        fallback = {
-                            this
-                                .clip(ContinuousCapsule)
-                                .drawWithContent {
-                                    if (topPillGlassTokens.secondaryFill.alpha > 0.001f) {
-                                        drawRect(color = topPillGlassTokens.secondaryFill)
-                                    }
-                                    drawRect(color = topPillGlassTokens.primaryFill)
-                                    drawContent()
-                                    val isHidden = dragSession?.isAnchorHidden(ARTIST_DETAIL_MORE_ANCHOR_ID) == true
-                                    drawDualContrastGlassContour(
-                                        shape = ContinuousCapsule,
-                                        isLightSurface = isLightTopBarGlass,
-                                        edgeBoost = if (isHidden) 0f else moreBloomState.pressProgress.coerceIn(0f, 1f),
-                                        tuning = pressHighlightTuning,
-                                    )
-                                }
-                        },
-                    )
-                    .drawWithContent {
-                        drawContent()
-                        val isHidden = dragSession?.isAnchorHidden(ARTIST_DETAIL_MORE_ANCHOR_ID) == true
-                        val glow = if (isHidden) 0f else moreBloomState.glowProgress
-                        if (glow > 0.004f) {
-                            val clampedGlow = glow.coerceIn(0f, 1f)
-                            val outline = ContinuousCapsule.createOutline(size, layoutDirection, this)
-                            val touchLocal = moreBloomState.touchLocalOffset
-                            val halfW = size.width * 0.5f
-                            val bloomCenter = if (touchLocal != Offset.Unspecified &&
-                                touchLocal.x.isFinite() &&
-                                touchLocal.y.isFinite()
-                            ) {
-                                Offset(
-                                    x = (halfW + touchLocal.x.coerceIn(0f, halfW)).coerceIn(0f, size.width),
-                                    y = touchLocal.y.coerceIn(0f, size.height),
-                                )
-                            } else {
-                                Offset(size.width * 0.75f, size.height * 0.5f)
-                            }
-                            val dissipation = moreBloomState.dissipationProgress.coerceIn(0f, 1f)
-                            val coreRadius = minOf(size.minDimension * 0.85f, 52.dp.toPx())
-                                .coerceAtLeast(24.dp.toPx()) * (1f + 1.50f * dissipation)
-                            val liftAlpha = pressHighlightTuning.scaledAlpha(0.06f * clampedGlow)
-                            if (liftAlpha > 0.002f) {
-                                drawOutline(
-                                    outline = outline,
-                                    color = Color.White.copy(alpha = liftAlpha),
-                                    blendMode = BlendMode.SrcOver,
-                                )
-                            }
-                            val coreAlpha = pressHighlightTuning.scaledAlpha(0.20f * clampedGlow)
-                            if (coreAlpha > 0.002f) {
-                                drawOutline(
-                                    outline = outline,
-                                    brush = Brush.radialGradient(
-                                        0.0f to Color.White.copy(alpha = coreAlpha),
-                                        0.48f to Color(0xFFEAF3FF).copy(alpha = coreAlpha * 0.42f),
-                                        1.0f to Color.Transparent,
-                                        center = bloomCenter,
-                                        radius = coreRadius,
-                                    ),
-                                    blendMode = BlendMode.Screen,
-                                )
-                            }
-                            val rimAlpha = pressHighlightTuning.scaledAlpha(0.24f * clampedGlow)
-                            if (rimAlpha > 0.002f) {
-                                drawOutline(
-                                    outline = outline,
-                                    color = Color.White.copy(alpha = rimAlpha),
-                                    style = Stroke(width = 0.9.dp.toPx()),
-                                    blendMode = BlendMode.Screen,
-                                )
-                            }
-                        }
-                    },
-                verticalAlignment = Alignment.CenterVertically,
+            DetailCornerActionCapsule(
+                spec = cornerGlassSpec,
+                backdrop = activeGlassBackdrop,
+                glassTier = glassTier,
+                canSampleBackdrop = { backdropRecordingEnabled },
+                primaryActionContentDescription = if (isStarred) "取消收藏艺人" else "收藏艺人",
+                primaryActionTestTag = "artist_detail_favorite",
+                primaryActionEnabled = artist != null && onToggleFavoriteArtist != null,
+                onPrimaryActionClick = { artist?.let { onToggleFavoriteArtist?.invoke(it) } },
+                moreAnchorId = ARTIST_DETAIL_MORE_ANCHOR_ID,
+                moreTestTag = "artist_detail_more",
+                moreIconTint = topBarIconColor,
+                onOpenMoreMenu = openArtistMoreMenu,
+                modifier = Modifier.align(Alignment.CenterEnd),
             ) {
-                val starInteraction = remember { MutableInteractionSource() }
-                val pillIndication = amTrackRowPressIndication(
-                    tint = if (isLightTopBarGlass) Color.Black else Color.White,
-                    alpha = if (isLightTopBarGlass) 0.08f else 0.14f,
+                Image(
+                    painter = rememberVectorPainter(
+                        if (isStarred) DetailCornerIcons.StarFilled else DetailCornerIcons.StarOutline,
+                    ),
+                    contentDescription = null,
+                    colorFilter = ColorFilter.tint(
+                        if (isStarred) colors.brandPrimary else topBarIconColor,
+                    ),
+                    modifier = Modifier
+                        .offset(x = (-1).dp)
+                        .size(22.dp),
                 )
-
-                // Star / Favorite button
-                Box(
-                    modifier = Modifier
-                        .size(width = ARTIST_TOP_BAR_PILL_BUTTON_WIDTH, height = ARTIST_TOP_BAR_CONTROL_HEIGHT)
-                        .testTag("artist_detail_favorite")
-                        .semantics {
-                            contentDescription = if (isStarred) "取消收藏艺人" else "收藏艺人"
-                        }
-                        .clip(ContinuousCapsule)
-                        .clickable(
-                            enabled = artist != null && onToggleFavoriteArtist != null,
-                            interactionSource = starInteraction,
-                            indication = pillIndication,
-                            role = Role.Button,
-                            onClick = {
-                                artist?.let { onToggleFavoriteArtist?.invoke(it) }
-                            },
-                        ),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Image(
-                        painter = rememberVectorPainter(
-                            if (isStarred) ArtistPageIcons.StarFilled else ArtistPageIcons.StarOutline,
-                        ),
-                        contentDescription = null,
-                        colorFilter = ColorFilter.tint(
-                            if (isStarred) colors.brandPrimary else topBarIconColor,
-                        ),
-                        modifier = Modifier.size(20.dp),
-                    )
-                }
-
-                // More (`•••`) menu button
-                Box(
-                    modifier = Modifier
-                        .size(width = ARTIST_TOP_BAR_PILL_BUTTON_WIDTH, height = ARTIST_TOP_BAR_CONTROL_HEIGHT)
-                        .testTag("artist_detail_more")
-                        .semantics {
-                            role = Role.Button
-                            contentDescription = "更多"
-                        }
-                        .liquidMenuTrigger(
-                            isInScrollableContainer = false,
-                            bloomShape = ContinuousCapsule,
-                            bloomLiftScale = 1.0f,
-                            onOpen = openArtistMoreMenu,
-                            bloomState = moreBloomState,
-                            drawBuiltInBloom = false,
-                            anchorId = ARTIST_DETAIL_MORE_ANCHOR_ID,
-                            customAnchorBoundsProvider = { capsuleBoundsInRoot },
-                        ),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Image(
-                        painter = rememberVectorPainter(ArtistPageIcons.Ellipsis),
-                        contentDescription = null,
-                        colorFilter = ColorFilter.tint(topBarIconColor),
-                        modifier = Modifier.size(20.dp),
-                    )
-                }
             }
         }
     }
@@ -975,14 +753,20 @@ private const val ARTIST_DETAIL_MORE_ANCHOR_ID = "artist_detail_more_menu"
 private const val ARTIST_MENU_ACTION_PLAY = "artist_action_play"
 private const val ARTIST_MENU_ACTION_SHUFFLE = "artist_action_shuffle"
 private const val ARTIST_MENU_ACTION_FAVORITE = "artist_action_favorite"
+internal const val ARTIST_MENU_ACTION_CUSTOM_PHOTO = "artist_action_custom_photo"
+internal const val ARTIST_MENU_ACTION_RESET_PHOTO = "artist_action_reset_photo"
 private const val ARTIST_ALBUM_SORT_ACTION_PREFIX = "artist_album_sort_"
 
-private fun buildArtistMoreMenuActions(
+internal fun buildArtistMoreMenuActions(
     hasAlbums: Boolean,
     canToggleFavorite: Boolean,
     isStarred: Boolean,
     selectedSortOrder: ArtistAlbumSortOrder,
     activeTint: Color,
+    canCustomizePhoto: Boolean = false,
+    hasCustomPhoto: Boolean = false,
+    customPhotoLabel: String = "",
+    resetPhotoLabel: String = "",
 ): ImmutableList<AmContextMenuAction> = buildList {
     if (hasAlbums) {
         add(
@@ -1014,12 +798,38 @@ private fun buildArtistMoreMenuActions(
             ),
         )
     }
+    val hasPhotoGroup = (canCustomizePhoto && customPhotoLabel.isNotBlank()) ||
+        (hasCustomPhoto && resetPhotoLabel.isNotBlank())
+    if (canCustomizePhoto && customPhotoLabel.isNotBlank()) {
+        add(
+            AmContextMenuAction(
+                id = ARTIST_MENU_ACTION_CUSTOM_PHOTO,
+                label = customPhotoLabel,
+                icon = CustomArtworkIcons.Photo,
+                groupId = 1,
+                testTag = "artist_menu_custom_photo",
+            ),
+        )
+    }
+    if (hasCustomPhoto && resetPhotoLabel.isNotBlank()) {
+        add(
+            AmContextMenuAction(
+                id = ARTIST_MENU_ACTION_RESET_PHOTO,
+                label = resetPhotoLabel,
+                icon = CustomArtworkIcons.ResetPhoto,
+                isDestructive = true,
+                groupId = 1,
+                testTag = "artist_menu_reset_photo",
+            ),
+        )
+    }
+    val sortGroupOffset = if (hasPhotoGroup) 2 else 1
     val sortActions = buildArtistAlbumSortMenuActions(
         selected = selectedSortOrder,
         activeTint = activeTint,
     )
     sortActions.forEach { sortAction ->
-        add(sortAction.copy(groupId = sortAction.groupId + 1))
+        add(sortAction.copy(groupId = sortAction.groupId + sortGroupOffset))
     }
 }.toImmutableList()
 

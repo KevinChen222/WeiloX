@@ -21,6 +21,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.runtime.withFrameNanos
@@ -95,11 +96,22 @@ internal class IosNavTransitionState<T>(
     var transitionVersion: Int by mutableIntStateOf(0)
         private set
 
+    var suppressOutgoingVersion: Int by mutableIntStateOf(-1)
+        private set
+
     var pendingStartProgress: Float = 1f
         private set
 
     val isTransitioning: Boolean
         get() = outgoingState != null
+
+    /**
+     * True while an external overlay (such as a live settled `AlbumZoomTransitionHost`) owns
+     * rendering the outgoing sheet for the current PUSH transition, so [IosParallaxNavHost]
+     * renders only the incoming sheet on top without flashing or remounting the outgoing page.
+     */
+    val isSuppressingOutgoing: Boolean
+        get() = outgoingState != null && suppressOutgoingVersion == transitionVersion
 
     /**
      * Applies a new target route synchronously. Returns `true` if a new transition started.
@@ -110,6 +122,9 @@ internal class IosNavTransitionState<T>(
         isRootSwitch: Boolean,
         isForward: Boolean,
         currentProgress: Float,
+        outgoingOverrideState: T? = null,
+        outgoingOverrideKey: Any? = null,
+        suppressOutgoing: Boolean = false,
     ): Boolean {
         if (nextKey == activeKey) {
             activeState = nextState
@@ -122,7 +137,13 @@ internal class IosNavTransitionState<T>(
             else -> NavTransitionMode.POP
         }
 
-        val isExactReversal = outgoingState != null &&
+        val useOverride = outgoingOverrideState != null &&
+            outgoingOverrideKey != null &&
+            outgoingOverrideKey != nextKey &&
+            !isRootSwitch
+
+        val isExactReversal = !useOverride &&
+            outgoingState != null &&
             outgoingKey == nextKey &&
             ((mode == NavTransitionMode.PUSH && nextMode == NavTransitionMode.POP) ||
                 (mode == NavTransitionMode.POP && nextMode == NavTransitionMode.PUSH) ||
@@ -131,8 +152,8 @@ internal class IosNavTransitionState<T>(
         val prevActiveState = activeState
         val prevActiveKey = activeKey
 
-        outgoingState = prevActiveState
-        outgoingKey = prevActiveKey
+        outgoingState = if (useOverride) outgoingOverrideState else prevActiveState
+        outgoingKey = if (useOverride) outgoingOverrideKey else prevActiveKey
         activeState = nextState
         activeKey = nextKey
         mode = nextMode
@@ -142,6 +163,11 @@ internal class IosNavTransitionState<T>(
             0f
         }
         transitionVersion += 1
+        suppressOutgoingVersion = if (useOverride && suppressOutgoing && nextMode == NavTransitionMode.PUSH) {
+            transitionVersion
+        } else {
+            -1
+        }
         return true
     }
 
@@ -152,6 +178,7 @@ internal class IosNavTransitionState<T>(
         if (transitionVersion == completedVersion) {
             outgoingState = null
             outgoingKey = null
+            suppressOutgoingVersion = -1
         }
     }
 
@@ -236,10 +263,15 @@ fun <T> IosParallaxNavHost(
     isForward: Boolean,
     modifier: Modifier = Modifier,
     contentKey: (T) -> Any = { it as Any },
+    outgoingOverrideState: T? = null,
+    suppressOutgoingForOverride: Boolean = false,
+    onProgressProviderReady: (((() -> Float)?) -> Unit)? = null,
+    onSuppressedTransitionEnded: (() -> Unit)? = null,
     content: @Composable (T) -> Unit,
 ) {
     val motionConfig = LocalAmMotionConfig.current
     val resolvedKey = contentKey(targetState)
+    val currentOnSuppressedTransitionEnded by rememberUpdatedState(onSuppressedTransitionEnded)
 
     val navState = remember {
         IosNavTransitionState(
@@ -260,18 +292,23 @@ fun <T> IosParallaxNavHost(
                 navState.pendingStartProgress
             }
         }
+        val overrideKey = outgoingOverrideState?.let(contentKey)
         navState.onTargetChanged(
             nextState = targetState,
             nextKey = resolvedKey,
             isRootSwitch = isRootSwitch,
             isForward = isForward,
             currentProgress = currentProgress,
+            outgoingOverrideState = outgoingOverrideState,
+            outgoingOverrideKey = overrideKey,
+            suppressOutgoing = suppressOutgoingForOverride,
         )
     }
 
     val currentVersion = navState.transitionVersion
     LaunchedEffect(currentVersion) {
         if (currentVersion == 0) return@LaunchedEffect
+        val wasSuppressingThisVersion = navState.suppressOutgoingVersion == currentVersion
         val start = navState.pendingStartProgress.coerceIn(0f, 1f)
         progress.snapTo(start)
         animatedVersion = currentVersion
@@ -310,17 +347,38 @@ fun <T> IosParallaxNavHost(
             progress.animateTo(targetValue = 1f, animationSpec = spec)
         }
         navState.onTransitionFinished(currentVersion)
+        if (wasSuppressingThisVersion) {
+            currentOnSuppressedTransitionEnded?.invoke()
+        }
     }
 
-    val readProgress: () -> Float = {
-        if (animatedVersion == navState.transitionVersion) {
-            progress.value.coerceIn(0f, 1f)
-        } else {
-            navState.pendingStartProgress.coerceIn(0f, 1f)
+    val readProgress: () -> Float = remember(navState, progress) {
+        {
+            if (animatedVersion == navState.transitionVersion) {
+                progress.value.coerceIn(0f, 1f)
+            } else {
+                navState.pendingStartProgress.coerceIn(0f, 1f)
+            }
+        }
+    }
+
+    DisposableEffect(onProgressProviderReady, readProgress) {
+        onProgressProviderReady?.invoke(readProgress)
+        onDispose {
+            onProgressProviderReady?.invoke(null)
         }
     }
 
     val isTransitioning = navState.isTransitioning
+    val isSuppressingOutgoing = navState.isSuppressingOutgoing
+    var wasSuppressingOutgoing by remember { mutableStateOf(false) }
+    LaunchedEffect(isSuppressingOutgoing) {
+        if (wasSuppressingOutgoing && !isSuppressingOutgoing) {
+            currentOnSuppressedTransitionEnded?.invoke()
+        }
+        wasSuppressingOutgoing = isSuppressingOutgoing
+    }
+
     val dockScrollSignal = LocalAmDockBackdropScrollSignal.current
     val navTransitionSignalKey = remember { Any() }
     // Pause behind-dock GPU luminance readbacks (`probeLayer.toImageBitmap()`) while horizontal
@@ -337,7 +395,7 @@ fun <T> IosParallaxNavHost(
     val activeKey = navState.activeKey
     val mode = navState.mode
 
-    val layers = if (outgoing != null && outgoingKey != null) {
+    val layers = if (outgoing != null && outgoingKey != null && !isSuppressingOutgoing) {
         listOf(
             NavRenderLayer(state = outgoing, key = outgoingKey, isActive = false),
             NavRenderLayer(state = active, key = activeKey, isActive = true),
@@ -363,7 +421,7 @@ fun <T> IosParallaxNavHost(
         Box(
             modifier = modifier
                 .fillMaxSize()
-                .background(canvasColor)
+                .then(if (isSuppressingOutgoing) Modifier else Modifier.background(canvasColor))
                 .clipToBounds(),
         ) {
             // Unified keyed sibling loop preserves composition slots (e.g. LazyListState) across

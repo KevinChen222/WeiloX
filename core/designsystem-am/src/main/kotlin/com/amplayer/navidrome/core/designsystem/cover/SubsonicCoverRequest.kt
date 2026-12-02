@@ -9,7 +9,10 @@ import coil3.request.Options
 import coil3.request.allowHardware
 import coil3.request.bitmapConfig
 import coil3.request.crossfade
+import com.amplayer.navidrome.core.model.Album
 import com.amplayer.navidrome.core.model.ServerId
+import com.amplayer.navidrome.core.model.Song
+import com.amplayer.navidrome.core.subsonic.CoverArtworkAlbum
 import com.amplayer.navidrome.core.subsonic.CoverArtworkCache
 import com.amplayer.navidrome.core.subsonic.CoverArtworkKey
 
@@ -67,9 +70,22 @@ data class SubsonicCoverRequest(
     val serverId: ServerId,
     val coverArtId: String,
     val tier: CoverArtTier,
+    val album: CoverArtworkAlbum? = null,
 ) {
     val stableCacheKey: String
         get() = SubsonicCoverKeyer.cacheKey(this)
+
+    companion object {
+        fun from(song: Song, tier: CoverArtTier): SubsonicCoverRequest? =
+            song.coverArtId?.takeUnless(String::isBlank)?.let {
+                SubsonicCoverRequest(song.serverId, it, tier, CoverArtworkAlbum.from(song))
+            }
+
+        fun from(album: Album, tier: CoverArtTier): SubsonicCoverRequest? =
+            album.coverArtId?.takeUnless(String::isBlank)?.let {
+                SubsonicCoverRequest(album.serverId, it, tier, CoverArtworkAlbum.from(album))
+            }
+    }
 }
 
 /**

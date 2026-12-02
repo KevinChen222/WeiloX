@@ -30,6 +30,7 @@ data class WavTagMetadata(
     val channelCount: Int? = null,
     val hasEmbeddedArtwork: Boolean = false,
     val embeddedLyrics: String? = null,
+    val copyright: String? = null,
 ) {
     val hasAnyTag: Boolean
         get() = title != null ||
@@ -42,7 +43,8 @@ data class WavTagMetadata(
             trackNumber != null ||
             discNumber != null ||
             hasEmbeddedArtwork ||
-            embeddedLyrics != null
+            embeddedLyrics != null ||
+            copyright != null
 }
 
 /**
@@ -119,9 +121,17 @@ object WavRiffTagReader {
         val tags = TagAccumulator()
         parseId3Chunk(source, size, tags, decoding, rawId3 = true)
         return LocalLegacyTags(
-            tags.title, tags.artist, tags.album, tags.albumArtist ?: tags.userAlbumArtist,
-            tags.genre, tags.year, tags.trackNumber, tags.discNumber, tags.composer,
-            tags.embeddedLyrics,
+            title = tags.title,
+            artist = tags.artist,
+            album = tags.album,
+            albumArtist = tags.albumArtist ?: tags.userAlbumArtist,
+            genre = tags.genre,
+            year = tags.year,
+            trackNumber = tags.trackNumber,
+            discNumber = tags.discNumber,
+            composer = tags.composer,
+            embeddedLyrics = tags.embeddedLyrics,
+            copyright = tags.copyright ?: tags.userCopyright,
         )
     }
 
@@ -259,6 +269,7 @@ object WavRiffTagReader {
             channelCount = fmtChannelCount,
             hasEmbeddedArtwork = id3Tags.hasEmbeddedArtwork,
             embeddedLyrics = id3Tags.embeddedLyrics,
+            copyright = id3Tags.copyright ?: id3Tags.userCopyright ?: infoTags.copyright,
         )
         return merged.takeIf {
             it.hasAnyTag || it.durationMs != null || it.samplingRateHz != null || it.bitDepth != null
@@ -821,9 +832,11 @@ object WavRiffTagReader {
     ) {
         if (frameId == "TXXX" || frameId == "TXX") {
             val (description, value) = decodeId3TxxxFrame(payload, decoding) ?: return
-            when (description.uppercase().replace(" ", "").replace("_", "")) {
+            when (description.uppercase().replace(" ", "").replace("_", "").replace("-", "")) {
                 "ALBUMARTIST" -> if (out.userAlbumArtist == null) out.userAlbumArtist = value
                 "COMPOSER" -> if (out.composer == null) out.composer = value
+                "COPYRIGHT", "COPYRIGHTMESSAGE", "PHONOGRAPHICCOPYRIGHT", "PLINE" ->
+                    if (out.userCopyright == null) out.userCopyright = value
             }
             return
         }
@@ -835,6 +848,7 @@ object WavRiffTagReader {
             "TPE1", "TP1" -> if (out.artist == null) out.artist = text
             "TPE2", "TP2" -> if (out.albumArtist == null) out.albumArtist = text
             "TCOM", "TCM" -> out.composer = text
+            "TCOP", "TCR" -> if (out.copyright == null) out.copyright = text
             "TCON", "TCO" -> if (out.genre == null) out.genre = normalizeGenre(text)
             "TYER", "TDRC", "TDAT", "TYE", "TDA" -> {
                 if (out.year == null) {
@@ -995,6 +1009,7 @@ object WavRiffTagReader {
                         "IAAR", "aART" -> if (out.albumArtist == null) out.albumArtist = text
                         "IPRO" -> if (out.userAlbumArtist == null) out.userAlbumArtist = text
                         "IMUS", "IWRI" -> if (out.composer == null) out.composer = text
+                        "ICOP" -> if (out.copyright == null) out.copyright = text
                         "IGNR" -> if (out.genre == null) out.genre = normalizeGenre(text)
                         "ICRD" -> if (out.year == null) out.year = LocalAudioTagParser.parseYear(text)
                         "ITRK", "IPRT" -> {
@@ -1106,6 +1121,8 @@ object WavRiffTagReader {
         var discNumber: Int? = null
         var hasEmbeddedArtwork: Boolean = false
         var embeddedLyrics: String? = null
+        var copyright: String? = null
+        var userCopyright: String? = null
     }
 
     private interface ByteSource {
@@ -1242,6 +1259,7 @@ object WavRiffTagReader {
         "TRCK",
         "TPOS",
         "TCOM",
+        "TCOP",
         "TXXX",
     )
 
@@ -1256,6 +1274,7 @@ object WavRiffTagReader {
         "TRK",
         "TPA",
         "TCM",
+        "TCR",
         "TXX",
     )
 
@@ -1268,6 +1287,7 @@ object WavRiffTagReader {
         "IPRO",
         "IMUS",
         "IWRI",
+        "ICOP",
         "IGNR",
         "ICRD",
         "ITRK",

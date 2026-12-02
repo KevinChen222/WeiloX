@@ -43,6 +43,7 @@ data class AlbumEntity(
     val isCompilation: Boolean = false,
     val discTitles: Map<Int, String> = emptyMap(),
     val musicFolderId: String? = null,
+    val copyright: String? = null,
 )
 
 /**

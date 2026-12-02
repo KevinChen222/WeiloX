@@ -47,6 +47,7 @@ import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.playback.timer.SleepTimerMode
 import com.amplayer.navidrome.core.playback.timer.SleepTimerState
+import com.amplayer.navidrome.ui.common.CustomArtworkIcons
 import com.amplayer.navidrome.ui.common.ShareMediaHelper
 import com.amplayer.navidrome.ui.player.formatPlayerTime
 import java.util.Locale
@@ -456,6 +457,64 @@ internal fun AmContextMenuState.showAlbumMenu(
     )
 }
 
+internal fun buildPlaylistContextMenuActions(
+    playlist: Playlist,
+    canCustomizeCover: Boolean = false,
+    hasCustomCover: Boolean = false,
+    customCoverLabel: String? = null,
+    resetCoverLabel: String? = null,
+): ImmutableList<AmContextMenuAction> = buildList {
+    add(
+        AmContextMenuAction(
+            id = "play_playlist",
+            label = "立即播放",
+            icon = AmIcons.Play,
+            groupId = 0,
+        ),
+    )
+    add(
+        AmContextMenuAction(
+            id = "shuffle_playlist",
+            label = "随机播放",
+            icon = AmIcons.Shuffle,
+            groupId = 0,
+        ),
+    )
+    add(
+        AmContextMenuAction(
+            id = "open_playlist",
+            label = "打开歌单详情",
+            subtitle = "${playlist.songCount} 首曲目",
+            icon = AmIcons.AlbumNote,
+            showChevron = true,
+            groupId = 1,
+        ),
+    )
+    if (canCustomizeCover && !customCoverLabel.isNullOrBlank()) {
+        add(
+            AmContextMenuAction(
+                id = "custom_playlist_cover",
+                label = customCoverLabel,
+                icon = CustomArtworkIcons.Photo,
+                groupId = 2,
+                testTag = "playlist_context_custom_cover",
+            ),
+        )
+    }
+    if (hasCustomCover && !resetCoverLabel.isNullOrBlank()) {
+        add(
+            AmContextMenuAction(
+                id = "reset_playlist_cover",
+                label = resetCoverLabel,
+                icon = CustomArtworkIcons.ResetPhoto,
+                isDestructive = true,
+                groupId = 2,
+                testTag = "playlist_context_reset_cover",
+            ),
+        )
+    }
+}.toImmutableList()
+
 internal fun AmContextMenuState.showPlaylistMenu(
     playlist: Playlist,
     anchorYFraction: Float = 0.45f,
@@ -467,29 +526,20 @@ internal fun AmContextMenuState.showPlaylistMenu(
     onPlayNow: (Playlist) -> Unit,
     onShuffle: (Playlist) -> Unit,
     onOpenDetail: (Playlist) -> Unit,
+    canCustomizeCover: Boolean = false,
+    hasCustomCover: Boolean = false,
+    customCoverLabel: String? = null,
+    resetCoverLabel: String? = null,
+    onCustomizeCover: ((Playlist) -> Unit)? = null,
+    onResetCover: ((Playlist) -> Unit)? = null,
 ) {
-    val actions = listOf(
-        AmContextMenuAction(
-            id = "play_playlist",
-            label = "立即播放",
-            icon = AmIcons.Play,
-            groupId = 0,
-        ),
-        AmContextMenuAction(
-            id = "shuffle_playlist",
-            label = "随机播放",
-            icon = AmIcons.Shuffle,
-            groupId = 0,
-        ),
-        AmContextMenuAction(
-            id = "open_playlist",
-            label = "打开歌单详情",
-            subtitle = "${playlist.songCount} 首曲目",
-            icon = AmIcons.AlbumNote,
-            showChevron = true,
-            groupId = 1,
-        ),
-    ).toImmutableList()
+    val actions = buildPlaylistContextMenuActions(
+        playlist = playlist,
+        canCustomizeCover = canCustomizeCover && onCustomizeCover != null,
+        hasCustomCover = hasCustomCover && onResetCover != null,
+        customCoverLabel = customCoverLabel,
+        resetCoverLabel = resetCoverLabel,
+    )
 
     show(
         header = AmContextMenuHeader(
@@ -511,6 +561,8 @@ internal fun AmContextMenuState.showPlaylistMenu(
                 "play_playlist" -> onPlayNow(playlist)
                 "shuffle_playlist" -> onShuffle(playlist)
                 "open_playlist" -> onOpenDetail(playlist)
+                "custom_playlist_cover" -> onCustomizeCover?.invoke(playlist)
+                "reset_playlist_cover" -> onResetCover?.invoke(playlist)
             }
         },
     )

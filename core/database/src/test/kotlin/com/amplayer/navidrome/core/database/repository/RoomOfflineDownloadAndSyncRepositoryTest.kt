@@ -441,6 +441,15 @@ class RoomOfflineDownloadAndSyncRepositoryTest {
 
         override suspend fun upsertAlbums(albums: List<AlbumEntity>) = Unit
         override suspend fun upsertAlbum(album: AlbumEntity) = Unit
+        override suspend fun getCopyrightByIds(
+            serverId: String,
+            albumIds: List<String>,
+        ): List<com.amplayer.navidrome.core.database.dao.AlbumCopyrightRow> =
+            albumIds.mapNotNull { id ->
+                albums[serverId to id]?.copyright?.let {
+                    com.amplayer.navidrome.core.database.dao.AlbumCopyrightRow(id, it)
+                }
+            }
         override suspend fun deleteArtistCrossRefsForAlbums(serverId: String, albumIds: List<String>) = Unit
         override suspend fun upsertArtistCrossRefs(refs: List<AlbumArtistCrossRef>) = Unit
         override suspend fun upsertListEntries(entries: List<AlbumListEntryEntity>) = Unit

@@ -35,6 +35,15 @@ data class BrowsePushOutcome(
     val nextEntryId: Long,
 )
 
+@Immutable
+data class BrowsePromotePushOutcome(
+    val changed: Boolean,
+    val isForward: Boolean,
+    val nextEntryId: Long,
+    val promotedOutgoingEntry: NavStackEntry?,
+    val targetEntry: NavStackEntry?,
+)
+
 /**
  * Pure, unit-testable back-stack deduplication & anti-nesting rules:
  * 1. Exact duplicate on top -> no-op.
@@ -85,5 +94,50 @@ object BrowseBackStackLogic {
         backStack.removeAll { it.route.isSameDetailFamily(route) }
         backStack.add(NavStackEntry(id = nextEntryId, route = route))
         return BrowsePushOutcome(changed = true, isForward = true, nextEntryId = nextEntryId + 1L)
+    }
+
+    /**
+     * Atomically promotes an overlay route (such as a zoomed [BrowseRoute.AlbumDetail]) onto
+     * [backStack] as the parent of [targetRoute] and pushes [targetRoute] on top, preserving
+     * anti-nesting guarantees and returning the exact [promotedOutgoingEntry] for zero-flash
+     * parallax handoff.
+     */
+    fun pushPromotingParent(
+        backStack: MutableList<NavStackEntry>,
+        promotedRoute: BrowseRoute,
+        targetRoute: BrowseRoute,
+        nextEntryId: Long,
+    ): BrowsePromotePushOutcome {
+        val top = backStack.lastOrNull()?.route
+        if (top != null && top.matchesEntity(targetRoute)) {
+            return BrowsePromotePushOutcome(
+                changed = false,
+                isForward = true,
+                nextEntryId = nextEntryId,
+                promotedOutgoingEntry = null,
+                targetEntry = backStack.lastOrNull(),
+            )
+        }
+        if (promotedRoute.matchesEntity(targetRoute)) {
+            val direct = push(backStack, targetRoute, nextEntryId)
+            return BrowsePromotePushOutcome(
+                changed = direct.changed,
+                isForward = direct.isForward,
+                nextEntryId = direct.nextEntryId,
+                promotedOutgoingEntry = null,
+                targetEntry = backStack.lastOrNull(),
+            )
+        }
+
+        val promoteOutcome = push(backStack, promotedRoute, nextEntryId)
+        val promotedEntry = backStack.lastOrNull()
+        val targetOutcome = push(backStack, targetRoute, promoteOutcome.nextEntryId)
+        return BrowsePromotePushOutcome(
+            changed = targetOutcome.changed,
+            isForward = targetOutcome.isForward,
+            nextEntryId = targetOutcome.nextEntryId,
+            promotedOutgoingEntry = if (targetOutcome.changed) promotedEntry else null,
+            targetEntry = backStack.lastOrNull(),
+        )
     }
 }

@@ -206,6 +206,26 @@ object JellyZoomTransitionMath {
     }
 
     /**
+     * Returns true while the closing album's hosted detail content (`detailContentAlpha > 0f`)
+     * is still visibly fading out; once false, the detail screen can unmount cleanly with zero
+     * visual pop while the shared artwork finishes flying back to its slot.
+     */
+    fun isClosingDetailContentVisible(
+        rawProgress: Float,
+        hasClosingOriginRect: Boolean,
+        closingFromScrolledHero: Boolean,
+        closingFromMidOpen: Boolean,
+    ): Boolean {
+        val p = if (rawProgress.isFinite()) rawProgress.coerceIn(0f, 1f) else 0f
+        val threshold = when {
+            hasClosingOriginRect -> 0.14f
+            closingFromScrolledHero || closingFromMidOpen -> 0.12f
+            else -> 0.24f
+        }
+        return p > threshold
+    }
+
+    /**
      * Maps live 2D finger displacement [dragDeltaPx] on the cover area into normalized scale
      * [JellyZoomDragState.progress] (`1.0f` down to `0.56f`) and damped follow [offsetPx].
      */
@@ -313,6 +333,7 @@ object JellyZoomTransitionMath {
         sourceVisibleRect: Rect? = null,
         closingFromScrolledHero: Boolean = false,
         closingFromMidOpen: Boolean = false,
+        reversingFromTightClose: Boolean = false,
     ): JellyZoomFrame {
         val dp = densityPxPerDp.coerceAtLeast(1f)
         val overshoot = JellyPhysics.decomposeOvershoot(rawProgress)
@@ -342,6 +363,8 @@ object JellyZoomTransitionMath {
         val isDragDismissClosing = dragDismissOrigin != null
         val isScrolledHeroClosing = isClosing && !isDragDismissClosing && closingFromScrolledHero
         val isNormalSettledClosing = isClosing && !isDragDismissClosing && !isScrolledHeroClosing && !closingFromMidOpen
+        val isTightCloseReversalOpen = phase == JellyZoomPhase.OPENING && reversingFromTightClose
+        val useTightContainerShell = isNormalSettledClosing || isTightCloseReversalOpen
         val isSettled = settledHandoffLatched && !isDragGeometry && !isClosing && abs(dx) < 0.5f && abs(dy) < 0.5f
 
         val normalHeightT = p * (0.58f + 0.42f * p)
@@ -378,10 +401,10 @@ object JellyZoomTransitionMath {
                 right = cardCX + cardW * 0.5f,
                 bottom = cardCY + cardH * 0.5f,
             )
-        } else if (isNormalSettledClosing) {
-            // Normal settled close: collapse the card shell tightly around the moving cover via
-            // marginT = smoothstep(p) * p so the outer backing tucks cleanly behind the artwork as
-            // one cohesive solid surface instead of leaving a trailing semi-transparent skirt.
+        } else if (useTightContainerShell) {
+            // Normal settled close (and mid-close reversal back to OPENING): collapse/expand the
+            // card shell tightly around the moving cover via marginT = smoothstep(p) * p so outer
+            // backing tucks cleanly behind the artwork and reversing mid-close has 0px jump.
             val artL = lerp(sourceArtworkRect.left, targetHeroArtworkRect.left, normalHeightT) + dx
             val artTop = lerp(sourceArtworkRect.top, targetHeroArtworkRect.top, normalHeightT) + dy
             val artR = lerp(sourceArtworkRect.right, targetHeroArtworkRect.right, normalHeightT) + dx
@@ -550,7 +573,7 @@ object JellyZoomTransitionMath {
                 val startCornerPx = (closingOriginCornerPx ?: midCornerPx).coerceAtLeast(0f)
                 lerp(sourceCornerPx, startCornerPx, JellyPhysics.smoothstep(p))
             }
-            isNormalSettledClosing -> {
+            useTightContainerShell -> {
                 // Concentric corner tightening: outer shell converges smoothly onto the artwork's
                 // corner radius and never clips the inner cover corners as the margin collapses.
                 val artCornerPx = artworkCornerDp.coerceAtLeast(0f) * dp
@@ -574,7 +597,7 @@ object JellyZoomTransitionMath {
             isSettled -> 1f
             isDragGeometry -> 1f
             isDragDismissClosing -> JellyPhysics.smootherstep(((p - 0.14f) / 0.44f).coerceIn(0f, 1f))
-            isNormalSettledClosing -> JellyPhysics.smootherstep(((p - 0.24f) / 0.36f).coerceIn(0f, 1f))
+            useTightContainerShell -> JellyPhysics.smootherstep(((p - 0.24f) / 0.36f).coerceIn(0f, 1f))
             isClosing -> JellyPhysics.smootherstep(((p - 0.12f) / 0.38f).coerceIn(0f, 1f))
             isTallPortraitSource -> JellyPhysics.smootherstep(((p - 0.20f) / 0.36f).coerceIn(0f, 1f))
             else -> JellyPhysics.smootherstep(((p - 0.05f) / 0.36f).coerceIn(0f, 1f))
@@ -582,7 +605,7 @@ object JellyZoomTransitionMath {
 
         // Subtle liquid-menu-inspired portal zoom settle on opening launch (1.020 -> 1.000)
         val contentZoom = when {
-            isSettled || isDragGeometry || isClosing -> 1f
+            isSettled || isDragGeometry || isClosing || isTightCloseReversalOpen -> 1f
             else -> {
                 val launchPortal = (1f - JellyPhysics.easeOutCubic(p)) * OPEN_CONTENT_PORTAL_ZOOM_EXTRA
                 val bloomOvershoot = overshoot.upperBreach * 0.25f
@@ -599,7 +622,7 @@ object JellyZoomTransitionMath {
                 val startChrome = JellyPhysics.smoothstep(((releaseP - 0.92f) / 0.08f).coerceIn(0f, 1f))
                 startChrome * JellyPhysics.smoothstep(((p - 0.80f) / 0.20f).coerceIn(0f, 1f))
             }
-            isClosing -> JellyPhysics.smoothstep(((p - 0.80f) / 0.18f).coerceIn(0f, 1f))
+            isClosing || isTightCloseReversalOpen -> JellyPhysics.smoothstep(((p - 0.80f) / 0.18f).coerceIn(0f, 1f))
             else -> JellyPhysics.smoothstep(((p - 0.64f) / 0.30f).coerceIn(0f, 1f))
         }
 
@@ -608,7 +631,7 @@ object JellyZoomTransitionMath {
         val cardBackgroundAlpha = when {
             isSettled || isDragGeometry -> 1f
             isDragDismissClosing -> JellyPhysics.smoothstep(((p - 0.14f) / 0.16f).coerceIn(0f, 1f))
-            isNormalSettledClosing -> JellyPhysics.smoothstep(((p - 0.04f) / 0.08f).coerceIn(0f, 1f))
+            useTightContainerShell -> JellyPhysics.smoothstep(((p - 0.04f) / 0.08f).coerceIn(0f, 1f))
             isClosing -> JellyPhysics.smoothstep(((p - 0.12f) / 0.14f).coerceIn(0f, 1f))
             else -> JellyPhysics.smoothstep(((p - 0.02f) / 0.14f).coerceIn(0f, 1f))
         }
@@ -636,7 +659,7 @@ object JellyZoomTransitionMath {
         }
         val sourceOverlayAlpha = when {
             isSettled || isDragGeometry -> 0f
-            isNormalSettledClosing ->
+            useTightContainerShell ->
                 (1f - JellyPhysics.smoothstep(((p - 0.02f) / 0.18f).coerceIn(0f, 1f))) * sharedArtworkAlpha
             else -> (1f - JellyPhysics.smoothstep((p / 0.22f).coerceIn(0f, 1f))) * sharedArtworkAlpha
         }

@@ -18,13 +18,15 @@ data class ServerDraft(
     val authMode: AuthMode = AuthMode.SUBSONIC_TOKEN_SALT,
     val allowInsecureHttp: Boolean = false,
     val pinnedCertSha256: String? = null,
+    /** Ordered alternate endpoints. Pass an empty list when removing all alternates. */
+    val fallbackUrls: List<String> = listOfNotNull(fallbackUrl?.takeIf { it.isNotBlank() }),
 ) {
     override fun toString(): String = buildString {
         append("ServerDraft(")
         append("id=").append(id)
         append(", name=").append(name)
         append(", primaryUrl=").append(primaryUrl)
-        append(", fallbackUrl=").append(fallbackUrl)
+        append(", fallbackUrls=").append(fallbackUrls)
         append(", username=").append(username)
         append(", secret=<redacted>")
         append(", authMode=").append(authMode)

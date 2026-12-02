@@ -19,6 +19,9 @@ import com.amplayer.navidrome.core.model.ServerId
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
 import kotlinx.collections.immutable.persistentListOf
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 
 internal val LocalPlaylistActions = staticCompositionLocalOf<PlaylistActions> { error("Playlist editor is missing") }
 
@@ -34,6 +37,10 @@ internal val Playlist.storageLabel: String
 class PlaylistEditorViewModel @Inject constructor(private val library: LibraryRepository) : ViewModel() {
     internal val editor = PlaylistEditor(viewModelScope, library)
     internal fun writablePlaylists(id: ServerId) = library.observeWritablePlaylists(id)
+    internal fun writablePlaylistIds(id: ServerId): Flow<Set<String>> =
+        library.observeWritablePlaylists(id)
+            .map { playlists -> playlists.mapTo(HashSet(playlists.size)) { it.id } }
+            .distinctUntilChanged()
 }
 
 @Composable

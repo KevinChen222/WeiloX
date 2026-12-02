@@ -1,5 +1,7 @@
 package com.amplayer.navidrome.ui
 
+import android.net.Uri
+import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
@@ -20,6 +22,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.amplayer.navidrome.core.contextmenu.AmContextMenuHost
@@ -36,8 +39,14 @@ import com.amplayer.navidrome.core.liquidglass.optics.LocalLiquidBackdrop
 import com.amplayer.navidrome.core.liquidglass.optics.rememberLiquidBackdrop
 import com.amplayer.navidrome.core.liquidglass.tokens.LocalBottomBarBlurRadiusDp
 import com.amplayer.navidrome.core.liquidglass.tokens.LocalLiquidGlassTier
+import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.data.rememberCustomFontFamily
 import com.amplayer.navidrome.debug.DebugPerfHudOverlay
+import com.amplayer.navidrome.ui.common.CustomArtworkController
+import com.amplayer.navidrome.ui.common.LocalCustomArtworkController
+import com.amplayer.navidrome.ui.common.LocalCustomArtworkState
+import com.amplayer.navidrome.ui.common.LocalWritablePlaylistIdsObserver
+import com.amplayer.navidrome.ui.common.toStringRes
 import com.amplayer.navidrome.ui.downloads.DownloadsViewModel
 import com.amplayer.navidrome.ui.lyrics.LyricsViewModel
 import com.amplayer.navidrome.ui.navigation.AlbumZoomController
@@ -155,8 +164,30 @@ fun AppleMusicAppShell(
             bottomMargin = 4.dp,
         )
 
+        val customArtworkController = remember(uiSettingsViewModel) {
+            object : CustomArtworkController {
+                override fun importPlaylistCover(serverId: ServerId, playlistId: String, uri: Uri) =
+                    uiSettingsViewModel.importPlaylistCover(serverId, playlistId, uri)
+
+                override fun resetPlaylistCover(serverId: ServerId, playlistId: String) =
+                    uiSettingsViewModel.resetPlaylistCover(serverId, playlistId)
+
+                override fun importArtistImage(serverId: ServerId, artistId: String, uri: Uri) =
+                    uiSettingsViewModel.importArtistImage(serverId, artistId, uri)
+
+                override fun resetArtistImage(serverId: ServerId, artistId: String) =
+                    uiSettingsViewModel.resetArtistImage(serverId, artistId)
+            }
+        }
+        val writablePlaylistIdsObserver = remember(playlistEditorViewModel) {
+            playlistEditorViewModel::writablePlaylistIds
+        }
+
         CompositionLocalProvider(
             LocalCustomAvatarPath provides uiSettingsViewModel.customAvatarPath.collectAsStateWithLifecycle().value,
+            LocalCustomArtworkState provides uiSettingsViewModel.customArtworkState.collectAsStateWithLifecycle().value,
+            LocalCustomArtworkController provides customArtworkController,
+            LocalWritablePlaylistIdsObserver provides writablePlaylistIdsObserver,
             LocalAmM0Colors provides bridgedM0Colors,
             LocalPlaylistActions provides playlistEditorViewModel.editor,
             LocalAmBottomChromePadding provides bottomChromeClearance,
@@ -231,6 +262,7 @@ fun AppleMusicAppShell(
                     DebugPerfHudOverlay()
 
                     PlaylistEditorHost(playlistEditorViewModel, activeServerId)
+                    CustomArtworkFeedbackHost(uiSettingsViewModel)
 
                     // Global dialogs
                     AppShellGlobalDialogsHost(
@@ -345,5 +377,19 @@ private fun AdaptiveAppShellSystemBarEffect(
     DisposableEffect(effectiveDarkSystemBars) {
         onDarkModeResolved(effectiveDarkSystemBars)
         onDispose {}
+    }
+}
+
+@Composable
+private fun CustomArtworkFeedbackHost(uiSettingsViewModel: UiSettingsViewModel) {
+    val context = LocalContext.current
+    LaunchedEffect(uiSettingsViewModel, context) {
+        uiSettingsViewModel.customArtworkEvents.collect { event ->
+            Toast.makeText(
+                context,
+                context.getString(event.message.toStringRes()),
+                Toast.LENGTH_SHORT,
+            ).show()
+        }
     }
 }

@@ -142,10 +142,25 @@ fun AppleMusicLyricsView(
     val latestIsActive by rememberUpdatedState(isLyricsVisiblyActive)
     val latestShowFloatingActionButtons by rememberUpdatedState(showFloatingActionButtons)
     val latestFloatingControlsAlphaProvider by rememberUpdatedState(floatingControlsAlphaProvider)
+    val floatingButtonsVisibility = remember(track) {
+        LyricsFloatingActionMath.resolveButtonsVisibility(track)
+    }
+    val latestFloatingButtonsVisibility by rememberUpdatedState(floatingButtonsVisibility)
 
     var viewportBoxCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
     var translationButtonCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
     var romanizationButtonCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
+
+    LaunchedEffect(floatingButtonsVisibility.showTranslationButton) {
+        if (!floatingButtonsVisibility.showTranslationButton) {
+            translationButtonCoords = null
+        }
+    }
+    LaunchedEffect(floatingButtonsVisibility.showRomanizationButton) {
+        if (!floatingButtonsVisibility.showRomanizationButton) {
+            romanizationButtonCoords = null
+        }
+    }
 
     // Release cached hardware blur RenderEffects after a 500ms grace delay on close so rapid
     // close/reopen never thrashes while idle memory is reclaimed promptly.
@@ -431,12 +446,22 @@ fun AppleMusicLyricsView(
                         )
                         val isLowerHalf = down.position.y >= size.height / 2f
                         val inJumpPill = jumpPillBounds?.inflate(pillSlopPx)?.contains(down.position) == true
+                        val currentVisibility = latestFloatingButtonsVisibility
                         val inFloatingButtons = latestShowFloatingActionButtons &&
+                            currentVisibility.hasAnyButton &&
                             LyricsFloatingActionMath.isPointInsideFloatingButtons(
                                 point = down.position,
                                 alpha = latestFloatingControlsAlphaProvider(),
-                                translationBounds = resolveBoundsInAnchor(viewportBoxCoords, translationButtonCoords),
-                                romanizationBounds = resolveBoundsInAnchor(viewportBoxCoords, romanizationButtonCoords),
+                                translationBounds = if (currentVisibility.showTranslationButton) {
+                                    resolveBoundsInAnchor(viewportBoxCoords, translationButtonCoords)
+                                } else {
+                                    null
+                                },
+                                romanizationBounds = if (currentVisibility.showRomanizationButton) {
+                                    resolveBoundsInAnchor(viewportBoxCoords, romanizationButtonCoords)
+                                } else {
+                                    null
+                                },
                                 slopPx = floatingButtonSlopPx,
                             )
                         var moved = false
@@ -764,13 +789,11 @@ fun AppleMusicLyricsView(
             }
         }
 
-        if (showFloatingActionButtons) {
+        if (showFloatingActionButtons && floatingButtonsVisibility.hasAnyButton) {
             LyricsFloatingActionBar(
                 showTranslation = showTranslation,
                 showRomanization = showRomanization,
-                hasTranslation = track?.hasTranslation == true,
-                hasRomanization = track?.hasRomanization == true,
-                hasLyricsTrack = track != null && !track.isEmpty,
+                visibility = floatingButtonsVisibility,
                 alphaProvider = floatingControlsAlphaProvider,
                 onToggleTranslation = onToggleTranslation,
                 onToggleRomanization = onToggleRomanization,

@@ -6,13 +6,20 @@ import androidx.lifecycle.viewModelScope
 import com.amplayer.navidrome.core.designsystem.theme.AmThemeMode
 import com.amplayer.navidrome.core.liquidglass.tokens.LiquidGlassTier
 import com.amplayer.navidrome.core.model.ReplayGainMode
+import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.TranscodeProfile
 import com.amplayer.navidrome.core.playback.PlaybackSettings
 import com.amplayer.navidrome.core.playback.PlaybackSettingsRepository
 import com.amplayer.navidrome.data.AppUiPreferencesRepository
 import com.amplayer.navidrome.data.AppUiPrefsSnapshot
+import com.amplayer.navidrome.data.CustomArtworkKey
+import com.amplayer.navidrome.data.CustomArtworkKind
+import com.amplayer.navidrome.data.CustomArtworkManager
+import com.amplayer.navidrome.data.CustomArtworkState
 import com.amplayer.navidrome.data.CustomAvatarManager
 import com.amplayer.navidrome.data.InvalidAvatar
+import com.amplayer.navidrome.data.InvalidCustomArtwork
+import com.amplayer.navidrome.data.InvalidCustomArtworkReason
 import com.amplayer.navidrome.data.CustomFontImportResult
 import com.amplayer.navidrome.data.CustomFontManager
 import com.amplayer.navidrome.data.LibraryCategoryKey
@@ -25,15 +32,19 @@ import kotlinx.collections.immutable.persistentSetOf
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 /**
@@ -50,6 +61,7 @@ class UiSettingsViewModel internal constructor(
     scopeOverride: CoroutineScope?,
     private val fontManager: CustomFontManager? = null,
     private val avatarManager: CustomAvatarManager? = null,
+    private val artworkManager: CustomArtworkManager? = null,
 ) : ViewModel() {
 
     @Inject
@@ -58,17 +70,21 @@ class UiSettingsViewModel internal constructor(
         playbackSettingsRepository: PlaybackSettingsRepository,
         fontManager: CustomFontManager,
         avatarManager: CustomAvatarManager,
+        artworkManager: CustomArtworkManager,
     ) : this(
         uiPreferencesRepository = uiPreferencesRepository,
         playbackSettingsRepository = playbackSettingsRepository,
         scopeOverride = null,
         fontManager = fontManager,
         avatarManager = avatarManager,
+        artworkManager = artworkManager,
     )
 
     private val scope: CoroutineScope = scopeOverride ?: viewModelScope
     private val avatarOperations = CustomAvatarOperations(scope)
     internal val customAvatarOperation = avatarOperations.state
+    private val artworkOperations = CustomArtworkOperations(scope)
+    internal val customArtworkEvents: Flow<CustomArtworkFeedbackEvent> = artworkOperations.events
     private val fontOperations = CustomFontOperations(scope)
     internal val customFontOperation = fontOperations.state
 
@@ -104,6 +120,11 @@ class UiSettingsViewModel internal constructor(
         .map { it.customAvatarPath }
         .distinctUntilChanged()
         .stateIn(scope, SharingStarted.WhileSubscribed(5_000L), null)
+
+    val customArtworkState: StateFlow<CustomArtworkState> = uiPrefs
+        .map { it.customArtworkState }
+        .distinctUntilChanged()
+        .stateIn(scope, SharingStarted.WhileSubscribed(5_000L), CustomArtworkState())
 
     val customFontPath: StateFlow<String?> = uiPrefs
         .map { it.customFontPath }
@@ -183,6 +204,46 @@ class UiSettingsViewModel internal constructor(
     fun clearCustomAvatar() = avatarOperations.run(AvatarOperation.RESET) {
         checkNotNull(avatarManager).clearAvatar()
     }
+
+    fun importPlaylistCover(serverId: ServerId, playlistId: String, uri: Uri) =
+        artworkOperations.run(
+            kind = CustomArtworkKind.PLAYLIST_COVER,
+            serverId = serverId,
+            entityId = playlistId,
+            operation = CustomArtworkOperationType.IMPORT,
+        ) {
+            checkNotNull(artworkManager).importPlaylistCover(serverId, playlistId, uri)
+        }
+
+    fun resetPlaylistCover(serverId: ServerId, playlistId: String) =
+        artworkOperations.run(
+            kind = CustomArtworkKind.PLAYLIST_COVER,
+            serverId = serverId,
+            entityId = playlistId,
+            operation = CustomArtworkOperationType.RESET,
+        ) {
+            checkNotNull(artworkManager).clearPlaylistCover(serverId, playlistId)
+        }
+
+    fun importArtistImage(serverId: ServerId, artistId: String, uri: Uri) =
+        artworkOperations.run(
+            kind = CustomArtworkKind.ARTIST_IMAGE,
+            serverId = serverId,
+            entityId = artistId,
+            operation = CustomArtworkOperationType.IMPORT,
+        ) {
+            checkNotNull(artworkManager).importArtistImage(serverId, artistId, uri)
+        }
+
+    fun resetArtistImage(serverId: ServerId, artistId: String) =
+        artworkOperations.run(
+            kind = CustomArtworkKind.ARTIST_IMAGE,
+            serverId = serverId,
+            entityId = artistId,
+            operation = CustomArtworkOperationType.RESET,
+        ) {
+            checkNotNull(artworkManager).clearArtistImage(serverId, artistId)
+        }
 
     fun importCustomFont(uri: Uri) {
         fontOperations.importFont {
@@ -348,6 +409,123 @@ internal class CustomFontOperations(private val scope: CoroutineScope) {
                 )
             } finally {
                 mutableState.value = CustomFontOperationState(feedback = feedback)
+            }
+        }
+    }
+}
+
+internal enum class CustomArtworkOperationType { IMPORT, RESET }
+
+internal enum class CustomArtworkFeedbackMessage {
+    PLAYLIST_COVER_APPLIED,
+    PLAYLIST_COVER_RESET,
+    ARTIST_PHOTO_APPLIED,
+    ARTIST_PHOTO_RESET,
+    ERROR_UNSUPPORTED_URI,
+    ERROR_UNREADABLE,
+    ERROR_EMPTY,
+    ERROR_TOO_LARGE,
+    ERROR_INVALID_DIMENSIONS,
+    ERROR_DECODE_FAILED,
+    ERROR_NO_PERMISSION,
+    ERROR_PLAYLIST_IMPORT_FAILED,
+    ERROR_PLAYLIST_RESET_FAILED,
+    ERROR_ARTIST_IMPORT_FAILED,
+    ERROR_ARTIST_RESET_FAILED,
+}
+
+internal data class CustomArtworkFeedbackEvent(
+    val message: CustomArtworkFeedbackMessage,
+    val isError: Boolean = false,
+)
+
+internal class CustomArtworkOperations(private val scope: CoroutineScope) {
+    private val inFlight = MutableStateFlow<Set<String>>(emptySet())
+    private val feedback = Channel<CustomArtworkFeedbackEvent>(Channel.BUFFERED)
+    val busyTargets: StateFlow<Set<String>> = inFlight.asStateFlow()
+    val events: Flow<CustomArtworkFeedbackEvent> = feedback.receiveAsFlow()
+
+    fun run(
+        kind: CustomArtworkKind,
+        serverId: ServerId,
+        entityId: String,
+        operation: CustomArtworkOperationType,
+        action: suspend () -> Unit,
+    ) {
+        if (entityId.isBlank()) return
+        val targetKey = "${kind.name}:${CustomArtworkKey.encode(serverId, entityId)}"
+        var claimed = false
+        inFlight.update { current ->
+            if (targetKey in current) {
+                current
+            } else {
+                claimed = true
+                current + targetKey
+            }
+        }
+        if (!claimed) return
+
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            try {
+                currentCoroutineContext().ensureActive()
+                action()
+                feedback.trySend(
+                    CustomArtworkFeedbackEvent(
+                        message = successMessage(kind, operation),
+                        isError = false,
+                    ),
+                )
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (e: Exception) {
+                feedback.trySend(
+                    CustomArtworkFeedbackEvent(
+                        message = errorMessage(kind, operation, e),
+                        isError = true,
+                    ),
+                )
+            } finally {
+                inFlight.update { it - targetKey }
+            }
+        }
+    }
+
+    private fun successMessage(
+        kind: CustomArtworkKind,
+        operation: CustomArtworkOperationType,
+    ): CustomArtworkFeedbackMessage = when (kind) {
+        CustomArtworkKind.PLAYLIST_COVER -> when (operation) {
+            CustomArtworkOperationType.IMPORT -> CustomArtworkFeedbackMessage.PLAYLIST_COVER_APPLIED
+            CustomArtworkOperationType.RESET -> CustomArtworkFeedbackMessage.PLAYLIST_COVER_RESET
+        }
+        CustomArtworkKind.ARTIST_IMAGE -> when (operation) {
+            CustomArtworkOperationType.IMPORT -> CustomArtworkFeedbackMessage.ARTIST_PHOTO_APPLIED
+            CustomArtworkOperationType.RESET -> CustomArtworkFeedbackMessage.ARTIST_PHOTO_RESET
+        }
+    }
+
+    private fun errorMessage(
+        kind: CustomArtworkKind,
+        operation: CustomArtworkOperationType,
+        error: Exception,
+    ): CustomArtworkFeedbackMessage = when (error) {
+        is InvalidCustomArtwork -> when (error.reason) {
+            InvalidCustomArtworkReason.UNSUPPORTED_URI -> CustomArtworkFeedbackMessage.ERROR_UNSUPPORTED_URI
+            InvalidCustomArtworkReason.UNREADABLE -> CustomArtworkFeedbackMessage.ERROR_UNREADABLE
+            InvalidCustomArtworkReason.EMPTY -> CustomArtworkFeedbackMessage.ERROR_EMPTY
+            InvalidCustomArtworkReason.TOO_LARGE -> CustomArtworkFeedbackMessage.ERROR_TOO_LARGE
+            InvalidCustomArtworkReason.INVALID_DIMENSIONS -> CustomArtworkFeedbackMessage.ERROR_INVALID_DIMENSIONS
+            InvalidCustomArtworkReason.DECODE_FAILED -> CustomArtworkFeedbackMessage.ERROR_DECODE_FAILED
+        }
+        is SecurityException -> CustomArtworkFeedbackMessage.ERROR_NO_PERMISSION
+        else -> when (kind) {
+            CustomArtworkKind.PLAYLIST_COVER -> when (operation) {
+                CustomArtworkOperationType.IMPORT -> CustomArtworkFeedbackMessage.ERROR_PLAYLIST_IMPORT_FAILED
+                CustomArtworkOperationType.RESET -> CustomArtworkFeedbackMessage.ERROR_PLAYLIST_RESET_FAILED
+            }
+            CustomArtworkKind.ARTIST_IMAGE -> when (operation) {
+                CustomArtworkOperationType.IMPORT -> CustomArtworkFeedbackMessage.ERROR_ARTIST_IMPORT_FAILED
+                CustomArtworkOperationType.RESET -> CustomArtworkFeedbackMessage.ERROR_ARTIST_RESET_FAILED
             }
         }
     }

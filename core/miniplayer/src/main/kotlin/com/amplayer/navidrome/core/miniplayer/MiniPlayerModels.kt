@@ -5,6 +5,11 @@ import androidx.compose.runtime.ProvidableCompositionLocal
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.PlatformTextStyle
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.LineHeightStyle
+import androidx.compose.ui.unit.sp
 import com.amplayer.navidrome.core.designsystem.cover.SubsonicCoverRequest
 import com.amplayer.navidrome.core.designsystem.motion.AmJellyDeformation
 
@@ -42,16 +47,40 @@ object MiniPlayerChromeSpec {
     /** Gap between cover artwork and title/artist column in collapsed inline mode (`8.5dp`). */
     const val COMPACT_ARTWORK_TEXT_GAP_DP: Float = 8.5f
 
-    /** Vertical spacing between title and artist lines (`1dp`). */
-    const val TITLE_ARTIST_GAP_DP: Float = 1f
+    /** Vertical spacing between title and artist lines (`0.5dp`) for tight optical grouping. */
+    const val TITLE_ARTIST_GAP_DP: Float = 0.5f
 
-    /** Title font size (`13sp`) and line height (`15sp`). */
+    /** Title font size (`13sp`) and tight single-line height (`15.5sp`). */
     const val TITLE_FONT_SIZE_SP: Float = 13f
-    const val TITLE_LINE_HEIGHT_SP: Float = 15f
+    const val TITLE_LINE_HEIGHT_SP: Float = 15.5f
 
-    /** Artist font size (`11.5sp`) and line height (`13.5sp`). */
+    /** Artist font size (`11.5sp`) and tight single-line height (`14sp`). */
     const val ARTIST_FONT_SIZE_SP: Float = 11.5f
-    const val ARTIST_LINE_HEIGHT_SP: Float = 13.5f
+    const val ARTIST_LINE_HEIGHT_SP: Float = 14f
+
+    /**
+     * Bounded effective font-scale range inside the fixed `44dp` MiniPlayer capsule so system
+     * font-size scaling stays legible without overflowing the capsule or pushing the artist line
+     * into the bottom border.
+     */
+    const val MIN_TEXT_FONT_SCALE: Float = 0.85f
+    const val MAX_TEXT_FONT_SCALE: Float = 1.15f
+
+    /**
+     * Alignment top-ratio (`0.25f`) paired with [LineHeightStyle.Mode.Tight] and
+     * [LineHeightStyle.Trim.Both]. When CJK fallback font metrics exceed the target `lineHeight`,
+     * trimming `75%` from the tall CJK ascent headroom and `25%` from descent centers CJK glyphs
+     * cleanly while keeping `>= 0.226em` descent so Latin descenders (`g/y/p/q/j`) never clip.
+     */
+    const val LINE_HEIGHT_TOP_RATIO: Float = 0.25f
+
+    val TextPlatformStyle: PlatformTextStyle = PlatformTextStyle(includeFontPadding = false)
+
+    val TextLineHeightStyle: LineHeightStyle = LineHeightStyle(
+        alignment = LineHeightStyle.Alignment(topRatio = LINE_HEIGHT_TOP_RATIO),
+        trim = LineHeightStyle.Trim.Both,
+        mode = LineHeightStyle.Mode.Tight,
+    )
 
     /** Fading marquee edge width in expanded (`10dp`) and collapsed inline (`12dp`) modes. */
     const val EXPANDED_EDGE_FADE_DP: Float = 10f
@@ -73,6 +102,56 @@ object MiniPlayerChromeSpec {
 
     fun edgeFadeWidthDp(compactMode: Boolean): Float =
         if (compactMode) COMPACT_EDGE_FADE_DP else EXPANDED_EDGE_FADE_DP
+
+    /**
+     * Clamps [systemFontScale] to [[MIN_TEXT_FONT_SCALE], [MAX_TEXT_FONT_SCALE]] inside the fixed
+     * `44dp` capsule, falling back to `1f` for non-finite inputs.
+     */
+    fun resolveTextFontScale(systemFontScale: Float): Float {
+        if (!systemFontScale.isFinite() || systemFontScale <= 0f) return 1f
+        return systemFontScale.coerceIn(MIN_TEXT_FONT_SCALE, MAX_TEXT_FONT_SCALE)
+    }
+
+    /**
+     * Resolves the MiniPlayer title [TextStyle] from [baseStyle], preserving active custom fonts
+     * and letter spacing while enforcing tight single-line metrics across CJK and Latin scripts.
+     */
+    fun resolveTitleTextStyle(baseStyle: TextStyle): TextStyle = baseStyle.copy(
+        fontWeight = FontWeight.SemiBold,
+        fontSize = TITLE_FONT_SIZE_SP.sp,
+        lineHeight = TITLE_LINE_HEIGHT_SP.sp,
+        platformStyle = TextPlatformStyle,
+        lineHeightStyle = TextLineHeightStyle,
+    )
+
+    /**
+     * Resolves the MiniPlayer artist [TextStyle] from [baseStyle], preserving active custom fonts
+     * and letter spacing while enforcing tight single-line metrics across CJK and Latin scripts.
+     */
+    fun resolveArtistTextStyle(baseStyle: TextStyle): TextStyle = baseStyle.copy(
+        fontWeight = FontWeight.Normal,
+        fontSize = ARTIST_FONT_SIZE_SP.sp,
+        lineHeight = ARTIST_LINE_HEIGHT_SP.sp,
+        platformStyle = TextPlatformStyle,
+        lineHeightStyle = TextLineHeightStyle,
+    )
+
+    /**
+     * Computes the nominal vertical height (dp) of the MiniPlayer title/artist stack at
+     * [systemFontScale] after applying the fixed-capsule font-scale bounds.
+     */
+    fun computeNominalTextStackHeightDp(
+        systemFontScale: Float,
+        showArtist: Boolean,
+    ): Float {
+        val scale = resolveTextFontScale(systemFontScale)
+        val titleHeight = TITLE_LINE_HEIGHT_SP * scale
+        return if (showArtist) {
+            titleHeight + TITLE_ARTIST_GAP_DP + ARTIST_LINE_HEIGHT_SP * scale
+        } else {
+            titleHeight
+        }
+    }
 
     /** Both expanded and collapsed MiniPlayer render artist text whenever non-blank. */
     fun shouldShowArtist(artist: String, compactMode: Boolean): Boolean {

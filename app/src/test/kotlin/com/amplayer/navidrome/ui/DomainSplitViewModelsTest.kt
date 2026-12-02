@@ -36,6 +36,7 @@ import com.amplayer.navidrome.core.playback.dsp.EqPreset
 import com.amplayer.navidrome.core.playback.dsp.EqualizerState
 import com.amplayer.navidrome.core.playback.timer.SleepTimerMode
 import com.amplayer.navidrome.core.playback.timer.SleepTimerState
+import com.amplayer.navidrome.core.subsonic.SelfSignedCertException
 import com.amplayer.navidrome.core.subsonic.ServerDraft
 import com.amplayer.navidrome.core.subsonic.ServerRepository
 import com.amplayer.navidrome.core.subsonic.SubsonicApiClient
@@ -613,22 +614,103 @@ class DomainSplitViewModelsTest {
         }
     }
 
+    @Test
+    fun `testing existing credentials with TOFU retries the test without saving or switching`() = runBlocking {
+        val vmScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val fingerprint = List(32) { "AA" }.joinToString(":")
+            val testedDrafts = mutableListOf<ServerDraft>()
+            val repository = FakeServerRepository(initialServers = listOf(srvA, srvB), onTestRemote = { draft ->
+                testedDrafts += draft
+                if (draft.pinnedCertSha256 == fingerprint) {
+                    Result.success(Unit)
+                } else {
+                    Result.failure(SelfSignedCertException(fingerprint, "Test server", "Test CA", IllegalStateException()))
+                }
+            })
+            val viewModel = ServerSessionViewModel(
+                serverRepository = repository,
+                libraryRepository = FakeLibraryRepository(),
+                localFolderLibraryManager = FakeLocalFolderBridge(),
+                sessionCoordinator = ServerSessionCoordinator({}, {}, { null }, {}),
+                scopeOverride = vmScope,
+            )
+            withTimeout(3_000) { viewModel.servers.first { it.size == 2 } }
+            val draft = ServerDraft(
+                id = srvB.id,
+                name = srvB.name,
+                primaryUrl = srvB.primaryUrl,
+                username = srvB.username,
+                secret = "",
+                fallbackUrls = listOf("https://first.example.com", "https://second.example.com"),
+            )
+            viewModel.testServerDraft(draft)
+            val pending = withTimeout(3_000) { viewModel.formState.first { it.pendingTofuCert != null } }
+            assertEquals(true, pending.pendingTofuCert?.testOnly)
+            viewModel.confirmPendingTofuCert { error("A connection test must not save") }
+            withTimeout(3_000) { viewModel.formState.first { it.connectionTestPassed } }
+
+            assertEquals(listOf(draft, draft.copy(pinnedCertSha256 = fingerprint)), testedDrafts)
+            assertEquals(0, repository.remoteSaveCalls.get())
+            assertEquals(srvA.id, repository.activeServer.first()?.id)
+        } finally {
+            vmScope.cancel()
+        }
+    }
+
+    @Test
+    fun `sign out deletes the originally named server only after confirmation`() = runBlocking {
+        val vmScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val repository = FakeServerRepository(listOf(srvA, srvB))
+            val viewModel = ServerSessionViewModel(
+                serverRepository = repository,
+                libraryRepository = FakeLibraryRepository(),
+                localFolderLibraryManager = FakeLocalFolderBridge(),
+                sessionCoordinator = ServerSessionCoordinator({}, {}, { null }, {}),
+                scopeOverride = vmScope,
+            )
+            withTimeout(3_000) { viewModel.servers.first { it.size == 2 }; viewModel.activeServer.first { it != null } }
+            viewModel.signOutActiveServer()
+            val cancelled = checkNotNull(viewModel.pendingRemoval.value)
+            viewModel.dismissPendingRemoval()
+            viewModel.confirmPendingRemoval(cancelled)
+            assertEquals(listOf(srvA.id, srvB.id), repository.servers.first().map { it.id })
+
+            viewModel.signOutActiveServer()
+            val confirmed = checkNotNull(viewModel.pendingRemoval.value)
+            assertEquals(srvA.name, confirmed.name)
+            repository.setActiveServer(srvB.id)
+            viewModel.confirmPendingRemoval(confirmed)
+            val remaining = withTimeout(3_000) { viewModel.servers.first { it.size == 1 } }
+            assertEquals(srvB.id, remaining.single().id)
+        } finally {
+            vmScope.cancel()
+        }
+    }
+
     // ---- Lightweight test doubles ----
 
     private class FakeServerRepository(
         initialServers: List<ServerConfig>,
         customActiveFlow: Flow<ServerConfig?>? = null,
         private val onSaveLocal: () -> Unit = {},
+        private val onTestRemote: (ServerDraft) -> Result<Unit> = { Result.failure(UnsupportedOperationException()) },
     ) : ServerRepository {
         private val serversFlow = MutableStateFlow(initialServers.toImmutableList())
         private val activeFlow = MutableStateFlow(initialServers.firstOrNull { it.isActive })
         val disconnectCalls = AtomicInteger(0)
+        val remoteSaveCalls = AtomicInteger(0)
 
         override val servers: Flow<ImmutableList<ServerConfig>> = serversFlow
         override val activeServer: Flow<ServerConfig?> = customActiveFlow ?: activeFlow
 
-        override suspend fun testAndSaveServer(draft: ServerDraft): Result<ServerConfig> =
-            Result.failure(UnsupportedOperationException())
+        override suspend fun testServerConnection(draft: ServerDraft): Result<Unit> = onTestRemote(draft)
+
+        override suspend fun testAndSaveServer(draft: ServerDraft): Result<ServerConfig> {
+            remoteSaveCalls.incrementAndGet()
+            return Result.failure(UnsupportedOperationException())
+        }
 
         override suspend fun saveLocalFolderServer(
             name: String,

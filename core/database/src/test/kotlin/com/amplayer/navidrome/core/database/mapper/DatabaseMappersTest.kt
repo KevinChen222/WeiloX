@@ -53,6 +53,7 @@ class DatabaseMappersTest {
             isCompilation = false,
             discTitles = persistentMapOf(1 to "Side A", 2 to "Bonus Disc"),
             musicFolderId = "folder-1",
+            copyright = "℗ 2013 Daft Life Ltd. under exclusive license to Columbia Records",
         )
 
         val foreignRef = AlbumArtistCrossRef(

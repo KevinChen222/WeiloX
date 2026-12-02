@@ -74,6 +74,7 @@ object LocalCueExpander {
                         albumArtist = albumArtist,
                         genre = cue.sheet.genre ?: source.genre,
                         year = cue.sheet.year ?: source.year,
+                        copyright = cue.sheet.copyright ?: source.copyright,
                         trackNumber = track.number,
                         discNumber = first.discNumber,
                         durationMs = end?.minus(start) ?: 0L,

@@ -29,6 +29,7 @@ import kotlinx.collections.immutable.toImmutableMap
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
@@ -70,6 +71,7 @@ private data class PersistedServerRecord(
     val musicFolderId: String? = null,
     val capabilities: PersistedCapabilitiesRecord = PersistedCapabilitiesRecord(),
     val kind: String = ServerKind.SUBSONIC.name,
+    val fallbackUrls: List<String>? = null,
 )
 
 internal class DataStoreServerRepository(
@@ -107,112 +109,120 @@ internal class DataStoreServerRepository(
     override val servers: Flow<ImmutableList<ServerConfig>> = dataStore.data.map { prefs ->
         val configs = decodeServers(prefs[SERVERS_KEY])
         val remote = configs.filterNot { it.isLocalFolder }
-        remote.forEach { sharedOkHttpClient?.shareSubsonicRouteBudget(it.primaryUrl, it.fallbackUrl) }
+        remote.forEach { sharedOkHttpClient?.shareSubsonicRouteBudget(it.primaryUrl, it.fallbackUrls) }
         certificateRegistry.syncServers(remote)
         configs
     }
 
     override val activeServer: Flow<ServerConfig?> = servers.map { list ->
         list.firstOrNull { it.isActive } ?: list.firstOrNull()
-    }
+    }.distinctUntilChanged()
+
+    override suspend fun testServerConnection(draft: ServerDraft): Result<Unit> =
+        testServerDraft(draft, save = false).map { Unit }
 
     override suspend fun testAndSaveServer(draft: ServerDraft): Result<ServerConfig> =
-        withContext(Dispatchers.IO) {
+        testServerDraft(draft, save = true)
+
+    private suspend fun testServerDraft(draft: ServerDraft, save: Boolean): Result<ServerConfig> = withContext(Dispatchers.IO) {
         try {
             val trimmedName = draft.name.trim()
             val trimmedUsername = draft.username.trim()
             require(trimmedName.isNotBlank()) { "Server name must not be blank" }
             require(trimmedUsername.isNotBlank()) { "Username must not be blank" }
 
-            val normalizedPrimary = SubsonicUrlNormalizer.normalizeBaseUrl(
-                rawUrl = draft.primaryUrl,
-                allowInsecureHttp = draft.allowInsecureHttp,
-            )
-            val normalizedFallback = draft.fallbackUrl
-                ?.trim()
-                ?.takeIf { it.isNotEmpty() }
-                ?.let { rawFallback ->
-                    SubsonicUrlNormalizer.normalizeBaseUrl(
-                        rawUrl = rawFallback,
-                        allowInsecureHttp = draft.allowInsecureHttp,
-                    )
-                }
+            val normalizedPrimary = SubsonicUrlNormalizer.normalizeBaseUrl(draft.primaryUrl, draft.allowInsecureHttp)
+            val normalizedFallbacks = draft.fallbackUrls.map {
+                SubsonicUrlNormalizer.normalizeBaseUrl(it, draft.allowInsecureHttp)
+            }.toImmutableList()
+            val urlsToPin = listOf(normalizedPrimary) + normalizedFallbacks
+            require(urlsToPin.distinct().size == urlsToPin.size) { "Server URLs must be distinct" }
 
-            val resolvedSecret = draft.secret.takeIf { it.isNotBlank() }
-                ?: draft.id?.let { getDecryptedSecret(it) }
-                ?: throw IllegalArgumentException("Server password or API key must not be blank")
+            val serverId = draft.id ?: ServerId(UUID.randomUUID().toString())
+            val secretKey = credentialKey(serverId)
+            val replacementSecret = draft.secret.takeIf { it.isNotBlank() }
+            val editSnapshot = if (draft.id != null) dataStore.data.first() else null
+            val existingEncrypted = editSnapshot?.get(secretKey)
+            editSnapshot?.let { prefs ->
+                val existing = requireNotNull(decodeServers(prefs[SERVERS_KEY]).firstOrNull { it.id == serverId }) {
+                    "Server to edit no longer exists"
+                }
+                require(!existing.isLocalFolder) { "Local folders cannot be edited as remote servers" }
+                require(replacementSecret != null || existing.authMode == draft.authMode) {
+                    "Changing the authentication mode requires a new credential"
+                }
+            }
+            val resolvedSecret = replacementSecret ?: existingEncrypted?.let(credentialCipher::decrypt)
+            require(!resolvedSecret.isNullOrBlank()) { "Server password or API key must not be blank" }
 
             val formattedPin = draft.pinnedCertSha256
                 ?.trim()
                 ?.takeIf { it.isNotEmpty() }
                 ?.let { CertificateFingerprint.formatColonHex(it) }
 
-            sharedOkHttpClient?.shareSubsonicRouteBudget(normalizedPrimary, normalizedFallback)
-            val urlsToPin = listOfNotNull(normalizedPrimary, normalizedFallback)
-            val serverId = draft.id ?: ServerId(UUID.randomUUID().toString())
-
+            val probeConfig = ServerConfig(
+                id = serverId,
+                name = trimmedName,
+                primaryUrl = normalizedPrimary,
+                fallbackUrl = normalizedFallbacks.firstOrNull(),
+                fallbackUrls = normalizedFallbacks,
+                username = trimmedUsername,
+                authMode = draft.authMode,
+                allowInsecureHttp = draft.allowInsecureHttp,
+                pinnedCertSha256 = formattedPin,
+            )
             val mergedCapabilities = certificateRegistry.withTemporaryPin(
                 urls = urlsToPin,
                 pinnedCertSha256 = formattedPin,
             ) {
                 val probedExtensions = httpExecutor.probeOpenSubsonicExtensions(
                     baseUrl = normalizedPrimary,
-                    fallbackUrl = normalizedFallback,
+                    fallbackUrls = normalizedFallbacks,
                     allowInsecureHttp = draft.allowInsecureHttp,
-                    pinnedCertSha256 = formattedPin,
-                    serverId = null,
                     gracefulOnLegacyServer = true,
-                )
-                val probeConfig = ServerConfig(
-                    id = serverId,
-                    name = trimmedName,
-                    primaryUrl = normalizedPrimary,
-                    fallbackUrl = normalizedFallback,
-                    username = trimmedUsername,
-                    authMode = draft.authMode,
-                    isActive = true,
-                    allowInsecureHttp = draft.allowInsecureHttp,
-                    pinnedCertSha256 = formattedPin,
-                    capabilities = probedExtensions,
+                    useTemporaryPin = false,
                 )
                 val pingResult = httpExecutor.ping(
-                    server = probeConfig,
+                    server = probeConfig.copy(capabilities = probedExtensions),
                     secret = resolvedSecret,
-                    useTemporaryPin = false,
                     syncServerPin = false,
+                    routeServerId = if (save && draft.id == null) serverId else null,
                 )
                 SubsonicMappers.mergeCapabilitiesWithPing(probedExtensions, pingResult)
             }
 
-            val encryptedSecret = credentialCipher.encrypt(resolvedSecret)
+            if (!save) return@withContext Result.success(probeConfig.copy(capabilities = mergedCapabilities))
+
+            val encryptedReplacement = replacementSecret?.let(credentialCipher::encrypt)
             lateinit var savedConfig: ServerConfig
 
             dataStore.edit { prefs ->
                 val existingList = decodeServers(prefs[SERVERS_KEY])
-                val existingServer = existingList.firstOrNull { it.id == serverId }
-
-                savedConfig = ServerConfig(
-                    id = serverId,
-                    name = trimmedName,
-                    primaryUrl = normalizedPrimary,
-                    fallbackUrl = normalizedFallback,
-                    username = trimmedUsername,
-                    authMode = draft.authMode,
-                    isActive = true,
-                    allowInsecureHttp = draft.allowInsecureHttp,
-                    pinnedCertSha256 = formattedPin,
-                    musicFolderId = existingServer?.musicFolderId,
+                val existing = existingList.firstOrNull { it.id == serverId }
+                if (draft.id != null) {
+                    check(existing != null && !existing.isLocalFolder) { "Server to edit no longer exists" }
+                    if (encryptedReplacement == null) {
+                        check(prefs[secretKey] == existingEncrypted && existing.authMode == draft.authMode) {
+                            "Saved credential changed during the connection test"
+                        }
+                    }
+                }
+                savedConfig = probeConfig.copy(
+                    isActive = existing?.isActive ?: true,
+                    musicFolderId = existing?.musicFolderId,
                     capabilities = mergedCapabilities,
                 )
-
-                val updatedList = existingList
-                    .filterNot { it.id == serverId }
-                    .map { it.copy(isActive = false) } + savedConfig
+                val updatedList = if (existing == null) {
+                    existingList.map { it.copy(isActive = false) } + savedConfig
+                } else {
+                    existingList.map { if (it.id == serverId) savedConfig else it }
+                }
 
                 prefs[SERVERS_KEY] = encodeServers(updatedList)
-                prefs[credentialKey(serverId)] = encryptedSecret
+                encryptedReplacement?.let { prefs[secretKey] = it }
             }
 
+            if (draft.id != null) endpointResolver.invalidate(savedConfig.id)
             certificateRegistry.updateServer(savedConfig)
             probedServerIds.add(savedConfig.id)
             Result.success(savedConfig)
@@ -403,6 +413,7 @@ internal class DataStoreServerRepository(
         name = name,
         primaryUrl = primaryUrl,
         fallbackUrl = fallbackUrl,
+        fallbackUrls = (fallbackUrls ?: listOfNotNull(fallbackUrl)).toImmutableList(),
         username = username,
         authMode = runCatching { AuthMode.valueOf(authMode) }.getOrDefault(AuthMode.SUBSONIC_TOKEN_SALT),
         isActive = isActive,
@@ -430,6 +441,7 @@ internal class DataStoreServerRepository(
         name = name,
         primaryUrl = primaryUrl,
         fallbackUrl = fallbackUrl,
+        fallbackUrls = fallbackUrls,
         username = username,
         authMode = authMode.name,
         isActive = isActive,

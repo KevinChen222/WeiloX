@@ -48,6 +48,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.amplayer.navidrome.R
 import com.amplayer.navidrome.core.contextmenu.AmContextMenuState
 import com.amplayer.navidrome.core.contextmenu.LocalAmContextMenuState
 import com.amplayer.navidrome.core.designsystem.components.AmDockSearchConfig
@@ -84,11 +85,12 @@ import com.amplayer.navidrome.widget.AmGlanceWidget
 internal fun MiniPlayerSnapshot.toMiniPlayerUiData(): MiniPlayerUiData = MiniPlayerUiData(
     title = title,
     artist = displayArtist,
-    coverRequest = coverArtId?.let {
+    coverRequest = coverArtId?.takeUnless(String::isBlank)?.let {
         SubsonicCoverRequest(
             serverId = serverId,
             coverArtId = it,
             tier = CoverArtTier.THUMBNAIL_240,
+            album = coverAlbum,
         )
     },
     isPlaying = isPlaying,
@@ -455,7 +457,10 @@ internal fun AppShellModalOverlayHost(
         }
     }
 
-    if (navState.renderedModalOverlay == AppShellModalOverlay.NONE) return
+    if (navState.renderedModalOverlay == AppShellModalOverlay.NONE) {
+        ServerRemovalOverlayHost(serverSessionViewModel, navState)
+        return
+    }
 
     Box(
         modifier = Modifier
@@ -550,6 +555,38 @@ internal fun AppShellModalOverlayHost(
             }
         }
     }
+    ServerRemovalOverlayHost(serverSessionViewModel, navState)
+}
+
+@Composable
+private fun ServerRemovalOverlayHost(
+    serverSessionViewModel: ServerSessionViewModel,
+    navState: AppShellNavigationState,
+) {
+    val pending by serverSessionViewModel.pendingRemoval.collectAsStateWithLifecycle()
+    val confirmation = pending?.let { request ->
+        if (request.folderUri == null) {
+            ServerConfirmation.deleteLibrary(request.name)
+        } else {
+            ServerConfirmation(
+                R.string.server_settings_delete_folder_title,
+                R.string.server_settings_delete_folder_body,
+                request.name,
+            )
+        }
+    }
+    ServerConfirmationHost(
+        confirmation = confirmation,
+        onDismiss = serverSessionViewModel::dismissPendingRemoval,
+        onConfirm = {
+            pending?.let { request ->
+                serverSessionViewModel.confirmPendingRemoval(request)
+                if (request.folderUri == null && navState.modalOverlay == AppShellModalOverlay.SETTINGS) {
+                    navState.closeModal()
+                }
+            }
+        },
+    ) {}
 }
 
 @Composable
@@ -620,10 +657,7 @@ private fun SettingsModalHost(
         onRescanActiveLocalFolder = libraryBrowseViewModel::rescanActiveLocalFolder,
         onOpenServerManager = { navState.openServersFrom(AppShellModalOverlay.SETTINGS) },
         onOpenLicenses = { navState.openModal(AppShellModalOverlay.LICENSES, forward = true) },
-        onSignOut = {
-            navState.closeModal()
-            serverSessionViewModel.signOutActiveServer()
-        },
+        onSignOut = serverSessionViewModel::signOutActiveServer,
         listState = listState,
     )
 }
@@ -677,6 +711,12 @@ private fun ServersModalHost(
     val servers by serverSessionViewModel.servers.collectAsStateWithLifecycle()
     val activeServerId by serverSessionViewModel.activeServerId.collectAsStateWithLifecycle()
     val formState by serverSessionViewModel.formState.collectAsStateWithLifecycle()
+    val onSaved: (ServerId?) -> Unit = { editedId ->
+        if (editedId != null && editedId == activeServerId) {
+            libraryBrowseViewModel.refreshActiveLibrary()
+        }
+        navState.closeModal()
+    }
 
     ServerManagementScreen(
         servers = servers,
@@ -688,17 +728,17 @@ private fun ServersModalHost(
                 forward = false,
             )
         },
-        onSubmitDraft = { draft ->
-            serverSessionViewModel.submitServerDraft(draft) {
-                navState.closeModal()
-            }
+        onSubmitDraft = { draft, musicFolder ->
+            serverSessionViewModel.submitServerDraft(draft, musicFolder) { onSaved(draft.id) }
         },
         onConfirmTofuCert = {
-            serverSessionViewModel.confirmPendingTofuCert {
-                navState.closeModal()
-            }
+            val editedId = formState.pendingTofuCert?.draft?.id
+            serverSessionViewModel.confirmPendingTofuCert { onSaved(editedId) }
         },
         onDismissTofuCert = serverSessionViewModel::dismissPendingTofuCert,
+        onTestDraft = serverSessionViewModel::testServerDraft,
+        onClearForm = serverSessionViewModel::clearServerForm,
+        onLoadMusicFolders = serverSessionViewModel::loadServerMusicFolders,
         onSelectServer = { serverId ->
             serverSessionViewModel.selectServer(serverId)
             navState.closeModal()
@@ -774,8 +814,8 @@ internal fun AppShellPlayerOverlayHost(
         sheetState = playerSheetState,
         enabled = activeServerId != null && miniSnapshot != null,
         sharedCoverRequest = miniSnapshot?.let { snap ->
-            snap.coverArtId?.let { coverId ->
-                SubsonicCoverRequest(snap.serverId, coverId, CoverArtTier.DETAIL_640)
+            snap.coverArtId?.takeUnless(String::isBlank)?.let { coverId ->
+                SubsonicCoverRequest(snap.serverId, coverId, CoverArtTier.DETAIL_640, snap.coverAlbum)
             }
         },
         sharedCoverTitle = miniSnapshot?.title,
@@ -977,10 +1017,13 @@ internal fun AppShellGlobalDialogsHost(
         MultiArtistPickerDialog(
             artists = artistPickerTargets,
             onSelectArtist = { ref ->
-                albumZoomController?.dismissImmediately()
-                libraryBrowseViewModel.openArtistByRef(activeServerId, ref)
-                navState.pushRoute(
-                    BrowseRoute.ArtistDetail(activeServerId, ref.id, ref.name),
+                navigateToArtistPreservingZoom(
+                    serverId = activeServerId,
+                    ref = ref,
+                    navState = navState,
+                    albumZoomController = albumZoomController,
+                    onEnsureAlbumPrepared = libraryBrowseViewModel::ensureAlbumPrepared,
+                    onOpenArtistByRef = libraryBrowseViewModel::openArtistByRef,
                     onSyncRoute = syncRoute,
                 )
             },

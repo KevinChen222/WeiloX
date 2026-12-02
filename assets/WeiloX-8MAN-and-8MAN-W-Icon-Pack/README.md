@@ -1,7 +1,7 @@
-# WeiloX 图标包 · 8MAN + 8MAN-W
+# WeiloX 图标包 · 8MAN + 8MAN-W（81%）
 
 - **8MAN（默认）**：上一版的耳机和波形。SVG、导出 PNG 和 Android 资源不变。
-- **8MAN-W（备用）**：按原图重新拟合四块折纸切面的直线、尖角与接缝，保留原色与构图。白底 SVG 和透明底 SVG 都是路径，不含位图。
+- **8MAN-W（备用）**：相对上版，从原中心等比将主体宽高缩至 **81%**（缩小 19%）。原色、四块切面、白底、透明区域和图标画布尺寸不变。白底 SVG 和透明底 SVG 都是路径，不含位图。
 - 原来的红底白 W 和黑白像素 W 不在这个包里。
 
 两款都有 1024 PNG、Google Play 512 PNG、Android 五档密度的普通及圆形图标、API 26 自适应图标和 API 33 主题图标。圆形效果以手机桌面实际遮罩为准。
@@ -15,7 +15,7 @@
 | 8MAN | `@mipmap/weilox_8man_launcher` | `@mipmap/weilox_8man_launcher_round` |
 | 8MAN-W | `@mipmap/weilox_8man_w_launcher` | `@mipmap/weilox_8man_w_launcher_round` |
 
-如已有桌面图标切换逻辑，保留 `.Launcher8Man` 作为默认入口，用 `.Launcher8ManW` 替代 `.LauncherRed`，并同步替换设置页标签和选项。删除旧资源前，先全局搜索旧资源名（`weilox_launcher` / `weilox_icon_`）和旧别名的引用；仅清理确属旧红底图标、且没有其他引用的文件。覆盖复制不会自动删除旧资源。
+**从上一版 8MAN + 8MAN-W 包更新**：直接覆盖同名 8MAN-W 资源即可，Launcher 名称和切换接口没有变化。已上线的备用入口如果仍叫 `.LauncherRed`，可以保留组件名，只把其图标资源和设置页显示改为 8MAN-W，以保留已有用户的启停状态。不要因本次缩小图标而改名。
 
 ### 可选：切换示例
 

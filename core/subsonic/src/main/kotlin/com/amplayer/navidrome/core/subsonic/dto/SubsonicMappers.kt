@@ -135,6 +135,11 @@ internal object SubsonicMappers {
             isCompilation = dto.isCompilation == true,
             discTitles = discTitles,
             musicFolderId = dto.musicFolderId.stringOrNull(),
+            copyright = resolveAlbumCopyright(
+                albumCopyright = dto.copyright,
+                songCopyrights = dto.song.map { it.copyright },
+                recordLabels = dto.recordLabels,
+            ),
         )
     }
 
@@ -286,6 +291,55 @@ internal object SubsonicMappers {
         }
         return result.toImmutableList()
     }
+
+    /**
+     * Resolves an album's copyright notice from explicit OpenSubsonic `copyright` fields (album-level
+     * first, then track-level majority from `song[]`). Falls back to `recordLabels` ONLY when a
+     * label entry explicitly carries genuine copyright/phonographic markings (`©`, `℗`, `(c)`, `(p)`,
+     * `copyright`, `版权`), never fabricating copyright text from bare record label names.
+     */
+    internal fun resolveAlbumCopyright(
+        albumCopyright: String?,
+        songCopyrights: List<String?>,
+        recordLabels: List<RecordLabelDto>,
+    ): String? {
+        cleanCopyrightText(albumCopyright)?.let { return it }
+
+        val counts = LinkedHashMap<String, Pair<String, Int>>()
+        for (raw in songCopyrights) {
+            val cleaned = cleanCopyrightText(raw) ?: continue
+            val key = cleaned.lowercase()
+            val prev = counts[key]
+            counts[key] = if (prev == null) cleaned to 1 else prev.first to (prev.second + 1)
+        }
+        counts.values.maxByOrNull { it.second }?.first?.let { return it }
+
+        val explicitLabelNotices = LinkedHashMap<String, String>()
+        for (label in recordLabels) {
+            val cleaned = cleanCopyrightText(label.name) ?: continue
+            if (hasExplicitCopyrightNotice(cleaned)) {
+                explicitLabelNotices.putIfAbsent(cleaned.lowercase(), cleaned)
+            }
+        }
+        return explicitLabelNotices.values.takeIf { it.isNotEmpty() }?.joinToString(" · ")
+    }
+
+    private fun cleanCopyrightText(raw: String?): String? {
+        if (raw.isNullOrEmpty()) return null
+        val cleaned = raw
+            .replace("\u0000", "")
+            .replace("\uFEFF", "")
+            .trim()
+        return cleaned.takeIf { it.isNotEmpty() }
+    }
+
+    private fun hasExplicitCopyrightNotice(text: String): Boolean =
+        EXPLICIT_COPYRIGHT_REGEX.containsMatchIn(text)
+
+    private val EXPLICIT_COPYRIGHT_REGEX = Regex(
+        """(?:[©℗]|\([cp]\)|\bcopyright\b|版权|all rights reserved)""",
+        RegexOption.IGNORE_CASE,
+    )
 
     private fun toReplayGain(dto: ReplayGainDto): ReplayGainInfo? {
         val info = ReplayGainInfo(

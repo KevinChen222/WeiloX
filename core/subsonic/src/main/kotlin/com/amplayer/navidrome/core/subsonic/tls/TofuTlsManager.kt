@@ -212,7 +212,7 @@ class TofuCertificateRegistry {
         if (pin == null) {
             return serverPins.remove(config.id) != null
         }
-        val entries = listOfNotNull(config.primaryUrl, config.fallbackUrl)
+        val entries = (listOf(config.primaryUrl) + config.fallbackUrls)
             .mapNotNull(::extractHostPort)
             .associateWith { pin }
         val previous = serverPins.put(config.id, entries)

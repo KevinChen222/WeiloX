@@ -69,6 +69,11 @@ internal data class ItemGenreDto(
 )
 
 @Serializable
+internal data class RecordLabelDto(
+    val name: String? = null,
+)
+
+@Serializable
 internal data class DiscTitleDto(
     val disc: Int? = null,
     val title: String? = null,
@@ -112,6 +117,8 @@ internal data class AlbumId3Dto(
     val isCompilation: Boolean? = null,
     val discTitles: List<DiscTitleDto> = emptyList(),
     val musicFolderId: JsonPrimitive? = null,
+    val copyright: String? = null,
+    val recordLabels: List<RecordLabelDto> = emptyList(),
     val song: List<ChildDto> = emptyList(),
 )
 
@@ -150,6 +157,7 @@ internal data class ChildDto(
     val path: String? = null,
     val musicFolderId: JsonPrimitive? = null,
     val explicitStatus: String? = null,
+    val copyright: String? = null,
 )
 
 @Serializable

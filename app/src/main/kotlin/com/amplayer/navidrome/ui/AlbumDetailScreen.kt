@@ -65,7 +65,6 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawOutline
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.lerp as lerpColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.PathBuilder
 import androidx.compose.ui.graphics.vector.path
@@ -88,7 +87,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.util.lerp
 import coil3.SingletonImageLoader
 import coil3.compose.AsyncImage
 import coil3.memory.MemoryCache
@@ -108,24 +106,12 @@ import com.amplayer.navidrome.core.designsystem.theme.AlbumBackdropPalette
 import com.amplayer.navidrome.core.designsystem.theme.AmShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.designsystem.theme.tabularNumbers
-import com.amplayer.navidrome.core.liquidglass.components.LiquidGlassCircleButton
-import com.amplayer.navidrome.core.liquidglass.components.LiquidGlassStyle
 import com.amplayer.navidrome.core.liquidglass.components.liquidInteractiveGlass
-import com.amplayer.navidrome.core.liquidglass.optics.LiquidBackdropEffects
-import com.amplayer.navidrome.core.liquidglass.optics.LiquidBackdropHighlight
-import com.amplayer.navidrome.core.liquidglass.optics.LiquidBackdropShadow
 import com.amplayer.navidrome.core.liquidglass.optics.LocalLiquidBackdrop
-import com.amplayer.navidrome.core.liquidglass.optics.isLiquidGlassLensSupportedShape
-import com.amplayer.navidrome.core.liquidglass.optics.liquidBackdropSurface
 import com.amplayer.navidrome.core.liquidglass.optics.liquidGlassSource
 import com.amplayer.navidrome.core.liquidglass.optics.rememberLiquidBackdrop
-import com.amplayer.navidrome.core.liquidglass.physics.drawDualContrastGlassContour
-import com.amplayer.navidrome.core.liquidglass.tokens.DynamicGlassTint
-import com.amplayer.navidrome.core.liquidglass.tokens.GlassSurfaceRole
 import com.amplayer.navidrome.core.liquidglass.tokens.LocalLiquidGlassPalette
 import com.amplayer.navidrome.core.liquidglass.tokens.LocalLiquidGlassTier
-import com.amplayer.navidrome.core.liquidglass.tuning.LocalLiquidGlassTuning
-import com.amplayer.navidrome.core.liquidmenu.LocalLiquidMenuDragSession
 import com.amplayer.navidrome.core.liquidmenu.liquidMenuTrigger
 import com.amplayer.navidrome.core.liquidmenu.rememberLiquidMenuTriggerBloomState
 import com.amplayer.navidrome.core.model.Album
@@ -278,16 +264,8 @@ fun AlbumDetailScreen(
         isDarkTheme = isDarkTheme,
         prewarmFluidTexture = false,
     )
-    val heroCoverRequest = remember(album?.serverId, album?.coverArtId) {
-        if (album?.coverArtId != null) {
-            SubsonicCoverRequest(
-                serverId = album.serverId,
-                coverArtId = album.coverArtId!!,
-                tier = CoverArtTier.DETAIL_640,
-            )
-        } else {
-            null
-        }
+    val heroCoverRequest = remember(album) {
+        album?.let { SubsonicCoverRequest.from(it, CoverArtTier.DETAIL_640) }
     }
     // 0ms frame-0 hero placeholder: reuse whichever lower-tier cover (GRID_400 from cards or
     // THUMBNAIL_240 from rows/MiniPlayer) is already warm in Coil's memory cache so navigating
@@ -326,7 +304,6 @@ fun AlbumDetailScreen(
         )
     }
     val isLightBackdrop = albumBackdrop.isLightBackdrop
-    val backdropColor = albumBackdrop.backgroundColor
 
     // Synchronize system status bar icon contrast with the album's true cover-driven backdrop
     // (dark icons on white/matcha-green covers, light icons on dark covers) regardless of app theme.
@@ -342,19 +319,12 @@ fun AlbumDetailScreen(
     }
 
     val glassPalette = remember(albumBackdrop) { albumBackdrop.toLiquidGlassPalette() }
-    val topPillGlassTokens = remember(glassPalette, isLightBackdrop) {
-        DynamicGlassTint.resolve(
-            role = if (isLightBackdrop) GlassSurfaceRole.CLEAR_CONTROL else GlassSurfaceRole.ON_ARTWORK_BUTTON,
+    val cornerGlassSpec = remember(glassPalette, isLightBackdrop) {
+        resolveDetailCornerGlassSpec(
+            isLightSurface = isLightBackdrop,
             palette = glassPalette,
-            isDarkSurface = !isLightBackdrop,
+            isOverHeroArtwork = false,
         )
-    }
-    val lightTopGlassBaseColor = remember(backdropColor, albumBackdrop.tone) {
-        val blendFraction = if (albumBackdrop.tone >= 92f) 0.06f else 0.34f
-        lerpColor(Color.White, backdropColor, blendFraction)
-    }
-    val lightTopGlassFill = remember(lightTopGlassBaseColor) {
-        lightTopGlassBaseColor.copy(alpha = 0.66f)
     }
 
     val discGroups = remember(songs) {
@@ -429,22 +399,23 @@ fun AlbumDetailScreen(
             val viewportWidthPx = with(density) { maxWidth.toPx().coerceAtLeast(1f) }
             val viewportHeightPx = with(density) { maxHeight.toPx().coerceAtLeast(1f) }
 
-            // Layer A: Pure-solid theme-invariant album backdrop captured once by activeGlassBackdrop.
-            // Gate offscreen recording during high-speed zoom/nav flight for 120Hz thermal efficiency.
+            // Layer A+B: Live LiquidBackdrop source wrapping BOTH the pure-solid album canvas and
+            // the scrolling Hero + Action Bar + Track List so the floating corner controls refract
+            // scrolling artwork and tracks transparently. Gate offscreen recording during high-speed
+            // zoom/nav flight for 120Hz thermal efficiency.
             val backdropRecordingEnabled = !isZoomTransitioning && !isNavTransitioning
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .liquidGlassSource(activeGlassBackdrop, enabled = backdropRecordingEnabled),
             ) {
-                AmImmersiveColorBackdrop(
-                    palette = ambient.palette,
-                    albumBackdrop = albumBackdrop,
-                    isDarkTheme = isDarkTheme,
-                    isOledMode = colors.isOled,
-                    modifier = Modifier.fillMaxSize(),
-                ) {}
-            }
+            AmImmersiveColorBackdrop(
+                palette = ambient.palette,
+                albumBackdrop = albumBackdrop,
+                isDarkTheme = isDarkTheme,
+                isOledMode = colors.isOled,
+                modifier = Modifier.fillMaxSize(),
+            ) {}
 
             // Layer B: Scrolling Hero + Action Bar + Track List
             LazyColumn(
@@ -1116,70 +1087,73 @@ fun AlbumDetailScreen(
                                 totalDurationMs = songs.sumOf { it.durationMs },
                             )
                         }
-                        if (footerSummary.isNotEmpty()) {
+                        val footerCopyright = remember(album.copyright) {
+                            AlbumMetadataFormatter.normalizeAlbumCopyright(album.copyright)
+                        }
+                        val copyrightInk = remember(secondaryInk) {
+                            secondaryInk.copy(alpha = (secondaryInk.alpha * 0.85f).coerceIn(0.38f, 0.58f))
+                        }
+                        if (footerSummary.isNotEmpty() || footerCopyright != null) {
                             Column(
-                                modifier = Modifier.padding(
-                                    start = ALBUM_CONTENT_HORIZONTAL_PADDING,
-                                    end = ALBUM_CONTENT_HORIZONTAL_PADDING,
-                                    top = 2.dp,
-                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(
+                                        start = ALBUM_CONTENT_HORIZONTAL_PADDING,
+                                        end = ALBUM_CONTENT_HORIZONTAL_PADDING,
+                                        top = 2.dp,
+                                    ),
                             ) {
                                 AmHairlineDivider(color = hairlineDivider)
                                 Spacer(modifier = Modifier.height(14.dp))
-                                Text(
-                                    text = footerSummary,
-                                    style = AmTheme.typography.caption1.copy(
-                                        fontSize = 13.sp,
-                                        lineHeight = 17.sp,
-                                    ).tabularNumbers,
-                                    color = secondaryInk,
-                                )
+                                if (footerSummary.isNotEmpty()) {
+                                    Text(
+                                        text = footerSummary,
+                                        style = AmTheme.typography.caption1.copy(
+                                            fontSize = 13.sp,
+                                            lineHeight = 17.sp,
+                                        ).tabularNumbers,
+                                        color = secondaryInk,
+                                    )
+                                }
+                                if (footerCopyright != null) {
+                                    if (footerSummary.isNotEmpty()) {
+                                        Spacer(modifier = Modifier.height(4.dp))
+                                    }
+                                    Text(
+                                        text = footerCopyright,
+                                        style = AmTheme.typography.caption1.copy(
+                                            fontSize = 12.sp,
+                                            lineHeight = 16.5.sp,
+                                        ),
+                                        color = copyrightInk,
+                                        maxLines = 4,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("album_detail_copyright"),
+                                    )
+                                }
                             }
                         }
                     }
                 }
             }
+            }
 
             // Layer C: Floating Liquid Glass top controls (44dp `<` circle + 104×44dp `[Share | •••]` pill)
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .statusBarsPadding()
-                    .padding(
-                        top = ALBUM_TOP_BAR_TOP_OFFSET,
-                        start = ALBUM_CONTENT_HORIZONTAL_PADDING,
-                        end = ALBUM_CONTENT_HORIZONTAL_PADDING,
-                    )
-                    .height(ALBUM_TOP_BAR_CONTROL_HEIGHT)
-                    .graphicsLayer {
-                        alpha = topChromeAlphaProvider?.invoke() ?: 1f
-                    },
+            DetailCornerTopBar(
+                topChromeAlphaProvider = topChromeAlphaProvider,
             ) {
-                LiquidGlassCircleButton(
+                DetailCornerBackButton(
                     onClick = onBack,
-                    contentDescription = "返回",
-                    size = ALBUM_TOP_BAR_CONTROL_HEIGHT,
-                    style = if (isLightBackdrop) LiquidGlassStyle.PROMINENT_LIGHT else LiquidGlassStyle.ON_ARTWORK,
-                    tintColor = if (isLightBackdrop) lightTopGlassBaseColor else Color.Unspecified,
+                    spec = cornerGlassSpec,
+                    iconTint = primaryInk,
                     backdrop = activeGlassBackdrop,
                     glassTier = glassTier,
-                    blurRadius = ALBUM_GLASS_BLUR_RADIUS,
-                    refractionHeight = ALBUM_GLASS_REFRACTION_HEIGHT,
-                    refractionAmount = ALBUM_GLASS_REFRACTION_AMOUNT,
-                    allowVerticalScrollYield = false,
-                    modifier = Modifier
-                        .align(Alignment.CenterStart)
-                        .testTag("album_detail_back"),
-                ) {
-                    Image(
-                        painter = rememberVectorPainter(AlbumDetailIcons.ChevronLeft),
-                        contentDescription = null,
-                        colorFilter = ColorFilter.tint(primaryInk),
-                        modifier = Modifier
-                            .offset(x = (-1).dp)
-                            .size(23.dp),
-                    )
-                }
+                    canSampleBackdrop = { backdropRecordingEnabled },
+                    testTag = "album_detail_back",
+                    modifier = Modifier.align(Alignment.CenterStart),
+                )
 
                 Text(
                     text = album?.title ?: "",
@@ -1196,11 +1170,6 @@ fun AlbumDetailScreen(
 
                 if (album != null) {
                     val allDownloaded = songs.isNotEmpty() && songs.all { it.id in downloadedSongIds }
-                    val moreBloomState = rememberLiquidMenuTriggerBloomState()
-                    val dragSession = LocalLiquidMenuDragSession.current
-                    val pressHighlightTuning = LocalLiquidGlassTuning.current.pressHighlight
-                    val capsuleLensSupported = remember { isLiquidGlassLensSupportedShape(ContinuousCapsule) }
-                    var capsuleBoundsInRoot by remember { mutableStateOf<Rect?>(null) }
                     val openAlbumMoreMenu: (Rect) -> Unit = { bounds ->
                         val rootHeight = view.height.coerceAtLeast(1).toFloat()
                         val anchorY = (bounds.center.y / rootHeight).coerceIn(0.05f, 0.95f)
@@ -1265,268 +1234,28 @@ fun AlbumDetailScreen(
                         )
                     }
 
-                    Row(
-                        modifier = Modifier
-                            .align(Alignment.CenterEnd)
-                            .height(ALBUM_TOP_BAR_CONTROL_HEIGHT)
-                            .onGloballyPositioned { coords ->
-                                if (coords.isAttached) {
-                                    capsuleBoundsInRoot = coords.boundsInRoot()
-                                }
-                            }
-                            .graphicsLayer {
-                                val isHidden = dragSession?.isAnchorHidden(ALBUM_DETAIL_MORE_ANCHOR_ID) == true
-                                if (isHidden) {
-                                    scaleX = 1f
-                                    scaleY = 1f
-                                    alpha = 0f
-                                } else {
-                                    val lift = lerp(1f, 1.07f, moreBloomState.pressProgress)
-                                    scaleX = lift
-                                    scaleY = lift
-                                    alpha = 1f
-                                }
-                            }
-                            .liquidBackdropSurface(
-                                backdrop = activeGlassBackdrop,
-                                shape = { ContinuousCapsule },
-                                glassTier = glassTier,
-                                effects = { _ ->
-                                    LiquidBackdropEffects(
-                                        blurRadiusPx = ALBUM_GLASS_BLUR_RADIUS.toPx(),
-                                        refractionHeightPx = ALBUM_GLASS_REFRACTION_HEIGHT.toPx(),
-                                        refractionAmountPx = ALBUM_GLASS_REFRACTION_AMOUNT.toPx(),
-                                        depthEffect = true,
-                                        chromaticAberration = true,
-                                    )
-                                },
-                                highlight = {
-                                    if (!capsuleLensSupported) {
-                                        null
-                                    } else {
-                                        val isHidden = dragSession?.isAnchorHidden(ALBUM_DETAIL_MORE_ANCHOR_ID) == true
-                                        val boost = if (isHidden) 0f else moreBloomState.pressProgress.coerceIn(0f, 1f)
-                                        val baseHighlight = if (isLightBackdrop) {
-                                            pressHighlightTuning.backdropHighlightBaseAlphaLight
-                                        } else {
-                                            pressHighlightTuning.backdropHighlightBaseAlphaDark
-                                        }
-                                        val peakHighlight = if (isLightBackdrop) {
-                                            pressHighlightTuning.backdropHighlightPeakAlphaLight
-                                        } else {
-                                            pressHighlightTuning.backdropHighlightPeakAlphaDark
-                                        }
-                                        val colorAlpha = if (isLightBackdrop) {
-                                            pressHighlightTuning.backdropHighlightColorAlphaLight
-                                        } else {
-                                            pressHighlightTuning.backdropHighlightColorAlphaDark
-                                        }
-                                        LiquidBackdropHighlight(
-                                            width = lerp(0.65f, 1.45f, boost).dp,
-                                            blurRadius = lerp(0.6f, 1.4f, boost).dp,
-                                            alpha = pressHighlightTuning.scaledAlpha(
-                                                lerp(baseHighlight, peakHighlight, boost),
-                                            ),
-                                            color = Color.White.copy(alpha = colorAlpha),
-                                            angle = 45f,
-                                            falloff = 1.15f,
-                                        )
-                                    }
-                                },
-                                shadow = {
-                                    val isHidden = dragSession?.isAnchorHidden(ALBUM_DETAIL_MORE_ANCHOR_ID) == true
-                                    val boost = if (isHidden) 0f else moreBloomState.pressProgress.coerceIn(0f, 1f)
-                                    val shadowAlpha = if (isLightBackdrop) {
-                                        lerp(0.10f, 0.18f, boost)
-                                    } else {
-                                        lerp(0.14f, 0.24f, boost)
-                                    }
-                                    LiquidBackdropShadow(
-                                        radius = lerp(8f, 14f, boost).dp,
-                                        color = Color.Black.copy(alpha = shadowAlpha),
-                                        alpha = 1f,
-                                    )
-                                },
-                                onDrawSurface = {
-                                    if (isLightBackdrop) {
-                                        drawRect(lightTopGlassFill)
-                                    } else {
-                                        if (topPillGlassTokens.secondaryFill.alpha > 0.001f) {
-                                            drawRect(topPillGlassTokens.secondaryFill)
-                                        }
-                                        drawRect(topPillGlassTokens.primaryFill)
-                                    }
-                                },
-                                onDrawFront = {
-                                    val isHidden = dragSession?.isAnchorHidden(ALBUM_DETAIL_MORE_ANCHOR_ID) == true
-                                    drawDualContrastGlassContour(
-                                        shape = ContinuousCapsule,
-                                        isLightSurface = isLightBackdrop,
-                                        edgeBoost = if (isHidden) 0f else moreBloomState.pressProgress.coerceIn(0f, 1f),
-                                        tuning = pressHighlightTuning,
-                                    )
-                                },
-                                fallback = {
-                                    this
-                                        .clip(ContinuousCapsule)
-                                        .drawWithContent {
-                                            if (isLightBackdrop) {
-                                                drawRect(color = lightTopGlassFill)
-                                            } else {
-                                                if (topPillGlassTokens.secondaryFill.alpha > 0.001f) {
-                                                    drawRect(color = topPillGlassTokens.secondaryFill)
-                                                }
-                                                drawRect(color = topPillGlassTokens.primaryFill)
-                                            }
-                                            drawContent()
-                                            val isHidden = dragSession?.isAnchorHidden(ALBUM_DETAIL_MORE_ANCHOR_ID) == true
-                                            drawDualContrastGlassContour(
-                                                shape = ContinuousCapsule,
-                                                isLightSurface = isLightBackdrop,
-                                                edgeBoost = if (isHidden) 0f else moreBloomState.pressProgress.coerceIn(0f, 1f),
-                                                tuning = pressHighlightTuning,
-                                            )
-                                        }
-                                },
-                            )
-                            .drawWithContent {
-                                drawContent()
-                                val isHidden = dragSession?.isAnchorHidden(ALBUM_DETAIL_MORE_ANCHOR_ID) == true
-                                val glow = if (isHidden) 0f else moreBloomState.glowProgress
-                                if (glow > 0.004f) {
-                                    val clampedGlow = glow.coerceIn(0f, 1f)
-                                    val outline = ContinuousCapsule.createOutline(size, layoutDirection, this)
-                                    val touchLocal = moreBloomState.touchLocalOffset
-                                    val halfW = size.width * 0.5f
-                                    val bloomCenter = if (touchLocal != Offset.Unspecified &&
-                                        touchLocal.x.isFinite() &&
-                                        touchLocal.y.isFinite()
-                                    ) {
-                                        Offset(
-                                            x = (halfW + touchLocal.x.coerceIn(0f, halfW)).coerceIn(0f, size.width),
-                                            y = touchLocal.y.coerceIn(0f, size.height),
-                                        )
-                                    } else {
-                                        Offset(size.width * 0.75f, size.height * 0.5f)
-                                    }
-                                    val dissipation = moreBloomState.dissipationProgress.coerceIn(0f, 1f)
-                                    val haloRadius = minOf(size.minDimension * 0.65f, 34.dp.toPx())
-                                        .coerceAtLeast(18.dp.toPx()) * (1f + 0.55f * dissipation)
-                                    val coreRadius = minOf(size.minDimension * 0.85f, 52.dp.toPx())
-                                        .coerceAtLeast(24.dp.toPx()) * (1f + 1.50f * dissipation)
-
-                                    val haloAlpha = pressHighlightTuning.scaledAlpha(0.05f * clampedGlow)
-                                    if (haloAlpha > 0.002f) {
-                                        drawCircle(
-                                            brush = Brush.radialGradient(
-                                                0.0f to Color.White.copy(alpha = haloAlpha),
-                                                0.60f to Color.White.copy(alpha = haloAlpha * 0.35f),
-                                                1.0f to Color.Transparent,
-                                                center = bloomCenter,
-                                                radius = haloRadius,
-                                            ),
-                                            radius = haloRadius,
-                                            center = bloomCenter,
-                                            blendMode = BlendMode.SrcOver,
-                                        )
-                                    }
-
-                                    val liftAlpha = pressHighlightTuning.scaledAlpha(0.06f * clampedGlow)
-                                    if (liftAlpha > 0.002f) {
-                                        drawOutline(
-                                            outline = outline,
-                                            color = Color.White.copy(alpha = liftAlpha),
-                                            blendMode = BlendMode.SrcOver,
-                                        )
-                                    }
-                                    val coreAlpha = pressHighlightTuning.scaledAlpha(0.20f * clampedGlow)
-                                    if (coreAlpha > 0.002f) {
-                                        drawOutline(
-                                            outline = outline,
-                                            brush = Brush.radialGradient(
-                                                0.0f to Color.White.copy(alpha = coreAlpha),
-                                                0.48f to Color(0xFFEAF3FF).copy(alpha = coreAlpha * 0.42f),
-                                                1.0f to Color.Transparent,
-                                                center = bloomCenter,
-                                                radius = coreRadius,
-                                            ),
-                                            blendMode = BlendMode.Screen,
-                                        )
-                                    }
-                                    val rimAlpha = pressHighlightTuning.scaledAlpha(0.24f * clampedGlow)
-                                    if (rimAlpha > 0.002f) {
-                                        drawOutline(
-                                            outline = outline,
-                                            color = Color.White.copy(alpha = rimAlpha),
-                                            style = Stroke(width = 0.9.dp.toPx()),
-                                            blendMode = BlendMode.Screen,
-                                        )
-                                    }
-                                }
-                            },
-                        verticalAlignment = Alignment.CenterVertically,
+                    DetailCornerActionCapsule(
+                        spec = cornerGlassSpec,
+                        backdrop = activeGlassBackdrop,
+                        glassTier = glassTier,
+                        canSampleBackdrop = { backdropRecordingEnabled },
+                        primaryActionContentDescription = "分享专辑",
+                        primaryActionTestTag = "album_detail_share",
+                        onPrimaryActionClick = { ShareMediaHelper.shareAlbum(context, album) },
+                        moreAnchorId = ALBUM_DETAIL_MORE_ANCHOR_ID,
+                        moreTestTag = "album_detail_more",
+                        moreIconTint = primaryInk,
+                        onOpenMoreMenu = openAlbumMoreMenu,
+                        modifier = Modifier.align(Alignment.CenterEnd),
                     ) {
-                        val shareInteraction = remember { MutableInteractionSource() }
-                        val pillIndication = amTrackRowPressIndication(
-                            tint = primaryInk,
-                            alpha = if (isLightBackdrop) 0.10f else 0.14f,
+                        Image(
+                            painter = rememberVectorPainter(AlbumDetailIcons.Share),
+                            contentDescription = null,
+                            colorFilter = ColorFilter.tint(primaryInk),
+                            modifier = Modifier
+                                .offset(x = (-1).dp)
+                                .size(25.dp),
                         )
-
-                        Box(
-                            modifier = Modifier
-                                .size(width = ALBUM_TOP_BAR_PILL_SLOT_WIDTH, height = ALBUM_TOP_BAR_CONTROL_HEIGHT)
-                                .testTag("album_detail_share")
-                                .semantics { contentDescription = "分享专辑" }
-                                .clip(ContinuousCapsule)
-                                .clickable(
-                                    interactionSource = shareInteraction,
-                                    indication = pillIndication,
-                                    role = Role.Button,
-                                    onClick = {
-                                        ShareMediaHelper.shareAlbum(context, album)
-                                    },
-                                ),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Image(
-                                painter = rememberVectorPainter(AlbumDetailIcons.Share),
-                                contentDescription = null,
-                                colorFilter = ColorFilter.tint(primaryInk),
-                                modifier = Modifier
-                                    .offset(x = (-1).dp)
-                                    .size(25.dp),
-                            )
-                        }
-
-                        Box(
-                            modifier = Modifier
-                                .size(width = ALBUM_TOP_BAR_PILL_SLOT_WIDTH, height = ALBUM_TOP_BAR_CONTROL_HEIGHT)
-                                .testTag("album_detail_more")
-                                .semantics {
-                                    role = Role.Button
-                                    contentDescription = "更多"
-                                }
-                                .liquidMenuTrigger(
-                                    isInScrollableContainer = false,
-                                    bloomShape = ContinuousCapsule,
-                                    bloomLiftScale = 1.0f,
-                                    onOpen = openAlbumMoreMenu,
-                                    bloomState = moreBloomState,
-                                    drawBuiltInBloom = false,
-                                    anchorId = ALBUM_DETAIL_MORE_ANCHOR_ID,
-                                    customAnchorBoundsProvider = { capsuleBoundsInRoot },
-                                ),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Image(
-                                painter = rememberVectorPainter(AlbumDetailIcons.MoreHorizontal),
-                                contentDescription = null,
-                                colorFilter = ColorFilter.tint(primaryInk),
-                                modifier = Modifier
-                                    .offset(x = 1.dp)
-                                    .size(24.dp),
-                            )
-                        }
                     }
                 }
             }
@@ -2017,12 +1746,7 @@ private val ALBUM_TRACK_DIVIDER_START_INDENT =
     ALBUM_CONTENT_HORIZONTAL_PADDING + ALBUM_TRACK_NUMBER_SLOT_WIDTH + ALBUM_TRACK_NUMBER_TITLE_GAP
 private val ALBUM_TRACK_ROW_HEIGHT = 52.dp
 private val ALBUM_TRACK_MORE_END_PADDING = 16.dp
-private val ALBUM_TOP_BAR_TOP_OFFSET = 6.dp
-private val ALBUM_TOP_BAR_CONTROL_HEIGHT = 44.dp
-private val ALBUM_TOP_BAR_PILL_SLOT_WIDTH = 52.dp
-private val ALBUM_HERO_TOP_OFFSET = ALBUM_TOP_BAR_TOP_OFFSET + ALBUM_TOP_BAR_CONTROL_HEIGHT + 24.dp
+private val ALBUM_HERO_TOP_OFFSET =
+    DetailCornerChromeMetrics.TopOffset + DetailCornerChromeMetrics.ControlHeight + 24.dp
 private val ALBUM_ACTION_BUTTON_HEIGHT = 48.dp
 private val ALBUM_PLAY_BUTTON_WIDTH = 160.dp
-private val ALBUM_GLASS_BLUR_RADIUS = 5.dp
-private val ALBUM_GLASS_REFRACTION_HEIGHT = 11.dp
-private val ALBUM_GLASS_REFRACTION_AMOUNT = 22.dp

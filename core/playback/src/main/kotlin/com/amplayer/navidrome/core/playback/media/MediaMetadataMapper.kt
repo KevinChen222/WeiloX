@@ -19,6 +19,7 @@ import com.amplayer.navidrome.core.playback.cache.PlaybackStreamUri
 import com.amplayer.navidrome.core.playback.media.ape.LOCAL_APE_MIME
 import com.amplayer.navidrome.core.playback.media.ape.isLocalApe
 import com.amplayer.navidrome.core.subsonic.CoverArtUrlProvider
+import com.amplayer.navidrome.core.subsonic.CoverArtworkAlbum
 import com.amplayer.navidrome.core.subsonic.CoverArtworkCache
 import com.amplayer.navidrome.core.subsonic.CoverArtworkKey
 import kotlinx.coroutines.CancellationException
@@ -146,7 +147,7 @@ internal class MediaMetadataMapper(
     suspend fun fetchBoundedArtworkBytes(song: Song): Pair<ByteArray?, String?> {
         val coverArtId = song.coverArtId?.takeIf { it.isNotBlank() } ?: return null to null
 
-        if (coverArtId.startsWith(LOCAL_ART_PREFIX)) {
+        if (song.serverId.isLocalFolderId) {
             val bytes = withContext(Dispatchers.IO) {
                 extractLocalArtworkBytes(coverArtId)?.let { raw ->
                     downscaleToMaxDimension(raw, MAX_ARTWORK_DIMENSION_PX)
@@ -160,6 +161,7 @@ internal class MediaMetadataMapper(
                 key = CoverArtworkKey(song.serverId, coverArtId, CoverArtworkCache.DETAIL_SIZE_PX),
                 client = okHttpClient,
                 urlProvider = coverArtUrlProvider,
+                album = CoverArtworkAlbum.from(song),
             ) ?: return null to null
             withContext(Dispatchers.IO) {
                 downscaleToMaxDimension(encoded.bytes, MAX_ARTWORK_DIMENSION_PX)

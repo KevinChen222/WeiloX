@@ -23,33 +23,45 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.amplayer.navidrome.R
+import com.amplayer.navidrome.core.contextmenu.AmContextMenuAction
 import com.amplayer.navidrome.core.contextmenu.LocalAmContextMenuState
+import com.amplayer.navidrome.core.contextmenu.amContextMenuAnchorTrigger
 import com.amplayer.navidrome.core.designsystem.components.AmHairlineDivider
 import com.amplayer.navidrome.core.designsystem.components.AmIcons
 import com.amplayer.navidrome.core.designsystem.components.AmNowPlayingEqualizerBars
@@ -76,11 +88,19 @@ import com.amplayer.navidrome.core.model.Playlist
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.subsonic.model.PlaylistWithSongs
+import com.amplayer.navidrome.ui.common.CustomArtworkIcons
+import com.amplayer.navidrome.ui.common.LocalCustomArtworkController
+import com.amplayer.navidrome.ui.common.LocalCustomArtworkState
+import com.amplayer.navidrome.ui.common.PlaylistCoverArtwork
+import com.amplayer.navidrome.ui.common.PlaylistCustomCoverPolicy
+import com.amplayer.navidrome.ui.common.rememberCustomImagePicker
+import com.amplayer.navidrome.ui.common.rememberWritablePlaylistIds
 import com.amplayer.navidrome.ui.navigation.BindDockScrollMinimization
 import com.amplayer.navidrome.ui.navigation.LocalIsNavTransitioning
 import com.amplayer.navidrome.ui.playlists.LocalPlaylistActions
 import com.amplayer.navidrome.ui.playlists.storageLabel
 import kotlinx.collections.immutable.ImmutableList
+import kotlinx.collections.immutable.toImmutableList
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -111,7 +131,10 @@ fun PlaylistDetailScreen(
     val isNavTransitioning = LocalIsNavTransitioning.current
     val bottomClearance = LocalAmBottomChromePadding.current
     val contextMenu = LocalAmContextMenuState.current
+    val appMenuBackdrop = LocalLiquidBackdrop.current
     val playlistActions = LocalPlaylistActions.current
+    val customArtworkState = LocalCustomArtworkState.current
+    val customArtworkController = LocalCustomArtworkController.current
     val listState = rememberLazyListState()
     BindDockScrollMinimization(
         listState = listState,
@@ -129,6 +152,46 @@ fun PlaylistDetailScreen(
 
     val playlist = playlistDetail?.playlist ?: playlistSummary
     val songs = playlistDetail?.songs.orEmpty()
+    val writablePlaylistIds = rememberWritablePlaylistIds(playlist?.serverId)
+    val canCustomizeCover = playlist != null &&
+        customArtworkController != null &&
+        PlaylistCustomCoverPolicy.canCustomizeCover(playlist, writablePlaylistIds)
+    val hasCustomCover = playlist != null &&
+        customArtworkState.hasPlaylistCover(playlist.serverId, playlist.id)
+    val launchCoverPicker = rememberCustomImagePicker { uri ->
+        playlist?.let { target ->
+            customArtworkController?.importPlaylistCover(target.serverId, target.id, uri)
+        }
+    }
+    val customCoverLabel = stringResource(R.string.custom_playlist_cover_action)
+    val resetCoverLabel = stringResource(R.string.reset_playlist_cover_action)
+    val moreContentDesc = stringResource(R.string.playlist_more_content_desc)
+    val playlistMoreActions = remember(
+        songs.isNotEmpty(),
+        canCustomizeCover,
+        hasCustomCover,
+        customCoverLabel,
+        resetCoverLabel,
+    ) {
+        buildPlaylistDetailMoreMenuActions(
+            hasSongs = songs.isNotEmpty(),
+            canCustomizeCover = canCustomizeCover,
+            hasCustomCover = hasCustomCover,
+            customCoverLabel = customCoverLabel,
+            resetCoverLabel = resetCoverLabel,
+        )
+    }
+    val handlePlaylistMoreAction: (AmContextMenuAction) -> Unit = { action ->
+        when (action.id) {
+            PLAYLIST_MENU_ACTION_PLAY ->
+                playlist?.takeIf { songs.isNotEmpty() }?.let { onPlayPlaylist(it, songs, 0, false) }
+            PLAYLIST_MENU_ACTION_SHUFFLE ->
+                playlist?.takeIf { songs.isNotEmpty() }?.let { onPlayPlaylist(it, songs, 0, true) }
+            PLAYLIST_MENU_ACTION_CUSTOM_COVER -> launchCoverPicker()
+            PLAYLIST_MENU_ACTION_RESET_COVER ->
+                playlist?.let { customArtworkController?.resetPlaylistCover(it.serverId, it.id) }
+        }
+    }
 
     CompositionLocalProvider(
         LocalLiquidGlassPalette provides null,
@@ -172,13 +235,60 @@ fun PlaylistDetailScreen(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            AmCoverArtwork(
-                                request = playlist.coverArtId?.let {
-                                    SubsonicCoverRequest(playlist.serverId, it, CoverArtTier.DETAIL_640)
-                                },
+                            val heroView = LocalView.current
+                            var heroCoverBounds by remember { mutableStateOf<Rect?>(null) }
+                            val coverClickable = canCustomizeCover || hasCustomCover
+                            PlaylistCoverArtwork(
+                                playlist = playlist,
+                                tier = CoverArtTier.DETAIL_640,
                                 contentDescription = playlist.name,
                                 shape = AmShapes.ArtworkHero,
-                                modifier = Modifier.size(220.dp),
+                                modifier = Modifier
+                                    .size(220.dp)
+                                    .testTag("playlist_detail_hero_artwork")
+                                    .onGloballyPositioned { coords ->
+                                        if (coords.isAttached) {
+                                            heroCoverBounds = coords.boundsInRoot()
+                                        }
+                                    }
+                                    .then(
+                                        if (coverClickable) {
+                                            Modifier
+                                                .clip(AmShapes.ArtworkHero)
+                                                .clickable(role = Role.Button) {
+                                                if (canCustomizeCover && !hasCustomCover) {
+                                                    launchCoverPicker()
+                                                } else {
+                                                    val coverActions = buildPlaylistDetailMoreMenuActions(
+                                                        hasSongs = false,
+                                                        canCustomizeCover = canCustomizeCover,
+                                                        hasCustomCover = hasCustomCover,
+                                                        customCoverLabel = customCoverLabel,
+                                                        resetCoverLabel = resetCoverLabel,
+                                                    )
+                                                    if (coverActions.isNotEmpty()) {
+                                                        val bounds = heroCoverBounds
+                                                        val rootHeight = heroView.height.coerceAtLeast(1).toFloat()
+                                                        val anchorY = bounds?.let {
+                                                            (it.center.y / rootHeight).coerceIn(0.05f, 0.95f)
+                                                        } ?: 0.35f
+                                                        contextMenu?.show(
+                                                            header = null,
+                                                            actions = coverActions,
+                                                            anchorYFraction = anchorY,
+                                                            anchorBoundsInRoot = bounds,
+                                                            isDarkSurface = colors.isDark,
+                                                            ambientPalette = null,
+                                                            backdrop = appMenuBackdrop,
+                                                            onAction = handlePlaylistMoreAction,
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        } else {
+                                            Modifier
+                                        },
+                                    ),
                                 placeholderContent = {
                                     Text(text = "♫", fontSize = 52.sp, color = colors.labelTertiary)
                                 },
@@ -341,9 +451,7 @@ fun PlaylistDetailScreen(
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             AmCoverArtwork(
-                                request = song.coverArtId?.let {
-                                    SubsonicCoverRequest(song.serverId, it, CoverArtTier.THUMBNAIL_240)
-                                },
+                                request = SubsonicCoverRequest.from(song, CoverArtTier.THUMBNAIL_240),
                                 contentDescription = song.title,
                                 shape = AmShapes.ArtworkThumb,
                                 modifier = Modifier.size(44.dp),
@@ -410,8 +518,104 @@ fun PlaylistDetailScreen(
                 visible = collapseState.isPinned,
                 onBackClick = onBack,
                 backLabel = "返回",
+                actions = {
+                    if (playlist != null && playlistMoreActions.isNotEmpty()) {
+                        Box(
+                            modifier = Modifier
+                                .size(40.dp)
+                                .testTag("playlist_detail_more")
+                                .semantics {
+                                    role = Role.Button
+                                    contentDescription = moreContentDesc
+                                }
+                                .amContextMenuAnchorTrigger(
+                                    onTap = null,
+                                    isInScrollableContainer = false,
+                                    bloomShape = CircleShape,
+                                    anchorId = PLAYLIST_DETAIL_MORE_ANCHOR_ID,
+                                    onOpenMenu = { anchorY, anchorBounds ->
+                                        contextMenu?.show(
+                                            header = null,
+                                            actions = playlistMoreActions,
+                                            anchorYFraction = anchorY,
+                                            anchorBoundsInRoot = anchorBounds,
+                                            anchorId = PLAYLIST_DETAIL_MORE_ANCHOR_ID,
+                                            isDarkSurface = colors.isDark,
+                                            ambientPalette = null,
+                                            backdrop = appMenuBackdrop,
+                                            onAction = handlePlaylistMoreAction,
+                                        )
+                                    },
+                                ),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Image(
+                                painter = rememberVectorPainter(AmIcons.MoreHorizontal),
+                                contentDescription = null,
+                                colorFilter = ColorFilter.tint(colors.brandPrimary),
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                    }
+                },
             )
         }
     }
     }
 }
+
+private const val PLAYLIST_DETAIL_MORE_ANCHOR_ID = "playlist_detail_more_menu"
+internal const val PLAYLIST_MENU_ACTION_PLAY = "playlist_action_play"
+internal const val PLAYLIST_MENU_ACTION_SHUFFLE = "playlist_action_shuffle"
+internal const val PLAYLIST_MENU_ACTION_CUSTOM_COVER = "playlist_action_custom_cover"
+internal const val PLAYLIST_MENU_ACTION_RESET_COVER = "playlist_action_reset_cover"
+
+internal fun buildPlaylistDetailMoreMenuActions(
+    hasSongs: Boolean,
+    canCustomizeCover: Boolean,
+    hasCustomCover: Boolean,
+    customCoverLabel: String,
+    resetCoverLabel: String,
+): ImmutableList<AmContextMenuAction> = buildList {
+    if (hasSongs) {
+        add(
+            AmContextMenuAction(
+                id = PLAYLIST_MENU_ACTION_PLAY,
+                label = "立即播放",
+                icon = AmIcons.Play,
+                groupId = 0,
+            ),
+        )
+        add(
+            AmContextMenuAction(
+                id = PLAYLIST_MENU_ACTION_SHUFFLE,
+                label = "随机播放",
+                icon = AmIcons.Shuffle,
+                groupId = 0,
+            ),
+        )
+    }
+    if (canCustomizeCover) {
+        add(
+            AmContextMenuAction(
+                id = PLAYLIST_MENU_ACTION_CUSTOM_COVER,
+                label = customCoverLabel,
+                icon = CustomArtworkIcons.Photo,
+                groupId = 1,
+                testTag = "playlist_menu_custom_cover",
+            ),
+        )
+    }
+    if (hasCustomCover) {
+        add(
+            AmContextMenuAction(
+                id = PLAYLIST_MENU_ACTION_RESET_COVER,
+                label = resetCoverLabel,
+                icon = CustomArtworkIcons.ResetPhoto,
+                isDestructive = true,
+                groupId = 1,
+                testTag = "playlist_menu_reset_cover",
+            ),
+        )
+    }
+}.toImmutableList()

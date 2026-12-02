@@ -1,9 +1,12 @@
 package com.amplayer.navidrome.core.subsonic
 
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import com.amplayer.navidrome.core.model.ServerConfig
+import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.subsonic.network.DefaultSubsonicApiClient
 import com.amplayer.navidrome.core.subsonic.network.ServerEndpointResolver
 import com.amplayer.navidrome.core.subsonic.network.SubsonicHttpExecutor
+import com.amplayer.navidrome.core.subsonic.network.SubsonicHttpStatusException
 import com.amplayer.navidrome.core.subsonic.storage.DataStoreServerRepository
 import com.amplayer.navidrome.core.subsonic.tls.CertificateFingerprint
 import com.amplayer.navidrome.core.subsonic.tls.SharedOkHttpClientFactory
@@ -30,6 +33,7 @@ import org.junit.rules.TemporaryFolder
 import java.net.ConnectException
 import java.net.InetAddress
 import java.net.ServerSocket
+import java.util.concurrent.TimeUnit
 import javax.net.ssl.SSLHandshakeException
 
 class SubsonicFailoverAndTofuTlsTest {
@@ -115,6 +119,86 @@ class SubsonicFailoverAndTofuTlsTest {
             assertEquals(primaryUrl, resolver.resolvePreferredBaseUrl(saved))
         } finally {
             fallbackServer.shutdown()
+        }
+    }
+
+    @Test
+    fun `tries every alternate in order then prefers the successful one until expiry`() = runTest {
+        MockWebServer().use { server ->
+            var now = 0L
+            val registry = TofuCertificateRegistry()
+            val client = SharedOkHttpClientFactory.create(registry, TEST_APP_VERSION_NAME)
+            val resolver = ServerEndpointResolver(fallbackTtlMs = 100L, clockMs = { now })
+            val executor = SubsonicHttpExecutor(client, json, registry, resolver)
+            val config = ServerConfig(
+                id = ServerId("ordered"),
+                name = "Ordered",
+                primaryUrl = server.url("/main").toString(),
+                username = "listener",
+                allowInsecureHttp = true,
+                fallbackUrls = listOf(server.url("/first").toString(), server.url("/second").toString()),
+            )
+            repeat(2) { server.enqueue(MockResponse().setResponseCode(502)) }
+            server.enqueue(okPingResponse())
+            executor.ping(config, "secret")
+            server.enqueue(okPingResponse())
+            executor.ping(config, "secret")
+            now = 100L
+            server.enqueue(okPingResponse())
+            executor.ping(config, "secret")
+            assertEquals(
+                listOf("main", "first", "second", "second", "main"),
+                List(5) { server.takeRequest(1, TimeUnit.SECONDS)?.requestUrl?.pathSegments?.first() },
+            )
+        }
+    }
+
+    @Test
+    fun `does not continue through alternates after authentication or server backoff`() = runTest {
+        MockWebServer().use { server ->
+            val registry = TofuCertificateRegistry()
+            val client = SharedOkHttpClientFactory.create(registry, TEST_APP_VERSION_NAME)
+            val resolver = ServerEndpointResolver()
+            val executor = SubsonicHttpExecutor(client, json, registry, resolver)
+            val config = ServerConfig(
+                id = ServerId("terminal-errors"),
+                name = "Terminal errors",
+                primaryUrl = server.url("/main").toString(),
+                username = "listener",
+                allowInsecureHttp = true,
+                fallbackUrls = listOf(server.url("/first").toString(), server.url("/second").toString()),
+            )
+            server.enqueue(MockResponse().setResponseCode(502))
+            server.enqueue(MockResponse().setBody("""{"subsonic-response":{"status":"failed","error":{"code":40}}}"""))
+            server.enqueue(okPingResponse())
+            val authError = runCatching { executor.ping(config, "secret") }.exceptionOrNull()
+            assertTrue(authError is SubsonicApiException && authError.isAuthenticationError)
+            assertEquals(2, server.requestCount)
+            // Drain the spare response before testing Retry-After.
+            executor.ping(config, "secret")
+            server.enqueue(MockResponse().setResponseCode(503).setHeader("Retry-After", "10"))
+            server.enqueue(okPingResponse())
+            val backoff = runCatching { executor.ping(config, "secret") }.exceptionOrNull()
+            assertTrue(backoff is SubsonicHttpStatusException && backoff.retryAfterMs == 10_000L)
+            assertEquals(4, server.requestCount)
+        }
+    }
+
+    @Test
+    fun `scrobble rotates through every alternate on later attempts`() {
+        val resolver = ServerEndpointResolver()
+        val config = ServerConfig(
+            id = ServerId("scrobble"),
+            name = "Scrobble",
+            primaryUrl = "https://music.example.com",
+            username = "listener",
+            fallbackUrls = listOf("https://first.example.com", "https://second.example.com"),
+        )
+        val urls = listOf(config.primaryUrl) + config.fallbackUrls
+        for (expected in urls + config.primaryUrl) {
+            val route = requireNotNull(resolver.resolveScrobbleRoute(config))
+            assertEquals(expected, route.baseUrl)
+            resolver.recordScrobbleResult(config.id, route, succeeded = false)
         }
     }
 

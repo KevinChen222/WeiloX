@@ -37,7 +37,11 @@ class ServerConfigTest {
         )
 
         assertEquals("home-nas", config.id.value)
+        assertEquals(listOf("https://music.example.com/navidrome"), config.fallbackUrls)
         assertTrue(config.hasFallbackUrl)
+        val alternates = listOf("https://secondary.example.com/music", "https://tertiary.example.com/music")
+        assertEquals(alternates, config.copy(fallbackUrls = alternates).fallbackUrls)
+        assertFalse(config.copy(fallbackUrls = emptyList()).hasFallbackUrl)
         assertTrue(config.hasPinnedCertificate)
         assertTrue(config.capabilities.supportsFormPost)
         assertTrue(config.capabilities.supportsTranscodeOffset)

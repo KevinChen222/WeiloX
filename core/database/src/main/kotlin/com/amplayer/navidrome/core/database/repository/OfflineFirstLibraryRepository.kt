@@ -319,7 +319,7 @@ class OfflineFirstLibraryRepository internal constructor(
         }
         database.withTransaction {
             artistDao.upsertArtist(detail.artist.toEntity())
-            persistAlbums(serverId = serverId, albums = detail.albums)
+            persistAlbums(serverId = serverId, albums = detail.albums, preserveMissingCopyright = true)
         }
         detail
     }
@@ -468,6 +468,7 @@ class OfflineFirstLibraryRepository internal constructor(
                 persistAlbums(
                     serverId = serverId,
                     albums = starred.albums.map { it.copy(isStarred = true) },
+                    preserveMissingCopyright = true,
                 )
             }
             if (starred.songs.isNotEmpty()) {
@@ -860,7 +861,7 @@ class OfflineFirstLibraryRepository internal constructor(
                 artistDao.upsertArtists(results.artists.map { it.toEntity() })
             }
             if (results.albums.isNotEmpty()) {
-                persistAlbums(serverId = serverId, albums = results.albums)
+                persistAlbums(serverId = serverId, albums = results.albums, preserveMissingCopyright = true)
             }
             if (results.songs.isNotEmpty()) {
                 persistSongs(serverId = serverId, songs = results.songs)
@@ -868,12 +869,17 @@ class OfflineFirstLibraryRepository internal constructor(
         }
     }
 
-    private suspend fun persistAlbums(serverId: ServerId, albums: List<Album>) {
+    private suspend fun persistAlbums(
+        serverId: ServerId,
+        albums: List<Album>,
+        preserveMissingCopyright: Boolean = false,
+    ) {
         if (albums.isEmpty()) return
         albumDao.upsertAlbumsWithRefs(
             serverId = serverId.value,
             albums = albums.map { it.toEntity() },
             artistRefs = albums.flatMap { it.toArtistCrossRefs() },
+            preserveMissingCopyright = preserveMissingCopyright,
         )
     }
 

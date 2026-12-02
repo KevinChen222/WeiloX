@@ -777,9 +777,7 @@ private fun QueueHistoryRow(
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             AmCoverArtwork(
-                request = song.coverArtId?.let {
-                    SubsonicCoverRequest(song.serverId, it, CoverArtTier.THUMBNAIL_240)
-                },
+                request = SubsonicCoverRequest.from(song, CoverArtTier.THUMBNAIL_240),
                 contentDescription = song.title,
                 shape = AmShapes.ArtworkThumb,
                 modifier = Modifier.size(44.dp),
@@ -942,9 +940,7 @@ private fun QueueTrackRow(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 AmCoverArtwork(
-                    request = item.song.coverArtId?.let {
-                        SubsonicCoverRequest(item.song.serverId, it, CoverArtTier.THUMBNAIL_240)
-                    },
+                    request = SubsonicCoverRequest.from(item.song, CoverArtTier.THUMBNAIL_240),
                     contentDescription = item.song.title,
                     shape = AmShapes.ArtworkThumb,
                     modifier = Modifier.size(48.dp),

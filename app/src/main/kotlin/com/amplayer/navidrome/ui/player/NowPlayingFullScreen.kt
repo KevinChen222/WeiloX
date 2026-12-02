@@ -1206,9 +1206,7 @@ fun NowPlayingFullScreen(
                         val cornerDp = lerp(12f * heroVisualScale, 8f, p).dp
 
                         AmCoverArtwork(
-                            request = currentSong?.coverArtId?.let {
-                                SubsonicCoverRequest(currentSong.serverId, it, CoverArtTier.DETAIL_640)
-                            },
+                            request = currentSong?.let { SubsonicCoverRequest.from(it, CoverArtTier.DETAIL_640) },
                             contentDescription = null,
                             cornerRadius = cornerDp,
                             borderColor = Color.White.copy(alpha = 0.14f),
@@ -1434,9 +1432,7 @@ fun NowPlayingFullScreen(
                 artistName = currentSong.displayArtist,
                 albumTitle = currentSong.albumTitle,
                 palette = ambient.palette,
-                coverRequest = currentSong.coverArtId?.let {
-                    SubsonicCoverRequest(currentSong.serverId, it, CoverArtTier.THUMBNAIL_240)
-                },
+                coverRequest = SubsonicCoverRequest.from(currentSong, CoverArtTier.THUMBNAIL_240),
                 initialLineIndex = shareSheetInitialLine,
                 coverBitmapProvider = CoverBitmapProvider { ambient.bitmap?.bitmap },
                 onDismiss = { showShareSheet = false },

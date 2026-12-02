@@ -24,7 +24,6 @@ import okhttp3.Request
 import okhttp3.Response
 import java.io.IOException
 import java.util.concurrent.atomic.AtomicBoolean
-import javax.net.ssl.SSLException
 
 class SubsonicHttpStatusException internal constructor(
     val statusCode: Int,
@@ -71,22 +70,22 @@ internal class SubsonicHttpExecutor(
      */
     suspend fun probeOpenSubsonicExtensions(
         baseUrl: String,
-        fallbackUrl: String? = null,
+        fallbackUrls: List<String> = emptyList(),
         allowInsecureHttp: Boolean = false,
         pinnedCertSha256: String? = null,
         serverId: ServerId? = null,
         gracefulOnLegacyServer: Boolean = false,
+        useTemporaryPin: Boolean = serverId == null,
     ): OpenSubsonicCapabilities {
         val normalizedPrimary = SubsonicUrlNormalizer.normalizeBaseUrl(baseUrl, allowInsecureHttp)
-        val normalizedFallback = fallbackUrl?.takeIf { it.isNotBlank() }
-            ?.let { SubsonicUrlNormalizer.normalizeBaseUrl(it, allowInsecureHttp) }
+        val normalizedFallbacks = fallbackUrls.map { SubsonicUrlNormalizer.normalizeBaseUrl(it, allowInsecureHttp) }
 
-        val urls = listOfNotNull(normalizedPrimary, normalizedFallback)
+        val urls = listOf(normalizedPrimary) + normalizedFallbacks
         val executeProbe: suspend () -> OpenSubsonicCapabilities = {
             val response = executeWithFailover(
                 serverId = serverId,
                 primaryUrl = normalizedPrimary,
-                fallbackUrl = normalizedFallback,
+                fallbackUrls = normalizedFallbacks,
                 allowInsecureHttp = allowInsecureHttp,
                 endpoint = "getOpenSubsonicExtensions",
                 useFormPost = false,
@@ -96,7 +95,7 @@ internal class SubsonicHttpExecutor(
         }
 
         return try {
-            if (serverId == null) {
+            if (useTemporaryPin) {
                 certificateRegistry.withTemporaryPin(urls, pinnedCertSha256, executeProbe)
             } else {
                 executeProbe()
@@ -121,6 +120,7 @@ internal class SubsonicHttpExecutor(
         secret: String,
         useTemporaryPin: Boolean = false,
         syncServerPin: Boolean = !useTemporaryPin,
+        routeServerId: ServerId? = server.id,
     ): PingResult {
         val runPing: suspend () -> PingResult = {
             val response = executeAuthenticated(
@@ -129,12 +129,13 @@ internal class SubsonicHttpExecutor(
                 endpoint = "ping",
                 endpointParams = emptyList(),
                 syncServerPin = syncServerPin,
+                routeServerId = routeServerId,
             )
             SubsonicMappers.toPingResult(response)
         }
 
         return if (useTemporaryPin) {
-            val urls = listOfNotNull(server.primaryUrl, server.fallbackUrl)
+            val urls = listOf(server.primaryUrl) + server.fallbackUrls
             certificateRegistry.withTemporaryPin(urls, server.pinnedCertSha256, runPing)
         } else {
             runPing()
@@ -142,6 +143,7 @@ internal class SubsonicHttpExecutor(
     }
 
     suspend fun executeScrobble(server: ServerConfig, secret: String, endpointParams: List<Pair<String, String>>) {
+        okHttpClient.shareSubsonicRouteBudget(server.primaryUrl, server.fallbackUrls)
         certificateRegistry.updateServer(server)
         val route = endpointResolver.resolveScrobbleRoute(server)
         val request = buildRequest(
@@ -168,8 +170,7 @@ internal class SubsonicHttpExecutor(
         is SubsonicApiException -> error.retryAfterMs == null && error.httpStatusCode?.let { it in 502..504 } == true &&
             !error.isAuthenticationError && !error.isAuthorizationError &&
             error.code != SubsonicApiException.ERROR_TOKEN_AUTH_NOT_SUPPORTED
-        is IOException -> generateSequence<Throwable>(error) { it.cause }.none { it is SSLException } &&
-            isFailoverAllowed(error)
+        is IOException -> isFailoverAllowed(error)
         else -> false
     }
 
@@ -180,14 +181,15 @@ internal class SubsonicHttpExecutor(
         endpointParams: List<Pair<String, String>> = emptyList(),
         syncServerPin: Boolean = true,
         singleAttemptBaseUrl: String? = null,
+        routeServerId: ServerId? = server.id,
     ): SubsonicResponseDto {
         if (syncServerPin) {
             certificateRegistry.updateServer(server)
         }
         return executeWithFailover(
-            serverId = server.id,
+            serverId = routeServerId,
             primaryUrl = server.primaryUrl,
-            fallbackUrl = server.fallbackUrl,
+            fallbackUrls = server.fallbackUrls,
             allowInsecureHttp = server.allowInsecureHttp,
             endpoint = endpoint,
             useFormPost = server.capabilities.supportsFormPost,
@@ -206,17 +208,18 @@ internal class SubsonicHttpExecutor(
     private suspend fun executeWithFailover(
         serverId: ServerId?,
         primaryUrl: String,
-        fallbackUrl: String?,
+        fallbackUrls: List<String>,
         allowInsecureHttp: Boolean,
         endpoint: String,
         useFormPost: Boolean,
         singleAttemptBaseUrl: String? = null,
         paramsProvider: () -> List<Pair<String, String>>,
     ): SubsonicResponseDto {
+        okHttpClient.shareSubsonicRouteBudget(primaryUrl, fallbackUrls)
         val candidates = singleAttemptBaseUrl?.let(::listOf) ?: endpointResolver.orderedCandidateUrls(
             serverId = serverId,
             primaryUrl = primaryUrl,
-            fallbackUrl = fallbackUrl,
+            fallbackUrls = fallbackUrls,
         )
         val client = if (singleAttemptBaseUrl == null) okHttpClient else singleAttemptClient
         var lastError: Throwable? = null
@@ -235,7 +238,7 @@ internal class SubsonicHttpExecutor(
                 endpointResolver.markSuccess(
                     serverId = serverId,
                     primaryUrl = primaryUrl,
-                    fallbackUrl = fallbackUrl,
+                    fallbackUrls = fallbackUrls,
                     succeededUrl = candidateBaseUrl,
                 )
                 return parsed

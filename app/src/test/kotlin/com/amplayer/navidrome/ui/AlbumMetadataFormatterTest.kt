@@ -348,6 +348,23 @@ class AlbumMetadataFormatterTest {
     }
 
     @Test
+    fun `normalizeAlbumCopyright returns null for null or blank and preserves clean copyright lines`() {
+        assertNull(AlbumMetadataFormatter.normalizeAlbumCopyright(null))
+        assertNull(AlbumMetadataFormatter.normalizeAlbumCopyright(""))
+        assertNull(AlbumMetadataFormatter.normalizeAlbumCopyright("   \t\r\n  "))
+        assertNull(AlbumMetadataFormatter.normalizeAlbumCopyright("\u0000\uFEFF   "))
+
+        assertEquals(
+            "℗ 2023 Universal Music Taiwan Ltd.",
+            AlbumMetadataFormatter.normalizeAlbumCopyright("  \uFEFF℗ 2023   Universal Music Taiwan Ltd.\u0000  "),
+        )
+        assertEquals(
+            "℗ 2013 Daft Life Ltd.\n© 2013 Columbia Records",
+            AlbumMetadataFormatter.normalizeAlbumCopyright("℗ 2013 Daft Life Ltd.\r\n\r\n  © 2013 Columbia Records  "),
+        )
+    }
+
+    @Test
     fun `resolveAlbumCacheConfirmOutcome handles online, local folder, empty, downloaded, and unavailable paths without starring`() {
         assertEquals(
             AlbumCacheConfirmOutcome.START_DOWNLOAD,

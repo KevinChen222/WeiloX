@@ -43,6 +43,7 @@ data class LocalAudioFileMetadata(
     val bitDepth: Int? = null,
     val channelCount: Int? = null,
     val embeddedLyrics: String? = null,
+    val copyright: String? = null,
 )
 
 /**
@@ -280,6 +281,7 @@ object LocalAudioTagParser {
             channelCount = base.channelCount?.takeIf { it > 0 } ?: wavTags.channelCount,
             hasEmbeddedArtwork = base.hasEmbeddedArtwork || wavTags.hasEmbeddedArtwork,
             embeddedLyrics = base.embeddedLyrics ?: wavTags.embeddedLyrics,
+            copyright = sanitizeTagText(wavTags.copyright) ?: sanitizeTagText(base.copyright),
         )
     }
 
@@ -475,6 +477,7 @@ object LocalAudioTagParser {
             if (file.lastModifiedMs > acc.latestModifiedMs) {
                 acc.latestModifiedMs = file.lastModifiedMs
             }
+            sanitizeTagText(file.copyright)?.let(acc::recordCopyright)
             for (genreName in genres) {
                 acc.genres += genreName
                 genreSongCounts[genreName] = (genreSongCounts[genreName] ?: 0) + 1
@@ -522,6 +525,7 @@ object LocalAudioTagParser {
                 songCount = albumSongs.size,
                 durationSec = totalDurationSec,
                 createdAtEpochMs = acc.latestModifiedMs.takeIf { it > 0L },
+                copyright = acc.resolveCopyright(),
             )
         }.sortedByDescending { it.createdAtEpochMs ?: 0L }
 
@@ -630,7 +634,17 @@ object LocalAudioTagParser {
         var year: Int? = null,
         var latestModifiedMs: Long = 0L,
         val genres: LinkedHashSet<String> = LinkedHashSet(),
-    )
+        private val copyrightCounts: LinkedHashMap<String, Pair<String, Int>> = LinkedHashMap(),
+    ) {
+        fun recordCopyright(cleaned: String) {
+            val key = cleaned.lowercase()
+            val prev = copyrightCounts[key]
+            copyrightCounts[key] = if (prev == null) cleaned to 1 else prev.first to (prev.second + 1)
+        }
+
+        fun resolveCopyright(): String? =
+            copyrightCounts.values.maxByOrNull { it.second }?.first
+    }
 
     private const val DEFAULT_ARTIST_NAME = "未知艺人"
     private const val COMPILATION_ARTIST_NAME = "群星"

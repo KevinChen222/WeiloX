@@ -50,6 +50,7 @@ data class BackupServerProfile(
     val name: String,
     val primaryUrl: String,
     val fallbackUrl: String? = null,
+    val fallbackUrls: List<String> = emptyList(),
     val username: String,
     val authModeName: String,
     val allowInsecureHttp: Boolean = false,
@@ -182,53 +183,23 @@ object BackupManager {
     }
 }
 
-private fun ServerBackupEntry.toProfile(): BackupServerProfile = BackupServerProfile(
-    name = config.name,
-    primaryUrl = config.primaryUrl,
-    fallbackUrl = config.fallbackUrl,
-    username = config.username,
-    authModeName = config.authMode.name,
-    allowInsecureHttp = config.allowInsecureHttp,
-    id = config.id.value,
-    kindName = config.kind.name,
-    isActive = config.isActive,
-    pinnedCertSha256 = config.pinnedCertSha256,
-    musicFolderId = config.musicFolderId,
-    capabilities = config.capabilities.run {
-        BackupServerCapabilities(
-            isOpenSubsonic = isOpenSubsonic,
-            serverType = serverType,
-            serverVersion = serverVersion,
-            apiVersion = apiVersion,
-            formPostVersion = formPostVersion,
-            transcodeOffsetVersion = transcodeOffsetVersion,
-            songLyricsVersion = songLyricsVersion,
-            apiKeyAuthenticationVersion = apiKeyAuthenticationVersion,
-            supportedExtensions = supportedExtensions.mapValues { it.value.toList() },
-        )
-    },
-    credential = credential,
-)
-
-private fun BackupServerProfile.toEntry(): ServerBackupEntry = ServerBackupEntry(
-    config = ServerConfig(
-        id = ServerId(requireNotNull(id) { "Backup is missing a server ID" }),
-        name = name,
-        primaryUrl = primaryUrl,
-        fallbackUrl = fallbackUrl,
-        username = username,
-        authMode = requireNotNull(AuthMode.entries.find { it.name == authModeName }) {
-            "Unsupported backup server authentication mode"
-        },
-        kind = requireNotNull(ServerKind.entries.find { it.name == kindName }) {
-            "Unsupported backup server type"
-        },
-        isActive = isActive,
-        allowInsecureHttp = allowInsecureHttp,
-        pinnedCertSha256 = pinnedCertSha256,
-        musicFolderId = musicFolderId,
-        capabilities = capabilities.run {
-            OpenSubsonicCapabilities(
+private fun ServerBackupEntry.toProfile(): BackupServerProfile {
+    val resolvedFallbacks = config.fallbackUrls.ifEmpty { listOfNotNull(config.fallbackUrl) }
+    return BackupServerProfile(
+        name = config.name,
+        primaryUrl = config.primaryUrl,
+        fallbackUrl = resolvedFallbacks.firstOrNull(),
+        fallbackUrls = resolvedFallbacks,
+        username = config.username,
+        authModeName = config.authMode.name,
+        allowInsecureHttp = config.allowInsecureHttp,
+        id = config.id.value,
+        kindName = config.kind.name,
+        isActive = config.isActive,
+        pinnedCertSha256 = config.pinnedCertSha256,
+        musicFolderId = config.musicFolderId,
+        capabilities = config.capabilities.run {
+            BackupServerCapabilities(
                 isOpenSubsonic = isOpenSubsonic,
                 serverType = serverType,
                 serverVersion = serverVersion,
@@ -237,9 +208,47 @@ private fun BackupServerProfile.toEntry(): ServerBackupEntry = ServerBackupEntry
                 transcodeOffsetVersion = transcodeOffsetVersion,
                 songLyricsVersion = songLyricsVersion,
                 apiKeyAuthenticationVersion = apiKeyAuthenticationVersion,
-                supportedExtensions = supportedExtensions.mapValues { it.value.toImmutableList() }.toImmutableMap(),
+                supportedExtensions = supportedExtensions.mapValues { it.value.toList() },
             )
         },
-    ),
-    credential = credential,
-)
+        credential = credential,
+    )
+}
+
+private fun BackupServerProfile.toEntry(): ServerBackupEntry {
+    val resolvedFallbacks = fallbackUrls.ifEmpty { listOfNotNull(fallbackUrl) }.toImmutableList()
+    return ServerBackupEntry(
+        config = ServerConfig(
+            id = ServerId(requireNotNull(id) { "Backup is missing a server ID" }),
+            name = name,
+            primaryUrl = primaryUrl,
+            fallbackUrl = resolvedFallbacks.firstOrNull(),
+            fallbackUrls = resolvedFallbacks,
+            username = username,
+            authMode = requireNotNull(AuthMode.entries.find { it.name == authModeName }) {
+                "Unsupported backup server authentication mode"
+            },
+            kind = requireNotNull(ServerKind.entries.find { it.name == kindName }) {
+                "Unsupported backup server type"
+            },
+            isActive = isActive,
+            allowInsecureHttp = allowInsecureHttp,
+            pinnedCertSha256 = pinnedCertSha256,
+            musicFolderId = musicFolderId,
+            capabilities = capabilities.run {
+                OpenSubsonicCapabilities(
+                    isOpenSubsonic = isOpenSubsonic,
+                    serverType = serverType,
+                    serverVersion = serverVersion,
+                    apiVersion = apiVersion,
+                    formPostVersion = formPostVersion,
+                    transcodeOffsetVersion = transcodeOffsetVersion,
+                    songLyricsVersion = songLyricsVersion,
+                    apiKeyAuthenticationVersion = apiKeyAuthenticationVersion,
+                    supportedExtensions = supportedExtensions.mapValues { it.value.toImmutableList() }.toImmutableMap(),
+                )
+            },
+        ),
+        credential = credential,
+    )
+}

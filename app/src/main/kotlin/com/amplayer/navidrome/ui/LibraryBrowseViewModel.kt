@@ -27,6 +27,7 @@ import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.playback.PlaybackController
 import com.amplayer.navidrome.core.playback.PlaybackUiState
 import com.amplayer.navidrome.core.playback.timer.SleepTimerState
+import com.amplayer.navidrome.core.subsonic.CoverArtworkAlbum
 import com.amplayer.navidrome.core.subsonic.ServerRepository
 import com.amplayer.navidrome.core.subsonic.SubsonicApiClient
 import com.amplayer.navidrome.core.subsonic.model.AlbumListType
@@ -156,6 +157,7 @@ data class MiniPlayerSnapshot(
     val isPlaying: Boolean,
     val isBuffering: Boolean,
     val hasNext: Boolean,
+    val coverAlbum: CoverArtworkAlbum? = null,
 )
 
 internal fun resolveMiniPlayerHasNext(state: PlaybackUiState): Boolean {
@@ -306,6 +308,7 @@ class LibraryBrowseViewModel internal constructor(
                     isPlaying = state.isPlaying,
                     isBuffering = state.isBuffering,
                     hasNext = resolveMiniPlayerHasNext(state),
+                    coverAlbum = CoverArtworkAlbum.from(song),
                 )
             }
         }
@@ -323,6 +326,7 @@ class LibraryBrowseViewModel internal constructor(
                     isPlaying = playbackState.value.isPlaying,
                     isBuffering = playbackState.value.isBuffering,
                     hasNext = resolveMiniPlayerHasNext(playbackState.value),
+                    coverAlbum = CoverArtworkAlbum.from(song),
                 )
             },
         )

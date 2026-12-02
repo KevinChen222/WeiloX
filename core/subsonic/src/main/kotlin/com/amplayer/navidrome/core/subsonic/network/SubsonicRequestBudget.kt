@@ -29,10 +29,10 @@ fun OkHttpClient.newSubsonicCall(request: Request): Call =
 
 internal fun OkHttpClient.cancelQueuedSubsonicCalls() = subsonicBudget()?.cancelQueued()
 
-internal fun OkHttpClient.shareSubsonicRouteBudget(primary: String, fallback: String?) {
-    val alternate = fallback?.toHttpUrlOrNull() ?: return
+internal fun OkHttpClient.shareSubsonicRouteBudget(primary: String, fallbacks: List<String>) {
+    if (fallbacks.isEmpty()) return
     val main = primary.toHttpUrlOrNull() ?: return
-    subsonicBudget()?.linkRoutes(main, alternate)
+    subsonicBudget()?.linkRoutes(main, fallbacks.mapNotNull { it.toHttpUrlOrNull() })
 }
 
 private fun OkHttpClient.subsonicBudget(): SubsonicRequestBudget? =
@@ -67,24 +67,26 @@ internal class SubsonicRequestBudget : Interceptor {
     private val lock = Any()
     private val servers = mutableMapOf<Authority, ServerBudget>()
 
-    // A configured LAN and WAN endpoint share capacity even during failover. Remember aliases for
-    // the process lifetime so an old in-flight call continues to count when settings are refreshed.
+    // Remember aliases for the process lifetime so an old in-flight call continues to count
+    // when settings are refreshed.
     private val routes = mutableMapOf<Authority, Authority>()
 
-    fun linkRoutes(main: okhttp3.HttpUrl, alternate: okhttp3.HttpUrl) = synchronized(lock) {
+    fun linkRoutes(main: okhttp3.HttpUrl, alternates: List<okhttp3.HttpUrl>) = synchronized(lock) {
         val first = Authority(main.host, main.port)
-        val second = Authority(alternate.host, alternate.port)
         val target = routes[first] ?: first
-        val old = routes[second] ?: second
-        if (old == target) return@synchronized
-        routes.entries.forEach { if (it.value == old) it.setValue(target) }
-        routes[second] = target
-        routes[old] = target
-        servers.remove(old)?.let { source ->
-            val dest = servers.getOrPut(target, ::ServerBudget)
-            dest.active += source.active
-            dest.background += source.background
-            dest.waiting.putAll(source.waiting)
+        for (alternate in alternates) {
+            val second = Authority(alternate.host, alternate.port)
+            val old = routes[second] ?: second
+            if (old == target) continue
+            routes.entries.forEach { if (it.value == old) it.setValue(target) }
+            routes[second] = target
+            routes[old] = target
+            servers.remove(old)?.let { source ->
+                val dest = servers.getOrPut(target, ::ServerBudget)
+                dest.active += source.active
+                dest.background += source.background
+                dest.waiting.putAll(source.waiting)
+            }
         }
     }
 

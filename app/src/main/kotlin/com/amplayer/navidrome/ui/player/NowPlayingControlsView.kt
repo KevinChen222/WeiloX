@@ -319,9 +319,7 @@ internal fun NowPlayingControlsView(
             }
 
             AmNowPlayingArtwork(
-                coverRequest = currentSong?.coverArtId?.let {
-                    SubsonicCoverRequest(currentSong.serverId, it, CoverArtTier.DETAIL_640)
-                },
+                coverRequest = currentSong?.let { SubsonicCoverRequest.from(it, CoverArtTier.DETAIL_640) },
                 contentDescription = currentSong?.title,
                 isPlaying = playbackState.isPlaying,
                 shadowColor = shadowColor,

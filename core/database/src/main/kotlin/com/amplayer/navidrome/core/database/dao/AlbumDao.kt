@@ -49,6 +49,11 @@ internal const val SELECT_ALBUMS_BY_ARTIST_SQL = """
       albums.id ASC
 """
 
+data class AlbumCopyrightRow(
+    val id: String,
+    val copyright: String?,
+)
+
 @Dao
 interface AlbumDao {
 
@@ -57,6 +62,14 @@ interface AlbumDao {
 
     @Upsert
     suspend fun upsertAlbum(album: AlbumEntity)
+
+    @Query(
+        """
+        SELECT id, copyright FROM albums
+        WHERE serverId = :serverId AND id IN (:albumIds) AND copyright IS NOT NULL
+        """,
+    )
+    suspend fun getCopyrightByIds(serverId: String, albumIds: List<String>): List<AlbumCopyrightRow>
 
     @Query(
         """
@@ -74,10 +87,33 @@ interface AlbumDao {
         serverId: String,
         albums: List<AlbumEntity>,
         artistRefs: List<AlbumArtistCrossRef>,
+        preserveMissingCopyright: Boolean = false,
     ) {
         if (albums.isEmpty()) return
-        upsertAlbums(albums)
-        albums.map { it.id }.chunked(SQLITE_BIND_CHUNK_SIZE).forEach { chunk ->
+        val effectiveAlbums = if (preserveMissingCopyright && albums.any { it.copyright == null }) {
+            val missingIds = albums.filter { it.copyright == null }.map { it.id }
+            val preserved = HashMap<String, String>()
+            missingIds.chunked(SQLITE_BIND_CHUNK_SIZE).forEach { chunk ->
+                getCopyrightByIds(serverId = serverId, albumIds = chunk).forEach { row ->
+                    row.copyright?.takeIf { it.isNotBlank() }?.let { preserved[row.id] = it }
+                }
+            }
+            if (preserved.isEmpty()) {
+                albums
+            } else {
+                albums.map { entity ->
+                    if (entity.copyright == null) {
+                        preserved[entity.id]?.let { entity.copy(copyright = it) } ?: entity
+                    } else {
+                        entity
+                    }
+                }
+            }
+        } else {
+            albums
+        }
+        upsertAlbums(effectiveAlbums)
+        effectiveAlbums.map { it.id }.chunked(SQLITE_BIND_CHUNK_SIZE).forEach { chunk ->
             deleteArtistCrossRefsForAlbums(serverId = serverId, albumIds = chunk)
         }
         if (artistRefs.isNotEmpty()) {

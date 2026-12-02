@@ -69,7 +69,7 @@ import com.amplayer.navidrome.core.database.entity.SongLyricsCacheEntity
         PendingScrobbleEntity::class,
         PendingStarMutationEntity::class,
     ],
-    version = 6,
+    version = 7,
     exportSchema = true,
 )
 @TypeConverters(DatabaseConverters::class)

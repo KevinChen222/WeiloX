@@ -64,6 +64,7 @@ data class Album(
     val isCompilation: Boolean = false,
     val discTitles: ImmutableMap<Int, String> = persistentMapOf(),
     val musicFolderId: String? = null,
+    val copyright: String? = null,
 ) {
     init {
         require(id.isNotBlank()) { "Album id must not be blank" }

@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="custom_playlist_cover_action">自定义播放列表封面</string>
+    <string name="reset_playlist_cover_action">恢复默认封面</string>
+    <string name="custom_artist_photo_action">自定义歌手图片</string>
+    <string name="reset_artist_photo_action">恢复默认歌手图片</string>
+    <string name="playlist_more_content_desc">更多</string>
+    <string name="custom_playlist_cover_applied">已应用自定义播放列表封面</string>
+    <string name="custom_playlist_cover_reset">已恢复默认封面</string>
+    <string name="custom_artist_photo_applied">已应用自定义歌手图片</string>
+    <string name="custom_artist_photo_reset">已恢复默认歌手图片</string>
+    <string name="custom_artwork_picker_unavailable">无法打开系统图库</string>
+    <string name="custom_artwork_picker_no_permission">没有权限打开系统图库</string>
+    <string name="custom_artwork_error_unsupported_uri">请选择图库中的图片</string>
+    <string name="custom_artwork_error_unreadable">无法读取所选图片</string>
+    <string name="custom_artwork_error_empty">所选图片为空</string>
+    <string name="custom_artwork_error_too_large">图片过大，请选择 32 MB 以内的图片</string>
+    <string name="custom_artwork_error_invalid_dimensions">图片尺寸无效或过大</string>
+    <string name="custom_artwork_error_decode_failed">图片损坏或格式不受支持</string>
+    <string name="custom_artwork_error_no_permission">没有权限读取或保存图片</string>
+    <string name="custom_artwork_error_playlist_import_failed">无法导入播放列表封面，请重试</string>
+    <string name="custom_artwork_error_playlist_reset_failed">无法恢复默认封面，请重试</string>
+    <string name="custom_artwork_error_artist_import_failed">无法导入歌手图片，请重试</string>
+    <string name="custom_artwork_error_artist_reset_failed">无法恢复默认歌手图片，请重试</string>
+</resources>

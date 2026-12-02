@@ -189,6 +189,34 @@ class ServerSessionCoordinatorTest {
     }
 
     @Test
+    fun `editing active connection settings invalidates outstanding requests and preserves playback`() {
+        val srvA = ServerId("srv-a")
+        val srvB = ServerId("srv-b")
+        val events = mutableListOf<ServerId?>()
+        var disconnects = 0
+        var stops = 0
+        val coordinator = ServerSessionCoordinator(
+            disconnectAllConnections = { disconnects++ },
+            stopLocalWatching = {},
+            currentPlaybackServerId = { srvA },
+            stopAndClearPlaybackQueue = { stops++ },
+        )
+        coordinator.registerIsolationListener { events += it }
+        val originalEpoch = coordinator.activateServerSession(srvA, isLocalFolder = false) {}
+
+        coordinator.invalidateEditedServer(srvB)
+        assertTrue(coordinator.isSessionCurrent(originalEpoch, srvA))
+        assertEquals(0, disconnects)
+
+        coordinator.invalidateEditedServer(srvA)
+        assertFalse(coordinator.isSessionCurrent(originalEpoch, srvA))
+        assertTrue(coordinator.isSessionCurrent(coordinator.currentEpoch(), srvA))
+        assertEquals(listOf(srvA), events)
+        assertEquals(1, disconnects)
+        assertEquals(0, stops)
+    }
+
+    @Test
     fun `sign-out and active server deletion isolate playback and unregister removes listener cleanly`() {
         var stopPlaybackCount = 0
         var disconnectCount = 0

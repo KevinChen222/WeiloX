@@ -98,6 +98,7 @@ data class ServerConfig(
     val id: ServerId,
     val name: String,
     val primaryUrl: String,
+    /** Legacy single fallback. Use [fallbackUrls] for routing and editing. */
     val fallbackUrl: String? = null,
     val username: String,
     val authMode: AuthMode = AuthMode.SUBSONIC_TOKEN_SALT,
@@ -107,6 +108,7 @@ data class ServerConfig(
     val musicFolderId: String? = null,
     val capabilities: OpenSubsonicCapabilities = OpenSubsonicCapabilities(),
     val kind: ServerKind = ServerKind.SUBSONIC,
+    val fallbackUrls: List<String> = listOfNotNull(fallbackUrl),
 ) {
     init {
         require(name.isNotBlank()) { "Server name must not be blank" }
@@ -115,6 +117,7 @@ data class ServerConfig(
         require(fallbackUrl == null || fallbackUrl.isNotBlank()) {
             "Fallback server URL must be null or non-blank"
         }
+        require(fallbackUrls.none { it.isBlank() }) { "Fallback server URLs must not be blank" }
         require(pinnedCertSha256 == null || pinnedCertSha256.isNotBlank()) {
             "Pinned certificate SHA-256 fingerprint must be null or non-blank"
         }
@@ -124,7 +127,7 @@ data class ServerConfig(
         get() = kind == ServerKind.LOCAL_FOLDER
 
     val hasFallbackUrl: Boolean
-        get() = fallbackUrl != null
+        get() = fallbackUrls.isNotEmpty()
 
     val hasPinnedCertificate: Boolean
         get() = pinnedCertSha256 != null

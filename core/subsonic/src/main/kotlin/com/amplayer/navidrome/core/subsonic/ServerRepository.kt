@@ -19,9 +19,15 @@ interface ServerRepository {
     val servers: Flow<ImmutableList<ServerConfig>>
     val activeServer: Flow<ServerConfig?>
 
+    /** Runs the same validation and connection checks as save without writing the profile or credential. */
+    suspend fun testServerConnection(draft: ServerDraft): Result<Unit> =
+        Result.failure(UnsupportedOperationException("Server connection testing is unavailable"))
+
     /**
-     * Probes `getOpenSubsonicExtensions` + authenticated `ping` against [draft], then persists
-     * the normalized server config and encrypted secret, setting it as the active server.
+     * Probes `getOpenSubsonicExtensions` + authenticated `ping`, then persists the normalized
+     * server config and encrypted credential. New servers become active. An edit ([ServerDraft.id]
+     * provided) preserves the active selection and reuses the saved credential if [ServerDraft.secret]
+     * is blank and the authentication mode is unchanged.
      */
     suspend fun testAndSaveServer(draft: ServerDraft): Result<ServerConfig>
 

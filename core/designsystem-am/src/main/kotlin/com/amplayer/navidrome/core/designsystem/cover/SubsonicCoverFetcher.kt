@@ -12,7 +12,9 @@ import coil3.fetch.FetchResult
 import coil3.fetch.Fetcher
 import coil3.fetch.SourceFetchResult
 import coil3.request.Options
+import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.subsonic.CoverArtUrlProvider
+import com.amplayer.navidrome.core.subsonic.CoverArtworkAlbum
 import com.amplayer.navidrome.core.subsonic.CoverArtworkCache
 import com.amplayer.navidrome.core.subsonic.CoverArtworkKey
 import com.amplayer.navidrome.core.subsonic.SharedOkHttpClient
@@ -23,12 +25,18 @@ import java.net.URI
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.math.max
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okio.Buffer
 import okio.FileSystem
 import okio.buffer
+
+/** Resolves catalogue metadata for callers that only have the server's artwork ID. */
+fun interface CoverArtworkAlbumLookup {
+    suspend fun find(serverId: ServerId, coverArtId: String): CoverArtworkAlbum?
+}
 
 /**
  * Custom Coil 3 [Fetcher] for [SubsonicCoverRequest].
@@ -42,22 +50,34 @@ class SubsonicCoverFetcher(
     private val imageLoader: ImageLoader,
     private val okHttpClient: OkHttpClient,
     private val coverArtUrlProvider: CoverArtUrlProvider,
+    private val albumLookup: CoverArtworkAlbumLookup,
 ) : Fetcher {
 
     override suspend fun fetch(): FetchResult? {
         val cacheKey = options.diskCacheKey ?: SubsonicCoverKeyer.cacheKey(data)
         val diskCache = imageLoader.diskCache
 
-        if (!data.coverArtId.startsWith(LOCAL_ART_PREFIX)) {
+        if (!data.serverId.isLocalFolderId) {
+            if (data.coverArtId.startsWith(LOCAL_ART_PREFIX)) return null
+            val album = data.album ?: try {
+                albumLookup.find(data.serverId, data.coverArtId)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: android.database.SQLException) {
+                null
+            }
             val artwork = CoverArtworkCache.forContext(options.context).load(
                 key = CoverArtworkKey(data.serverId, data.coverArtId, data.tier.sizePx),
                 client = okHttpClient,
                 urlProvider = coverArtUrlProvider,
+                album = album,
                 cachedSizes = if (data.tier == CoverArtTier.AMBIENT_64) {
                     listOf(CoverArtTier.THUMBNAIL_240.sizePx, CoverArtTier.GRID_400.sizePx, CoverArtTier.DETAIL_640.sizePx)
                 } else {
                     emptyList()
                 },
+                readMemory = options.memoryCachePolicy.readEnabled,
+                writeMemory = options.memoryCachePolicy.writeEnabled,
                 readDisk = options.diskCachePolicy.readEnabled,
                 writeDisk = options.diskCachePolicy.writeEnabled,
                 allowNetwork = options.networkCachePolicy.readEnabled,
@@ -66,9 +86,15 @@ class SubsonicCoverFetcher(
             return SourceFetchResult(
                 source = ImageSource(source = Buffer().write(artwork.bytes), fileSystem = FileSystem.SYSTEM),
                 mimeType = artwork.mimeType,
-                dataSource = if (artwork.fromDisk) DataSource.DISK else DataSource.NETWORK,
+                dataSource = when {
+                    artwork.fromMemory -> DataSource.MEMORY
+                    artwork.fromDisk -> DataSource.DISK
+                    else -> DataSource.NETWORK
+                },
             )
         }
+
+        if (!data.coverArtId.startsWith(LOCAL_ART_PREFIX)) return null
 
         // Local cover lookups retain their Coil cache keys and bitmap handling.
         if (options.diskCachePolicy.readEnabled && diskCache != null) {
@@ -245,6 +271,7 @@ class SubsonicCoverFetcher(
     class Factory @Inject constructor(
         @param:SharedOkHttpClient private val okHttpClient: OkHttpClient,
         private val coverArtUrlProvider: CoverArtUrlProvider,
+        private val albumLookup: CoverArtworkAlbumLookup,
     ) : Fetcher.Factory<SubsonicCoverRequest> {
 
         override fun create(
@@ -257,6 +284,7 @@ class SubsonicCoverFetcher(
             imageLoader = imageLoader,
             okHttpClient = okHttpClient,
             coverArtUrlProvider = coverArtUrlProvider,
+            albumLookup = albumLookup,
         )
     }
 

@@ -4,6 +4,7 @@ import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -23,7 +24,10 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.unit.Velocity
+import androidx.compose.ui.zIndex
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.paging.compose.LazyPagingItems
 import androidx.paging.compose.collectAsLazyPagingItems
@@ -77,7 +81,7 @@ internal fun AppShellBrowseHost(
     val browseScope = rememberCoroutineScope()
     val nestedScrollKey = remember { Any() }
 
-    val browseNestedScrollConnection = remember(scrollSignal, browseScope, nestedScrollKey, albumZoomController) {
+    val browseNestedScrollConnection = remember(scrollSignal, browseScope, nestedScrollKey) {
         var idleClearJob: Job? = null
         fun markScrollingActive() {
             if (scrollSignal == null) return
@@ -91,15 +95,6 @@ internal fun AppShellBrowseHost(
         object : NestedScrollConnection {
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
                 if (available.x != 0f || available.y != 0f) {
-                    // If the user starts scrolling Home or Artist immediately after a jelly close
-                    // releases touches during its sub-pixel tail, finalize the overlay at once so
-                    // the floating shared cover never lingers frozen over the scrolling list.
-                    if (
-                        albumZoomController.phase == JellyZoomPhase.CLOSING &&
-                        !albumZoomController.shouldBlockUnderlyingTouchesWhileClosing
-                    ) {
-                        albumZoomController.dismissImmediately()
-                    }
                     markScrollingActive()
                 }
                 return Offset.Zero
@@ -238,14 +233,20 @@ private fun SignedInBrowseHost(
             syncBrowseViewModelToRoute(libraryBrowseViewModel, route)
         }
     }
-    val pushRoute = remember(navState, syncViewModelToRoute) {
+    val pushRoute = remember(navState, albumZoomController, syncViewModelToRoute) {
         { route: BrowseRoute ->
+            if (albumZoomController.phase == JellyZoomPhase.CLOSING || albumZoomController.isHandingOffToNavPush) {
+                albumZoomController.dismissImmediately()
+            }
             navState.pushRoute(route, onSyncRoute = syncViewModelToRoute)
             Unit
         }
     }
-    val popRoute = remember(navState, syncViewModelToRoute) {
+    val popRoute = remember(navState, albumZoomController, syncViewModelToRoute) {
         {
+            if (albumZoomController.phase == JellyZoomPhase.CLOSING || albumZoomController.isHandingOffToNavPush) {
+                albumZoomController.dismissImmediately()
+            }
             navState.popRoute(onSyncRoute = syncViewModelToRoute)
             Unit
         }
@@ -270,27 +271,28 @@ private fun SignedInBrowseHost(
         }
     }
 
-    val navigateToArtistsFromZoom = remember(navState, libraryBrowseViewModel, albumZoomController, pushRoute) {
+    val navigateToArtistsFromZoom = remember(navState, libraryBrowseViewModel, albumZoomController, syncViewModelToRoute) {
         { serverId: ServerId, refs: ImmutableList<ArtistRef> ->
             when {
                 refs.size == 1 -> {
-                    val ref = refs.first()
-                    val currentRoute = navState.currentRoute
-                    if (
-                        currentRoute is BrowseRoute.ArtistDetail &&
-                        currentRoute.serverId == serverId &&
-                        currentRoute.artistId == ref.id
-                    ) {
-                        // Already sitting directly over this exact artist page -> zoom back smoothly!
-                        albumZoomController.dismissWithSpring()
-                    } else {
-                        albumZoomController.dismissImmediately()
-                        libraryBrowseViewModel.openArtistByRef(serverId, ref)
-                        pushRoute(BrowseRoute.ArtistDetail(serverId, ref.id, ref.name))
-                    }
+                    navigateToArtistPreservingZoom(
+                        serverId = serverId,
+                        ref = refs.first(),
+                        navState = navState,
+                        albumZoomController = albumZoomController,
+                        onEnsureAlbumPrepared = libraryBrowseViewModel::ensureAlbumPrepared,
+                        onOpenArtistByRef = libraryBrowseViewModel::openArtistByRef,
+                        onSyncRoute = syncViewModelToRoute,
+                    )
                 }
                 refs.size > 1 -> libraryBrowseViewModel.showArtistPicker(refs)
             }
+        }
+    }
+
+    LaunchedEffect(navState.isModalOpen) {
+        if (navState.isModalOpen && albumZoomController.phase == JellyZoomPhase.CLOSING) {
+            albumZoomController.dismissImmediately()
         }
     }
 
@@ -304,19 +306,59 @@ private fun SignedInBrowseHost(
     )
 
     val navTransitionKey = navState.selectedTab to navState.currentEntry
-    Box(modifier = Modifier.fillMaxSize()) {
-    IosParallaxNavHost(
-        targetState = navTransitionKey,
-        isRootSwitch = navState.lastNavWasRootSwitch,
-        isForward = navState.lastNavForward,
-        contentKey = { (tab, entry) ->
-            if (entry.route == BrowseRoute.TabRoot) {
-                "tab_${tab.name}"
-            } else {
-                "entry_${entry.id}_${entry.route}"
-            }
-        },
-    ) { (renderedTab, entry) ->
+    val pendingOverride = navState.pendingOutgoingOverride
+    val outgoingOverrideKey = if (
+        pendingOverride != null &&
+        pendingOverride.targetEntryId == navState.currentEntry.id
+    ) {
+        navState.selectedTab to pendingOverride.promotedOutgoingEntry
+    } else {
+        null
+    }
+    val isZoomPushHandoff = albumZoomController.isHandingOffToNavPush
+    var browseStageOriginInRoot by remember { mutableStateOf(Offset.Zero) }
+
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxSize()
+            .onGloballyPositioned { coords ->
+                if (coords.isAttached) {
+                    browseStageOriginInRoot = coords.positionInRoot()
+                }
+            },
+    ) {
+        // Layer 0 navigation host:
+        // - Normally at zIndex = 0f (above closing AlbumDetail parked at -1f and its -0.5f sibling
+        //   hit-stop so active Layer 0 scrolls are never cancelled when the closing overlay finishes).
+        // - During zoomed Album -> Artist push handoff: elevates to zIndex = 2f with transparent
+        //   outer background so incoming ArtistDetail slides directly over the live AlbumDetail.
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .zIndex(if (isZoomPushHandoff) 2f else 0f),
+        ) {
+            IosParallaxNavHost(
+                targetState = navTransitionKey,
+                isRootSwitch = navState.lastNavWasRootSwitch,
+                isForward = navState.lastNavForward,
+                contentKey = { (tab, entry) ->
+                    if (entry.route == BrowseRoute.TabRoot) {
+                        "tab_${tab.name}"
+                    } else {
+                        "entry_${entry.id}_${entry.route}"
+                    }
+                },
+                outgoingOverrideState = outgoingOverrideKey,
+                suppressOutgoingForOverride = isZoomPushHandoff,
+                onProgressProviderReady = { provider ->
+                    albumZoomController.navPushProgressProvider = provider
+                },
+                onSuppressedTransitionEnded = {
+                    val targetId = albumZoomController.navPushHandoffTargetEntryId
+                    navState.clearPendingOutgoingOverride(targetId)
+                    albumZoomController.completeNavPushHandoff(targetId)
+                },
+            ) { (renderedTab, entry) ->
         when (val route = entry.route) {
             BrowseRoute.TabRoot -> {
                 when (renderedTab) {
@@ -421,29 +463,32 @@ private fun SignedInBrowseHost(
                 )
             }
         }
-    }
+        }
+        }
 
-    // Shared-element Album Zoom overlay mounted directly above IosParallaxNavHost (and beneath
-    // AppShellBottomDockHost) so underlying Home/Artist screens remain alive with 0 remount cost.
-    AlbumZoomTransitionHost(
-        controller = albumZoomController,
-    ) { zoomedAlbum, isZoomTransitioning, hideHeroArtworkProvider, topChromeAlphaProvider, onHeroLocalBounds ->
-        AlbumDetailRouteHost(
-            serverId = zoomedAlbum.serverId,
-            albumId = zoomedAlbum.id,
-            libraryBrowseViewModel = libraryBrowseViewModel,
-            uiSettingsViewModel = uiSettingsViewModel,
-            downloadsViewModel = downloadsViewModel,
-            navState = navState,
-            onBack = { albumZoomController.dismissWithSpring() },
-            onGoToArtists = navigateToArtistsFromZoom,
-            isZoomTransitioning = isZoomTransitioning,
-            hideHeroArtworkProvider = hideHeroArtworkProvider,
-            topChromeAlphaProvider = topChromeAlphaProvider,
-            onHeroArtworkLocalBoundsChanged = onHeroLocalBounds,
-            zoomController = albumZoomController,
-        )
-    }
+        // Shared-element Album Zoom sibling layers mounted directly inside this BoxWithConstraints
+        // (and beneath AppShellBottomDockHost) so underlying Home/Artist screens stay alive and
+        // immediately interactive during CLOSING, and ArtistDetail can slide over live AlbumDetail.
+        AlbumZoomTransitionHost(
+            controller = albumZoomController,
+            hostOriginInRoot = browseStageOriginInRoot,
+        ) { zoomedAlbum, isZoomTransitioning, hideHeroArtworkProvider, topChromeAlphaProvider, onHeroLocalBounds ->
+            AlbumDetailRouteHost(
+                serverId = zoomedAlbum.serverId,
+                albumId = zoomedAlbum.id,
+                libraryBrowseViewModel = libraryBrowseViewModel,
+                uiSettingsViewModel = uiSettingsViewModel,
+                downloadsViewModel = downloadsViewModel,
+                navState = navState,
+                onBack = { albumZoomController.dismissWithSpring() },
+                onGoToArtists = navigateToArtistsFromZoom,
+                isZoomTransitioning = isZoomTransitioning,
+                hideHeroArtworkProvider = hideHeroArtworkProvider,
+                topChromeAlphaProvider = topChromeAlphaProvider,
+                onHeroArtworkLocalBoundsChanged = onHeroLocalBounds,
+                zoomController = albumZoomController,
+            )
+        }
     }
 }
 
@@ -916,18 +961,88 @@ private fun SignedInBrowseBackHandler(
 ) {
     val isSearchRoot = navState.selectedTab == AmTabDestination.SEARCH && !navState.canPopBrowseRoute
     BackHandler(
-        enabled = (albumZoomController.isActive || navState.canPopBrowseRoute || isSearchRoot) &&
+        enabled = (albumZoomController.isBlockingBackNavigation || navState.canPopBrowseRoute || isSearchRoot) &&
             !navState.isModalOpen &&
             !contextMenuState.isVisible &&
             !playerSheetState.isExpanded,
         onBack = {
             when {
-                albumZoomController.isActive -> albumZoomController.dismissWithSpring()
+                albumZoomController.isBlockingBackNavigation -> albumZoomController.dismissWithSpring()
                 navState.canPopBrowseRoute -> onPopRoute()
-                navState.isSearchActive -> navState.exitSearchInput(onClearSearchQuery)
-                navState.selectedTab == AmTabDestination.SEARCH -> navState.exitSearchToPreviousTab()
+                navState.isSearchActive -> {
+                    albumZoomController.dismissImmediately()
+                    navState.exitSearchInput(onClearSearchQuery)
+                }
+                navState.selectedTab == AmTabDestination.SEARCH -> {
+                    albumZoomController.dismissImmediately()
+                    navState.exitSearchToPreviousTab()
+                }
             }
         },
+    )
+}
+
+/**
+ * Navigates to an artist page from either a zoomed [AlbumDetailScreen] or a regular browse route.
+ *
+ * When triggered from an active zoomed album:
+ * - If the underlying route is already that exact artist, zooms smoothly back into the artist's
+ *   album grid (`dismissWithSpring`).
+ * - Otherwise promotes the zoomed album onto the navigation stack beneath the incoming artist
+ *   and starts a parallax push handoff so `ArtistDetail` slides directly over the live album
+ *   with zero flash back to the previous page, and Back returns cleanly to the album.
+ */
+internal fun navigateToArtistPreservingZoom(
+    serverId: ServerId,
+    ref: ArtistRef,
+    navState: AppShellNavigationState,
+    albumZoomController: AlbumZoomController?,
+    onEnsureAlbumPrepared: (ServerId, String) -> Unit,
+    onOpenArtistByRef: (ServerId, ArtistRef) -> Unit,
+    onSyncRoute: (BrowseRoute) -> Unit,
+) {
+    val zoomedAlbum = albumZoomController?.activeAlbum
+    val isInteractiveZoom = albumZoomController != null &&
+        albumZoomController.isActive &&
+        albumZoomController.phase != JellyZoomPhase.CLOSING &&
+        !albumZoomController.isHandingOffToNavPush &&
+        zoomedAlbum != null
+
+    if (isInteractiveZoom) {
+        val currentRoute = navState.currentRoute
+        if (
+            currentRoute is BrowseRoute.ArtistDetail &&
+            currentRoute.serverId == serverId &&
+            currentRoute.artistId == ref.id
+        ) {
+            // Already sitting directly over this exact artist page -> zoom back smoothly!
+            albumZoomController.dismissWithSpring()
+            return
+        }
+
+        onEnsureAlbumPrepared(zoomedAlbum.serverId, zoomedAlbum.id)
+        onOpenArtistByRef(serverId, ref)
+        val outcome = navState.pushRoutePromotingParent(
+            promotedRoute = BrowseRoute.AlbumDetail(zoomedAlbum.serverId, zoomedAlbum.id),
+            targetRoute = BrowseRoute.ArtistDetail(serverId, ref.id, ref.name),
+            onSyncRoute = onSyncRoute,
+        )
+        val targetEntry = outcome?.targetEntry
+        if (outcome != null && outcome.isForward && outcome.promotedOutgoingEntry != null && targetEntry != null) {
+            albumZoomController.beginNavPushHandoff(targetEntryId = targetEntry.id)
+        } else if (outcome != null) {
+            albumZoomController.dismissImmediately()
+        }
+        return
+    }
+
+    if (albumZoomController != null && albumZoomController.isActive) {
+        albumZoomController.dismissImmediately()
+    }
+    onOpenArtistByRef(serverId, ref)
+    navState.pushRoute(
+        route = BrowseRoute.ArtistDetail(serverId, ref.id, ref.name),
+        onSyncRoute = onSyncRoute,
     )
 }
 

@@ -110,6 +110,7 @@ class AlbumReleaseYearRemoteMediator(
                         serverId = serverId.value,
                         albums = albumEntities,
                         artistRefs = artistRefs,
+                        preserveMissingCopyright = true,
                     )
                 }
 

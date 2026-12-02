@@ -15,13 +15,19 @@ fun validateServerBackup(entries: List<ServerBackupEntry>) {
         require(config.id.isLocalFolderId == config.isLocalFolder) { "Server ID and type do not match" }
         if (config.isLocalFolder) {
             require(credential == null) { "Local folders cannot have a server credential" }
-            require(config.fallbackUrl == null && config.pinnedCertSha256 == null) { "Invalid local folder configuration" }
+            require(config.fallbackUrls.isEmpty() && config.fallbackUrl == null && config.pinnedCertSha256 == null) {
+                "Invalid local folder configuration"
+            }
             require(validLocalFolderSource(config.primaryUrl)) { "Invalid local folder source" }
         } else {
             require(!credential.isNullOrBlank()) { "Backup is missing a server credential" }
-            require(validRemoteUrl(config.primaryUrl, config.allowInsecureHttp)) { "Invalid primary server URL in backup" }
-            config.fallbackUrl?.let {
-                require(validRemoteUrl(it, config.allowInsecureHttp)) { "Invalid fallback server URL in backup" }
+            val urls = listOf(config.primaryUrl) + config.fallbackUrls
+            require(urls.all { validRemoteUrl(it, config.allowInsecureHttp) }) { "Invalid server URL in backup" }
+            val normalized = urls.map { SubsonicUrlNormalizer.normalizeBaseUrl(it, config.allowInsecureHttp) }
+            // Old v2 exports could contain a single alternate equivalent to the primary.
+            val legacySingleFallback = config.fallbackUrls.size == 1 && config.fallbackUrls.first() == config.fallbackUrl
+            require(legacySingleFallback || normalized.distinct().size == normalized.size) {
+                "Backup contains duplicate server URLs"
             }
             config.pinnedCertSha256?.let { pin ->
                 require(SHA256_HEX.matches(CertificateFingerprint.normalize(pin))) { "Invalid certificate fingerprint in backup" }

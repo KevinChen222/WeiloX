@@ -1,7 +1,9 @@
 package com.amplayer.navidrome.ui
 
+import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.amplayer.navidrome.R
 import com.amplayer.navidrome.core.database.LibraryRepository
 import com.amplayer.navidrome.core.model.ServerConfig
 import com.amplayer.navidrome.core.model.ServerId
@@ -10,16 +12,20 @@ import com.amplayer.navidrome.core.subsonic.InsecureHttpNotAllowedException
 import com.amplayer.navidrome.core.subsonic.SelfSignedCertException
 import com.amplayer.navidrome.core.subsonic.ServerDraft
 import com.amplayer.navidrome.core.subsonic.ServerRepository
+import com.amplayer.navidrome.core.subsonic.SubsonicApiClient
 import com.amplayer.navidrome.core.subsonic.SubsonicApiException
 import com.amplayer.navidrome.local.LocalFolderLibraryManager
 import com.amplayer.navidrome.local.LocalFolderManifestCodec
 import com.amplayer.navidrome.local.LocalFolderStats
 import dagger.hilt.android.lifecycle.HiltViewModel
+import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -46,6 +52,8 @@ class ServerSessionViewModel internal constructor(
     private val localFolderLibraryManager: LocalFolderSessionBridge,
     private val sessionCoordinator: ServerSessionCoordinator,
     scopeOverride: CoroutineScope?,
+    private val subsonicApiClient: SubsonicApiClient? = null,
+    private val getString: (Int, Array<out Any>) -> String = { id, _ -> id.toString() },
 ) : ViewModel() {
 
     @Inject
@@ -54,12 +62,16 @@ class ServerSessionViewModel internal constructor(
         libraryRepository: LibraryRepository,
         localFolderLibraryManager: LocalFolderLibraryManager,
         sessionCoordinator: ServerSessionCoordinator,
+        subsonicApiClient: SubsonicApiClient,
+        @ApplicationContext context: Context,
     ) : this(
         serverRepository = serverRepository,
         libraryRepository = libraryRepository,
         localFolderLibraryManager = DefaultLocalFolderSessionBridge(localFolderLibraryManager),
         sessionCoordinator = sessionCoordinator,
         scopeOverride = null,
+        subsonicApiClient = subsonicApiClient,
+        getString = { id, args -> context.getString(id, *args) },
     )
 
     private val scope: CoroutineScope = scopeOverride ?: viewModelScope
@@ -103,6 +115,9 @@ class ServerSessionViewModel internal constructor(
 
     private val _formState = MutableStateFlow(ServerFormUiState())
     val formState: StateFlow<ServerFormUiState> = _formState.asStateFlow()
+    private var loadMusicFoldersJob: Job? = null
+    private val _pendingRemoval = MutableStateFlow<ServerRemovalRequest?>(null)
+    internal val pendingRemoval = _pendingRemoval.asStateFlow()
 
     val activeLocalFolders: StateFlow<ImmutableList<LocalFolderStats>> = activeServer
         .flatMapLatest { server ->
@@ -178,7 +193,7 @@ class ServerSessionViewModel internal constructor(
                 onFailure = { err ->
                     _formState.value = ServerFormUiState(
                         isSubmitting = false,
-                        errorMessage = "添加本地文件夹失败：${err.message ?: err::class.simpleName}",
+                        errorMessage = text(R.string.server_settings_local_error, err.message ?: err.javaClass.simpleName),
                     )
                 },
             )
@@ -242,7 +257,15 @@ class ServerSessionViewModel internal constructor(
     fun removeLocalFolder(folderUri: String) {
         val server = activeServer.value?.takeIf { it.isLocalFolder } ?: return
         val trimmedUri = folderUri.trim()
-        if (trimmedUri.isEmpty()) return
+        if (trimmedUri.isEmpty() || trimmedUri !in LocalFolderManifestCodec.allUris(server.primaryUrl)) return
+        _pendingRemoval.value = ServerRemovalRequest(
+            serverId = server.id,
+            name = LocalFolderLibraryManager.extractFriendlyFolderName(trimmedUri),
+            folderUri = trimmedUri,
+        )
+    }
+
+    private fun removeLocalFolderConfirmed(server: ServerConfig, trimmedUri: String) {
         val updatedManifest = LocalFolderManifestCodec.removeFolder(
             rawPrimaryUrl = server.primaryUrl,
             folderUri = trimmedUri,
@@ -279,58 +302,139 @@ class ServerSessionViewModel internal constructor(
             sessionCoordinator.prepareSwitch(nextServerId = null)
         }
         scope.launch {
+            serverRepository.deleteServer(serverId)
             if (deletedConfig?.isLocalFolder == true) {
                 localFolderLibraryManager.clearServerCache(serverId)
-                localFolderLibraryManager.releasePersistableReadPermission(deletedConfig.primaryUrl)
+                val referencedUris = servers.value
+                    .filter { it.id != serverId && it.isLocalFolder }
+                    .flatMap { LocalFolderManifestCodec.allUris(it.primaryUrl) }.toSet()
+                LocalFolderManifestCodec.allUris(deletedConfig.primaryUrl)
+                    .filterNot { it in referencedUris }
+                    .forEach(localFolderLibraryManager::releaseSingleFolderPermission)
             }
-            serverRepository.deleteServer(serverId)
             libraryRepository.clearServerData(serverId)
         }
     }
 
     fun signOutActiveServer() {
         val active = activeServer.value ?: return
-        deleteServer(active.id)
+        _pendingRemoval.value = ServerRemovalRequest(active.id, active.name)
+    }
+
+    internal fun dismissPendingRemoval() {
+        _pendingRemoval.value = null
+    }
+
+    internal fun confirmPendingRemoval(request: ServerRemovalRequest) {
+        if (!_pendingRemoval.compareAndSet(request, null)) return
+        val server = servers.value.firstOrNull { it.id == request.serverId } ?: return
+        val uri = request.folderUri
+        if (uri == null) {
+            deleteServer(server.id)
+        } else if (activeServer.value?.id == server.id && uri in LocalFolderManifestCodec.allUris(server.primaryUrl)) {
+            removeLocalFolderConfirmed(server, uri)
+        }
+    }
+
+    fun clearServerForm() {
+        if (_formState.value.isSubmitting) return
+        loadMusicFoldersJob?.cancel()
+        _formState.value = ServerFormUiState()
+    }
+
+    fun loadServerMusicFolders(serverId: ServerId) {
+        val client = subsonicApiClient ?: return
+        loadMusicFoldersJob?.cancel()
+        loadMusicFoldersJob = scope.launch {
+            val folders = connectionResult { client.getMusicFolders(serverId) }.getOrNull()
+            _formState.update { it.copy(musicFolders = folders) }
+        }
+    }
+
+    fun testServerDraft(draft: ServerDraft) {
+        runServerDraft(draft, testOnly = true, musicFolder = null, onSaved = {})
     }
 
     fun submitServerDraft(
         draft: ServerDraft,
+        musicFolder: ServerMusicFolderSelection? = null,
         onSaved: () -> Unit,
     ) {
-        if (draft.primaryUrl.isBlank() || draft.username.isBlank() || draft.secret.isBlank()) {
-            _formState.update {
-                it.copy(errorMessage = "请完整填写服务器地址、用户名与凭据")
-            }
+        runServerDraft(draft, testOnly = false, musicFolder = musicFolder, onSaved = onSaved)
+    }
+
+    private fun runServerDraft(
+        draft: ServerDraft,
+        testOnly: Boolean,
+        musicFolder: ServerMusicFolderSelection?,
+        onSaved: () -> Unit,
+    ) {
+        if (_formState.value.isSubmitting) return
+        val existing = draft.id?.let { id -> servers.value.firstOrNull { it.id == id && !it.isLocalFolder } }
+        val validationError = when {
+            draft.id != null && existing == null -> R.string.server_settings_missing
+            draft.primaryUrl.isBlank() || draft.username.isBlank() ||
+                (draft.secret.isBlank() && (existing == null || existing.authMode != draft.authMode)) ->
+                R.string.server_settings_validation
+            else -> null
+        }
+        if (validationError != null) {
+            _formState.update { it.copy(errorMessage = text(validationError)) }
             return
         }
-
+        loadMusicFoldersJob?.cancel()
+        _formState.update { it.copy(isSubmitting = true, errorMessage = null, pendingTofuCert = null, connectionTestPassed = false) }
         scope.launch {
-            _formState.value = ServerFormUiState(isSubmitting = true)
-            val result = serverRepository.testAndSaveServer(draft)
+            val result = connectionResult {
+                if (testOnly) {
+                    serverRepository.testServerConnection(draft).getOrThrow()
+                    existing?.takeUnless { draft.changesConnectionFrom(it) }?.let { saved ->
+                        subsonicApiClient?.let { client -> connectionResult { client.getMusicFolders(saved.id) }.getOrNull() }
+                    }
+                } else {
+                    val saved = serverRepository.testAndSaveServer(draft).getOrThrow()
+                    if (musicFolder != null && saved.musicFolderId != musicFolder.id) {
+                        serverRepository.updateMusicFolder(saved.id, musicFolder.id)
+                    }
+                    if (existing != null && draft.changesConnectionFrom(existing)) {
+                        sessionCoordinator.invalidateEditedServer(saved.id)
+                    }
+                    null
+                }
+            }
             result.fold(
-                onSuccess = {
-                    _formState.value = ServerFormUiState()
-                    onSaved()
+                onSuccess = { folders ->
+                    if (testOnly) {
+                        _formState.update {
+                            it.copy(
+                                isSubmitting = false,
+                                connectionTestPassed = true,
+                                musicFolders = folders ?: it.musicFolders,
+                                acceptedTestPin = draft.pinnedCertSha256,
+                            )
+                        }
+                    } else {
+                        _formState.value = ServerFormUiState()
+                        onSaved()
+                    }
                 },
                 onFailure = { error ->
-                    when (val certError = findCause<SelfSignedCertException>(error)) {
-                        null -> {
-                            _formState.value = ServerFormUiState(
-                                isSubmitting = false,
-                                errorMessage = formatConnectionError(error),
-                            )
-                        }
-                        else -> {
-                            _formState.value = ServerFormUiState(
-                                isSubmitting = false,
-                                pendingTofuCert = PendingTofuCertificate(
+                    val certError = findCause<SelfSignedCertException>(error)
+                    _formState.update {
+                        it.copy(
+                            isSubmitting = false,
+                            errorMessage = if (certError == null) formatConnectionError(error) else null,
+                            pendingTofuCert = certError?.let { cert ->
+                                PendingTofuCertificate(
                                     draft = draft,
-                                    sha256Fingerprint = certError.sha256Fingerprint,
-                                    subject = certError.subject,
-                                    issuer = certError.issuer,
-                                ),
-                            )
-                        }
+                                    sha256Fingerprint = cert.sha256Fingerprint,
+                                    subject = cert.subject,
+                                    issuer = cert.issuer,
+                                    testOnly = testOnly,
+                                    musicFolder = musicFolder,
+                                )
+                            },
+                        )
                     }
                 },
             )
@@ -339,8 +443,10 @@ class ServerSessionViewModel internal constructor(
 
     fun confirmPendingTofuCert(onSaved: () -> Unit) {
         val pending = _formState.value.pendingTofuCert ?: return
-        submitServerDraft(
+        runServerDraft(
             draft = pending.draft.copy(pinnedCertSha256 = pending.sha256Fingerprint),
+            testOnly = pending.testOnly,
+            musicFolder = pending.musicFolder,
             onSaved = onSaved,
         )
     }
@@ -349,20 +455,25 @@ class ServerSessionViewModel internal constructor(
         _formState.update { it.copy(pendingTofuCert = null) }
     }
 
-    private fun formatConnectionError(error: Throwable): String = when {
-        findCause<SubsonicApiException>(error) != null -> {
-            val apiError = findCause<SubsonicApiException>(error)!!
-            if (apiError.isAuthenticationError) {
-                "认证失败（code=${apiError.code}）：请检查用户名、密码或 API Key"
-            } else {
-                "服务端返回错误（code=${apiError.code}）：${apiError.message}"
-            }
+    private fun text(id: Int, vararg args: Any): String = getString(id, args)
+
+    private fun formatConnectionError(error: Throwable): String {
+        val apiError = findCause<SubsonicApiException>(error)
+        return when {
+            apiError?.isAuthenticationError == true -> text(R.string.server_settings_auth_error, apiError.code)
+            apiError != null -> text(R.string.server_settings_api_error, apiError.code, apiError.message.orEmpty())
+            findCause<CertificatePinMismatchException>(error) != null -> text(R.string.server_settings_pin_error)
+            findCause<InsecureHttpNotAllowedException>(error) != null -> text(R.string.server_settings_http_error)
+            else -> text(R.string.server_settings_connection_error, error.javaClass.simpleName)
         }
-        findCause<CertificatePinMismatchException>(error) != null ->
-            "TLS 证书指纹与已钉扎指纹不一致，连接已拦截以防中间人攻击"
-        findCause<InsecureHttpNotAllowedException>(error) != null ->
-            "当前地址为明文 HTTP，请打开下方「允许局域网 HTTP 明文连接」开关后再试"
-        else -> "连接失败：${error.message ?: error::class.simpleName}"
+    }
+
+    private inline fun <T> connectionResult(block: () -> T): Result<T> = try {
+        Result.success(block())
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Result.failure(e)
     }
 
     private inline fun <reified T : Throwable> findCause(throwable: Throwable): T? {
@@ -374,3 +485,11 @@ class ServerSessionViewModel internal constructor(
         return null
     }
 }
+
+internal data class ServerRemovalRequest(val serverId: ServerId, val name: String, val folderUri: String? = null)
+
+internal fun ServerDraft.changesConnectionFrom(previous: ServerConfig): Boolean =
+    primaryUrl != previous.primaryUrl || fallbackUrls != previous.fallbackUrls ||
+        username != previous.username || authMode != previous.authMode ||
+        allowInsecureHttp != previous.allowInsecureHttp || pinnedCertSha256 != previous.pinnedCertSha256 ||
+        secret.isNotBlank()

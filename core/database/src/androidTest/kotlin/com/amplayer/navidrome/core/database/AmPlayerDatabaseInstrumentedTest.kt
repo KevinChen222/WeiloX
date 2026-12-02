@@ -672,6 +672,40 @@ class AmPlayerDatabaseInstrumentedTest {
     }
 
     @Test
+    fun migration6To7PreservesAlbumsAndAddsNullableCopyright() {
+        val testDbName = "migration-6-to-7-albums-copyright.db"
+        migrationHelper.createDatabase(testDbName, 6).use { db ->
+            db.execSQL(
+                """
+                INSERT INTO albums (
+                    serverId, id, title, displayArtist, genres, songCount, durationSec,
+                    playCount, isStarred, isCompilation, discTitles
+                ) VALUES (
+                    'server-a', 'alb-v6', 'Discovery', 'Daft Punk', '["Electronic"]', 14, 3654,
+                    7, 1, 0, '{}'
+                )
+                """.trimIndent(),
+            )
+        }
+        migrationHelper.runMigrationsAndValidate(testDbName, 7, true, DatabaseMigrations.MIGRATION_6_7).use { db ->
+            db.query("SELECT title, playCount, isStarred, copyright FROM albums WHERE id = 'alb-v6'").use { cursor ->
+                assertTrue(cursor.moveToFirst())
+                assertEquals("Discovery", cursor.getString(0))
+                assertEquals(7, cursor.getInt(1))
+                assertEquals(1, cursor.getInt(2))
+                assertTrue(cursor.isNull(3))
+            }
+            db.execSQL(
+                "UPDATE albums SET copyright = '℗ 2001 Daft Life Ltd.' WHERE serverId = 'server-a' AND id = 'alb-v6'",
+            )
+            db.query("SELECT copyright FROM albums WHERE id = 'alb-v6'").use { cursor ->
+                assertTrue(cursor.moveToFirst())
+                assertEquals("℗ 2001 Daft Life Ltd.", cursor.getString(0))
+            }
+        }
+    }
+
+    @Test
     fun localCollaboratorFindsAlbumAndSongAndCreditsRoundTrip() = runBlocking {
         val local = ServerId("local:credits")
         val lead = ArtistRef("lead", "Lead")

@@ -269,6 +269,24 @@ internal object AlbumMetadataFormatter {
         return normalized.takeIf { it.isNotBlank() }
     }
 
+    /**
+     * Normalizes optional album copyright tag text for the bottom footer below the track count &
+     * duration line, returning `null` when absent or whitespace-only so nothing is rendered.
+     */
+    fun normalizeAlbumCopyright(rawCopyright: String?): String? {
+        if (rawCopyright.isNullOrBlank()) return null
+        val normalized = rawCopyright
+            .replace("\u0000", "")
+            .replace("\uFEFF", "")
+            .replace("\r\n", "\n")
+            .replace('\r', '\n')
+            .lineSequence()
+            .map { it.trim().replace(MULTIPLE_SPACES_REGEX, " ") }
+            .filter { it.isNotEmpty() }
+            .joinToString("\n")
+        return normalized.takeIf { it.isNotEmpty() }
+    }
+
     private fun extractUniqueGenres(rawEntries: List<String>, cap: Int): List<String> {
         if (rawEntries.isEmpty() || cap <= 0) return emptyList()
         val seenKeys = HashSet<String>(cap * 2)

@@ -6,6 +6,7 @@ data class LocalCueSheet(
     val genre: String?,
     val year: Int?,
     val files: List<LocalCueFile>,
+    val copyright: String? = null,
 )
 
 data class LocalCueFile(val reference: String, val tracks: List<LocalCueTrack>)
@@ -30,6 +31,7 @@ object LocalCueParser {
         var performer: String? = null
         var genre: String? = null
         var year: Int? = null
+        var copyright: String? = null
         val files = mutableListOf<LocalCueFile>()
         var reference: String? = null
         var track: LocalCueTrack? = null
@@ -88,12 +90,13 @@ object LocalCueParser {
                     when (remark.groupValues[1].uppercase()) {
                         "GENRE" -> genre = data
                         "DATE" -> year = data?.take(4)?.toIntOrNull()?.takeIf { it in 1..9999 }
+                        "COPYRIGHT" -> copyright = data
                     }
                 }
             }
         }
         finishFile()
-        return LocalCueSheet(title, performer, genre, year, files)
+        return LocalCueSheet(title, performer, genre, year, files, copyright)
     }
 
     private fun parseIndex01Ms(value: String): Long? {

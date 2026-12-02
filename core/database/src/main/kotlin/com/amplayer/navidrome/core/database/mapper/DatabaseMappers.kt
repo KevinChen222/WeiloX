@@ -43,6 +43,7 @@ fun Album.toEntity(): AlbumEntity = AlbumEntity(
     isCompilation = isCompilation,
     discTitles = discTitles.toMap(),
     musicFolderId = musicFolderId,
+    copyright = copyright,
 )
 
 fun Album.toArtistCrossRefs(): List<AlbumArtistCrossRef> {
@@ -120,6 +121,7 @@ fun AlbumWithRelations.toDomain(): Album {
         isCompilation = album.isCompilation,
         discTitles = album.discTitles.toImmutableMap(),
         musicFolderId = album.musicFolderId,
+        copyright = album.copyright,
     )
 }
 

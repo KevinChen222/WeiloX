@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="custom_playlist_cover_action">Custom Playlist Cover</string>
+    <string name="reset_playlist_cover_action">Reset Cover</string>
+    <string name="custom_artist_photo_action">Custom Artist Photo</string>
+    <string name="reset_artist_photo_action">Reset Artist Photo</string>
+    <string name="playlist_more_content_desc">More</string>
+    <string name="custom_playlist_cover_applied">Custom playlist cover applied</string>
+    <string name="custom_playlist_cover_reset">Default playlist cover restored</string>
+    <string name="custom_artist_photo_applied">Custom artist photo applied</string>
+    <string name="custom_artist_photo_reset">Default artist photo restored</string>
+    <string name="custom_artwork_picker_unavailable">Unable to open system photo gallery</string>
+    <string name="custom_artwork_picker_no_permission">No permission to open system photo gallery</string>
+    <string name="custom_artwork_error_unsupported_uri">Please choose an image from the photo gallery</string>
+    <string name="custom_artwork_error_unreadable">Unable to read the selected image</string>
+    <string name="custom_artwork_error_empty">Selected image is empty</string>
+    <string name="custom_artwork_error_too_large">Image is too large; please choose one within 32 MB</string>
+    <string name="custom_artwork_error_invalid_dimensions">Image dimensions are invalid or too large</string>
+    <string name="custom_artwork_error_decode_failed">Image is corrupted or in an unsupported format</string>
+    <string name="custom_artwork_error_no_permission">No permission to read or save image</string>
+    <string name="custom_artwork_error_playlist_import_failed">Unable to apply playlist cover, please try again</string>
+    <string name="custom_artwork_error_playlist_reset_failed">Unable to restore default cover, please try again</string>
+    <string name="custom_artwork_error_artist_import_failed">Unable to apply artist photo, please try again</string>
+    <string name="custom_artwork_error_artist_reset_failed">Unable to restore default artist photo, please try again</string>
+</resources>

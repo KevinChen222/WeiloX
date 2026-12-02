@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -31,6 +32,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
@@ -63,10 +65,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
 import com.amplayer.navidrome.core.designsystem.components.AmFadingMarqueeText
 import com.amplayer.navidrome.core.designsystem.components.AmIcons
@@ -418,6 +419,7 @@ fun MiniPlayerBar(
             },
             modifier = Modifier
                 .weight(1f)
+                .fillMaxHeight()
                 .graphicsLayer {
                     val melt = MiniPlayerMorphEngine.computeMiniPlayerExpandMelt(
                         sheetExpandProgress = currentSheetExpandProgress(),
@@ -458,6 +460,22 @@ internal fun MiniPlayerChromeContent(
     onNextClick: (() -> Unit)? = null,
 ) {
     val colors = AmTheme.colors
+    val typography = AmTheme.typography
+    val baseDensity = LocalDensity.current
+    val textDensity = remember(baseDensity) {
+        val boundedFontScale = MiniPlayerChromeSpec.resolveTextFontScale(baseDensity.fontScale)
+        if (baseDensity.fontScale == boundedFontScale) {
+            baseDensity
+        } else {
+            Density(density = baseDensity.density, fontScale = boundedFontScale)
+        }
+    }
+    val titleStyle = remember(typography.subhead) {
+        MiniPlayerChromeSpec.resolveTitleTextStyle(typography.subhead)
+    }
+    val artistStyle = remember(typography.caption1) {
+        MiniPlayerChromeSpec.resolveArtistTextStyle(typography.caption1)
+    }
 
     Row(
         modifier = modifier,
@@ -466,6 +484,7 @@ internal fun MiniPlayerChromeContent(
         Box(
             modifier = Modifier
                 .weight(1f)
+                .fillMaxHeight()
                 .let { base ->
                     if (onTextViewportWidthChanged != null) {
                         base.onSizeChanged { onTextViewportWidthChanged(it.width) }
@@ -494,44 +513,37 @@ internal fun MiniPlayerChromeContent(
                         }
                     }
                 },
+            contentAlignment = Alignment.CenterStart,
         ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .offset { IntOffset(horizontalSwipeOffsetPx().roundToInt(), 0) },
-                verticalArrangement = Arrangement.spacedBy(
-                    MiniPlayerChromeSpec.TITLE_ARTIST_GAP_DP.dp,
-                    Alignment.CenterVertically,
-                ),
-            ) {
-                val edgeFade = MiniPlayerChromeSpec.edgeFadeWidthDp(compactMode).dp
-                val titleStyle = AmTheme.typography.subhead.copy(
-                    fontWeight = FontWeight.SemiBold,
-                    fontSize = MiniPlayerChromeSpec.TITLE_FONT_SIZE_SP.sp,
-                    lineHeight = MiniPlayerChromeSpec.TITLE_LINE_HEIGHT_SP.sp,
-                )
-                AmFadingMarqueeText(
-                    text = state.title,
-                    style = titleStyle,
-                    color = colors.labelPrimary,
-                    edgeFadeWidth = edgeFade,
-                    enabled = marqueeEnabled,
-                    resetKey = marqueeResetKey,
-                )
-                if (MiniPlayerChromeSpec.shouldShowArtist(state.artist, compactMode)) {
-                    val artistStyle = AmTheme.typography.caption1.copy(
-                        fontWeight = FontWeight.Normal,
-                        fontSize = MiniPlayerChromeSpec.ARTIST_FONT_SIZE_SP.sp,
-                        lineHeight = MiniPlayerChromeSpec.ARTIST_LINE_HEIGHT_SP.sp,
-                    )
+            CompositionLocalProvider(LocalDensity provides textDensity) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .offset { IntOffset(horizontalSwipeOffsetPx().roundToInt(), 0) },
+                    verticalArrangement = Arrangement.spacedBy(
+                        MiniPlayerChromeSpec.TITLE_ARTIST_GAP_DP.dp,
+                        Alignment.CenterVertically,
+                    ),
+                ) {
+                    val edgeFade = MiniPlayerChromeSpec.edgeFadeWidthDp(compactMode).dp
                     AmFadingMarqueeText(
-                        text = state.artist,
-                        style = artistStyle,
-                        color = colors.labelSecondary,
+                        text = state.title,
+                        style = titleStyle,
+                        color = colors.labelPrimary,
                         edgeFadeWidth = edgeFade,
                         enabled = marqueeEnabled,
                         resetKey = marqueeResetKey,
                     )
+                    if (MiniPlayerChromeSpec.shouldShowArtist(state.artist, compactMode)) {
+                        AmFadingMarqueeText(
+                            text = state.artist,
+                            style = artistStyle,
+                            color = colors.labelSecondary,
+                            edgeFadeWidth = edgeFade,
+                            enabled = marqueeEnabled,
+                            resetKey = marqueeResetKey,
+                        )
+                    }
                 }
             }
         }

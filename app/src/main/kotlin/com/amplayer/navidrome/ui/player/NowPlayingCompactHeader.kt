@@ -103,9 +103,7 @@ internal fun NowPlayingCompactHeader(
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         AmCoverArtwork(
-            request = currentSong?.coverArtId?.let {
-                SubsonicCoverRequest(currentSong.serverId, it, CoverArtTier.THUMBNAIL_240)
-            },
+            request = currentSong?.let { SubsonicCoverRequest.from(it, CoverArtTier.THUMBNAIL_240) },
             contentDescription = currentSong?.title,
             shape = AmShapes.ArtworkQueue,
             borderColor = Color.White.copy(alpha = 0.14f),

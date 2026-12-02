@@ -87,29 +87,38 @@ class SubsonicRequestBudgetTest {
     }
 
     @Test
-    fun `configured fallback shares ongoing transfers with primary`() {
-        MockWebServer().use { main -> MockWebServer().use { fallback ->
+    fun `all fallback authorities share the primary slots across clients`() {
+        MockWebServer().use { main -> MockWebServer().use { first -> MockWebServer().use { second ->
             val shared = SharedOkHttpClientFactory.create(TofuCertificateRegistry(), TEST_APP_VERSION_NAME)
+            val streaming = SharedOkHttpClientFactory.createStreamingClient(shared)
             val open = mutableListOf<Response>()
             try {
-                repeat(3) { main.enqueue(MockResponse().setBody("a")) }
-                repeat(2) { fallback.enqueue(MockResponse().setBody("b")) }
-                repeat(3) { open += shared.newSubsonicCall(main.request("/rest/getAlbum")).execute() }
-                shared.shareSubsonicRouteBudget(main.url("/").toString(), fallback.url("/").toString())
-                val pending = shared.newSubsonicCall(fallback.request("/rest/getCoverArt")).send()
-                open += shared.newSubsonicCall(fallback.request("/rest/stream")).execute()
-                assertEquals(1, fallback.requestCount)
-                assertFalse(pending.isDone)
+                shared.shareSubsonicRouteBudget(
+                    main.url("/").toString(),
+                    listOf(first.url("/").toString(), second.url("/").toString()),
+                )
+                repeat(2) { main.enqueue(MockResponse().setBody("a")) }
+                first.enqueue(MockResponse().setBody("b"))
+                repeat(2) { second.enqueue(MockResponse().setBody("c")) }
+                repeat(2) { open += shared.newSubsonicCall(main.request("/rest/getAlbum")).execute() }
+                open += shared.newSubsonicCall(first.request("/rest/getCoverArt")).execute()
+                val background = shared.newSubsonicCall(second.request("/rest/getLyricsBySongId")).send()
+                val stream = streaming.newSubsonicCall(second.request("/rest/stream")).send()
+                open += stream.get(3, TimeUnit.SECONDS)
+                assertEquals(1, second.requestCount)
+                assertFalse(background.isDone)
                 open.first().close()
-                pending.get(3, TimeUnit.SECONDS).close()
-                assertEquals(2, fallback.requestCount)
+                background.get(3, TimeUnit.SECONDS).close()
+                assertEquals(2, second.requestCount)
             } finally {
                 open.forEach(Response::close)
                 shared.dispatcher.cancelAll()
+                streaming.dispatcher.cancelAll()
                 shared.connectionPool.evictAll()
                 shared.dispatcher.executorService.shutdown()
+                streaming.dispatcher.executorService.shutdown()
             }
-        } }
+        } } }
     }
 
     @Test
