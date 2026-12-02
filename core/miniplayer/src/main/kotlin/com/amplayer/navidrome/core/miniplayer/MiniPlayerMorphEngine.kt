@@ -389,8 +389,11 @@ object MiniPlayerMorphEngine {
 
         val availW = (containerRect.width - safeLeftInset - safeRightInset).coerceAtLeast(1f)
         val availH = (containerRect.height - safeTopInset - safeBottomInset).coerceAtLeast(1f)
-        val fittedW = rawArtworkRect.width.coerceAtMost(availW)
-        val fittedH = rawArtworkRect.height.coerceAtMost(availH)
+        val rawW = rawArtworkRect.width.coerceAtLeast(1f)
+        val rawH = rawArtworkRect.height.coerceAtLeast(1f)
+        val containmentScale = minOf(1f, availW / rawW, availH / rawH).coerceAtLeast(0f)
+        val fittedW = (rawW * containmentScale).coerceAtLeast(1f)
+        val fittedH = (rawH * containmentScale).coerceAtLeast(1f)
 
         val minLeft = containerRect.left + safeLeftInset
         val maxLeft = (containerRect.right - safeRightInset - fittedW).coerceAtLeast(minLeft)
@@ -409,11 +412,15 @@ object MiniPlayerMorphEngine {
 
         val scrimAlpha = (AmJellyPhysics.smoothstep(p) * 0.54f).coerceIn(0f, 0.54f)
 
-        val isHeroArtworkVisible = expandedHandoffLatched || p >= HERO_ARTWORK_REVEAL_PROGRESS
         val isMorphArtworkVisible = if (expandedHandoffLatched && !isDragging) {
             false
         } else {
             p < SETTLED_HANDOFF_PROGRESS || isDragging
+        }
+        val isHeroArtworkVisible = when {
+            expandedHandoffLatched && !isDragging -> true
+            direction == MiniPlayerMorphDirection.COLLAPSING || isDragging -> !isMorphArtworkVisible
+            else -> p >= HERO_ARTWORK_REVEAL_PROGRESS
         }
         val clipContainer = if (expandedHandoffLatched && !isDragging) {
             false
@@ -649,6 +656,63 @@ object MiniPlayerMorphEngine {
 
     fun resolveMiniPlayerCoverRequest(request: SubsonicCoverRequest?): SubsonicCoverRequest? =
         request?.copy(tier = CoverArtTier.THUMBNAIL_240)
+
+    /**
+     * Computes center-aligned translation and strictly uniform scale (`scaleX == scaleY`) so a
+     * natural-aspect artwork surface ([baseWidthPx] x [baseHeightPx]) always covers [artworkRect]
+     * edge-to-edge inside its hardware clip without horizontal or vertical distortion.
+     */
+    fun computeMorphArtworkTransform(
+        artworkRect: Rect,
+        baseWidthPx: Float,
+        baseHeightPx: Float,
+    ): MiniPlayerArtworkTransform {
+        val safeBaseW = if (baseWidthPx.isFinite()) baseWidthPx.coerceAtLeast(1f) else 1f
+        val safeBaseH = if (baseHeightPx.isFinite()) baseHeightPx.coerceAtLeast(1f) else 1f
+        val targetW = if (artworkRect.width.isFinite()) artworkRect.width.coerceAtLeast(1f) else 1f
+        val targetH = if (artworkRect.height.isFinite()) artworkRect.height.coerceAtLeast(1f) else 1f
+        val scale = maxOf(targetW / safeBaseW, targetH / safeBaseH).coerceIn(0.02f, 4f)
+        return MiniPlayerArtworkTransform(
+            translationX = artworkRect.center.x - safeBaseW * 0.5f,
+            translationY = artworkRect.center.y - safeBaseH * 0.5f,
+            scale = scale,
+        )
+    }
+
+    /**
+     * Fits a rectangle with [aspectRatio] (`width / height`, clamped to `[0.25, 4.0]`) centered
+     * inside [bounds] while preserving its original proportion.
+     */
+    fun fitRectToAspectRatio(
+        bounds: Rect,
+        aspectRatio: Float,
+    ): Rect {
+        val maxW = if (bounds.width.isFinite()) bounds.width.coerceAtLeast(1f) else 1f
+        val maxH = if (bounds.height.isFinite()) bounds.height.coerceAtLeast(1f) else 1f
+        val safeAspect = if (aspectRatio.isFinite() && aspectRatio > 0f) {
+            aspectRatio.coerceIn(0.25f, 4.0f)
+        } else {
+            1f
+        }
+        val boxAspect = maxW / maxH
+        val fittedW: Float
+        val fittedH: Float
+        if (safeAspect >= boxAspect) {
+            fittedW = maxW
+            fittedH = (maxW / safeAspect).coerceAtLeast(1f)
+        } else {
+            fittedW = (maxH * safeAspect).coerceAtLeast(1f)
+            fittedH = maxH
+        }
+        val cx = bounds.center.x
+        val cy = bounds.center.y
+        return Rect(
+            left = cx - fittedW * 0.5f,
+            top = cy - fittedH * 0.5f,
+            right = cx + fittedW * 0.5f,
+            bottom = cy + fittedH * 0.5f,
+        )
+    }
 
     fun computeMiniPlayerExpandMelt(
         sheetExpandProgress: Float,

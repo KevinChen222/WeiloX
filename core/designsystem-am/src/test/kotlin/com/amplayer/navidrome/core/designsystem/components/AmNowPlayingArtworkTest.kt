@@ -1,6 +1,7 @@
 package com.amplayer.navidrome.core.designsystem.components
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -57,5 +58,41 @@ class AmNowPlayingArtworkTest {
         val full = computeAmbientShadowAlpha(breathFraction = 1f, expandProgress = 0.95f)
         assertTrue("Shadow alpha should ramp smoothly ($mid < $full)", mid > 0f && mid < full)
         assertEquals(0.42f, full, 1e-5f)
+    }
+
+    @Test
+    fun `shouldSnapArtworkAspectRatio snaps cold initial or hidden decode and animates track crossfades`() {
+        // Cold initial cover decode snaps immediately regardless of expandProgress
+        assertTrue(
+            shouldSnapArtworkAspectRatio(
+                hasSettledInitialAspect = false,
+                isCrossfadingTracks = false,
+                expandProgress = 1.0f,
+            ),
+        )
+        // Refinement while hidden during expand snaps immediately so heroArtworkBounds doesn't drift
+        assertTrue(
+            shouldSnapArtworkAspectRatio(
+                hasSettledInitialAspect = true,
+                isCrossfadingTracks = false,
+                expandProgress = 0.50f,
+            ),
+        )
+        // Track-to-track crossfade while settled expanded animates smoothly
+        assertFalse(
+            shouldSnapArtworkAspectRatio(
+                hasSettledInitialAspect = true,
+                isCrossfadingTracks = true,
+                expandProgress = 1.0f,
+            ),
+        )
+        // Settled expanded without crossfade does not snap unexpectedly
+        assertFalse(
+            shouldSnapArtworkAspectRatio(
+                hasSettledInitialAspect = true,
+                isCrossfadingTracks = false,
+                expandProgress = 1.0f,
+            ),
+        )
     }
 }

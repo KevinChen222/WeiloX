@@ -988,4 +988,252 @@ class MiniPlayerMorphEngineTest {
         assertFalse(invalidPlan.useHalfRes)
         assertEquals(0f, invalidPlan.effectiveBlurPx, 0.001f)
     }
+
+    @Test
+    fun `computeMorphArtworkTransform preserves original aspect ratio uniformly for landscape, portrait, and square covers`() {
+        val cases = listOf(
+            "Square 1:1" to Rect(84f, 300f, 996f, 1212f),
+            "Soulboy 512x456" to MiniPlayerMorphEngine.fitRectToAspectRatio(heroArtwork, 512f / 456f),
+            "Wide 16:9" to MiniPlayerMorphEngine.fitRectToAspectRatio(heroArtwork, 16f / 9f),
+            "Portrait 3:4" to MiniPlayerMorphEngine.fitRectToAspectRatio(heroArtwork, 3f / 4f),
+        )
+
+        for ((label, targetRect) in cases) {
+            val baseW = targetRect.width
+            val baseH = targetRect.height
+            for (targetScale in listOf(1.0f, 0.78f)) {
+                for (dir in listOf(MiniPlayerMorphDirection.EXPANDING, MiniPlayerMorphDirection.COLLAPSING)) {
+                    for (step in 0..50) {
+                        val p = step / 50f
+                        val frame = MiniPlayerMorphEngine.computeFrame(
+                            rawProgress = p,
+                            direction = dir,
+                            miniContainerRect = miniContainer,
+                            miniArtworkRect = miniArtwork,
+                            fullContainerRect = fullRect,
+                            targetArtworkRect = targetRect,
+                            miniCornerRadiusPx = 68f,
+                            screenCornerRadiusPx = 96f,
+                            targetArtworkScale = targetScale,
+                            targetArtworkCornerDp = 12f * targetScale,
+                            densityPxPerDp = density,
+                            isDragging = false,
+                        )
+                        val transform = MiniPlayerMorphEngine.computeMorphArtworkTransform(
+                            artworkRect = frame.artworkRect,
+                            baseWidthPx = baseW,
+                            baseHeightPx = baseH,
+                        )
+                        // Uniform scale guarantees painted pixels always cover the clip window with zero stretch
+                        val paintedW = baseW * transform.scale
+                        val paintedH = baseH * transform.scale
+                        assertTrue(
+                            "$label ($dir, scale=$targetScale, p=$p) painted width must cover clip (${paintedW} < ${frame.artworkRect.width})",
+                            paintedW >= frame.artworkRect.width - 0.5f,
+                        )
+                        assertTrue(
+                            "$label ($dir, scale=$targetScale, p=$p) painted height must cover clip (${paintedH} < ${frame.artworkRect.height})",
+                            paintedH >= frame.artworkRect.height - 0.5f,
+                        )
+                        // Center alignment matches artworkRect center exactly
+                        assertEquals(
+                            frame.artworkRect.center.x,
+                            baseW * 0.5f + transform.translationX,
+                            1e-3f,
+                        )
+                        assertEquals(
+                            frame.artworkRect.center.y,
+                            baseH * 0.5f + transform.translationY,
+                            1e-3f,
+                        )
+                    }
+
+                    // At p = 1.0 (settled handoff), uniform scale equals exact targetScale with 100% uncropped image
+                    val settledFrame = MiniPlayerMorphEngine.computeFrame(
+                        rawProgress = 1f,
+                        direction = dir,
+                        miniContainerRect = miniContainer,
+                        miniArtworkRect = miniArtwork,
+                        fullContainerRect = fullRect,
+                        targetArtworkRect = targetRect,
+                        miniCornerRadiusPx = 68f,
+                        screenCornerRadiusPx = 96f,
+                        targetArtworkScale = targetScale,
+                        targetArtworkCornerDp = 12f * targetScale,
+                        densityPxPerDp = density,
+                        isDragging = true,
+                    )
+                    val settledTransform = MiniPlayerMorphEngine.computeMorphArtworkTransform(
+                        artworkRect = settledFrame.artworkRect,
+                        baseWidthPx = baseW,
+                        baseHeightPx = baseH,
+                    )
+                    assertEquals(
+                        "$label ($dir, scale=$targetScale) settled transform must equal exact targetScale",
+                        targetScale,
+                        settledTransform.scale,
+                        1e-3f,
+                    )
+                    assertEquals(
+                        "$label settled painted width must match artworkRect width with zero crop",
+                        settledFrame.artworkRect.width,
+                        baseW * settledTransform.scale,
+                        0.5f,
+                    )
+                    assertEquals(
+                        "$label settled painted height must match artworkRect height with zero crop",
+                        settledFrame.artworkRect.height,
+                        baseH * settledTransform.scale,
+                        0.5f,
+                    )
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `tight container containment clamp scales artwork uniformly instead of squashing aspect ratio`() {
+        val tightContainer = Rect(0f, 0f, 1080f, 240f)
+        val tinyMini = Rect(42f, 80f, 1038f, 216f)
+        val portraitTarget = Rect(240f, 40f, 840f, 840f) // 3:4 portrait taller than tightContainer
+
+        val frame = MiniPlayerMorphEngine.computeFrame(
+            rawProgress = 0.85f,
+            direction = MiniPlayerMorphDirection.EXPANDING,
+            miniContainerRect = tinyMini,
+            miniArtworkRect = Rect(68f, 100f, 162f, 194f),
+            fullContainerRect = tightContainer,
+            targetArtworkRect = portraitTarget,
+            miniCornerRadiusPx = 68f,
+            screenCornerRadiusPx = 48f,
+            targetArtworkScale = 1f,
+            targetArtworkCornerDp = 12f,
+            densityPxPerDp = density,
+            isDragging = false,
+        )
+        val sizeT = AmJellyPhysics.cubicBezier1D(0.85f, 0.22f, 1.0f)
+        val expectedRawW = 94f + (portraitTarget.width - 94f) * sizeT
+        val expectedRawH = 94f + (portraitTarget.height - 94f) * sizeT
+        val expectedAspect = expectedRawW / expectedRawH
+        val actualAspect = frame.artworkRect.width / frame.artworkRect.height
+
+        assertTrue(
+            "Artwork must still fit inside tight container height",
+            frame.artworkRect.height <= tightContainer.height + 0.5f,
+        )
+        assertEquals(
+            "Tight container clamp must preserve raw artwork aspect ratio uniformly",
+            expectedAspect,
+            actualAspect,
+            0.01f,
+        )
+    }
+
+    @Test
+    fun `collapse and interactive drag hand off hero and morph artwork atomically without double-cover overlap`() {
+        // Before collapse spring ticks (rawProgress == 1.0f, not dragging): Hero stays visible, zero blank gap
+        val collapsePreTick = MiniPlayerMorphEngine.computeFrame(
+            rawProgress = 1.0f,
+            direction = MiniPlayerMorphDirection.COLLAPSING,
+            miniContainerRect = miniContainer,
+            miniArtworkRect = miniArtwork,
+            fullContainerRect = fullRect,
+            targetArtworkRect = heroArtwork,
+            miniCornerRadiusPx = 68f,
+            screenCornerRadiusPx = 96f,
+            targetArtworkScale = 1f,
+            targetArtworkCornerDp = 12f,
+            densityPxPerDp = density,
+            isDragging = false,
+            expandedHandoffLatched = false,
+        )
+        assertFalse(collapsePreTick.isMorphArtworkVisible)
+        assertTrue(collapsePreTick.isHeroArtworkVisible)
+
+        // First collapse frame inside [0.990, 0.996): morph takes over immediately and hero hides atomically
+        val collapseStart = MiniPlayerMorphEngine.computeFrame(
+            rawProgress = 0.992f,
+            direction = MiniPlayerMorphDirection.COLLAPSING,
+            miniContainerRect = miniContainer,
+            miniArtworkRect = miniArtwork,
+            fullContainerRect = fullRect,
+            targetArtworkRect = heroArtwork,
+            miniCornerRadiusPx = 68f,
+            screenCornerRadiusPx = 96f,
+            targetArtworkScale = 1f,
+            targetArtworkCornerDp = 12f,
+            densityPxPerDp = density,
+            isDragging = false,
+            expandedHandoffLatched = false,
+        )
+        assertTrue(collapseStart.isMorphArtworkVisible)
+        assertFalse(
+            "Hero artwork must hide atomically on collapse start so it never ghosts behind moving morph cover",
+            collapseStart.isHeroArtworkVisible,
+        )
+
+        // Interactive downward drag from expanded (p = 1.0f and p = 0.992f): morph owns frame, hero hidden
+        for (dragP in listOf(1.0f, 0.995f, 0.992f, 0.980f)) {
+            val dragFrame = MiniPlayerMorphEngine.computeFrame(
+                rawProgress = dragP,
+                direction = MiniPlayerMorphDirection.COLLAPSING,
+                miniContainerRect = miniContainer,
+                miniArtworkRect = miniArtwork,
+                fullContainerRect = fullRect,
+                targetArtworkRect = heroArtwork,
+                miniCornerRadiusPx = 68f,
+                screenCornerRadiusPx = 96f,
+                targetArtworkScale = 1f,
+                targetArtworkCornerDp = 12f,
+                densityPxPerDp = density,
+                isDragging = true,
+                expandedHandoffLatched = false,
+            )
+            assertTrue("Drag at p=$dragP must display morph cover", dragFrame.isMorphArtworkVisible)
+            assertFalse("Drag at p=$dragP must hide settled hero cover to avoid ghosting", dragFrame.isHeroArtworkVisible)
+        }
+
+        // Non-interactive expand retains the [0.990, 0.996) overlap band where position error is < 1px
+        val expandOverlap = MiniPlayerMorphEngine.computeFrame(
+            rawProgress = 0.992f,
+            direction = MiniPlayerMorphDirection.EXPANDING,
+            miniContainerRect = miniContainer,
+            miniArtworkRect = miniArtwork,
+            fullContainerRect = fullRect,
+            targetArtworkRect = heroArtwork,
+            miniCornerRadiusPx = 68f,
+            screenCornerRadiusPx = 96f,
+            targetArtworkScale = 1f,
+            targetArtworkCornerDp = 12f,
+            densityPxPerDp = density,
+            isDragging = false,
+            expandedHandoffLatched = false,
+        )
+        assertTrue(expandOverlap.isMorphArtworkVisible)
+        assertTrue(expandOverlap.isHeroArtworkVisible)
+    }
+
+    @Test
+    fun `fitRectToAspectRatio centers landscape, portrait, and clamped extreme covers accurately`() {
+        val box = Rect(100f, 200f, 500f, 600f) // 400x400 centered at (300, 400)
+
+        val wide = MiniPlayerMorphEngine.fitRectToAspectRatio(box, 16f / 9f)
+        assertEquals(400f, wide.width, 1e-3f)
+        assertEquals(225f, wide.height, 1e-3f)
+        assertEquals(300f, wide.center.x, 1e-3f)
+        assertEquals(400f, wide.center.y, 1e-3f)
+
+        val tall = MiniPlayerMorphEngine.fitRectToAspectRatio(box, 0.75f)
+        assertEquals(300f, tall.width, 1e-3f)
+        assertEquals(400f, tall.height, 1e-3f)
+        assertEquals(300f, tall.center.x, 1e-3f)
+        assertEquals(400f, tall.center.y, 1e-3f)
+
+        val extremeWide = MiniPlayerMorphEngine.fitRectToAspectRatio(box, 20f)
+        assertEquals(4f, extremeWide.width / extremeWide.height, 1e-3f)
+
+        val invalid = MiniPlayerMorphEngine.fitRectToAspectRatio(box, Float.NaN)
+        assertEquals(400f, invalid.width, 1e-3f)
+        assertEquals(400f, invalid.height, 1e-3f)
+    }
 }

@@ -9,7 +9,7 @@
 > - 若仓库根目录存在本地未入库的 `DEVELOPER_GUIDE.local.md`（受 `.gitignore` 忽略），本机开发与 AI 协作时请**一并读取并遵守**其中的本机交付、设备调试与子代理协作约定；切勿将本机路径、端口、密钥或私有工作流写回本公开文档。
 > - **文档保鲜与防截断纪律（硬性）**：**每次功能/架构/配置更新都必须同步更新本文档**；更新时必须顺手排查并**删去已过时、被替代或重复的旧条目**，用现行架构与结论替换历史过程，控制全文精炼紧凑（目标保持在 **300 行以内**），避免文档无限膨胀导致后续会话读取截断。
 
-1. **当前版本与自动递增**：当前版本 **`1.22`**（`versionCode = 23`，`app/build.gradle.kts`）。每次代码/功能/动效更新交付时，自动递增 `versionName` **`+0.01`**（固定两位小数 `X.YY`）并同步 `versionCode` **`+1`**，且必须同步更新并精简本文档。
+1. **当前版本与自动递增**：当前版本 **`1.23`**（`versionCode = 24`，`app/build.gradle.kts`）。每次代码/功能/动效更新交付时，自动递增 `versionName` **`+0.01`**（固定两位小数 `X.YY`）并同步 `versionCode` **`+1`**，且必须同步更新并精简本文档。
 2. **标准构建与发布顺序**：
    - ① 本地运行全模块/相关模块 JVM 单测，编译 `arm64-v8a` Debug + Release APK（含 `:app:lintVitalRelease`）；本地存在未入库的 `keystore.properties`（或对应 `SIGNING_KEYSTORE_*` 环境变量）时，`:app:assembleRelease` 自动使用正式发布 Keystore（v2+v3）签名，与 GitHub Release 保持同签；未配置时回退 `debug` 签名，CI 侧由仓库 `SIGNING_KEYSTORE_*` Secrets 重签；
    - ② 同步更新 `DEVELOPER_GUIDE.md`（删除过期旧述，已实现功能直接融入主体架构章节），提交时在 commit 信息中简要说明本次更新内容，并推送至 `origin/main`（https://github.com/KevinChen222/WeiloX）；
@@ -154,11 +154,11 @@ flowchart TD
 - **底栏与核心组件 (`components/`)**：
   - `AmMiniPlayerChromeMotion.kt`：双通道重叠弹簧规划器（`AmMiniPlayerChromeState`）。
   - `AmBottomChrome.kt` + `AmBottomTabCapsule.kt` + `AmBottomChromeMath.kt`：三文件高内聚分体底栏——展开态 `54dp` 主胶囊 + `54dp` 搜索圆钮 + `7dp` 间距，滚缩态 `44dp` 等高三件套；**4 态搜索无缝变形联动**（`AmDockSearchConfig`、`AmLiquidGlassSearchCapsule`、`AmCircularGlassCloseButton`、`computeSplitDockSearchRowGeometry` 恒定 `7dp` 间距、`computeDockSearchImeLiftPx` C1 连续布局相 IME 跟随、左侧胶囊支持 `collapsedTabOverride` 回跳上一主标签、键盘弹出时 MiniPlayer 淡出并布局相反向偏移防误触；非搜索态新增通道恒为 `0`，对原有动画 0 干扰/0 掉帧）；`adaptiveBackdrop` 同步驱动胶囊底色、静息遮罩与 5 阶底部渐变阴影。
-  - `AmMarqueeText.kt`、`AmPlaybackMotion.kt`（可逆 Play/Pause 形变、3 三角 Hermite 切歌丝带、收藏弹跳）、`AmTrackRowPress.kt`、`AmElasticSlider.kt`、`AmNowPlayingArtwork.kt`（按封面原始宽高比居中贴合圆角与阴影，防拉伸变形）、`AppleMusicCollapsingTopBar.kt`、`AmHaptics.kt`、`AmFoundationComponents.kt`、`AmIcons.kt`、`AmImmersiveColorBackdrop.kt`、`AmNowPlayingEqualizerBars.kt`。
+  - `AmMarqueeText.kt`、`AmPlaybackMotion.kt`（可逆 Play/Pause 形变、3 三角 Hermite 切歌丝带、收藏弹跳）、`AmTrackRowPress.kt`、`AmElasticSlider.kt`、`AmNowPlayingArtwork.kt`（按封面原始宽高比居中贴合圆角与阴影，冷加载/隐藏态瞬时对齐比例并保留切歌 420ms 柔和过渡）、`AppleMusicCollapsingTopBar.kt`、`AmHaptics.kt`、`AmFoundationComponents.kt`、`AmIcons.kt`、`AmImmersiveColorBackdrop.kt`、`AmNowPlayingEqualizerBars.kt`。
 - **封面与流体背景 (`cover/`, `fluid/`)**：`SubsonicCoverRequest.kt`（提供 `from(song/album, tier)` 透传 `CoverArtworkAlbum`）、`SubsonicCoverFetcher.kt`（去盐缓存键 `cover:<serverId>:<coverArtId>:<sizePx>`，经 `CoverArtworkCache` 同专辑复用 + `CoverArtworkAlbumLookup` 兜底）、`WavEmbeddedArtworkExtractor.kt`、`AmImageLoaderFactory.kt`（磁盘配额 `64..2048 MB`，默认 `256 MB`）、`AmCoverArtwork.kt`、`fluid/FluidArtworkBackground.kt`（60fps 7 门控 AGSL 流体背景 + 16 槽预热 LRU）。
 
 ### 3.11 `:core:miniplayer` & `:core:lyrics-ui`
-- `:core:miniplayer`：`MiniPlayerModels.kt`（`LocalMiniPlayerContentRevealProvider` 与 CJK/EN 光学垂直排版常量，关闭额外 `includeFontPadding` 兼顾展开态与滚缩态对齐）、`MiniPlayerMorphEngine.kt`（非对称四边果冻 + 速度自适应着陆回弹 + 双向一致光学交接）、`MiniPlayerSheetState.kt`（零壳层重组状态机 + 原子交接防叠暗 + `marqueeResetEpoch`）、`MiniPlayerBar.kt`、`UnifiedMiniPlayerHost.kt`。
+- `:core:miniplayer`：`MiniPlayerModels.kt`（`LocalMiniPlayerContentRevealProvider`、`LocalMiniPlayerHeroArtworkVisibleProvider` 与 CJK/EN 光学垂直排版常量）、`MiniPlayerMorphEngine.kt`（非对称四边果冻 + 速度自适应着陆回弹 + 等比封面变换 `computeMorphArtworkTransform` 与等比容器钳制 + 收缩/拖拽原子可见性交接）、`MiniPlayerSheetState.kt`（零壳层重组状态机 + 原子交接防叠暗 + `marqueeResetEpoch`）、`MiniPlayerBar.kt`、`UnifiedMiniPlayerHost.kt`（硬件解析圆角裁切 + 自然宽高比严格等比缩放飞行封面 + 独立 1:1 描边叶节点）。
 - `:core:lyrics-ui`：`NowPlayingLyricsSlot.kt`、`LyricsControlsAutoHide.kt`（双 5s 焦点状态机 + 底部控件淡隐联动）、`LyricsFloatingActionControls.kt`（进度条上方「A/文」翻译与「ā+声波」发音按钮按轨道实际翻译/注音数据条件显隐：缺失自动隐藏、未激活无底框纯图标、激活白底圆徽，仅 `graphicsLayer` 消费 alpha）、`LyricsControlsSheet.kt`、`AppleMusicLyricsView.kt`、`LyricsSpringPlacement.kt`（`LookaheadScope` + `+50ms`/行波浪级联）、`LyricsDepthBlurPool.kt`（96 槽量化模糊）、`LyricsLineRow.kt`、`KaraokeWordWrapping.kt` + `KaraokeSyllableLayout.kt` + `KaraokeWordText.kt`（整词原子换行与零 `saveLayer` 扫字）、`InterludeDotsRow.kt`、`share/*`（无权限导出 PNG 歌词卡片）。
 
 ### 3.12 `:app`（`com.amplayer.navidrome`）
@@ -196,7 +196,7 @@ flowchart LR
 4. **歌词按需订阅、负缓存与 120Hz 渲染**：`NowPlayingFullScreen` 将全屏展开+歌词模式+宿主前台状态同步给 `LyricsViewModel.setLyricsPanelVisible`；常态仅走 `CACHE_ONLY`，仅歌词页可见或状态栏歌词开启时按需触发 `@IntoSet` 多源回退并落库（含缺失负缓存）；UI 由稳定 `PositionProvider` 驱动，`LookaheadScope` 波浪弹簧 + 96 槽景深模糊 + 底部左右对称翻译/发音浮层按钮与双 5s 自动隐藏联动；M4A 原文件探测延迟至打开音频质量弹窗按需触发并 LRU 缓存。
 5. **分体底栏 4 态搜索 + 果冻单容器转场 + 统一 Liquid Glass**：
    - **搜索 4 态**：常规态 `[主页|资料库][🔍]` ↔ 搜索浏览态 `[回原Tab圆钮][搜索框]`（MiniPlayer 原位不动、恒定 `7dp` 间距、不强弹键盘）↔ 输入态 `[搜索框][✕]`（隐藏左圆钮与 MiniPlayer，layout phase `offset` 零重组跟随键盘）↔ 收键盘活跃态 `[回原Tab圆钮][搜索框][✕]`（恢复 MiniPlayer）；点 `✕` 回浏览态，点左圆钮回上一主标签。
-   - **MiniPlayer ↔ 播放页**：单一 `MiniPlayerSheetState` + `MiniPlayerMorphEngine` 驱动非对称果冻形变与共享封面；`finalizeCollapseHandoff` 同帧原子切换零双层叠暗。
+   - **MiniPlayer ↔ 播放页**：单一 `MiniPlayerSheetState` + `MiniPlayerMorphEngine` 驱动非对称果冻形变与硬件圆角裁切下的自然比例严格等比飞行封面（`scaleX == scaleY`，全程零拉伸、收缩/拖拽原子交接零重影）；`finalizeCollapseHandoff` 同帧原子切换零双层叠暗。
    - **Liquid Glass 分层隔离**：Layer 0、详情页与全屏播放页各自维护独立 `LiquidBackdrop`，配合尺寸钳位与 `ThreadLocal` 递归守卫保证形变与转场全程通透零闪烁。
 
 ---

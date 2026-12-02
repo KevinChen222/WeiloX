@@ -55,6 +55,7 @@ import com.amplayer.navidrome.core.liquidglass.components.liquidGlassSurface
 import com.amplayer.navidrome.core.liquidglass.components.liquidInteractiveGlass
 import com.amplayer.navidrome.core.liquidmenu.liquidMenuTrigger
 import com.amplayer.navidrome.core.miniplayer.LocalMiniPlayerContentRevealProvider
+import com.amplayer.navidrome.core.miniplayer.LocalMiniPlayerHeroArtworkVisibleProvider
 import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.ui.PlayerSheetMotionMath
 import java.util.Locale
@@ -88,6 +89,7 @@ internal fun NowPlayingCompactHeader(
     val haptics = rememberAmHaptics()
     val favoriteScale = rememberFavoritePopScale(isFavorite = isStarred, trackKey = currentSong?.id)
     val revealProvider = LocalMiniPlayerContentRevealProvider.current
+    val heroArtworkVisibleProvider = LocalMiniPlayerHeroArtworkVisibleProvider.current
 
     Row(
         modifier = modifier
@@ -120,11 +122,12 @@ internal fun NowPlayingCompactHeader(
                     }
                 }
                 .graphicsLayer {
-                    val hideForSheetMorph = !PlayerSheetMotionMath.isHeroArtworkVisible(
-                        progress = expandProgress(),
-                        hideForSubViewMorph = false,
-                    )
-                    alpha = if (hideArtworkForMorph || hideForSheetMorph) 0f else 1f
+                    val visibleForSheet = heroArtworkVisibleProvider?.invoke()
+                        ?: PlayerSheetMotionMath.isHeroArtworkVisible(
+                            progress = expandProgress(),
+                            hideForSubViewMorph = false,
+                        )
+                    alpha = if (hideArtworkForMorph || !visibleForSheet) 0f else 1f
                 },
         )
         Row(

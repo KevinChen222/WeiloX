@@ -52,6 +52,7 @@ class PlayerMorphAnchorState {
     var miniContainerBounds by mutableStateOf<Rect?>(null)
     var isMiniPlayerCompact by mutableStateOf(false)
     var heroArtworkBounds by mutableStateOf<Rect?>(null)
+    var heroArtworkCoverKey: String? = null
     var compactArtworkBounds by mutableStateOf<Rect?>(null)
     var isNowPlayingSubViewActive by mutableStateOf(false)
     var isNowPlayingCompactArtworkActive by mutableStateOf(false)

@@ -3,7 +3,6 @@ package com.amplayer.navidrome.core.designsystem.components
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -126,17 +125,23 @@ fun AmNowPlayingArtwork(
     // - The settled slot stays painted underneath at full opacity while the incoming slot loads.
     // - Once the incoming slot reports Success (instant when pre-warmed) or Error, it smoothly
     //   crossfades in over 420ms and becomes the new settled slot without tearing down its Painter.
+    val initialCachedAspect = remember(context) {
+        resolveCachedAspectRatio(context, coverRequest)
+    }
     var activeSlot by remember { mutableIntStateOf(0) }
     var slot0Request by remember { mutableStateOf(coverRequest) }
     var slot1Request by remember { mutableStateOf<SubsonicCoverRequest?>(null) }
     var slot0AspectRatio by remember {
-        mutableFloatStateOf(resolveCachedAspectRatio(context, coverRequest) ?: 1f)
+        mutableFloatStateOf(initialCachedAspect ?: 1f)
     }
     var slot1AspectRatio by remember { mutableFloatStateOf(1f) }
+    var initialAspectResolved by remember { mutableStateOf(initialCachedAspect != null) }
+    var hasSettledInitialAspect by remember { mutableStateOf(initialCachedAspect != null) }
     var transitioningToSlot by remember { mutableStateOf<Int?>(null) }
     var incomingReady by remember { mutableStateOf(false) }
     var transitionEpoch by remember { mutableIntStateOf(0) }
     val incomingProgress = remember { Animatable(1f) }
+    val animatedAspectRatio = remember { Animatable(initialCachedAspect ?: 1f) }
 
     val activeRequest = if (activeSlot == 0) slot0Request else slot1Request
     LaunchedEffect(coverRequest) {
@@ -159,7 +164,8 @@ fun AmNowPlayingArtwork(
         }
         if (currentSettled == null || coverRequest == null) {
             // Initial mount or clearing cover: switch immediately into the active slot
-            val nextAspect = if (coverRequest == null) 1f else resolveCachedAspectRatio(context, coverRequest) ?: 1f
+            val cachedAspect = if (coverRequest == null) null else resolveCachedAspectRatio(context, coverRequest)
+            val nextAspect = cachedAspect ?: 1f
             if (activeSlot == 0) {
                 slot0Request = coverRequest
                 slot0AspectRatio = nextAspect
@@ -167,6 +173,8 @@ fun AmNowPlayingArtwork(
                 slot1Request = coverRequest
                 slot1AspectRatio = nextAspect
             }
+            initialAspectResolved = cachedAspect != null
+            hasSettledInitialAspect = cachedAspect != null
             transitioningToSlot = null
             incomingReady = false
             incomingProgress.snapTo(1f)
@@ -207,16 +215,30 @@ fun AmNowPlayingArtwork(
         activeSlot == 0 -> slot0AspectRatio
         else -> slot1AspectRatio
     }
-    val animatedAspectRatio by animateFloatAsState(
-        targetValue = targetAspectRatio,
-        animationSpec = tween(
-            durationMillis = (COVER_CROSSFADE_DURATION_MS / motion.slowMotionFactor.coerceIn(0.2f, 2f))
+    LaunchedEffect(targetAspectRatio, transitioningToSlot, initialAspectResolved, motion.slowMotionFactor) {
+        val shouldSnap = shouldSnapArtworkAspectRatio(
+            hasSettledInitialAspect = hasSettledInitialAspect,
+            isCrossfadingTracks = transitioningToSlot != null,
+            expandProgress = expandProgress(),
+        )
+        if (shouldSnap) {
+            animatedAspectRatio.snapTo(targetAspectRatio)
+            if (initialAspectResolved) {
+                hasSettledInitialAspect = true
+            }
+        } else {
+            val durationMs = (COVER_CROSSFADE_DURATION_MS / motion.slowMotionFactor.coerceIn(0.2f, 2f))
                 .roundToInt()
-                .coerceAtLeast(120),
-            easing = FastOutSlowInEasing,
-        ),
-        label = "np_artwork_aspect",
-    )
+                .coerceAtLeast(120)
+            animatedAspectRatio.animateTo(
+                targetValue = targetAspectRatio,
+                animationSpec = tween(durationMillis = durationMs, easing = FastOutSlowInEasing),
+            )
+            if (initialAspectResolved) {
+                hasSettledInitialAspect = true
+            }
+        }
+    }
 
     val shadowColorStops = remember(shadowColor) {
         arrayOf(
@@ -238,7 +260,7 @@ fun AmNowPlayingArtwork(
         val fitted = computeFittedArtworkSize(
             maxWidth = maxWidth.value,
             maxHeight = safeMaxHeight.value,
-            aspectRatio = animatedAspectRatio,
+            aspectRatio = animatedAspectRatio.value,
         )
         val fittedWidth = fitted.width.dp
         val fittedHeight = fitted.height.dp
@@ -344,6 +366,9 @@ fun AmNowPlayingArtwork(
                         },
                         onAspectRatioResolved = { ratio ->
                             slot0AspectRatio = ratio
+                            if (activeSlot == 0) {
+                                initialAspectResolved = true
+                            }
                         },
                         onReady = {
                             if (transitioningToSlot == 0) {
@@ -367,6 +392,9 @@ fun AmNowPlayingArtwork(
                         },
                         onAspectRatioResolved = { ratio ->
                             slot1AspectRatio = ratio
+                            if (activeSlot == 1) {
+                                initialAspectResolved = true
+                            }
                         },
                         onReady = {
                             if (transitioningToSlot == 1) {
@@ -578,6 +606,25 @@ internal fun computeAmbientShadowAlpha(
     val smoothRamp = t * t * (3f - 2f * t)
     return lerp(AMBIENT_SHADOW_PAUSED_ALPHA, AMBIENT_SHADOW_PLAYING_ALPHA, b) * smoothRamp
 }
+
+/**
+ * Snaps the artwork bounding box immediately to the decoded natural aspect ratio when resolving a
+ * cold initial cover or while hidden during MiniPlayer expand (`expandProgress < 0.99`), avoiding
+ * a 420ms mid-morph target-rect drift while preserving smooth track-to-track crossfade aspect
+ * animation once settled expanded.
+ */
+internal fun shouldSnapArtworkAspectRatio(
+    hasSettledInitialAspect: Boolean,
+    isCrossfadingTracks: Boolean,
+    expandProgress: Float,
+): Boolean {
+    if (isCrossfadingTracks) return false
+    if (!hasSettledInitialAspect) return true
+    val safeProgress = if (expandProgress.isFinite()) expandProgress else 1f
+    return safeProgress < INITIAL_ASPECT_SNAP_EXPAND_THRESHOLD
+}
+
+private const val INITIAL_ASPECT_SNAP_EXPAND_THRESHOLD: Float = 0.990f
 
 private const val MIN_ARTWORK_ASPECT_RATIO: Float = 0.25f
 private const val MAX_ARTWORK_ASPECT_RATIO: Float = 4.0f

@@ -24,6 +24,14 @@ val LocalMiniPlayerContentRevealProvider: ProvidableCompositionLocal<() -> Float
     staticCompositionLocalOf { { 1f } }
 
 /**
+ * Zero-recomposition visibility provider for the settled full-screen Now Playing artwork frame
+ * (Hero cover or Compact header thumbnail) inside [UnifiedMiniPlayerHost]. Returns `null` when
+ * rendered standalone so callers fall back to progress thresholds.
+ */
+val LocalMiniPlayerHeroArtworkVisibleProvider: ProvidableCompositionLocal<(() -> Boolean)?> =
+    staticCompositionLocalOf { null }
+
+/**
  * 1:1 calibrated layout, typography, icon-size, and tint invariants shared across
  * [MiniPlayerBar] (expanded & collapsed inline pill) and [UnifiedMiniPlayerHost].
  */
@@ -215,6 +223,18 @@ data class MiniPlayerSharedTarget(
     val rect: Rect,
     val settledScale: Float,
     val settledVisualCornerDp: Float,
+)
+
+/**
+ * Pure GPU translation and strictly uniform scale (`scaleX == scaleY == scale`) positioning a
+ * natural-aspect artwork surface inside a clipped [MiniPlayerMorphFrame.artworkRect] window with
+ * zero horizontal or vertical stretching on any frame.
+ */
+@Immutable
+data class MiniPlayerArtworkTransform(
+    val translationX: Float,
+    val translationY: Float,
+    val scale: Float,
 )
 
 /**

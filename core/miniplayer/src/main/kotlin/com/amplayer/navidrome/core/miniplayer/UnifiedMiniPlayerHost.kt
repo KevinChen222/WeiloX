@@ -1,5 +1,6 @@
 package com.amplayer.navidrome.core.miniplayer
 
+import android.content.Context
 import android.os.Build
 import android.view.RoundedCorner
 import androidx.activity.compose.PredictiveBackHandler
@@ -15,7 +16,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.CornerBasedShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
@@ -27,8 +27,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
@@ -38,11 +36,9 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.Outline
-import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.TransformOrigin
-import androidx.compose.ui.graphics.drawOutline
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp as lerpColor
@@ -58,13 +54,14 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import coil3.SingletonImageLoader
 import coil3.compose.AsyncImage
+import coil3.memory.MemoryCache
 import com.amplayer.navidrome.core.designsystem.components.AmIcons
 import com.amplayer.navidrome.core.designsystem.cover.CoverArtTier
 import com.amplayer.navidrome.core.designsystem.cover.SubsonicCoverRequest
 import com.amplayer.navidrome.core.designsystem.cover.toCoilImageRequest
 import com.amplayer.navidrome.core.designsystem.motion.AmJellyPhysics
-import com.amplayer.navidrome.core.designsystem.theme.AmShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.designsystem.theme.ArtworkPalette
 import com.amplayer.navidrome.core.liquidglass.optics.LiquidBackdrop
@@ -76,9 +73,7 @@ import com.amplayer.navidrome.core.liquidglass.tokens.LocalLiquidGlassEnvironmen
 import com.amplayer.navidrome.core.liquidglass.tokens.LocalLiquidGlassPalette
 import com.amplayer.navidrome.core.liquidglass.tuning.BottomBarBlurDefaults
 import com.amplayer.navidrome.core.liquidglass.tuning.LocalLiquidGlassTuning
-import com.kyant.capsule.ContinuousRoundedRectangle
 import kotlin.coroutines.cancellation.CancellationException
-import kotlin.math.roundToInt
 
 /**
  * Hardware analytic rounded-rectangle clip defined in overlay pixel coordinates so the
@@ -123,41 +118,18 @@ private data class DynamicMorphContainerShape(
     }
 }
 
-/**
- * Caches quantized `0.25dp` [RoundedCornerShape] / [ContinuousRoundedRectangle] instances across
- * 120Hz morph frames so neither the Layer 2 glass vessel nor the Sub-layer 4 cover allocates fresh
- * `Shape` objects or stair-steps visibly mid-flight.
- */
-private class CachedMorphShapeHolder {
-    private var lastKey: Int = Int.MIN_VALUE
-    private var lastContinuous: Boolean = false
-    private var cached: CornerBasedShape = AmShapes.Pill
-
-    fun get(radiusDp: Float, continuous: Boolean): CornerBasedShape {
-        val safeDp = if (radiusDp.isFinite()) radiusDp.coerceAtLeast(0f) else 0f
-        val key = (safeDp * 4f).roundToInt()
-        if (key != lastKey || continuous != lastContinuous) {
-            lastKey = key
-            lastContinuous = continuous
-            val snappedDp = (key * 0.25f).dp
-            cached = if (continuous) {
-                ContinuousRoundedRectangle(snappedDp)
-            } else {
-                RoundedCornerShape(snappedDp)
-            }
-        }
-        return cached
-    }
-}
-
 private class MorphFrameMemo {
     private var lastRawProgress: Float = Float.NaN
     private var lastDirection: MiniPlayerMorphDirection? = null
     private var lastIsDragging: Boolean = false
     private var lastLatched: Boolean = false
     private var lastMiniRect: Rect? = null
+    private var lastMiniArtRect: Rect? = null
     private var lastTargetRect: Rect? = null
     private var lastFullRect: Rect? = null
+    private var lastTargetScale: Float = Float.NaN
+    private var lastTargetCornerDp: Float = Float.NaN
+    private var lastUseCompactAnchor: Boolean = false
     private var lastFrame: MiniPlayerMorphFrame? = null
 
     fun getOrCompute(
@@ -166,8 +138,12 @@ private class MorphFrameMemo {
         isDragging: Boolean,
         latched: Boolean,
         miniRect: Rect,
+        miniArtRect: Rect,
         targetRect: Rect,
         fullRect: Rect,
+        targetScale: Float,
+        targetCornerDp: Float,
+        useCompactAnchor: Boolean,
         compute: () -> MiniPlayerMorphFrame,
     ): MiniPlayerMorphFrame {
         val cached = lastFrame
@@ -178,8 +154,12 @@ private class MorphFrameMemo {
             isDragging == lastIsDragging &&
             latched == lastLatched &&
             miniRect == lastMiniRect &&
+            miniArtRect == lastMiniArtRect &&
             targetRect == lastTargetRect &&
-            fullRect == lastFullRect
+            fullRect == lastFullRect &&
+            targetScale == lastTargetScale &&
+            targetCornerDp == lastTargetCornerDp &&
+            useCompactAnchor == lastUseCompactAnchor
         ) {
             return cached
         }
@@ -189,11 +169,40 @@ private class MorphFrameMemo {
         lastIsDragging = isDragging
         lastLatched = latched
         lastMiniRect = miniRect
+        lastMiniArtRect = miniArtRect
         lastTargetRect = targetRect
         lastFullRect = fullRect
+        lastTargetScale = targetScale
+        lastTargetCornerDp = targetCornerDp
+        lastUseCompactAnchor = useCompactAnchor
         lastFrame = computed
         return computed
     }
+}
+
+private fun resolveCachedMorphAspectRatio(
+    context: Context,
+    coverRequest: SubsonicCoverRequest?,
+): Float? {
+    if (coverRequest == null) return null
+    val memCache = runCatching { SingletonImageLoader.get(context).memoryCache }.getOrNull() ?: return null
+    val candidateKeys = listOf(
+        coverRequest.stableCacheKey,
+        SubsonicCoverRequest(coverRequest.serverId, coverRequest.coverArtId, CoverArtTier.GRID_400).stableCacheKey,
+        SubsonicCoverRequest(coverRequest.serverId, coverRequest.coverArtId, CoverArtTier.THUMBNAIL_240).stableCacheKey,
+    )
+    for (key in candidateKeys) {
+        val image = memCache[MemoryCache.Key(key)]?.image ?: continue
+        val w = image.width
+        val h = image.height
+        if (w > 0 && h > 0) {
+            val ratio = w.toFloat() / h.toFloat()
+            if (ratio.isFinite() && ratio > 0f) {
+                return ratio.coerceIn(0.25f, 4.0f)
+            }
+        }
+    }
+    return null
 }
 
 /**
@@ -363,6 +372,13 @@ fun UnifiedMiniPlayerHost(
             (maxWidth - 64.dp).coerceIn(220.dp, 356.dp).toPx()
         }
         val defaultHeroTopPx = with(density) { 112.dp.toPx() }
+        val cachedHeroAspectRatio = remember(context, effectiveCoverRequest, heroArtworkBounds == null) {
+            if (heroArtworkBounds == null) {
+                resolveCachedMorphAspectRatio(context, effectiveCoverRequest) ?: 1f
+            } else {
+                1f
+            }
+        }
         val resolvedHeroRect = heroArtworkBounds?.let { b ->
             Rect(
                 left = b.left - overlayOriginInRoot.x,
@@ -370,11 +386,14 @@ fun UnifiedMiniPlayerHost(
                 right = b.right - overlayOriginInRoot.x,
                 bottom = b.bottom - overlayOriginInRoot.y,
             )
-        } ?: Rect(
-            left = (fullWidthPx - defaultHeroSizePx) * 0.5f,
-            top = defaultHeroTopPx,
-            right = (fullWidthPx + defaultHeroSizePx) * 0.5f,
-            bottom = defaultHeroTopPx + defaultHeroSizePx,
+        } ?: MiniPlayerMorphEngine.fitRectToAspectRatio(
+            bounds = Rect(
+                left = (fullWidthPx - defaultHeroSizePx) * 0.5f,
+                top = defaultHeroTopPx,
+                right = (fullWidthPx + defaultHeroSizePx) * 0.5f,
+                bottom = defaultHeroTopPx + defaultHeroSizePx,
+            ),
+            aspectRatio = cachedHeroAspectRatio,
         )
 
         val resolvedCompactRect = compactArtworkBounds?.let { b ->
@@ -405,8 +424,12 @@ fun UnifiedMiniPlayerHost(
             isDragging = sheetState.isDragging,
             latched = sheetState.expandedHandoffLatched,
             miniRect = resolvedMiniContainerRect,
+            miniArtRect = resolvedMiniArtRect,
             targetRect = effectiveTargetRect,
             fullRect = fullRect,
+            targetScale = effectiveTargetScale,
+            targetCornerDp = effectiveTargetCornerDp,
+            useCompactAnchor = useCompactArtworkAnchor,
         ) {
             MiniPlayerMorphEngine.computeFrame(
                 rawProgress = sheetState.progress,
@@ -426,8 +449,6 @@ fun UnifiedMiniPlayerHost(
                 expandedHandoffLatched = sheetState.expandedHandoffLatched,
             )
         }
-
-        val coverShapeHolder = remember { CachedMorphShapeHolder() }
 
         // Match MiniPlayerBar's exact resting Liquid Glass tokens on both hardware backdrop
         // (API 33+) and fallback (API 29-32 / no-backdrop) pipelines. Layer 3 crossfades the real
@@ -710,7 +731,7 @@ fun UnifiedMiniPlayerHost(
                 }
                 .then(dragModifier),
         ) {
-            // Sub-layer 2: Full-Screen Now Playing UI with zero-recomposition progressive reveal provider
+            // Sub-layer 2: Full-Screen Now Playing UI with zero-recomposition reveal & atomic handoff providers
             CompositionLocalProvider(
                 LocalMiniPlayerContentRevealProvider provides {
                     if (sheetState.expandedHandoffLatched && !sheetState.isDragging) {
@@ -718,6 +739,9 @@ fun UnifiedMiniPlayerHost(
                     } else {
                         currentFrame().fullContentAlpha
                     }
+                },
+                LocalMiniPlayerHeroArtworkVisibleProvider provides {
+                    currentFrame().isHeroArtworkVisible
                 },
             ) {
                 Box(
@@ -778,75 +802,88 @@ fun UnifiedMiniPlayerHost(
                 )
             }
 
-            // Sub-layer 4: Unified Morphing Album Cover — hot THUMBNAIL_240 base + DETAIL_640 top,
-            // pure GPU graphicsLayer transform (no per-frame drawWithContent invalidation on the
-            // AsyncImage subtree!), cached shape holder, and sibling hairline border overlay.
+            // Sub-layer 4: Unified Morphing Album Cover — hot THUMBNAIL_240 base + DETAIL_640 top.
+            // Outer identity-scale container applies the hardware analytical Outline.Rounded clip
+            // matching `frame.artworkRect`, while the inner natural-aspect artwork surface uses
+            // strictly uniform GPU scaling (`scaleX == scaleY`) so non-square covers never stretch
+            // horizontally or vertically and hand off pixel-identically to both `MiniPlayerBar`
+            // (`p = 0`) and `AmNowPlayingArtwork` (`p = 1`).
             if (activeTarget != null) {
-                val baseSizeDp = with(density) {
+                val baseWidthDp = with(density) {
                     activeTarget.rect.width.coerceAtLeast(1f).toDp()
+                }
+                val baseHeightDp = with(density) {
+                    activeTarget.rect.height.coerceAtLeast(1f).toDp()
                 }
                 Box(
                     modifier = Modifier
-                        .size(baseSizeDp)
+                        .fillMaxSize()
                         .graphicsLayer {
                             val frame = currentFrame()
                             if (!frame.isMorphArtworkVisible) {
                                 alpha = 0f
-                                shadowElevation = 0f
+                                clip = false
                             } else {
-                                val a = frame.artworkRect
-                                val sx = (a.width / size.width.coerceAtLeast(1f)).coerceIn(0.05f, 2f)
-                                val sy = (a.height / size.height.coerceAtLeast(1f)).coerceIn(0.05f, 2f)
-                                transformOrigin = TransformOrigin(0.5f, 0.5f)
-                                translationX = a.center.x - size.width * 0.5f
-                                translationY = a.center.y - size.height * 0.5f
-                                scaleX = sx
-                                scaleY = sy
-
-                                val uniformScale = ((sx + sy) * 0.5f).coerceAtLeast(0.05f)
-                                val maxCornerDp = (size.minDimension * 0.5f).toDp().value
-                                val rawCornerDp = (frame.artworkCornerDp / uniformScale)
-                                    .coerceIn(0f, maxCornerDp)
-                                // Use hardware analytical RoundedCornerShape throughout morph so HWUI
-                                // takes the zero-allocation Outline.Rounded clip fast path without
-                                // per-frame CPU SW Path Mask uploads on Skia Vulkan.
-                                shape = coverShapeHolder.get(
-                                    radiusDp = rawCornerDp,
-                                    continuous = false,
+                                alpha = 1f
+                                shape = DynamicMorphContainerShape(
+                                    rect = frame.artworkRect,
+                                    cornerRadiusPx = frame.artworkCornerDp.dp.toPx(),
                                 )
                                 clip = true
-                                shadowElevation = 0f
-                                alpha = 1f
                             }
-                        }
-                        .background(colors.artworkPlaceholder),
-                    contentAlignment = Alignment.Center,
+                        },
+                    contentAlignment = Alignment.TopStart,
                 ) {
-                    Image(
-                        painter = rememberVectorPainter(AmIcons.MusicNote),
-                        contentDescription = null,
-                        colorFilter = ColorFilter.tint(colors.labelTertiary),
-                        modifier = Modifier.size(baseSizeDp * 0.44f),
-                    )
-                    if (thumbFallbackRequest != null) {
-                        AsyncImage(
-                            model = thumbFallbackRequest,
+                    Box(
+                        modifier = Modifier
+                            .size(width = baseWidthDp, height = baseHeightDp)
+                            .graphicsLayer {
+                                val frame = currentFrame()
+                                if (!frame.isMorphArtworkVisible) {
+                                    alpha = 0f
+                                } else {
+                                    val transform = MiniPlayerMorphEngine.computeMorphArtworkTransform(
+                                        artworkRect = frame.artworkRect,
+                                        baseWidthPx = size.width,
+                                        baseHeightPx = size.height,
+                                    )
+                                    transformOrigin = TransformOrigin(0.5f, 0.5f)
+                                    translationX = transform.translationX
+                                    translationY = transform.translationY
+                                    scaleX = transform.scale
+                                    scaleY = transform.scale
+                                    alpha = 1f
+                                }
+                            }
+                            .background(colors.artworkPlaceholder),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Image(
+                            painter = rememberVectorPainter(AmIcons.MusicNote),
                             contentDescription = null,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.fillMaxSize(),
+                            colorFilter = ColorFilter.tint(colors.labelTertiary),
+                            modifier = Modifier.size(minOf(baseWidthDp, baseHeightDp) * 0.44f),
                         )
+                        if (thumbFallbackRequest != null) {
+                            AsyncImage(
+                                model = thumbFallbackRequest,
+                                contentDescription = null,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        }
+                        if (sharedDetailRequest != null) {
+                            AsyncImage(
+                                model = sharedDetailRequest,
+                                contentDescription = resolvedMiniData.title,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        }
                     }
-                    if (sharedDetailRequest != null) {
-                        AsyncImage(
-                            model = sharedDetailRequest,
-                            contentDescription = resolvedMiniData.title,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.fillMaxSize(),
-                        )
-                    }
-                    // Dedicated RenderNode leaf overlay for the 1dp scale-compensated hairline border:
-                    // its own graphicsLayer isolates per-frame drawBehind invalidations from the
-                    // parent Box RenderNode so both AsyncImage DisplayLists stay 100% clean at 120Hz.
+                    // Dedicated identity-scale RenderNode leaf for the 1dp hairline border inside
+                    // the hardware rounded clip: zero stroke/corner distortion and zero AsyncImage
+                    // DisplayList invalidation at 120Hz.
                     Spacer(
                         modifier = Modifier
                             .fillMaxSize()
@@ -855,12 +892,10 @@ fun UnifiedMiniPlayerHost(
                                 val frame = currentFrame()
                                 if (!frame.isMorphArtworkVisible) return@drawBehind
                                 val a = frame.artworkRect
-                                val sx = (a.width / size.width.coerceAtLeast(1f)).coerceIn(0.05f, 2f)
-                                val sy = (a.height / size.height.coerceAtLeast(1f)).coerceIn(0.05f, 2f)
-                                val uniformScale = ((sx + sy) * 0.5f).coerceAtLeast(0.05f)
-                                val maxCornerPx = size.minDimension * 0.5f
-                                val preScaleCornerPx = (frame.artworkCornerDp.dp.toPx() / uniformScale)
-                                    .coerceIn(0f, maxCornerPx)
+                                val w = a.width.coerceAtLeast(1f)
+                                val h = a.height.coerceAtLeast(1f)
+                                val crPx = frame.artworkCornerDp.dp.toPx()
+                                    .coerceIn(0f, minOf(w, h) * 0.5f)
                                 val p = sheetState.progress.coerceIn(0f, 1f)
                                 val borderColor = lerpColor(
                                     miniArtBorderColor,
@@ -869,8 +904,10 @@ fun UnifiedMiniPlayerHost(
                                 )
                                 drawRoundRect(
                                     color = borderColor,
-                                    cornerRadius = CornerRadius(preScaleCornerPx, preScaleCornerPx),
-                                    style = Stroke(width = 1.dp.toPx() / uniformScale),
+                                    topLeft = a.topLeft,
+                                    size = Size(w, h),
+                                    cornerRadius = CornerRadius(crPx, crPx),
+                                    style = Stroke(width = 1.dp.toPx()),
                                 )
                             },
                     )

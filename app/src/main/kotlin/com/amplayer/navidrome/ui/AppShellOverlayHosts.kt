@@ -790,6 +790,19 @@ internal fun AppShellPlayerOverlayHost(
     val contextMenu = LocalAmContextMenuState.current
     val miniSnapshot by libraryBrowseViewModel.miniPlayerSnapshot.collectAsStateWithLifecycle()
     val currentMiniPlayerData = remember(miniSnapshot) { miniSnapshot?.toMiniPlayerUiData() }
+    val activeHeroCoverKey = miniSnapshot?.let { snap ->
+        "${snap.serverId.value}:${snap.coverArtId.orEmpty()}"
+    }
+
+    // Clear stale hero artwork bounds from a previous song (which may have had a different natural
+    // aspect ratio) while the sheet is collapsed so the next expand or interactive drag starts with
+    // aspect-matched fallback geometry instead of inheriting the prior track's proportions.
+    LaunchedEffect(activeHeroCoverKey, playerSheetState.isVisible) {
+        if (!playerSheetState.isVisible && morphAnchors.heroArtworkCoverKey != activeHeroCoverKey) {
+            morphAnchors.heroArtworkBounds = null
+            morphAnchors.heroArtworkCoverKey = activeHeroCoverKey
+        }
+    }
 
     // If Now Playing transitions into an active collapse (e.g. swipe-down or predictive back while
     // a menu was already closing), tear down any active context menu overlay immediately so no
@@ -982,7 +995,13 @@ private fun NowPlayingFullScreenHost(
         onSelectEqPreset = downloadsViewModel::selectEqPreset,
         onSetEqBandLevel = downloadsViewModel::setEqBandLevel,
         onCreateSystemEqIntent = downloadsViewModel::createSystemEqualizerIntent,
-        onHeroArtworkBoundsChanged = { morphAnchors.heroArtworkBounds = it },
+        onHeroArtworkBoundsChanged = { bounds ->
+            val currentCover = playbackState.currentSong?.let { song ->
+                "${song.serverId.value}:${song.coverArtId.orEmpty()}"
+            }
+            morphAnchors.heroArtworkCoverKey = currentCover
+            morphAnchors.heroArtworkBounds = bounds
+        },
         onCompactArtworkBoundsChanged = { morphAnchors.compactArtworkBounds = it },
         onSubViewActiveChanged = { morphAnchors.isNowPlayingSubViewActive = it },
         onCompactArtworkAnchorActiveChanged = { morphAnchors.isNowPlayingCompactArtworkActive = it },

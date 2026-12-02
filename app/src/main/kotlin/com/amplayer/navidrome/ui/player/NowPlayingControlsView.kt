@@ -69,6 +69,7 @@ import com.amplayer.navidrome.core.designsystem.theme.tabularNumbers
 import com.amplayer.navidrome.core.liquidglass.components.liquidInteractiveGlass
 import com.amplayer.navidrome.core.liquidmenu.liquidMenuTrigger
 import com.amplayer.navidrome.core.miniplayer.LocalMiniPlayerContentRevealProvider
+import com.amplayer.navidrome.core.miniplayer.LocalMiniPlayerHeroArtworkVisibleProvider
 import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.playback.PlaybackUiState
 import com.amplayer.navidrome.ui.PlayerSheetMotionMath
@@ -289,6 +290,7 @@ internal fun NowPlayingControlsView(
     modifier: Modifier = Modifier,
 ) {
     val revealProvider = LocalMiniPlayerContentRevealProvider.current
+    val heroArtworkVisibleProvider = LocalMiniPlayerHeroArtworkVisibleProvider.current
 
     Column(
         modifier = modifier,
@@ -327,17 +329,14 @@ internal fun NowPlayingControlsView(
                 artworkFrameAlpha = {
                     // Overlap handoff strictly on the clipped artwork frame (NOT on the outer ambient
                     // shadow container) so the diffuse shadow ramps smoothly across expand [0.45..0.95]
-                    // while the cover itself reveals underneath the shared morph layer at p >= 0.990f.
-                    if (
-                        PlayerSheetMotionMath.isHeroArtworkVisible(
+                    // while the cover itself reveals underneath the shared morph layer on expand and
+                    // hides atomically on collapse/drag to prevent double-cover ghosting.
+                    val visibleForSheet = heroArtworkVisibleProvider?.invoke()
+                        ?: PlayerSheetMotionMath.isHeroArtworkVisible(
                             progress = expandProgress(),
-                            hideForSubViewMorph = hideArtworkForSubViewMorph,
+                            hideForSubViewMorph = false,
                         )
-                    ) {
-                        1f
-                    } else {
-                        0f
-                    }
+                    if (visibleForSheet && !hideArtworkForSubViewMorph) 1f else 0f
                 },
                 onArtworkFramePositioned = { coords ->
                     val steadyRect = computeSteadyStateBoundsInRoot(
