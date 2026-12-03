@@ -14,6 +14,7 @@ data class LocalFolderEntry(
     val displayName: String,
     val enabled: Boolean = true,
     val addedAtEpochMs: Long = 0L,
+    val rootId: String = LocalAudioTagParser.stableId("dir", uri.trim()),
 )
 
 /**
@@ -24,7 +25,7 @@ enum class LocalFolderScanStatus {
     SCANNING,
     READY,
     DISABLED,
-    UNAVAILABLE,
+    PENDING_RECONNECT,
 }
 
 /**
@@ -88,6 +89,17 @@ object LocalFolderManifestCodec {
                 addedAtEpochMs = 0L,
             ),
         )
+    }
+
+    /** A broken manifest must never be interpreted as an explicit removal of every root. */
+    internal fun decodeForScan(raw: String): List<LocalFolderEntry> {
+        val trimmed = raw.trim()
+        if (!isManifest(trimmed)) return decode(trimmed).also { require(it.isNotEmpty()) }
+        val entries = json.decodeFromString<List<LocalFolderEntry>>(trimmed.removePrefix(MANIFEST_PREFIX))
+        val ids = normalizeEntries(entries)
+        require(ids.size == entries.size && ids.map { it.rootId }.distinct().size == ids.size)
+        require(ids.all { it.rootId.isNotBlank() && '/' !in it.rootId })
+        return ids
     }
 
     /**

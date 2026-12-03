@@ -38,6 +38,7 @@ class PlaybackSettingsAndNetworkPolicyTest {
         assertEquals(0.0, defaults.replayGainPreAmpDb, 1e-6)
         assertEquals(0, defaults.crossfadeDurationSec)
         assertEquals(1024, defaults.cacheSizeLimitMb)
+        assertFalse(defaults.directBypass)
 
         repository.updateWifiProfile(TranscodeProfile(AudioFormat.FLAC, 0))
         repository.updateCellularProfile(TranscodeProfile.DataSaver)
@@ -51,6 +52,7 @@ class PlaybackSettingsAndNetworkPolicyTest {
         repository.updatePlaybackSpeed(1.37f) // snapped to 1.35x
         repository.updateLockPitch(false)
         repository.updateStatusBarLyricsEnabled(true)
+        repository.setDirectBypass(true)
 
         val updated = repository.settings.first()
         assertEquals(AudioFormat.FLAC, updated.wifiProfile.format)
@@ -65,6 +67,15 @@ class PlaybackSettingsAndNetworkPolicyTest {
         assertEquals(1.35f, updated.playbackSpeed, 1e-4f)
         assertEquals(false, updated.lockPitch)
         assertEquals(true, updated.statusBarLyricsEnabled)
+        assertTrue(updated.directBypass)
+        assertEquals(1f, updated.effectiveSpeedConfig.sanitizedSpeed, 0f)
+        assertTrue(updated.effectiveSpeedConfig.lockPitch)
+
+        repository.setDirectBypass(false)
+        val dspRestored = repository.settings.first()
+        assertEquals(updated.copy(directBypass = false), dspRestored)
+        assertEquals(1.35f, dspRestored.effectiveSpeedConfig.sanitizedSpeed, 1e-4f)
+        assertFalse(dspRestored.effectiveSpeedConfig.lockPitch)
 
         // Stream cache limit 0 MB (disabled) must be accepted
         repository.updateCacheSizeLimitMb(0)

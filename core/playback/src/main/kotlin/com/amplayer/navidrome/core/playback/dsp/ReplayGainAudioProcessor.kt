@@ -29,11 +29,18 @@ class ReplayGainAudioProcessor : BaseAudioProcessor() {
     @Volatile
     private var appliedGainDb: Double? = null
 
+    @Volatile
+    var directBypass: Boolean = false
+        internal set
+
+    internal val effectiveLinearGain: Float
+        get() = if (directBypass) 1f else linearGain
+
     val currentLinearGain: Double
-        get() = linearGain.toDouble()
+        get() = effectiveLinearGain.toDouble()
 
     val currentAppliedGainDb: Double?
-        get() = appliedGainDb
+        get() = if (directBypass) null else appliedGainDb
 
     /**
      * Updates active gain from OpenSubsonic [ReplayGainInfo] and user ReplayGain settings.
@@ -86,7 +93,7 @@ class ReplayGainAudioProcessor : BaseAudioProcessor() {
         val remaining = inputBuffer.remaining()
         if (remaining == 0) return
 
-        val gain = linearGain
+        val gain = effectiveLinearGain
         val output = replaceOutputBuffer(remaining)
 
         if (abs(gain - 1.0f) < UNITY_EPSILON) {

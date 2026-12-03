@@ -33,6 +33,7 @@ data class PlaybackUiState(
     val offlineMode: Boolean = false,
     val statusBarLyricsEnabled: Boolean = false,
     val audioTelemetry: PlaybackAudioTelemetry? = null,
+    val directBypass: Boolean = false,
 ) {
     val hasQueue: Boolean
         get() = queueSnapshot.items.isNotEmpty()

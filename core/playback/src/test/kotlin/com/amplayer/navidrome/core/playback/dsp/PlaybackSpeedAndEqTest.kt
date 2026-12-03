@@ -88,6 +88,34 @@ class PlaybackSpeedAndEqTest {
     }
 
     @Test
+    fun directClosesEffectsAndNeverAdvertisesItsSession() {
+        val events = mutableListOf<String>()
+        val backends = mutableListOf<FakeEqBackend>()
+        val manager = AudioEffectsManager(
+            sessionBroadcaster = object : AudioEffectSessionBroadcaster {
+                override fun openSession(audioSessionId: Int) { events += "open $audioSessionId" }
+                override fun closeSession(audioSessionId: Int) { events += "close $audioSessionId" }
+            },
+            hardwareFactory = { FakeEqBackend().also(backends::add) },
+        )
+        manager.onAudioSessionIdChanged(42)
+        manager.setEnabled(true)
+        manager.setDirectBypass(true)
+        manager.onAudioSessionIdChanged(99)
+        manager.selectPreset(EqPreset.ROCK)
+        assertEquals(listOf("open 42", "close 42"), events)
+        assertTrue(backends.single().released)
+        assertFalse(backends.single().isEqEnabled)
+        assertTrue(manager.state.value.isBypassed)
+        assertEquals(C.AUDIO_SESSION_ID_UNSET, manager.state.value.audioSessionId)
+
+        manager.setDirectBypass(false)
+        assertEquals(listOf("open 42", "close 42", "open 99"), events)
+        assertTrue(backends.last().isEqEnabled)
+        assertEquals(EqPreset.ROCK.bandLevelsMb, backends.last().levels.toList())
+    }
+
+    @Test
     fun allSixAppleMusicPresetsHaveFiveBands() {
         val standardPresets = EqPreset.entries.filter { it != EqPreset.CUSTOM }
         assertEquals(6, standardPresets.size)

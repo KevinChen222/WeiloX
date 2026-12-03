@@ -1,98 +1,42 @@
 package com.amplayer.navidrome.local
 
 import android.content.Context
+import android.database.Cursor
 import android.net.Uri
+import android.os.Environment
+import android.system.Os
 import android.provider.DocumentsContract
 import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 
-internal class LocalFolderDiscovery(private val context: Context) {
+internal class LocalFolderDiscovery(private val query: (Uri, Array<String>) -> Cursor?) {
+    constructor(context: Context) : this({ uri, projection ->
+        context.contentResolver.query(uri, projection, null, null, null)
+    })
     suspend fun enumerate(
-        configuredFolders: List<LocalFolderEntry>,
+        folder: LocalFolderEntry,
         parseCue: Boolean,
-    ): DiscoveredFolder {
-        val combinedAudio = mutableListOf<DiscoveredAudioFile>()
-        val combinedSidecars = HashMap<String, SidecarLyricsEntry>()
-        val librarySidecars = LinkedHashMap<String, LocalLibrarySidecar>()
-        val seenAudioUris = HashSet<String>()
-        val usedRelativeKeys = HashSet<String>()
-        val statsOut = ArrayList<LocalFolderStats>(configuredFolders.size)
-        val now = System.currentTimeMillis()
-
-        for (folder in configuredFolders) {
-            currentCoroutineContext().ensureActive()
-            val subtitlePath = LocalFolderManifestCodec.formatSingleFolderPath(folder.uri)
-            if (!folder.enabled) {
-                statsOut += LocalFolderStats(
-                    uri = folder.uri,
-                    displayName = folder.displayName,
-                    subtitlePath = subtitlePath,
-                    enabled = false,
-                    songCount = 0,
-                    status = LocalFolderScanStatus.DISABLED,
-                )
-                continue
-            }
-
-            val folderAudio = mutableListOf<DiscoveredAudioFile>()
-            val folderSidecars = HashMap<String, SidecarLyricsEntry>()
-            val folderLibrarySidecars = mutableListOf<LocalLibrarySidecar>()
-            val accessible = enumerateSingleFolder(
-                folder = folder,
-                audioOut = folderAudio,
-                sidecarsOut = folderSidecars,
-                librarySidecarsOut = folderLibrarySidecars,
-                parseCue = parseCue,
-            )
-
-            if (!accessible) {
-                statsOut += LocalFolderStats(
-                    uri = folder.uri,
-                    displayName = folder.displayName,
-                    subtitlePath = subtitlePath,
-                    enabled = true,
-                    songCount = 0,
-                    status = LocalFolderScanStatus.UNAVAILABLE,
-                    lastScannedAtEpochMs = now,
-                )
-                continue
-            }
-
-            var addedCount = 0
-            val folderPrefix by lazy { LocalAudioTagParser.stableId("dir", folder.uri) }
-            for (item in folderAudio.sortedWith(compareBy({ it.relativeKey }, { it.uriString }))) {
-                if (!seenAudioUris.add(item.uriString)) continue
-                val uniqueRelKey = if (usedRelativeKeys.add(item.relativeKey)) {
-                    item.relativeKey
-                } else {
-                    "$folderPrefix/${item.relativeKey}".also { usedRelativeKeys.add(it) }
-                }
-                combinedAudio += item.copy(relativeKey = uniqueRelKey)
-                folderSidecars[item.uriString]?.let { combinedSidecars[item.uriString] = it }
-                addedCount++
-            }
-            for (sidecar in folderLibrarySidecars) {
-                librarySidecars.putIfAbsent(sidecar.uri, sidecar)
-            }
-
-            statsOut += LocalFolderStats(
-                uri = folder.uri,
-                displayName = folder.displayName,
-                subtitlePath = subtitlePath,
-                enabled = true,
-                songCount = addedCount,
-                status = LocalFolderScanStatus.READY,
-                lastScannedAtEpochMs = now,
-            )
+    ): DiscoveredFolder? {
+        val audio = mutableListOf<DiscoveredAudioFile>()
+        val lyrics = HashMap<String, SidecarLyricsEntry>()
+        val sidecars = mutableListOf<LocalLibrarySidecar>()
+        val complete = try {
+            enumerateSingleFolder(folder, audio, lyrics, sidecars, parseCue)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Exception) {
+            false
         }
-
+        if (!complete) return null
         return DiscoveredFolder(
-            audioFiles = combinedAudio,
-            sidecarLyricsByAudioUri = combinedSidecars,
-            librarySidecars = librarySidecars.values.sortedBy { it.uri },
-            folderStats = statsOut,
+            audioFiles = audio.distinctBy { it.uriString }
+                .sortedWith(compareBy({ it.relativeKey }, { it.uriString }))
+                .map { it.copy(relativeKey = "${folder.rootId}/${it.relativeKey}") },
+            sidecarLyricsByAudioUri = lyrics,
+            librarySidecars = sidecars.distinctBy { it.uri }.sortedBy { it.uri }
+                .map { it.copy(rootId = folder.rootId) },
         )
     }
 
@@ -108,6 +52,7 @@ internal class LocalFolderDiscovery(private val context: Context) {
             val treeUri = runCatching { Uri.parse(trimmed) }.getOrNull() ?: return false
             val rootDocId = runCatching { DocumentsContract.getTreeDocumentId(treeUri) }.getOrNull()
                 ?: return false
+            if (!safRootExists(treeUri, rootDocId)) return false
             val rootName = folder.displayName.ifBlank {
                 LocalFolderManifestCodec.extractFriendlyFolderName(trimmed)
             }
@@ -122,10 +67,11 @@ internal class LocalFolderDiscovery(private val context: Context) {
                 sidecarsOut = sidecarsOut,
                 librarySidecarsOut = librarySidecarsOut,
                 parseCue = parseCue,
-            )
+            ) && safRootExists(treeUri, rootDocId)
         } else {
-            val rootDir = resolveDirectFile(trimmed)
-            if (rootDir != null && rootDir.exists() && rootDir.isDirectory && rootDir.canRead()) {
+            val rootDir = resolveDirectFile(trimmed) ?: return false
+            if (directRootAvailable(rootDir)) {
+                val before = Os.stat(rootDir.path)
                 walkFileTree(
                     sourceFolderUri = trimmed,
                     dir = rootDir,
@@ -135,12 +81,31 @@ internal class LocalFolderDiscovery(private val context: Context) {
                     sidecarsOut = sidecarsOut,
                     librarySidecarsOut = librarySidecarsOut,
                     parseCue = parseCue,
-                )
-                true
+                ) && directRootAvailable(rootDir) && Os.stat(rootDir.path).let {
+                    it.st_dev == before.st_dev && it.st_ino == before.st_ino
+                }
             } else {
                 false
             }
         }
+    }
+
+    private fun safRootExists(treeUri: Uri, docId: String): Boolean {
+        val rootUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
+        val mimeColumn = DocumentsContract.Document.COLUMN_MIME_TYPE
+        return query(rootUri, arrayOf(mimeColumn))?.use {
+            it.moveToFirst() && !it.hasIncompleteResults() &&
+                it.getString(0) == DocumentsContract.Document.MIME_TYPE_DIR
+        } == true
+    }
+
+    private fun directRootAvailable(dir: File): Boolean {
+        if (!dir.isDirectory || !dir.canRead()) return false
+        val path = dir.canonicalPath
+        val underExternalStorage = path.startsWith("/storage/") || path.startsWith("/mnt/media_rw/") ||
+            dir.absolutePath.startsWith("/sdcard/")
+        if (!underExternalStorage) return true
+        return Environment.getExternalStorageState(dir) in setOf(Environment.MEDIA_MOUNTED, Environment.MEDIA_MOUNTED_READ_ONLY)
     }
 
     private suspend fun walkSafTree(
@@ -157,7 +122,7 @@ internal class LocalFolderDiscovery(private val context: Context) {
     ): Boolean {
         val scanContext = currentCoroutineContext()
         scanContext.ensureActive()
-        if (depth > MAX_SCAN_DEPTH) return true
+        if (depth > MAX_SCAN_DEPTH) return true // The scanner intentionally indexes only this depth.
         val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentDocId)
         val projection = arrayOf(
             DocumentsContract.Document.COLUMN_DOCUMENT_ID,
@@ -173,7 +138,7 @@ internal class LocalFolderDiscovery(private val context: Context) {
         val dirImages = mutableListOf<Pair<String, String>>()
 
         val cursor = try {
-            context.contentResolver.query(childrenUri, projection, null, null, null)
+            query(childrenUri, projection)
         } catch (ce: CancellationException) {
             throw ce
         } catch (_: Exception) {
@@ -184,15 +149,16 @@ internal class LocalFolderDiscovery(private val context: Context) {
             val idIdx = c.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
             val nameIdx = c.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
             val mimeIdx = c.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE)
+            if (idIdx < 0 || nameIdx < 0 || mimeIdx < 0 || c.hasIncompleteResults()) return false
             val sizeIdx = c.getColumnIndex(DocumentsContract.Document.COLUMN_SIZE)
             val modIdx = c.getColumnIndex(DocumentsContract.Document.COLUMN_LAST_MODIFIED)
 
             while (c.moveToNext()) {
                 scanContext.ensureActive()
-                val docId = if (idIdx >= 0) c.getString(idIdx) else continue
-                val displayName = if (nameIdx >= 0) c.getString(nameIdx).orEmpty() else continue
-                if (displayName.isBlank() || displayName.startsWith(".")) continue
-                val mimeType = if (mimeIdx >= 0) c.getString(mimeIdx) else null
+                val docId = c.getString(idIdx)?.takeIf(String::isNotBlank) ?: return false
+                val displayName = c.getString(nameIdx)?.takeIf(String::isNotBlank) ?: return false
+                if (displayName.startsWith(".")) continue
+                val mimeType = c.getString(mimeIdx)?.takeIf(String::isNotBlank) ?: return false
                 val size = if (sizeIdx >= 0 && !c.isNull(sizeIdx)) c.getLong(sizeIdx) else 0L
                 val lastMod = if (modIdx >= 0 && !c.isNull(modIdx)) c.getLong(modIdx) else 0L
 
@@ -226,6 +192,7 @@ internal class LocalFolderDiscovery(private val context: Context) {
                     }
                 }
             }
+            if (c.hasIncompleteResults()) return false
         }
 
         val audioBaseNames = dirAudio.map {
@@ -258,7 +225,7 @@ internal class LocalFolderDiscovery(private val context: Context) {
 
         for ((subDocId, subName) in subdirs) {
             val nextRel = if (relativeDir.isEmpty()) subName else "$relativeDir/$subName"
-            walkSafTree(
+            if (!walkSafTree(
                 sourceFolderUri = sourceFolderUri,
                 treeUri = treeUri,
                 parentDocId = subDocId,
@@ -269,10 +236,13 @@ internal class LocalFolderDiscovery(private val context: Context) {
                 sidecarsOut = sidecarsOut,
                 librarySidecarsOut = librarySidecarsOut,
                 parseCue = parseCue,
-            )
+            )) return false
         }
         return true
     }
+
+    private fun android.database.Cursor.hasIncompleteResults(): Boolean =
+        extras.getBoolean(DocumentsContract.EXTRA_LOADING) || extras.containsKey(DocumentsContract.EXTRA_ERROR)
 
     private suspend fun walkFileTree(
         sourceFolderUri: String,
@@ -283,11 +253,11 @@ internal class LocalFolderDiscovery(private val context: Context) {
         sidecarsOut: MutableMap<String, SidecarLyricsEntry>,
         librarySidecarsOut: MutableList<LocalLibrarySidecar>,
         parseCue: Boolean,
-    ) {
+    ): Boolean {
         val scanContext = currentCoroutineContext()
         scanContext.ensureActive()
-        if (depth > MAX_SCAN_DEPTH) return
-        val children = dir.listFiles() ?: return
+        if (depth > MAX_SCAN_DEPTH) return true
+        val children = dir.listFiles() ?: return false
         val subdirs = mutableListOf<File>()
         val dirAudio = mutableListOf<File>()
         val dirLyrics = HashMap<String, SidecarLyricsEntry>()
@@ -327,6 +297,8 @@ internal class LocalFolderDiscovery(private val context: Context) {
                         dirAudio += child
                     }
                 }
+            } else if (!child.exists()) {
+                return false
             }
         }
 
@@ -361,8 +333,11 @@ internal class LocalFolderDiscovery(private val context: Context) {
 
         for (sub in subdirs) {
             val nextRel = if (relativeDir.isEmpty()) sub.name else "$relativeDir/${sub.name}"
-            walkFileTree(sourceFolderUri, sub, nextRel, depth + 1, audioOut, sidecarsOut, librarySidecarsOut, parseCue)
+            if (!walkFileTree(sourceFolderUri, sub, nextRel, depth + 1, audioOut, sidecarsOut, librarySidecarsOut, parseCue)) {
+                return false
+            }
         }
+        return dir.isDirectory && dir.canRead()
     }
 
     private fun guessMimeType(filename: String): String? = when (filename.substringAfterLast('.', "").lowercase()) {
@@ -396,7 +371,6 @@ internal class LocalFolderDiscovery(private val context: Context) {
         val audioFiles: List<DiscoveredAudioFile>,
         val sidecarLyricsByAudioUri: Map<String, SidecarLyricsEntry>,
         val librarySidecars: List<LocalLibrarySidecar>,
-        val folderStats: List<LocalFolderStats>,
     )
 
     private fun isSidecarLyricsExtension(ext: String): Boolean =

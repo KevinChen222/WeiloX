@@ -55,6 +55,7 @@ import com.amplayer.navidrome.core.lyrics.data.LyricsPreferences
 import com.amplayer.navidrome.core.model.CacheRefreshPreset
 import com.amplayer.navidrome.core.model.ReplayGainMode
 import com.amplayer.navidrome.core.model.ServerConfig
+import com.amplayer.navidrome.core.model.ServerRouteRuntimeState
 import com.amplayer.navidrome.core.model.TranscodeProfile
 import com.amplayer.navidrome.core.playback.PlaybackSettings
 import com.amplayer.navidrome.data.AppUiPrefsSnapshot
@@ -63,8 +64,10 @@ import com.amplayer.navidrome.local.LocalFolderManifestCodec
 import com.amplayer.navidrome.local.LocalFolderStats
 import com.amplayer.navidrome.ui.downloads.StorageStatsSnapshot
 import com.amplayer.navidrome.ui.local.ConfirmedLocalFolderRemoval
-import com.amplayer.navidrome.ui.local.LocalFolderManagerCard
 import com.amplayer.navidrome.ui.local.LocalScannerSettingsSection
+import com.amplayer.navidrome.ui.server.extractReadableHost
+import com.amplayer.navidrome.ui.server.resolveActiveEndpoint
+import com.amplayer.navidrome.core.model.EndpointProbeStatus
 import android.widget.Toast
 import com.amplayer.navidrome.ui.settings.NetworkQualitySection
 import com.amplayer.navidrome.ui.settings.OtherCacheBreakdownExpandable
@@ -130,13 +133,15 @@ fun SettingsCenterScreen(
     onRescanActiveLocalFolder: () -> Unit = {},
     onOpenServerManager: () -> Unit,
     onOpenLicenses: () -> Unit,
-    onSignOut: () -> Unit,
+    onSignOut: () -> Unit = {},
     listState: LazyListState = rememberLazyListState(),
     modifier: Modifier = Modifier,
     onRefreshStorageStats: () -> Unit = {},
     avatarSection: @Composable () -> Unit = {},
     confirmedLocalFolderRemoval: ConfirmedLocalFolderRemoval? = null,
     backupSection: (@Composable () -> Unit)? = null,
+    activeRouteRuntime: ServerRouteRuntimeState? = null,
+    onDirectBypass: (Boolean) -> Unit = {},
 ) {
     BackHandler(onBack = onBack)
 
@@ -188,43 +193,22 @@ fun SettingsCenterScreen(
             item(key = "settings_account") {
                 SettingsMusicSources(
                     activeServer = activeServer,
+                    activeRouteRuntime = activeRouteRuntime,
                     serverCount = serverCount,
                     onOpenServerManager = onOpenServerManager,
                 )
             }
             item(key = "settings_backup") { backup() }
 
-            if (activeServer != null) {
-                if (activeServer.isLocalFolder) {
-                    item(key = "settings_local_folders_${activeServer.id.value}") {
-                        val mergedFolders = remember(activeServer.primaryUrl, localFolders) {
-                            LocalFolderManifestCodec.mergeWithStats(
-                                rawPrimaryUrl = activeServer.primaryUrl,
-                                scannedStats = localFolders,
-                            ).toImmutableList()
-                        }
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            SettingsSectionHeader("本地音乐文件夹")
-                            LocalFolderManagerCard(
-                                folders = mergedFolders,
-                                isScanning = isLocalScanning,
-                                onAddFolder = onAddLocalFolder,
-                                onToggleFolderEnabled = onToggleLocalFolderEnabled,
-                                onRemoveFolder = onRemoveLocalFolder,
-                                onRescan = onRescanActiveLocalFolder,
-                                confirmedRemoval = confirmedLocalFolderRemoval,
-                            )
-                        }
+            if (activeServer != null && activeServer.isLocalFolder) {
+                item(key = "settings_local_scanner_${activeServer.id.value}") {
+                    val hasEnabledFolders = remember(activeServer.primaryUrl) {
+                        LocalFolderManifestCodec.enabledFolders(activeServer.primaryUrl).isNotEmpty()
                     }
-                    item(key = "settings_local_scanner_${activeServer.id.value}") {
-                        val hasEnabledFolders = remember(activeServer.primaryUrl) {
-                            LocalFolderManifestCodec.enabledFolders(activeServer.primaryUrl).isNotEmpty()
-                        }
-                        LocalScannerSettingsSection(
-                            canRescan = hasEnabledFolders && !isLocalScanning,
-                            onRescan = onRescanActiveLocalFolder,
-                        )
-                    }
+                    LocalScannerSettingsSection(
+                        canRescan = hasEnabledFolders && !isLocalScanning,
+                        onRescan = onRescanActiveLocalFolder,
+                    )
                 }
             }
 
@@ -295,7 +279,7 @@ fun SettingsCenterScreen(
                 NetworkQualitySection(playbackSettings, onUpdateWifiProfile, onUpdateCellularProfile)
             }
             item(key = "settings_audio_engine") {
-                PlaybackSettingsSection(playbackSettings, onUpdateReplayGainMode, onUpdateReplayGainPreAmpDb, onUpdateCrossfadeDurationSec)
+                PlaybackSettingsSection(playbackSettings, onUpdateReplayGainMode, onUpdateReplayGainPreAmpDb, onUpdateCrossfadeDurationSec, onDirectBypass)
             }
 
             // Lyrics
@@ -485,29 +469,6 @@ fun SettingsCenterScreen(
                     }
                 }
             }
-
-            // Destructive Sign Out
-            if (activeServer != null) {
-                item(key = "settings_sign_out") {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("settings_logout_button")
-                            .clip(cardShape)
-                            .background(colors.surfaceCard, cardShape)
-                            .border(0.5.dp, colors.glassBorderHighlight, cardShape)
-                            .clickable(role = Role.Button, onClick = onSignOut)
-                            .padding(horizontal = 16.dp, vertical = 14.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = "移除当前音乐来源",
-                            style = AmTheme.typography.headline,
-                            color = colors.destructive,
-                        )
-                    }
-                }
-            }
         }
     }
 }
@@ -515,18 +476,32 @@ fun SettingsCenterScreen(
 @Composable
 private fun SettingsMusicSources(
     activeServer: ServerConfig?,
+    activeRouteRuntime: ServerRouteRuntimeState?,
     serverCount: Int,
     onOpenServerManager: () -> Unit,
 ) {
     val colors = AmTheme.colors
     val sourceSummary = when {
         activeServer == null -> "尚未选择音乐来源"
-        activeServer.isLocalFolder -> "本地音乐 · ${activeServer.name}"
-        else -> "当前服务器 · ${activeServer.name}"
+        activeServer.isLocalFolder -> {
+            val count = LocalFolderManifestCodec.decode(activeServer.primaryUrl).size
+            "本机音乐 · ${activeServer.name} · 共 $count 个目录"
+        }
+        else -> {
+            val activeEp = resolveActiveEndpoint(activeServer, activeRouteRuntime)
+            val epLabel = activeEp?.effectiveLabel?.ifBlank { extractReadableHost(activeServer.primaryUrl) }
+                ?: extractReadableHost(activeServer.primaryUrl)
+            val latency = activeEp?.let { activeRouteRuntime?.endpointHealth?.get(it.id) }
+                ?.takeIf { it.status == EndpointProbeStatus.REACHABLE }
+                ?.latencyMs
+            val routeSuffix = if (latency != null) "$epLabel (${latency}ms)" else epLabel
+            val countSuffix = if (serverCount > 1) " · 共 $serverCount 个来源" else ""
+            "${activeServer.name} · $routeSuffix$countSuffix"
+        }
     }
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        SettingsSectionHeader("音乐来源")
+        SettingsSectionHeader("音乐来源与线路")
         AmCard(
             shape = AmShapes.ContextMenu,
             onClick = onOpenServerManager,
@@ -559,13 +534,13 @@ private fun SettingsMusicSources(
                     verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
                     Text(
-                        text = "管理服务器与本地音乐",
+                        text = "管理音乐来源与线路",
                         style = AmTheme.typography.headline,
                         color = colors.labelPrimary,
                     )
                     Text(
                         text = sourceSummary,
-                        style = AmTheme.typography.caption1,
+                        style = AmTheme.typography.caption1.tabularNumbers,
                         color = colors.labelSecondary,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,

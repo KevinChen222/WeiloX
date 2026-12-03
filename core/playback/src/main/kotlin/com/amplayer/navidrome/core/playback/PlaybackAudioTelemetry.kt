@@ -10,7 +10,12 @@ data class PlaybackAudioTelemetry(
     val output: PlaybackAudioOutput? = null,
     /** Original-file status from the opened source's request or completed download record. */
     val isSourceOriginal: Boolean? = null,
+    /** PCM delivered by the decoder to the sink, before sink processors. */
+    val decodedPcm: PlaybackAudioOutput? = null,
+    val sourceKind: PlaybackAudioSourceKind? = null,
 )
+
+enum class PlaybackAudioSourceKind { LOCAL_FILE, OFFLINE_DOWNLOAD, STREAM_OR_CACHE }
 
 data class PlaybackAudioInput(
     val mimeType: String? = null,
@@ -37,7 +42,7 @@ enum class PlaybackAudioDecoderMode {
     OFFLOAD,
 }
 
-/** Format reported when the player's audio sink initializes its output. */
+/** Audio format observed at the decoder's PCM output or at the sink's write boundary. */
 data class PlaybackAudioOutput(
     val sampleRateHz: Int?,
     val channelCount: Int?,
@@ -55,5 +60,19 @@ enum class PlaybackPcmEncoding(val bitDepth: Int) {
     PCM_32_BIT_BIG_ENDIAN(32),
     PCM_FLOAT_BIG_ENDIAN(32),
     PCM_DOUBLE(64),
-    PCM_DOUBLE_BIG_ENDIAN(64),
+    PCM_DOUBLE_BIG_ENDIAN(64);
+
+    internal val isFloatingPoint: Boolean
+        get() = when (this) {
+            PCM_FLOAT, PCM_FLOAT_BIG_ENDIAN, PCM_DOUBLE, PCM_DOUBLE_BIG_ENDIAN -> true
+            else -> false
+        }
+
+    /** Significant bits available for integer PCM when converting to this encoding. */
+    internal val precisionBits: Int
+        get() = when (this) {
+            PCM_FLOAT, PCM_FLOAT_BIG_ENDIAN -> 24
+            PCM_DOUBLE, PCM_DOUBLE_BIG_ENDIAN -> 53
+            else -> bitDepth
+        }
 }

@@ -98,7 +98,7 @@ internal fun localFolderSelection(folders: List<LocalFolderStats>, uri: String):
     val existing = folders.firstOrNull { it.uri == uri } ?: return LocalFolderSelection.ADD
     return when {
         !existing.enabled -> LocalFolderSelection.ENABLE
-        existing.status == LocalFolderScanStatus.UNAVAILABLE -> LocalFolderSelection.RESCAN_AFTER_GRANT
+        existing.status == LocalFolderScanStatus.PENDING_RECONNECT -> LocalFolderSelection.RESCAN_AFTER_GRANT
         else -> LocalFolderSelection.ALREADY_ADDED
     }
 }
@@ -136,7 +136,7 @@ fun LocalFolderManagerCard(
     val busy = isScanning || pending != null || pickerSnapshot != null
     val enabledCount = folders.count { it.enabled }
     val readyCount = folders.count { it.enabled && it.status == LocalFolderScanStatus.READY }
-    val unavailableCount = folders.count { it.enabled && it.status == LocalFolderScanStatus.UNAVAILABLE }
+    val unavailableCount = folders.count { it.enabled && it.status == LocalFolderScanStatus.PENDING_RECONNECT }
     val readySongs = folders.filter { it.enabled && it.status == LocalFolderScanStatus.READY }.sumOf { it.songCount }
     val canRescan = !busy && enabledCount > 0
 
@@ -358,7 +358,7 @@ fun LocalFolderManagerCard(
                 pending != null -> "正在等待目录更新…"
                 notice != null -> notice
                 unconfirmed?.isAppliedTo(folders) == false -> "暂未确认目录变更，请查看列表后重试。"
-                unavailableCount > 0 && !isScanning -> "有 $unavailableCount 个目录无法访问。可重新选择同一目录授权后重扫。"
+                unavailableCount > 0 && !isScanning -> "有 $unavailableCount 个目录待重连，已保留上次收录的曲目。重新连接存储设备或选择同一目录授权后重扫。"
                 else -> null
             }
             if (statusNotice != null) {
@@ -401,16 +401,16 @@ fun LocalFolderItemRow(
         LocalFolderScanStatus.SCANNING -> if (isScanning) "扫描中…" else "等待扫描结果"
         LocalFolderScanStatus.READY -> "${folder.songCount} 首"
         LocalFolderScanStatus.DISABLED -> "已停用"
-        LocalFolderScanStatus.UNAVAILABLE -> "无法访问"
+        LocalFolderScanStatus.PENDING_RECONNECT -> "待重连"
         LocalFolderScanStatus.IDLE -> "待扫描"
     }
     val statusBg = when (status) {
-        LocalFolderScanStatus.SCANNING, LocalFolderScanStatus.UNAVAILABLE -> colors.brandContainer
+        LocalFolderScanStatus.SCANNING, LocalFolderScanStatus.PENDING_RECONNECT -> colors.brandContainer
         LocalFolderScanStatus.READY -> colors.surfaceElevated
         LocalFolderScanStatus.DISABLED, LocalFolderScanStatus.IDLE -> colors.surfaceElevated.copy(alpha = 0.7f)
     }
     val statusFg = when (status) {
-        LocalFolderScanStatus.SCANNING, LocalFolderScanStatus.UNAVAILABLE -> colors.brandText
+        LocalFolderScanStatus.SCANNING, LocalFolderScanStatus.PENDING_RECONNECT -> colors.brandText
         LocalFolderScanStatus.READY, LocalFolderScanStatus.DISABLED, LocalFolderScanStatus.IDLE -> colors.labelSecondary
     }
 

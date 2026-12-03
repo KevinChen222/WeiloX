@@ -46,6 +46,7 @@ data class EqualizerState(
     val bands: List<EqBandState> = AudioEffectsManager.defaultBands(),
     val audioSessionId: Int = C.AUDIO_SESSION_ID_UNSET,
     val isHardwareAttached: Boolean = false,
+    val isBypassed: Boolean = false,
 )
 
 /**
@@ -132,9 +133,21 @@ class AudioEffectsManager(
     val state: StateFlow<EqualizerState> = _state.asStateFlow()
 
     private var activeSessionId: Int = C.AUDIO_SESSION_ID_UNSET
+    private var latestSessionId: Int = C.AUDIO_SESSION_ID_UNSET
     private var hardware: EqualizerHardwareBackend? = null
 
+    fun setDirectBypass(enabled: Boolean) {
+        if (_state.value.isBypassed == enabled) return
+        _state.update { it.copy(isBypassed = enabled) }
+        attachSession(if (enabled) C.AUDIO_SESSION_ID_UNSET else latestSessionId)
+    }
+
     fun onAudioSessionIdChanged(sessionId: Int) {
+        latestSessionId = sessionId
+        if (!_state.value.isBypassed) attachSession(sessionId)
+    }
+
+    private fun attachSession(sessionId: Int) {
         if (sessionId == activeSessionId) return
 
         val previous = activeSessionId
@@ -222,11 +235,12 @@ class AudioEffectsManager(
 
     fun release() {
         val previous = activeSessionId
+        latestSessionId = C.AUDIO_SESSION_ID_UNSET
+        activeSessionId = C.AUDIO_SESSION_ID_UNSET
         releaseHardware()
         if (isValidSessionId(previous)) {
             sessionBroadcaster.closeSession(previous)
         }
-        activeSessionId = C.AUDIO_SESSION_ID_UNSET
         _state.update { it.copy(audioSessionId = C.AUDIO_SESSION_ID_UNSET, isHardwareAttached = false) }
     }
 
@@ -251,7 +265,10 @@ class AudioEffectsManager(
     }
 
     private fun releaseHardware() {
-        hardware?.release()
+        hardware?.let { backend ->
+            backend.setEnabled(false)
+            backend.release()
+        }
         hardware = null
     }
 

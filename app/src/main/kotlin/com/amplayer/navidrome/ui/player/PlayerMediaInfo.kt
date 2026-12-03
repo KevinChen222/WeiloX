@@ -14,8 +14,9 @@ import com.amplayer.navidrome.core.playback.media.probe.AudioTrackProbe
 internal data class PlayerMediaInfo(
     val badgeLabel: String,
     val isAtmos: Boolean,
-    val sourceRows: List<Pair<String, String>>,
-    val decoderRows: List<Pair<String, String>>,
+    val sourceRows: List<SignalPathRow> = emptyList(),
+    val decoderRows: List<SignalPathRow> = emptyList(),
+    val sourceEvidence: List<Int> = emptyList(),
 )
 
 @Composable
@@ -46,14 +47,13 @@ internal fun rememberPlayerMediaInfo(
     }
     val current = song != null && song.serverId == playbackState.currentSong?.serverId &&
         song.id == playbackState.currentSong?.id
-    val telemetry = playbackState.audioTelemetry.takeIf { current }
+    val telemetry = playbackState.currentAudioTelemetry().takeIf { current }
     val original = song?.serverId?.isLocalFolderId == true || telemetry?.isSourceOriginal == true
     val sourceInput = telemetry?.input.takeIf { original }
-    val appliedGainDb = playbackState.activeStreamSpec?.appliedReplayGainDb.takeIf { current && telemetry != null }
     val activeTranscodeProfile = playbackState.activeTranscodeProfile.takeIf {
         current && !song.serverId.isLocalFolderId
     }
-    return remember(song, tracks, telemetry, sourceInput, appliedGainDb, activeTranscodeProfile) {
+    return remember(song, tracks, telemetry, sourceInput, activeTranscodeProfile, shouldProbeSource) {
         val track = if (sourceInput == null && tracks.size == 1) tracks.single() else {
             AudioTrackProbe.matchCurrentTrack(tracks, sourceInput?.formatId, sourceInput?.mimeType,
                 sourceInput?.sampleRateHz, sourceInput?.channelCount)
@@ -63,8 +63,8 @@ internal fun rememberPlayerMediaInfo(
             track = track,
             sourceInput = sourceInput,
             telemetry = telemetry,
-            appliedGainDb = appliedGainDb,
             activeTranscodeProfile = activeTranscodeProfile,
+            includeDetails = shouldProbeSource,
         )
     }
 }

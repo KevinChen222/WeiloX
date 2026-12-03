@@ -924,6 +924,153 @@ class AmPlayerDatabaseInstrumentedTest {
     }
 
     @Test
+    fun localRootsPublishIndependentlyAndKeepUserReferencesAcrossReconnect() = runBlocking {
+        val server = ServerId("local:root-test")
+        val a = LocalCatalogRoot("root-a", "file:///music/a", true)
+        val b = LocalCatalogRoot("root-b", "content://test.documents/tree/b", true)
+        val roots = listOf(a, b)
+        val lead = ArtistRef("lead", "Lead")
+        val album = Album("album", server, "Shared album", displayArtist = lead.name, artistId = lead.id)
+        fun track(id: String, path: String, genre: String) = Song(
+            id = id, serverId = server, title = id, displayArtist = lead.name, albumId = album.id,
+            albumTitle = album.title, artistId = lead.id, artists = persistentListOf(lead),
+            albumArtists = persistentListOf(lead), genres = persistentListOf(genre), path = path, durationMs = 4_500,
+        )
+        val aTrack = track("scoped-a", "file:///music/a/song.flac", "Pop")
+        val bTrack = track("scoped-b", "content://test.documents/tree/b/document/b%2Fsong.flac", "Jazz")
+        val bPlaylist = Playlist("local-m3u:b", server, "Imported B", songCount = 2, durationSec = 9)
+        val imported = LocalRootPlaylist(PlaylistWithSongs(bPlaylist, persistentListOf(bTrack, bTrack)), "local-m3u:legacy-b")
+        repository.publishLocalRoot(server, a, roots, LocalRootCatalog(listOf(aTrack), listOf(album), emptyList()))
+        repository.publishLocalRoot(server, b, roots, LocalRootCatalog(listOf(bTrack), listOf(album), listOf(imported)))
+        database.songDao().setSongStarred(server.value, bTrack.id, true, 123L)
+        database.albumDao().setAlbumStarred(server.value, album.id, true, 124L)
+        database.artistDao().setArtistStarred(server.value, lead.id, true, 125L)
+        val device = com.amplayer.navidrome.core.database.repository.RoomPlaylistStore(database)
+            .createDevice(server, "On this device", listOf(bTrack, aTrack))
+        playbackPersistence.saveQueueSnapshot(server, PlaybackQueueSnapshot(
+            items = persistentListOf(PlaybackQueueItem("first", bTrack, QueueSection.CURRENT, originalIndex = 0, addedAtEpochMs = 1)),
+            currentIndex = 0, positionMs = 300,
+        ))
+        val ready = repository.localRootStatuses(server, roots).single { it.rootId == b.id }
+        repository.markLocalRootPendingReconnect(server, b)
+        repository.publishLocalRoot(server, a, roots, LocalRootCatalog(emptyList(), emptyList(), emptyList()))
+        val offline = repository.localRootStatuses(server, roots).single { it.rootId == b.id }
+        assertEquals(ready.copy(pendingReconnect = true), offline)
+        assertEquals(1, repository.localCatalogCounts(server).songs)
+        val preserved = database.songDao().getSong(server.value, bTrack.id)!!.song
+        assertTrue(preserved.isStarred)
+        assertEquals(123L, preserved.starredAtEpochMs)
+        assertTrue(database.albumDao().getAlbum(server.value, album.id)!!.toDomain().isStarred)
+        assertTrue(database.artistDao().getArtist(server.value, lead.id)!!.isStarred)
+        assertEquals(1, database.albumDao().getAlbum(server.value, album.id)!!.toDomain().songCount)
+        assertEquals(listOf("Jazz"), database.genreDao().getAllByServer(server.value).map { it.name })
+        assertEquals(listOf(bTrack.id, bTrack.id), database.songDao().getSongsByPlaylist(server.value, bPlaylist.id).map { it.song.id })
+        assertEquals(listOf(bTrack.id), database.songDao().getSongsByPlaylist(server.value, device.playlist.id).map { it.song.id })
+        assertEquals(bTrack.id, playbackPersistence.loadQueueSnapshot(server)?.items?.single()?.song?.id)
+
+        val reconnected = b.copy(uri = "content://other.documents/tree/b")
+        val newTrack = bTrack.copy(path = "content://other.documents/tree/b/document/b%2Fsong.flac")
+        repository.publishLocalRoot(server, reconnected, listOf(reconnected, a), LocalRootCatalog(
+            listOf(newTrack), listOf(album), listOf(imported.copy(catalog = imported.catalog.copy(songs = persistentListOf(newTrack)))),
+        ))
+        assertFalse(repository.localRootStatuses(server, listOf(reconnected)).single().pendingReconnect)
+        assertEquals(newTrack.path, playbackPersistence.loadQueueSnapshot(server)?.items?.single()?.song?.path)
+        assertTrue(database.songDao().getSong(server.value, bTrack.id)!!.song.isStarred)
+        assertEquals(listOf(bTrack.id), database.songDao().getSongsByPlaylist(server.value, device.playlist.id).map { it.song.id })
+    }
+
+    @Test
+    fun absoluteM3uMembersCanResolveAfterTheOtherRootPublishes() = runBlocking {
+        val server = ServerId("local:absolute-m3u")
+        val first = LocalCatalogRoot("first", "file:///music/first", true)
+        val second = LocalCatalogRoot("second", "file:///music/second", true)
+        val roots = listOf(first, second)
+        val local = Song("local-track", server, "Local", displayArtist = "Artist", path = "file:///music/first/local.flac")
+        val target = Song("target-track", server, "Target", displayArtist = "Artist", path = "file:///music/second/target%20track.flac")
+        val playlist = Playlist("local-m3u:cross-root", server, "Cross-root")
+        val imported = LocalRootPlaylist(
+            PlaylistWithSongs(playlist, persistentListOf(local)), "local-m3u:legacy-cross-root",
+            listOf(
+                LocalPlaylistMember.Absolute("/music/second/target track.flac"),
+                LocalPlaylistMember.Indexed(local.id),
+                LocalPlaylistMember.Absolute("/music/second/target track.flac"),
+            ),
+        )
+        repository.publishLocalRoot(server, first, roots, LocalRootCatalog(listOf(local), emptyList(), listOf(imported)))
+        repository.publishLocalRoot(server, second, roots, LocalRootCatalog(listOf(target), emptyList(), emptyList()))
+        repository.refreshLocalRootPlaylistLinks(server, first, listOf(imported))
+        suspend fun orderedIds() = database.songDao().getSongsByPlaylist(server.value, playlist.id).map { it.song.id }
+        assertEquals(listOf(target.id, local.id, target.id), orderedIds())
+        repository.markLocalRootPendingReconnect(server, second)
+        repository.refreshLocalRootPlaylistLinks(server, first, listOf(imported))
+        assertEquals(listOf(target.id, local.id, target.id), orderedIds())
+    }
+
+    @Test
+    fun migrationFromV8KeepsLegacySongIdsWhileAnUnclaimedRootIsOffline() = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val name = "local-root-v8.db"
+        val server = ServerId("local:legacy-roots")
+        val a = LocalCatalogRoot("a", "file:///storage/A", true)
+        val b = LocalCatalogRoot("b", "content://test.documents/tree/b", true)
+        val legacyAPath = "file:///storage/A/song.flac"
+        val legacyBPath = "local-cue:v1:0:1000:content://test.documents/tree/b/document/audio"
+        context.deleteDatabase(name)
+        try {
+            migrationHelper.createDatabase(name, 8).use { db ->
+                for ((id, path) in listOf("legacy-a" to legacyAPath, "legacy-b" to legacyBPath)) {
+                    db.execSQL(
+                        "INSERT INTO songs (serverId,id,title,displayArtist,discNumber,durationMs,sizeBytes,playCount,isStarred,isExplicit,path) " +
+                            "VALUES (?, ?, 'Old', 'Artist', 1, 1000, 0, 7, 1, 0, ?)",
+                        arrayOf(server.value, id, path),
+                    )
+                }
+                db.execSQL(
+                    "INSERT INTO playlists (serverId,id,name,isPublic,songCount,durationSec) VALUES (?, 'device-playlist:legacy', 'Device', 0, 2, 2)",
+                    arrayOf(server.value),
+                )
+                db.execSQL(
+                    "INSERT INTO playlist_song_cross_ref (serverId,playlistId,songId,position) VALUES " +
+                        "(?, 'device-playlist:legacy', 'legacy-b', 0), (?, 'device-playlist:legacy', 'legacy-a', 1)",
+                    arrayOf(server.value, server.value),
+                )
+            }
+            migrationHelper.runMigrationsAndValidate(name, 9, true, DatabaseMigrations.MIGRATION_8_9).close()
+            val migrated = DatabaseModule.createAmPlayerDatabaseBuilder(context, name).build()
+            try {
+                val repo = OfflineFirstLibraryRepository(migrated, fakeApi, flowOf(persistentListOf()))
+                val roots = listOf(a, b)
+                val queue = RoomPlaybackPersistenceRepository(migrated)
+                val legacyB = migrated.songDao().getSong(server.value, "legacy-b")!!.toDomain()
+                queue.saveQueueSnapshot(server, PlaybackQueueSnapshot(
+                    persistentListOf(PlaybackQueueItem("legacy-q", legacyB, QueueSection.CURRENT, originalIndex = 0, addedAtEpochMs = 1)),
+                    currentIndex = 0,
+                ))
+                repo.markLocalRootPendingReconnect(server, b)
+                val incoming = Song("scoped-a", server, "New metadata", displayArtist = "Artist", path = legacyAPath)
+                assertEquals(mapOf("scoped-a" to "legacy-a"), repo.publishLocalRoot(
+                    server, a, roots, LocalRootCatalog(listOf(incoming), emptyList(), emptyList()),
+                ))
+                assertEquals(1, repo.localRootStatuses(server, roots).single { it.rootId == b.id }.songCount)
+                assertEquals(legacyBPath, queue.loadQueueSnapshot(server)?.items?.single()?.song?.path)
+                assertEquals(listOf("legacy-b", "legacy-a"), migrated.songDao()
+                    .getSongsByPlaylist(server.value, "device-playlist:legacy").map { it.song.id })
+                assertTrue(migrated.songDao().getSong(server.value, "legacy-a")!!.song.isStarred)
+                assertEquals(7L, migrated.songDao().getSong(server.value, "legacy-a")!!.song.playCount)
+                assertEquals(mapOf("scoped-b" to "legacy-b"), repo.publishLocalRoot(
+                    server, b, roots, LocalRootCatalog(listOf(legacyB.copy(id = "scoped-b")), emptyList(), emptyList()),
+                ))
+                assertFalse(repo.localRootStatuses(server, roots).single { it.rootId == b.id }.pendingReconnect)
+            } finally {
+                migrated.close()
+            }
+        } finally {
+            context.deleteDatabase(name)
+        }
+        Unit
+    }
+
+    @Test
     fun libraryRepositoryPagedAlbumsDistinguishesRecentlyAddedAndReleaseYearDirections() = runBlocking {
         val localServer = ServerId("local:sort-order-test")
         // Imported sequentially: A (2000), B (2020), C (1990) -> RECENTLY_ADDED is C, B, A

@@ -358,7 +358,7 @@ class SubsonicFailoverAndTofuTlsTest {
                 com.amplayer.navidrome.core.model.ServerConfig(
                     id = com.amplayer.navidrome.core.model.ServerId("srv-evict-test"),
                     name = "Test",
-                    primaryUrl = server.url("/").toString().trimEnd('/'),
+                    primaryUrl = "https://evict-test.local:4533",
                     username = "u",
                     pinnedCertSha256 = "AA:BB",
                 ),

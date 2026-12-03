@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="audio_direct_title">Direct 纯净播放</string>
+    <string name="audio_direct_summary">以原速播放，旁路响度归一化、均衡器和交叉淡化。适用于本地文件和服务器音频。</string>
+    <string name="audio_direct_active">Direct 纯净播放已开启</string>
+</resources>

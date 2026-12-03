@@ -9,6 +9,9 @@ import androidx.room.withTransaction
 import com.amplayer.navidrome.core.database.AmPlayerDatabase
 import com.amplayer.navidrome.core.database.LibraryDirectorySection
 import com.amplayer.navidrome.core.database.LibraryRepository
+import com.amplayer.navidrome.core.database.LocalCatalogRoot
+import com.amplayer.navidrome.core.database.LocalRootCatalog
+import com.amplayer.navidrome.core.database.LocalRootPlaylist
 import com.amplayer.navidrome.core.database.OtherCacheRepository
 import com.amplayer.navidrome.core.database.PlaylistAddResult
 import com.amplayer.navidrome.core.database.SCANNED_PLAYLIST_PREFIX
@@ -55,7 +58,6 @@ import kotlinx.coroutines.flow.map
 import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
-import kotlin.random.Random
 
 @Singleton
 class OfflineFirstLibraryRepository internal constructor(
@@ -106,6 +108,7 @@ class OfflineFirstLibraryRepository internal constructor(
     private val searchCoordinator = SearchCoordinator(
         generationProvider = otherCacheRepository::currentGeneration,
     )
+    private val localCatalog = RoomLocalRootCatalog(database)
     private val playlistStore = RoomPlaylistStore(database)
     private val playlistAuthorization = PlaylistAuthorization(servers, apiClient::getPlaylistUsername)
     private val onlinePlaylistSync = OnlinePlaylistSync(
@@ -974,10 +977,36 @@ class OfflineFirstLibraryRepository internal constructor(
         }
     }
 
+    override suspend fun localRootStatuses(serverId: ServerId, roots: List<LocalCatalogRoot>) =
+        localCatalog.statuses(serverId, roots)
+
+    override suspend fun markLocalRootPendingReconnect(serverId: ServerId, root: LocalCatalogRoot) =
+        localCatalog.pending(serverId, root)
+
+    override suspend fun publishLocalRoot(
+        serverId: ServerId,
+        root: LocalCatalogRoot,
+        roots: List<LocalCatalogRoot>,
+        catalog: LocalRootCatalog,
+    ) = localCatalog.publish(serverId, root, roots, catalog)
+
+    override suspend fun refreshLocalRootPlaylistLinks(
+        serverId: ServerId,
+        root: LocalCatalogRoot,
+        playlists: List<LocalRootPlaylist>,
+    ) = localCatalog.refreshPlaylistLinks(serverId, root, playlists)
+
+    override suspend fun reconcileLocalRoots(serverId: ServerId, roots: List<LocalCatalogRoot>) =
+        localCatalog.reconcile(serverId, roots)
+
+    override suspend fun localCatalogCounts(serverId: ServerId) = localCatalog.counts(serverId)
+
     private suspend fun clearServerDataInRoom(serverId: ServerId) {
         val id = serverId.value
         database.withTransaction {
             playbackPersistenceDao.deleteQueueItemsByServer(id)
+            database.localRootDao().deleteEntries(id)
+            database.localRootDao().deleteSnapshots(id)
             playbackPersistenceDao.deleteQueueStateByServer(id)
             playbackPersistenceDao.deleteHistoryByServer(id)
             offlineDownloadDao.deleteAllByServer(id)
@@ -1087,98 +1116,7 @@ class OfflineFirstLibraryRepository internal constructor(
                 }
             }
 
-            // 4. Populate album_list_entries so Paging 3 Library Albums and Genre Albums work immediately
-            if (mergedAlbums.isNotEmpty()) {
-                val defaultFilterKey = AlbumRemoteMediator.buildFilterKey(
-                    genre = null,
-                    musicFolderId = null,
-                )
-                val entries = ArrayList<AlbumListEntryEntity>(mergedAlbums.size * 6)
-
-                fun appendEntries(
-                    listType: AlbumListType,
-                    filterKey: String,
-                    ordered: List<Album>,
-                ) {
-                    ordered.forEachIndexed { index, album ->
-                        entries.add(
-                            AlbumListEntryEntity(
-                                serverId = srv,
-                                listType = listType.name,
-                                filterKey = filterKey,
-                                albumId = album.id,
-                                sortOrder = index,
-                            ),
-                        )
-                    }
-                }
-
-                val newest = mergedAlbums.sortedWith(
-                    compareByDescending<Album> { it.createdAtEpochMs ?: 0L }
-                        .thenBy { it.title.lowercase() },
-                )
-                val frequent = mergedAlbums.sortedWith(
-                    compareByDescending<Album> { it.playCount }
-                        .thenByDescending { it.createdAtEpochMs ?: 0L }
-                        .thenBy { it.title.lowercase() },
-                )
-                val alphabetical = mergedAlbums.sortedWith(
-                    compareBy<Album> { (it.sortName ?: it.title).lowercase() }
-                        .thenBy { it.title.lowercase() },
-                )
-                val randomized = mergedAlbums.shuffled(
-                    Random(srv.hashCode() xor mergedAlbums.size),
-                )
-                val starred = mergedAlbums
-                    .filter { it.isStarred }
-                    .sortedWith(
-                        compareByDescending<Album> { it.starredAtEpochMs ?: 0L }
-                            .thenBy { it.title.lowercase() },
-                    )
-
-                appendEntries(AlbumListType.NEWEST, defaultFilterKey, newest)
-                appendEntries(AlbumListType.RECENT, defaultFilterKey, newest)
-                appendEntries(AlbumListType.FREQUENT, defaultFilterKey, frequent)
-                appendEntries(AlbumListType.ALPHABETICAL_BY_NAME, defaultFilterKey, alphabetical)
-                appendEntries(AlbumListType.RANDOM, defaultFilterKey, randomized)
-                if (starred.isNotEmpty()) {
-                    appendEntries(AlbumListType.STARRED, defaultFilterKey, starred)
-                }
-
-                val songGenresByAlbumId = mergedSongs
-                    .filter { !it.albumId.isNullOrBlank() }
-                    .groupBy { it.albumId!! }
-                    .mapValues { (_, albumSongs) ->
-                        albumSongs.flatMap { it.genres }.map { it.trim().lowercase() }.toSet()
-                    }
-                val distinctGenreNames = buildSet {
-                    genres.forEach { g -> g.name.trim().takeIf { it.isNotEmpty() }?.let(::add) }
-                    mergedAlbums.forEach { a -> a.genres.forEach { g -> g.trim().takeIf { it.isNotEmpty() }?.let(::add) } }
-                }
-                for (genreName in distinctGenreNames) {
-                    val needle = genreName.lowercase()
-                    val genreAlbums = alphabetical.filter { album ->
-                        album.genres.any { it.trim().lowercase() == needle } ||
-                            songGenresByAlbumId[album.id]?.contains(needle) == true
-                    }
-                    if (genreAlbums.isNotEmpty()) {
-                        appendEntries(
-                            listType = AlbumListType.BY_GENRE,
-                            filterKey = AlbumRemoteMediator.buildFilterKey(
-                                genre = genreName,
-                                musicFolderId = null,
-                            ),
-                            ordered = genreAlbums,
-                        )
-                    }
-                }
-
-                if (entries.isNotEmpty()) {
-                    entries.chunked(SQLITE_SAFE_IN_CLAUSE_LIMIT).forEach { chunk ->
-                        albumDao.upsertListEntries(chunk)
-                    }
-                }
-            }
+            albumDao.rebuildLocalAlbumLists(srv, mergedAlbums, mergedSongs, genres.map { it.name })
         }
     }
 

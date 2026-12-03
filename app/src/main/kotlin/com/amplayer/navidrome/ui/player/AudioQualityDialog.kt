@@ -3,6 +3,7 @@ package com.amplayer.navidrome.ui.player
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -24,6 +25,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -33,9 +35,15 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.amplayer.navidrome.R
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.designsystem.theme.tabularNumbers
+import com.amplayer.navidrome.core.playback.PlaybackOutputDevice
+import com.amplayer.navidrome.core.playback.PlaybackOutputRoutes
+import com.amplayer.navidrome.core.playback.PlaybackPcmChanges
+import com.amplayer.navidrome.core.playback.PlaybackUiState
 import com.kyant.capsule.ContinuousRoundedRectangle
+import kotlinx.coroutines.flow.Flow
 
 internal fun buildDolbyAtmosBadgeLabel(): AnnotatedString = buildAnnotatedString {
     withStyle(SpanStyle(fontWeight = FontWeight.Bold)) { append("Dolby") }
@@ -53,8 +61,15 @@ internal fun buildQualityBadgeLabel(mediaInfo: PlayerMediaInfo): AnnotatedString
 @Composable
 internal fun NowPlayingMediaInfoDialog(
     mediaInfo: PlayerMediaInfo,
+    playbackState: PlaybackUiState,
     onDismiss: () -> Unit,
+    devices: Flow<PlaybackOutputDevice?> = PlaybackOutputRoutes.devices,
 ) {
+    val device = rememberSignalPathDevice(devices)
+    val telemetry = playbackState.currentAudioTelemetry()
+    val output = telemetry?.output
+    val changes = PlaybackPcmChanges.between(telemetry?.decodedPcm, output)
+    val appliedGain = playbackState.activeStreamSpec?.appliedReplayGainDb.takeIf { output?.pcmEncoding != null }
     val badgeShape = remember { ContinuousRoundedRectangle(5.dp) }
     val badgeLabel = remember(mediaInfo.isAtmos, mediaInfo.badgeLabel) {
         buildQualityBadgeLabel(mediaInfo)
@@ -73,7 +88,7 @@ internal fun NowPlayingMediaInfoDialog(
         title = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
-                    text = "技术详情",
+                    text = stringResource(R.string.signal_title),
                     style = AmTheme.typography.headline.copy(fontWeight = FontWeight.Bold),
                     color = Color.White,
                     modifier = Modifier.testTag("audio_quality_dialog"),
@@ -123,29 +138,45 @@ internal fun NowPlayingMediaInfoDialog(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(18.dp),
             ) {
-                MediaInfoSection(title = "媒体源", rows = mediaInfo.sourceRows)
-                MediaInfoSection(title = "播放解码", rows = mediaInfo.decoderRows)
+                MediaInfoSection(R.string.signal_stage_source, mediaInfo.sourceEvidence, mediaInfo.sourceRows)
+                MediaInfoSection(R.string.signal_stage_decoder, listOf(R.string.signal_runtime), mediaInfo.decoderRows)
+                MediaInfoSection(
+                    R.string.signal_stage_dsp,
+                    listOf(R.string.signal_settings, R.string.signal_runtime),
+                    signalPathProcessingRows(playbackState, appliedGain, changes),
+                )
+                MediaInfoSection(R.string.signal_stage_track, listOf(R.string.signal_runtime), signalPathOutputRows(output, changes))
+                MediaInfoSection(R.string.signal_stage_route, listOf(R.string.signal_runtime), signalPathRouteRows(device))
             }
         },
         confirmButton = {
             TextButton(onClick = onDismiss) {
-                Text("完成", color = AmTheme.colors.brandPrimary, fontWeight = FontWeight.SemiBold)
+                Text(stringResource(R.string.signal_done), color = AmTheme.colors.brandPrimary, fontWeight = FontWeight.SemiBold)
             }
         },
     )
 }
 
 @Composable
-private fun MediaInfoSection(title: String, rows: List<Pair<String, String>>) {
+private fun MediaInfoSection(title: Int, evidence: List<Int>, rows: List<SignalPathRow>) {
     val secondaryColor = Color.White.copy(alpha = 0.62f)
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Text(
-            text = title,
-            style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.SemiBold),
-            color = Color.White,
-        )
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                text = stringResource(title),
+                style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.SemiBold),
+                color = Color.White,
+            )
+            if (evidence.isNotEmpty()) {
+                Text(
+                    text = evidence.map { stringResource(it) }.joinToString(" · "),
+                    style = AmTheme.typography.caption1,
+                    color = secondaryColor,
+                )
+            }
+        }
         if (rows.isEmpty()) {
-            Text(text = "暂无信息", style = AmTheme.typography.caption1, color = secondaryColor)
+            Text(text = stringResource(R.string.signal_unobserved), style = AmTheme.typography.caption1, color = secondaryColor)
         }
         for ((label, value) in rows) {
             Row(
@@ -153,18 +184,26 @@ private fun MediaInfoSection(title: String, rows: List<Pair<String, String>>) {
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 Text(
-                    text = label,
+                    text = stringResource(label),
                     modifier = Modifier.weight(0.4f),
                     style = AmTheme.typography.caption1,
                     color = secondaryColor,
                 )
-                Text(
-                    text = value,
-                    modifier = Modifier.weight(0.6f),
-                    style = AmTheme.typography.caption1.tabularNumbers.copy(fontWeight = FontWeight.SemiBold),
-                    color = Color.White,
-                    textAlign = TextAlign.End,
-                )
+                Box(modifier = Modifier.weight(0.6f), contentAlignment = Alignment.CenterEnd) {
+                    val valueModifier = if (label == R.string.signal_source_quality) {
+                        Modifier.background(Color.White.copy(alpha = 0.14f), ContinuousRoundedRectangle(5.dp))
+                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                    } else {
+                        Modifier
+                    }
+                    Text(
+                        text = value.resolve(),
+                        modifier = valueModifier,
+                        style = AmTheme.typography.caption1.tabularNumbers.copy(fontWeight = FontWeight.SemiBold),
+                        color = Color.White,
+                        textAlign = TextAlign.End,
+                    )
+                }
             }
         }
     }

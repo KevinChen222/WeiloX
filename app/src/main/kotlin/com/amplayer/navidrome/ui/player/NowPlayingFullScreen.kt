@@ -249,11 +249,6 @@ fun NowPlayingFullScreen(
     }
     val currentSong = playbackState.currentSong
     var showQualityDialog by remember(currentSong?.serverId, currentSong?.id) { mutableStateOf(false) }
-    val mediaInfo = rememberPlayerMediaInfo(
-        song = currentSong,
-        playbackState = playbackState,
-        shouldProbeSource = isExpanded && showQualityDialog,
-    )
     var showExtrasSheet by rememberSaveable { mutableStateOf(false) }
     var showGoToSheet by rememberSaveable { mutableStateOf(false) }
     var isNavigatingGoToCollapse by remember { mutableStateOf(false) }
@@ -298,6 +293,11 @@ fun NowPlayingFullScreen(
         isHostStarted = lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
+    val mediaInfo = rememberPlayerMediaInfo(
+        song = currentSong,
+        playbackState = playbackState,
+        shouldProbeSource = isExpanded && showQualityDialog && isHostStarted,
+    )
     val isLyricsPanelVisible = resolveLyricsPanelVisible(
         isExpanded = isExpanded,
         isLyricsMode = isLyricsMode,
@@ -1253,10 +1253,10 @@ fun NowPlayingFullScreen(
                             NowPlayingBottomDock(
                                 subView = subView,
                                 showExtrasSheet = showExtrasSheet,
-                                hasActiveExtras = hasActiveSleepTimer ||
-                                    eqState.isEnabled ||
-                                    abs(playbackState.playbackSpeed - 1.0f) > 0.02f ||
-                                    playbackSettings.crossfadeDurationSec > 0,
+                                hasActiveExtras = hasActiveSleepTimer || (!playbackSettings.directBypass && (
+                                    eqState.isEnabled || abs(playbackState.playbackSpeed - 1.0f) > 0.02f ||
+                                        playbackSettings.crossfadeDurationSec > 0
+                                    )),
                                 bottomPadding = consoleMetrics.dockBottomPadding,
                                 onToggleLyrics = {
                                     haptics.tick()
@@ -1389,6 +1389,7 @@ fun NowPlayingFullScreen(
     if (isExpanded && showQualityDialog && currentSong != null) {
         NowPlayingMediaInfoDialog(
             mediaInfo = mediaInfo,
+            playbackState = playbackState,
             onDismiss = { showQualityDialog = false },
         )
     }
@@ -1401,6 +1402,7 @@ fun NowPlayingFullScreen(
             lockPitch = playbackState.lockPitch,
             eqState = eqState,
             crossfadeDurationSec = playbackSettings.crossfadeDurationSec,
+            directBypass = playbackSettings.directBypass,
             onUpdateCrossfadeDurationSec = onUpdateCrossfadeDurationSec,
             onStartSleepTimer = onStartSleepTimer,
             onStartSleepTimerEndOfTrack = onStartSleepTimerEndOfTrack,

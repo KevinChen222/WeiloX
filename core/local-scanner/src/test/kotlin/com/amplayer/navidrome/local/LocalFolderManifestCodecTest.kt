@@ -120,6 +120,20 @@ class LocalFolderManifestCodecTest {
         assertEquals(listOf(directFileUri, secondSafUri), entries.map { it.uri })
         assertEquals("CloudMusic", entries[0].displayName)
         assertEquals("Lossless", entries[1].displayName)
+        val old = LocalFolderManifestCodec.decode(manifest)
+        assertEquals(old.map { it.rootId }, entries.map { it.rootId })
+        val reordered = LocalFolderManifestCodec.decode(LocalFolderManifestCodec.encode(entries.reversed()))
+        assertEquals(entries.map { it.rootId }.reversed(), reordered.map { it.rootId })
+    }
+
+    @Test
+    fun `legacy manifest adopts a deterministic root ID and invalid manifests cannot clear the catalog`() {
+        val legacyManifest = """${LocalFolderManifestCodec.MANIFEST_PREFIX}[{"uri":"$legacySafUri","displayName":"Old name"}]"""
+        val old = LocalFolderManifestCodec.decodeForScan(legacyManifest).single()
+        assertEquals(LocalFolderManifestCodec.decode(legacySafUri).single().rootId, old.rootId)
+        assertEquals(old.rootId, LocalFolderManifestCodec.decodeForScan(LocalFolderManifestCodec.encode(listOf(old))).single().rootId)
+        assertTrue(runCatching { LocalFolderManifestCodec.decodeForScan("${LocalFolderManifestCodec.MANIFEST_PREFIX}{") }.isFailure)
+        assertTrue(LocalFolderManifestCodec.decodeForScan(LocalFolderManifestCodec.encode(emptyList())).isEmpty())
     }
 
     @Test

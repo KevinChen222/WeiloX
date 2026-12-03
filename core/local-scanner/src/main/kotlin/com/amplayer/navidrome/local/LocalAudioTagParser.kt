@@ -453,6 +453,7 @@ object LocalAudioTagParser {
                 samplingRateHz = file.samplingRateHz,
                 channelCount = file.channelCount,
                 path = file.uriString,
+                createdAtEpochMs = file.lastModifiedMs.takeIf { it > 0L },
             )
             rawSongs += song
             if (file.virtualAlbumKey == null && !file.embeddedLyrics.isNullOrBlank()) {

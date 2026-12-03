@@ -152,7 +152,7 @@ fun ReplayGainEmbedded.toDomain(): ReplayGainInfo = ReplayGainInfo(
     fallbackGainDb = fallbackGainDb,
 )
 
-fun Song.toEntity(createdAtEpochMs: Long? = null): SongEntity = SongEntity(
+fun Song.toEntity(createdAtEpochMs: Long? = this.createdAtEpochMs): SongEntity = SongEntity(
     serverId = serverId.value,
     id = id,
     title = title,
@@ -298,6 +298,7 @@ fun SongWithRelations.toDomain(): Song {
         musicFolderId = song.musicFolderId,
         isExplicit = song.isExplicit,
         composers = song.composers.toImmutableList(),
+        createdAtEpochMs = song.createdAtEpochMs,
     )
 }
 

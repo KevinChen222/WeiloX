@@ -4,6 +4,7 @@ import android.content.Intent
 import android.os.SystemClock
 import androidx.annotation.MainThread
 import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
@@ -29,14 +30,12 @@ import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.model.TranscodeProfile
 import com.amplayer.navidrome.core.playback.autoplay.AutoplayRadioController
 import com.amplayer.navidrome.core.playback.cache.PlaybackStreamUri
-import com.amplayer.navidrome.core.playback.crossfade.CrossfadeEngine
-import com.amplayer.navidrome.core.playback.crossfade.CrossfadePolicy
 import com.amplayer.navidrome.core.playback.download.OfflineDownloadManager
 import com.amplayer.navidrome.core.playback.download.StreamCacheController
 import com.amplayer.navidrome.core.playback.dsp.AudioEffectsManager
 import com.amplayer.navidrome.core.playback.dsp.EqPreset
 import com.amplayer.navidrome.core.playback.dsp.EqualizerState
-import com.amplayer.navidrome.core.playback.dsp.ReplayGainAudioProcessor
+import com.amplayer.navidrome.core.playback.dsp.PlaybackEffectsCoordinator
 import com.amplayer.navidrome.core.playback.lyrics.StatusBarLyricsBridge
 import com.amplayer.navidrome.core.playback.media.MediaMetadataMapper
 import com.amplayer.navidrome.core.playback.network.NetworkStreamPolicy
@@ -51,6 +50,7 @@ import com.amplayer.navidrome.core.playback.timer.SleepTimerState
 import com.amplayer.navidrome.core.subsonic.ServerRepository
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -80,7 +80,6 @@ import kotlinx.coroutines.yield
 internal class PlaybackEngine(
     private val settingsRepository: PlaybackSettingsRepository,
     private val networkStreamPolicy: NetworkStreamPolicy,
-    private val replayGainAudioProcessor: ReplayGainAudioProcessor,
     private val autoplayRadioController: AutoplayRadioController,
     private val mediaMetadataMapper: MediaMetadataMapper,
     private val persistenceRepository: PlaybackPersistenceRepository,
@@ -147,9 +146,11 @@ internal class PlaybackEngine(
     private var activeServerId: ServerId? = null
 
     private var player: ExoPlayer? = null
+    private val effects = PlaybackEffectsCoordinator(mainScope, audioEffectsManager)
+    private val initialSettingsApplied = CompletableDeferred<Unit>()
+    private var attachJob: Job? = null
     private var audioAnalytics: PlaybackAudioAnalytics? = null
     private var decoderRetry: AudioDecoderRetryState? = null
-    private var crossfadeEngine: CrossfadeEngine? = null
     private var sessionLayoutUpdater: ((isStarred: Boolean, repeatMode: RepeatMode) -> Unit)? = null
     private var pendingServiceActions = ArrayDeque<() -> Unit>()
 
@@ -179,7 +180,10 @@ internal class PlaybackEngine(
 
     private val playerListener = object : Player.Listener {
         override fun onIsPlayingChanged(isPlaying: Boolean) {
-            if (!isPlaying) settlePlaybackInterruption()
+            if (!isPlaying) {
+                effects.cancelCrossfade()
+                settlePlaybackInterruption()
+            }
             statusBarLyricsBridge.onPlaybackStateChanged(isPlaying)
             refreshUiState()
             if (isPlaying) {
@@ -200,7 +204,7 @@ internal class PlaybackEngine(
                 endScrobbleTrack(player?.let(::scrobblePosition))
             }
             if (playbackState == Player.STATE_ENDED) {
-                crossfadeEngine?.cancelCrossfade(player)
+                effects.cancelCrossfade()
                 sleepTimerController.onCurrentTrackEnded()
                 flushPositionAsync()
             }
@@ -208,7 +212,12 @@ internal class PlaybackEngine(
         }
 
         override fun onAudioSessionIdChanged(audioSessionId: Int) {
-            audioEffectsManager.onAudioSessionIdChanged(audioSessionId)
+            effects.onAudioSessionIdChanged(audioSessionId)
+        }
+
+        override fun onPlaybackParametersChanged(playbackParameters: PlaybackParameters) {
+            effects.onPlaybackParametersChanged(playbackParameters)
+            refreshUiState()
         }
 
         override fun onPositionDiscontinuity(oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int) {
@@ -216,6 +225,7 @@ internal class PlaybackEngine(
                 reason == Player.DISCONTINUITY_REASON_SEEK_ADJUSTMENT ||
                 reason == Player.DISCONTINUITY_REASON_AUTO_TRANSITION
             if (shouldSnapClock) {
+                if (!isInternalMutation) effects.cancelCrossfade()
                 refreshUiState(forceSnapClock = true)
             }
             val trackedId = scrobbleQueueItemId ?: return
@@ -240,9 +250,7 @@ internal class PlaybackEngine(
                 endScrobbleTrack()
             }
             if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO) {
-                if (sleepTimerController.onCurrentTrackEnded()) {
-                    crossfadeEngine?.cancelCrossfade(player)
-                }
+                if (sleepTimerController.onCurrentTrackEnded()) effects.cancelCrossfade()
             }
             val exo = player ?: return
             val newIndex = exo.currentMediaItemIndex
@@ -259,6 +267,7 @@ internal class PlaybackEngine(
 
         override fun onRepeatModeChanged(repeatMode: Int) {
             if (isInternalMutation) return
+            effects.cancelCrossfade()
             val mapped = repeatMode.toDomainRepeatMode()
             if (queueManager.currentSnapshot.repeatMode != mapped) {
                 val updated = queueManager.setRepeatMode(mapped)
@@ -277,14 +286,14 @@ internal class PlaybackEngine(
                 Player.PLAYBACK_SUPPRESSION_REASON_NONE -> {
                     if (wasSuppressedByTransientFocusLoss && exo.playWhenReady) {
                         wasSuppressedByTransientFocusLoss = false
-                        crossfadeEngine?.fadeInAfterTransientFocusLoss(exo)
+                        effects.onFocusRecovered()
                     }
                 }
             }
         }
 
         override fun onPlayerError(error: PlaybackException) {
-            crossfadeEngine?.cancelCrossfade(player)
+            effects.cancelCrossfade()
             audioAnalytics?.clear()
             val retrying = scheduleFfmpegRetry(error)
             val snapshot = queueManager.currentSnapshot
@@ -294,7 +303,7 @@ internal class PlaybackEngine(
                 nowNanos = elapsedRealtimeNanosProvider(),
                 isPlaying = false,
                 isBuffering = retrying,
-                playbackSpeed = currentSettings.playbackSpeed,
+                playbackSpeed = effects.effectiveSpeed,
                 durationMs = _uiState.value.durationMs,
                 trackKey = "${snapshot.currentItem?.queueItemId.orEmpty()}_${currentSong?.serverId?.value.orEmpty()}_${currentSong?.id.orEmpty()}",
                 forceSnap = true,
@@ -315,22 +324,24 @@ internal class PlaybackEngine(
             settingsRepository.settings.collectLatest { updated ->
                 currentSettings = updated
                 if (updated.offlineMode) autoplayFetchJob?.cancel()
-                player?.setPlaybackParameters(updated.speedConfig.toPlaybackParameters())
+                effects.updateSettings(updated, queueManager.currentSnapshot)
                 statusBarLyricsBridge.setEnabled(updated.statusBarLyricsEnabled)
                 ioCoordinator.syncStreamCacheQuotaFromSettings(updated.cacheSizeLimitMb)
-                applyReplayGainForCurrent(queueManager.currentSnapshot)
                 refreshUiState()
+                initialSettingsApplied.complete(Unit)
             }
         }
 
         mainScope.launch {
             sleepTimerController.state.collectLatest { timerState ->
+                effects.onSleepTimerChanged(timerState)
                 _uiState.update { it.copy(sleepTimerState = timerState) }
             }
         }
 
         mainScope.launch {
             audioEffectsManager.state.collectLatest { eq ->
+                effects.onEqualizerStateChanged(eq)
                 _uiState.update { it.copy(eqState = eq) }
             }
         }
@@ -373,37 +384,33 @@ internal class PlaybackEngine(
     }
 
     fun attachServicePlayer(
-        exoPlayer: ExoPlayer,
+        primary: PlayerAudioChain,
         audioAnalytics: PlaybackAudioAnalytics?,
         decoderRetry: AudioDecoderRetryState,
-        secondaryPlayerFactory: () -> ExoPlayer,
+        secondaryPlayerFactory: () -> PlayerAudioChain,
         onSessionLayoutChanged: (isStarred: Boolean, repeatMode: RepeatMode) -> Unit,
     ) {
-        mainScope.launch {
+        attachJob?.cancel()
+        attachJob = mainScope.launch {
+            initialSettingsApplied.await()
             endScrobbleTrack(player?.let(::scrobblePosition))
             stopProgressTicker()
             player?.removeListener(playerListener)
             this@PlaybackEngine.audioAnalytics?.onTelemetryChanged = null
-            crossfadeEngine?.release()
-
+            val exoPlayer = primary.player
             player = exoPlayer
             this@PlaybackEngine.audioAnalytics = audioAnalytics
             audioAnalytics?.onTelemetryChanged = ::refreshUiState
             this@PlaybackEngine.decoderRetry = decoderRetry
             sessionLayoutUpdater = onSessionLayoutChanged
-            crossfadeEngine = CrossfadeEngine(
-                scope = mainScope,
-                createSecondaryPlayer = secondaryPlayerFactory,
-            )
+            effects.attach(primary, secondaryPlayerFactory, queueManager.currentSnapshot)
             exoPlayer.addListener(playerListener)
             exoPlayer.repeatMode = queueManager.currentSnapshot.repeatMode.toMedia3RepeatMode()
-            exoPlayer.setPlaybackParameters(currentSettings.speedConfig.toPlaybackParameters())
 
             sleepTimerController.bindPlayerCallbacks(
-                setPlayerVolume = { volume -> mainScope.launch { player?.volume = volume } },
+                setPlayerVolume = { volume -> mainScope.launch { effects.setSleepTimerVolume(volume) } },
                 pausePlayback = { mainScope.launch { player?.pause() } },
             )
-            audioEffectsManager.onAudioSessionIdChanged(exoPlayer.audioSessionId)
 
             if (pendingServiceActions.isNotEmpty()) {
                 val actions = pendingServiceActions.toList()
@@ -429,6 +436,8 @@ internal class PlaybackEngine(
 
     @MainThread
     fun detachServicePlayer() {
+        attachJob?.cancel()
+        attachJob = null
         endScrobbleTrack(player?.let(::scrobblePosition))
         flushPositionAsync()
         stopProgressTicker()
@@ -436,10 +445,8 @@ internal class PlaybackEngine(
         artworkFetchJob?.cancel()
         autoplayFetchJob?.cancel()
         sleepTimerController.unbindPlayerCallbacks()
-        audioEffectsManager.release()
+        effects.detach()
         statusBarLyricsBridge.onPlaybackStateChanged(false)
-        crossfadeEngine?.release()
-        crossfadeEngine = null
         player?.removeListener(playerListener)
         audioAnalytics?.onTelemetryChanged = null
         audioAnalytics = null
@@ -475,7 +482,7 @@ internal class PlaybackEngine(
         shuffle: Boolean = false,
     ) {
         runQueueMutationWithPlayer {
-            crossfadeEngine?.cancelCrossfade(player)
+            effects.cancelCrossfade()
             val snapshot = queueManager.setQueue(
                 songs = songs,
                 startIndex = startIndex,
@@ -550,9 +557,9 @@ internal class PlaybackEngine(
 
             val snapshot = queueManager.removeItem(queueItemId)
             val exo = player ?: return@runQueueMutationWithPlayer
+            effects.cancelCrossfade()
             withInternalMutation {
                 if (snapshot.items.isEmpty()) {
-                    crossfadeEngine?.cancelCrossfade(exo)
                     exo.stop()
                     exo.clearMediaItems()
                 } else if (removeIdx in 0 until exo.mediaItemCount) {
@@ -575,6 +582,7 @@ internal class PlaybackEngine(
             if (snapshot === before) return@runQueueMutationWithPlayer
 
             val exo = player ?: return@runQueueMutationWithPlayer
+            effects.cancelCrossfade()
             withInternalMutation {
                 if (fromIndex in 0 until exo.mediaItemCount && toIndex in 0 until exo.mediaItemCount) {
                     exo.moveMediaItem(fromIndex, toIndex)
@@ -590,7 +598,7 @@ internal class PlaybackEngine(
             val before = queueManager.currentSnapshot
             if (index !in before.items.indices) return@runQueueMutationWithPlayer
 
-            crossfadeEngine?.cancelCrossfade(player)
+            effects.cancelCrossfade()
             val snapshot = queueManager.skipToIndex(index)
             seekController.onTrackChanged(snapshot.currentItem?.queueItemId)
 
@@ -649,7 +657,7 @@ internal class PlaybackEngine(
 
     private fun stopAndClearQueueOnMain() {
         endScrobbleTrack(player?.let(::scrobblePosition))
-        crossfadeEngine?.cancelCrossfade(player)
+        effects.cancelCrossfade()
         stopProgressTicker()
         artworkFetchJob?.cancel()
         artworkFetchJob = null
@@ -673,7 +681,7 @@ internal class PlaybackEngine(
         val cleared = queueManager.clear()
         decoderRetry?.onCurrentItem(null)
         seekController.onTrackChanged(null)
-        applyReplayGainForCurrent(cleared)
+        effects.applyReplayGain(cleared)
         statusBarLyricsBridge.onPlaybackStateChanged(false)
         statusBarLyricsBridge.onTrackChanged(null, null)
         notifySessionCustomLayout(cleared)
@@ -694,7 +702,7 @@ internal class PlaybackEngine(
                 ?.capabilities
                 ?.supportsTranscodeOffset == true
 
-            crossfadeEngine?.cancelCrossfade(exo)
+            effects.cancelCrossfade()
 
             val totalDurationMs = resolveDurationMs(exo, song)
             val plan = seekController.planSeek(
@@ -789,7 +797,7 @@ internal class PlaybackEngine(
         runWithPlayer {
             val snapshot = queueManager.toggleShuffle()
             syncUpcomingMediaItemsWithPlayer(snapshot)
-            applyReplayGainForCurrent(snapshot)
+            effects.applyReplayGain(snapshot)
             persistSnapshotAsync(snapshot)
             refreshUiState()
         }
@@ -797,6 +805,7 @@ internal class PlaybackEngine(
 
     fun cycleRepeatMode() {
         runWithPlayer {
+            effects.cancelCrossfade()
             val snapshot = queueManager.cycleRepeatMode()
             withInternalMutation {
                 player?.repeatMode = snapshot.repeatMode.toMedia3RepeatMode()
@@ -1058,6 +1067,7 @@ internal class PlaybackEngine(
     private fun syncUpcomingMediaItemsWithPlayer(snapshot: PlaybackQueueSnapshot) {
         val exo = player ?: return
         if (snapshot.items.isEmpty() || snapshot.currentIndex < 0) return
+        effects.cancelCrossfade()
         if (exo.mediaItemCount == 0) {
             loadSnapshotIntoPlayer(snapshot = snapshot, autoPlay = exo.playWhenReady, prepareImmediately = false)
             return
@@ -1090,7 +1100,7 @@ internal class PlaybackEngine(
         val currentItem = snapshot.currentItem
         decoderRetry?.onCurrentItem(currentItem?.queueItemId)
         seekController.onTrackChanged(currentItem?.queueItemId)
-        applyReplayGainForCurrent(snapshot)
+        effects.applyReplayGain(snapshot)
         notifySessionCustomLayout(snapshot)
 
         val song = currentItem?.song
@@ -1185,7 +1195,7 @@ internal class PlaybackEngine(
                 if (!isInternalMutation && exo.isPlaying && scrobblePosition(exo) != null) {
                     sampleScrobblePlayback(exo)
                 }
-                evaluateCrossfade(exo, snapshot, effectivePos, durationMs)
+                evaluateCrossfade(exo, snapshot, durationMs - effectivePos)
                 refreshUiState()
 
                 val nowElapsed = elapsedRealtimeMsProvider()
@@ -1206,37 +1216,16 @@ internal class PlaybackEngine(
     private fun evaluateCrossfade(
         exo: ExoPlayer,
         snapshot: PlaybackQueueSnapshot,
-        effectivePosMs: Long,
-        durationMs: Long,
+        remainingMs: Long,
     ) {
-        if (durationMs <= 0L || !exo.isPlaying) return
-        val currentSong = snapshot.currentItem?.song ?: return
-        val nextIndex = snapshot.currentIndex + 1
-        val nextItem = snapshot.items.getOrNull(nextIndex) ?: return
-
-        val effectiveCrossfadeSec = CrossfadePolicy.resolveEffectiveCrossfadeSec(
-            configuredDurationSec = currentSettings.crossfadeDurationSec,
-            currentSong = currentSong,
-            nextSong = nextItem.song,
-            isShuffleEnabled = snapshot.isShuffleEnabled,
-            repeatMode = snapshot.repeatMode,
-        )
-        if (effectiveCrossfadeSec <= 0) return
-
-        val remainingMs = durationMs - effectivePosMs
-        val nextMediaItem = if (nextIndex in 0 until exo.mediaItemCount) {
-            exo.getMediaItemAt(nextIndex)
-        } else {
-            buildMediaItemForQueueItem(nextItem, activeTranscodeProfile(), timeOffsetSec = null)
-        }
-
-        crossfadeEngine?.maybeStartCrossfade(
-            primaryPlayer = exo,
+        effects.maybeCrossfade(
+            snapshot = snapshot,
             remainingMs = remainingMs,
-            effectiveCrossfadeSec = effectiveCrossfadeSec,
-            nextQueueIndex = nextIndex,
-            nextMediaItem = nextMediaItem,
-            onCrossfadeComplete = { targetIndex, handoffPositionMs ->
+            mediaItemAt = { nextIndex ->
+                if (nextIndex in 0 until exo.mediaItemCount) exo.getMediaItemAt(nextIndex)
+                else buildMediaItemForQueueItem(snapshot.items[nextIndex], activeTranscodeProfile(), timeOffsetSec = null)
+            },
+            onComplete = { targetIndex, handoffPositionMs ->
                 val updated = queueManager.skipToIndex(targetIndex)
                 withInternalMutation {
                     if (targetIndex in 0 until exo.mediaItemCount) {
@@ -1312,23 +1301,12 @@ internal class PlaybackEngine(
 
         queueManager.restoreSnapshot(restored)
         seekController.onTrackChanged(restored.currentItem?.queueItemId)
-        applyReplayGainForCurrent(restored)
+        effects.applyReplayGain(restored)
         if (player != null) {
             loadSnapshotIntoPlayer(snapshot = restored, autoPlay = false, prepareImmediately = false)
         }
         notifySessionCustomLayout(restored)
         refreshUiState()
-    }
-
-    private fun applyReplayGainForCurrent(snapshot: PlaybackQueueSnapshot) {
-        val song = snapshot.currentItem?.song
-        replayGainAudioProcessor.updateReplayGain(
-            info = song?.replayGain,
-            mode = currentSettings.replayGainMode,
-            preferAlbumGain = snapshot.preferAlbumReplayGain,
-            preAmpDb = currentSettings.replayGainPreAmpDb,
-            preventClipping = true,
-        )
     }
 
     private fun buildMediaItemForQueueItem(
@@ -1430,7 +1408,7 @@ internal class PlaybackEngine(
             channelCount = observedOriginalInput?.channelCount ?: song.channelCount,
             fileSizeBytes = song.sizeBytes.takeIf { it > 0L },
             isTranscoded = isTranscoded,
-            appliedReplayGainDb = replayGainAudioProcessor.currentAppliedGainDb,
+            appliedReplayGainDb = effects.appliedReplayGainDb,
             badge = badge,
         )
     }
@@ -1449,13 +1427,12 @@ internal class PlaybackEngine(
         }
         val isPlayingNow = exo?.isPlaying == true
         val isBufferingNow = exo?.playbackState == Player.STATE_BUFFERING
-        val effectiveSpeed = exo?.playbackParameters?.speed ?: currentSettings.playbackSpeed
         positionInterpolator.updateAnchor(
             positionMs = positionMs,
             nowNanos = nowNanos,
             isPlaying = isPlayingNow,
             isBuffering = isBufferingNow,
-            playbackSpeed = effectiveSpeed,
+            playbackSpeed = effects.effectiveSpeed,
             durationMs = durationMs,
             trackKey = "${snapshot.currentItem?.queueItemId.orEmpty()}_${currentSong?.serverId?.value.orEmpty()}_${currentSong?.id.orEmpty()}",
             forceSnap = forceSnapClock,
@@ -1481,6 +1458,7 @@ internal class PlaybackEngine(
                 eqState = audioEffectsManager.state.value,
                 offlineMode = currentSettings.offlineMode,
                 statusBarLyricsEnabled = currentSettings.statusBarLyricsEnabled,
+                directBypass = currentSettings.directBypass,
             )
         }
     }

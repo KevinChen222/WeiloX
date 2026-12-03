@@ -28,10 +28,10 @@ internal data class LocalLibrarySidecar(
     val sourceFolderUri: String,
     val kind: LocalLibrarySidecarKind,
     val fileStamp: LocalFileStamp,
+    val rootId: String = LocalAudioTagParser.stableId("dir", sourceFolderUri),
 ) {
-    // Unlike audio keys, a sidecar's key always includes its root, even before a collision exists.
     val relativeKey: String
-        get() = listOf(LocalAudioTagParser.stableId("dir", sourceFolderUri), relativeDir, displayName)
+        get() = listOf(rootId, relativeDir, displayName)
             .filter { it.isNotEmpty() }.joinToString("/")
 
     fun cacheInput(config: LocalScannerConfig) = LocalScanCache.Input(uri, fileStamp.takeIfKnown()?.let {

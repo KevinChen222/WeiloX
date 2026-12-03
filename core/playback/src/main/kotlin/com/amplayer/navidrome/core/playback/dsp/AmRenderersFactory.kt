@@ -8,24 +8,30 @@ import androidx.media3.decoder.ffmpeg.FfmpegAudioRenderer
 import androidx.media3.decoder.ffmpeg.FfmpegLibrary
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.Renderer
+import androidx.media3.exoplayer.audio.AudioOutput
+import androidx.media3.exoplayer.audio.AudioOutputProvider
 import androidx.media3.exoplayer.audio.AudioRendererEventListener
 import androidx.media3.exoplayer.audio.AudioSink
+import androidx.media3.exoplayer.audio.AudioTrackAudioOutputProvider
 import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 
 /**
- * [DefaultRenderersFactory] subclass injecting [ReplayGainAudioProcessor] into the
- * Media3 [DefaultAudioSink] DSP chain (M2.7).
+ * Shared decoded PCM path, independent of the media source or decoder used by each player.
  */
 @UnstableApi
 internal class AmRenderersFactory(
     context: Context,
     private val replayGainAudioProcessor: ReplayGainAudioProcessor,
+    private val onOutputCreated: (AudioOutput) -> Unit = {},
+    private val onDecodedPcmConfigured: ((AudioSink.AudioSinkConfig) -> Unit)? = null,
+    private val createAudioOutputProvider: (Context) -> AudioOutputProvider = { AudioTrackAudioOutputProvider.Builder(it).build() },
 ) : DefaultRenderersFactory(context) {
 
     init {
         // Try other MediaCodec decoders if the first decoder fails to initialize.
         setEnableDecoderFallback(true)
+        setEnableAudioFloatOutput(true)
     }
 
     override fun buildAudioRenderers(
@@ -58,9 +64,16 @@ internal class AmRenderersFactory(
         context: Context,
         enableFloatOutput: Boolean,
         enableAudioTrackPlaybackParams: Boolean,
-    ): AudioSink = DefaultAudioSink.Builder(context)
-        .setEnableFloatOutput(enableFloatOutput)
-        .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
-        .setAudioProcessors(arrayOf(replayGainAudioProcessor))
-        .build()
+    ): AudioSink {
+        val outputProvider = PcmOutputProvider(
+            createAudioOutputProvider(context), replayGainAudioProcessor, onOutputCreated = onOutputCreated,
+        )
+        val sink = DefaultAudioSink.Builder(context)
+            .setEnableFloatOutput(enableFloatOutput)
+            .setEnableAudioOutputPlaybackParameters(enableAudioTrackPlaybackParams)
+            .setAudioProcessors(arrayOf(replayGainAudioProcessor))
+            .setAudioOutputProvider(outputProvider)
+            .build()
+        return PlaybackPcmSink(sink, outputProvider, onDecodedPcmConfigured)
+    }
 }

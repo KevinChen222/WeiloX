@@ -4,7 +4,9 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.AlertDialog
@@ -15,10 +17,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -29,6 +31,7 @@ import com.amplayer.navidrome.ui.SettingsSectionHeader
 import com.kyant.capsule.ContinuousRoundedRectangle
 
 /** Register SAF callbacks at screen level so scrolling the entry off-screen cannot unregister them. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun rememberSettingsBackupSection(onboarding: Boolean = false): @Composable () -> Unit {
     val model: BackupViewModel = viewModel(key = if (onboarding) "onboardingBackup" else "settingsBackup")
@@ -43,17 +46,28 @@ internal fun rememberSettingsBackupSection(onboarding: Boolean = false): @Compos
     (state as? BackupState.ConfirmImport)?.let { pending ->
         val payload = pending.payload
         val localCount = payload.servers.count { it.kindName == ServerKind.LOCAL_FOLDER.name }
+        val remoteCount = payload.servers.size - localCount
+        val totalEndpoints = payload.servers
+            .filter { it.kindName != ServerKind.LOCAL_FOLDER.name }
+            .sumOf { profile ->
+                if (profile.endpoints.isNotEmpty()) profile.endpoints.size
+                else 1 + profile.fallbackUrls.ifEmpty { listOfNotNull(profile.fallbackUrl) }.size
+            }
         AlertDialog(
             onDismissRequest = model::dismiss,
             containerColor = colors.surfaceCard,
-            title = { Text("恢复备份", color = colors.labelPrimary) },
+            title = { Text("恢复备份（v${payload.schemaVersion}）", color = colors.labelPrimary) },
             text = {
                 Text(
                     if (payload.schemaVersion == 1) {
-                        "这份旧版备份可以恢复偏好设置，但没有服务器密码。请重新添加服务器。"
+                        "这份旧版 v1 备份可以恢复偏好设置，但没有服务器密码。请重新添加服务器。"
                     } else {
                         buildString {
-                            append("将导入 ${payload.servers.size - localCount} 台在线服务器及其凭据，并应用备份中的偏好设置。相同 ID 的来源将被更新。")
+                            append("将导入 $remoteCount 台在线服务器")
+                            if (totalEndpoints > remoteCount) {
+                                append("（共 $totalEndpoints 条连接线路）")
+                            }
+                            append("及其凭据，并应用备份中的偏好设置。相同 ID 的来源将被更新。")
                             if (localCount > 0) append("另有 $localCount 个本地音乐库，重装后需重新授权文件夹。")
                         }
                     },
@@ -62,6 +76,50 @@ internal fun rememberSettingsBackupSection(onboarding: Boolean = false): @Compos
             },
             confirmButton = { TextButton(onClick = model::confirmRestore) { Text("恢复", color = colors.brandText) } },
             dismissButton = { TextButton(onClick = model::dismiss) { Text("取消", color = colors.labelSecondary) } },
+        )
+    }
+
+    (state as? BackupState.ConfirmV2Downgrade)?.let { downgrade ->
+        AlertDialog(
+            onDismissRequest = model::dismiss,
+            containerColor = colors.surfaceCard,
+            title = { Text("无法无损降级为 v2 备份", color = colors.labelPrimary) },
+            text = {
+                Text(
+                    text = formatV2DowngradeWarningMessage(downgrade.issues),
+                    style = AmTheme.typography.subhead,
+                    color = colors.labelSecondary,
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        model.confirmV2DowngradeChoice(exportAsV3 = true) { fileName ->
+                            exportPicker.launch(fileName)
+                        }
+                    },
+                    modifier = Modifier.testTag("settings_backup_downgrade_export_v3"),
+                ) {
+                    Text("导出 v3（推荐）", color = colors.brandText, fontWeight = FontWeight.SemiBold)
+                }
+            },
+            dismissButton = {
+                Row {
+                    TextButton(
+                        onClick = {
+                            model.confirmV2DowngradeChoice(exportAsV3 = false) { fileName ->
+                                exportPicker.launch(fileName)
+                            }
+                        },
+                        modifier = Modifier.testTag("settings_backup_downgrade_export_primary_v2"),
+                    ) {
+                        Text("仅导出兼容主线 (v2)", color = colors.labelPrimary)
+                    }
+                    TextButton(onClick = model::dismiss) {
+                        Text("取消", color = colors.labelSecondary)
+                    }
+                }
+            },
         )
     }
 
@@ -92,10 +150,17 @@ internal fun rememberSettingsBackupSection(onboarding: Boolean = false): @Compos
                     ) {
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             TextButton(
-                                onClick = { model.chooseFile { exportPicker.launch("WeiloX_backup.json") } },
+                                onClick = { model.chooseFile { exportPicker.launch("WeiloX_backup_v3.json") } },
                                 modifier = Modifier.testTag("settings_backup_export"),
                                 enabled = state.canChooseFile,
                             ) { Text("导出备份", color = colors.brandText) }
+                            TextButton(
+                                onClick = {
+                                    model.requestV2Export { fileName -> exportPicker.launch(fileName) }
+                                },
+                                modifier = Modifier.testTag("settings_backup_export_v2"),
+                                enabled = state.canChooseFile,
+                            ) { Text("导出兼容 v2", color = colors.labelPrimary) }
                             TextButton(
                                 onClick = launchImport,
                                 modifier = Modifier.testTag("settings_backup_import"),
@@ -103,7 +168,7 @@ internal fun rememberSettingsBackupSection(onboarding: Boolean = false): @Compos
                             ) { Text("导入备份", color = colors.brandText) }
                         }
                         Text(
-                            "备份含明文凭据，请勿分享",
+                            "默认导出 v3（完整保留多线路、网络范围、逐线证书与缓存策略），导入兼容 v1/v2/v3。备份含明文凭据，请勿分享。",
                             style = AmTheme.typography.caption1,
                             color = colors.labelSecondary,
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp),
@@ -114,6 +179,49 @@ internal fun rememberSettingsBackupSection(onboarding: Boolean = false): @Compos
             }
         }
     }
+}
+
+@Composable
+internal fun rememberBackupImportTrigger(key: String = "serverManagerBackup"): Pair<() -> Unit, @Composable () -> Unit> {
+    val model: BackupViewModel = viewModel(key = key)
+    val state by model.state.collectAsStateWithLifecycle()
+    val colors = AmTheme.colors
+    val importPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument(), model::readFrom)
+    val launchImport = {
+        model.chooseFile { importPicker.launch(arrayOf("application/json", "text/plain", "application/octet-stream")) }
+    }
+
+    (state as? BackupState.ConfirmImport)?.let { pending ->
+        val payload = pending.payload
+        val localCount = payload.servers.count { it.kindName == ServerKind.LOCAL_FOLDER.name }
+        AlertDialog(
+            onDismissRequest = model::dismiss,
+            containerColor = colors.surfaceCard,
+            title = { Text("恢复备份（v${payload.schemaVersion}）", color = colors.labelPrimary) },
+            text = {
+                Text(
+                    if (payload.schemaVersion == 1) {
+                        "这份旧版 v1 备份可以恢复偏好设置，但没有服务器密码。请重新添加服务器。"
+                    } else {
+                        buildString {
+                            append("将导入 ${payload.servers.size - localCount} 台在线服务器及其凭据，并应用备份中的偏好设置。相同 ID 的来源将被更新。")
+                            if (localCount > 0) append("另有 $localCount 个本地音乐库，重装后需重新授权文件夹。")
+                        }
+                    },
+                    color = colors.labelSecondary,
+                )
+            },
+            confirmButton = { TextButton(onClick = model::confirmRestore) { Text("恢复", color = colors.brandText) } },
+            dismissButton = { TextButton(onClick = model::dismiss) { Text("取消", color = colors.labelSecondary) } },
+        )
+    }
+
+    val statusContent: @Composable () -> Unit = {
+        if (state is BackupState.Working || state is BackupState.Notice) {
+            BackupStatus(state)
+        }
+    }
+    return launchImport to statusContent
 }
 
 @Composable

@@ -4,6 +4,7 @@ import androidx.compose.ui.graphics.PathFillType
 import androidx.compose.ui.graphics.vector.VectorGroup
 import androidx.compose.ui.graphics.vector.VectorPath
 import androidx.compose.ui.unit.dp
+import com.amplayer.navidrome.R
 import com.amplayer.navidrome.core.model.AudioFormat
 import com.amplayer.navidrome.core.model.LocalCuePlaybackPath
 import com.amplayer.navidrome.core.model.ServerId
@@ -137,9 +138,9 @@ class NowPlayingIconsAndMetricsTest {
         assertEquals("FLAC", flacCdInfo.badgeLabel)
         assertFalse(flacCdInfo.isAtmos)
         assertNotEquals("技术详情", flacCdInfo.badgeLabel)
-        assertEquals("等待起播", flacCdInfo.decoderRows.toMap()["解码状态"])
-        assertEquals("原始音轨", flacCdInfo.decoderRows.toMap()["预计播放输入"])
-        assertEquals("920 kb/s", flacCdInfo.sourceRows.toMap()["参考码率"])
+        assertEquals(R.string.signal_waiting, flacCdInfo.decoderRows.toMap()[R.string.signal_decoder_state]?.resource)
+        assertEquals(R.string.signal_original, flacCdInfo.decoderRows.toMap()[R.string.signal_planned_input]?.resource)
+        assertEquals("920 kb/s", flacCdInfo.sourceRows.toMap()[R.string.signal_reference_rate]?.literal)
 
         val flacHiRes = flacCd.copy(id = "flac-hires", bitDepth = 24, samplingRateHz = 96_000)
         val flacHiResInfo = playerMediaInfo(flacHiRes, track = null, sourceInput = null, telemetry = null)
@@ -175,7 +176,7 @@ class NowPlayingIconsAndMetricsTest {
         )
         val unprobedM4aInfo = playerMediaInfo(unprobedM4aWithDepth, track = null, sourceInput = null, telemetry = null)
         assertEquals("M4A", unprobedM4aInfo.badgeLabel)
-        assertEquals("待起播确认", unprobedM4aInfo.sourceRows.toMap()["音频编码"])
+        assertEquals(R.string.signal_waiting, unprobedM4aInfo.sourceRows.toMap()[R.string.signal_codec]?.resource)
 
         val probedAlacM4aInfo = playerMediaInfo(
             unprobedM4aWithDepth,
@@ -184,7 +185,7 @@ class NowPlayingIconsAndMetricsTest {
             telemetry = null,
         )
         assertEquals("ALAC", probedAlacM4aInfo.badgeLabel)
-        assertEquals("ALAC", probedAlacM4aInfo.sourceRows.toMap()["音频编码"])
+        assertEquals("ALAC", probedAlacM4aInfo.sourceRows.toMap()[R.string.signal_codec]?.literal)
 
         val wavCd = Song(
             id = "wav-cd",
@@ -198,7 +199,7 @@ class NowPlayingIconsAndMetricsTest {
         )
         val wavCdInfo = playerMediaInfo(wavCd, track = null, sourceInput = null, telemetry = null)
         assertEquals("WAV", wavCdInfo.badgeLabel)
-        assertEquals("PCM (WAV)", wavCdInfo.sourceRows.toMap()["音频编码"])
+        assertEquals("PCM (WAV)", wavCdInfo.sourceRows.toMap()[R.string.signal_codec]?.literal)
 
         val wavHiRes = wavCd.copy(id = "wav-hires", bitDepth = 24, samplingRateHz = 192_000)
         val wavHiResInfo = playerMediaInfo(wavHiRes, track = null, sourceInput = null, telemetry = null)
@@ -232,9 +233,9 @@ class NowPlayingIconsAndMetricsTest {
         assertEquals("M4A", noInput.badgeLabel)
         assertFalse(noInput.isAtmos)
         assertNotEquals("技术详情", noInput.badgeLabel)
-        assertEquals("待起播确认", noInput.sourceRows.toMap()["音频编码"])
-        assertEquals("890 kb/s", noInput.sourceRows.toMap()["参考码率"])
-        assertEquals("等待起播", noInput.decoderRows.toMap()["解码状态"])
+        assertEquals(R.string.signal_waiting, noInput.sourceRows.toMap()[R.string.signal_codec]?.resource)
+        assertEquals("890 kb/s", noInput.sourceRows.toMap()[R.string.signal_reference_rate]?.literal)
+        assertEquals(R.string.signal_waiting, noInput.decoderRows.toMap()[R.string.signal_decoder_state]?.resource)
 
         // Once live ALAC input arrives, updates cleanly to concrete English codec name ALAC
         val alacCd = playerMediaInfo(
@@ -280,7 +281,7 @@ class NowPlayingIconsAndMetricsTest {
             val info = playerMediaInfo(m4aNoDepth, track = track, sourceInput = null, telemetry = null)
             assertTrue(info.isAtmos)
             assertEquals(DOLBY_ATMOS_BADGE_LABEL, info.badgeLabel)
-            assertEquals("640 kb/s", info.sourceRows.toMap()["平均音频码率"])
+            assertEquals("640 kb/s", info.sourceRows.toMap()[R.string.signal_bitrate]?.literal)
         }
 
         // Live ExoPlayer codec-string Atmos signaling (AC-4 IMS / AC-4 A-JOC / E-AC-3 JOC) before track probe
@@ -342,8 +343,8 @@ class NowPlayingIconsAndMetricsTest {
             telemetry = null,
         )
         assertEquals("AAC", probedAac256.badgeLabel)
-        assertEquals("256 kb/s", probedAac256.sourceRows.toMap()["平均音频码率"])
-        assertEquals(null, probedAac256.sourceRows.toMap()["参考码率"])
+        assertEquals("256 kb/s", probedAac256.sourceRows.toMap()[R.string.signal_bitrate]?.literal)
+        assertEquals(null, probedAac256.sourceRows.toMap()[R.string.signal_reference_rate])
 
         // Lossy formats in cold-start paused state show clean English codec names
         val mp3Info = playerMediaInfo(
@@ -388,7 +389,9 @@ class NowPlayingIconsAndMetricsTest {
             activeTranscodeProfile = TranscodeProfile.DataSaver,
         )
         assertEquals("Opus", transcodedPaused.badgeLabel)
-        assertEquals("转码音轨（Opus 96k）", transcodedPaused.decoderRows.toMap()["预计播放输入"])
+        val target = transcodedPaused.decoderRows.toMap()[R.string.signal_planned_input]
+        assertEquals(R.string.signal_transcoded_target, target?.resource)
+        assertEquals(listOf("Opus · 96 kb/s"), target?.args)
 
         val localHiRes = hiResFlac.copy(serverId = ServerId("${ServerId.LOCAL_PREFIX}music"))
         val localPaused = playerMediaInfo(
@@ -399,7 +402,7 @@ class NowPlayingIconsAndMetricsTest {
             activeTranscodeProfile = TranscodeProfile.DataSaver,
         )
         assertEquals("FLAC", localPaused.badgeLabel)
-        assertEquals("本地原始文件", localPaused.decoderRows.toMap()["预计播放输入"])
+        assertEquals(R.string.signal_local, localPaused.decoderRows.toMap()[R.string.signal_planned_input]?.resource)
 
         val downloadedOriginalPlaying = playerMediaInfo(
             song = hiResFlac,
@@ -446,8 +449,9 @@ class NowPlayingIconsAndMetricsTest {
         assertEquals(DEFAULT_QUALITY_BADGE_LABEL, emptyMetaInfo.badgeLabel)
         assertNotEquals("技术详情", emptyMetaInfo.badgeLabel)
         assertEquals(DEFAULT_QUALITY_BADGE_LABEL, buildQualityBadgeLabel(emptyMetaInfo).text)
-        assertTrue(emptyMetaInfo.sourceRows.all { (k, v) -> k.isNotBlank() && v.isNotBlank() })
-        assertTrue(emptyMetaInfo.decoderRows.all { (k, v) -> k.isNotBlank() && v.isNotBlank() })
+        assertTrue((emptyMetaInfo.sourceRows + emptyMetaInfo.decoderRows).all { (label, value) ->
+            label != 0 && (value.resource != 0 || value.literal.isNotBlank())
+        })
     }
 
     @Test

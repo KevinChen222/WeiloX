@@ -21,6 +21,9 @@ interface GenreDao {
     )
     fun observeGenres(serverId: String): Flow<List<GenreEntity>>
 
+    @Query("SELECT * FROM genres WHERE serverId = :serverId")
+    suspend fun getAllByServer(serverId: String): List<GenreEntity>
+
     @Query("DELETE FROM genres WHERE serverId = :serverId")
     suspend fun deleteByServer(serverId: String)
 }

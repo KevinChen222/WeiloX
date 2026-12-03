@@ -1,8 +1,13 @@
 package com.amplayer.navidrome.backup
 
 import com.amplayer.navidrome.core.model.AuthMode
+import com.amplayer.navidrome.core.model.CacheRefreshPreset
+import com.amplayer.navidrome.core.model.EndpointNetworkScope
+import com.amplayer.navidrome.core.model.EndpointRouteMode
+import com.amplayer.navidrome.core.model.EndpointTlsMode
 import com.amplayer.navidrome.core.model.OpenSubsonicCapabilities
 import com.amplayer.navidrome.core.model.ServerConfig
+import com.amplayer.navidrome.core.model.ServerEndpoint
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.ServerKind
 import com.amplayer.navidrome.core.subsonic.ServerBackupEntry
@@ -16,6 +21,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -77,6 +83,8 @@ class BackupManagerTest {
             lyricsShowRomanization = true,
             lyricsEnableLrcLib = true,
             lyricsEnableAmllTtmlDb = false,
+            otherCacheLimitMb = 512,
+            cacheRefreshPresetName = "DATA_SAVER",
         )
 
         val original = BackupManager.withServers(settings, TestServerRepository(entries))
@@ -84,7 +92,7 @@ class BackupManagerTest {
         val decoded = BackupManager.decode(encoded).getOrThrow()
         assertEquals(original, decoded)
         assertEquals(settings, decoded.copy(servers = emptyList()))
-        assertEquals(2, decoded.schemaVersion)
+        assertEquals(3, decoded.schemaVersion)
         assertTrue(encoded.contains(password))
         assertTrue(encoded.contains(apiKey))
         assertFalse(decoded.toString().contains(password))
@@ -92,7 +100,220 @@ class BackupManagerTest {
 
         val target = TestServerRepository()
         BackupManager.restoreServers(decoded, target)
-        assertEquals(entries, target.restored)
+        val expectedRestored = entries.map { entry ->
+            if (entry.config.isLocalFolder) entry
+            else entry.copy(config = entry.config.copy(endpoints = entry.config.resolvedEndpoints()))
+        }
+        assertEquals(expectedRestored, target.restored)
+    }
+
+    @Test
+    fun v3RoundTripPreservesMultiEndpointsPerRouteSecurityNetworkScopesAndRouteMode() = runBlocking {
+        val pinLan = List(32) { "AA" }.joinToString(":")
+        val pinVpn = List(32) { "BB" }.joinToString(":")
+        val endpoints = listOf(
+            ServerEndpoint(
+                id = "ep-lan",
+                label = "家庭局域网",
+                url = "http://192.168.1.10:4533/navidrome",
+                enabled = true,
+                allowInsecureHttp = true,
+                tlsMode = EndpointTlsMode.SYSTEM_DEFAULT,
+                pinnedCertSha256 = null,
+                networkScope = EndpointNetworkScope.WIFI_OR_LAN,
+            ),
+            ServerEndpoint(
+                id = "ep-lan-tls",
+                label = "局域网自签",
+                url = "https://192.168.1.10:4534",
+                enabled = true,
+                allowInsecureHttp = false,
+                tlsMode = EndpointTlsMode.PINNED_SHA256,
+                pinnedCertSha256 = pinLan,
+                networkScope = EndpointNetworkScope.WIFI_OR_LAN,
+            ),
+            ServerEndpoint(
+                id = "ep-vpn",
+                label = "Tailscale",
+                url = "https://nas.ts.net:4533",
+                enabled = true,
+                allowInsecureHttp = false,
+                tlsMode = EndpointTlsMode.PINNED_SHA256,
+                pinnedCertSha256 = pinVpn,
+                networkScope = EndpointNetworkScope.VPN,
+            ),
+            ServerEndpoint(
+                id = "ep-public",
+                label = "公网反代",
+                url = "https://music.example.com",
+                enabled = false,
+                allowInsecureHttp = false,
+                tlsMode = EndpointTlsMode.SYSTEM_DEFAULT,
+                pinnedCertSha256 = null,
+                networkScope = EndpointNetworkScope.CELLULAR,
+            ),
+        )
+        val server = ServerConfig(
+            id = ServerId("multi-route-nas"),
+            name = "Home Multi-Route",
+            primaryUrl = endpoints.first().url,
+            fallbackUrl = endpoints[1].url,
+            fallbackUrls = endpoints.drop(1).map { it.url },
+            username = "alice",
+            isActive = true,
+            allowInsecureHttp = true,
+            pinnedCertSha256 = null,
+            endpoints = endpoints,
+            routeMode = EndpointRouteMode.PREFER_PINNED,
+            preferredEndpointId = "ep-vpn",
+        )
+        val entries = listOf(ServerBackupEntry(server, "pw-multi"))
+        val payload = BackupManager.withServers(
+            AmPlayerBackupPayload(
+                otherCacheLimitMb = 1024,
+                cacheRefreshPresetName = encodeBackupCacheRefreshPreset(CacheRefreshPreset.FAST),
+            ),
+            TestServerRepository(entries),
+        )
+
+        val encoded = BackupManager.encode(payload)
+        val decoded = BackupManager.decode(encoded).getOrThrow()
+        assertEquals(3, decoded.schemaVersion)
+        assertEquals(1024, decoded.otherCacheLimitMb)
+        assertEquals("FAST", decoded.cacheRefreshPresetName)
+
+        val target = TestServerRepository()
+        BackupManager.restoreServers(decoded, target)
+        val restored = target.restored.single().config
+        assertEquals(endpoints, restored.endpoints)
+        assertEquals(EndpointRouteMode.PREFER_PINNED, restored.routeMode)
+        assertEquals("ep-vpn", restored.preferredEndpointId)
+        assertNull("Mixed per-endpoint TLS pins must not collapse to a misleading single top-level pin", restored.pinnedCertSha256)
+    }
+
+    @Test
+    fun assessV2ExportProducesLosslessV2WhenAllEndpointsShareSinglePinAndHttpPolicy() = runBlocking {
+        val uniformPin = List(32) { "CC" }.joinToString(":")
+        val server = ServerConfig(
+            id = ServerId("uniform-srv"),
+            name = "Uniform NAS",
+            primaryUrl = "https://lan.example.com:4533",
+            fallbackUrl = "https://wan.example.com:4533",
+            fallbackUrls = listOf("https://wan.example.com:4533"),
+            username = "alice",
+            isActive = true,
+            allowInsecureHttp = false,
+            pinnedCertSha256 = uniformPin,
+            endpoints = listOf(
+                ServerEndpoint(
+                    id = "ep-1",
+                    label = "LAN",
+                    url = "https://lan.example.com:4533",
+                    enabled = true,
+                    allowInsecureHttp = false,
+                    tlsMode = EndpointTlsMode.PINNED_SHA256,
+                    pinnedCertSha256 = uniformPin,
+                ),
+                ServerEndpoint(
+                    id = "ep-2",
+                    label = "WAN",
+                    url = "https://wan.example.com:4533",
+                    enabled = true,
+                    allowInsecureHttp = false,
+                    tlsMode = EndpointTlsMode.PINNED_SHA256,
+                    pinnedCertSha256 = uniformPin,
+                ),
+            ),
+        )
+        val v3 = BackupManager.withServers(
+            AmPlayerBackupPayload(otherCacheLimitMb = 512, cacheRefreshPresetName = "FAST"),
+            TestServerRepository(listOf(ServerBackupEntry(server, "pw"))),
+        )
+
+        val assessment = BackupManager.assessV2Export(v3)
+        assertTrue(assessment is V2ExportAssessment.Lossless)
+        val v2 = (assessment as V2ExportAssessment.Lossless).payload
+        assertEquals(2, v2.schemaVersion)
+        assertNull(v2.otherCacheLimitMb)
+        assertNull(v2.cacheRefreshPresetName)
+        val profile = v2.servers.single()
+        assertEquals("https://lan.example.com:4533", profile.primaryUrl)
+        assertEquals(listOf("https://wan.example.com:4533"), profile.fallbackUrls)
+        assertEquals(uniformPin, profile.pinnedCertSha256)
+        assertTrue(profile.endpoints.isEmpty())
+
+        // The lossless v2 payload must decode & restore cleanly
+        val decodedV2 = BackupManager.decode(BackupManager.encode(v2)).getOrThrow()
+        assertEquals(2, decodedV2.schemaVersion)
+    }
+
+    @Test
+    fun assessV2ExportWarnsOnMixedPerEndpointTlsOrHttpAndOffersV3OrPrimaryOnlyV2() = runBlocking {
+        val pinLan = List(32) { "DD" }.joinToString(":")
+        val mixedServer = ServerConfig(
+            id = ServerId("mixed-srv"),
+            name = "Mixed Security NAS",
+            primaryUrl = "http://192.168.1.5:4533",
+            fallbackUrl = "https://nas.example.com",
+            fallbackUrls = listOf("https://nas.example.com", "https://lan.local:4533"),
+            username = "alice",
+            isActive = true,
+            allowInsecureHttp = true,
+            endpoints = listOf(
+                ServerEndpoint(
+                    id = "ep-http",
+                    label = "LAN HTTP",
+                    url = "http://192.168.1.5:4533",
+                    enabled = true,
+                    allowInsecureHttp = true,
+                    tlsMode = EndpointTlsMode.SYSTEM_DEFAULT,
+                ),
+                ServerEndpoint(
+                    id = "ep-public",
+                    label = "Public CA",
+                    url = "https://nas.example.com",
+                    enabled = true,
+                    allowInsecureHttp = false,
+                    tlsMode = EndpointTlsMode.SYSTEM_DEFAULT,
+                ),
+                ServerEndpoint(
+                    id = "ep-selfsigned",
+                    label = "LAN Self-Signed",
+                    url = "https://lan.local:4533",
+                    enabled = true,
+                    allowInsecureHttp = false,
+                    tlsMode = EndpointTlsMode.PINNED_SHA256,
+                    pinnedCertSha256 = pinLan,
+                ),
+            ),
+            routeMode = EndpointRouteMode.PREFER_PINNED,
+            preferredEndpointId = "ep-public",
+        )
+        val v3 = BackupManager.withServers(
+            AmPlayerBackupPayload(),
+            TestServerRepository(listOf(ServerBackupEntry(mixedServer, "pw"))),
+        )
+
+        val assessment = BackupManager.assessV2Export(v3)
+        assertTrue(assessment is V2ExportAssessment.RequiresDecision)
+        val decision = assessment as V2ExportAssessment.RequiresDecision
+        assertEquals(1, decision.issues.size)
+        assertEquals("Mixed Security NAS", decision.issues.single().serverName)
+        assertTrue(V2DowngradeIssueKind.MIXED_HTTP_POLICY in decision.issues.single().reasons)
+        assertTrue(V2DowngradeIssueKind.MIXED_TLS_MODES in decision.issues.single().reasons)
+
+        // Full v3 retains all 3 endpoints
+        assertEquals(3, decision.v3Payload.schemaVersion)
+        assertEquals(3, decision.v3Payload.servers.single().endpoints.size)
+
+        // Primary-only v2 uses preferred endpoint ("ep-public") with its exact TLS/HTTP policy
+        assertEquals(2, decision.primaryOnlyV2Payload.schemaVersion)
+        val v2Profile = decision.primaryOnlyV2Payload.servers.single()
+        assertEquals("https://nas.example.com", v2Profile.primaryUrl)
+        assertTrue(v2Profile.fallbackUrls.isEmpty())
+        assertFalse(v2Profile.allowInsecureHttp)
+        assertNull(v2Profile.pinnedCertSha256)
+        assertTrue(BackupManager.decode(BackupManager.encode(decision.primaryOnlyV2Payload)).isSuccess)
     }
 
     @Test
@@ -142,7 +363,10 @@ class BackupManagerTest {
             authModeName = AuthMode.SUBSONIC_TOKEN_SALT.name,
             credential = "<password>",
         )
-        val payload = AmPlayerBackupPayload(servers = listOf(profile.copy(id = "complete"), profile))
+        val payload = AmPlayerBackupPayload(
+            schemaVersion = AmPlayerBackupPayload.V2_SCHEMA_VERSION,
+            servers = listOf(profile.copy(id = "complete"), profile),
+        )
         val target = TestServerRepository()
 
         assertTrue(runCatching { BackupManager.restoreServers(payload, target) }.isFailure)
@@ -156,6 +380,7 @@ class BackupManagerTest {
             """{"title":"unrelated"}""",
             """{"schemaVersion":1,"title":"unrelated"}""",
             """{"schemaVersion":2,"servers":[]}""",
+            """{"schemaVersion":3,"servers":[]}""",
             """{"themeModeName":"LIGHT"}""",
             """{"exportedAtEpochMs":1,"title":"unrelated"}""",
         )
@@ -163,7 +388,7 @@ class BackupManagerTest {
     }
 
     @Test
-    fun readRejectsInvalidServersBeforeProducingAConfirmationPayload() {
+    fun readRejectsInvalidServersAndInvalidV3EndpointSettingsBeforeConfirmation() {
         val profile = BackupServerProfile(
             name = "Home NAS",
             primaryUrl = "https://music.example.com",
@@ -201,11 +426,32 @@ class BackupManagerTest {
                 credential = null,
                 primaryUrl = "local-folders-v1:[{}]",
             )),
+            // v3 endpoint validation failures
+            listOf(profile.copy(routeModeName = "BOGUS_MODE")),
+            listOf(profile.copy(
+                endpoints = listOf(
+                    BackupServerEndpoint(id = "ep-1", url = "https://music.example.com", enabled = false),
+                ),
+            )),
+            listOf(profile.copy(
+                endpoints = listOf(
+                    BackupServerEndpoint(id = "ep-1", url = "http://music.example.com", allowInsecureHttp = true, tlsModeName = "PINNED_SHA256", pinnedCertSha256 = List(32) { "AA" }.joinToString(":")),
+                ),
+            )),
+            listOf(profile.copy(
+                endpoints = listOf(
+                    BackupServerEndpoint(id = "ep-1", url = "https://music.example.com", networkScopeName = "SATELLITE"),
+                ),
+            )),
         )
         for (profiles in invalid) {
             val encoded = BackupManager.encode(AmPlayerBackupPayload(servers = profiles))
             assertTrue(BackupManager.readFromStream(encoded.byteInputStream()).isFailure)
         }
+
+        // Invalid Stage 1 cache preference values must also fail validation
+        assertTrue(BackupManager.decode(BackupManager.encode(AmPlayerBackupPayload(otherCacheLimitMb = 10))).isFailure)
+        assertTrue(BackupManager.decode(BackupManager.encode(AmPlayerBackupPayload(cacheRefreshPresetName = "TURBO"))).isFailure)
     }
 
     @Test
@@ -282,7 +528,10 @@ class BackupManagerTest {
         val decoded = BackupManager.decode(BackupManager.encode(payload)).getOrThrow()
         val target = TestServerRepository()
         BackupManager.restoreServers(decoded, target)
-        assertEquals(entries, target.restored)
+        val expectedRestored = entries.map { entry ->
+            entry.copy(config = entry.config.copy(endpoints = entry.config.resolvedEndpoints()))
+        }
+        assertEquals(expectedRestored, target.restored)
     }
 
     @Test
@@ -312,6 +561,7 @@ class BackupManagerTest {
         val restoredConfig = target.restored.single().config
         assertEquals("https://legacy-fallback.example.com", restoredConfig.fallbackUrl)
         assertEquals(listOf("https://legacy-fallback.example.com"), restoredConfig.fallbackUrls)
+        assertEquals(2, restoredConfig.resolvedEndpoints().size)
     }
 
     @Test

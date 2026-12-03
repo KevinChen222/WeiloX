@@ -1,12 +1,15 @@
 package com.amplayer.navidrome.ui.player
 
+import com.amplayer.navidrome.R
 import com.amplayer.navidrome.core.model.AudioFormat
+import com.amplayer.navidrome.core.model.AudioQualityBadge
 import com.amplayer.navidrome.core.model.DolbyAtmosCodecMatcher
 import com.amplayer.navidrome.core.model.DolbyAtmosCodecProfile
 import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.model.TranscodeProfile
 import com.amplayer.navidrome.core.playback.PlaybackAudioDecoderMode
 import com.amplayer.navidrome.core.playback.PlaybackAudioInput
+import com.amplayer.navidrome.core.playback.PlaybackAudioSourceKind
 import com.amplayer.navidrome.core.playback.PlaybackAudioTelemetry
 import com.amplayer.navidrome.core.playback.PlaybackPcmEncoding
 import com.amplayer.navidrome.core.playback.media.probe.AudioCodec
@@ -30,8 +33,8 @@ internal fun playerMediaInfo(
     track: AudioTrackInfo?,
     sourceInput: PlaybackAudioInput?,
     telemetry: PlaybackAudioTelemetry?,
-    appliedGainDb: Double? = null,
     activeTranscodeProfile: TranscodeProfile? = null,
+    includeDetails: Boolean = true,
 ): PlayerMediaInfo {
     val effectiveSuffix = song?.suffix
         ?.trim()
@@ -102,9 +105,16 @@ internal fun playerMediaInfo(
         effectiveTranscodeProfile = effectiveTranscodeProfile,
     )
 
-    val sourceCodecLabel = codec?.label
-        ?: suffixCodecLabel(effectiveSuffix)
-        ?: if (isContainerMp4 && telemetry == null && track == null) "待起播确认" else "未知"
+    if (!includeDetails) return PlayerMediaInfo(badgeLabel = resolvedBadge.label, isAtmos = resolvedBadge.isAtmos)
+
+    val sourceCodecLabel = codec?.label ?: suffixCodecLabel(effectiveSuffix)
+    val isSourceHiRes = AudioQualityBadge.resolve(
+        sourceFormat = sourceFormat,
+        bitDepth = effectiveBitDepth,
+        samplingRateHz = effectiveSampleRateHz,
+        isDolbyAtmos = isSourceAtmos,
+        isLosslessSource = sourceFormat.isLossless || AudioFormat.isAdditionalLossless(effectiveSuffix, mime),
+    ) == AudioQualityBadge.HiResLossless
 
     val sourceRows = if (song == null && track == null && sourceInput == null) {
         emptyList()
@@ -113,86 +123,87 @@ internal fun playerMediaInfo(
             val container = sourceInput?.containerMimeType
                 ?: effectiveSuffix?.uppercase(Locale.ROOT)
                 ?: song?.contentType?.substringBefore(';')?.trim()?.takeIf { it.isNotEmpty() }
-            container?.let { add("容器 / 封装" to it) }
-            add("音频编码" to sourceCodecLabel)
-            profile?.let { add("编码 Profile" to it.displayName) }
-            track?.sampleEntry?.let { add("样本条目" to it) }
-            sourceInput?.codecs?.let { add("Codec ID" to it) }
-            effectiveSampleRateHz?.let { add("采样率" to "$it Hz") }
-            track?.channelLayout?.let { add("声道布局" to it) }
-            effectiveBitDepth?.let { add("源位深" to "$it bit") }
-            effectiveChannelCount?.let { add("声道" to it.toString()) }
-            // Library Song.bitRateKbps can originate from whole-file estimation; label it separately
-            // from exact probed/decoded track bitrate while still giving useful cold-start context.
+            if (isSourceHiRes) add(R.string.signal_source_quality.localized(R.string.signal_hi_res))
+            container?.let { add(R.string.signal_container row it) }
+            add(sourceCodecLabel?.let { R.string.signal_codec row it } ?: R.string.signal_codec.localized(
+                if (isContainerMp4 && telemetry == null && track == null) R.string.signal_waiting else R.string.signal_unknown,
+            ))
+            profile?.let { add(R.string.signal_profile row it.displayName) }
+            track?.sampleEntry?.let { add(R.string.signal_sample_entry row it) }
+            sourceInput?.codecs?.let { add(R.string.signal_codec_id row it) }
+            effectiveSampleRateHz?.let { add(R.string.signal_sample_rate row "$it Hz") }
+            track?.channelLayout?.let { add(R.string.signal_channel_layout row it) }
+            effectiveBitDepth?.let { add(R.string.signal_source_depth row "$it bit") }
+            effectiveChannelCount?.let { add(R.string.signal_channels row it.toString()) }
             val songBitRateKbps = song?.bitRateKbps?.takeIf { it > 0 }
             when {
-                exactBitrateBps != null -> add("平均音频码率" to formatBitrate(exactBitrateBps))
-                songBitRateKbps != null -> add("参考码率" to "$songBitRateKbps kb/s")
-                else -> add("平均音频码率" to if (telemetry == null) "待起播确认" else "未知")
+                exactBitrateBps != null -> add(R.string.signal_bitrate row formatBitrate(exactBitrateBps))
+                songBitRateKbps != null -> add(R.string.signal_reference_rate row "$songBitRateKbps kb/s")
+                else -> add(R.string.signal_bitrate.localized(R.string.signal_unknown))
             }
             song?.replayGain?.run {
-                trackGainDb?.let { add("ReplayGain · 单曲" to formatGain(it)) }
-                albumGainDb?.let { add("ReplayGain · 专辑" to formatGain(it)) }
-                trackPeak?.let { add("单曲峰值" to it.toString()) }
-                albumPeak?.let { add("专辑峰值" to it.toString()) }
-                baseGainDb?.let { add("基准增益" to formatGain(it)) }
-                fallbackGainDb?.let { add("备用增益" to formatGain(it)) }
+                trackGainDb?.let { add(R.string.signal_track_gain row formatGain(it)) }
+                albumGainDb?.let { add(R.string.signal_album_gain row formatGain(it)) }
+                trackPeak?.let { add(R.string.signal_track_peak row it.toString()) }
+                albumPeak?.let { add(R.string.signal_album_peak row it.toString()) }
+                baseGainDb?.let { add(R.string.signal_base_gain row formatGain(it)) }
+                fallbackGainDb?.let { add(R.string.signal_fallback_gain row formatGain(it)) }
             }
         }
     }
 
     val decoderRows = buildList {
         if (telemetry == null) {
-            add("解码状态" to "等待起播")
-            if (song != null) {
-                add(
-                    "预计播放输入" to plannedInputLabel(
-                        isLocalSong = isLocalSong,
-                        effectiveTranscodeProfile = effectiveTranscodeProfile,
-                    ),
-                )
-            }
+            add(R.string.signal_decoder_state.localized(R.string.signal_waiting))
+            if (song != null) add(plannedInputRow(isLocalSong, effectiveTranscodeProfile))
         } else {
-            val input = telemetry.input
-            add(
-                "解码方式" to when (telemetry.decoderMode) {
-                    PlaybackAudioDecoderMode.MEDIA_CODEC -> "系统 MediaCodec"
-                    PlaybackAudioDecoderMode.MEDIA_CODEC_HARDWARE -> "系统 MediaCodec · 硬件解码"
-                    PlaybackAudioDecoderMode.MEDIA_CODEC_SOFTWARE -> "系统 MediaCodec · 软件解码"
-                    PlaybackAudioDecoderMode.FFMPEG -> "FFmpeg 软件解码（兜底）"
-                    PlaybackAudioDecoderMode.PCM -> "原始 PCM"
-                    PlaybackAudioDecoderMode.PASSTHROUGH -> "压缩音频直通"
-                    PlaybackAudioDecoderMode.OFFLOAD -> "音频卸载（Offload）"
-                    null -> "正在初始化解码器"
-                },
-            )
-            telemetry.isSourceOriginal?.let { add("播放输入" to if (it) "原始音轨" else "转码音轨") }
-            telemetry.decoderName?.let { add("解码器名称" to it) }
-            input?.mimeType?.let { add("输入格式" to it) }
-            input?.codecs?.let { add("输入 Codec ID" to it) }
-            input?.sampleRateHz?.let { add("输入采样率" to "$it Hz") }
-            input?.channelCount?.let { add("输入声道数" to it.toString()) }
-            input?.pcmEncoding?.let { add("输入 PCM 编码" to it.label) }
-            if (telemetry.isSourceOriginal == false) {
-                input?.bitrateBps?.let { add("转码音轨平均码率" to formatBitrate(it.toLong())) }
+            val mode = when (telemetry.decoderMode) {
+                PlaybackAudioDecoderMode.MEDIA_CODEC -> R.string.signal_media_codec
+                PlaybackAudioDecoderMode.MEDIA_CODEC_HARDWARE -> R.string.signal_hw_codec
+                PlaybackAudioDecoderMode.MEDIA_CODEC_SOFTWARE -> R.string.signal_sw_codec
+                PlaybackAudioDecoderMode.FFMPEG -> R.string.signal_ffmpeg
+                PlaybackAudioDecoderMode.PCM -> R.string.signal_raw_pcm
+                PlaybackAudioDecoderMode.PASSTHROUGH -> R.string.signal_passthrough
+                PlaybackAudioDecoderMode.OFFLOAD -> R.string.signal_offload
+                null -> R.string.signal_unobserved
             }
-            if (telemetry.output?.pcmEncoding != null) {
-                appliedGainDb?.let { add("ReplayGain · 当前增益" to formatGain(it)) }
+            add(R.string.signal_decoder_state.localized(mode))
+            val renderedInput = when (telemetry.isSourceOriginal) {
+                true -> R.string.signal_original
+                false -> R.string.signal_transcoded
+                null -> R.string.signal_unknown
             }
-            telemetry.output?.run {
-                sampleRateHz?.let { add("AudioTrack 输出采样率" to "$it Hz") }
-                channelCount?.let { add("输出声道数" to it.toString()) }
-                pcmEncoding?.let { add("输出 PCM 编码" to it.label) }
+            add(R.string.signal_input.localized(renderedInput))
+            val sourceKind = when (telemetry.sourceKind) {
+                PlaybackAudioSourceKind.LOCAL_FILE -> R.string.signal_local
+                PlaybackAudioSourceKind.OFFLINE_DOWNLOAD -> R.string.signal_download
+                PlaybackAudioSourceKind.STREAM_OR_CACHE -> R.string.signal_stream_cache
+                null -> null
+            }
+            sourceKind?.let { add(R.string.signal_input_location.localized(it)) }
+            telemetry.decoderName?.let { add(R.string.signal_decoder_name row it) }
+            telemetry.input?.run {
+                mimeType?.let { add(R.string.signal_input_format row it) }
+                codecs?.let { add(R.string.signal_codec_id row it) }
+                sampleRateHz?.let { add(R.string.signal_input_rate row "$it Hz") }
+                channelCount?.let { add(R.string.signal_input_channels row it.toString()) }
+                pcmEncoding?.let { add(R.string.signal_input_pcm row it.label) }
+                bitrateBps?.let { add(R.string.signal_bitrate row formatBitrate(it.toLong())) }
             }
         }
+        val pcm = telemetry?.decodedPcm
+        add(pcm?.pcmEncoding?.let { R.string.signal_decoded_pcm row it.label }
+            ?: R.string.signal_decoded_pcm.localized(R.string.signal_unobserved))
+        pcm?.sampleRateHz?.let { add(R.string.signal_decoded_rate row "$it Hz") }
+        pcm?.channelCount?.let { add(R.string.signal_decoded_channels row it.toString()) }
     }
 
-    return PlayerMediaInfo(
-        badgeLabel = resolvedBadge.label,
-        isAtmos = resolvedBadge.isAtmos,
-        sourceRows = sourceRows,
-        decoderRows = decoderRows,
-    )
+    val sourceEvidence = buildList {
+        if (track != null) add(R.string.signal_file_probe)
+        if (sourceInput != null) add(R.string.signal_runtime)
+        if (song != null) add(if (isLocalSong) R.string.signal_library_metadata else R.string.signal_server_metadata)
+    }
+    return PlayerMediaInfo(resolvedBadge.label, resolvedBadge.isAtmos, sourceRows, decoderRows, sourceEvidence)
 }
 
 private fun resolveQualityBadge(
@@ -267,27 +278,20 @@ private fun resolveQualityBadge(
     )
 }
 
-private fun plannedInputLabel(
+private fun plannedInputRow(
     isLocalSong: Boolean,
     effectiveTranscodeProfile: TranscodeProfile?,
-): String = when {
-    isLocalSong -> "本地原始文件"
+): SignalPathRow = when {
+    isLocalSong -> R.string.signal_planned_input.localized(R.string.signal_local)
     effectiveTranscodeProfile != null && !effectiveTranscodeProfile.isOriginalStream -> {
-        val profileSummary = formatLossyBadge(
-            effectiveTranscodeProfile.format.badgeDisplayName,
-            effectiveTranscodeProfile.maxBitRateKbps.takeIf { it > 0 },
-        )
-        "转码音轨（$profileSummary）"
+        val target = effectiveTranscodeProfile.format.takeUnless { it == AudioFormat.RAW || it == AudioFormat.UNKNOWN }
+        val rate = effectiveTranscodeProfile.maxBitRateKbps.takeIf { it > 0 }
+        val summary = listOfNotNull(target?.badgeDisplayName, rate?.let { "$it kb/s" }).joinToString(" · ")
+        if (summary.isBlank()) R.string.signal_planned_input.localized(R.string.signal_transcoded)
+        else R.string.signal_planned_input.localized(R.string.signal_transcoded_target, summary)
     }
-    else -> "原始音轨"
+    else -> R.string.signal_planned_input.localized(R.string.signal_original)
 }
-
-private fun formatLossyBadge(formatName: String, bitRateKbps: Int?): String =
-    if (bitRateKbps != null && bitRateKbps > 0) {
-        "$formatName ${bitRateKbps}k"
-    } else {
-        formatName
-    }
 
 private val AudioFormat.badgeDisplayName: String
     get() = when (this) {
@@ -354,7 +358,7 @@ private val AudioCodec.label
         else -> name.replace('_', '-')
     }
 
-private val PlaybackPcmEncoding.label
+internal val PlaybackPcmEncoding.label
     get() = when (this) {
         PlaybackPcmEncoding.PCM_8_BIT -> "PCM 8 bit"
         PlaybackPcmEncoding.PCM_16_BIT -> "PCM 16 bit"
@@ -375,4 +379,4 @@ private fun formatBitrate(bps: Long): String = if (bps % 1000L == 0L) {
     String.format(Locale.ROOT, "%.3f kb/s", bps / 1000.0)
 }
 
-private fun formatGain(db: Double) = String.format(Locale.ROOT, "%+.2f dB", db)
+internal fun formatGain(db: Double) = String.format(Locale.ROOT, "%+.2f dB", db)

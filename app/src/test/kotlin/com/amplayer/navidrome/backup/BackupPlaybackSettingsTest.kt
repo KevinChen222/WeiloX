@@ -30,6 +30,15 @@ class BackupPlaybackSettingsTest {
     }
 
     @Test
+    fun olderBackupsPreserveDirectModeAndNewBackupsRestoreAnExplicitChoice() {
+        val current = PlaybackSettings(directBypass = true)
+        assertTrue(restoredPlaybackSettings(current, AmPlayerBackupPayload()).directBypass)
+        val exported = AmPlayerBackupPayload(directBypass = false)
+        val imported = BackupManager.decode(BackupManager.encode(exported)).getOrThrow()
+        assertEquals(false, restoredPlaybackSettings(current, imported).directBypass)
+    }
+
+    @Test
     fun invalidAudioSettingsAreRejectedBeforePersistence() {
         for (key in listOf("", "raw", "opus:-1", "unknown:128", "aac:128:64")) {
             val invalid = AmPlayerBackupPayload(cellularProfileKey = key)

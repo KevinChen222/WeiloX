@@ -164,7 +164,7 @@ class LocalScannerSettingsTest {
     fun selectingAnExistingFolderOnlyEnablesOrReauthorizesItWhenNeeded() {
         val ready = folder("ready", status = LocalFolderScanStatus.READY)
         val disabled = folder("disabled", enabled = false)
-        val unavailable = folder("unavailable", status = LocalFolderScanStatus.UNAVAILABLE)
+        val unavailable = folder("unavailable", status = LocalFolderScanStatus.PENDING_RECONNECT)
         val folders = listOf(ready, disabled, unavailable)
 
         assertEquals(LocalFolderSelection.ADD, localFolderSelection(folders, "new"))

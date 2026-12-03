@@ -8,6 +8,7 @@ import com.amplayer.navidrome.core.database.dao.AlbumDao
 import com.amplayer.navidrome.core.database.dao.ArtistDao
 import com.amplayer.navidrome.core.database.dao.CacheFreshnessLedgerDao
 import com.amplayer.navidrome.core.database.dao.GenreDao
+import com.amplayer.navidrome.core.database.dao.LocalRootDao
 import com.amplayer.navidrome.core.database.dao.LyricsCacheDao
 import com.amplayer.navidrome.core.database.dao.MusicFolderDao
 import com.amplayer.navidrome.core.database.dao.OfflineDownloadDao
@@ -28,6 +29,8 @@ import com.amplayer.navidrome.core.database.entity.ArtistFtsEntity
 import com.amplayer.navidrome.core.database.entity.CacheFreshnessLedgerEntity
 import com.amplayer.navidrome.core.database.entity.GenreEntity
 import com.amplayer.navidrome.core.database.entity.ListeningHistoryEntity
+import com.amplayer.navidrome.core.database.entity.LocalRootEntryEntity
+import com.amplayer.navidrome.core.database.entity.LocalRootSnapshotEntity
 import com.amplayer.navidrome.core.database.entity.MusicFolderEntity
 import com.amplayer.navidrome.core.database.entity.OfflineDownloadEntity
 import com.amplayer.navidrome.core.database.entity.PendingScrobbleEntity
@@ -78,8 +81,10 @@ import com.amplayer.navidrome.core.database.entity.SongLyricsUserOffsetEntity
         CacheFreshnessLedgerEntity::class,
         SongLyricsUserOffsetEntity::class,
         RemoteTrackProbeEntity::class,
+        LocalRootSnapshotEntity::class,
+        LocalRootEntryEntity::class,
     ],
-    version = 8,
+    version = 9,
     exportSchema = true,
 )
 @TypeConverters(DatabaseConverters::class)
@@ -99,4 +104,5 @@ abstract class AmPlayerDatabase : RoomDatabase() {
     abstract fun cacheFreshnessLedgerDao(): CacheFreshnessLedgerDao
     abstract fun songLyricsUserOffsetDao(): SongLyricsUserOffsetDao
     abstract fun remoteTrackProbeDao(): RemoteTrackProbeDao
+    abstract fun localRootDao(): LocalRootDao
 }

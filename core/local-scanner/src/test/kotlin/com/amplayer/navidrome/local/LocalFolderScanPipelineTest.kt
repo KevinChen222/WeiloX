@@ -151,8 +151,9 @@ class LocalFolderScanPipelineTest {
             "content://first/cue", "album.cue", "disc", "content://first", LocalLibrarySidecarKind.CUE,
             LocalFileStamp(200, 1),
         )
-        val otherCue = cue.copy(uri = "content://second/cue", sourceFolderUri = "content://second")
-        assertNotEquals(cue.relativeKey, otherCue.relativeKey)
+        val regrantedCue = cue.copy(uri = "content://second/cue", sourceFolderUri = "content://second")
+        assertEquals(cue.relativeKey, regrantedCue.relativeKey)
+        assertNotEquals(cue.relativeKey, regrantedCue.copy(rootId = "another-root").relativeKey)
         assertEquals(cue.relativeKey, cue.copy(fileStamp = LocalFileStamp(201, 2)).relativeKey)
         val m3u = cue.copy(displayName = "playlist.m3u", kind = LocalLibrarySidecarKind.M3U)
         val m3u8 = m3u.copy(displayName = "playlist.m3u8", kind = LocalLibrarySidecarKind.M3U8)
@@ -163,6 +164,37 @@ class LocalFolderScanPipelineTest {
         assertNotEquals(m3u.cacheInput(manual), m3u.cacheInput(manual.copy(m3uAlwaysUtf8 = false)))
         assertEquals(m3u8.cacheInput(defaults), m3u8.cacheInput(manual.copy(m3uAlwaysUtf8 = false)))
         assertFalse(LocalFileStamp(200, 0).takeIfKnown() != null)
+    }
+
+    @Test
+    fun `single root publishes empty only after complete enumeration and retries unreadable sidecars`() = runTest {
+        val folder = LocalFolderEntry("file:///music", "Music")
+        val sidecar = LocalLibrarySidecar(
+            "file:///music/mix.m3u", "mix.m3u", "", folder.uri, LocalLibrarySidecarKind.M3U, LocalFileStamp(20, 1),
+        )
+        val empty = LocalFolderDiscovery.DiscoveredFolder(emptyList(), emptyMap(), emptyList())
+        var discovered: LocalFolderDiscovery.DiscoveredFolder? = null
+        var readable = false
+        val scanner = LocalRootScanner(
+            LocalScanWorkers(StandardTestDispatcher(testScheduler)),
+            enumerate = { _, _ -> discovered },
+            readAudio = { _, _ -> error("no audio") },
+            readSidecar = { _, _ -> ParsedLibrarySidecar.Playlist(emptyList()).takeIf { readable } },
+        )
+        var publications = 0
+        suspend fun scan() = scanner.scan(ServerId("local:test"), folder, LocalScannerConfig(), force = false) { _, _, _ ->
+            publications++
+        }
+        assertEquals(null, scan())
+        discovered = empty.copy(librarySidecars = listOf(sidecar))
+        assertEquals(null, scan())
+        assertEquals(0, publications)
+        readable = true
+        assertEquals(true, scan()?.changed)
+        assertEquals(false, scan()?.changed)
+        discovered = empty
+        assertEquals(0, scan()?.songCount)
+        assertEquals(2, publications)
     }
 
     private fun metadataOf(file: DiscoveredAudioFile) = LocalAudioFileMetadata(

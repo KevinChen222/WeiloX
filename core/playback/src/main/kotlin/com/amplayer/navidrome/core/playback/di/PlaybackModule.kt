@@ -32,7 +32,6 @@ import com.amplayer.navidrome.core.playback.download.StreamCacheController
 import com.amplayer.navidrome.core.playback.download.UnifiedAudioDataSourceFactory
 import com.amplayer.navidrome.core.playback.dsp.AndroidAudioEffectSessionBroadcaster
 import com.amplayer.navidrome.core.playback.dsp.AudioEffectsManager
-import com.amplayer.navidrome.core.playback.dsp.ReplayGainAudioProcessor
 import com.amplayer.navidrome.core.playback.lyrics.BuiltInStatusBarLyricsSinks
 import com.amplayer.navidrome.core.playback.lyrics.StatusBarLyricsBridge
 import com.amplayer.navidrome.core.playback.media.MediaMetadataMapper
@@ -232,10 +231,6 @@ internal object PlaybackModule {
 
     @Provides
     @Singleton
-    fun provideReplayGainAudioProcessor(): ReplayGainAudioProcessor = ReplayGainAudioProcessor()
-
-    @Provides
-    @Singleton
     fun provideSleepTimerController(): SleepTimerController = SleepTimerController()
 
     @Provides
@@ -355,7 +350,6 @@ internal object PlaybackModule {
     internal fun providePlaybackEngine(
         settingsRepository: PlaybackSettingsRepository,
         networkStreamPolicy: NetworkStreamPolicy,
-        replayGainAudioProcessor: ReplayGainAudioProcessor,
         autoplayRadioController: AutoplayRadioController,
         mediaMetadataMapper: MediaMetadataMapper,
         persistenceRepository: PlaybackPersistenceRepository,
@@ -371,7 +365,6 @@ internal object PlaybackModule {
     ): PlaybackEngine = PlaybackEngine(
         settingsRepository = settingsRepository,
         networkStreamPolicy = networkStreamPolicy,
-        replayGainAudioProcessor = replayGainAudioProcessor,
         autoplayRadioController = autoplayRadioController,
         mediaMetadataMapper = mediaMetadataMapper,
         persistenceRepository = persistenceRepository,

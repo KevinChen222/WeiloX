@@ -123,5 +123,121 @@ class ServerConfigTest {
         )
         assertEquals(ServerKind.LOCAL_FOLDER, localServer.kind)
         assertTrue(localServer.isLocalFolder)
+        assertTrue(localServer.resolvedEndpoints().isEmpty())
+    }
+
+    @Test
+    fun resolvedEndpointsMigratesLegacyUrlsAndAppliesPinOnlyToHttps() {
+        val pin = "AA:BB:CC:DD"
+        val legacy = ServerConfig(
+            id = ServerId("legacy-dual"),
+            name = "Legacy NAS",
+            primaryUrl = "http://192.168.1.10:4533/navidrome",
+            fallbackUrl = "https://music.example.com/navidrome",
+            fallbackUrls = listOf(
+                "https://music.example.com/navidrome",
+                "https://backup.example.com:8443/navidrome",
+            ),
+            username = "kevin",
+            allowInsecureHttp = true,
+            pinnedCertSha256 = pin,
+        )
+
+        val resolved = legacy.resolvedEndpoints()
+        assertEquals(3, resolved.size)
+
+        assertEquals(ServerConfig.PRIMARY_ENDPOINT_ID, resolved[0].id)
+        assertEquals("http://192.168.1.10:4533/navidrome", resolved[0].url)
+        assertTrue(resolved[0].allowInsecureHttp)
+        assertEquals(EndpointTlsMode.SYSTEM_DEFAULT, resolved[0].tlsMode)
+        assertFalse(resolved[0].hasPinnedCertificate)
+        assertEquals("192.168.1.10:4533", resolved[0].effectiveLabel)
+
+        assertEquals("ep-fallback-1", resolved[1].id)
+        assertEquals("https://music.example.com/navidrome", resolved[1].url)
+        assertEquals(EndpointTlsMode.PINNED_SHA256, resolved[1].tlsMode)
+        assertEquals(pin, resolved[1].pinnedCertSha256)
+        assertTrue(resolved[1].hasPinnedCertificate)
+        assertEquals("music.example.com", resolved[1].effectiveLabel)
+
+        assertEquals("ep-fallback-2", resolved[2].id)
+        assertEquals("https://backup.example.com:8443/navidrome", resolved[2].url)
+        assertEquals(EndpointTlsMode.PINNED_SHA256, resolved[2].tlsMode)
+        assertEquals(pin, resolved[2].pinnedCertSha256)
+        assertEquals("backup.example.com:8443", resolved[2].effectiveLabel)
+
+        val fallbackUrlOnly = ServerConfig(
+            id = ServerId("legacy-single"),
+            name = "Legacy Single",
+            primaryUrl = "https://primary.example.com",
+            fallbackUrl = "https://secondary.example.com",
+            fallbackUrls = emptyList(),
+            username = "kevin",
+        )
+        assertEquals(
+            listOf("https://primary.example.com", "https://secondary.example.com"),
+            fallbackUrlOnly.resolvedEndpoints().map { it.url },
+        )
+    }
+
+    @Test
+    fun explicitEndpointsPreserveMetadataEffectiveLabelAndPinnedDetection() {
+        val lanEndpoint = ServerEndpoint(
+            id = "ep-lan",
+            label = " 局域网直连 ",
+            url = "https://192.168.1.20:4533/navidrome",
+            enabled = true,
+            tlsMode = EndpointTlsMode.PINNED_SHA256,
+            pinnedCertSha256 = "11:22:33:44",
+            networkScope = EndpointNetworkScope.WIFI_OR_LAN,
+        )
+        val wanEndpoint = ServerEndpoint(
+            id = "ep-wan",
+            label = "",
+            url = "https://music.example.com:443/navidrome",
+            enabled = true,
+            tlsMode = EndpointTlsMode.SYSTEM_DEFAULT,
+            networkScope = EndpointNetworkScope.ANY,
+        )
+        val ipv6Endpoint = ServerEndpoint(
+            id = "ep-v6",
+            label = "",
+            url = "https://[fd7a:115c:a1e0::1]:4533/navidrome",
+            enabled = false,
+            networkScope = EndpointNetworkScope.VPN,
+        )
+        val config = ServerConfig(
+            id = ServerId("multi-ep"),
+            name = "Home Emby Style",
+            primaryUrl = lanEndpoint.url,
+            fallbackUrl = wanEndpoint.url,
+            fallbackUrls = listOf(wanEndpoint.url, ipv6Endpoint.url),
+            username = "alice",
+            pinnedCertSha256 = null,
+            endpoints = listOf(lanEndpoint, wanEndpoint, ipv6Endpoint),
+            routeMode = EndpointRouteMode.PREFER_PINNED,
+            preferredEndpointId = "ep-lan",
+        )
+
+        assertEquals(listOf(lanEndpoint, wanEndpoint, ipv6Endpoint), config.resolvedEndpoints())
+        assertTrue(config.hasPinnedCertificate)
+        assertTrue(config.hasFallbackUrl)
+        assertEquals("局域网直连", lanEndpoint.effectiveLabel)
+        assertEquals("music.example.com", wanEndpoint.effectiveLabel)
+        assertEquals("[fd7a:115c:a1e0::1]:4533", ipv6Endpoint.effectiveLabel)
+        assertEquals("任意网络", EndpointNetworkScope.ANY.displayName)
+        assertEquals("Wi-Fi / 局域网", EndpointNetworkScope.WIFI_OR_LAN.displayName)
+        assertEquals("移动网络", EndpointNetworkScope.CELLULAR.displayName)
+        assertEquals("VPN / 组网", EndpointNetworkScope.VPN.displayName)
+        assertEquals("自动优选", EndpointRouteMode.AUTO.displayName)
+        assertEquals("优先指定", EndpointRouteMode.PREFER_PINNED.displayName)
+        assertEquals("仅用指定", EndpointRouteMode.LOCK_PINNED.displayName)
+
+        assertThrows(IllegalArgumentException::class.java) {
+            config.copy(endpoints = listOf(lanEndpoint, lanEndpoint.copy(url = "https://other.example.com")))
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            config.copy(preferredEndpointId = "   ")
+        }
     }
 }

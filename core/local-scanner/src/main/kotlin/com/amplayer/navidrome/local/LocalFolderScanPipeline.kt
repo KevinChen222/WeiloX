@@ -1,9 +1,13 @@
 package com.amplayer.navidrome.local
 
+import com.amplayer.navidrome.core.database.LocalPlaylistMember
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.subsonic.model.PlaylistWithSongs
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+
+/** A listed audio file or sidecar could not be opened. Do not publish this root's partial build. */
+internal class LocalScanReadException(uri: String) : java.io.IOException("Cannot read $uri")
 
 /** A per-server scan pipeline. The manager serializes calls and supplies Android I/O and Room. */
 internal class LocalFolderScanPipeline(private val workers: LocalScanWorkers) {
@@ -17,6 +21,7 @@ internal class LocalFolderScanPipeline(private val workers: LocalScanWorkers) {
         force: Boolean,
         readAudio: (DiscoveredAudioFile, LocalScannerConfig) -> LocalAudioFileMetadata,
         readSidecar: (LocalLibrarySidecar, LocalScannerConfig) -> ParsedLibrarySidecar?,
+        onExternalMembers: (String, List<LocalPlaylistMember>) -> Unit = { _, _ -> },
         publish: suspend (LocalLibraryBuildResult, List<PlaylistWithSongs>) -> Unit,
     ): LocalFolderScanSummary {
         val previous = published
@@ -50,7 +55,7 @@ internal class LocalFolderScanPipeline(private val workers: LocalScanWorkers) {
         val built = expansion.applyPlaybackPaths(
             LocalAudioTagParser.buildLibrary(serverId = serverId, files = expansion.files, config = config),
         )
-        val playlists = LocalPlaylistCatalog.build(serverId, playlistFiles, physicalFiles, built.songs, expansion)
+        val playlists = LocalPlaylistCatalog.build(serverId, playlistFiles, physicalFiles, built.songs, expansion, onExternalMembers)
         currentCoroutineContext().ensureActive()
         // Publication can update Room and then fail while saving lyrics. Retry in that case.
         published = null

@@ -102,6 +102,17 @@ internal class LocalAudioMetadataReader(private val context: Context) {
         } catch (ce: CancellationException) {
             throw ce
         } catch (_: Exception) {
+            // Unsupported containers still get filename metadata, but an inaccessible file means
+            // we cannot safely publish this root (e.g. permission loss after enumeration).
+            val readable = try {
+                if (directFile != null) directFile.inputStream().use { true }
+                else context.contentResolver.openInputStream(uri)?.use { true } == true
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Exception) {
+                false
+            }
+            if (!readable) throw LocalScanReadException(entry.uriString)
             LocalAudioFileMetadata(
                 uriString = entry.uriString,
                 relativeKey = entry.relativeKey,

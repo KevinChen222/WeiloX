@@ -183,7 +183,7 @@ private fun OnboardingServerHost(
         savedServers = servers,
         formState = formState,
         onSubmitDraft = { draft ->
-            serverSessionViewModel.submitServerDraft(draft) {}
+            serverSessionViewModel.submitServerDraft(draft, activateImmediately = true) {}
         },
         onConfirmTofuCert = {
             serverSessionViewModel.confirmPendingTofuCert {}
@@ -194,6 +194,9 @@ private fun OnboardingServerHost(
         onSelectLocalFolder = { folderUri ->
             serverSessionViewModel.addOrUpdateLocalFolder(folderUri = folderUri)
         },
+        onInputChanged = serverSessionViewModel::onServerFormInputChanged,
+        onProbeDraftEndpoints = serverSessionViewModel::probeDraftEndpoints,
+        onPromptEndpointTofu = serverSessionViewModel::promptEndpointTofuConfirmation,
     )
 }
 
@@ -369,6 +372,7 @@ private fun SignedInBrowseHost(
                             activeServer = signedInServer,
                             pagedAlbums = pagedAlbums,
                             scrollStates = homeScrollStates,
+                            serverSessionViewModel = serverSessionViewModel,
                             libraryBrowseViewModel = libraryBrowseViewModel,
                             uiSettingsViewModel = uiSettingsViewModel,
                             downloadsViewModel = downloadsViewModel,
@@ -384,6 +388,7 @@ private fun SignedInBrowseHost(
                             activeServer = signedInServer,
                             pagedAlbums = pagedAlbums,
                             listState = libraryListState,
+                            serverSessionViewModel = serverSessionViewModel,
                             libraryBrowseViewModel = libraryBrowseViewModel,
                             uiSettingsViewModel = uiSettingsViewModel,
                             downloadsViewModel = downloadsViewModel,
@@ -499,6 +504,7 @@ private fun ListenNowTabHost(
     activeServer: ServerConfig,
     pagedAlbums: LazyPagingItems<Album>,
     scrollStates: ListenNowScrollStates,
+    serverSessionViewModel: ServerSessionViewModel,
     libraryBrowseViewModel: LibraryBrowseViewModel,
     uiSettingsViewModel: UiSettingsViewModel,
     downloadsViewModel: DownloadsViewModel,
@@ -511,6 +517,8 @@ private fun ListenNowTabHost(
     val recentHistory by libraryBrowseViewModel.recentHistory.collectAsStateWithLifecycle()
     val isRefreshing by libraryBrowseViewModel.isRefreshing.collectAsStateWithLifecycle()
     val offlineMode by uiSettingsViewModel.offlineMode.collectAsStateWithLifecycle()
+    val servers by serverSessionViewModel.servers.collectAsStateWithLifecycle()
+    val routeRuntimeStates by serverSessionViewModel.routeRuntimeStates.collectAsStateWithLifecycle()
 
     ListenNowScreen(
         activeServer = activeServer,
@@ -547,6 +555,11 @@ private fun ListenNowTabHost(
         isRefreshing = isRefreshing,
         onRefresh = libraryBrowseViewModel::refreshActiveLibrary,
         scrollStates = scrollStates,
+        servers = servers,
+        routeRuntimeStates = routeRuntimeStates,
+        onSelectServer = serverSessionViewModel::selectServer,
+        onAddLocalFolder = { folderUri -> serverSessionViewModel.addOrUpdateLocalFolder(folderUri = folderUri) },
+        onOpenServerManager = { navState.openServersFrom(AppShellModalOverlay.NONE) },
     )
 }
 
@@ -555,6 +568,7 @@ private fun LibraryTabHost(
     activeServer: ServerConfig,
     pagedAlbums: LazyPagingItems<Album>,
     listState: LazyListState,
+    serverSessionViewModel: ServerSessionViewModel,
     libraryBrowseViewModel: LibraryBrowseViewModel,
     uiSettingsViewModel: UiSettingsViewModel,
     downloadsViewModel: DownloadsViewModel,
@@ -567,6 +581,8 @@ private fun LibraryTabHost(
     val hiddenCategories by uiSettingsViewModel.hiddenLibraryCategories.collectAsStateWithLifecycle()
     val offlineMode by uiSettingsViewModel.offlineMode.collectAsStateWithLifecycle()
     val downloadedSongIds by downloadsViewModel.downloadedSongIds.collectAsStateWithLifecycle()
+    val servers by serverSessionViewModel.servers.collectAsStateWithLifecycle()
+    val routeRuntimeStates by serverSessionViewModel.routeRuntimeStates.collectAsStateWithLifecycle()
 
     LibraryRootScreen(
         activeServer = activeServer,
@@ -610,6 +626,10 @@ private fun LibraryTabHost(
             )
         },
         listState = listState,
+        servers = servers,
+        routeRuntimeStates = routeRuntimeStates,
+        onSelectServer = serverSessionViewModel::selectServer,
+        onAddLocalFolder = { folderUri -> serverSessionViewModel.addOrUpdateLocalFolder(folderUri = folderUri) },
     )
 }
 

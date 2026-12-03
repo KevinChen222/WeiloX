@@ -1,5 +1,6 @@
 package com.amplayer.navidrome.core.playback.stream
 
+import android.net.Uri
 import androidx.media3.common.MediaItem
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
@@ -7,12 +8,19 @@ import androidx.media3.exoplayer.drm.DrmSessionManagerProvider
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
+import androidx.media3.extractor.DefaultExtractorsFactory
+import androidx.media3.extractor.Extractor
+import androidx.media3.extractor.ExtractorsFactory
+import androidx.media3.extractor.ogg.OggExtractor
+import androidx.media3.extractor.text.SubtitleParser
 import com.amplayer.navidrome.core.playback.PlaybackAudioSourceObservation
 import com.amplayer.navidrome.core.playback.cache.PlaybackStreamUri
 import com.amplayer.navidrome.core.playback.download.AudioRouteTarget
 import com.amplayer.navidrome.core.playback.download.UnifiedAudioDataSourceFactory
+import com.amplayer.navidrome.core.playback.media.aiff.AiffExtractor
 import com.amplayer.navidrome.core.playback.media.ape.createLocalApeSource
 import com.amplayer.navidrome.core.playback.media.ape.isLocalApeItem
+import com.amplayer.navidrome.core.playback.media.opus.OggOpusPaddingExtractor
 import com.amplayer.navidrome.core.playback.network.NasResilientLoadErrorPolicy
 
 /**
@@ -30,8 +38,12 @@ class SubsonicMediaSourceFactory(
 ) : MediaSource.Factory {
 
     private var drmSessionManagerProvider: DrmSessionManagerProvider? = null
-    private val sourceFactory = DefaultMediaSourceFactory(unifiedDataSourceFactory)
-        .setLoadErrorHandlingPolicy(loadErrorHandlingPolicy)
+    private val sourceFactory = progressiveSources(unifiedDataSourceFactory)
+
+    private fun progressiveSources(dataSources: DataSource.Factory) =
+        DefaultMediaSourceFactory(dataSources, AudioExtractorsFactory())
+            .setLoadErrorHandlingPolicy(loadErrorHandlingPolicy)
+            .apply { drmSessionManagerProvider?.let(::setDrmSessionManagerProvider) }
 
     override fun setDrmSessionManagerProvider(
         drmSessionManagerProvider: DrmSessionManagerProvider,
@@ -68,10 +80,7 @@ class SubsonicMediaSourceFactory(
                     sourceObservation.onOpened(plan.isSourceOriginal, plan.target != AudioRouteTarget.LOCAL_OFFLINE_FILE)
                 }
             }
-            DefaultMediaSourceFactory(observedDataSource)
-                .setLoadErrorHandlingPolicy(loadErrorHandlingPolicy)
-                .apply { drmSessionManagerProvider?.let(::setDrmSessionManagerProvider) }
-                .createMediaSource(mediaItem)
+            progressiveSources(observedDataSource).createMediaSource(mediaItem)
         } else {
             sourceFactory.createMediaSource(mediaItem)
         }
@@ -93,5 +102,28 @@ class SubsonicMediaSourceFactory(
             injectedDurationMs = remainingDurationMs,
             forceInjectDuration = isTranscoded || isOffsetStream,
         )
+    }
+}
+
+@UnstableApi
+private class AudioExtractorsFactory(
+    private val defaults: ExtractorsFactory = DefaultExtractorsFactory(),
+) : ExtractorsFactory by defaults {
+    override fun createExtractors(): Array<Extractor> = withAudioExtractors(defaults.createExtractors())
+
+    override fun createExtractors(uri: Uri, responseHeaders: Map<String, List<String>>): Array<Extractor> =
+        withAudioExtractors(defaults.createExtractors(uri, responseHeaders))
+
+    private fun withAudioExtractors(extractors: Array<Extractor>): Array<Extractor> =
+        arrayOf(AiffExtractor(), *extractors.map { if (it is OggExtractor) OggOpusPaddingExtractor(it) else it }.toTypedArray())
+
+    override fun setSubtitleParserFactory(factory: SubtitleParser.Factory): ExtractorsFactory {
+        defaults.setSubtitleParserFactory(factory)
+        return this
+    }
+
+    override fun experimentalSetTextTrackTranscodingEnabled(enabled: Boolean): ExtractorsFactory {
+        defaults.experimentalSetTextTrackTranscodingEnabled(enabled)
+        return this
     }
 }

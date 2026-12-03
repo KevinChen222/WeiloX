@@ -240,6 +240,29 @@ interface LibraryRepository {
         playlists: List<PlaylistWithSongs> = emptyList(),
     )
 
+    suspend fun localRootStatuses(serverId: ServerId, roots: List<LocalCatalogRoot>): List<LocalRootSnapshotStatus> =
+        throw UnsupportedOperationException()
+
+    suspend fun markLocalRootPendingReconnect(serverId: ServerId, root: LocalCatalogRoot) {
+        throw UnsupportedOperationException()
+    }
+
+    suspend fun publishLocalRoot(
+        serverId: ServerId,
+        root: LocalCatalogRoot,
+        roots: List<LocalCatalogRoot>,
+        catalog: LocalRootCatalog,
+    ): Map<String, String> = throw UnsupportedOperationException()
+
+    suspend fun refreshLocalRootPlaylistLinks(serverId: ServerId, root: LocalCatalogRoot, playlists: List<LocalRootPlaylist>) {
+        throw UnsupportedOperationException()
+    }
+
+    suspend fun reconcileLocalRoots(serverId: ServerId, roots: List<LocalCatalogRoot>): Boolean =
+        throw UnsupportedOperationException()
+
+    suspend fun localCatalogCounts(serverId: ServerId): LocalCatalogCounts = throw UnsupportedOperationException()
+
     /**
      * Loads up to [limit] albums from `album_list_entries` for a local folder server in list order.
      */

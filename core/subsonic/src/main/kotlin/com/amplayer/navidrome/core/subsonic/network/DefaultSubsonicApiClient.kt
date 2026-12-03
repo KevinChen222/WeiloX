@@ -206,7 +206,7 @@ internal class DefaultSubsonicApiClient(
         if (!server.supportsPrivatePlaylistCreation) throw PrivatePlaylistCreationUnsupportedException()
 
         val secret = requireSecret(serverId)
-        val baseUrl = httpExecutor.preferredBaseUrl(server)
+        val pinnedEndpoint = httpExecutor.preferredEndpoint(server)
         val response = httpExecutor.executeAuthenticated(
             server = server,
             secret = secret,
@@ -216,7 +216,7 @@ internal class DefaultSubsonicApiClient(
                 add("public" to "false")
                 songIds.forEach { add("songId" to it) }
             },
-            singleAttemptBaseUrl = baseUrl,
+            singleAttemptEndpoint = pinnedEndpoint,
         )
         val dto = response.playlist
         val playlistId = dto?.id?.contentOrNull?.takeIf { it.isNotBlank() }
@@ -234,7 +234,7 @@ internal class DefaultSubsonicApiClient(
                         secret = secret,
                         endpoint = "deletePlaylist",
                         endpointParams = listOf("id" to playlistId),
-                        singleAttemptBaseUrl = baseUrl,
+                        singleAttemptEndpoint = pinnedEndpoint,
                     )
                 }
             }
@@ -271,8 +271,8 @@ internal class DefaultSubsonicApiClient(
         if (changes.isEmpty()) return
 
         val (server, secret) = requireServerAndSecret(serverId)
-        val baseUrl = httpExecutor.preferredBaseUrl(server)
-        val username = resolvePlaylistUsername(server, secret = secret, baseUrl = baseUrl)
+        val pinnedEndpoint = httpExecutor.preferredEndpoint(server)
+        val username = resolvePlaylistUsername(server, secret = secret, endpoint = pinnedEndpoint)
             ?: throw SubsonicApiException(
                 SubsonicApiException.ERROR_NOT_AUTHORIZED,
                 "Could not verify the playlist account",
@@ -282,7 +282,7 @@ internal class DefaultSubsonicApiClient(
             secret = secret,
             endpoint = "getPlaylist",
             endpointParams = listOf("id" to playlistId),
-            singleAttemptBaseUrl = baseUrl,
+            singleAttemptEndpoint = pinnedEndpoint,
         ).playlist?.let { SubsonicMappers.toPlaylist(it, serverId) }
         check(metadata != null && metadata.id == playlistId) { "Subsonic getPlaylist did not return the requested playlist" }
         val restriction = metadata.writeRestriction(username)
@@ -294,7 +294,7 @@ internal class DefaultSubsonicApiClient(
             secret = secret,
             endpoint = "updatePlaylist",
             endpointParams = listOf("playlistId" to playlistId) + changes,
-            singleAttemptBaseUrl = baseUrl,
+            singleAttemptEndpoint = pinnedEndpoint,
         )
     }
 
@@ -305,15 +305,15 @@ internal class DefaultSubsonicApiClient(
     ): PlaylistAppendSnapshot {
         require(playlistId.isNotBlank() && songIds.all { it.isNotBlank() })
         val (server, secret) = requireServerAndSecret(serverId)
-        val baseUrl = httpExecutor.preferredBaseUrl(server)
-        val username = resolvePlaylistUsername(server, secret, baseUrl)
+        val pinnedEndpoint = httpExecutor.preferredEndpoint(server)
+        val username = resolvePlaylistUsername(server, secret, pinnedEndpoint)
             ?: throw SubsonicApiException(SubsonicApiException.ERROR_NOT_AUTHORIZED, "Could not verify the playlist account")
         val dto = httpExecutor.executeAuthenticated(
             server = server,
             secret = secret,
             endpoint = "getPlaylist",
             endpointParams = listOf("id" to playlistId),
-            singleAttemptBaseUrl = baseUrl,
+            singleAttemptEndpoint = pinnedEndpoint,
         ).playlist ?: error("Subsonic getPlaylist response missing 'playlist' payload")
         val current = SubsonicMappers.toPlaylistWithSongs(dto, serverId)
         val missing = current.missingWritablePlaylistSongs(serverId, playlistId, username, songIds)
@@ -326,7 +326,7 @@ internal class DefaultSubsonicApiClient(
                 secret = secret,
                 endpoint = "updatePlaylist",
                 endpointParams = listOf("playlistId" to playlistId) + missing.map { "songIdToAdd" to it },
-                singleAttemptBaseUrl = baseUrl,
+                singleAttemptEndpoint = pinnedEndpoint,
             )
         }
         return PlaylistAppendSnapshot(current, missing)
@@ -587,11 +587,7 @@ internal class DefaultSubsonicApiClient(
 
         val probed = try {
             httpExecutor.probeOpenSubsonicExtensions(
-                baseUrl = server.primaryUrl,
-                fallbackUrls = server.fallbackUrls,
-                allowInsecureHttp = server.allowInsecureHttp,
-                pinnedCertSha256 = server.pinnedCertSha256,
-                serverId = server.id,
+                server = server,
                 gracefulOnLegacyServer = true,
             )
         } catch (e: CancellationException) {
@@ -657,7 +653,7 @@ internal class DefaultSubsonicApiClient(
     private suspend fun resolvePlaylistUsername(
         server: ServerConfig,
         secret: String? = null,
-        baseUrl: String? = null,
+        endpoint: ResolvedServerEndpoint? = null,
     ): String? {
         if (server.authMode == AuthMode.SUBSONIC_TOKEN_SALT) return server.username
 
@@ -668,7 +664,7 @@ internal class DefaultSubsonicApiClient(
                 server = server,
                 secret = apiKey,
                 endpoint = "tokenInfo",
-                singleAttemptBaseUrl = baseUrl ?: httpExecutor.preferredBaseUrl(server),
+                singleAttemptEndpoint = endpoint ?: httpExecutor.preferredEndpoint(server),
             ).tokenInfo?.username?.takeIf { it.isString }?.content?.takeIf { it.isNotBlank() }
         } catch (e: CancellationException) {
             throw e

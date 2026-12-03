@@ -110,6 +110,38 @@ class AudioTelemetryTest {
     }
 
     @Test
+    fun decodedPcmIsScopedToItsPeriodAndCanBeObservedWithoutTrackInitialization() {
+        tracker.onInput(first, flac, null, null)
+        val decoded = PlaybackAudioOutput(192_000, 6, PlaybackPcmEncoding.PCM_24_BIT)
+        tracker.onDecodedPcm(first, decoded)
+        tracker.onOutput(first, output, null)
+        assertEquals(decoded, tracker.snapshot(first)?.decodedPcm)
+        assertNull(tracker.snapshot(next, flac)?.decodedPcm)
+        tracker.onOutputReleased(first)
+        assertEquals(PlaybackAudioTelemetry(first.queueItemId, flac, decodedPcm = decoded), tracker.snapshot(first))
+        tracker.onInput(first, aac, null, null)
+        assertNull(tracker.snapshot(first)?.decodedPcm)
+    }
+
+    @Test
+    fun pcmChangesRequireObservationsAndDetectNarrowingAndRateConversion() {
+        val decoded = PlaybackAudioOutput(192_000, 6, PlaybackPcmEncoding.PCM_24_BIT)
+        assertEquals(PlaybackPcmChanges(null, null, null), PlaybackPcmChanges.between(null, output))
+        assertEquals(PlaybackPcmChanges(true, true, true), PlaybackPcmChanges.between(decoded, output))
+        val float = decoded.copy(pcmEncoding = PlaybackPcmEncoding.PCM_FLOAT)
+        assertEquals(PlaybackPcmChanges(false, false, false), PlaybackPcmChanges.between(decoded, float))
+        assertEquals(true, PlaybackPcmChanges.between(decoded.copy(pcmEncoding = PlaybackPcmEncoding.PCM_32_BIT), float).precisionReduced)
+        assertEquals(true, PlaybackPcmChanges.between(float, output).precisionReduced)
+    }
+
+    @Test
+    fun decodedFormatRejectsCompressedInput() {
+        val builder = Format.Builder().setSampleRate(48_000).setChannelCount(2).setPcmEncoding(C.ENCODING_PCM_FLOAT)
+        assertNull(builder.setSampleMimeType("audio/flac").build().toDecodedPcm())
+        assertEquals(PlaybackAudioOutput(48_000, 2, PlaybackPcmEncoding.PCM_FLOAT), builder.setSampleMimeType("audio/raw").build().toDecodedPcm())
+    }
+
+    @Test
     fun decoderModeComesFromDecoderIdentityAndPlatformFlags() {
         assertEquals(ffmpeg, ObservedAudioDecoder.fromRenderer(ffmpeg.name) { error("FFmpeg is not a platform codec") })
         assertEquals(codec, ObservedAudioDecoder.fromRenderer(codec.name) { mediaCodecDecoderMode(false, true) })

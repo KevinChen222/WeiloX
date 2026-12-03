@@ -1,5 +1,6 @@
 package com.amplayer.navidrome.core.playback.crossfade
 
+import com.amplayer.navidrome.core.model.LocalCuePlaybackPath
 import com.amplayer.navidrome.core.model.RepeatMode
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
@@ -105,6 +106,24 @@ class CrossfadePolicyTest {
                 repeatMode = RepeatMode.ONE,
             ),
         )
+    }
+
+    @Test
+    fun directSessionEqAndSameSourceCueUseThePrimaryPlaylist() {
+        val first = track("one", "album-1", 1)
+        val second = track("two", "album-2", 1)
+        assertEquals(0, CrossfadePolicy.resolveEffectiveCrossfadeSec(5, first, second, true, directBypass = true))
+        assertEquals(0, CrossfadePolicy.resolveEffectiveCrossfadeSec(5, first, second, true, hasSessionEqualizer = true))
+
+        val local = ServerId("local:cue")
+        val uri = "content://documents/disc.flac"
+        val cue1 = first.copy(serverId = local, path = LocalCuePlaybackPath(uri, 0, 1_013).encode())
+        val cue2 = second.copy(serverId = local, path = LocalCuePlaybackPath(uri, 1_013, null).encode())
+        assertEquals(0, CrossfadePolicy.resolveEffectiveCrossfadeSec(5, cue1, cue2, true))
+        assertEquals(5, CrossfadePolicy.resolveEffectiveCrossfadeSec(5, cue1, second, true))
+        assertEquals(5, CrossfadePolicy.resolveEffectiveCrossfadeSec(5, first, second.copy(
+            albumId = first.albumId, trackNumber = 2, serverId = ServerId("another-server"),
+        ), false))
     }
 
     @Test

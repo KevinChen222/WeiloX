@@ -1,5 +1,6 @@
 package com.amplayer.navidrome.core.playback.crossfade
 
+import com.amplayer.navidrome.core.model.LocalCuePlaybackPath
 import com.amplayer.navidrome.core.model.RepeatMode
 import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.playback.PlaybackSettings
@@ -17,9 +18,8 @@ object CrossfadePolicy {
      * Resolves the effective crossfade duration (in seconds) for the transition from
      * [currentSong] to [nextSong].
      *
-     * Smart Album Exemption: when shuffle is OFF and [currentSong] and [nextSong] belong to the
-     * same album in consecutive track order, crossfade is automatically bypassed (returns `0`)
-     * so ExoPlayer performs sample-accurate Gapless playback.
+     * Sequential album and same-source CUE transitions stay on the primary player's playlist, as
+     * do transitions in Direct mode or with effects that the secondary player cannot reproduce.
      */
     fun resolveEffectiveCrossfadeSec(
         configuredDurationSec: Int,
@@ -27,7 +27,10 @@ object CrossfadePolicy {
         nextSong: Song?,
         isShuffleEnabled: Boolean,
         repeatMode: RepeatMode = RepeatMode.OFF,
+        directBypass: Boolean = false,
+        hasSessionEqualizer: Boolean = false,
     ): Int {
+        if (directBypass || hasSessionEqualizer) return 0
         val clamped = configuredDurationSec.coerceIn(
             PlaybackSettings.MIN_CROSSFADE_DURATION_SEC,
             PlaybackSettings.MAX_CROSSFADE_DURATION_SEC,
@@ -36,7 +39,9 @@ object CrossfadePolicy {
         if (repeatMode == RepeatMode.ONE) return 0
         if (currentSong == null || nextSong == null) return 0
 
-        if (shouldExemptAlbumTransition(currentSong, nextSong, isShuffleEnabled)) {
+        if (isSameCueSource(currentSong, nextSong) ||
+            shouldExemptAlbumTransition(currentSong, nextSong, isShuffleEnabled)
+        ) {
             return 0
         }
         return clamped
@@ -51,10 +56,17 @@ object CrossfadePolicy {
         nextSong: Song,
         isShuffleEnabled: Boolean,
     ): Boolean {
-        if (isShuffleEnabled) return false
+        if (isShuffleEnabled || currentSong.serverId != nextSong.serverId) return false
         val currentAlbumId = currentSong.albumId?.takeIf { it.isNotBlank() } ?: return false
         if (currentAlbumId != nextSong.albumId) return false
         return isConsecutiveAlbumTrack(currentSong, nextSong)
+    }
+
+    private fun isSameCueSource(currentSong: Song, nextSong: Song): Boolean {
+        if (!currentSong.serverId.isLocalFolderId || currentSong.serverId != nextSong.serverId) return false
+        val current = LocalCuePlaybackPath.decode(currentSong.path) ?: return false
+        val next = LocalCuePlaybackPath.decode(nextSong.path) ?: return false
+        return current.sourceUri == next.sourceUri
     }
 
     fun isConsecutiveAlbumTrack(

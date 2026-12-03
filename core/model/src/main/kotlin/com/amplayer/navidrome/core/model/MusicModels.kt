@@ -130,6 +130,7 @@ data class Song(
     val musicFolderId: String? = null,
     val isExplicit: Boolean = false,
     val composers: ImmutableList<String> = persistentListOf(),
+    val createdAtEpochMs: Long? = null,
 ) {
     init {
         require(id.isNotBlank()) { "Song id must not be blank" }

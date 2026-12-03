@@ -22,6 +22,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -38,8 +39,6 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -49,11 +48,17 @@ import com.amplayer.navidrome.core.designsystem.components.AmCard
 import com.amplayer.navidrome.core.designsystem.theme.AmShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.model.AuthMode
+import com.amplayer.navidrome.core.model.EndpointHealthSnapshot
+import com.amplayer.navidrome.core.model.EndpointRouteMode
+import com.amplayer.navidrome.core.model.EndpointTlsMode
 import com.amplayer.navidrome.core.model.ServerConfig
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.subsonic.ServerDraft
 import com.amplayer.navidrome.debug.DebugEventRecorder
 import com.amplayer.navidrome.local.LocalFolderLibraryManager
+import com.amplayer.navidrome.ui.server.ServerEndpointDraft
+import com.amplayer.navidrome.ui.server.ServerEndpointDraftLogic
+import com.amplayer.navidrome.ui.server.ServerEndpointsEditorSection
 import com.amplayer.navidrome.ui.settings.rememberSettingsBackupSection
 import com.kyant.capsule.ContinuousRoundedRectangle
 import kotlinx.collections.immutable.ImmutableList
@@ -61,6 +66,10 @@ import kotlinx.collections.immutable.ImmutableList
 /**
  * Pure, distraction-free Apple Music first-launch onboarding screen for connecting a Navidrome /
  * OpenSubsonic server (shown whenever no active server is signed in).
+ *
+ * Shares the exact same multi-endpoint editor ([ServerEndpointsEditorSection]) and account card
+ * ([ServerAccountFormCard]) as [AddServerScreen] so first-time setup and settings management have
+ * zero capability gap.
  */
 @Composable
 fun OnboardingServerScreen(
@@ -75,6 +84,8 @@ fun OnboardingServerScreen(
     modifier: Modifier = Modifier,
     onInputChanged: () -> Unit = {},
     backupImportContent: (@Composable () -> Unit)? = null,
+    onProbeDraftEndpoints: (ServerDraft, String?) -> Unit = { _, _ -> },
+    onPromptEndpointTofu: (ServerDraft, String, String, EndpointHealthSnapshot, ServerId?) -> Unit = { _, _, _, _, _ -> },
 ) {
     val context = LocalContext.current
     val focusManager = LocalFocusManager.current
@@ -105,12 +116,41 @@ fun OnboardingServerScreen(
     }
 
     var name by rememberSaveable { mutableStateOf("Home Navidrome") }
-    var primaryUrl by rememberSaveable { mutableStateOf("") }
-    var fallbackUrl by rememberSaveable { mutableStateOf("") }
+    var endpoints by remember { mutableStateOf(ServerEndpointDraftLogic.initialDraftsFor(null)) }
+    var expandedEndpointIds by remember {
+        mutableStateOf(setOf(ServerEndpointDraftLogic.initialDraftsFor(null).first().id))
+    }
+    var routeMode by rememberSaveable { mutableStateOf(EndpointRouteMode.AUTO) }
+    var preferredEndpointId by rememberSaveable { mutableStateOf<String?>(null) }
+    var showMinEnabledHint by remember { mutableStateOf(false) }
     var username by rememberSaveable { mutableStateOf("") }
     var secret by remember { mutableStateOf("") }
     var authMode by rememberSaveable { mutableStateOf(AuthMode.SUBSONIC_TOKEN_SALT) }
-    var allowInsecureHttp by rememberSaveable { mutableStateOf(false) }
+
+    LaunchedEffect(formState.acceptedTestPin, formState.acceptedTestPinEndpointId) {
+        val pin = formState.acceptedTestPin ?: return@LaunchedEffect
+        val targetId = formState.acceptedTestPinEndpointId ?: return@LaunchedEffect
+        endpoints = endpoints.map { ep ->
+            if (ep.id == targetId) {
+                ep.copy(tlsMode = EndpointTlsMode.PINNED_SHA256, pinnedCertSha256 = pin)
+            } else {
+                ep
+            }
+        }
+    }
+
+    fun buildOnboardingDraft(): ServerDraft = ServerEndpointDraftLogic.buildServerDraft(
+        existingServer = null,
+        name = name,
+        endpoints = endpoints,
+        routeMode = routeMode,
+        preferredEndpointId = preferredEndpointId,
+        username = username,
+        secret = secret,
+        authMode = authMode,
+        acceptedTestPin = formState.acceptedTestPin,
+        acceptedTestPinEndpointId = formState.acceptedTestPinEndpointId,
+    )
 
     ServerTofuConfirmDialog(
         pending = formState.pendingTofuCert,
@@ -257,47 +297,117 @@ fun OnboardingServerScreen(
         }
 
         item(key = "add_server_form") {
-            ServerConnectionFormCard(
-                name = name,
-                onNameChange = { name = it },
-                primaryUrl = primaryUrl,
-                onPrimaryUrlChange = { primaryUrl = it },
-                username = username,
-                onUsernameChange = { username = it },
-                authMode = authMode,
-                onAuthModeChange = { authMode = it },
-                secret = secret,
-                onSecretChange = { secret = it },
-                enabled = formEnabled,
-                onAnyInputEdited = notifyInputEdited,
-                fallbackSection = {
-                    ServerFormTextField(
-                        value = fallbackUrl,
-                        onValueChange = {
-                            fallbackUrl = it
+            Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                ServerIdentityFormCard(
+                    name = name,
+                    onNameChange = { name = it },
+                    enabled = formEnabled,
+                    onAnyInputEdited = notifyInputEdited,
+                )
+                ServerEndpointsEditorSection(
+                    endpoints = endpoints,
+                    expandedEndpointIds = expandedEndpointIds,
+                    routeMode = routeMode,
+                    preferredEndpointId = preferredEndpointId,
+                    activeEndpointId = null,
+                    endpointHealth = formState.draftEndpointHealth,
+                    enabled = formEnabled,
+                    isProbing = formState.isProbingEndpoints,
+                    showMinEnabledHint = showMinEnabledHint,
+                    showRouteModePicker = true,
+                    onToggleExpanded = { epId ->
+                        expandedEndpointIds = if (epId in expandedEndpointIds) {
+                            expandedEndpointIds - epId
+                        } else {
+                            expandedEndpointIds + epId
+                        }
+                    },
+                    onUpdateEndpoint = { idx, updated ->
+                        endpoints = endpoints.toMutableList().apply { set(idx, updated) }
+                        showMinEnabledHint = false
+                        notifyInputEdited()
+                    },
+                    onToggleEndpointEnabled = { idx, nextEnabled ->
+                        if (!nextEnabled && !ServerEndpointDraftLogic.canDisable(endpoints, idx)) {
+                            showMinEnabledHint = true
+                        } else {
+                            showMinEnabledHint = false
+                            val nextList = endpoints.toMutableList().apply {
+                                set(idx, get(idx).copy(enabled = nextEnabled))
+                            }
+                            endpoints = nextList
+                            preferredEndpointId = ServerEndpointDraftLogic.resolvePreferredEndpointId(
+                                endpoints = nextList,
+                                mode = routeMode,
+                                currentPreferredId = preferredEndpointId,
+                            )
                             notifyInputEdited()
-                        },
-                        label = stringResource(R.string.server_settings_fallback_optional),
-                        tag = ServerFormContract.TAG_SINGLE_FALLBACK_INPUT,
-                        enabled = formEnabled,
-                        keyboardType = KeyboardType.Uri,
-                        imeAction = ImeAction.Next,
-                    )
-                },
-            )
+                        }
+                    },
+                    onMoveEndpoint = { from, to ->
+                        endpoints = ServerEndpointDraftLogic.move(endpoints, from, to)
+                        notifyInputEdited()
+                    },
+                    onAddEndpoint = {
+                        val nextId = ServerEndpointDraftLogic.nextEndpointId(endpoints)
+                        endpoints = endpoints + ServerEndpointDraft(id = nextId)
+                        expandedEndpointIds = expandedEndpointIds + nextId
+                        showMinEnabledHint = false
+                        errorVisibility.dismiss()
+                    },
+                    onRequestDeleteEndpoint = { idx ->
+                        if (!ServerEndpointDraftLogic.canDelete(endpoints, idx)) {
+                            showMinEnabledHint = true
+                        } else {
+                            val removedId = endpoints[idx].id
+                            val remaining = endpoints.filterIndexed { i, _ -> i != idx }
+                            endpoints = remaining
+                            expandedEndpointIds = expandedEndpointIds - removedId
+                            preferredEndpointId = ServerEndpointDraftLogic.resolvePreferredEndpointId(
+                                endpoints = remaining,
+                                mode = routeMode,
+                                currentPreferredId = preferredEndpointId,
+                            )
+                            showMinEnabledHint = false
+                            notifyInputEdited()
+                        }
+                    },
+                    onSelectPreferredEndpoint = { epId -> preferredEndpointId = epId },
+                    onRouteModeChange = { nextMode ->
+                        routeMode = nextMode
+                        preferredEndpointId = ServerEndpointDraftLogic.resolvePreferredEndpointId(
+                            endpoints = endpoints,
+                            mode = nextMode,
+                            currentPreferredId = preferredEndpointId,
+                        )
+                    },
+                    onProbeEndpoint = { epId ->
+                        focusManager.clearFocus()
+                        onProbeDraftEndpoints(buildOnboardingDraft(), epId)
+                    },
+                    onProbeAllEndpoints = {
+                        focusManager.clearFocus()
+                        onProbeDraftEndpoints(buildOnboardingDraft(), null)
+                    },
+                    onTrustUntrustedCert = { ep, snap ->
+                        onPromptEndpointTofu(buildOnboardingDraft(), ep.id, ep.effectiveLabel, snap, null)
+                    },
+                )
+                ServerAccountFormCard(
+                    username = username,
+                    onUsernameChange = { username = it },
+                    authMode = authMode,
+                    onAuthModeChange = { authMode = it },
+                    secret = secret,
+                    onSecretChange = { secret = it },
+                    enabled = formEnabled,
+                    onAnyInputEdited = notifyInputEdited,
+                )
+            }
         }
 
         item(key = "add_server_actions") {
             ServerFormCard {
-                ServerHttpToggleRow(
-                    checked = allowInsecureHttp,
-                    onCheckedChange = {
-                        allowInsecureHttp = it
-                        notifyInputEdited()
-                    },
-                    enabled = formEnabled,
-                )
-
                 displayedError?.let { message ->
                     ServerFormError(message)
                 }
@@ -321,17 +431,7 @@ fun OnboardingServerScreen(
                         ) {
                             focusManager.clearFocus()
                             errorVisibility.resetForSubmission()
-                            onSubmitDraft(
-                                ServerDraft(
-                                    name = name.trim().ifBlank { "Navidrome" },
-                                    primaryUrl = primaryUrl.trim(),
-                                    fallbackUrl = fallbackUrl.trim().takeIf { it.isNotEmpty() },
-                                    username = username.trim(),
-                                    secret = secret,
-                                    authMode = authMode,
-                                    allowInsecureHttp = allowInsecureHttp,
-                                ),
-                            )
+                            onSubmitDraft(buildOnboardingDraft())
                         }
                         .padding(vertical = 14.dp),
                     contentAlignment = Alignment.Center,

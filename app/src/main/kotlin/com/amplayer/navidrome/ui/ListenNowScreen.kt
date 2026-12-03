@@ -35,6 +35,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -73,6 +74,7 @@ import com.amplayer.navidrome.core.model.Album
 import com.amplayer.navidrome.core.model.ArtistRef
 import com.amplayer.navidrome.core.model.ServerConfig
 import com.amplayer.navidrome.core.model.ServerId
+import com.amplayer.navidrome.core.model.ServerRouteRuntimeState
 import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.ui.navigation.AlbumTileBoundsRef
 import com.amplayer.navidrome.ui.navigation.AlbumZoomAnchor
@@ -83,8 +85,11 @@ import com.amplayer.navidrome.ui.navigation.LocalAlbumZoomTopOcclusionPx
 import com.amplayer.navidrome.ui.navigation.LocalIsNavTransitioning
 import com.amplayer.navidrome.ui.navigation.albumZoomSourceArtwork
 import com.amplayer.navidrome.ui.playlists.LocalPlaylistActions
+import com.amplayer.navidrome.ui.server.QuickSourceSwitcherOverlay
+import com.amplayer.navidrome.ui.server.SourceSwitcherTriggerPill
 import com.kyant.capsule.ContinuousRoundedRectangle
 import kotlinx.collections.immutable.ImmutableList
+import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
 
 /**
@@ -158,6 +163,11 @@ fun ListenNowScreen(
     scrollStates: ListenNowScrollStates = rememberListenNowScrollStates(),
     listState: LazyListState = scrollStates.vertical,
     modifier: Modifier = Modifier,
+    servers: ImmutableList<ServerConfig> = persistentListOf(),
+    routeRuntimeStates: Map<ServerId, ServerRouteRuntimeState> = emptyMap(),
+    onSelectServer: (ServerId) -> Unit = {},
+    onAddLocalFolder: (String) -> Unit = {},
+    onOpenServerManager: () -> Unit = {},
 ) {
     val colors = AmTheme.colors
     val bottomClearance = LocalAmBottomChromePadding.current
@@ -205,17 +215,23 @@ fun ListenNowScreen(
         albumZoomController.isActive &&
         albumZoomController.phase == JellyZoomPhase.SETTLED
     val topBarBackdrop = rememberLiquidBackdrop()
+    val switcherBackdrop = rememberLiquidBackdrop()
+    var showSourceSwitcher by rememberSaveable { mutableStateOf(false) }
     var isTopBarGlassVisible by remember { mutableStateOf(false) }
     val pinnedTopBarSamplingEnabled = (collapseState.isPinned || isTopBarGlassVisible) &&
         !isNavTransitioning &&
         !isOccludedByAlbumZoom &&
         browseBackdropAllowed()
+    val switcherServers = remember(servers, activeServer) {
+        if (servers.isNotEmpty()) servers else persistentListOf(activeServer)
+    }
 
     CompositionLocalProvider(
         LocalAlbumZoomTopOcclusionPx provides {
             if (collapseState.isPinned) pinnedTopBarBottomPx.floatValue else 0f
         },
     ) {
+    Box(modifier = modifier.fillMaxSize()) {
     PullToRefreshBox(
         isRefreshing = isRefreshing,
         onRefresh = onRefresh,
@@ -231,8 +247,9 @@ fun ListenNowScreen(
                     .padding(top = 48.dp),
             )
         },
-        modifier = modifier
+        modifier = Modifier
             .fillMaxSize()
+            .liquidGlassSource(switcherBackdrop, enabled = showSourceSwitcher)
             .background(colors.bgCanvas),
     ) {
         LazyColumn(
@@ -250,6 +267,11 @@ fun ListenNowScreen(
                     title = "主页",
                     collapseState = collapseState,
                     trailingContent = {
+                        SourceSwitcherTriggerPill(
+                            activeServer = activeServer,
+                            runtimeState = routeRuntimeStates[activeServer.id],
+                            onClick = { showSourceSwitcher = true },
+                        )
                         UserAvatarButton(
                             initial = avatarInitial,
                             onClick = onOpenSettings,
@@ -454,6 +476,12 @@ fun ListenNowScreen(
             },
             actions = {
                 if (collapseState.isPinned) {
+                    SourceSwitcherTriggerPill(
+                        activeServer = activeServer,
+                        runtimeState = routeRuntimeStates[activeServer.id],
+                        onClick = { showSourceSwitcher = true },
+                        isCompact = true,
+                    )
                     UserAvatarButton(
                         initial = avatarInitial,
                         onClick = onOpenSettings,
@@ -462,6 +490,19 @@ fun ListenNowScreen(
                 }
             },
         )
+    }
+
+    QuickSourceSwitcherOverlay(
+        visible = showSourceSwitcher,
+        servers = switcherServers,
+        activeServerId = activeServer.id,
+        routeRuntimeStates = routeRuntimeStates,
+        backdrop = switcherBackdrop,
+        onSelectServer = onSelectServer,
+        onAddLocalFolder = onAddLocalFolder,
+        onManageSources = onOpenServerManager,
+        onDismiss = { showSourceSwitcher = false },
+    )
     }
     }
 }

@@ -1,5 +1,6 @@
 package com.amplayer.navidrome.core.model
 
+import java.net.URI
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.ImmutableMap
 import kotlinx.collections.immutable.persistentMapOf
@@ -89,6 +90,96 @@ data class OpenSubsonicCapabilities(
 }
 
 /**
+ * Network environment applicability for an individual server endpoint.
+ */
+enum class EndpointNetworkScope(val displayName: String) {
+    ANY("任意网络"),
+    WIFI_OR_LAN("Wi-Fi / 局域网"),
+    CELLULAR("移动网络"),
+    VPN("VPN / 组网"),
+}
+
+/**
+ * Route selection policy for a remote server with one or more endpoints.
+ */
+enum class EndpointRouteMode(val displayName: String) {
+    AUTO("自动优选"),
+    PREFER_PINNED("优先指定"),
+    LOCK_PINNED("仅用指定"),
+}
+
+/**
+ * TLS verification policy for an individual HTTPS server endpoint.
+ */
+enum class EndpointTlsMode {
+    SYSTEM_DEFAULT,
+    PINNED_SHA256,
+}
+
+/**
+ * Individual connection endpoint belonging to a remote Navidrome / OpenSubsonic server.
+ */
+data class ServerEndpoint(
+    val id: String,
+    val label: String = "",
+    val url: String,
+    val enabled: Boolean = true,
+    val allowInsecureHttp: Boolean = false,
+    val tlsMode: EndpointTlsMode = EndpointTlsMode.SYSTEM_DEFAULT,
+    val pinnedCertSha256: String? = null,
+    val networkScope: EndpointNetworkScope = EndpointNetworkScope.ANY,
+) {
+    val hasPinnedCertificate: Boolean
+        get() = tlsMode == EndpointTlsMode.PINNED_SHA256 && !pinnedCertSha256.isNullOrBlank()
+
+    val effectiveLabel: String
+        get() = label.trim().ifEmpty { extractReadableHostLabel(url) }
+}
+
+/**
+ * Reachability and security classification produced by per-endpoint health checks.
+ */
+enum class EndpointProbeStatus {
+    UNTESTED,
+    TESTING,
+    REACHABLE,
+    AUTH_FAILED,
+    CERT_UNTRUSTED,
+    RATE_LIMITED,
+    UNREACHABLE,
+}
+
+/**
+ * Latest health measurement for a single server endpoint.
+ */
+data class EndpointHealthSnapshot(
+    val endpointId: String,
+    val status: EndpointProbeStatus = EndpointProbeStatus.UNTESTED,
+    val latencyMs: Long? = null,
+    val checkedAtEpochMs: Long? = null,
+    val networkTypeLabel: String? = null,
+    val errorDetail: String? = null,
+    val untrustedCertFingerprint: String? = null,
+    val untrustedCertSubject: String? = null,
+    val untrustedCertIssuer: String? = null,
+)
+
+/**
+ * Runtime routing snapshot exposed per server, separating next-request selection, active settled
+ * endpoint, last successful endpoint, and the endpoint currently serving media playback.
+ */
+data class ServerRouteRuntimeState(
+    val serverId: ServerId,
+    val mode: EndpointRouteMode = EndpointRouteMode.AUTO,
+    val selectedEndpointId: String? = null,
+    val activeEndpointId: String? = null,
+    val lastSucceededEndpointId: String? = null,
+    val playbackEndpointId: String? = null,
+    val endpointHealth: Map<String, EndpointHealthSnapshot> = emptyMap(),
+    val updatedAtEpochMs: Long = 0L,
+)
+
+/**
  * Immutable connection configuration for a Navidrome / OpenSubsonic server.
  *
  * Credentials (passwords / API keys) are never held on this model and must remain
@@ -98,7 +189,7 @@ data class ServerConfig(
     val id: ServerId,
     val name: String,
     val primaryUrl: String,
-    /** Legacy single fallback. Use [fallbackUrls] for routing and editing. */
+    /** Legacy single fallback. Use [endpoints] (or legacy [fallbackUrls]) for routing and editing. */
     val fallbackUrl: String? = null,
     val username: String,
     val authMode: AuthMode = AuthMode.SUBSONIC_TOKEN_SALT,
@@ -109,6 +200,9 @@ data class ServerConfig(
     val capabilities: OpenSubsonicCapabilities = OpenSubsonicCapabilities(),
     val kind: ServerKind = ServerKind.SUBSONIC,
     val fallbackUrls: List<String> = listOfNotNull(fallbackUrl),
+    val endpoints: List<ServerEndpoint> = emptyList(),
+    val routeMode: EndpointRouteMode = EndpointRouteMode.AUTO,
+    val preferredEndpointId: String? = null,
 ) {
     init {
         require(name.isNotBlank()) { "Server name must not be blank" }
@@ -121,14 +215,81 @@ data class ServerConfig(
         require(pinnedCertSha256 == null || pinnedCertSha256.isNotBlank()) {
             "Pinned certificate SHA-256 fingerprint must be null or non-blank"
         }
+        require(endpoints.none { it.id.isBlank() || it.url.isBlank() }) {
+            "Server endpoints must have non-blank IDs and URLs"
+        }
+        require(endpoints.map { it.id }.distinct().size == endpoints.size) {
+            "Server endpoint IDs must be unique"
+        }
+        require(preferredEndpointId == null || preferredEndpointId.isNotBlank()) {
+            "Preferred endpoint ID must be null or non-blank"
+        }
     }
 
     val isLocalFolder: Boolean
         get() = kind == ServerKind.LOCAL_FOLDER
 
     val hasFallbackUrl: Boolean
-        get() = fallbackUrls.isNotEmpty()
+        get() = fallbackUrls.isNotEmpty() || endpoints.size > 1
 
     val hasPinnedCertificate: Boolean
-        get() = pinnedCertSha256 != null
+        get() = pinnedCertSha256 != null || endpoints.any { it.hasPinnedCertificate }
+
+    /**
+     * Returns explicit [endpoints] when configured; otherwise synthesizes a deterministic ordered
+     * endpoint list from [primaryUrl] and [fallbackUrls] (falling back to [fallbackUrl] when empty),
+     * inheriting [allowInsecureHttp] and applying [pinnedCertSha256] only to HTTPS routes.
+     */
+    fun resolvedEndpoints(): List<ServerEndpoint> {
+        if (endpoints.isNotEmpty()) return endpoints
+        if (isLocalFolder) return emptyList()
+        val rawFallbacks = fallbackUrls.ifEmpty { listOfNotNull(fallbackUrl) }
+            .filter { it.isNotBlank() }
+        val orderedUrls = (listOf(primaryUrl) + rawFallbacks).distinct()
+        val normalizedPin = pinnedCertSha256?.takeIf { it.isNotBlank() }
+        return orderedUrls.mapIndexed { index, url ->
+            val isHttps = url.trim().startsWith("https://", ignoreCase = true)
+            val usePin = isHttps && normalizedPin != null
+            ServerEndpoint(
+                id = if (index == 0) PRIMARY_ENDPOINT_ID else "$FALLBACK_ENDPOINT_ID_PREFIX$index",
+                label = "",
+                url = url,
+                enabled = true,
+                allowInsecureHttp = allowInsecureHttp,
+                tlsMode = if (usePin) EndpointTlsMode.PINNED_SHA256 else EndpointTlsMode.SYSTEM_DEFAULT,
+                pinnedCertSha256 = if (usePin) normalizedPin else null,
+                networkScope = EndpointNetworkScope.ANY,
+            )
+        }
+    }
+
+    companion object {
+        const val PRIMARY_ENDPOINT_ID: String = "ep-primary"
+        const val FALLBACK_ENDPOINT_ID_PREFIX: String = "ep-fallback-"
+    }
+}
+
+private fun extractReadableHostLabel(rawUrl: String): String {
+    val trimmed = rawUrl.trim()
+    if (trimmed.isEmpty()) return ""
+    val uri = runCatching { URI(trimmed) }.getOrNull()
+    val scheme = uri?.scheme?.lowercase()
+    val host = uri?.host?.takeIf { it.isNotBlank() }
+    if (host != null) {
+        val port = uri.port
+        val isDefaultPort = (scheme == "https" && port == 443) || (scheme == "http" && port == 80)
+        return if (port > 0 && !isDefaultPort) "$host:$port" else host
+    }
+    val authority = uri?.rawAuthority
+        ?.substringAfterLast('@')
+        ?.takeIf { it.isNotBlank() }
+    if (authority != null) return authority
+    return trimmed
+        .substringAfter("://", missingDelimiterValue = trimmed)
+        .substringBefore('/')
+        .substringBefore('?')
+        .substringBefore('#')
+        .substringAfterLast('@')
+        .trim()
+        .ifEmpty { trimmed }
 }

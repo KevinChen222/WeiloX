@@ -7,6 +7,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
+import com.amplayer.navidrome.R
+import com.amplayer.navidrome.ui.SettingsToggleRow
 import androidx.compose.ui.unit.dp
 import com.amplayer.navidrome.core.designsystem.components.AmCard
 import com.amplayer.navidrome.core.designsystem.components.AmHairlineDivider
@@ -49,8 +52,17 @@ internal fun NetworkQualitySection(settings: PlaybackSettings, onWifi: (Transcod
 }
 
 @Composable
-internal fun PlaybackSettingsSection(settings: PlaybackSettings, onMode: (ReplayGainMode) -> Unit, onGain: (Double) -> Unit, onCrossfade: (Int) -> Unit) {
+internal fun PlaybackSettingsSection(settings: PlaybackSettings, onMode: (ReplayGainMode) -> Unit, onGain: (Double) -> Unit, onCrossfade: (Int) -> Unit, onDirectBypass: (Boolean) -> Unit) {
     AudioSection("播放效果") {
+        SettingsToggleRow(
+            title = stringResource(R.string.audio_direct_title),
+            subtitle = stringResource(R.string.audio_direct_summary),
+            checked = settings.directBypass,
+            testTag = "settings_direct_bypass",
+            onCheckedChange = onDirectBypass,
+        )
+        if (settings.directBypass) return@AudioSection
+        AmHairlineDivider()
         Column {
             Text("响度归一化", style = AmTheme.typography.body, color = AmTheme.colors.labelPrimary)
             SettingsChoices(ReplayGainMode.entries, settings.replayGainMode, { mode ->

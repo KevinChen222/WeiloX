@@ -240,7 +240,7 @@ class LibraryBrowseViewModel internal constructor(
     private data class ServerSessionKey(
         val id: ServerId,
         val musicFolderId: String?,
-        val primaryUrl: String,
+        val localManifest: String,
         val kind: ServerKind,
     )
 
@@ -537,13 +537,21 @@ class LibraryBrowseViewModel internal constructor(
         scope.launch {
             serverRepository.activeServer
                 .distinctUntilChangedBy { server ->
-                    server?.let { ServerSessionKey(it.id, it.musicFolderId, it.primaryUrl, it.kind) }
+                    server?.let {
+                        ServerSessionKey(
+                            id = it.id,
+                            musicFolderId = it.musicFolderId,
+                            localManifest = if (it.isLocalFolder) it.primaryUrl else "",
+                            kind = it.kind,
+                        )
+                    }
                 }
                 .collectLatest { server ->
                     val epoch = sessionCoordinator.activateServerSession(
                         nextServerId = server?.id,
                         isLocalFolder = server?.isLocalFolder == true,
                         onSameServerRefreshReset = {
+                            if (server?.isLocalFolder == true) localFolderLibraryManager.stopWatching()
                             activeRefreshJob?.cancel()
                             cancelDetailRefreshJobs()
                             _listenNowSections.value = ListenNowSectionsState()

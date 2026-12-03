@@ -35,6 +35,12 @@ internal fun OkHttpClient.shareSubsonicRouteBudget(primary: String, fallbacks: L
     subsonicBudget()?.linkRoutes(main, fallbacks.mapNotNull { it.toHttpUrlOrNull() })
 }
 
+internal fun OkHttpClient.shareSubsonicRouteBudget(urls: Collection<String>) {
+    val parsed = urls.mapNotNull { it.trim().toHttpUrlOrNull() }
+    if (parsed.size < 2) return
+    subsonicBudget()?.linkRoutes(parsed.first(), parsed.drop(1))
+}
+
 private fun OkHttpClient.subsonicBudget(): SubsonicRequestBudget? =
     interceptors.firstNotNullOfOrNull { it as? SubsonicRequestBudget }
 

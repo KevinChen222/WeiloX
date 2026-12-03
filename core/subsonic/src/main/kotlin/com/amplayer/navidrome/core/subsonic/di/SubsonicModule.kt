@@ -12,6 +12,7 @@ import com.amplayer.navidrome.core.subsonic.ServerRepository
 import com.amplayer.navidrome.core.subsonic.SharedOkHttpClient
 import com.amplayer.navidrome.core.subsonic.StreamingOkHttpClient
 import com.amplayer.navidrome.core.subsonic.SubsonicApiClient
+import com.amplayer.navidrome.core.subsonic.network.AndroidNetworkRouteObserver
 import com.amplayer.navidrome.core.subsonic.network.DefaultCoverArtUrlProvider
 import com.amplayer.navidrome.core.subsonic.network.DefaultSubsonicApiClient
 import com.amplayer.navidrome.core.subsonic.network.ServerEndpointResolver
@@ -60,8 +61,11 @@ internal object SubsonicModule {
 
     @Provides
     @Singleton
-    internal fun provideServerEndpointResolver(): ServerEndpointResolver =
-        ServerEndpointResolver()
+    internal fun provideServerEndpointResolver(
+        @ApplicationContext context: Context,
+    ): ServerEndpointResolver = ServerEndpointResolver().also { resolver ->
+        AndroidNetworkRouteObserver(context = context, resolver = resolver)
+    }
 
     @Provides
     @Singleton
@@ -147,9 +151,11 @@ internal object SubsonicModule {
         serverRepository: ServerRepository,
         endpointResolver: ServerEndpointResolver,
         certificateRegistry: TofuCertificateRegistry,
+        @SharedOkHttpClient sharedOkHttpClient: OkHttpClient,
     ): CoverArtUrlProvider = DefaultCoverArtUrlProvider(
         serverRepository = serverRepository,
         endpointResolver = endpointResolver,
         certificateRegistry = certificateRegistry,
+        sharedOkHttpClient = sharedOkHttpClient,
     )
 }

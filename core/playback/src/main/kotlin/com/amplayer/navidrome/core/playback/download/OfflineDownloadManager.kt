@@ -6,6 +6,7 @@ import com.amplayer.navidrome.core.database.OfflineDownloadRecord
 import com.amplayer.navidrome.core.database.OfflineDownloadStore
 import com.amplayer.navidrome.core.model.Album
 import com.amplayer.navidrome.core.model.AudioFormat
+import com.amplayer.navidrome.core.model.EndpointRouteMode
 import com.amplayer.navidrome.core.model.Playlist
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
@@ -16,6 +17,7 @@ import com.amplayer.navidrome.core.playback.PlaybackSettingsRepository
 import com.amplayer.navidrome.core.playback.cache.AudioCacheKeyFactory
 import com.amplayer.navidrome.core.playback.network.NetworkStreamPolicy
 import com.amplayer.navidrome.core.subsonic.CoverArtUrlProvider
+import com.amplayer.navidrome.core.subsonic.ResolvedMediaUrl
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -36,6 +38,7 @@ import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import java.io.File
+import java.net.ProtocolException
 import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Singleton
 
@@ -591,13 +594,31 @@ class OfflineDownloadManager internal constructor(
                 return@withContext
             }
 
-            val url = resolveDownloadUrl(record, profile)
-            if (url.isNullOrBlank()) {
+            val candidates = resolveDownloadCandidates(record, profile)
+            if (candidates.isEmpty()) {
                 downloadStore.markStatus(record.serverId, record.songId, DownloadStatus.FAILED, "无法生成下载链接")
                 return@withContext
             }
-            val total = rangeDownloader.downloadToPart(url, targetFile, record.totalBytes) { done, size ->
-                downloadStore.updateProgress(record.serverId, record.songId, done, size, DownloadStatus.DOWNLOADING)
+            var total = -1L
+            for ((index, candidate) in candidates.withIndex()) {
+                val startNs = System.nanoTime()
+                try {
+                    total = rangeDownloader.downloadToPart(candidate.url, targetFile, record.totalBytes) { done, size ->
+                        downloadStore.updateProgress(record.serverId, record.songId, done, size, DownloadStatus.DOWNLOADING)
+                    }
+                    val latencyMs = ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(0L)
+                    coverArtUrlProvider.reportEndpointSuccess(record.serverId, candidate.endpointId, latencyMs)
+                    break
+                } catch (cancel: CancellationException) {
+                    throw cancel
+                } catch (error: Exception) {
+                    ensureActive()
+                    coverArtUrlProvider.reportEndpointFailure(record.serverId, candidate.endpointId, error)
+                    val hasNext = index < candidates.lastIndex
+                    if (!canFailoverDownload(error, candidate, hasNext)) {
+                        throw error
+                    }
+                }
             }
             completeDownload(record, storageDirs.tempPartFileFor(targetFile), targetFile, total)
         } catch (cancel: CancellationException) {
@@ -643,13 +664,48 @@ class OfflineDownloadManager internal constructor(
 
     private class PublishCommitFailedException(cause: Throwable) : Exception(cause)
 
-    private suspend fun resolveDownloadUrl(record: OfflineDownloadRecord, profile: TranscodeProfile): String? =
+    private suspend fun resolveDownloadCandidates(
+        record: OfflineDownloadRecord,
+        profile: TranscodeProfile,
+    ): List<ResolvedMediaUrl> =
         if (record.format.equals(AudioFormat.RAW.apiFormatParam, ignoreCase = true) && record.maxBitRateKbps == 0) {
-            coverArtUrlProvider.buildDownloadUrl(record.serverId, record.songId)
-                ?: coverArtUrlProvider.buildStreamUrl(record.serverId, record.songId, TranscodeProfile.WiFiDefault)
+            coverArtUrlProvider.buildDownloadCandidates(record.serverId, record.songId)
+                .ifEmpty {
+                    coverArtUrlProvider.buildStreamCandidates(
+                        record.serverId,
+                        record.songId,
+                        TranscodeProfile.WiFiDefault,
+                    )
+                }
         } else {
-            coverArtUrlProvider.buildStreamUrl(record.serverId, record.songId, profile, estimateContentLength = true)
+            coverArtUrlProvider.buildStreamCandidates(
+                record.serverId,
+                record.songId,
+                profile,
+                estimateContentLength = true,
+            )
         }
+
+    private fun canFailoverDownload(
+        error: Throwable,
+        candidate: ResolvedMediaUrl,
+        hasNext: Boolean,
+    ): Boolean {
+        if (!hasNext) return false
+        if (candidate.routeMode == EndpointRouteMode.LOCK_PINNED) return false
+        if (error is ProtocolException) return false
+        val httpCode = parseDownloadHttpStatusCode(error)
+        if (httpCode != null) {
+            return httpCode in 502..504
+        }
+        return coverArtUrlProvider.isFailoverEligible(error)
+    }
+
+    private fun parseDownloadHttpStatusCode(error: Throwable): Int? {
+        val message = error.message ?: return null
+        if (!message.startsWith("HTTP ")) return null
+        return message.removePrefix("HTTP ").substringBefore(':').trim().toIntOrNull()
+    }
 
     private fun resumeWifiPausedDownloads() {
         wifiPausedJobs.entries.toList().forEach { (key, pausedJob) ->

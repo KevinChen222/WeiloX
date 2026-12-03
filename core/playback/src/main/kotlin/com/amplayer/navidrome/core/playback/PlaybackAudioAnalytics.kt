@@ -2,6 +2,8 @@ package com.amplayer.navidrome.core.playback
 
 import android.media.MediaCodecInfo
 import android.media.MediaCodecList
+import android.os.Handler
+import android.os.Looper
 import androidx.media3.common.C
 import androidx.media3.common.Format
 import androidx.media3.common.MimeTypes
@@ -22,6 +24,8 @@ import androidx.media3.exoplayer.source.MediaSource.MediaPeriodId
 internal class PlaybackAudioAnalytics : DefaultAnalyticsCollector(Clock.DEFAULT) {
     private val tracker = AudioTelemetryTracker<MediaPeriodId>()
     private val window = Timeline.Window()
+    private val period = Timeline.Period()
+    private val applicationHandler = Handler(Looper.myLooper() ?: Looper.getMainLooper())
     private val codecModes by lazy {
         runCatching {
             MediaCodecList(MediaCodecList.ALL_CODECS).codecInfos.associate { it.name to it.playbackDecoderMode() }
@@ -29,6 +33,19 @@ internal class PlaybackAudioAnalytics : DefaultAnalyticsCollector(Clock.DEFAULT)
     }
 
     var onTelemetryChanged: (() -> Unit)? = null
+
+    /** Called after a successful configure on the primary sink, including when AudioTrack is reused. */
+    fun onDecodedPcmConfigured(config: AudioSink.AudioSinkConfig) {
+        val id = config.mediaPeriodId?.takeUnless { it.isAd } ?: return
+        applicationHandler.post {
+            val timeline = config.timeline
+            val index = timeline.getIndexOfPeriod(id.periodUid)
+            if (index == C.INDEX_UNSET) return@post
+            val key = timeline.audioPeriodKey(timeline.getPeriod(index, period).windowIndex, id) ?: return@post
+            tracker.onDecodedPcm(key, config.format.toDecodedPcm())
+            onTelemetryChanged?.invoke()
+        }
+    }
 
     init {
         addListener(object : AnalyticsListener {
@@ -75,12 +92,17 @@ internal class PlaybackAudioAnalytics : DefaultAnalyticsCollector(Clock.DEFAULT)
                 tracker.onOutput(key, output, outputMode)
             }
 
+            override fun onAudioTrackReleased(eventTime: EventTime, audioTrackConfig: AudioSink.AudioTrackConfig) {
+                eventTime.audioPeriodKey()?.let(tracker::onOutputReleased)
+            }
+
             override fun onEvents(player: Player, events: AnalyticsListener.Events) {
                 if (events.containsAny(
                         AnalyticsListener.EVENT_AUDIO_INPUT_FORMAT_CHANGED,
                         AnalyticsListener.EVENT_AUDIO_DECODER_INITIALIZED,
                         AnalyticsListener.EVENT_AUDIO_DECODER_RELEASED,
                         AnalyticsListener.EVENT_AUDIO_TRACK_INITIALIZED,
+                        AnalyticsListener.EVENT_AUDIO_TRACK_RELEASED,
                         AnalyticsListener.EVENT_TRACKS_CHANGED,
                         AnalyticsListener.EVENT_MEDIA_ITEM_TRANSITION,
                         AnalyticsListener.EVENT_POSITION_DISCONTINUITY,
@@ -116,22 +138,31 @@ internal class PlaybackAudioAnalytics : DefaultAnalyticsCollector(Clock.DEFAULT)
             telemetry.output?.pcmEncoding != null && telemetry.input?.mimeType == MimeTypes.AUDIO_RAW
         }
         val local = item.localConfiguration
-        val original = when (local?.uri?.scheme) {
-            "file", "content" -> true
-            else -> (local?.tag as? PlaybackAudioSourceObservation)?.isSourceOriginal
+        val tag = local?.tag as? PlaybackAudioSourceObservation
+        val isLocal = local?.uri?.scheme == "file" || local?.uri?.scheme == "content"
+        val sourceKind = when {
+            isLocal -> PlaybackAudioSourceKind.LOCAL_FILE
+            tag?.routedToStream == false -> PlaybackAudioSourceKind.OFFLINE_DOWNLOAD
+            tag?.routedToStream == true -> PlaybackAudioSourceKind.STREAM_OR_CACHE
+            else -> null
         }
-        return telemetry.copy(decoderMode = mode, isSourceOriginal = original)
+        return telemetry.copy(
+            decoderMode = mode,
+            isSourceOriginal = if (isLocal) true else tag?.isSourceOriginal,
+            sourceKind = sourceKind,
+        )
     }
 
     private fun observedDecoder(name: String) = ObservedAudioDecoder.fromRenderer(name) {
         codecModes[it] ?: PlaybackAudioDecoderMode.MEDIA_CODEC
     }
 
-    private fun EventTime.audioPeriodKey(): AudioPeriodKey<MediaPeriodId>? {
-        val period = mediaPeriodId ?: return null
-        if (period.isAd || windowIndex !in 0 until timeline.windowCount) return null
-        val queueItemId = timeline.getWindow(windowIndex, window).mediaItem.mediaId
-        return AudioPeriodKey(queueItemId, period)
+    private fun EventTime.audioPeriodKey(): AudioPeriodKey<MediaPeriodId>? =
+        mediaPeriodId?.let { timeline.audioPeriodKey(windowIndex, it) }
+
+    private fun Timeline.audioPeriodKey(windowIndex: Int, id: MediaPeriodId): AudioPeriodKey<MediaPeriodId>? {
+        if (id.isAd || windowIndex !in 0 until windowCount) return null
+        return AudioPeriodKey(getWindow(windowIndex, window).mediaItem.mediaId, id)
     }
 }
 
@@ -146,6 +177,16 @@ internal fun Format.toAudioInput() = PlaybackAudioInput(
     containerMimeType = containerMimeType?.takeIf(String::isNotBlank),
     pcmEncoding = pcmEncoding(pcmEncoding),
 )
+
+@UnstableApi
+internal fun Format.toDecodedPcm(): PlaybackAudioOutput? {
+    if (sampleMimeType != MimeTypes.AUDIO_RAW) return null
+    return PlaybackAudioOutput(
+        sampleRateHz = sampleRate.takeIf { it > 0 },
+        channelCount = channelCount.takeIf { it > 0 },
+        pcmEncoding = pcmEncoding(pcmEncoding),
+    ).takeIf { it.sampleRateHz != null || it.channelCount != null || it.pcmEncoding != null }
+}
 
 internal fun MediaCodecInfo.playbackDecoderMode(): PlaybackAudioDecoderMode =
     mediaCodecDecoderMode(isSoftwareOnly, isHardwareAccelerated)

@@ -33,6 +33,7 @@ data class PlaybackSettings(
     val playbackSpeed: Float = PlaybackSpeedConfig.DEFAULT_SPEED,
     val lockPitch: Boolean = true,
     val statusBarLyricsEnabled: Boolean = false,
+    val directBypass: Boolean = false,
 ) {
     init {
         require(replayGainPreAmpDb.isFinite() && replayGainPreAmpDb in MIN_PRE_AMP_DB..MAX_PRE_AMP_DB) {
@@ -54,6 +55,9 @@ data class PlaybackSettings(
 
     val speedConfig: PlaybackSpeedConfig
         get() = PlaybackSpeedConfig(speed = playbackSpeed, lockPitch = lockPitch)
+
+    internal val effectiveSpeedConfig: PlaybackSpeedConfig
+        get() = if (directBypass) PlaybackSpeedConfig() else speedConfig
 
     companion object {
         const val MIN_PRE_AMP_DB: Double = -12.0
@@ -99,6 +103,8 @@ interface PlaybackSettingsRepository {
     suspend fun updateLockPitch(lockPitch: Boolean)
 
     suspend fun updateStatusBarLyricsEnabled(enabled: Boolean)
+
+    suspend fun setDirectBypass(enabled: Boolean) = updateSettings { it.copy(directBypass = enabled) }
 
     suspend fun updateSettings(transform: (PlaybackSettings) -> PlaybackSettings)
 }

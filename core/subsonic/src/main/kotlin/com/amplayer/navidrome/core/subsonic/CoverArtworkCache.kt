@@ -3,10 +3,12 @@ package com.amplayer.navidrome.core.subsonic
 import android.content.Context
 import com.amplayer.navidrome.core.model.CacheResourceKind
 import com.amplayer.navidrome.core.model.CacheRuntimePolicy
+import com.amplayer.navidrome.core.model.EndpointRouteMode
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.isCacheTimestampFresh
 import com.amplayer.navidrome.core.subsonic.network.newSubsonicCall
 import java.io.IOException
+import javax.net.ssl.SSLException
 import kotlin.coroutines.resume
 import kotlin.random.Random
 import kotlinx.coroutines.CancellationException
@@ -228,16 +230,11 @@ class CoverArtworkCache internal constructor(
         }
         if (!policy.allowNetwork || isCoolingDown(key)) return null
 
-        val result = try {
-            val url = urlProvider.buildCoverArtUrl(key.serverId, key.coverArtId, key.sizePx) ?: return null
-            client.newSubsonicCall(Request.Builder().url(url).build()).awaitArtwork()
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: IOException) {
-            Download.Failure(permanent = false)
-        } catch (_: IllegalArgumentException) {
-            Download.Failure(permanent = true)
-        }
+        val result = fetchCoverArtAcrossCandidates(
+            key = key,
+            client = client,
+            urlProvider = urlProvider,
+        ) ?: return null
         currentCoroutineContext().ensureActive()
         return when (result) {
             is Download.Success -> {
@@ -299,19 +296,15 @@ class CoverArtworkCache internal constructor(
     ) {
         if (policy.generation != storageGeneration) return
         val key = hit.targetKey
-        val result = try {
-            val url = urlProvider.buildCoverArtUrl(key.serverId, key.coverArtId, key.sizePx) ?: return
-            val requestBuilder = Request.Builder().url(url)
-            hit.meta.etag?.takeIf { it.isNotBlank() }?.let { requestBuilder.header("If-None-Match", it) }
-            hit.meta.lastModified?.takeIf { it.isNotBlank() }?.let { requestBuilder.header("If-Modified-Since", it) }
-            client.newSubsonicCall(requestBuilder.build()).awaitArtwork()
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: IOException) {
-            Download.Failure(permanent = false)
-        } catch (_: IllegalArgumentException) {
-            Download.Failure(permanent = true)
-        }
+        val result = fetchCoverArtAcrossCandidates(
+            key = key,
+            client = client,
+            urlProvider = urlProvider,
+            configureRequest = { requestBuilder ->
+                hit.meta.etag?.takeIf { it.isNotBlank() }?.let { requestBuilder.header("If-None-Match", it) }
+                hit.meta.lastModified?.takeIf { it.isNotBlank() }?.let { requestBuilder.header("If-Modified-Since", it) }
+            },
+        ) ?: return
         currentCoroutineContext().ensureActive()
         when (result) {
             is Download.NotModified -> {
@@ -404,6 +397,63 @@ class CoverArtworkCache internal constructor(
                 recordFailure(key, result)
             }
         }
+    }
+
+    private suspend fun fetchCoverArtAcrossCandidates(
+        key: CoverArtworkKey,
+        client: OkHttpClient,
+        urlProvider: CoverArtUrlProvider,
+        configureRequest: (Request.Builder) -> Unit = {},
+    ): Download? {
+        val candidates = try {
+            urlProvider.buildCoverArtCandidates(key.serverId, key.coverArtId, key.sizePx)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: IOException) {
+            return Download.Failure(permanent = false)
+        } catch (_: IllegalArgumentException) {
+            return Download.Failure(permanent = true)
+        }
+        if (candidates.isEmpty()) return null
+
+        var lastResult: Download = Download.Failure(permanent = false)
+        for ((index, candidate) in candidates.withIndex()) {
+            val startNs = System.nanoTime()
+            val attempt = try {
+                val requestBuilder = Request.Builder().url(candidate.url)
+                configureRequest(requestBuilder)
+                client.newSubsonicCall(requestBuilder.build()).awaitArtwork()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: IOException) {
+                Download.Failure(
+                    permanent = false,
+                    failoverEligible = urlProvider.isFailoverEligible(e),
+                    cause = e,
+                )
+            } catch (e: IllegalArgumentException) {
+                Download.Failure(permanent = true, failoverEligible = false, cause = e)
+            }
+            when (attempt) {
+                is Download.Success, is Download.NotModified -> {
+                    val latencyMs = ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(0L)
+                    urlProvider.reportEndpointSuccess(key.serverId, candidate.endpointId, latencyMs)
+                    return attempt
+                }
+                is Download.Failure -> {
+                    lastResult = attempt
+                    val cause = attempt.cause
+                    if (cause != null && (attempt.failoverEligible || !attempt.permanent)) {
+                        urlProvider.reportEndpointFailure(key.serverId, candidate.endpointId, cause)
+                    }
+                    val canFailover = index < candidates.lastIndex &&
+                        candidate.routeMode != EndpointRouteMode.LOCK_PINNED &&
+                        attempt.failoverEligible
+                    if (!canFailover) return attempt
+                }
+            }
+        }
+        return lastResult
     }
 
     internal suspend fun awaitIdleRevalidations() {
@@ -537,7 +587,7 @@ class CoverArtworkCache internal constructor(
             refreshAlbum = album,
             explicitTags = explicitTags,
             meta = meta,
-            backingFileName = disk?.fileNameFor(key),
+            backingFileName = disk.fileNameFor(key),
         )
     }
 
@@ -775,14 +825,26 @@ private sealed interface Download {
         val lastModified: String? = null,
     ) : Download
 
-    class Failure(val permanent: Boolean, val retryAfterMs: Long = 0) : Download
+    class Failure(
+        val permanent: Boolean,
+        val retryAfterMs: Long = 0,
+        val failoverEligible: Boolean = false,
+        val cause: Throwable? = null,
+    ) : Download
 }
 
 private suspend fun Call.awaitArtwork(): Download = suspendCancellableCoroutine { continuation ->
     continuation.invokeOnCancellation { cancel() }
     enqueue(object : Callback {
         override fun onFailure(call: Call, e: IOException) {
-            continuation.resume(Download.Failure(permanent = false))
+            val isSsl = generateSequence<Throwable>(e) { it.cause }.any { it is SSLException }
+            continuation.resume(
+                Download.Failure(
+                    permanent = false,
+                    failoverEligible = !isSsl,
+                    cause = e,
+                ),
+            )
         }
 
         override fun onResponse(call: Call, response: Response) {
@@ -790,8 +852,13 @@ private suspend fun Call.awaitArtwork(): Download = suspendCancellableCoroutine 
             // Call.cancel() while this callback is blocked reading headers or body bytes.
             val result = try {
                 response.use { it.readArtwork() }
-            } catch (_: IOException) {
-                Download.Failure(permanent = false)
+            } catch (e: IOException) {
+                val isSsl = generateSequence<Throwable>(e) { it.cause }.any { it is SSLException }
+                Download.Failure(
+                    permanent = false,
+                    failoverEligible = !isSsl,
+                    cause = e,
+                )
             }
             continuation.resume(result)
         }
@@ -808,7 +875,13 @@ private fun Response.readArtwork(): Download {
     if (!isSuccessful) {
         val permanent = code in 400..499 && code !in setOf(408, 425, 429)
         val retryAfterMs = header("Retry-After")?.trim()?.toLongOrNull()?.coerceIn(0, 300)?.times(1_000) ?: 0L
-        return Download.Failure(permanent, retryAfterMs)
+        val failoverEligible = retryAfterMs == 0L && code in 502..504
+        return Download.Failure(
+            permanent = permanent,
+            retryAfterMs = retryAfterMs,
+            failoverEligible = failoverEligible,
+            cause = IOException("HTTP $code $message".trim()),
+        )
     }
     val mime = body.contentType()?.let { "${it.type}/${it.subtype}" }
     if (mime?.contains("json") == true || mime?.contains("xml") == true || mime == "text/html" ||

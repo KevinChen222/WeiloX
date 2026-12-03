@@ -3,31 +3,40 @@ package com.amplayer.navidrome.core.subsonic.network
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.TranscodeProfile
 import com.amplayer.navidrome.core.subsonic.CoverArtUrlProvider
+import com.amplayer.navidrome.core.subsonic.ResolvedMediaUrl
 import com.amplayer.navidrome.core.subsonic.ServerRepository
 import com.amplayer.navidrome.core.subsonic.SubsonicUrlNormalizer
 import com.amplayer.navidrome.core.subsonic.auth.SubsonicAuthGenerator
 import com.amplayer.navidrome.core.subsonic.tls.TofuCertificateRegistry
 import kotlinx.coroutines.flow.first
 import okhttp3.HttpUrl
+import okhttp3.OkHttpClient
 
 internal class DefaultCoverArtUrlProvider(
     private val serverRepository: ServerRepository,
     private val endpointResolver: ServerEndpointResolver,
     private val certificateRegistry: TofuCertificateRegistry,
+    private val sharedOkHttpClient: OkHttpClient? = null,
 ) : CoverArtUrlProvider {
 
     override suspend fun buildCoverArtUrl(
         serverId: ServerId,
         coverArtId: String,
         sizePx: Int?,
-    ): String? {
-        if (serverId.isLocalFolderId || coverArtId.isBlank()) return null
-        val urlBuilder = buildAuthenticatedEndpointBuilder(serverId, "getCoverArt") ?: return null
-        urlBuilder.addQueryParameter("id", coverArtId)
-        if (sizePx != null && sizePx > 0) {
-            urlBuilder.addQueryParameter("size", sizePx.toString())
+    ): String? = buildCoverArtCandidates(serverId, coverArtId, sizePx).firstOrNull()?.url
+
+    override suspend fun buildCoverArtCandidates(
+        serverId: ServerId,
+        coverArtId: String,
+        sizePx: Int?,
+    ): List<ResolvedMediaUrl> {
+        if (serverId.isLocalFolderId || coverArtId.isBlank()) return emptyList()
+        return buildAuthenticatedEndpointCandidates(serverId, "getCoverArt") { urlBuilder ->
+            urlBuilder.addQueryParameter("id", coverArtId)
+            if (sizePx != null && sizePx > 0) {
+                urlBuilder.addQueryParameter("size", sizePx.toString())
+            }
         }
-        return urlBuilder.build().toString()
     }
 
     override suspend fun buildStreamUrl(
@@ -36,66 +45,125 @@ internal class DefaultCoverArtUrlProvider(
         transcodeProfile: TranscodeProfile,
         timeOffsetSec: Int?,
         estimateContentLength: Boolean,
-    ): String? {
-        if (serverId.isLocalFolderId || songId.isBlank()) return null
-        val urlBuilder = buildAuthenticatedEndpointBuilder(serverId, "stream") ?: return null
-        urlBuilder.addQueryParameter("id", songId)
+    ): String? = buildStreamCandidates(
+        serverId = serverId,
+        songId = songId,
+        transcodeProfile = transcodeProfile,
+        timeOffsetSec = timeOffsetSec,
+        estimateContentLength = estimateContentLength,
+    ).firstOrNull()?.url
 
-        if (transcodeProfile.isOriginalStream) {
-            urlBuilder.addQueryParameter("format", "raw")
-            urlBuilder.addQueryParameter("maxBitRate", "0")
-        } else {
-            val apiFormat = transcodeProfile.format.apiFormatParam
-            if (apiFormat.isNotEmpty()) {
-                urlBuilder.addQueryParameter("format", apiFormat)
+    override suspend fun buildStreamCandidates(
+        serverId: ServerId,
+        songId: String,
+        transcodeProfile: TranscodeProfile,
+        timeOffsetSec: Int?,
+        estimateContentLength: Boolean,
+    ): List<ResolvedMediaUrl> {
+        if (serverId.isLocalFolderId || songId.isBlank()) return emptyList()
+        return buildAuthenticatedEndpointCandidates(serverId, "stream") { urlBuilder ->
+            urlBuilder.addQueryParameter("id", songId)
+            if (transcodeProfile.isOriginalStream) {
+                urlBuilder.addQueryParameter("format", "raw")
+                urlBuilder.addQueryParameter("maxBitRate", "0")
+            } else {
+                val apiFormat = transcodeProfile.format.apiFormatParam
+                if (apiFormat.isNotEmpty()) {
+                    urlBuilder.addQueryParameter("format", apiFormat)
+                }
+                if (transcodeProfile.maxBitRateKbps > 0) {
+                    urlBuilder.addQueryParameter("maxBitRate", transcodeProfile.maxBitRateKbps.toString())
+                }
             }
-            if (transcodeProfile.maxBitRateKbps > 0) {
-                urlBuilder.addQueryParameter("maxBitRate", transcodeProfile.maxBitRateKbps.toString())
+            if (estimateContentLength) {
+                urlBuilder.addQueryParameter("estimateContentLength", "true")
+            }
+            if (timeOffsetSec != null && timeOffsetSec > 0) {
+                urlBuilder.addQueryParameter("timeOffset", timeOffsetSec.toString())
             }
         }
-        if (estimateContentLength) {
-            urlBuilder.addQueryParameter("estimateContentLength", "true")
-        }
-        if (timeOffsetSec != null && timeOffsetSec > 0) {
-            urlBuilder.addQueryParameter("timeOffset", timeOffsetSec.toString())
-        }
-        return urlBuilder.build().toString()
     }
 
     override suspend fun buildDownloadUrl(
         serverId: ServerId,
         songId: String,
-    ): String? {
-        if (serverId.isLocalFolderId || songId.isBlank()) return null
-        val urlBuilder = buildAuthenticatedEndpointBuilder(serverId, "download") ?: return null
-        urlBuilder.addQueryParameter("id", songId)
-        return urlBuilder.build().toString()
+    ): String? = buildDownloadCandidates(serverId, songId).firstOrNull()?.url
+
+    override suspend fun buildDownloadCandidates(
+        serverId: ServerId,
+        songId: String,
+    ): List<ResolvedMediaUrl> {
+        if (serverId.isLocalFolderId || songId.isBlank()) return emptyList()
+        return buildAuthenticatedEndpointCandidates(serverId, "download") { urlBuilder ->
+            urlBuilder.addQueryParameter("id", songId)
+        }
     }
 
-    private suspend fun buildAuthenticatedEndpointBuilder(
+    override fun reportPlaybackEndpoint(serverId: ServerId, endpointId: String) {
+        endpointResolver.recordPlaybackEndpoint(serverId, endpointId)
+    }
+
+    override fun reportEndpointSuccess(serverId: ServerId, endpointId: String, latencyMs: Long?) {
+        endpointResolver.markEndpointSuccess(serverId, endpointId, latencyMs)
+    }
+
+    override fun reportEndpointFailure(serverId: ServerId, endpointId: String, throwable: Throwable) {
+        val snapshot = SubsonicHttpExecutor.classifyProbeFailure(
+            endpointId = endpointId,
+            throwable = throwable,
+            networkTypeLabel = endpointResolver.currentNetworkTypeLabel(),
+        )
+        endpointResolver.markEndpointFailure(
+            serverId = serverId,
+            endpointId = endpointId,
+            status = snapshot.status,
+            errorDetail = snapshot.errorDetail,
+            untrustedCertFingerprint = snapshot.untrustedCertFingerprint,
+            untrustedCertSubject = snapshot.untrustedCertSubject,
+            untrustedCertIssuer = snapshot.untrustedCertIssuer,
+        )
+    }
+
+    override fun isFailoverEligible(throwable: Throwable): Boolean =
+        endpointResolver.isFailoverEligible(throwable)
+
+    private suspend fun buildAuthenticatedEndpointCandidates(
         serverId: ServerId,
         endpoint: String,
-    ): HttpUrl.Builder? {
-        if (serverId.isLocalFolderId) return null
-        val server = serverRepository.servers.first().firstOrNull { it.id == serverId } ?: return null
-        if (server.isLocalFolder) return null
-        val secret = serverRepository.getDecryptedSecret(serverId) ?: return null
+        configureParams: (HttpUrl.Builder) -> Unit,
+    ): List<ResolvedMediaUrl> {
+        if (serverId.isLocalFolderId) return emptyList()
+        val server = serverRepository.servers.first().firstOrNull { it.id == serverId } ?: return emptyList()
+        if (server.isLocalFolder) return emptyList()
+        val secret = serverRepository.getDecryptedSecret(serverId) ?: return emptyList()
         certificateRegistry.updateServer(server)
+        sharedOkHttpClient?.shareSubsonicRouteBudget(server.resolvedEndpoints().map { it.url })
 
-        val baseUrl = endpointResolver.resolvePreferredBaseUrl(server)
-        val urlBuilder = SubsonicUrlNormalizer.buildEndpointUrl(
-            baseUrl = baseUrl,
-            endpoint = endpoint,
-            allowInsecureHttp = server.allowInsecureHttp,
-        ).newBuilder()
+        val candidates = endpointResolver.orderedCandidateEndpoints(server)
+        if (candidates.isEmpty()) return emptyList()
 
-        SubsonicAuthGenerator.buildAuthenticatedParams(
-            username = server.username,
-            secret = secret,
-            authMode = server.authMode,
-        ).forEach { (key, value) ->
-            urlBuilder.addQueryParameter(key, value)
+        return candidates.mapNotNull { resolved ->
+            runCatching {
+                val urlBuilder = SubsonicUrlNormalizer.buildEndpointUrl(
+                    baseUrl = resolved.baseUrl,
+                    endpoint = endpoint,
+                    allowInsecureHttp = resolved.allowInsecureHttp,
+                ).newBuilder()
+                SubsonicAuthGenerator.buildAuthenticatedParams(
+                    username = server.username,
+                    secret = secret,
+                    authMode = server.authMode,
+                ).forEach { (key, value) ->
+                    urlBuilder.addQueryParameter(key, value)
+                }
+                configureParams(urlBuilder)
+                ResolvedMediaUrl(
+                    endpointId = resolved.endpointId,
+                    baseUrl = resolved.baseUrl,
+                    url = urlBuilder.build().toString(),
+                    routeMode = server.routeMode,
+                )
+            }.getOrNull()
         }
-        return urlBuilder
     }
 }

@@ -326,6 +326,10 @@ class UiSettingsViewModel internal constructor(
         scope.launch { playbackSettingsRepository.updateReplayGainPreAmpDb(preAmpDb) }
     }
 
+    fun setDirectBypass(enabled: Boolean) {
+        scope.launch { playbackSettingsRepository.setDirectBypass(enabled) }
+    }
+
     fun updateCrossfadeDurationSec(seconds: Int) {
         scope.launch { playbackSettingsRepository.updateCrossfadeDurationSec(seconds) }
     }

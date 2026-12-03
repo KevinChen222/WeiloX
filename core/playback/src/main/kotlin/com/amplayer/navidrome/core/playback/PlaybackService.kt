@@ -6,8 +6,10 @@ import android.os.Bundle
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.audio.AudioOutput
 import androidx.media3.session.CommandButton
 import androidx.media3.session.LibraryResult
 import androidx.media3.session.MediaLibraryService
@@ -56,9 +58,6 @@ class PlaybackService : MediaLibraryService() {
     internal lateinit var mediaSourceFactory: SubsonicMediaSourceFactory
 
     @Inject
-    internal lateinit var replayGainAudioProcessor: ReplayGainAudioProcessor
-
-    @Inject
     internal lateinit var androidAutoMediaTree: AndroidAutoMediaTree
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -70,11 +69,13 @@ class PlaybackService : MediaLibraryService() {
         super.onCreate()
         val audioAnalytics = PlaybackAudioAnalytics()
         val decoderRetry = AudioDecoderRetryState()
-        val primaryPlayer = buildConfiguredExoPlayer(
+        val primary = buildConfiguredExoPlayer(
             handleAudioFocus = true,
             audioAnalytics = audioAnalytics,
             decoderRetry = decoderRetry,
+            onOutputCreated = PlaybackOutputRoutes::onOutputCreated,
         )
+        val primaryPlayer = primary.player
         exoPlayer = primaryPlayer
 
         val initialState = playbackEngine.uiState.value
@@ -102,7 +103,7 @@ class PlaybackService : MediaLibraryService() {
         mediaLibrarySession = session
 
         playbackEngine.attachServicePlayer(
-            exoPlayer = primaryPlayer,
+            primary = primary,
             audioAnalytics = audioAnalytics,
             decoderRetry = decoderRetry,
             secondaryPlayerFactory = { buildConfiguredExoPlayer(handleAudioFocus = false) },
@@ -139,7 +140,9 @@ class PlaybackService : MediaLibraryService() {
         handleAudioFocus: Boolean,
         audioAnalytics: PlaybackAudioAnalytics? = null,
         decoderRetry: AudioDecoderRetryState? = null,
-    ): ExoPlayer {
+        onOutputCreated: (AudioOutput) -> Unit = {},
+    ): PlayerAudioChain {
+        val replayGain = ReplayGainAudioProcessor()
         val audioAttributes = AudioAttributes.Builder()
             .setUsage(C.USAGE_MEDIA)
             .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
@@ -147,10 +150,12 @@ class PlaybackService : MediaLibraryService() {
 
         val renderersFactory = AmRenderersFactory(
             context = applicationContext,
-            replayGainAudioProcessor = replayGainAudioProcessor,
+            replayGainAudioProcessor = replayGain,
+            onOutputCreated = onOutputCreated,
+            onDecodedPcmConfigured = audioAnalytics?.let { it::onDecodedPcmConfigured },
         )
 
-        return ExoPlayer.Builder(applicationContext, renderersFactory)
+        val player = ExoPlayer.Builder(applicationContext, renderersFactory)
             .apply {
                 audioAnalytics?.let { setAnalyticsCollector(it) }
                 decoderRetry?.let { setTrackSelector(AudioDecoderRetryTrackSelector(applicationContext, it)) }
@@ -160,6 +165,7 @@ class PlaybackService : MediaLibraryService() {
             .setAudioAttributes(audioAttributes, handleAudioFocus)
             .setHandleAudioBecomingNoisy(handleAudioFocus)
             .build()
+        return PlayerAudioChain(player, replayGain)
     }
 
     private fun buildCustomButtons(
@@ -220,6 +226,17 @@ class PlaybackService : MediaLibraryService() {
                 .setCustomLayout(customButtons)
                 .setMediaButtonPreferences(customButtons)
                 .build()
+        }
+
+        @Suppress("OVERRIDE_DEPRECATION", "DEPRECATION")
+        override fun onPlayerCommandRequest(
+            session: MediaSession,
+            controller: MediaSession.ControllerInfo,
+            playerCommand: Int,
+        ): Int = if (playerCommand == Player.COMMAND_SET_SPEED_AND_PITCH && playbackEngine.uiState.value.directBypass) {
+            SessionResult.RESULT_ERROR_NOT_SUPPORTED
+        } else {
+            super.onPlayerCommandRequest(session, controller, playerCommand)
         }
 
         override fun onCustomCommand(

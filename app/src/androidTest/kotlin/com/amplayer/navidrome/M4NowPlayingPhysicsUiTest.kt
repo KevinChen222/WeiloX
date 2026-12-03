@@ -9,6 +9,7 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToKey
 import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
@@ -124,10 +125,10 @@ class M4NowPlayingPhysicsUiTest {
                 .isNotEmpty()
         }
         composeRule.onNodeWithTag("audio_quality_dialog").assertIsDisplayed()
-        composeRule.onNodeWithText("媒体源").assertIsDisplayed()
-        composeRule.onNodeWithText("播放解码").assertIsDisplayed()
+        composeRule.onNodeWithText(composeRule.activity.getString(R.string.signal_stage_source)).assertIsDisplayed()
+        composeRule.onNodeWithText(composeRule.activity.getString(R.string.signal_stage_decoder)).performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithTag("media_info_dialog_title").assertDoesNotExist()
-        composeRule.onNodeWithText("完成").performClick()
+        composeRule.onNodeWithText(composeRule.activity.getString(R.string.signal_done)).performClick()
 
         composeRule.onNodeWithTag("now_playing_more").performTouchInput { click() }
         composeRule.waitUntil(timeoutMillis = 5_000L) {

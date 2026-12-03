@@ -33,10 +33,16 @@ class LocalAudioPathIndex(files: List<LocalAudioFileMetadata>) {
         return relativeFolded[sourceFolderUri to normalized.lowercase(Locale.ROOT)]?.singleOrNull()
     }
 
-    private companion object {
-        val SCHEME = Regex("^[a-zA-Z][a-zA-Z0-9+.-]*:")
+    internal companion object {
+        private val SCHEME = Regex("^[a-zA-Z][a-zA-Z0-9+.-]*:")
 
-        fun localFilePath(uri: String): String? {
+        fun absoluteSource(reference: String): String? {
+            val path = reference.trim().replace('\\', '/')
+            if (path.startsWith("content://", ignoreCase = true)) return path
+            return localFilePath(path)
+        }
+
+        private fun localFilePath(uri: String): String? {
             val path = when {
                 uri.startsWith('/') -> uri
                 uri.startsWith("file:", ignoreCase = true) -> {
@@ -52,7 +58,7 @@ class LocalAudioPathIndex(files: List<LocalAudioFileMetadata>) {
             return normalizePath(path)?.let { "/$it" }
         }
 
-        fun normalizePath(path: String): String? {
+        private fun normalizePath(path: String): String? {
             val segments = ArrayDeque<String>()
             for (segment in path.replace('\\', '/').split('/')) {
                 when (segment) {

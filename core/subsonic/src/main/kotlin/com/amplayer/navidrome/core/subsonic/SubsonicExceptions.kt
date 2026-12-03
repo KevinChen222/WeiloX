@@ -107,3 +107,12 @@ class InvalidServerUrlQueryOrFragmentException(
 class DuplicateServerUrlsException(
     message: String = "Server URLs must be distinct",
 ) : IllegalArgumentException(message)
+
+/**
+ * Raised when two HTTPS endpoints targeting the same `host:port` configure incompatible TLS
+ * pinning policies (for example, conflicting SHA-256 fingerprints or pinning mixed with system CA).
+ */
+class ConflictingCertificatePinException(
+    val hostPort: String,
+    message: String = "Conflicting certificate pin configured for $hostPort",
+) : IllegalArgumentException(message)

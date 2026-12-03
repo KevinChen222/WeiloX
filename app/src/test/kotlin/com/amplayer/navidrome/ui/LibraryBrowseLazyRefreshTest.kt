@@ -432,9 +432,9 @@ class LibraryBrowseLazyRefreshTest {
     }
 
     private class FakeLazyLibraryRepository(
-        @Volatile var albumDetail: AlbumWithSongs? = null,
-        @Volatile var artistDetail: ArtistWithAlbums? = null,
-        @Volatile var playlistDetail: PlaylistWithSongs? = null,
+        albumDetail: AlbumWithSongs? = null,
+        artistDetail: ArtistWithAlbums? = null,
+        playlistDetail: PlaylistWithSongs? = null,
         @Volatile var albumFresh: Boolean = false,
         @Volatile var artistFresh: Boolean = false,
         @Volatile var playlistFresh: Boolean = false,
@@ -445,6 +445,28 @@ class LibraryBrowseLazyRefreshTest {
         private val nextArtistRefresh: suspend () -> ArtistWithAlbums = { error("unexpected artist refresh") },
         private val nextPlaylistRefresh: suspend () -> PlaylistWithSongs = { error("unexpected playlist refresh") },
     ) : LibraryRepository {
+        private val albumDetailFlow = MutableStateFlow(albumDetail)
+        private val artistDetailFlow = MutableStateFlow(artistDetail)
+        private val playlistDetailFlow = MutableStateFlow(playlistDetail)
+
+        var albumDetail: AlbumWithSongs?
+            get() = albumDetailFlow.value
+            set(value) {
+                albumDetailFlow.value = value
+            }
+
+        var artistDetail: ArtistWithAlbums?
+            get() = artistDetailFlow.value
+            set(value) {
+                artistDetailFlow.value = value
+            }
+
+        var playlistDetail: PlaylistWithSongs?
+            get() = playlistDetailFlow.value
+            set(value) {
+                playlistDetailFlow.value = value
+            }
+
         val albumRefreshCalls = AtomicInteger(0)
         val artistRefreshCalls = AtomicInteger(0)
         val playlistRefreshCalls = AtomicInteger(0)
@@ -453,32 +475,32 @@ class LibraryBrowseLazyRefreshTest {
         val staleDirectoryCalls = CopyOnWriteArrayList<LibraryDirectorySection>()
         val forcedDirectoryCalls = CopyOnWriteArrayList<String>()
 
-        override fun observeAlbumDetail(serverId: ServerId, albumId: String): Flow<AlbumWithSongs?> = flowOf(albumDetail)
+        override fun observeAlbumDetail(serverId: ServerId, albumId: String): Flow<AlbumWithSongs?> = albumDetailFlow
         override suspend fun isAlbumDetailFresh(serverId: ServerId, albumId: String): Boolean = albumFresh
         override suspend fun refreshAlbumDetail(serverId: ServerId, albumId: String): Result<AlbumWithSongs> {
             albumRefreshCalls.incrementAndGet()
             val fresh = nextAlbumRefresh()
-            albumDetail = fresh
+            albumDetailFlow.value = fresh
             albumFresh = true
             return Result.success(fresh)
         }
 
-        override fun observeArtistDetail(serverId: ServerId, artistId: String): Flow<ArtistWithAlbums?> = flowOf(artistDetail)
+        override fun observeArtistDetail(serverId: ServerId, artistId: String): Flow<ArtistWithAlbums?> = artistDetailFlow
         override suspend fun isArtistDetailFresh(serverId: ServerId, artistId: String): Boolean = artistFresh
         override suspend fun refreshArtistDetail(serverId: ServerId, artistId: String): Result<ArtistWithAlbums> {
             artistRefreshCalls.incrementAndGet()
             val fresh = nextArtistRefresh()
-            artistDetail = fresh
+            artistDetailFlow.value = fresh
             artistFresh = true
             return Result.success(fresh)
         }
 
-        override fun observePlaylistDetail(serverId: ServerId, playlistId: String): Flow<PlaylistWithSongs?> = flowOf(playlistDetail)
+        override fun observePlaylistDetail(serverId: ServerId, playlistId: String): Flow<PlaylistWithSongs?> = playlistDetailFlow
         override suspend fun isPlaylistDetailFresh(serverId: ServerId, playlistId: String): Boolean = playlistFresh
         override suspend fun refreshPlaylistDetail(serverId: ServerId, playlistId: String): Result<PlaylistWithSongs> {
             playlistRefreshCalls.incrementAndGet()
             val fresh = nextPlaylistRefresh()
-            playlistDetail = fresh
+            playlistDetailFlow.value = fresh
             playlistFresh = true
             return Result.success(fresh)
         }

@@ -438,7 +438,6 @@ class PlaybackEngineTest {
         val engine = PlaybackEngine(
             settingsRepository = settingsRepo,
             networkStreamPolicy = networkPolicy,
-            replayGainAudioProcessor = ReplayGainAudioProcessor(),
             autoplayRadioController = AutoplayRadioController(apiClient),
             mediaMetadataMapper = MediaMetadataMapper(okHttp, coverArtUrlProvider, context = null),
             persistenceRepository = persistence,
@@ -497,10 +496,10 @@ class PlaybackEngineTest {
     ) {
         fun attachPlayer() {
             engine.attachServicePlayer(
-                exoPlayer = player.proxy,
+                primary = PlayerAudioChain(player.proxy, ReplayGainAudioProcessor()),
                 audioAnalytics = null,
                 decoderRetry = AudioDecoderRetryState(),
-                secondaryPlayerFactory = { RecordingExoPlayer().proxy },
+                secondaryPlayerFactory = { PlayerAudioChain(RecordingExoPlayer().proxy, ReplayGainAudioProcessor()) },
                 onSessionLayoutChanged = { _, _ -> },
             )
         }

@@ -22,6 +22,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import com.amplayer.navidrome.ui.settings.CustomAvatarSettingsSection
 import com.amplayer.navidrome.ui.settings.CustomFontSettingsSection
+import com.amplayer.navidrome.ui.settings.rememberBackupImportTrigger
+import kotlinx.collections.immutable.persistentListOf
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
@@ -561,6 +563,7 @@ internal fun AppShellModalOverlayHost(
                                 libraryBrowseViewModel = libraryBrowseViewModel,
                                 navState = navState,
                                 listState = serverListState,
+                                confirmedLocalFolderRemoval = lastConfirmedFolderRemoval,
                             )
                         }
 
@@ -598,7 +601,7 @@ private fun ServerRemovalOverlayHost(
     val formState by serverSessionViewModel.formState.collectAsStateWithLifecycle()
     val confirmation = pending?.let { request ->
         if (request.folderUri == null) {
-            ServerConfirmation.deleteLibrary(request.name)
+            ServerConfirmation.deleteLibraryWithImpact(request.name, request.impact)
         } else {
             ServerConfirmation(
                 R.string.server_settings_delete_folder_title,
@@ -641,6 +644,7 @@ private fun SettingsModalHost(
 ) {
     val activeServer by serverSessionViewModel.activeServer.collectAsStateWithLifecycle()
     val servers by serverSessionViewModel.servers.collectAsStateWithLifecycle()
+    val routeRuntimeStates by serverSessionViewModel.routeRuntimeStates.collectAsStateWithLifecycle()
     val localFolders by serverSessionViewModel.activeLocalFolders.collectAsStateWithLifecycle()
     val isRefreshing by libraryBrowseViewModel.isRefreshing.collectAsStateWithLifecycle()
     val uiPrefs by uiSettingsViewModel.uiPrefs.collectAsStateWithLifecycle()
@@ -678,6 +682,7 @@ private fun SettingsModalHost(
         onUpdateReplayGainMode = uiSettingsViewModel::updateReplayGainMode,
         onUpdateReplayGainPreAmpDb = uiSettingsViewModel::updateReplayGainPreAmpDb,
         onUpdateCrossfadeDurationSec = uiSettingsViewModel::updateCrossfadeDurationSec,
+        onDirectBypass = uiSettingsViewModel::setDirectBypass,
         onSetLyricsShowTranslation = lyricsViewModel::setShowTranslation,
         onSetLyricsShowRomanization = lyricsViewModel::setShowRomanization,
         onSetLyricsEnableLrcLib = lyricsViewModel::setEnableLrcLib,
@@ -706,6 +711,7 @@ private fun SettingsModalHost(
         onSignOut = serverSessionViewModel::signOutActiveServer,
         listState = listState,
         confirmedLocalFolderRemoval = confirmedLocalFolderRemoval,
+        activeRouteRuntime = activeServer?.let { routeRuntimeStates[it.id] },
     )
 }
 
@@ -754,16 +760,27 @@ private fun ServersModalHost(
     libraryBrowseViewModel: LibraryBrowseViewModel,
     navState: AppShellNavigationState,
     listState: LazyListState,
+    confirmedLocalFolderRemoval: ConfirmedLocalFolderRemoval?,
 ) {
     val servers by serverSessionViewModel.servers.collectAsStateWithLifecycle()
     val activeServerId by serverSessionViewModel.activeServerId.collectAsStateWithLifecycle()
     val formState by serverSessionViewModel.formState.collectAsStateWithLifecycle()
-    val onSaved: (ServerId?) -> Unit = { editedId ->
-        if (editedId != null && editedId == activeServerId) {
-            libraryBrowseViewModel.refreshActiveLibrary()
+    val routeRuntimeStates by serverSessionViewModel.routeRuntimeStates.collectAsStateWithLifecycle()
+    val probingServerIds by serverSessionViewModel.probingServerIds.collectAsStateWithLifecycle()
+    val isRefreshing by libraryBrowseViewModel.isRefreshing.collectAsStateWithLifecycle()
+    val (triggerBackupImport, backupStatusContent) = rememberBackupImportTrigger()
+
+    val onSaved: (ServerId?, Boolean, Boolean, (() -> Unit)?) -> Unit =
+        { editedId, shouldRefreshActive, shouldCloseModal, onDoneInScreen ->
+            if (editedId != null && editedId == activeServerId && shouldRefreshActive) {
+                libraryBrowseViewModel.refreshActiveLibrary()
+            }
+            if (shouldCloseModal) {
+                navState.closeModal()
+            } else {
+                onDoneInScreen?.invoke()
+            }
         }
-        navState.closeModal()
-    }
 
     ServerManagementScreen(
         servers = servers,
@@ -776,15 +793,60 @@ private fun ServersModalHost(
             )
         },
         onSubmitDraft = { draft, musicFolder ->
-            serverSessionViewModel.submitServerDraft(draft, musicFolder) { onSaved(draft.id) }
+            val existing = draft.id?.let { id -> servers.firstOrNull { it.id == id } }
+            val needsRefresh = existing != null &&
+                (draft.changesCredentialsOrIdentityFrom(existing) || musicFolder != null)
+            serverSessionViewModel.submitServerDraft(
+                draft = draft,
+                musicFolder = musicFolder,
+                activateImmediately = draft.id == null,
+            ) {
+                onSaved(draft.id, needsRefresh, draft.id == null, null)
+            }
+        },
+        onSubmitDraftWithActivation = { draft, musicFolder, activateImmediately, onDoneInScreen ->
+            val existing = draft.id?.let { id -> servers.firstOrNull { it.id == id } }
+            val needsRefresh = existing != null &&
+                (draft.changesCredentialsOrIdentityFrom(existing) || musicFolder != null)
+            serverSessionViewModel.submitServerDraft(
+                draft = draft,
+                musicFolder = musicFolder,
+                activateImmediately = activateImmediately,
+            ) {
+                onSaved(
+                    draft.id,
+                    needsRefresh,
+                    draft.id == null && activateImmediately,
+                    onDoneInScreen,
+                )
+            }
         },
         onConfirmTofuCert = {
-            val editedId = formState.pendingTofuCert?.draft?.id
-            serverSessionViewModel.confirmPendingTofuCert { onSaved(editedId) }
+            val pending = formState.pendingTofuCert
+            val editedId = pending?.draft?.id
+            val activateImmediately = pending?.activateImmediately ?: (editedId == null)
+            val existing = editedId?.let { id -> servers.firstOrNull { it.id == id } }
+            val needsRefresh = existing != null && pending != null &&
+                (pending.draft.changesCredentialsOrIdentityFrom(existing) || pending.musicFolder != null)
+            serverSessionViewModel.confirmPendingTofuCert {
+                onSaved(editedId, needsRefresh, editedId == null && activateImmediately, null)
+            }
+        },
+        onConfirmTofuCertWithDone = { onDoneInScreen ->
+            val pending = formState.pendingTofuCert
+            val editedId = pending?.draft?.id
+            val activateImmediately = pending?.activateImmediately ?: (editedId == null)
+            val existing = editedId?.let { id -> servers.firstOrNull { it.id == id } }
+            val needsRefresh = existing != null && pending != null &&
+                (pending.draft.changesCredentialsOrIdentityFrom(existing) || pending.musicFolder != null)
+            serverSessionViewModel.confirmPendingTofuCert {
+                onSaved(editedId, needsRefresh, editedId == null && activateImmediately, onDoneInScreen)
+            }
         },
         onDismissTofuCert = serverSessionViewModel::dismissPendingTofuCert,
         onTestDraft = serverSessionViewModel::testServerDraft,
         onClearForm = serverSessionViewModel::clearServerForm,
+        onFormInputChanged = serverSessionViewModel::onServerFormInputChanged,
         onLoadMusicFolders = serverSessionViewModel::loadServerMusicFolders,
         onSelectServer = { serverId ->
             serverSessionViewModel.selectServer(serverId)
@@ -807,9 +869,31 @@ private fun ServersModalHost(
         },
         onRescanLocalFolder = { server ->
             libraryBrowseViewModel.rescanLocalFolder(server)
-            navState.closeModal()
         },
         listState = listState,
+        routeRuntimeStates = routeRuntimeStates,
+        probingServerIds = probingServerIds,
+        onUpdateRouteSelection = serverSessionViewModel::updateServerRouteSelection,
+        onProbeServerEndpoints = serverSessionViewModel::probeServerEndpoints,
+        onProbeDraftEndpoints = serverSessionViewModel::probeDraftEndpoints,
+        onPromptEndpointTofu = serverSessionViewModel::promptEndpointTofuConfirmation,
+        onRequestServerRemoval = serverSessionViewModel::requestServerRemoval,
+        localFoldersProvider = { targetId ->
+            val flow = remember(serverSessionViewModel, targetId) {
+                serverSessionViewModel.observeLocalFolders(targetId)
+            }
+            flow.collectAsStateWithLifecycle(initialValue = persistentListOf()).value
+        },
+        isLocalScanning = isRefreshing,
+        onToggleLocalFolderEnabled = { targetId, uri, enabled ->
+            serverSessionViewModel.setLocalFolderEnabled(uri, enabled, targetServerId = targetId)
+        },
+        onRemoveLocalFolder = { targetId, uri ->
+            serverSessionViewModel.removeLocalFolder(uri, targetServerId = targetId)
+        },
+        confirmedLocalFolderRemoval = confirmedLocalFolderRemoval,
+        onImportBackup = triggerBackupImport,
+        backupStatusContent = backupStatusContent,
     )
 }
 

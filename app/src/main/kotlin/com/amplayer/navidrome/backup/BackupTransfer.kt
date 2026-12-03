@@ -45,6 +45,7 @@ internal class BackupTransfer @Inject constructor(
             .getOrDefault(AmThemeMode.SYSTEM)
         return BackupManager.withServers(
             AmPlayerBackupPayload(
+                schemaVersion = AmPlayerBackupPayload.CURRENT_SCHEMA_VERSION,
                 exportedAtEpochMs = System.currentTimeMillis(),
                 themeModeName = encodeBackupThemeMode(themeMode),
                 glassTierName = ui.glassTierName,
@@ -53,14 +54,20 @@ internal class BackupTransfer @Inject constructor(
                 replayGainModeName = encodeBackupReplayGainMode(audio.replayGainMode),
                 replayGainPreAmpDb = audio.replayGainPreAmpDb,
                 crossfadeDurationSec = audio.crossfadeDurationSec,
+                directBypass = audio.directBypass,
                 lyricsShowTranslation = lyricsPrefs.showTranslation,
                 lyricsShowRomanization = lyricsPrefs.showRomanization,
                 lyricsEnableLrcLib = lyricsPrefs.enableLrcLib,
                 lyricsEnableAmllTtmlDb = lyricsPrefs.enableAmllTtmlDb,
+                otherCacheLimitMb = ui.otherCacheLimitMb,
+                cacheRefreshPresetName = encodeBackupCacheRefreshPreset(ui.cacheRefreshPreset),
             ),
             servers,
         )
     }
+
+    suspend fun prepareV2Export(): V2ExportAssessment =
+        BackupManager.assessV2Export(snapshot())
 
     suspend fun restore(payload: AmPlayerBackupPayload) {
         val applied = LinkedHashSet<BackupRestoreStage>()
@@ -81,6 +88,8 @@ internal class BackupTransfer @Inject constructor(
         runStage(BackupRestoreStage.APPEARANCE, applied) {
             uiPreferences.setThemeModeName(encodeBackupThemeMode(plan.themeMode))
             uiPreferences.setGlassTierName(plan.glassTierName)
+            plan.otherCacheLimitMb?.let { uiPreferences.setOtherCacheLimitMb(it) }
+            plan.cacheRefreshPreset?.let { uiPreferences.setCacheRefreshPreset(it) }
         }
         applied += BackupRestoreStage.APPEARANCE
 
@@ -132,4 +141,5 @@ internal fun restoredPlaybackSettings(
     replayGainMode = plan.replayGainMode,
     replayGainPreAmpDb = plan.replayGainPreAmpDb,
     crossfadeDurationSec = plan.crossfadeDurationSec,
+    directBypass = plan.directBypass ?: current.directBypass,
 )

@@ -1,6 +1,7 @@
 package com.amplayer.navidrome.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -19,10 +20,12 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -30,22 +33,29 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.amplayer.navidrome.R
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.liquidglass.optics.liquidGlassSource
 import com.amplayer.navidrome.core.liquidglass.optics.rememberLiquidBackdrop
 import com.amplayer.navidrome.core.model.AuthMode
+import com.amplayer.navidrome.core.model.EndpointHealthSnapshot
+import com.amplayer.navidrome.core.model.EndpointRouteMode
+import com.amplayer.navidrome.core.model.EndpointTlsMode
 import com.amplayer.navidrome.core.model.ServerConfig
+import com.amplayer.navidrome.core.model.ServerId
+import com.amplayer.navidrome.core.model.ServerRouteRuntimeState
 import com.amplayer.navidrome.core.subsonic.ServerDraft
-import com.amplayer.navidrome.core.subsonic.SubsonicUrlNormalizer
+import com.amplayer.navidrome.ui.server.ServerEndpointDraft
+import com.amplayer.navidrome.ui.server.ServerEndpointDraftLogic
+import com.amplayer.navidrome.ui.server.ServerEndpointsEditorSection
+import com.amplayer.navidrome.ui.server.ServerStatusAndRoutingCard
 
 @Composable
 internal fun AddServerScreen(
@@ -59,6 +69,16 @@ internal fun AddServerScreen(
     onTestDraft: (ServerDraft) -> Unit = {},
     onInputChanged: () -> Unit = {},
     onDelete: () -> Unit = {},
+    // Stage 2 multi-route & multi-server additions (all with safe defaults)
+    existingServerCount: Int = 0,
+    runtimeState: ServerRouteRuntimeState? = null,
+    isServerProbing: Boolean = false,
+    onSubmitDraftWithActivation: ((ServerDraft, ServerMusicFolderSelection?, Boolean) -> Unit)? = null,
+    onUpdateRouteSelection: (ServerId, EndpointRouteMode, String?) -> Unit = { _, _, _ -> },
+    onProbeServerEndpoints: (ServerId, String?) -> Unit = { _, _ -> },
+    onProbeDraftEndpoints: (ServerDraft, String?) -> Unit = { _, _ -> },
+    onPromptEndpointTofu: (ServerDraft, String, String, EndpointHealthSnapshot, ServerId?) -> Unit = { _, _, _, _, _ -> },
+    onRequestServerRemoval: ((ServerId) -> Unit)? = null,
 ) {
     val colors = AmTheme.colors
     val focus = LocalFocusManager.current
@@ -72,39 +92,135 @@ internal fun AddServerScreen(
         onInputChanged()
     }
 
-    var name by rememberSaveable { mutableStateOf(server?.name ?: "Home Navidrome") }
-    var primaryUrl by rememberSaveable { mutableStateOf(server?.primaryUrl.orEmpty()) }
-    var fallbackUrls by rememberSaveable { mutableStateOf(ArrayList(server?.fallbackUrls.orEmpty())) }
-    var username by rememberSaveable { mutableStateOf(server?.username.orEmpty()) }
-    var secret by remember { mutableStateOf("") }
-    var authMode by rememberSaveable { mutableStateOf(server?.authMode ?: AuthMode.SUBSONIC_TOKEN_SALT) }
-    var allowHttp by rememberSaveable { mutableStateOf(server?.allowInsecureHttp ?: false) }
-    var folderId by rememberSaveable { mutableStateOf(server?.musicFolderId) }
-    var pendingFallbackRemoval by rememberSaveable { mutableStateOf<Int?>(null) }
-    var pendingServerRemoval by rememberSaveable { mutableStateOf(false) }
-    val canKeepCredential = server != null && authMode == server.authMode
-    val canSubmit = enabled && fallbackUrls.none(String::isBlank)
-
-    fun draft(): ServerDraft {
-        val endpoints = fallbackUrls.map(String::trim)
-        val primary = primaryUrl.trim()
-        return ServerDraft(
-            id = server?.id,
-            name = name.trim().ifBlank { "Navidrome" },
-            primaryUrl = primary,
-            fallbackUrls = endpoints,
-            username = username.trim(),
-            secret = secret,
-            authMode = authMode,
-            allowInsecureHttp = allowHttp,
-            pinnedCertSha256 = formState.acceptedTestPin ?: server?.pinnedCertSha256?.takeIf {
-                val pinnedAuthorities = (listOf(server.primaryUrl) + server.fallbackUrls)
-                    .mapNotNullTo(mutableSetOf(), ::httpsAuthority)
-                (listOf(primary) + endpoints).any { url ->
-                    httpsAuthority(url)?.let(pinnedAuthorities::contains) == true
-                }
+    val serverKey = server?.id?.value
+    val initialEndpoints = remember(serverKey) { ServerEndpointDraftLogic.initialDraftsFor(server) }
+    var name by rememberSaveable(serverKey) { mutableStateOf(server?.name ?: "Home Navidrome") }
+    var endpoints by remember(serverKey) { mutableStateOf(initialEndpoints) }
+    var expandedEndpointIds by remember(serverKey) {
+        mutableStateOf(
+            if (initialEndpoints.size <= 1) {
+                initialEndpoints.firstOrNull()?.let { setOf(it.id) }.orEmpty()
+            } else {
+                emptySet()
             },
         )
+    }
+    var routeMode by rememberSaveable(serverKey) { mutableStateOf(server?.routeMode ?: EndpointRouteMode.AUTO) }
+    var preferredEndpointId by rememberSaveable(serverKey) { mutableStateOf(server?.preferredEndpointId) }
+    var username by rememberSaveable(serverKey) { mutableStateOf(server?.username.orEmpty()) }
+    var secret by remember(serverKey) { mutableStateOf("") }
+    var authMode by rememberSaveable(serverKey) { mutableStateOf(server?.authMode ?: AuthMode.SUBSONIC_TOKEN_SALT) }
+    var folderId by rememberSaveable(serverKey) { mutableStateOf(server?.musicFolderId) }
+    var showMinEnabledHint by remember(serverKey) { mutableStateOf(false) }
+    var pendingEndpointRemoval by rememberSaveable { mutableStateOf<Int?>(null) }
+    var pendingServerRemoval by rememberSaveable { mutableStateOf(false) }
+
+    // Keep pinned endpoints synced when a saved server's per-endpoint TOFU pin is updated externally.
+    LaunchedEffect(server?.endpoints, server?.routeMode, server?.preferredEndpointId) {
+        if (server != null) {
+            val savedById = server.resolvedEndpoints().associateBy { it.id }
+            endpoints = endpoints.map { localEp ->
+                val savedEp = savedById[localEp.id]
+                if (savedEp != null && savedEp.hasPinnedCertificate && !localEp.hasPinnedCertificate) {
+                    localEp.copy(
+                        tlsMode = savedEp.tlsMode,
+                        pinnedCertSha256 = savedEp.pinnedCertSha256,
+                    )
+                } else {
+                    localEp
+                }
+            }
+        }
+    }
+
+    // Apply accepted draft TOFU pin cleanly to the targeted draft endpoint.
+    LaunchedEffect(formState.acceptedTestPin, formState.acceptedTestPinEndpointId) {
+        val pin = formState.acceptedTestPin ?: return@LaunchedEffect
+        val targetId = formState.acceptedTestPinEndpointId ?: return@LaunchedEffect
+        endpoints = endpoints.map { ep ->
+            if (ep.id == targetId) {
+                ep.copy(tlsMode = EndpointTlsMode.PINNED_SHA256, pinnedCertSha256 = pin)
+            } else {
+                ep
+            }
+        }
+    }
+
+    val canKeepCredential = server != null && authMode == server.authMode
+    val canSubmit = enabled && ServerEndpointDraftLogic.hasValidEndpoints(endpoints)
+    val isAddingSecondaryServer = server == null && existingServerCount > 0
+    val mergedHealth = remember(runtimeState?.endpointHealth, formState.draftEndpointHealth) {
+        (runtimeState?.endpointHealth.orEmpty()) + formState.draftEndpointHealth
+    }
+    val activeEndpointId = runtimeState?.activeEndpointId
+        ?: runtimeState?.lastSucceededEndpointId
+        ?: runtimeState?.selectedEndpointId
+    val isProbingAny = isServerProbing || formState.isProbingEndpoints
+
+    fun buildCurrentDraft(
+        overrideMode: EndpointRouteMode = routeMode,
+        overridePreferredId: String? = preferredEndpointId,
+    ): ServerDraft = ServerEndpointDraftLogic.buildServerDraft(
+        existingServer = server,
+        name = name,
+        endpoints = endpoints,
+        routeMode = overrideMode,
+        preferredEndpointId = overridePreferredId,
+        username = username,
+        secret = secret,
+        authMode = authMode,
+        acceptedTestPin = formState.acceptedTestPin,
+        acceptedTestPinEndpointId = formState.acceptedTestPinEndpointId,
+    )
+
+    fun hasUnsavedRouteOrCredEdits(): Boolean {
+        val existing = server ?: return true
+        return buildCurrentDraft().changesConnectionFrom(existing) ||
+            endpoints.map { it.id to it.enabled } != existing.resolvedEndpoints().map { it.id to it.enabled } ||
+            endpoints.map { it.label.trim() to it.networkScope } !=
+            existing.resolvedEndpoints().map { it.label.trim() to it.networkScope }
+    }
+
+    fun submit(activateImmediately: Boolean) {
+        focus.clearFocus()
+        errorVisibility.resetForSubmission()
+        val draft = buildCurrentDraft()
+        val selection = server?.takeIf { it.musicFolderId != folderId }
+            ?.let { ServerMusicFolderSelection(folderId) }
+        if (onSubmitDraftWithActivation != null) {
+            onSubmitDraftWithActivation(draft, selection, activateImmediately)
+        } else {
+            onSubmitDraft(draft, selection)
+        }
+    }
+
+    fun handleRouteModeChange(nextMode: EndpointRouteMode) {
+        val resolvedPreferred = ServerEndpointDraftLogic.resolvePreferredEndpointId(
+            endpoints = endpoints,
+            mode = nextMode,
+            currentPreferredId = preferredEndpointId,
+        )
+        routeMode = nextMode
+        preferredEndpointId = resolvedPreferred
+        if (server != null && !hasUnsavedRouteOrCredEdits()) {
+            onUpdateRouteSelection(server.id, nextMode, resolvedPreferred)
+        }
+    }
+
+    fun handleSelectPreferred(endpointId: String) {
+        preferredEndpointId = endpointId
+        if (server != null && !hasUnsavedRouteOrCredEdits()) {
+            onUpdateRouteSelection(server.id, routeMode, endpointId)
+        }
+    }
+
+    fun handleProbe(targetEndpointId: String?) {
+        focus.clearFocus()
+        if (server != null && !hasUnsavedRouteOrCredEdits()) {
+            onProbeServerEndpoints(server.id, targetEndpointId)
+        } else {
+            onProbeDraftEndpoints(buildCurrentDraft(), targetEndpointId)
+        }
     }
 
     ServerTofuConfirmDialog(
@@ -116,32 +232,44 @@ internal fun AddServerScreen(
         modifier = modifier.fillMaxSize(),
         confirmation = when {
             pendingServerRemoval && server != null -> ServerConfirmation.deleteLibrary(server.name)
-            pendingFallbackRemoval != null -> pendingFallbackRemoval?.let { index ->
-                fallbackUrls.getOrNull(index)?.let { address ->
+            pendingEndpointRemoval != null -> pendingEndpointRemoval?.let { index ->
+                endpoints.getOrNull(index)?.let { ep ->
                     ServerConfirmation(
                         R.string.server_settings_delete_fallback_title,
                         R.string.server_settings_delete_fallback_body,
-                        address.trim().ifBlank { stringResource(R.string.server_settings_fallback, index + 1) },
+                        ep.effectiveLabel.ifBlank { stringResource(R.string.server_settings_fallback, index + 1) },
                     )
                 }
             }
             else -> null
         },
         backdrop = backdrop,
+        isSubmitting = busy,
         onDismiss = {
             pendingServerRemoval = false
-            pendingFallbackRemoval = null
+            pendingEndpointRemoval = null
         },
         onConfirm = {
             if (pendingServerRemoval) {
                 pendingServerRemoval = false
                 onDelete()
             } else {
-                pendingFallbackRemoval?.let { index ->
-                    fallbackUrls = ArrayList(fallbackUrls).apply { removeAt(index) }
-                    notifyConnectionInputEdited()
+                pendingEndpointRemoval?.let { index ->
+                    if (ServerEndpointDraftLogic.canDelete(endpoints, index)) {
+                        val removedId = endpoints[index].id
+                        val remaining = endpoints.filterIndexed { i, _ -> i != index }
+                        endpoints = remaining
+                        expandedEndpointIds = expandedEndpointIds - removedId
+                        preferredEndpointId = ServerEndpointDraftLogic.resolvePreferredEndpointId(
+                            endpoints = remaining,
+                            mode = routeMode,
+                            currentPreferredId = preferredEndpointId,
+                        )
+                        showMinEnabledHint = false
+                        notifyConnectionInputEdited()
+                    }
                 }
-                pendingFallbackRemoval = null
+                pendingEndpointRemoval = null
             }
         },
     ) { confirmationVisible ->
@@ -161,6 +289,7 @@ internal fun AddServerScreen(
                 backEnabled = !busy,
             )
             HorizontalDivider(thickness = 0.5.dp, color = colors.separatorHairline)
+
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -171,14 +300,123 @@ internal fun AddServerScreen(
                     .padding(horizontal = 20.dp, vertical = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
-                ServerConnectionFormCard(
+                // 1. Top Status & Routing Panel (editing existing server)
+                if (server != null) {
+                    ServerStatusAndRoutingCard(
+                        server = server,
+                        endpoints = endpoints,
+                        routeMode = routeMode,
+                        runtimeState = runtimeState,
+                        isProbing = isProbingAny,
+                        enabled = enabled,
+                        onRouteModeChange = ::handleRouteModeChange,
+                        onProbeAll = { handleProbe(null) },
+                    )
+                }
+
+                // 2. Server alias
+                ServerIdentityFormCard(
                     name = name,
                     onNameChange = { name = it },
-                    primaryUrl = primaryUrl,
-                    onPrimaryUrlChange = {
-                        primaryUrl = it
-                        notifyConnectionInputEdited()
+                    enabled = enabled,
+                    onAnyInputEdited = { errorVisibility.dismiss() },
+                )
+
+                // 3. Multi-endpoint connection routes block (shared with OnboardingServerScreen)
+                ServerEndpointsEditorSection(
+                    endpoints = endpoints,
+                    expandedEndpointIds = expandedEndpointIds,
+                    routeMode = routeMode,
+                    preferredEndpointId = preferredEndpointId,
+                    activeEndpointId = activeEndpointId,
+                    endpointHealth = mergedHealth,
+                    enabled = enabled,
+                    isProbing = isProbingAny,
+                    showMinEnabledHint = showMinEnabledHint,
+                    showRouteModePicker = server == null,
+                    onToggleExpanded = { epId ->
+                        expandedEndpointIds = if (epId in expandedEndpointIds) {
+                            expandedEndpointIds - epId
+                        } else {
+                            expandedEndpointIds + epId
+                        }
                     },
+                    onUpdateEndpoint = { idx, updated ->
+                        val previous = endpoints.getOrNull(idx)
+                        endpoints = endpoints.toMutableList().apply { set(idx, updated) }
+                        showMinEnabledHint = false
+                        val connectivityChanged = previous == null ||
+                            previous.url != updated.url ||
+                            previous.allowInsecureHttp != updated.allowInsecureHttp ||
+                            previous.tlsMode != updated.tlsMode ||
+                            previous.pinnedCertSha256 != updated.pinnedCertSha256
+                        if (connectivityChanged) {
+                            notifyConnectionInputEdited()
+                        } else {
+                            errorVisibility.dismiss()
+                        }
+                    },
+                    onToggleEndpointEnabled = { idx, nextEnabled ->
+                        if (!nextEnabled && !ServerEndpointDraftLogic.canDisable(endpoints, idx)) {
+                            showMinEnabledHint = true
+                        } else {
+                            showMinEnabledHint = false
+                            val nextList = endpoints.toMutableList().apply {
+                                set(idx, get(idx).copy(enabled = nextEnabled))
+                            }
+                            endpoints = nextList
+                            preferredEndpointId = ServerEndpointDraftLogic.resolvePreferredEndpointId(
+                                endpoints = nextList,
+                                mode = routeMode,
+                                currentPreferredId = preferredEndpointId,
+                            )
+                            notifyConnectionInputEdited()
+                        }
+                    },
+                    onMoveEndpoint = { from, to ->
+                        endpoints = ServerEndpointDraftLogic.move(endpoints, from, to)
+                        errorVisibility.dismiss()
+                    },
+                    onAddEndpoint = {
+                        val nextId = ServerEndpointDraftLogic.nextEndpointId(endpoints)
+                        endpoints = endpoints + ServerEndpointDraft(id = nextId)
+                        expandedEndpointIds = expandedEndpointIds + nextId
+                        showMinEnabledHint = false
+                        errorVisibility.dismiss()
+                    },
+                    onRequestDeleteEndpoint = { idx ->
+                        if (!ServerEndpointDraftLogic.canDelete(endpoints, idx)) {
+                            showMinEnabledHint = true
+                        } else {
+                            focus.clearFocus()
+                            val target = endpoints[idx]
+                            if (target.url.isBlank()) {
+                                val remaining = endpoints.filterIndexed { i, _ -> i != idx }
+                                endpoints = remaining
+                                expandedEndpointIds = expandedEndpointIds - target.id
+                            } else {
+                                pendingEndpointRemoval = idx
+                            }
+                        }
+                    },
+                    onSelectPreferredEndpoint = ::handleSelectPreferred,
+                    onRouteModeChange = ::handleRouteModeChange,
+                    onProbeEndpoint = { epId -> handleProbe(epId) },
+                    onProbeAllEndpoints = if (server == null) ({ handleProbe(null) }) else null,
+                    onTrustUntrustedCert = { ep, snap ->
+                        val savedTargetId = server?.id?.takeIf { !hasUnsavedRouteOrCredEdits() }
+                        onPromptEndpointTofu(
+                            buildCurrentDraft(),
+                            ep.id,
+                            ep.effectiveLabel,
+                            snap,
+                            savedTargetId,
+                        )
+                    },
+                )
+
+                // 4. Account & Authentication section
+                ServerAccountFormCard(
                     username = username,
                     onUsernameChange = {
                         username = it
@@ -201,75 +439,11 @@ internal fun AddServerScreen(
                         null
                     },
                     onAnyInputEdited = { errorVisibility.dismiss() },
-                    fallbackSection = {
-                        Text(
-                            text = stringResource(R.string.server_settings_fallback_help),
-                            style = AmTheme.typography.caption1,
-                            color = colors.labelSecondary,
-                        )
-                        fallbackUrls.forEachIndexed { index, address ->
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                ServerFormTextField(
-                                    value = address,
-                                    onValueChange = { value ->
-                                        fallbackUrls = ArrayList(fallbackUrls).apply { set(index, value) }
-                                        notifyConnectionInputEdited()
-                                    },
-                                    label = stringResource(R.string.server_settings_fallback, index + 1),
-                                    supportingText = if (address.isBlank()) {
-                                        stringResource(R.string.server_settings_fallback_required)
-                                    } else {
-                                        null
-                                    },
-                                    tag = ServerFormContract.fallbackInputTag(index),
-                                    enabled = enabled,
-                                    keyboardType = KeyboardType.Uri,
-                                    imeAction = ImeAction.Next,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                TextButton(
-                                    onClick = { focus.clearFocus(); pendingFallbackRemoval = index },
-                                    enabled = enabled,
-                                    modifier = Modifier.testTag("server_remove_fallback_$index"),
-                                ) {
-                                    Text(
-                                        text = stringResource(R.string.server_settings_delete),
-                                        color = if (enabled) colors.destructive else colors.destructive.copy(alpha = 0.45f),
-                                    )
-                                }
-                            }
-                        }
-                        TextButton(
-                            onClick = {
-                                fallbackUrls = ArrayList(fallbackUrls).apply { add("") }
-                                errorVisibility.dismiss()
-                            },
-                            enabled = enabled,
-                            modifier = Modifier.testTag("server_add_fallback_button"),
-                        ) {
-                            Text(
-                                text = stringResource(R.string.server_settings_fallback_add),
-                                color = if (enabled) colors.brandText else colors.labelSecondary,
-                            )
-                        }
-                    },
                 )
 
-                ServerFormCard {
-                    ServerHttpToggleRow(
-                        checked = allowHttp,
-                        onCheckedChange = {
-                            allowHttp = it
-                            notifyConnectionInputEdited()
-                        },
-                        enabled = enabled,
-                    )
-
-                    if (server != null) {
-                        HorizontalDivider(thickness = 0.5.dp, color = colors.separatorHairline)
+                // 5. Music Folder section (existing server only)
+                if (server != null) {
+                    ServerFormCard {
                         Text(
                             text = stringResource(R.string.server_settings_folder),
                             style = AmTheme.typography.headline,
@@ -298,7 +472,7 @@ internal fun AddServerScreen(
                         }
                         if (formState.musicFolders == null) {
                             val hint = when {
-                                draft().changesConnectionFrom(server) -> R.string.server_settings_folder_save_hint
+                                buildCurrentDraft().changesConnectionFrom(server) -> R.string.server_settings_folder_save_hint
                                 formState.connectionTestPassed -> R.string.server_settings_folder_unavailable
                                 else -> R.string.server_settings_folder_test_hint
                             }
@@ -309,7 +483,10 @@ internal fun AddServerScreen(
                             )
                         }
                     }
+                }
 
+                // 6. Test & Save Actions card
+                ServerFormCard {
                     displayedError?.let { ServerFormError(it) }
 
                     if (formState.connectionTestPassed) {
@@ -343,7 +520,7 @@ internal fun AddServerScreen(
                         onClick = {
                             focus.clearFocus()
                             errorVisibility.resetForSubmission()
-                            onTestDraft(draft())
+                            onTestDraft(buildCurrentDraft())
                         },
                         enabled = canSubmit,
                         modifier = Modifier
@@ -356,40 +533,106 @@ internal fun AddServerScreen(
                         )
                     }
 
-                    Button(
-                        onClick = {
-                            focus.clearFocus()
-                            errorVisibility.resetForSubmission()
-                            val selection = server?.takeIf { it.musicFolderId != folderId }
-                                ?.let { ServerMusicFolderSelection(folderId) }
-                            onSubmitDraft(draft(), selection)
-                        },
-                        enabled = canSubmit,
-                        shape = ServerFormPrimaryButtonShape,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = colors.brandPrimary,
-                            contentColor = colors.onBrandPrimary,
-                            disabledContainerColor = colors.brandContainer,
-                            disabledContentColor = colors.brandText.copy(alpha = 0.65f),
-                        ),
+                    if (isAddingSecondaryServer) {
+                        // Adding 2nd+ server: side-by-side "Save" (no switch) and "Save & Switch"
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            OutlinedButton(
+                                onClick = { submit(activateImmediately = false) },
+                                enabled = canSubmit,
+                                shape = ServerFormPrimaryButtonShape,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag(ServerFormContract.TAG_SAVE_ONLY_BUTTON),
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.server_settings_save_only),
+                                    color = if (canSubmit) colors.labelPrimary else colors.labelTertiary,
+                                )
+                            }
+                            Button(
+                                onClick = { submit(activateImmediately = true) },
+                                enabled = canSubmit,
+                                shape = ServerFormPrimaryButtonShape,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = colors.brandPrimary,
+                                    contentColor = colors.onBrandPrimary,
+                                    disabledContainerColor = colors.brandContainer,
+                                    disabledContentColor = colors.brandText.copy(alpha = 0.65f),
+                                ),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag(ServerFormContract.TAG_SAVE_BUTTON),
+                            ) {
+                                Text(stringResource(R.string.server_settings_save_and_switch))
+                            }
+                        }
+                    } else {
+                        Button(
+                            onClick = { submit(activateImmediately = server == null) },
+                            enabled = canSubmit,
+                            shape = ServerFormPrimaryButtonShape,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = colors.brandPrimary,
+                                contentColor = colors.onBrandPrimary,
+                                disabledContainerColor = colors.brandContainer,
+                                disabledContentColor = colors.brandText.copy(alpha = 0.65f),
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag(ServerFormContract.TAG_SAVE_BUTTON),
+                        ) {
+                            Text(
+                                stringResource(
+                                    if (server == null) R.string.server_settings_save
+                                    else R.string.server_settings_save_changes,
+                                ),
+                            )
+                        }
+                    }
+                }
+
+                // 7. Bottom Safe Danger Zone (existing server only)
+                if (server != null) {
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .testTag(ServerFormContract.TAG_SAVE_BUTTON),
+                            .clip(ServerFormCardShape)
+                            .background(colors.surfaceCard, ServerFormCardShape)
+                            .border(0.75.dp, colors.destructive.copy(alpha = 0.28f), ServerFormCardShape)
+                            .padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Text(stringResource(R.string.server_settings_save))
-                    }
-
-                    if (server != null) {
+                        Text(
+                            text = stringResource(R.string.server_settings_danger_zone_title),
+                            style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.SemiBold),
+                            color = colors.destructive,
+                        )
+                        Text(
+                            text = stringResource(R.string.server_settings_danger_zone_desc),
+                            style = AmTheme.typography.caption1,
+                            color = colors.labelSecondary,
+                        )
                         TextButton(
-                            onClick = { focus.clearFocus(); pendingServerRemoval = true },
+                            onClick = {
+                                focus.clearFocus()
+                                if (onRequestServerRemoval != null) {
+                                    onRequestServerRemoval(server.id)
+                                } else {
+                                    pendingServerRemoval = true
+                                }
+                            },
                             enabled = enabled,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .testTag("server_edit_delete_button"),
                         ) {
                             Text(
-                                text = stringResource(R.string.server_settings_delete),
+                                text = stringResource(R.string.server_settings_remove_server),
                                 color = if (enabled) colors.destructive else colors.destructive.copy(alpha = 0.45f),
+                                fontWeight = FontWeight.SemiBold,
                             )
                         }
                     }
@@ -398,8 +641,6 @@ internal fun AddServerScreen(
         }
     }
 }
-
-private fun httpsAuthority(url: String): String? = SubsonicUrlNormalizer.httpsAuthorityOrNull(url)
 
 @Composable
 private fun FolderOption(name: String, selected: Boolean, enabled: Boolean, tag: String, onSelect: () -> Unit) {

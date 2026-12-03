@@ -1,6 +1,8 @@
 package com.amplayer.navidrome.core.subsonic
 
 import com.amplayer.navidrome.core.model.AuthMode
+import com.amplayer.navidrome.core.model.EndpointRouteMode
+import com.amplayer.navidrome.core.model.ServerEndpoint
 import com.amplayer.navidrome.core.model.ServerId
 
 /**
@@ -11,7 +13,7 @@ import com.amplayer.navidrome.core.model.ServerId
 data class ServerDraft(
     val id: ServerId? = null,
     val name: String,
-    val primaryUrl: String,
+    val primaryUrl: String = "",
     val fallbackUrl: String? = null,
     val username: String,
     val secret: String,
@@ -20,6 +22,10 @@ data class ServerDraft(
     val pinnedCertSha256: String? = null,
     /** Ordered alternate endpoints. Pass an empty list when removing all alternates. */
     val fallbackUrls: List<String> = listOfNotNull(fallbackUrl?.takeIf { it.isNotBlank() }),
+    /** Explicit ordered multi-endpoint list. When non-empty, takes precedence over legacy URL fields. */
+    val endpoints: List<ServerEndpoint> = emptyList(),
+    val routeMode: EndpointRouteMode = EndpointRouteMode.AUTO,
+    val preferredEndpointId: String? = null,
 ) {
     override fun toString(): String = buildString {
         append("ServerDraft(")
@@ -27,6 +33,9 @@ data class ServerDraft(
         append(", name=").append(name)
         append(", primaryUrl=").append(primaryUrl)
         append(", fallbackUrls=").append(fallbackUrls)
+        append(", endpoints=").append(endpoints)
+        append(", routeMode=").append(routeMode)
+        append(", preferredEndpointId=").append(preferredEndpointId)
         append(", username=").append(username)
         append(", secret=<redacted>")
         append(", authMode=").append(authMode)

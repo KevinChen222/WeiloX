@@ -25,6 +25,17 @@ internal class AudioTelemetryTracker<P : Any> {
         var decoderInitializedSinceInput = false
         var output: PlaybackAudioOutput? = null
         var outputMode: PlaybackAudioDecoderMode? = null
+        var decodedPcm: PlaybackAudioOutput? = null
+
+        fun clearOutput() {
+            output = null
+            outputMode = null
+        }
+
+        fun clearDecoderFormats() {
+            clearOutput()
+            decodedPcm = null
+        }
     }
 
     private val observations = LinkedHashMap<AudioPeriodKey<P>, Observation>(8, 0.75f, true)
@@ -38,8 +49,7 @@ internal class AudioTelemetryTracker<P : Any> {
         if (this.input != null && (this.input != input || this.upstreamDecoder != upstreamDecoder ||
                 (decoder != null && reusedDecoder == null && !decoderInitializedSinceInput))
         ) {
-            output = null
-            outputMode = null
+            clearDecoderFormats()
         }
         this.input = input
         this.upstreamDecoder = upstreamDecoder
@@ -50,24 +60,26 @@ internal class AudioTelemetryTracker<P : Any> {
     fun onDecoderInitialized(key: AudioPeriodKey<P>, decoder: ObservedAudioDecoder) = update(key) {
         this.decoder = decoder
         decoderInitializedSinceInput = true
-        output = null
-        outputMode = null
+        clearDecoderFormats()
     }
 
     fun onDecoderReleased(key: AudioPeriodKey<P>, name: String) {
         observations[key]?.takeIf { it.decoder?.name == name }?.apply {
             decoder = null
             decoderInitializedSinceInput = false
-            output = null
-            outputMode = null
+            clearDecoderFormats()
         }
     }
 
-    fun onOutput(
-        key: AudioPeriodKey<P>,
-        output: PlaybackAudioOutput,
-        outputMode: PlaybackAudioDecoderMode?,
-    ) = update(key) {
+    fun onDecodedPcm(key: AudioPeriodKey<P>, format: PlaybackAudioOutput?) = update(key) {
+        decodedPcm = format
+    }
+
+    fun onOutputReleased(key: AudioPeriodKey<P>) {
+        observations[key]?.clearOutput()
+    }
+
+    fun onOutput(key: AudioPeriodKey<P>, output: PlaybackAudioOutput, outputMode: PlaybackAudioDecoderMode?) = update(key) {
         this.output = output
         this.outputMode = outputMode
     }
@@ -84,8 +96,9 @@ internal class AudioTelemetryTracker<P : Any> {
         val decoder = upstream?.decoder ?: observed?.decoder
         val output = observed?.output
         val mode = observed?.outputMode ?: decoder?.mode
-        if (input == null && decoder == null && output == null) return null
-        return PlaybackAudioTelemetry(key.queueItemId, input, decoder?.name, mode, output)
+        val decodedPcm = observed?.decodedPcm
+        if (input == null && decoder == null && output == null && decodedPcm == null) return null
+        return PlaybackAudioTelemetry(key.queueItemId, input, decoder?.name, mode, output, decodedPcm = decodedPcm)
     }
 
     fun clear() = observations.clear()

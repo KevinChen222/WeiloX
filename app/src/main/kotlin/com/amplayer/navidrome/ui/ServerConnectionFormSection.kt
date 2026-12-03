@@ -76,6 +76,7 @@ internal object ServerFormContract {
     const val TAG_ALLOW_HTTP_TOGGLE = "server_allow_http_toggle"
     const val TAG_ERROR_MESSAGE = "server_error_message"
     const val TAG_SAVE_BUTTON = "server_save_button"
+    const val TAG_SAVE_ONLY_BUTTON = "server_save_only_button"
     const val TAG_TOFU_CONFIRM_BUTTON = "server_tofu_confirm_button"
 
     fun fallbackInputTag(index: Int): String = "server_fallback_url_input_$index"
@@ -160,10 +161,148 @@ internal fun ServerFormCard(
 }
 
 /**
- * Unified server connection form card shared by [OnboardingServerScreen] and [AddServerScreen].
+ * Shared server identity (name) input card rendered directly above the multi-route editor so both
+ * [OnboardingServerScreen] and [AddServerScreen] present identical field ordering.
+ */
+@Composable
+internal fun ServerIdentityFormCard(
+    name: String,
+    onNameChange: (String) -> Unit,
+    enabled: Boolean,
+    modifier: Modifier = Modifier,
+    onAnyInputEdited: () -> Unit = {},
+) {
+    ServerFormCard(modifier = modifier) {
+        ServerFormTextField(
+            value = name,
+            onValueChange = {
+                onNameChange(it)
+                onAnyInputEdited()
+            },
+            label = stringResource(R.string.server_settings_name),
+            tag = ServerFormContract.TAG_NAME_INPUT,
+            enabled = enabled,
+            keyboardType = KeyboardType.Text,
+            imeAction = ImeAction.Next,
+        )
+    }
+}
+
+/**
+ * Unified Account & Authentication form card shared by [OnboardingServerScreen] and [AddServerScreen].
  * Enforces identical field ordering, bilingual labels, `AmSegmentedControl` auth switching
- * (automatically clearing stale credentials on mode change), IME progression, and global
- * submit/TOFU locking.
+ * (automatically clearing stale credentials on mode change), IME progression, and submit/TOFU locking.
+ */
+@Composable
+internal fun ServerAccountFormCard(
+    username: String,
+    onUsernameChange: (String) -> Unit,
+    authMode: AuthMode,
+    onAuthModeChange: (AuthMode) -> Unit,
+    secret: String,
+    onSecretChange: (String) -> Unit,
+    enabled: Boolean,
+    modifier: Modifier = Modifier,
+    title: String = stringResource(R.string.server_settings_remote),
+    keepCredentialHint: String? = null,
+    onAnyInputEdited: () -> Unit = {},
+    onImeDone: () -> Unit = {},
+) {
+    val colors = AmTheme.colors
+    val focusManager = LocalFocusManager.current
+    val passwordAuthLabel = stringResource(R.string.server_settings_auth_password)
+    val apiKeyAuthLabel = stringResource(R.string.server_settings_auth_key)
+    val authModeLabels = remember(passwordAuthLabel, apiKeyAuthLabel) {
+        persistentListOf(passwordAuthLabel, apiKeyAuthLabel)
+    }
+
+    ServerFormCard(modifier = modifier) {
+        Text(
+            text = title,
+            style = AmTheme.typography.headline,
+            color = colors.labelPrimary,
+        )
+
+        ServerFormTextField(
+            value = username,
+            onValueChange = {
+                onUsernameChange(it)
+                onAnyInputEdited()
+            },
+            label = stringResource(R.string.server_settings_username),
+            tag = ServerFormContract.TAG_USERNAME_INPUT,
+            enabled = enabled,
+            keyboardType = KeyboardType.Text,
+            imeAction = ImeAction.Next,
+        )
+
+        AmSegmentedControl(
+            options = authModeLabels,
+            selectedIndex = ServerFormContract.indexForAuthMode(authMode),
+            onSelectIndex = { index ->
+                val nextMode = ServerFormContract.authModeForIndex(index)
+                if (nextMode != authMode) {
+                    val clearedSecret = ServerFormContract.resolveSecretAfterAuthModeChange(
+                        currentMode = authMode,
+                        nextMode = nextMode,
+                        currentSecret = secret,
+                    )
+                    onAuthModeChange(nextMode)
+                    if (clearedSecret != secret) {
+                        onSecretChange(clearedSecret)
+                    }
+                    onAnyInputEdited()
+                }
+            },
+            enabled = enabled,
+            optionTestTag = ServerFormContract::authOptionTag,
+            modifier = Modifier.testTag(ServerFormContract.TAG_AUTH_SEGMENTED),
+        )
+
+        OutlinedTextField(
+            value = secret,
+            onValueChange = {
+                onSecretChange(it)
+                onAnyInputEdited()
+            },
+            enabled = enabled,
+            label = {
+                Text(
+                    stringResource(
+                        if (authMode == AuthMode.SUBSONIC_TOKEN_SALT) {
+                            R.string.server_settings_password
+                        } else {
+                            R.string.server_settings_auth_key
+                        },
+                    ),
+                )
+            },
+            supportingText = keepCredentialHint?.let { hint ->
+                { Text(hint, color = colors.labelSecondary) }
+            },
+            singleLine = true,
+            shape = AmShapes.SearchField,
+            keyboardOptions = KeyboardOptions(
+                keyboardType = KeyboardType.Password,
+                imeAction = ImeAction.Done,
+            ),
+            keyboardActions = KeyboardActions(
+                onDone = {
+                    focusManager.clearFocus()
+                    onImeDone()
+                },
+            ),
+            visualTransformation = PasswordVisualTransformation(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag(ServerFormContract.TAG_SECRET_INPUT)
+                .scrollIntoViewOnFocus(),
+        )
+    }
+}
+
+/**
+ * Legacy composite card retained for compatibility if referenced directly.
  */
 @Composable
 internal fun ServerConnectionFormCard(
@@ -355,6 +494,7 @@ internal fun ServerHttpToggleRow(
     onCheckedChange: (Boolean) -> Unit,
     enabled: Boolean,
     modifier: Modifier = Modifier,
+    tag: String = ServerFormContract.TAG_ALLOW_HTTP_TOGGLE,
 ) {
     val colors = AmTheme.colors
     Row(
@@ -368,7 +508,7 @@ internal fun ServerHttpToggleRow(
                 role = Role.Switch,
                 onValueChange = onCheckedChange,
             )
-            .testTag(ServerFormContract.TAG_ALLOW_HTTP_TOGGLE)
+            .testTag(tag)
             .padding(vertical = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -401,6 +541,7 @@ internal fun ServerHttpToggleRow(
 /**
  * Shared TOFU self-signed TLS certificate confirmation dialog using bilingual resources,
  * tabular monospace SHA-256 fingerprint display, and WCAG AA destructive/brandText accents.
+ * Supports both server-level and single-endpoint certificate confirmation.
  */
 @Composable
 internal fun ServerTofuConfirmDialog(
@@ -410,6 +551,11 @@ internal fun ServerTofuConfirmDialog(
 ) {
     if (pending == null) return
     val colors = AmTheme.colors
+    val bodyText = if (!pending.endpointLabel.isNullOrBlank()) {
+        stringResource(R.string.server_settings_tofu_endpoint_body, pending.endpointLabel)
+    } else {
+        stringResource(R.string.server_settings_tofu_body)
+    }
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = colors.surfaceCard,
@@ -424,7 +570,7 @@ internal fun ServerTofuConfirmDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(
-                    text = stringResource(R.string.server_settings_tofu_body),
+                    text = bodyText,
                     style = AmTheme.typography.subhead,
                 )
                 Text(

@@ -295,6 +295,27 @@ object DatabaseMigrations {
         }
     }
 
+    // v8 did not store root provenance. The first complete scans adopt rows using the manifest
+    // and playback paths. Keep existing catalog rows and references intact during migration.
+    val MIGRATION_8_9: Migration = object : Migration(8, 9) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL(
+                "CREATE TABLE IF NOT EXISTS `local_root_snapshots` (`serverId` TEXT NOT NULL, " +
+                    "`rootId` TEXT NOT NULL, `uri` TEXT NOT NULL, `pendingReconnect` INTEGER NOT NULL, " +
+                    "`lastScannedAtEpochMs` INTEGER, PRIMARY KEY(`serverId`, `rootId`))",
+            )
+            db.execSQL(
+                "CREATE TABLE IF NOT EXISTS `local_root_entries` (`serverId` TEXT NOT NULL, " +
+                    "`rootId` TEXT NOT NULL, `kind` TEXT NOT NULL, `scanId` TEXT NOT NULL, `itemId` TEXT NOT NULL, " +
+                    "`copyright` TEXT, PRIMARY KEY(`serverId`, `rootId`, `kind`, `scanId`))",
+            )
+            db.execSQL(
+                "CREATE INDEX IF NOT EXISTS `index_local_root_entries_serverId_kind_itemId` ON " +
+                    "`local_root_entries` (`serverId`, `kind`, `itemId`)",
+            )
+        }
+    }
+
     val ALL: Array<Migration> = arrayOf(
         MIGRATION_1_2,
         MIGRATION_2_3,
@@ -303,5 +324,6 @@ object DatabaseMigrations {
         MIGRATION_5_6,
         MIGRATION_6_7,
         MIGRATION_7_8,
+        MIGRATION_8_9,
     )
 }

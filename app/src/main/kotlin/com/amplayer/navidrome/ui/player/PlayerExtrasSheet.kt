@@ -34,6 +34,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import com.amplayer.navidrome.R
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -107,6 +109,7 @@ internal fun PlayerExtrasSheet(
     crossfadeDurationSec: Int = 0,
     onUpdateCrossfadeDurationSec: (Int) -> Unit = {},
     sleepTimerSource: SleepTimerSource? = null,
+    directBypass: Boolean = false,
 ) {
     val context = LocalContext.current
     val accentRed = AmTheme.colors.brandPrimary
@@ -233,6 +236,11 @@ internal fun PlayerExtrasSheet(
                 }
 
                 AmHairlineDivider(color = Color(0x22FFFFFF))
+
+                if (directBypass) {
+                    Text(stringResource(R.string.audio_direct_active), style = AmTheme.typography.body, color = Color.White)
+                    return@Column
+                }
 
                 // --- 2. Crossfade ---
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {

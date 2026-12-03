@@ -110,6 +110,7 @@ import com.amplayer.navidrome.core.model.LibraryAlbumSortOrder
 import com.amplayer.navidrome.core.model.Playlist
 import com.amplayer.navidrome.core.model.ServerConfig
 import com.amplayer.navidrome.core.model.ServerId
+import com.amplayer.navidrome.core.model.ServerRouteRuntimeState
 import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.subsonic.model.AlbumListType
 import com.amplayer.navidrome.data.LibraryCategoryKey
@@ -130,6 +131,8 @@ import com.amplayer.navidrome.ui.navigation.LocalAlbumZoomTopOcclusionPx
 import com.amplayer.navidrome.ui.navigation.LocalIsNavTransitioning
 import com.amplayer.navidrome.ui.playlists.LocalPlaylistActions
 import com.amplayer.navidrome.ui.playlists.storageLabel
+import com.amplayer.navidrome.ui.server.QuickSourceSwitcherOverlay
+import com.amplayer.navidrome.ui.server.SourceSwitcherTriggerPill
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.ImmutableSet
 import kotlinx.collections.immutable.persistentListOf
@@ -217,6 +220,10 @@ fun LibraryRootScreen(
     onOpenDownloads: (() -> Unit)? = null,
     listState: LazyListState = rememberLazyListState(),
     modifier: Modifier = Modifier,
+    servers: ImmutableList<ServerConfig> = persistentListOf(),
+    routeRuntimeStates: Map<ServerId, ServerRouteRuntimeState> = emptyMap(),
+    onSelectServer: (ServerId) -> Unit = {},
+    onAddLocalFolder: (String) -> Unit = {},
 ) {
     val colors = AmTheme.colors
     val bottomClearance = LocalAmBottomChromePadding.current
@@ -246,11 +253,20 @@ fun LibraryRootScreen(
         albumZoomController.isActive &&
         albumZoomController.phase == JellyZoomPhase.SETTLED
     val topBarBackdrop = rememberLiquidBackdrop()
+    val switcherBackdrop = rememberLiquidBackdrop()
+    var showSourceSwitcher by rememberSaveable { mutableStateOf(false) }
     var isTopBarGlassVisible by remember { mutableStateOf(false) }
     val pinnedTopBarSamplingEnabled = (collapseState.isPinned || isTopBarGlassVisible) &&
         !isNavTransitioning &&
         !isOccludedByAlbumZoom &&
         browseBackdropAllowed()
+    val switcherServers = remember(servers, activeServer) {
+        when {
+            servers.isNotEmpty() -> servers
+            activeServer != null -> persistentListOf(activeServer)
+            else -> persistentListOf()
+        }
+    }
 
     CompositionLocalProvider(
         LocalAlbumZoomTopOcclusionPx provides {
@@ -264,6 +280,11 @@ fun LibraryRootScreen(
             .background(colors.bgCanvas)
             .nestedScroll(collapseState.overscrollConnection),
     ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .liquidGlassSource(switcherBackdrop, enabled = showSourceSwitcher),
+        ) {
         LazyColumn(
             state = listState,
             modifier = Modifier
@@ -281,8 +302,16 @@ fun LibraryRootScreen(
                     trailingContent = {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
+                            if (activeServer != null) {
+                                SourceSwitcherTriggerPill(
+                                    activeServer = activeServer,
+                                    runtimeState = routeRuntimeStates[activeServer.id],
+                                    onClick = { showSourceSwitcher = true },
+                                    isCompact = true,
+                                )
+                            }
                             Text(
                                 text = if (editMode) "完成" else "编辑",
                                 style = AmTheme.typography.headline,
@@ -294,7 +323,7 @@ fun LibraryRootScreen(
                                         haptics.tick()
                                         editMode = !editMode
                                     }
-                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                                    .padding(horizontal = 8.dp, vertical = 6.dp),
                             )
                             if (activeServer != null && onOpenSettings != null) {
                                 UserAvatarButton(
@@ -367,7 +396,7 @@ fun LibraryRootScreen(
                                 overview.starred.artists.size +
                                 overview.starred.songs.size
                             ).toString()
-                        LibraryCategoryKey.MUSIC_FOLDERS -> if (activeServer?.isLocalFolder == true) {
+                        LibraryCategoryKey.MUSIC_FOLDERS -> if (activeServer.isLocalFolder) {
                             LocalFolderManifestCodec.decode(activeServer.primaryUrl).size.toString()
                         } else {
                             overview.musicFolders.size.toString()
@@ -497,6 +526,29 @@ fun LibraryRootScreen(
                     pinnedTopBarBottomPx.floatValue = coords.boundsInRoot().bottom
                 }
             },
+            actions = {
+                if (collapseState.isPinned && activeServer != null) {
+                    SourceSwitcherTriggerPill(
+                        activeServer = activeServer,
+                        runtimeState = routeRuntimeStates[activeServer.id],
+                        onClick = { showSourceSwitcher = true },
+                        isCompact = true,
+                    )
+                }
+            },
+        )
+        }
+
+        QuickSourceSwitcherOverlay(
+            visible = showSourceSwitcher,
+            servers = switcherServers,
+            activeServerId = activeServer?.id,
+            routeRuntimeStates = routeRuntimeStates,
+            backdrop = switcherBackdrop,
+            onSelectServer = onSelectServer,
+            onAddLocalFolder = onAddLocalFolder,
+            onManageSources = onOpenServers,
+            onDismiss = { showSourceSwitcher = false },
         )
     }
     }

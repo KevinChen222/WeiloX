@@ -36,6 +36,7 @@ object SubsonicClientFactory {
             certificateRegistry = certificateRegistry,
             endpointResolver = endpointResolver,
             httpExecutor = httpExecutor,
+            sharedOkHttpClient = okHttpClient,
         )
         val apiClient = DefaultSubsonicApiClient(
             serverRepository = serverRepository,

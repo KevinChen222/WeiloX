@@ -6,8 +6,13 @@ import com.amplayer.navidrome.core.lyrics.data.LyricsPreferences
 import com.amplayer.navidrome.core.lyrics.data.LyricsPreferencesRepository
 import com.amplayer.navidrome.core.model.AudioFormat
 import com.amplayer.navidrome.core.model.AuthMode
+import com.amplayer.navidrome.core.model.CacheRefreshPreset
+import com.amplayer.navidrome.core.model.EndpointNetworkScope
+import com.amplayer.navidrome.core.model.EndpointRouteMode
+import com.amplayer.navidrome.core.model.EndpointTlsMode
 import com.amplayer.navidrome.core.model.ReplayGainMode
 import com.amplayer.navidrome.core.model.ServerConfig
+import com.amplayer.navidrome.core.model.ServerEndpoint
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.TranscodeProfile
 import com.amplayer.navidrome.core.playback.OfflineDownloadQuality
@@ -19,6 +24,7 @@ import com.amplayer.navidrome.core.subsonic.ServerRepository
 import com.amplayer.navidrome.core.subsonic.normalizeAndValidateServerBackup
 import com.amplayer.navidrome.data.AppUiPreferencesRepository
 import com.amplayer.navidrome.ui.settings.formatBackupRestoreFailureMessage
+import com.amplayer.navidrome.ui.settings.formatV2DowngradeWarningMessage
 import java.io.File
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.toImmutableList
@@ -375,11 +381,118 @@ class BackupTransferTest {
         )
     }
 
+    @Test
+    fun v3SnapshotAndRestorePreservesStage1CachePoliciesMultiEndpointsAndV2DowngradeWarning() = withTempUiPrefs { uiPrefs ->
+        uiPrefs.setThemeModeName("OLED_BLACK")
+        uiPrefs.setOtherCacheLimitMb(768)
+        uiPrefs.setCacheRefreshPreset(CacheRefreshPreset.DATA_SAVER)
+
+        val pinLan = List(32) { "EF" }.joinToString(":")
+        val multiEndpointServer = ServerConfig(
+            id = ServerId("v3-home-nas"),
+            name = "Home NAS v3",
+            primaryUrl = "http://192.168.1.20:4533",
+            fallbackUrl = "https://nas.example.com",
+            fallbackUrls = listOf("https://nas.example.com"),
+            username = "alice",
+            isActive = true,
+            allowInsecureHttp = true,
+            endpoints = listOf(
+                ServerEndpoint(
+                    id = "ep-lan",
+                    label = "局域网直连",
+                    url = "http://192.168.1.20:4533",
+                    enabled = true,
+                    allowInsecureHttp = true,
+                    tlsMode = EndpointTlsMode.SYSTEM_DEFAULT,
+                    networkScope = EndpointNetworkScope.WIFI_OR_LAN,
+                ),
+                ServerEndpoint(
+                    id = "ep-wan",
+                    label = "公网反代",
+                    url = "https://nas.example.com",
+                    enabled = true,
+                    allowInsecureHttp = false,
+                    tlsMode = EndpointTlsMode.PINNED_SHA256,
+                    pinnedCertSha256 = pinLan,
+                    networkScope = EndpointNetworkScope.CELLULAR,
+                ),
+            ),
+            routeMode = EndpointRouteMode.LOCK_PINNED,
+            preferredEndpointId = "ep-wan",
+        )
+        val secret = "TOP_SECRET_V3_PASS"
+        val sourceServerRepo = IdempotentServerRepository(
+            initial = listOf(ServerBackupEntry(multiEndpointServer, secret)),
+        )
+        val sourceTransfer = BackupTransfer(
+            uiPrefs,
+            InMemoryPlaybackSettingsRepository(),
+            InMemoryLyricsPreferencesRepository(),
+            sourceServerRepo,
+        )
+
+        val exported = sourceTransfer.snapshot()
+        assertEquals(3, exported.schemaVersion)
+        assertEquals(768, exported.otherCacheLimitMb)
+        assertEquals("DATA_SAVER", exported.cacheRefreshPresetName)
+
+        // Downgrade assessment warns cleanly without leaking secret
+        val assessment = sourceTransfer.prepareV2Export()
+        assertTrue(assessment is V2ExportAssessment.RequiresDecision)
+        val decision = assessment as V2ExportAssessment.RequiresDecision
+        val warningText = formatV2DowngradeWarningMessage(decision.issues)
+        assertTrue(warningText.contains("Home NAS v3"))
+        assertFalse(warningText.contains(secret))
+
+        // Restore into a fresh destination store
+        runWithTempUiPrefs { targetUiPrefs ->
+            val targetServerRepo = IdempotentServerRepository()
+            val targetTransfer = BackupTransfer(
+                targetUiPrefs,
+                InMemoryPlaybackSettingsRepository(),
+                InMemoryLyricsPreferencesRepository(),
+                targetServerRepo,
+            )
+            val decoded = BackupManager.decode(BackupManager.encode(exported)).getOrThrow()
+            targetTransfer.restore(decoded)
+
+            val restoredUi = targetUiPrefs.preferences.first()
+            assertEquals("OLED_BLACK", restoredUi.themeModeName)
+            assertEquals(768, restoredUi.otherCacheLimitMb)
+            assertEquals(CacheRefreshPreset.DATA_SAVER, restoredUi.cacheRefreshPreset)
+
+            val restoredServer = targetServerRepo.activeServer.first()
+            assertEquals(ServerId("v3-home-nas"), restoredServer?.id)
+            assertEquals(EndpointRouteMode.LOCK_PINNED, restoredServer?.routeMode)
+            assertEquals("ep-wan", restoredServer?.preferredEndpointId)
+            assertEquals(multiEndpointServer.endpoints, restoredServer?.endpoints)
+
+            // Also verify legacy imageCacheLimitMb field migrates into otherCacheLimitMb
+            val legacyImageCacheJson = """
+                {
+                  "schemaVersion": 2,
+                  "exportedAtEpochMs": 1735000000000,
+                  "themeModeName": "LIGHT",
+                  "imageCacheLimitMb": 512,
+                  "servers": []
+                }
+            """.trimIndent()
+            val migratedPayload = BackupManager.decode(legacyImageCacheJson).getOrThrow()
+            targetTransfer.restore(migratedPayload)
+            assertEquals(512, targetUiPrefs.preferences.first().otherCacheLimitMb)
+        }
+    }
+
     private fun withTempUiPrefs(block: suspend (AppUiPreferencesRepository) -> Unit) = runBlocking {
+        runWithTempUiPrefs(block)
+    }
+
+    private suspend fun <T> runWithTempUiPrefs(block: suspend (AppUiPreferencesRepository) -> T): T {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         val tempFile = File.createTempFile("backup_transfer_test", ".preferences_pb")
         tempFile.delete()
-        try {
+        return try {
             val dataStore = PreferenceDataStoreFactory.create(
                 scope = scope,
                 produceFile = { tempFile },
