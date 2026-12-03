@@ -46,6 +46,8 @@ import com.amplayer.navidrome.core.designsystem.theme.tabularNumbers
 import com.amplayer.navidrome.debug.DebugEventRecorder
 import java.util.Locale
 
+internal const val COMPONENT_CONSISTENCY_SCENE_INDEX: Int = 6
+
 private val LabScenes = listOf(
     "1. 底栏液态滑块",
     "2. 封面共享形变",
@@ -53,6 +55,7 @@ private val LabScenes = listOf(
     "4. 长按毛玻璃菜单",
     "5. 弹性橡皮筋滑块",
     "6. 逐字歌词间奏",
+    "7. 组件一致性",
 )
 
 private val SpeedOptions = listOf(
@@ -65,7 +68,8 @@ private val SpeedOptions = listOf(
  * Debug-only interactive Motion Lab (debug source set only, 0 bytes in Release).
  *
  * Isolates all 6 core Apple Music motion physics scenes with live slow-motion scaling
- * (`0.25x / 0.5x / 1.0x`) and real-time Stiffness / Damping sliders driving [LocalAmMotionConfig].
+ * (`0.25x / 0.5x / 1.0x`) and real-time Stiffness / Damping sliders driving [LocalAmMotionConfig],
+ * plus Scene 7 ([ComponentConsistencyLabScene]) for side-by-side optical & layout verification.
  */
 @Composable
 internal fun MotionLabScreen(
@@ -174,95 +178,98 @@ internal fun MotionLabScreen(
             }
         }
 
-        // Slow-motion speed pills + Stiffness / Damping tuners
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp)
-                .clip(AmShapes.ContextMenu)
-                .background(Color(0xFF18181E), AmShapes.ContextMenu)
-                .border(0.5.dp, Color(0x28FFFFFF), AmShapes.ContextMenu)
-                .padding(horizontal = 14.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
+        // Slow-motion speed pills + Stiffness / Damping tuners (collapsed on Scene 7 for clean viewport)
+        if (selectedScene != COMPONENT_CONSISTENCY_SCENE_INDEX) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("motion_lab_physics_tuner")
+                    .padding(horizontal = 16.dp)
+                    .clip(AmShapes.ContextMenu)
+                    .background(Color(0xFF18181E), AmShapes.ContextMenu)
+                    .border(0.5.dp, Color(0x28FFFFFF), AmShapes.ContextMenu)
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Text(
-                    text = "慢放倍率",
-                    style = AmTheme.typography.caption1,
-                    color = Color(0xCCFFFFFF),
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    SpeedOptions.forEach { (factor, label) ->
-                        val selected = config.slowMotionFactor == factor
-                        val tag = "motion_lab_speed_${(factor * 100).toInt()}"
-                        Text(
-                            text = label,
-                            style = AmTheme.typography.caption1.tabularNumbers.copy(fontWeight = FontWeight.SemiBold),
-                            color = if (selected) Color.Black else Color.White,
-                            modifier = Modifier
-                                .testTag(tag)
-                                .clip(AmShapes.Pill)
-                                .background(
-                                    if (selected) Color.White else Color(0x22FFFFFF),
-                                    AmShapes.Pill,
-                                )
-                                .clickable {
-                                    config = config.copy(slowMotionFactor = factor)
-                                    DebugEventRecorder.log("MOTION_LAB", "SlowMotion -> $label")
-                                }
-                                .padding(horizontal = 10.dp, vertical = 4.dp),
-                        )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "慢放倍率",
+                        style = AmTheme.typography.caption1,
+                        color = Color(0xCCFFFFFF),
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        SpeedOptions.forEach { (factor, label) ->
+                            val selected = config.slowMotionFactor == factor
+                            val tag = "motion_lab_speed_${(factor * 100).toInt()}"
+                            Text(
+                                text = label,
+                                style = AmTheme.typography.caption1.tabularNumbers.copy(fontWeight = FontWeight.SemiBold),
+                                color = if (selected) Color.Black else Color.White,
+                                modifier = Modifier
+                                    .testTag(tag)
+                                    .clip(AmShapes.Pill)
+                                    .background(
+                                        if (selected) Color.White else Color(0x22FFFFFF),
+                                        AmShapes.Pill,
+                                    )
+                                    .clickable {
+                                        config = config.copy(slowMotionFactor = factor)
+                                        DebugEventRecorder.log("MOTION_LAB", "SlowMotion -> $label")
+                                    }
+                                    .padding(horizontal = 10.dp, vertical = 4.dp),
+                            )
+                        }
                     }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Text(
+                        text = String.format(Locale.US, "K=%3.0f", activeStiffness),
+                        style = AmTheme.typography.caption1.tabularNumbers,
+                        color = Color(0xFFFB5C74),
+                    )
+                    Slider(
+                        value = activeStiffness.coerceIn(60f, 600f),
+                        onValueChange = { updateScenePhysics(stiffness = it) },
+                        valueRange = 60f..600f,
+                        colors = SliderDefaults.colors(
+                            thumbColor = Color(0xFFFA233B),
+                            activeTrackColor = Color(0xFFFA233B),
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(26.dp),
+                    )
+                    Text(
+                        text = String.format(Locale.US, "ζ=%.2f", activeDamping),
+                        style = AmTheme.typography.caption1.tabularNumbers,
+                        color = Color(0xFF64D2FF),
+                    )
+                    Slider(
+                        value = activeDamping.coerceIn(0.45f, 1.20f),
+                        onValueChange = { updateScenePhysics(damping = it) },
+                        valueRange = 0.45f..1.20f,
+                        colors = SliderDefaults.colors(
+                            thumbColor = Color(0xFF64D2FF),
+                            activeTrackColor = Color(0xFF64D2FF),
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(26.dp),
+                    )
                 }
             }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Text(
-                    text = String.format(Locale.US, "K=%3.0f", activeStiffness),
-                    style = AmTheme.typography.caption1.tabularNumbers,
-                    color = Color(0xFFFB5C74),
-                )
-                Slider(
-                    value = activeStiffness.coerceIn(60f, 600f),
-                    onValueChange = { updateScenePhysics(stiffness = it) },
-                    valueRange = 60f..600f,
-                    colors = SliderDefaults.colors(
-                        thumbColor = Color(0xFFFA233B),
-                        activeTrackColor = Color(0xFFFA233B),
-                    ),
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(26.dp),
-                )
-                Text(
-                    text = String.format(Locale.US, "ζ=%.2f", activeDamping),
-                    style = AmTheme.typography.caption1.tabularNumbers,
-                    color = Color(0xFF64D2FF),
-                )
-                Slider(
-                    value = activeDamping.coerceIn(0.45f, 1.20f),
-                    onValueChange = { updateScenePhysics(damping = it) },
-                    valueRange = 0.45f..1.20f,
-                    colors = SliderDefaults.colors(
-                        thumbColor = Color(0xFF64D2FF),
-                        activeTrackColor = Color(0xFF64D2FF),
-                    ),
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(26.dp),
-                )
-            }
+            Spacer(modifier = Modifier.height(10.dp))
         }
-
-        Spacer(modifier = Modifier.height(10.dp))
 
         // Scene selector pills
         Row(

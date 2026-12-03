@@ -1,6 +1,7 @@
 package com.amplayer.navidrome.debug.motionlab
 
 import androidx.compose.animation.core.Animatable
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -32,10 +33,16 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -80,6 +87,8 @@ internal fun MotionLabSceneStage(sceneIndex: Int) {
         2 -> ParallaxNavLabScene()
         3 -> ContextMenuLabScene()
         4 -> ElasticSliderLabScene()
+        5 -> LiveLyricsLabScene()
+        6 -> ComponentConsistencyLabScene()
         else -> LiveLyricsLabScene()
     }
 }
@@ -325,17 +334,18 @@ private fun ContextMenuLabScene() {
                     }
                 }
 
-                // Anchored top-right ••• trigger mirroring Album Detail
-                Text(
-                    text = "•••",
-                    color = Color.White,
-                    fontWeight = FontWeight.Bold,
+                // Anchored top-right more trigger mirroring Album Detail
+                Box(
                     modifier = Modifier
                         .align(Alignment.TopEnd)
                         .padding(top = 56.dp, end = 18.dp)
                         .onGloballyPositioned { anchorBounds = it.boundsInRoot() }
                         .clip(AmShapes.Pill)
                         .background(Color(0x33FFFFFF), AmShapes.Pill)
+                        .semantics {
+                            role = Role.Button
+                            contentDescription = "更多"
+                        }
                         .clickable {
                             menuState.show(
                                 header = AmContextMenuHeader(title = "Echoes of Glass", subtitle = "Aurora & Noctis"),
@@ -355,7 +365,15 @@ private fun ContextMenuLabScene() {
                             )
                         }
                         .padding(horizontal = 14.dp, vertical = 8.dp),
-                )
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Image(
+                        painter = rememberVectorPainter(AmIcons.MoreHorizontal),
+                        contentDescription = null,
+                        colorFilter = ColorFilter.tint(Color.White),
+                        modifier = Modifier.size(19.dp),
+                    )
+                }
 
                 Text(
                     text = "点击弹出 iOS 26 毛玻璃菜单",

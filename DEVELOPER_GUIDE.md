@@ -9,7 +9,7 @@
 > - 若仓库根目录存在本地未入库的 `DEVELOPER_GUIDE.local.md`（受 `.gitignore` 忽略），本机开发与 AI 协作时请**一并读取并遵守**其中的本机交付、设备调试与子代理协作约定；切勿将本机路径、端口、密钥或私有工作流写回本公开文档。
 > - **文档保鲜与防截断纪律（硬性）**：**每次功能/架构/配置更新都必须同步更新本文档**；更新时必须顺手排查并**删去已过时、被替代或重复的旧条目**，用现行架构与结论替换历史过程，控制全文精炼紧凑（目标保持在 **300 行以内**），避免文档无限膨胀导致后续会话读取截断。
 
-1. **当前版本与自动递增**：当前版本 **`1.30`**（`versionCode = 31`，`app/build.gradle.kts`）。每次代码/功能/动效更新交付时，自动递增 `versionName` **`+0.01`**（固定两位小数 `X.YY`）并同步 `versionCode` **`+1`**，且必须同步更新并精简本文档。
+1. **当前版本与自动递增**：当前版本 **`1.31`**（`versionCode = 32`，`app/build.gradle.kts`）。每次代码/功能/动效更新交付时，自动递增 `versionName` **`+0.01`**（固定两位小数 `X.YY`）并同步 `versionCode` **`+1`**，且必须同步更新并精简本文档。
 2. **标准构建与发布顺序**：
    - ① 本地运行全模块/相关模块 JVM 单测，编译 `arm64-v8a` Debug + Release APK（含 `:app:lintVitalRelease`）；本地存在未入库的 `keystore.properties`（或对应 `SIGNING_KEYSTORE_*` 环境变量）时，`:app:assembleRelease` 自动使用正式发布 Keystore（v2+v3）签名，与 GitHub Release 保持同签；未配置时回退 `debug` 签名，CI 侧由仓库 `SIGNING_KEYSTORE_*` Secrets 重签；
    - ② 同步更新 `DEVELOPER_GUIDE.md`（删除过期旧述，已实现功能直接融入主体架构章节），提交时在 commit 信息中简要说明本次更新内容，并推送至 `origin/main`（https://github.com/KevinChen222/WeiloX）；
@@ -173,7 +173,7 @@ flowchart TD
   - `DetailCornerGlassControls.kt`（专辑与艺人页统一全透明液态玻璃角标控件：`44dp` `<` 圆钮 + `104×44dp` 双动作胶囊，转场零白闪）、`AlbumDetailScreen.kt` & `AlbumQualityBadgeProbe.kt`（纯色沉浸底 + 状态栏极性适配 + 音质探测提升至 `AlbumDetailRouteHost` + `AlbumMetadataFormatter` 双曲风/音质/Dolby Atmos 徽标 + 底部曲目统计下方专辑版权声明 `album_detail_copyright`）、`ArtistDetailScreen.kt`（1:1 顶满 Hero、更多菜单支持相册自定义/恢复艺人图 + 2 列按发行年专辑网格）、`PlaylistDetailScreen.kt` & `ui/common/CustomArtworkComponents.kt`（自建/可编辑歌单支持相册上传自定义封面与恢复默认；曲目行拆分为左区点按 + 右侧 `48dp` `AmTrackMoreButton` 与 `SemiBold` 播放态字重）、`ServerConnectionFormSection.kt` + `OnboardingServerScreen.kt` + `ServerManagementSheet.kt` + `AddServerScreen.kt`（欢迎页与设置编辑页共用双语 `ServerConnectionFormCard`/`ServerTofuConfirmDialog`/`ServerHttpToggleRow`/`ServerFormError`，支持 v2 备份导入、有序多备用地址与 TOFU 钉扎；全站危险删除/退出统一收口单步 `ServerConfirmationHost` + `ConfirmationActionGuard` 防重）。
   - `SettingsCenterSheet.kt` & `ui/settings/`（外观、双图标切换 `LauncherIconSwitcher`、`CustomAvatarSettingsSection`、`CustomFontSettingsSection`、音质/播放效果、双配额存储、备份恢复、ColorOS 保活）、`ui/downloads/DownloadsScreen.kt`（整行 `Role.Switch` 与清空全部单步 `ServerConfirmationHost` 确认）与 `ui/local/`（`LocalFolderItemRow` `48dp` 危险移除热区、确认后才启动等待态与带目录名 `Switch` 描述）、`AppleMusicContextMenus.kt`（全站 8 处专辑菜单均接 `onPlayLater`，无能力时不展示菜单项且零静默回退）、`ui/common/AmTrackMoreButton.kt`（统一 `48dp`/`19dp` `AmIcons.MoreHorizontal` 曲目更多按钮）、`common/ShareMediaHelper.kt`、`OpenSourceLicensesScreen.kt`。
 - **播放页 (`ui/player/`)**：`PlayerSheetScaffold.kt`、`NowPlayingFullScreen.kt`、`NowPlayingDetailPanelHost.kt`（宽/窄屏共用队列/歌词面板过渡宿主，统一挂载阈值与逐帧 `graphicsLayer`）& `NowPlayingGoToSheet.kt`（原比例封面、固定底距 `44dp`、歌词面板可见性联动 `LyricsViewModel` 按需拉取、3 纯图标底栏与歌名/歌手 `liquidMenuTrigger` 直滑前往）、`NowPlayingControlsView.kt` & `AudioQualityDialog.kt`（纯音频流码率、ALAC 同级 FLAC、无边框 Dolby Atmos 徽标）、`NowPlayingCompactHeader.kt`、`NowPlayingQueueView.kt` + `NowPlayingQueueSwipe.kt`（左滑无边框垃圾桶删除、拖拽排序与歌词↔队列零重组切换）、`NowPlayingIcons.kt`、`PlayerMediaInfo*.kt` & `PlayerSourceProbeViewModel.kt`（弹窗按需 M4A/ISO 探测 + 64 条 LRU）、`PlayerExtrasSheet.kt`。
-- **生态与隔离**：`widget/AmGlanceWidget.kt`、`shortcuts/AmAppShortcuts.kt`、`backup/BackupManager.kt`（v2 备份支持有序 `fallbackUrls` 双向读写并向后兼容单 `fallbackUrl`）& `BackupTransfer.kt`、`app/src/debug/.../debug/`（`DebugPerfHudOverlay`、`MotionLab*`）与 `app/src/release/.../debug/` 空桩、`app/src/main/baseline-prof.txt`。
+- **生态与隔离**：`widget/AmGlanceWidget.kt`、`shortcuts/AmAppShortcuts.kt`、`backup/BackupManager.kt`（v2 备份支持有序 `fallbackUrls` 双向读写并向后兼容单 `fallbackUrl`）& `BackupTransfer.kt`、`app/src/debug/.../debug/`（`DebugPerfHudOverlay`、`MotionLab*` 含第 7 场景 `ComponentConsistencyLabScene`）与 `app/src/release/.../debug/` 空桩、`app/src/main/baseline-prof.txt`。
 
 ### 3.13 `:benchmark`
 - `BenchmarkMockSubsonicServer.kt`（回环本地 WAV/歌词/队列夹具）、`BenchmarkJourneys.kt`（`benchmarkRelease` 严格 4 终态播放页测量旅程：展开→歌词→队列→收起，以及 Profile 非严格路径）、`BenchmarkJourneyContractTest.kt`（空数据必报缺失步骤契约测试）、`BaselineProfileGenerator.kt`、`StartupAndMotionBenchmark.kt`。
@@ -220,7 +220,7 @@ flowchart LR
 | `LyricsSpringPlacement` | `0.90/165` + `+50ms`/行（上限 400ms） | 逐行歌词渐近弹簧与波浪级联 |
 | **慢放公式 (`JellyTimeScale`)** | $k' = \max(k \cdot f^2,\ 0.5)$，阻尼比 $\zeta$ 恒定 | Motion Lab `0.25x / 0.5x / 1.0x` 保形慢放 |
 
-- **Motion Lab**：安装 Debug APK 后点击顶部性能 HUD 的 **`LAB`** 进入 6 个隔离动效场景实时调参；Release 源集提供空桩，R8 Full Mode 0 字节残留。
+- **Motion Lab**：安装 Debug APK 后点击顶部性能 HUD 的 **`LAB`** 进入 7 个隔离场景（1–6 动效实时调参 + 第 7 场景「组件一致性对照页」，内置纯 `Canvas` 校准底图、4 组正式组件并排对照及浅/深、实时/静态回退、`1.0x/1.5x` 字体、仅无遮挡底图 4 组开关，并自动折叠 K/ζ 条）；Release 源集提供空桩，R8 Full Mode 0 字节残留。
 - **Android 15/16 & ColorOS 适配**：`HighRefreshRate.kt` 前台锁最高刷新率、`onStop()` 释放刷新率并清空图片内存缓存；`PromotedOngoingCompat` 适配 Android 16 与 ColorOS 媒体胶囊；`StatusBarLyricsBridge` 默认关闭（0 IPC）；`ColorOsKeepAliveHelper` 跳转电池白名单。
 
 ### 5.2 120Hz 零掉帧与低发热红线（不可违背）
