@@ -872,6 +872,34 @@ class SubsonicLyricsApiTest {
         assertTrue(errAuth is SubsonicApiException && errAuth.code == SubsonicApiException.ERROR_WRONG_CREDENTIALS)
         assertEquals(baselineRequests + 7, server.requestCount)
         server.takeRequest()
+
+        // 7. HTTP 429 (without Retry-After) returning Subsonic JSON error code=0 -> 1 request (no fallback retry)
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(429)
+                .setBody("""{"subsonic-response":{"status":"failed","version":"1.16.1","error":{"code":0,"message":"Too many requests"}}}"""),
+        )
+        val err429Json = runCatching { apiClient.getLyricsBySongId(saved.id, songId = "song-429-json") }.exceptionOrNull()
+        assertTrue(err429Json is SubsonicApiException && err429Json.httpStatusCode == 429 && err429Json.code == 0)
+        assertEquals(baselineRequests + 8, server.requestCount)
+        server.takeRequest()
+
+        // 8. HTTP 501 returning Subsonic JSON error code=0 -> retries once without enhanced (2 requests)
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(501)
+                .setBody("""{"subsonic-response":{"status":"failed","version":"1.16.1","error":{"code":0,"message":"Enhanced lyrics not implemented"}}}"""),
+        )
+        server.enqueue(
+            MockResponse().setBody(
+                """{"subsonic-response":{"status":"ok","version":"1.16.1","lyricsList":{"structuredLyrics":[{"synced":true,"line":[{"start":1500,"value":"Recovered after 501 JSON"}]}]}}}""",
+            ),
+        )
+        val recovered501 = apiClient.getLyricsBySongId(saved.id, songId = "song-501-json")
+        assertEquals("Recovered after 501 JSON", recovered501.single().lines.single().value)
+        assertEquals(baselineRequests + 10, server.requestCount)
+        assertTrue(server.takeRequest().body.readUtf8().contains("enhanced=true"))
+        assertFalse(server.takeRequest().body.readUtf8().contains("enhanced=true"))
     }
 
     private suspend fun registerServer(

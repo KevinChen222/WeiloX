@@ -569,7 +569,10 @@ internal class DefaultSubsonicApiClient(
         is SubsonicApiException -> error.retryAfterMs == null &&
             !error.isAuthenticationError &&
             !error.isAuthorizationError &&
-            (error.httpStatusCode == null || error.httpStatusCode in 400..499) &&
+            (error.httpStatusCode == null ||
+                error.httpStatusCode == 400 ||
+                error.httpStatusCode == 422 ||
+                error.httpStatusCode == 501) &&
             (error.code == SubsonicApiException.ERROR_GENERIC ||
                 error.code == SubsonicApiException.ERROR_MISSING_PARAMETER ||
                 error.code == SubsonicApiException.ERROR_INCOMPATIBLE_CLIENT_PROTOCOL ||
