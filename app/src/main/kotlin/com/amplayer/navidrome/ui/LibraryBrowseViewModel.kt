@@ -76,6 +76,13 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
+enum class AlbumQuickPlayMode {
+    PLAY_NOW,
+    SHUFFLE,
+    PLAY_NEXT,
+    PLAY_LATER,
+}
+
 @Immutable
 data class LibraryOverviewState(
     val artists: ImmutableList<Artist> = persistentListOf(),
@@ -746,7 +753,10 @@ class LibraryBrowseViewModel internal constructor(
         )
     }
 
-    fun playAlbumByFetch(album: Album, shuffle: Boolean = false, playNextOnly: Boolean = false) {
+    fun playAlbumByFetch(
+        album: Album,
+        mode: AlbumQuickPlayMode = AlbumQuickPlayMode.PLAY_NOW,
+    ) {
         val epoch = sessionCoordinator.currentEpoch()
         scope.launch {
             val refreshed = libraryRepository.refreshAlbumDetail(album.serverId, album.id).getOrNull()
@@ -762,15 +772,21 @@ class LibraryBrowseViewModel internal constructor(
                 cached = cached,
             )
             if (resolution.songs.isNotEmpty()) {
-                if (playNextOnly) {
-                    playbackController.playNext(resolution.songs)
-                } else {
-                    playbackController.playAlbum(
+                when (mode) {
+                    AlbumQuickPlayMode.PLAY_NOW -> playbackController.playAlbum(
                         album = album,
                         songs = resolution.songs,
                         startIndex = 0,
-                        shuffle = shuffle,
+                        shuffle = false,
                     )
+                    AlbumQuickPlayMode.SHUFFLE -> playbackController.playAlbum(
+                        album = album,
+                        songs = resolution.songs,
+                        startIndex = 0,
+                        shuffle = true,
+                    )
+                    AlbumQuickPlayMode.PLAY_NEXT -> playbackController.playNext(resolution.songs)
+                    AlbumQuickPlayMode.PLAY_LATER -> playbackController.playLater(resolution.songs)
                 }
             }
             resolution.notice?.let { _albumPlaybackNotices.trySend(it) }

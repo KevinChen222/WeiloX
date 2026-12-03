@@ -117,6 +117,7 @@ import com.amplayer.navidrome.core.model.AudioQualityBadge
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.subsonic.model.AlbumWithSongs
+import com.amplayer.navidrome.ui.common.AmTrackMoreButton
 import com.amplayer.navidrome.ui.common.ShareMediaHelper
 import com.amplayer.navidrome.ui.navigation.AlbumZoomController
 import com.amplayer.navidrome.ui.navigation.BindDockScrollMinimization
@@ -1139,8 +1140,6 @@ fun AlbumDetailScreen(
                             context = context,
                             isDownloaded = allDownloaded,
                             accentColor = colors.brandPrimary,
-                            onPlayNow = { if (songs.isNotEmpty()) onPlayAlbum(album, songs, 0, false) },
-                            onShuffle = { if (songs.isNotEmpty()) onPlayAlbum(album, songs, 0, true) },
                             onPlayNext = {
                                 if (songs.isNotEmpty()) {
                                     if (onPlayAlbumNext != null) {
@@ -1405,8 +1404,7 @@ private fun ImmersiveAlbumTrackRow(
                     indication = rowIndication,
                     onClick = onPlay,
                     onLongClick = { onOpenContextMenu(boundsHolder.centerYFraction, boundsHolder.boundsInRoot, null) },
-                )
-                .padding(end = 6.dp),
+                ),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             // Left outer gutter (0..20dp) reserved for the 6dp starred indicator dot (centered at x=10dp)
@@ -1465,35 +1463,15 @@ private fun ImmersiveAlbumTrackRow(
             )
         }
 
-        Box(
-            modifier = Modifier
-                .padding(end = ALBUM_TRACK_MORE_END_PADDING)
-                .size(36.dp)
-                .testTag(trackMenuAnchorId)
-                .semantics {
-                    role = Role.Button
-                    contentDescription = "曲目菜单"
-                }
-                .liquidMenuTrigger(
-                    isInScrollableContainer = true,
-                    bloomShape = CircleShape,
-                    bloomLiftScale = 1.15f,
-                    anchorId = trackMenuAnchorId,
-                    onOpen = { bounds ->
-                        val rootHeight = view.height.coerceAtLeast(1).toFloat()
-                        val anchorY = (bounds.center.y / rootHeight).coerceIn(0.05f, 0.95f)
-                        onOpenContextMenu(anchorY, bounds, trackMenuAnchorId)
-                    },
-                ),
-            contentAlignment = Alignment.Center,
-        ) {
-            Image(
-                painter = rememberVectorPainter(AlbumDetailIcons.MoreHorizontal),
-                contentDescription = null,
-                colorFilter = ColorFilter.tint(moreIconColor),
-                modifier = Modifier.size(19.dp),
-            )
-        }
+        AmTrackMoreButton(
+            tint = moreIconColor,
+            anchorId = trackMenuAnchorId,
+            testTag = trackMenuAnchorId,
+            onOpenMenu = { anchorY, bounds ->
+                onOpenContextMenu(anchorY, bounds, trackMenuAnchorId)
+            },
+            modifier = Modifier.padding(end = ALBUM_TRACK_MORE_END_PADDING),
+        )
     }
 }
 
@@ -1543,16 +1521,6 @@ private object AlbumDetailIcons {
                 verticalLineTo(11.6f)
                 arcTo(3.0f, 3.0f, 0f, false, false, 16.4f, 8.6f)
                 horizontalLineTo(15.4f)
-            }
-        }.build()
-    }
-
-    val MoreHorizontal: ImageVector by lazy {
-        iconBuilder("AlbumMoreHorizontal").apply {
-            path(fill = SolidColor(Color.Black)) {
-                addCircle(cx = 4.6f, cy = 12.0f, radius = 2.2f)
-                addCircle(cx = 12.0f, cy = 12.0f, radius = 2.2f)
-                addCircle(cx = 19.4f, cy = 12.0f, radius = 2.2f)
             }
         }.build()
     }
@@ -1625,13 +1593,6 @@ private object AlbumDetailIcons {
         viewportHeight = VIEWPORT,
     )
 
-    private fun PathBuilder.addCircle(cx: Float, cy: Float, radius: Float) {
-        moveTo(cx - radius, cy)
-        arcTo(radius, radius, 0f, true, true, cx + radius, cy)
-        arcTo(radius, radius, 0f, true, true, cx - radius, cy)
-        close()
-    }
-
     private fun PathBuilder.addSolidRightArrowhead(
         baseX: Float,
         tipX: Float,
@@ -1700,7 +1661,7 @@ private val ALBUM_TRACK_NUMBER_TITLE_GAP = 10.dp
 private val ALBUM_TRACK_DIVIDER_START_INDENT =
     ALBUM_CONTENT_HORIZONTAL_PADDING + ALBUM_TRACK_NUMBER_SLOT_WIDTH + ALBUM_TRACK_NUMBER_TITLE_GAP
 private val ALBUM_TRACK_ROW_HEIGHT = 52.dp
-private val ALBUM_TRACK_MORE_END_PADDING = 16.dp
+private val ALBUM_TRACK_MORE_END_PADDING = 10.dp
 private val ALBUM_HERO_TOP_OFFSET =
     DetailCornerChromeMetrics.TopOffset + DetailCornerChromeMetrics.ControlHeight + 24.dp
 private val ALBUM_ACTION_BUTTON_HEIGHT = 48.dp

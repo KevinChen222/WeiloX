@@ -135,7 +135,7 @@ fun ArtistDetailScreen(
     onBack: () -> Unit,
     onOpenAlbum: (Album) -> Unit,
     onOpenAlbumWithAnchor: ((Album, AlbumZoomAnchor) -> Unit)? = null,
-    onPlayAlbumQuick: (Album, Boolean, Boolean) -> Unit,
+    onPlayAlbumQuick: (Album, AlbumQuickPlayMode) -> Unit,
     onGoToArtists: (ServerId, ImmutableList<ArtistRef>) -> Unit,
     onToggleFavoriteArtist: ((Artist) -> Unit)? = null,
     onScrollMinimizedChanged: (Boolean) -> Unit = {},
@@ -426,7 +426,7 @@ fun ArtistDetailScreen(
                                 enabled = sortedAlbums.isNotEmpty(),
                                 accentColor = colors.brandPrimary,
                                 onClick = {
-                                    sortedAlbums.firstOrNull()?.let { onPlayAlbumQuick(it, false, false) }
+                                    sortedAlbums.firstOrNull()?.let { onPlayAlbumQuick(it, AlbumQuickPlayMode.PLAY_NOW) }
                                 },
                             )
                         }
@@ -534,9 +534,8 @@ fun ArtistDetailScreen(
                                                         isDarkSurface = colors.isDark,
                                                         ambientPalette = null,
                                                         backdrop = appMenuBackdrop,
-                                                        onPlayNow = { onPlayAlbumQuick(it, false, false) },
-                                                        onShuffle = { onPlayAlbumQuick(it, true, false) },
-                                                        onPlayNext = { onPlayAlbumQuick(it, false, true) },
+                                                        onPlayNext = { onPlayAlbumQuick(it, AlbumQuickPlayMode.PLAY_NEXT) },
+                                                        onPlayLater = { onPlayAlbumQuick(it, AlbumQuickPlayMode.PLAY_LATER) },
                                                         onOpenDetail = openAlbumTile,
                                                         onAddToPlaylist = playlistActions::addAlbum,
                                                         onGoToArtists = onGoToArtists,
@@ -655,9 +654,9 @@ fun ArtistDetailScreen(
                     onAction = { action ->
                         when (action.id) {
                             ARTIST_MENU_ACTION_PLAY ->
-                                sortedAlbums.firstOrNull()?.let { onPlayAlbumQuick(it, false, false) }
+                                sortedAlbums.firstOrNull()?.let { onPlayAlbumQuick(it, AlbumQuickPlayMode.PLAY_NOW) }
                             ARTIST_MENU_ACTION_SHUFFLE ->
-                                sortedAlbums.firstOrNull()?.let { onPlayAlbumQuick(it, true, false) }
+                                sortedAlbums.firstOrNull()?.let { onPlayAlbumQuick(it, AlbumQuickPlayMode.SHUFFLE) }
                             ARTIST_MENU_ACTION_FAVORITE ->
                                 artist?.let { onToggleFavoriteArtist?.invoke(it) }
                             ARTIST_MENU_ACTION_CUSTOM_PHOTO ->

@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.AlertDialog
@@ -38,6 +39,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -395,7 +398,7 @@ fun LocalFolderItemRow(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .padding(vertical = 10.dp),
+            .padding(top = 10.dp, bottom = 4.dp),
         horizontalArrangement = Arrangement.spacedBy(10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -435,15 +438,24 @@ fun LocalFolderItemRow(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            Text(
-                text = "移除此目录",
-                style = AmTheme.typography.caption1.copy(fontWeight = FontWeight.Medium),
-                color = if (actionsEnabled) colors.brandPrimary.copy(alpha = 0.85f) else colors.labelTertiary,
+            Box(
                 modifier = Modifier
+                    .heightIn(min = 48.dp)
                     .clip(ContinuousRoundedRectangle(6.dp))
-                    .clickable(enabled = actionsEnabled, onClick = onRemove)
-                    .padding(vertical = 2.dp),
-            )
+                    .clickable(
+                        enabled = actionsEnabled,
+                        role = Role.Button,
+                        onClick = onRemove,
+                    )
+                    .padding(end = 8.dp),
+                contentAlignment = Alignment.CenterStart,
+            ) {
+                Text(
+                    text = "移除此目录",
+                    style = AmTheme.typography.caption1.copy(fontWeight = FontWeight.Medium),
+                    color = if (actionsEnabled) colors.brandPrimary.copy(alpha = 0.85f) else colors.labelTertiary,
+                )
+            }
         }
 
         Switch(
@@ -454,6 +466,9 @@ fun LocalFolderItemRow(
                 checkedThumbColor = Color.White,
                 checkedTrackColor = colors.brandPrimary,
             ),
+            modifier = Modifier.semantics {
+                contentDescription = "启用或停用目录 ${folder.displayName}"
+            },
         )
     }
 }

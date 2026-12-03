@@ -41,6 +41,9 @@ import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.disabled
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.lerp
 import com.amplayer.navidrome.core.jelly.JellyTimeScale
@@ -255,6 +258,90 @@ internal object LiquidMenuTriggerGesturePolicy {
             TriggerGestureDecision.DRAG_OPEN
         } else {
             TriggerGestureDecision.KEEP_HOLDING
+        }
+    }
+}
+
+/**
+ * Outcome of invoking quick-tap activation on a [Modifier.liquidMenuTrigger] (shared by touch
+ * [TriggerGestureDecision.QUICK_TAP_OPEN] and TalkBack / accessibility `SemanticsActions.OnClick`).
+ */
+internal enum class TriggerQuickTapActivationOutcome {
+    /** Trigger is currently disabled — no menu opened or dismissed. */
+    DISABLED,
+
+    /** Trigger opened the menu once and recorded its anchor / bloom handoff. */
+    OPENED,
+
+    /** Trigger owned the already-open menu and dismissed it instead of reopening. */
+    DISMISSED_OPEN_MENU,
+
+    /** Trigger was just dismissed within the reopen-suppression window — activation ignored. */
+    SUPPRESSED_REOPEN,
+}
+
+/**
+ * Single activation entry point shared by touch [TriggerGestureDecision.QUICK_TAP_OPEN] and
+ * accessibility `SemanticsActions.OnClick` so both paths obey identical enablement, anchor
+ * bounds, reopen suppression, tap-to-dismiss, and trigger-handoff rules without double-firing.
+ */
+internal fun performQuickTapActivation(
+    enabled: Boolean,
+    session: LiquidMenuDragSession?,
+    triggerToken: Any,
+    anchorId: String?,
+    resolveAnchorBounds: () -> Rect,
+    resolveButtonBounds: () -> Rect,
+    onFreezeBloomForOpen: (isHiddenProvider: () -> Boolean) -> Unit,
+    onOpen: (Rect) -> Unit,
+): TriggerQuickTapActivationOutcome {
+    if (!enabled) return TriggerQuickTapActivationOutcome.DISABLED
+
+    val anchorBounds = resolveAnchorBounds()
+    val triggerDownAction = LiquidMenuTapPolicy.evaluateTriggerDown(
+        isAnchorCurrentlyOpen = session?.isAnchorCurrentlyOpen(
+            anchorId = anchorId,
+            triggerToken = triggerToken,
+            triggerBoundsInRoot = anchorBounds,
+        ) == true,
+        isReopenSuppressed = session?.isReopenSuppressed(
+            anchorId = anchorId,
+            triggerToken = triggerToken,
+            triggerBoundsInRoot = anchorBounds,
+        ) == true,
+    )
+
+    return when (triggerDownAction) {
+        TriggerDownAction.DISMISS_OPEN_MENU -> {
+            session?.dismissActiveMenu(
+                anchorId = anchorId,
+                anchorBoundsInRoot = anchorBounds,
+                invokeCallback = true,
+            )
+            TriggerQuickTapActivationOutcome.DISMISSED_OPEN_MENU
+        }
+
+        TriggerDownAction.SUPPRESS_REOPEN -> {
+            TriggerQuickTapActivationOutcome.SUPPRESSED_REOPEN
+        }
+
+        TriggerDownAction.ALLOW_OPEN -> {
+            val buttonBounds = resolveButtonBounds()
+            session?.notifyTriggerOpening(
+                triggerToken = triggerToken,
+                anchorId = anchorId,
+                anchorBoundsInRoot = anchorBounds,
+                triggerButtonBoundsInRoot = buttonBounds,
+            )
+            onFreezeBloomForOpen {
+                session?.isTriggerHidden(
+                    anchorId = anchorId,
+                    triggerToken = triggerToken,
+                    triggerBoundsInRoot = resolveAnchorBounds(),
+                ) == true
+            }
+            onOpen(anchorBounds)
+            TriggerQuickTapActivationOutcome.OPENED
         }
     }
 }
@@ -564,6 +651,7 @@ fun Modifier.liquidMenuTrigger(
     customAnchorBoundsProvider: (() -> Rect?)? = null,
     pressedAlpha: Float = 1f,
     pressTransformOrigin: TransformOrigin = TransformOrigin.Center,
+    accessibilityActionLabel: String? = null,
 ): Modifier = composed {
     val resolvedSession = session ?: LocalLiquidMenuDragSession.current
     val resolvedBloomState = bloomState ?: rememberLiquidMenuTriggerBloomState()
@@ -600,11 +688,37 @@ fun Modifier.liquidMenuTrigger(
         currentCustomAnchorProvider?.invoke()?.takeIf { !it.isEmpty }
             ?: coordsHolder.currentBoundsInRoot()
 
+    fun performTriggerQuickTapActivation(): TriggerQuickTapActivationOutcome =
+        performQuickTapActivation(
+            enabled = currentEnabled,
+            session = currentSession,
+            triggerToken = triggerToken,
+            anchorId = currentAnchorId,
+            resolveAnchorBounds = ::resolveAnchorBounds,
+            resolveButtonBounds = { coordsHolder.currentBoundsInRoot() },
+            onFreezeBloomForOpen = { isHiddenProvider ->
+                resolvedBloomState.freezeForOpen(
+                    autoReleaseAfterMs = TAP_BLOOM_HOLD_MS,
+                    isHiddenProvider = isHiddenProvider,
+                )
+            },
+            onOpen = { anchorBounds -> currentOnOpen(anchorBounds) },
+        )
+
     this
         .onGloballyPositioned { coords ->
             if (coords.isAttached) {
                 coordsHolder.coordinates = coords
                 coordsHolder.boundsInRoot = coords.boundsInRoot()
+            }
+        }
+        .semantics {
+            if (currentEnabled) {
+                onClick(label = accessibilityActionLabel) {
+                    performTriggerQuickTapActivation() != TriggerQuickTapActivationOutcome.DISABLED
+                }
+            } else {
+                disabled()
             }
         }
         .graphicsLayer {
@@ -883,26 +997,10 @@ fun Modifier.liquidMenuTrigger(
                         }
 
                         TriggerGestureDecision.QUICK_TAP_OPEN -> {
-                            val anchorBounds = resolveAnchorBounds()
-                            val buttonBounds = coordsHolder.currentBoundsInRoot()
-                            currentSession?.notifyTriggerOpening(
-                                triggerToken = triggerToken,
-                                anchorId = currentAnchorId,
-                                anchorBoundsInRoot = anchorBounds,
-                                triggerButtonBoundsInRoot = buttonBounds,
-                            )
-                            resolvedBloomState.freezeForOpen(
-                                autoReleaseAfterMs = TAP_BLOOM_HOLD_MS,
-                                isHiddenProvider = {
-                                    currentSession?.isTriggerHidden(
-                                        anchorId = currentAnchorId,
-                                        triggerToken = triggerToken,
-                                        triggerBoundsInRoot = resolveAnchorBounds(),
-                                    ) == true
-                                },
-                            )
-                            bloomHandled = true
-                            currentOnOpen(anchorBounds)
+                            val outcome = performTriggerQuickTapActivation()
+                            if (outcome == TriggerQuickTapActivationOutcome.OPENED) {
+                                bloomHandled = true
+                            }
                             return@awaitEachGesture
                         }
 

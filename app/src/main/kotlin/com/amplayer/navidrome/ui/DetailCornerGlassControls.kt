@@ -47,7 +47,6 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp as lerpColor
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.graphics.vector.PathBuilder
 import androidx.compose.ui.graphics.vector.path
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.layout.boundsInRoot
@@ -61,6 +60,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.lerp
+import com.amplayer.navidrome.core.designsystem.components.AmIcons
 import com.amplayer.navidrome.core.designsystem.components.amTrackRowPressIndication
 import com.amplayer.navidrome.core.liquidglass.optics.LiquidBackdrop
 import com.amplayer.navidrome.core.liquidglass.optics.LiquidBackdropEffects
@@ -963,7 +963,7 @@ internal fun DetailCornerActionCapsule(
             contentAlignment = Alignment.Center,
         ) {
             Image(
-                painter = rememberVectorPainter(DetailCornerIcons.MoreHorizontal),
+                painter = rememberVectorPainter(AmIcons.MoreHorizontal),
                 contentDescription = null,
                 colorFilter = ColorFilter.tint(moreIconTint),
                 modifier = Modifier
@@ -1060,16 +1060,6 @@ internal object DetailCornerIcons {
         }.build()
     }
 
-    val MoreHorizontal: ImageVector by lazy {
-        iconBuilder("DetailCornerMoreHorizontal").apply {
-            path(fill = SolidColor(Color.Black)) {
-                addCircle(cx = 4.6f, cy = 12.0f, radius = 2.2f)
-                addCircle(cx = 12.0f, cy = 12.0f, radius = 2.2f)
-                addCircle(cx = 19.4f, cy = 12.0f, radius = 2.2f)
-            }
-        }.build()
-    }
-
     val StarOutline: ImageVector by lazy {
         iconBuilder("DetailCornerStarOutline").apply {
             path(
@@ -1118,11 +1108,4 @@ internal object DetailCornerIcons {
         viewportWidth = VIEWPORT,
         viewportHeight = VIEWPORT,
     )
-
-    private fun PathBuilder.addCircle(cx: Float, cy: Float, radius: Float) {
-        moveTo(cx - radius, cy)
-        arcTo(radius, radius, 0f, true, true, cx + radius, cy)
-        arcTo(radius, radius, 0f, true, true, cx - radius, cy)
-        close()
-    }
 }

@@ -12,6 +12,8 @@ import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.unit.sp
 import com.amplayer.navidrome.core.designsystem.cover.SubsonicCoverRequest
 import com.amplayer.navidrome.core.designsystem.motion.AmJellyDeformation
+import kotlin.math.abs
+import kotlin.math.hypot
 
 /**
  * Zero-recomposition reveal progress provider (`0f..1f`) for full-screen Now Playing content
@@ -94,8 +96,12 @@ object MiniPlayerChromeSpec {
     const val EXPANDED_EDGE_FADE_DP: Float = 10f
     const val COMPACT_EDGE_FADE_DP: Float = 12f
 
-    /** Action button hit-target square (`34dp`), Play/Pause icon (`20dp`), Skip Next icon (`24dp`). */
+    /**
+     * Action button hit-target width (`34dp`) and full bar hit height (`44dp`),
+     * while visual icons remain `20dp` (Play/Pause) and `24dp` (Skip Next).
+     */
     const val ACTION_BUTTON_SIZE_DP: Float = 34f
+    const val ACTION_BUTTON_HIT_HEIGHT_DP: Float = COMPACT_BAR_HEIGHT_DP
     const val PLAY_PAUSE_ICON_SIZE_DP: Float = 20f
     const val SKIP_NEXT_ICON_SIZE_DP: Float = 24f
 
@@ -311,3 +317,62 @@ data class MiniPlayerExpandMelt(
     val blurDp: Float,
     val hideArtwork: Boolean,
 )
+
+/**
+ * Resolved gesture axis for [MiniPlayerBar]'s container-level drag/swipe arbiter.
+ */
+internal enum class MiniPlayerDragAxis {
+    UNDECIDED,
+    HORIZONTAL_TRACK_SWIPE,
+    VERTICAL_SHEET_DRAG,
+    CONSUMED_BY_CHILD,
+}
+
+/**
+ * Pure Kotlin gesture arbitration helpers ensuring [MiniPlayerBar] and child `LiquidButtonGesture`
+ * buttons share identical `viewConfiguration.touchSlop` semantics and never simultaneously fire
+ * glass-drag + track-skip/expand, while swallowing stray taps in the `5dp` button gap.
+ */
+internal object MiniPlayerGestureArbitration {
+    const val HORIZONTAL_AXIS_SLOPE_RATIO: Float = 1.15f
+
+    fun resolveParentAxis(
+        currentAxis: MiniPlayerDragAxis,
+        isConsumed: Boolean,
+        totalDxPx: Float,
+        totalDyPx: Float,
+        touchSlopPx: Float,
+        canDragVertically: Boolean,
+    ): MiniPlayerDragAxis {
+        if (currentAxis == MiniPlayerDragAxis.UNDECIDED && isConsumed) {
+            return MiniPlayerDragAxis.CONSUMED_BY_CHILD
+        }
+        if (currentAxis != MiniPlayerDragAxis.UNDECIDED) {
+            return currentAxis
+        }
+        val safeSlop = touchSlopPx.coerceAtLeast(1f)
+        val dist = hypot(totalDxPx.toDouble(), totalDyPx.toDouble()).toFloat()
+        if (!dist.isFinite() || dist < safeSlop) {
+            return MiniPlayerDragAxis.UNDECIDED
+        }
+        return when {
+            abs(totalDxPx) > abs(totalDyPx) * HORIZONTAL_AXIS_SLOPE_RATIO -> {
+                MiniPlayerDragAxis.HORIZONTAL_TRACK_SWIPE
+            }
+            canDragVertically -> {
+                MiniPlayerDragAxis.VERTICAL_SHEET_DRAG
+            }
+            else -> MiniPlayerDragAxis.UNDECIDED
+        }
+    }
+
+    fun shouldSwallowControlsGapTapOnUp(
+        isConsumed: Boolean,
+        maxDistFromDownPx: Float,
+        touchSlopPx: Float,
+    ): Boolean {
+        if (isConsumed) return false
+        val safeSlop = touchSlopPx.coerceAtLeast(1f)
+        return maxDistFromDownPx.isFinite() && maxDistFromDownPx < safeSlop
+    }
+}

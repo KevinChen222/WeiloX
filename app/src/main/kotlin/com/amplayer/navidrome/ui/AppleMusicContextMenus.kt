@@ -114,28 +114,37 @@ internal fun buildSongMoreMenuSpec(
     mediaInfoLabel: String = "查看制作人员",
     showLyricsControls: Boolean = false,
     lyricsControlsSubtitle: String? = null,
+    includeAddToLibrary: Boolean = true,
 ): BuiltContextMenuSpec {
-    val quickActions = listOf(
-        AmContextMenuAction(
-            id = "add_to_library",
-            label = "添加",
-            icon = AmIcons.AddCircleFilled,
-            isActive = isDownloaded,
-            activeTint = accentColor,
-        ),
-        AmContextMenuAction(
-            id = "favorite",
-            label = "喜爱",
-            icon = AmIcons.StarFilled,
-            isActive = song.isStarred,
-            activeTint = accentColor,
-        ),
-        AmContextMenuAction(
-            id = "share",
-            label = "共享",
-            icon = AmIcons.ShareSquareFilled,
-        ),
-    ).toImmutableList()
+    val quickActions = buildList {
+        if (includeAddToLibrary) {
+            add(
+                AmContextMenuAction(
+                    id = "add_to_library",
+                    label = "添加",
+                    icon = AmIcons.AddCircleFilled,
+                    isActive = isDownloaded,
+                    activeTint = accentColor,
+                ),
+            )
+        }
+        add(
+            AmContextMenuAction(
+                id = "favorite",
+                label = "喜爱",
+                icon = AmIcons.StarFilled,
+                isActive = song.isStarred,
+                activeTint = accentColor,
+            ),
+        )
+        add(
+            AmContextMenuAction(
+                id = "share",
+                label = "共享",
+                icon = AmIcons.ShareSquareFilled,
+            ),
+        )
+    }.toImmutableList()
 
     val albumSubtitle = song.albumTitle?.takeIf { it.isNotBlank() }
         ?: albumSubtitleFallback?.takeIf { it.isNotBlank() }
@@ -216,6 +225,8 @@ internal fun buildAlbumMoreMenuSpec(
     album: Album,
     isDownloaded: Boolean = false,
     accentColor: Color? = null,
+    includePlayNext: Boolean = true,
+    includePlayLater: Boolean = true,
 ): BuiltContextMenuSpec {
     val quickActions = listOf(
         AmContextMenuAction(
@@ -239,32 +250,42 @@ internal fun buildAlbumMoreMenuSpec(
         ),
     ).toImmutableList()
 
-    val actions = listOf(
+    val actions = buildList {
         // Group 1
-        AmContextMenuAction(
-            id = "add_to_playlist",
-            label = "添加到播放列表",
-            icon = AmIcons.PlaylistAdd,
-            showChevron = false,
-            groupId = 1,
-        ),
-        // Group 2 (2 items, no divider between them)
-        AmContextMenuAction(
-            id = "play_next",
-            label = "插播",
-            icon = AmIcons.PlayNextQueue,
-            showChevron = false,
-            groupId = 2,
-        ),
-        AmContextMenuAction(
-            id = "play_later",
-            label = "随后播放",
-            subtitle = album.title.takeIf { it.isNotBlank() },
-            icon = AmIcons.PlayLaterQueue,
-            showChevron = false,
-            groupId = 2,
-        ),
-    ).toImmutableList()
+        add(
+            AmContextMenuAction(
+                id = "add_to_playlist",
+                label = "添加到播放列表",
+                icon = AmIcons.PlaylistAdd,
+                showChevron = false,
+                groupId = 1,
+            ),
+        )
+        // Group 2 (conditionally included only when backed by real queue callbacks)
+        if (includePlayNext) {
+            add(
+                AmContextMenuAction(
+                    id = "play_next",
+                    label = "插播",
+                    icon = AmIcons.PlayNextQueue,
+                    showChevron = false,
+                    groupId = 2,
+                ),
+            )
+        }
+        if (includePlayLater) {
+            add(
+                AmContextMenuAction(
+                    id = "play_later",
+                    label = "随后播放",
+                    subtitle = album.title.takeIf { it.isNotBlank() },
+                    icon = AmIcons.PlayLaterQueue,
+                    showChevron = false,
+                    groupId = 2,
+                ),
+            )
+        }
+    }.toImmutableList()
 
     return BuiltContextMenuSpec(quickActions = quickActions, actions = actions)
 }
@@ -310,6 +331,7 @@ internal fun AmContextMenuState.showSongMenu(
         mediaInfoLabel = mediaInfoLabel,
         showLyricsControls = showLyricsControls,
         lyricsControlsSubtitle = lyricsControlsSubtitle,
+        includeAddToLibrary = onDownload != null,
     )
     val actions = if (showQueueActions) {
         (spec.actions + listOf(
@@ -333,13 +355,7 @@ internal fun AmContextMenuState.showSongMenu(
         transition = transition,
         onAction = { action ->
             when (action.id) {
-                "add_to_library" -> {
-                    if (onDownload != null) {
-                        onDownload(song)
-                    } else {
-                        onPlayNext(song)
-                    }
-                }
+                "add_to_library" -> onDownload?.invoke(song)
                 "favorite" -> onToggleStar(song)
                 "share" -> {
                     if (onShare != null) {
@@ -392,9 +408,7 @@ internal fun AmContextMenuState.showAlbumMenu(
     context: Context? = null,
     isDownloaded: Boolean = false,
     accentColor: Color? = null,
-    onPlayNow: (Album) -> Unit = {},
-    onShuffle: (Album) -> Unit = {},
-    onPlayNext: (Album) -> Unit = {},
+    onPlayNext: ((Album) -> Unit)? = null,
     onPlayLater: ((Album) -> Unit)? = null,
     onOpenDetail: (Album) -> Unit = {},
     onDownloadAlbum: ((Album) -> Unit)? = null,
@@ -407,6 +421,8 @@ internal fun AmContextMenuState.showAlbumMenu(
         album = album,
         isDownloaded = isDownloaded,
         accentColor = accentColor,
+        includePlayNext = onPlayNext != null,
+        includePlayLater = onPlayLater != null,
     )
 
     show(
@@ -444,14 +460,8 @@ internal fun AmContextMenuState.showAlbumMenu(
                     }
                 }
                 "add_to_playlist" -> onAddToPlaylist(album)
-                "play_next" -> onPlayNext(album)
-                "play_later" -> {
-                    if (onPlayLater != null) {
-                        onPlayLater(album)
-                    } else {
-                        onPlayNext(album)
-                    }
-                }
+                "play_next" -> onPlayNext?.invoke(album)
+                "play_later" -> onPlayLater?.invoke(album)
             }
         },
     )

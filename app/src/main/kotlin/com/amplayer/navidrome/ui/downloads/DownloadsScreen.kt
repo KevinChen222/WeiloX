@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -21,6 +22,7 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
@@ -31,6 +33,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -127,6 +131,13 @@ fun DownloadsScreen(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .testTag("downloads_offline_mode_switch")
+                            .toggleable(
+                                value = playbackSettings.offlineMode,
+                                role = Role.Switch,
+                                onValueChange = onSetOfflineMode,
+                            )
+                            .heightIn(min = 48.dp)
                             .padding(16.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
@@ -145,12 +156,12 @@ fun DownloadsScreen(
                         }
                         Switch(
                             checked = playbackSettings.offlineMode,
-                            onCheckedChange = onSetOfflineMode,
+                            onCheckedChange = null,
                             colors = SwitchDefaults.colors(
                                 checkedThumbColor = Color.White,
                                 checkedTrackColor = colors.brandPrimary,
                             ),
-                            modifier = Modifier.testTag("downloads_offline_mode_switch"),
+                            modifier = Modifier.clearAndSetSemantics {},
                         )
                     }
                 }
@@ -187,7 +198,15 @@ fun DownloadsScreen(
                         }
                         AmHairlineDivider()
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("downloads_wifi_only_switch")
+                                .toggleable(
+                                    value = playbackSettings.wifiOnlyDownloads,
+                                    role = Role.Switch,
+                                    onValueChange = onSetWifiOnlyDownloads,
+                                )
+                                .heightIn(min = 48.dp),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
@@ -197,12 +216,12 @@ fun DownloadsScreen(
                             }
                             Switch(
                                 checked = playbackSettings.wifiOnlyDownloads,
-                                onCheckedChange = onSetWifiOnlyDownloads,
+                                onCheckedChange = null,
                                 colors = SwitchDefaults.colors(
                                     checkedThumbColor = Color.White,
                                     checkedTrackColor = colors.brandPrimary,
                                 ),
-                                modifier = Modifier.testTag("downloads_wifi_only_switch"),
+                                modifier = Modifier.clearAndSetSemantics {},
                             )
                         }
                     }

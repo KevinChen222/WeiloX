@@ -754,6 +754,7 @@ class MiniPlayerMorphEngineTest {
         assertEquals(20f, MiniPlayerChromeSpec.PLAY_PAUSE_ICON_SIZE_DP, 1e-4f)
         assertEquals(24f, MiniPlayerChromeSpec.SKIP_NEXT_ICON_SIZE_DP, 1e-4f)
         assertEquals(34f, MiniPlayerChromeSpec.ACTION_BUTTON_SIZE_DP, 1e-4f)
+        assertEquals(44f, MiniPlayerChromeSpec.ACTION_BUTTON_HIT_HEIGHT_DP, 1e-4f)
         assertEquals(5f, MiniPlayerChromeSpec.PLAY_TO_NEXT_GAP_DP, 1e-4f)
     }
 

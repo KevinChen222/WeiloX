@@ -10,6 +10,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.PathBuilder
 import androidx.compose.ui.graphics.vector.path
 import androidx.compose.ui.unit.dp
+import com.amplayer.navidrome.core.designsystem.components.AmIcons
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
@@ -120,16 +121,9 @@ internal object NowPlayingIcons {
         }.build()
     }
 
-    /** Three evenly spaced horizontal dots (`diameter 4.7f`, center spacing `7.1f`) for the `...` pill. */
-    val MoreHorizontal: ImageVector by lazy {
-        iconBuilder("NpMoreHorizontal").apply {
-            path(fill = SolidColor(Color.Black)) {
-                addCircle(cx = 4.9f, cy = 12.0f, radius = 2.35f)
-                addCircle(cx = 12.0f, cy = 12.0f, radius = 2.35f)
-                addCircle(cx = 19.1f, cy = 12.0f, radius = 2.35f)
-            }
-        }.build()
-    }
+    /** Shared three horizontal dots delegating directly to [AmIcons.MoreHorizontal]. */
+    val MoreHorizontal: ImageVector
+        get() = AmIcons.MoreHorizontal
 
     /** Facing filled D shapes, traced to the reference's 97 × 69 silhouette. */
     val DolbyDoubleD: ImageVector by lazy {

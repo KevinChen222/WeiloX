@@ -47,6 +47,10 @@ import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.disabled
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.onLongClick
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -613,9 +617,15 @@ internal fun resolveActionIconTint(
 fun Modifier.amContextMenuTrigger(
     onTap: (() -> Unit)? = null,
     onOpenMenu: (anchorYFraction: Float) -> Unit,
+    enabled: Boolean = true,
+    onTapLabel: String? = null,
+    onOpenMenuLabel: String? = null,
 ): Modifier = composed {
     val view = LocalView.current
     var centerYFraction by remember { mutableFloatStateOf(0.45f) }
+    val currentEnabled by rememberUpdatedState(enabled)
+    val currentOnTap by rememberUpdatedState(onTap)
+    val currentOnOpenMenu by rememberUpdatedState(onOpenMenu)
 
     this
         .onGloballyPositioned { coords ->
@@ -623,7 +633,24 @@ fun Modifier.amContextMenuTrigger(
             val centerY = coords.positionInRoot().y + coords.size.height * 0.5f
             centerYFraction = (centerY / rootHeight).coerceIn(0.05f, 0.95f)
         }
-        .pointerInput(onTap, onOpenMenu) {
+        .semantics {
+            if (currentEnabled) {
+                if (currentOnTap != null) {
+                    onClick(label = onTapLabel) {
+                        currentOnTap?.invoke()
+                        true
+                    }
+                }
+                onLongClick(label = onOpenMenuLabel) {
+                    currentOnOpenMenu(centerYFraction)
+                    true
+                }
+            } else {
+                disabled()
+            }
+        }
+        .pointerInput(enabled, onTap, onOpenMenu) {
+            if (!enabled) return@pointerInput
             detectTapGestures(
                 onTap = onTap?.let { tap -> { tap() } },
                 onLongPress = { onOpenMenu(centerYFraction) },
@@ -646,6 +673,8 @@ fun Modifier.amContextMenuAnchorTrigger(
     bloomShape: Shape = CircleShape,
     bloomLiftScale: Float = 1.12f,
     anchorId: String? = null,
+    onTapLabel: String? = null,
+    onOpenMenuLabel: String? = null,
     onOpenMenu: (anchorYFraction: Float, anchorBoundsInRoot: Rect) -> Unit,
 ): Modifier = composed {
     val view = LocalView.current
@@ -656,6 +685,7 @@ fun Modifier.amContextMenuAnchorTrigger(
             bloomShape = bloomShape,
             bloomLiftScale = bloomLiftScale,
             anchorId = anchorId,
+            accessibilityActionLabel = onOpenMenuLabel,
             onOpen = { boundsInRoot ->
                 val rootHeight = view.height.coerceAtLeast(1).toFloat()
                 val centerYFraction = (boundsInRoot.center.y / rootHeight).coerceIn(0.05f, 0.95f)
@@ -665,6 +695,9 @@ fun Modifier.amContextMenuAnchorTrigger(
     } else {
         var centerYFraction by remember { mutableFloatStateOf(0.45f) }
         var boundsInRoot by remember { mutableStateOf(Rect.Zero) }
+        val currentEnabled by rememberUpdatedState(enabled)
+        val currentOnTap by rememberUpdatedState(onTap)
+        val currentOnOpenMenu by rememberUpdatedState(onOpenMenu)
 
         this
             .onGloballyPositioned { coords ->
@@ -672,6 +705,20 @@ fun Modifier.amContextMenuAnchorTrigger(
                 val rect = coords.boundsInRoot()
                 boundsInRoot = rect
                 centerYFraction = (rect.center.y / rootHeight).coerceIn(0.05f, 0.95f)
+            }
+            .semantics {
+                if (currentEnabled) {
+                    onClick(label = onTapLabel) {
+                        currentOnTap()
+                        true
+                    }
+                    onLongClick(label = onOpenMenuLabel) {
+                        currentOnOpenMenu(centerYFraction, boundsInRoot)
+                        true
+                    }
+                } else {
+                    disabled()
+                }
             }
             .pointerInput(enabled, onTap, onOpenMenu) {
                 if (!enabled) return@pointerInput

@@ -144,7 +144,7 @@ fun SearchScreen(
     onOpenAlbum: (Album) -> Unit,
     onOpenArtist: (Artist) -> Unit,
     onPlaySong: (Song) -> Unit,
-    onPlayAlbumQuick: (Album, Boolean, Boolean) -> Unit,
+    onPlayAlbumQuick: (Album, AlbumQuickPlayMode) -> Unit,
     onPlayNextSong: (Song) -> Unit,
     onPlayLaterSong: (Song) -> Unit,
     onToggleStarSong: (Song) -> Unit,
@@ -368,7 +368,7 @@ private fun SearchActiveContent(
     onOpenAlbum: (Album) -> Unit,
     onOpenArtist: (Artist) -> Unit,
     onPlaySong: (Song) -> Unit,
-    onPlayAlbumQuick: (Album, Boolean, Boolean) -> Unit,
+    onPlayAlbumQuick: (Album, AlbumQuickPlayMode) -> Unit,
     onPlayNextSong: (Song) -> Unit,
     onPlayLaterSong: (Song) -> Unit,
     onToggleStarSong: (Song) -> Unit,
@@ -439,10 +439,9 @@ private fun SearchActiveContent(
             }
             .testTag("search_active_list"),
         contentPadding = PaddingValues(top = 12.dp, bottom = listBottomPadding),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         if (activeServer == null) {
-            item(key = "search_active_no_server") {
+            item(key = "search_active_no_server", contentType = "search_status") {
                 Text(
                     text = "请先连接 Navidrome 服务器或添加本地音乐文件夹。",
                     style = AmTheme.typography.subhead,
@@ -452,11 +451,11 @@ private fun SearchActiveContent(
             }
         } else if (searchQuery.isBlank()) {
             if (recentSearches.isNotEmpty()) {
-                item(key = "recent_searches_header") {
+                item(key = "recent_searches_header", contentType = "section_header") {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 20.dp, vertical = 4.dp),
+                            .padding(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 4.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
@@ -480,6 +479,7 @@ private fun SearchActiveContent(
                 itemsIndexed(
                     items = recentSearches,
                     key = { idx, term -> "recent_term_${idx}_$term" },
+                    contentType = { _, _ -> "recent_search_row" },
                 ) { index, term ->
                     Column(modifier = Modifier.fillMaxWidth()) {
                         Row(
@@ -529,7 +529,7 @@ private fun SearchActiveContent(
                     }
                 }
             } else {
-                item(key = "recent_searches_empty") {
+                item(key = "recent_searches_empty", contentType = "search_status") {
                     Text(
                         text = "输入艺人、歌曲、专辑或流派名称开始搜索",
                         style = AmTheme.typography.subhead,
@@ -539,11 +539,11 @@ private fun SearchActiveContent(
                 }
             }
         } else {
-            item(key = "search_filters_and_source") {
+            item(key = "search_filters_and_source", contentType = "search_filters") {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 20.dp),
+                        .padding(start = 20.dp, end = 20.dp, bottom = 4.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -596,7 +596,7 @@ private fun SearchActiveContent(
             }
 
             if (searchState.isLoading) {
-                item(key = "search_loading") {
+                item(key = "search_loading", contentType = "search_status") {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -617,7 +617,7 @@ private fun SearchActiveContent(
                     }
                 }
             } else if (searchState.results.isEmpty) {
-                item(key = "search_empty") {
+                item(key = "search_empty", contentType = "search_status") {
                     Text(
                         text = "未找到匹配「${searchState.query}」的结果",
                         style = AmTheme.typography.subhead,
@@ -628,17 +628,18 @@ private fun SearchActiveContent(
             } else {
                 val showArtists = scopeFilter == SearchScopeFilter.ALL || scopeFilter == SearchScopeFilter.ARTISTS
                 if (showArtists && searchState.results.artists.isNotEmpty()) {
-                    item(key = "search_artists_header") {
+                    item(key = "search_artists_header", contentType = "section_header") {
                         Text(
                             text = "艺人",
                             style = AmTheme.typography.headline,
                             color = colors.labelPrimary,
-                            modifier = Modifier.padding(horizontal = 20.dp),
+                            modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 4.dp),
                         )
                     }
                     itemsIndexed(
                         items = searchState.results.artists,
                         key = { _, a -> "sr_ar_${a.id}" },
+                        contentType = { _, _ -> "search_artist_row" },
                     ) { index, artist ->
                         Row(
                             modifier = Modifier
@@ -648,7 +649,7 @@ private fun SearchActiveContent(
                                     onCommitSearch(searchQuery)
                                     onOpenArtist(artist)
                                 }
-                                .padding(horizontal = 20.dp, vertical = 6.dp),
+                                .padding(horizontal = 20.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
@@ -689,17 +690,18 @@ private fun SearchActiveContent(
 
                 val showAlbums = scopeFilter == SearchScopeFilter.ALL || scopeFilter == SearchScopeFilter.ALBUMS
                 if (showAlbums && searchState.results.albums.isNotEmpty()) {
-                    item(key = "search_albums_header") {
+                    item(key = "search_albums_header", contentType = "section_header") {
                         Text(
                             text = "专辑",
                             style = AmTheme.typography.headline,
                             color = colors.labelPrimary,
-                            modifier = Modifier.padding(horizontal = 20.dp),
+                            modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 4.dp),
                         )
                     }
                     itemsIndexed(
                         items = searchState.results.albums,
                         key = { _, al -> "sr_al_${al.id}" },
+                        contentType = { _, _ -> "search_album_row" },
                     ) { index, album ->
                         Row(
                             modifier = Modifier
@@ -714,9 +716,8 @@ private fun SearchActiveContent(
                                         contextMenu?.showAlbumMenu(
                                             album = album,
                                             anchorYFraction = anchorY,
-                                            onPlayNow = { onPlayAlbumQuick(it, false, false) },
-                                            onShuffle = { onPlayAlbumQuick(it, true, false) },
-                                            onPlayNext = { onPlayAlbumQuick(it, false, true) },
+                                            onPlayNext = { onPlayAlbumQuick(it, AlbumQuickPlayMode.PLAY_NEXT) },
+                                            onPlayLater = { onPlayAlbumQuick(it, AlbumQuickPlayMode.PLAY_LATER) },
                                             onOpenDetail = onOpenAlbum,
                                             onAddToPlaylist = { target ->
                                                 dismissKeyboard()
@@ -726,7 +727,7 @@ private fun SearchActiveContent(
                                         )
                                     },
                                 )
-                                .padding(horizontal = 20.dp, vertical = 6.dp),
+                                .padding(horizontal = 20.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
@@ -761,17 +762,18 @@ private fun SearchActiveContent(
 
                 val showSongs = scopeFilter == SearchScopeFilter.ALL || scopeFilter == SearchScopeFilter.SONGS
                 if (showSongs && searchState.results.songs.isNotEmpty()) {
-                    item(key = "search_songs_header") {
+                    item(key = "search_songs_header", contentType = "section_header") {
                         Text(
                             text = "歌曲",
                             style = AmTheme.typography.headline,
                             color = colors.labelPrimary,
-                            modifier = Modifier.padding(horizontal = 20.dp),
+                            modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 4.dp),
                         )
                     }
                     itemsIndexed(
                         items = searchState.results.songs,
                         key = { _, s -> "sr_sg_${s.id}" },
+                        contentType = { _, _ -> "search_song_row" },
                     ) { index, song ->
                         val isCurrent = song.id == currentPlayingSongId
                         Row(
@@ -801,7 +803,7 @@ private fun SearchActiveContent(
                                         )
                                     },
                                 )
-                                .padding(horizontal = 20.dp, vertical = 6.dp),
+                                .padding(horizontal = 20.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {

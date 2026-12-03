@@ -592,4 +592,149 @@ class LiquidMenuTriggerGestureAndCalibrationTest {
         assertEquals(LiquidMenuTriggerPressVisualsMath.MIN_PRESSED_SCALE, extremeClamped.scale, 1e-5f)
         assertEquals(LiquidMenuTriggerPressVisualsMath.MIN_PRESSED_ALPHA, extremeClamped.alpha, 1e-5f)
     }
+
+    @Test
+    fun performQuickTapActivationOpensOnceRecordsAnchorAndSharesHandoffPolicy() {
+        val session = LiquidMenuDragSession()
+        val triggerToken = Any()
+        val anchorBounds = Rect(left = 870f, top = 180f, right = 1134f, bottom = 306f)
+        val buttonBounds = Rect(left = 1002f, top = 180f, right = 1134f, bottom = 306f)
+        val openedBounds = mutableListOf<Rect>()
+        var freezeCalls = 0
+        var capturedIsHidden: (() -> Boolean)? = null
+
+        val outcome = performQuickTapActivation(
+            enabled = true,
+            session = session,
+            triggerToken = triggerToken,
+            anchorId = "track_menu_sg-1",
+            resolveAnchorBounds = { anchorBounds },
+            resolveButtonBounds = { buttonBounds },
+            onFreezeBloomForOpen = { isHiddenProvider ->
+                freezeCalls += 1
+                capturedIsHidden = isHiddenProvider
+            },
+            onOpen = { bounds -> openedBounds += bounds },
+        )
+
+        assertEquals(TriggerQuickTapActivationOutcome.OPENED, outcome)
+        assertEquals(listOf(anchorBounds), openedBounds)
+        assertEquals(1, freezeCalls)
+        assertEquals(
+            buttonBounds,
+            session.resolveDismissZoneBoundsInRoot(anchorBounds, anchorId = "track_menu_sg-1"),
+        )
+        assertFalse(capturedIsHidden!!.invoke())
+
+        session.updateMountedAnchor(
+            anchorId = "track_menu_sg-1",
+            anchorBoundsInRoot = anchorBounds,
+            hidden = true,
+        )
+        assertTrue(capturedIsHidden!!.invoke())
+
+        session.updateMountedAnchor(
+            anchorId = null,
+            anchorBoundsInRoot = null,
+            hidden = false,
+        )
+        assertFalse(capturedIsHidden!!.invoke())
+    }
+
+    @Test
+    fun performQuickTapActivationRespectsDisabledDismissOpenAndReopenSuppression() {
+        var nowMs = 5_000L
+        val session = LiquidMenuDragSession(uptimeMsProvider = { nowMs })
+        val triggerToken = Any()
+        val anchorBounds = Rect(left = 960f, top = 620f, right = 1104f, bottom = 764f)
+        var openCount = 0
+        var freezeCount = 0
+        var dismissCount = 0
+        session.onRequestDismiss = { dismissCount += 1 }
+
+        // 1. Disabled trigger performs zero side effects
+        val disabledOutcome = performQuickTapActivation(
+            enabled = false,
+            session = session,
+            triggerToken = triggerToken,
+            anchorId = "playlist_track_menu_0_sg-1",
+            resolveAnchorBounds = { anchorBounds },
+            resolveButtonBounds = { anchorBounds },
+            onFreezeBloomForOpen = { freezeCount += 1 },
+            onOpen = { openCount += 1 },
+        )
+        assertEquals(TriggerQuickTapActivationOutcome.DISABLED, disabledOutcome)
+        assertEquals(0, openCount)
+        assertEquals(0, freezeCount)
+        assertEquals(0, dismissCount)
+
+        // 2. Enabled trigger opens once and marks overlay visible
+        val openOutcome = performQuickTapActivation(
+            enabled = true,
+            session = session,
+            triggerToken = triggerToken,
+            anchorId = "playlist_track_menu_0_sg-1",
+            resolveAnchorBounds = { anchorBounds },
+            resolveButtonBounds = { anchorBounds },
+            onFreezeBloomForOpen = { freezeCount += 1 },
+            onOpen = {
+                openCount += 1
+                session.updateOverlayVisibility(
+                    visible = true,
+                    anchorId = "playlist_track_menu_0_sg-1",
+                    anchorBoundsInRoot = anchorBounds,
+                )
+            },
+        )
+        assertEquals(TriggerQuickTapActivationOutcome.OPENED, openOutcome)
+        assertEquals(1, openCount)
+        assertEquals(1, freezeCount)
+
+        // 3. Re-activating the already-open anchor dismisses instead of opening a second time
+        val dismissOutcome = performQuickTapActivation(
+            enabled = true,
+            session = session,
+            triggerToken = triggerToken,
+            anchorId = "playlist_track_menu_0_sg-1",
+            resolveAnchorBounds = { anchorBounds },
+            resolveButtonBounds = { anchorBounds },
+            onFreezeBloomForOpen = { freezeCount += 1 },
+            onOpen = { openCount += 1 },
+        )
+        assertEquals(TriggerQuickTapActivationOutcome.DISMISSED_OPEN_MENU, dismissOutcome)
+        assertEquals(1, openCount)
+        assertEquals(1, freezeCount)
+        assertEquals(1, dismissCount)
+
+        // 4. Immediate activation inside reopen-suppression window is suppressed
+        val suppressedOutcome = performQuickTapActivation(
+            enabled = true,
+            session = session,
+            triggerToken = triggerToken,
+            anchorId = "playlist_track_menu_0_sg-1",
+            resolveAnchorBounds = { anchorBounds },
+            resolveButtonBounds = { anchorBounds },
+            onFreezeBloomForOpen = { freezeCount += 1 },
+            onOpen = { openCount += 1 },
+        )
+        assertEquals(TriggerQuickTapActivationOutcome.SUPPRESSED_REOPEN, suppressedOutcome)
+        assertEquals(1, openCount)
+        assertEquals(1, dismissCount)
+
+        // 5. After suppression expires, activation cleanly opens once again
+        nowMs += LiquidMenuDragSession.REOPEN_SUPPRESSION_MS + 1L
+        val reopenOutcome = performQuickTapActivation(
+            enabled = true,
+            session = session,
+            triggerToken = triggerToken,
+            anchorId = "playlist_track_menu_0_sg-1",
+            resolveAnchorBounds = { anchorBounds },
+            resolveButtonBounds = { anchorBounds },
+            onFreezeBloomForOpen = { freezeCount += 1 },
+            onOpen = { openCount += 1 },
+        )
+        assertEquals(TriggerQuickTapActivationOutcome.OPENED, reopenOutcome)
+        assertEquals(2, openCount)
+        assertEquals(2, freezeCount)
+    }
 }

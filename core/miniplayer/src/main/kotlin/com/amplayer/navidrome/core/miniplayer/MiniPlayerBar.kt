@@ -55,6 +55,7 @@ import androidx.compose.ui.graphics.drawOutline
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.ContentScale
@@ -95,11 +96,12 @@ import com.amplayer.navidrome.core.liquidglass.tokens.resolveGlassEngine
 import com.amplayer.navidrome.core.liquidglass.tuning.LocalLiquidGlassTuning
 import com.kyant.capsule.ContinuousRoundedRectangle
 import kotlin.math.abs
+import kotlin.math.hypot
 import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
 
 /**
- * Standalone floating Liquid Glass MiniPlayer capsule (`48dp` regular & inline compact).
+ * Standalone floating Liquid Glass MiniPlayer capsule (`44dp` regular & inline compact).
  *
  * Geometry stability guarantee:
  * - Never scales the capsule rect down on press (eliminating the press-to-drag `boundsInRoot()`
@@ -135,7 +137,6 @@ fun MiniPlayerBar(
     val haptics = rememberAmHaptics()
     val motion = LocalAmMotionConfig.current
     val scope = rememberCoroutineScope()
-    val density = LocalDensity.current
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
 
@@ -157,14 +158,14 @@ fun MiniPlayerBar(
     val horizontalSwipeOffset = remember { Animatable(0f) }
     var textViewportWidthPx by remember { mutableIntStateOf(0) }
     var nextTriggerCount by remember { mutableIntStateOf(0) }
-    val touchSlopPx = with(density) { 8.dp.toPx() }
 
-    val gestureModifier = Modifier.pointerInput(hasInteractiveDrag, hasLegacySwipe, touchSlopPx) {
+    val gestureModifier = Modifier.pointerInput(hasInteractiveDrag, hasLegacySwipe) {
         awaitEachGesture {
             val down = awaitFirstDown(requireUnconsumed = false)
+            val touchSlopPx = viewConfiguration.touchSlop
             val velocityTracker = VelocityTracker()
             velocityTracker.addPosition(down.uptimeMillis, down.position)
-            var axis = 0 // 0 = undecided, 1 = horizontal track swipe, 2 = vertical sheet drag
+            var axis = MiniPlayerDragAxis.UNDECIDED
             var accumulatedUp = 0f
             var legacyFired = false
             var thresholdHapticFired = false
@@ -174,10 +175,13 @@ fun MiniPlayerBar(
                 while (true) {
                     val event = awaitPointerEvent()
                     val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                    if (axis == MiniPlayerDragAxis.UNDECIDED && change.isConsumed) {
+                        break
+                    }
                     velocityTracker.addPosition(change.uptimeMillis, change.position)
 
                     if (!change.pressed) {
-                        if (axis == 1) {
+                        if (axis == MiniPlayerDragAxis.HORIZONTAL_TRACK_SWIPE) {
                             change.consume()
                             val vx = velocityTracker.calculateVelocity().x
                             val width = textViewportWidthPx.toFloat().coerceAtLeast(160f)
@@ -210,7 +214,7 @@ fun MiniPlayerBar(
                                     )
                                 }
                             }
-                        } else if (axis == 2 && hasInteractiveDrag) {
+                        } else if (axis == MiniPlayerDragAxis.VERTICAL_SHEET_DRAG && hasInteractiveDrag) {
                             change.consume()
                             val vy = velocityTracker.calculateVelocity().y
                             currentOnDragEnd?.invoke(vy)
@@ -222,19 +226,26 @@ fun MiniPlayerBar(
                     lastPosition = change.position
                     val total = change.position - down.position
 
-                    if (axis == 0) {
-                        if (abs(total.x) > touchSlopPx && abs(total.x) > abs(total.y) * 1.15f) {
-                            axis = 1
-                        } else if (abs(total.y) > touchSlopPx && (hasInteractiveDrag || hasLegacySwipe)) {
-                            axis = 2
-                            if (hasInteractiveDrag) {
-                                currentOnDragStart?.invoke()
-                            }
+                    if (axis == MiniPlayerDragAxis.UNDECIDED) {
+                        val resolved = MiniPlayerGestureArbitration.resolveParentAxis(
+                            currentAxis = axis,
+                            isConsumed = change.isConsumed,
+                            totalDxPx = total.x,
+                            totalDyPx = total.y,
+                            touchSlopPx = touchSlopPx,
+                            canDragVertically = hasInteractiveDrag || hasLegacySwipe,
+                        )
+                        if (resolved == MiniPlayerDragAxis.CONSUMED_BY_CHILD) {
+                            break
+                        }
+                        axis = resolved
+                        if (axis == MiniPlayerDragAxis.VERTICAL_SHEET_DRAG && hasInteractiveDrag) {
+                            currentOnDragStart?.invoke()
                         }
                     }
 
                     when (axis) {
-                        1 -> {
+                        MiniPlayerDragAxis.HORIZONTAL_TRACK_SWIPE -> {
                             change.consume()
                             val width = textViewportWidthPx.toFloat().coerceAtLeast(160f)
                             val nextOffset = (horizontalSwipeOffset.value + delta.x)
@@ -247,7 +258,7 @@ fun MiniPlayerBar(
                             thresholdHapticFired = crossed
                         }
 
-                        2 -> {
+                        MiniPlayerDragAxis.VERTICAL_SHEET_DRAG -> {
                             change.consume()
                             if (hasInteractiveDrag) {
                                 currentOnDragDelta?.invoke(delta.y)
@@ -259,10 +270,14 @@ fun MiniPlayerBar(
                                 }
                             }
                         }
+
+                        MiniPlayerDragAxis.UNDECIDED,
+                        MiniPlayerDragAxis.CONSUMED_BY_CHILD,
+                        -> Unit
                     }
                 }
             } finally {
-                if (axis == 1 && horizontalSwipeOffset.value != 0f) {
+                if (axis == MiniPlayerDragAxis.HORIZONTAL_TRACK_SWIPE && horizontalSwipeOffset.value != 0f) {
                     scope.launch {
                         horizontalSwipeOffset.animateTo(0f, animationSpec = motion.tactilePressSpring())
                     }
@@ -347,13 +362,13 @@ fun MiniPlayerBar(
                 refractionAmount = miniOptics.refractionAmount,
                 canSampleBackdrop = { !currentHideMiniPlayer() },
             )
-            .then(gestureModifier)
             .clickable(
                 interactionSource = interactionSource,
                 indication = null,
                 role = Role.Button,
                 onClick = onClick,
             )
+            .then(gestureModifier)
             .padding(
                 start = MiniPlayerChromeSpec.HORIZONTAL_START_PADDING_DP.dp,
                 end = MiniPlayerChromeSpec.HORIZONTAL_END_PADDING_DP.dp,
@@ -549,75 +564,90 @@ internal fun MiniPlayerChromeContent(
 
         Spacer(modifier = Modifier.width(MiniPlayerChromeSpec.TEXT_TO_CONTROLS_GAP_DP.dp))
 
-        val actionButtonSize = MiniPlayerChromeSpec.ACTION_BUTTON_SIZE_DP.dp
+        val actionButtonWidth = MiniPlayerChromeSpec.ACTION_BUTTON_SIZE_DP.dp
+        val actionButtonHeight = MiniPlayerChromeSpec.ACTION_BUTTON_HIT_HEIGHT_DP.dp
         val playPauseIconSize = MiniPlayerChromeSpec.PLAY_PAUSE_ICON_SIZE_DP.dp
         val skipNextIconSize = MiniPlayerChromeSpec.SKIP_NEXT_ICON_SIZE_DP.dp
 
-        if (state.isBuffering) {
-            MiniPlayerBufferingSpinner(
-                color = colors.labelPrimary,
-                modifier = Modifier.size(actionButtonSize),
-            )
-        } else if (interactive && onPlayPauseClick != null) {
-            MiniPlayerActionButton(
-                contentDescription = if (state.isPlaying) "暂停" else "播放",
-                onClick = onPlayPauseClick,
-                modifier = Modifier.testTag("mini_player_play_pause"),
-            ) {
-                AmPlayPauseMorphIcon(
-                    isPlaying = state.isPlaying,
-                    size = playPauseIconSize,
-                    tint = colors.labelPrimary,
-                    contentDescription = if (state.isPlaying) "暂停" else "播放",
+        Row(
+            modifier = Modifier
+                .fillMaxHeight()
+                .then(if (interactive) Modifier.swallowMiniPlayerControlsGapTaps() else Modifier),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (state.isBuffering) {
+                MiniPlayerBufferingSpinner(
+                    color = colors.labelPrimary,
+                    modifier = Modifier.size(width = actionButtonWidth, height = actionButtonHeight),
                 )
-            }
-        } else {
-            Box(
-                modifier = Modifier.size(actionButtonSize),
-                contentAlignment = Alignment.Center,
-            ) {
-                AmPlayPauseMorphIcon(
-                    isPlaying = state.isPlaying,
-                    size = playPauseIconSize,
-                    tint = colors.labelPrimary,
-                    contentDescription = null,
-                )
-            }
-        }
-
-        if (MiniPlayerChromeSpec.shouldShowNextButton(compactMode)) {
-            Spacer(modifier = Modifier.width(MiniPlayerChromeSpec.PLAY_TO_NEXT_GAP_DP.dp))
-            val nextIconTint = MiniPlayerChromeSpec.resolveNextIconTint(
-                labelPrimary = colors.labelPrimary,
-                hasNext = state.hasNext,
-            )
-            if (interactive && onNextClick != null) {
+            } else if (interactive && onPlayPauseClick != null) {
                 MiniPlayerActionButton(
-                    contentDescription = "下一曲",
-                    enabled = MiniPlayerChromeSpec.isNextButtonEnabled(state.hasNext),
-                    onClick = onNextClick,
-                    modifier = Modifier.testTag("mini_player_next"),
+                    contentDescription = if (state.isPlaying) "暂停" else "播放",
+                    onClick = onPlayPauseClick,
+                    modifier = Modifier.testTag("mini_player_play_pause"),
                 ) {
-                    AmSkipRibbonIcon(
-                        forward = true,
-                        triggerCount = nextTriggerCount,
-                        size = skipNextIconSize,
-                        tint = nextIconTint,
-                        contentDescription = "下一曲",
+                    AmPlayPauseMorphIcon(
+                        isPlaying = state.isPlaying,
+                        size = playPauseIconSize,
+                        tint = colors.labelPrimary,
+                        contentDescription = null,
                     )
                 }
             } else {
                 Box(
-                    modifier = Modifier.size(actionButtonSize),
+                    modifier = Modifier.size(width = actionButtonWidth, height = actionButtonHeight),
                     contentAlignment = Alignment.Center,
                 ) {
-                    AmSkipRibbonIcon(
-                        forward = true,
-                        triggerCount = 0,
-                        size = skipNextIconSize,
-                        tint = nextIconTint,
+                    AmPlayPauseMorphIcon(
+                        isPlaying = state.isPlaying,
+                        size = playPauseIconSize,
+                        tint = colors.labelPrimary,
                         contentDescription = null,
                     )
+                }
+            }
+
+            if (MiniPlayerChromeSpec.shouldShowNextButton(compactMode)) {
+                // In-bounds gap absorber prevents Compose's 48dp minimumTouchTarget expansion on
+                // adjacent 34dp-wide Play/Next buttons from stealing taps aimed at the 5dp gap.
+                Box(
+                    modifier = Modifier
+                        .width(MiniPlayerChromeSpec.PLAY_TO_NEXT_GAP_DP.dp)
+                        .fillMaxHeight()
+                        .then(if (interactive) Modifier.swallowMiniPlayerControlsGapTaps() else Modifier),
+                )
+                val nextIconTint = MiniPlayerChromeSpec.resolveNextIconTint(
+                    labelPrimary = colors.labelPrimary,
+                    hasNext = state.hasNext,
+                )
+                if (interactive && onNextClick != null) {
+                    MiniPlayerActionButton(
+                        contentDescription = "下一曲",
+                        enabled = MiniPlayerChromeSpec.isNextButtonEnabled(state.hasNext),
+                        onClick = onNextClick,
+                        modifier = Modifier.testTag("mini_player_next"),
+                    ) {
+                        AmSkipRibbonIcon(
+                            forward = true,
+                            triggerCount = nextTriggerCount,
+                            size = skipNextIconSize,
+                            tint = nextIconTint,
+                            contentDescription = null,
+                        )
+                    }
+                } else {
+                    Box(
+                        modifier = Modifier.size(width = actionButtonWidth, height = actionButtonHeight),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        AmSkipRibbonIcon(
+                            forward = true,
+                            triggerCount = 0,
+                            size = skipNextIconSize,
+                            tint = nextIconTint,
+                            contentDescription = null,
+                        )
+                    }
                 }
             }
         }
@@ -680,7 +710,10 @@ private fun MiniPlayerActionButton(
 ) {
     Box(
         modifier = modifier
-            .size(MiniPlayerChromeSpec.ACTION_BUTTON_SIZE_DP.dp)
+            .size(
+                width = MiniPlayerChromeSpec.ACTION_BUTTON_SIZE_DP.dp,
+                height = MiniPlayerChromeSpec.ACTION_BUTTON_HIT_HEIGHT_DP.dp,
+            )
             .clip(AmShapes.Pill)
             .liquidInteractiveGlass(
                 onClick = onClick,
@@ -693,6 +726,41 @@ private fun MiniPlayerActionButton(
         contentAlignment = Alignment.Center,
     ) {
         content()
+    }
+}
+
+/**
+ * Intercepts unconsumed tap releases in the `5dp` gap between Play/Pause and Skip Next so stray
+ * taps never fall through to the parent `Row.clickable` and accidentally expand Now Playing, while
+ * yielding drags past `touchSlop` to the parent bar for vertical expand and horizontal track skip.
+ */
+private fun Modifier.swallowMiniPlayerControlsGapTaps(): Modifier = pointerInput(Unit) {
+    awaitEachGesture {
+        val down = awaitFirstDown(requireUnconsumed = false)
+        val downPos = down.position
+        var maxDist = 0f
+        while (true) {
+            val event = awaitPointerEvent(PointerEventPass.Main)
+            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+            if (change.isConsumed) break
+            val delta = change.position - downPos
+            val dist = hypot(delta.x.toDouble(), delta.y.toDouble()).toFloat()
+            if (dist > maxDist) maxDist = dist
+            if (!change.pressed) {
+                if (MiniPlayerGestureArbitration.shouldSwallowControlsGapTapOnUp(
+                        isConsumed = change.isConsumed,
+                        maxDistFromDownPx = maxDist,
+                        touchSlopPx = viewConfiguration.touchSlop,
+                    )
+                ) {
+                    change.consume()
+                }
+                break
+            }
+            if (maxDist >= viewConfiguration.touchSlop) {
+                break
+            }
+        }
     }
 }
 

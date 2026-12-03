@@ -676,9 +676,9 @@ private fun SearchTabHost(
             navState.markClearSearchOnNextOpen()
             libraryBrowseViewModel.playSongs(listOf(song))
         },
-        onPlayAlbumQuick = { album, shuffle, playNext ->
+        onPlayAlbumQuick = { album, mode ->
             navState.markClearSearchOnNextOpen()
-            libraryBrowseViewModel.playAlbumByFetch(album, shuffle, playNext)
+            libraryBrowseViewModel.playAlbumByFetch(album, mode)
         },
         onPlayNextSong = { song ->
             navState.markClearSearchOnNextOpen()

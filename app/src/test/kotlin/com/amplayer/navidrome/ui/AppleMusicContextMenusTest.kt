@@ -2,6 +2,7 @@ package com.amplayer.navidrome.ui
 
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
+import com.amplayer.navidrome.core.contextmenu.AmContextMenuAction
 import com.amplayer.navidrome.core.contextmenu.AmContextMenuState
 import com.amplayer.navidrome.core.designsystem.components.AmIcons
 import com.amplayer.navidrome.core.liquidmenu.LiquidMenuVerticalPreference
@@ -322,6 +323,125 @@ class AppleMusicContextMenusTest {
             ),
             events,
         )
+    }
+
+    @Test
+    fun `buildAlbumMoreMenuSpec conditionally includes play_next and play_later`() {
+        val album = sampleAlbum()
+
+        val nextOnly = buildAlbumMoreMenuSpec(
+            album = album,
+            includePlayNext = true,
+            includePlayLater = false,
+        )
+        assertEquals(listOf("add_to_playlist", "play_next"), nextOnly.actions.map { it.id })
+
+        val laterOnly = buildAlbumMoreMenuSpec(
+            album = album,
+            includePlayNext = false,
+            includePlayLater = true,
+        )
+        assertEquals(listOf("add_to_playlist", "play_later"), laterOnly.actions.map { it.id })
+
+        val neither = buildAlbumMoreMenuSpec(
+            album = album,
+            includePlayNext = false,
+            includePlayLater = false,
+        )
+        assertEquals(listOf("add_to_playlist"), neither.actions.map { it.id })
+    }
+
+    @Test
+    fun `showAlbumMenu omits play_later when null and performs zero silent fallback to play_next`() {
+        val state = AmContextMenuState()
+        val album = sampleAlbum()
+        val events = mutableListOf<String>()
+
+        state.showAlbumMenu(
+            album = album,
+            onPlayNext = { events += "play_next:${it.id}" },
+            onPlayLater = null,
+            onAddToPlaylist = { events += "playlist:${it.id}" },
+        )
+
+        val request = requireNotNull(state.currentRequest)
+        assertEquals(listOf("add_to_playlist", "play_next"), request.actions.map { it.id })
+        assertFalse(request.actions.any { it.id == "play_later" })
+
+        // Even a direct synthetic play_later dispatch must perform ZERO silent fallback to onPlayNext
+        request.onAction(AmContextMenuAction(id = "play_later", label = "随后播放"))
+        assertTrue("Expected zero silent fallback when onPlayLater is null", events.isEmpty())
+
+        request.onAction(request.actions.single { it.id == "play_next" })
+        assertEquals(listOf("play_next:album-1"), events)
+    }
+
+    @Test
+    fun `showAlbumMenu omits play_next when null and omits both queue items when both are null`() {
+        val album = sampleAlbum()
+
+        val laterOnlyState = AmContextMenuState()
+        val laterOnlyEvents = mutableListOf<String>()
+        laterOnlyState.showAlbumMenu(
+            album = album,
+            onPlayNext = null,
+            onPlayLater = { laterOnlyEvents += "play_later:${it.id}" },
+            onAddToPlaylist = { laterOnlyEvents += "playlist:${it.id}" },
+        )
+        val laterOnlyRequest = requireNotNull(laterOnlyState.currentRequest)
+        assertEquals(listOf("add_to_playlist", "play_later"), laterOnlyRequest.actions.map { it.id })
+        laterOnlyRequest.onAction(AmContextMenuAction(id = "play_next", label = "插播"))
+        assertTrue("Expected zero dispatch for null onPlayNext", laterOnlyEvents.isEmpty())
+        laterOnlyRequest.onAction(laterOnlyRequest.actions.single { it.id == "play_later" })
+        assertEquals(listOf("play_later:album-1"), laterOnlyEvents)
+
+        val neitherState = AmContextMenuState()
+        val neitherEvents = mutableListOf<String>()
+        neitherState.showAlbumMenu(
+            album = album,
+            onPlayNext = null,
+            onPlayLater = null,
+            onAddToPlaylist = { neitherEvents += "playlist:${it.id}" },
+        )
+        val neitherRequest = requireNotNull(neitherState.currentRequest)
+        assertEquals(listOf("add_to_playlist"), neitherRequest.actions.map { it.id })
+        neitherRequest.onAction(AmContextMenuAction(id = "play_next", label = "插播"))
+        neitherRequest.onAction(AmContextMenuAction(id = "play_later", label = "随后播放"))
+        assertTrue("Expected zero dispatch when both callbacks are null", neitherEvents.isEmpty())
+    }
+
+    @Test
+    fun `showSongMenu omits add_to_library when onDownload is null and never falls back to onPlayNext`() {
+        val state = AmContextMenuState()
+        val song = sampleSong()
+        val events = mutableListOf<String>()
+
+        val specWithoutAdd = buildSongMoreMenuSpec(
+            song = song,
+            includeAddToLibrary = false,
+        )
+        assertEquals(listOf("favorite", "share"), specWithoutAdd.quickActions.map { it.id })
+
+        state.showSongMenu(
+            song = song,
+            onPlayNext = { events += "play_next:${it.id}" },
+            onPlayLater = { events += "play_later:${it.id}" },
+            showQueueActions = true,
+            onDownload = null,
+            onAddToPlaylist = { events += "playlist:${it.id}" },
+        )
+
+        val request = requireNotNull(state.currentRequest)
+        assertEquals(listOf("favorite", "share"), request.quickActions.map { it.id })
+        assertFalse(request.quickActions.any { it.id == "add_to_library" })
+
+        // Even a direct synthetic add_to_library dispatch must NEVER fall back to onPlayNext
+        request.onAction(AmContextMenuAction(id = "add_to_library", label = "添加"))
+        assertTrue("Expected zero silent fallback to onPlayNext when onDownload is null", events.isEmpty())
+
+        request.onAction(request.actions.single { it.id == "play_next" })
+        request.onAction(request.actions.single { it.id == "play_later" })
+        assertEquals(listOf("play_next:song-1", "play_later:song-1"), events)
     }
 
     @Test

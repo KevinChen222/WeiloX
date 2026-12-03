@@ -891,7 +891,7 @@ internal fun NowPlayingTransportRow(
                 triggerCount = prevClicks,
                 size = 42.dp,
                 tint = Color.White,
-                contentDescription = "上一曲",
+                contentDescription = null,
                 triangleIcon = NowPlayingIcons.SkipTriangle,
                 spacingFraction = NowPlayingIcons.SKIP_RIBBON_SPACING_FRACTION,
             )
@@ -909,7 +909,7 @@ internal fun NowPlayingTransportRow(
                 isPlaying = isPlaying,
                 size = 46.dp,
                 tint = Color.White,
-                contentDescription = if (isPlaying) "暂停" else "播放",
+                contentDescription = null,
                 playIcon = NowPlayingIcons.Play,
                 pauseIcon = NowPlayingIcons.Pause,
             )
@@ -929,7 +929,7 @@ internal fun NowPlayingTransportRow(
                 triggerCount = nextClicks,
                 size = 42.dp,
                 tint = Color.White,
-                contentDescription = "下一曲",
+                contentDescription = null,
                 triangleIcon = NowPlayingIcons.SkipTriangle,
                 spacingFraction = NowPlayingIcons.SKIP_RIBBON_SPACING_FRACTION,
             )

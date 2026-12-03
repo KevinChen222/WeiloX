@@ -144,7 +144,7 @@ fun ListenNowScreen(
     onOpenSettings: () -> Unit,
     onOpenAlbum: (Album) -> Unit,
     onOpenAlbumWithAnchor: ((Album, AlbumZoomAnchor) -> Unit)? = null,
-    onPlayAlbumQuick: (Album, Boolean, Boolean) -> Unit,
+    onPlayAlbumQuick: (Album, AlbumQuickPlayMode) -> Unit,
     onPlaySong: (Song) -> Unit,
     onPlayNextSong: (Song) -> Unit,
     onPlayLaterSong: (Song) -> Unit,
@@ -167,9 +167,8 @@ fun ListenNowScreen(
         contextMenu?.showAlbumMenu(
             album = album,
             anchorYFraction = anchorY,
-            onPlayNow = { onPlayAlbumQuick(it, false, false) },
-            onShuffle = { onPlayAlbumQuick(it, true, false) },
-            onPlayNext = { onPlayAlbumQuick(it, false, true) },
+            onPlayNext = { onPlayAlbumQuick(it, AlbumQuickPlayMode.PLAY_NEXT) },
+            onPlayLater = { onPlayAlbumQuick(it, AlbumQuickPlayMode.PLAY_LATER) },
             onOpenDetail = onOpenAlbum,
             onAddToPlaylist = playlistActions::addAlbum,
             onGoToArtists = onGoToArtists,
@@ -341,7 +340,7 @@ fun ListenNowScreen(
                                             onOpenAlbum(album)
                                         }
                                     },
-                                    onPlayClick = { onPlayAlbumQuick(album, false, false) },
+                                    onPlayClick = { onPlayAlbumQuick(album, AlbumQuickPlayMode.PLAY_NOW) },
                                     onLongPress = { anchorY -> openAlbumMenu(album, anchorY) },
                                 )
                             }

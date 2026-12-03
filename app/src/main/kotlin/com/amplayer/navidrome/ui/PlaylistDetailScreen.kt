@@ -45,7 +45,7 @@ import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -90,6 +90,7 @@ import com.amplayer.navidrome.core.model.Playlist
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.subsonic.model.PlaylistWithSongs
+import com.amplayer.navidrome.ui.common.AmTrackMoreButton
 import com.amplayer.navidrome.ui.common.CustomArtworkIcons
 import com.amplayer.navidrome.ui.common.LocalCustomArtworkController
 import com.amplayer.navidrome.ui.common.LocalCustomArtworkState
@@ -130,6 +131,7 @@ fun PlaylistDetailScreen(
     }
 
     val colors = AmTheme.colors
+    val context = LocalContext.current
     val glassTier = LocalLiquidGlassTier.current
     val isNavTransitioning = LocalIsNavTransitioning.current
     val bottomClearance = LocalAmBottomChromePadding.current
@@ -231,6 +233,7 @@ fun PlaylistDetailScreen(
                 state = listState,
                 modifier = Modifier
                     .fillMaxSize()
+                    .testTag("playlist_detail_list")
                     .amElasticPullStretch(collapseState.pullOverscrollPx),
                 contentPadding = PaddingValues(
                     start = 20.dp,
@@ -427,13 +430,20 @@ fun PlaylistDetailScreen(
                         val isCurrent = song.id == currentPlayingSongId
                         val view = LocalView.current
                         var centerYFraction by remember { mutableFloatStateOf(0.45f) }
+                        var rowBoundsInRoot by remember { mutableStateOf<Rect?>(null) }
                         val rowInteraction = remember { MutableInteractionSource() }
                         val rowIndication = amTrackRowPressIndication()
-                        val menuInteraction = remember { MutableInteractionSource() }
-                        val openMenu: (Float) -> Unit = { anchorY ->
+                        val trackMenuAnchorId = "playlist_track_menu_${index}_${song.id}"
+                        val openMenu: (Float, Rect?, String?) -> Unit = { anchorY, anchorBounds, anchorId ->
                             contextMenu?.showSongMenu(
                                 song = song,
                                 anchorYFraction = anchorY,
+                                anchorBoundsInRoot = anchorBounds,
+                                anchorId = anchorId,
+                                isDarkSurface = colors.isDark,
+                                backdrop = appMenuBackdrop,
+                                context = context,
+                                accentColor = colors.brandPrimary,
                                 onPlayNext = onPlayNext,
                                 onPlayLater = onPlayLater,
                                 showQueueActions = true,
@@ -447,61 +457,68 @@ fun PlaylistDetailScreen(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .testTag("playlist_track_row_${index}_${song.id}")
                                 .onGloballyPositioned { coords ->
+                                    val bounds = coords.boundsInRoot()
+                                    rowBoundsInRoot = bounds
                                     val rootHeight = view.height.coerceAtLeast(1).toFloat()
-                                    val centerY = coords.positionInRoot().y + coords.size.height * 0.5f
+                                    val centerY = bounds.top + bounds.height * 0.5f
                                     centerYFraction = (centerY / rootHeight).coerceIn(0.05f, 0.95f)
-                                }
-                                .clip(AmShapes.SearchField)
-                                .combinedClickable(
-                                    interactionSource = rowInteraction,
-                                    indication = rowIndication,
-                                    onClick = { onPlayPlaylist(playlist, songs, index, false) },
-                                    onLongClick = { openMenu(centerYFraction) },
-                                )
-                                .padding(vertical = 8.dp),
+                                },
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            AmCoverArtwork(
-                                request = SubsonicCoverRequest.from(song, CoverArtTier.THUMBNAIL_240),
-                                contentDescription = song.title,
-                                shape = AmShapes.ArtworkThumb,
-                                modifier = Modifier.size(44.dp),
-                            )
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = song.title,
-                                    style = AmTheme.typography.body.copy(
-                                        fontWeight = if (isCurrent) FontWeight.Medium else FontWeight.Normal,
-                                    ),
-                                    color = if (isCurrent) colors.brandPrimary else colors.labelPrimary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                Text(
-                                    text = song.displayArtist,
-                                    style = AmTheme.typography.caption1,
-                                    color = colors.labelSecondary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                            if (isCurrent) {
-                                AmNowPlayingEqualizerBars(isPlaying = isPlaying)
-                            }
-                            Text(
-                                text = "•••",
-                                style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.Bold),
-                                color = colors.labelSecondary,
+                            // Keep row tap/long-press separate from the trailing `•••` trigger so
+                            // combinedClickable (Main pass) never intercepts liquidMenuTrigger's Final-pass UP.
+                            Row(
                                 modifier = Modifier
+                                    .weight(1f)
                                     .clip(AmShapes.SearchField)
-                                    .clickable(
-                                        interactionSource = menuInteraction,
+                                    .combinedClickable(
+                                        interactionSource = rowInteraction,
                                         indication = rowIndication,
-                                        onClick = { openMenu(0.5f) },
+                                        onClick = { onPlayPlaylist(playlist, songs, index, false) },
+                                        onLongClick = { openMenu(centerYFraction, rowBoundsInRoot, null) },
                                     )
-                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                                    .padding(vertical = 8.dp)
+                                    .padding(end = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                AmCoverArtwork(
+                                    request = SubsonicCoverRequest.from(song, CoverArtTier.THUMBNAIL_240),
+                                    contentDescription = song.title,
+                                    shape = AmShapes.ArtworkThumb,
+                                    modifier = Modifier.size(44.dp),
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = song.title,
+                                        style = AmTheme.typography.body.copy(
+                                            fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal,
+                                        ),
+                                        color = if (isCurrent) colors.brandPrimary else colors.labelPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        text = song.displayArtist,
+                                        style = AmTheme.typography.caption1,
+                                        color = colors.labelSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                if (isCurrent) {
+                                    AmNowPlayingEqualizerBars(isPlaying = isPlaying)
+                                }
+                            }
+                            AmTrackMoreButton(
+                                tint = colors.labelSecondary,
+                                anchorId = trackMenuAnchorId,
+                                testTag = trackMenuAnchorId,
+                                onOpenMenu = { anchorY, anchorBounds ->
+                                    openMenu(anchorY, anchorBounds, trackMenuAnchorId)
+                                },
                             )
                         }
                         if (index < songs.lastIndex) {

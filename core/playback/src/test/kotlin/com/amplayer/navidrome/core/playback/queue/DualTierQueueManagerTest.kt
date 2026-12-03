@@ -64,6 +64,55 @@ class DualTierQueueManagerTest {
     }
 
     @Test
+    fun multiTrackAlbum_playNextAndPlayLater_insertAtPriorityHeadAndTailAheadOfContinuation() {
+        val songA = song("A", trackNumber = 1, albumId = "alb-main")
+        val songB = song("B", trackNumber = 1, albumId = "alb-prio")
+        val songC = song("C", trackNumber = 2, albumId = "alb-main")
+        val albumDE = listOf(
+            song("D", trackNumber = 1, albumId = "alb-new"),
+            song("E", trackNumber = 2, albumId = "alb-new"),
+        )
+
+        // PLAY_NEXT on [A(cur), B(prio), C(cont)] -> [A, D, E, B, C]
+        val nextManager = createManager()
+        nextManager.setQueue(listOf(songA, songC), startIndex = 0)
+        nextManager.playNext(listOf(songB))
+        val afterPlayNext = nextManager.playNext(albumDE)
+
+        assertEquals(listOf("A", "D", "E", "B", "C"), afterPlayNext.items.map { it.song.id })
+        assertEquals(0, afterPlayNext.currentIndex)
+        assertEquals(
+            listOf(
+                QueueSection.CURRENT,
+                QueueSection.UP_NEXT_PRIORITY,
+                QueueSection.UP_NEXT_PRIORITY,
+                QueueSection.UP_NEXT_PRIORITY,
+                QueueSection.CONTINUATION,
+            ),
+            afterPlayNext.items.map { it.section },
+        )
+
+        // PLAY_LATER on [A(cur), B(prio), C(cont)] -> [A, B, D, E, C]
+        val laterManager = createManager()
+        laterManager.setQueue(listOf(songA, songC), startIndex = 0)
+        laterManager.playNext(listOf(songB))
+        val afterPlayLater = laterManager.playLater(albumDE)
+
+        assertEquals(listOf("A", "B", "D", "E", "C"), afterPlayLater.items.map { it.song.id })
+        assertEquals(0, afterPlayLater.currentIndex)
+        assertEquals(
+            listOf(
+                QueueSection.CURRENT,
+                QueueSection.UP_NEXT_PRIORITY,
+                QueueSection.UP_NEXT_PRIORITY,
+                QueueSection.UP_NEXT_PRIORITY,
+                QueueSection.CONTINUATION,
+            ),
+            afterPlayLater.items.map { it.section },
+        )
+    }
+
+    @Test
     fun toggleShuffle_preservesPriorityQueueAndRestoresContinuationOrder() {
         val manager = createManager()
         val albumSongs = (1..8).map { song("track-$it", trackNumber = it) }

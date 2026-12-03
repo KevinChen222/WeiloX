@@ -3,11 +3,13 @@ package com.amplayer.navidrome.ui
 import com.amplayer.navidrome.core.database.LibraryRepository
 import com.amplayer.navidrome.core.database.PlaybackPersistenceRepository
 import com.amplayer.navidrome.core.model.Album
+import com.amplayer.navidrome.core.model.QueueSection
 import com.amplayer.navidrome.core.model.ServerConfig
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.playback.PlaybackController
 import com.amplayer.navidrome.core.playback.PlaybackUiState
+import com.amplayer.navidrome.core.playback.queue.DualTierQueueManager
 import com.amplayer.navidrome.core.subsonic.ServerRepository
 import com.amplayer.navidrome.core.subsonic.SubsonicApiClient
 import com.amplayer.navidrome.core.subsonic.model.AlbumWithSongs
@@ -122,12 +124,13 @@ class AlbumCacheCompletenessTest {
             harness.library.cached = AlbumWithSongs(summary, listOf(cachedSong).toImmutableList())
             harness.library.refreshResult = Result.failure(IOException("offline"))
 
-            harness.viewModel.playAlbumByFetch(summary, shuffle = true, playNextOnly = false)
+            harness.viewModel.playAlbumByFetch(summary, AlbumQuickPlayMode.SHUFFLE)
 
             assertEquals(1, harness.playback.playAlbumCalls.size)
             assertEquals(listOf(cachedSong), harness.playback.playAlbumCalls.single().songs)
             assertTrue(harness.playback.playAlbumCalls.single().shuffle)
             assertTrue(harness.playback.playNextCalls.isEmpty())
+            assertTrue(harness.playback.playLaterCalls.isEmpty())
             assertEquals(
                 listOf(AlbumPlaybackNotice.PartialCacheFallback(cachedCount = 1, expectedCount = 12)),
                 harness.collectedNotices,
@@ -184,16 +187,126 @@ class AlbumCacheCompletenessTest {
             harness.library.cached = AlbumWithSongs(summary, listOf(cachedSong).toImmutableList())
             harness.library.refreshResult = Result.failure(IOException("offline"))
 
-            harness.viewModel.playAlbumByFetch(summary, playNextOnly = true)
+            harness.viewModel.playAlbumByFetch(summary, AlbumQuickPlayMode.PLAY_NEXT)
 
             assertTrue(harness.playback.playAlbumCalls.isEmpty())
             assertEquals(listOf(listOf(cachedSong)), harness.playback.playNextCalls)
+            assertTrue(harness.playback.playLaterCalls.isEmpty())
             assertEquals(
                 listOf(AlbumPlaybackNotice.PartialCacheFallback(cachedCount = 1, expectedCount = 12)),
                 harness.collectedNotices,
             )
         } finally {
             harness.close()
+        }
+    }
+
+    @Test
+    fun playAlbumByFetch_playLaterOnPartialFallback_queuesLaterAndEmitsPartialNotice() {
+        val harness = QuickPlayHarness(activeServerId = remoteServer)
+        try {
+            val summary = album(songCount = 12)
+            val cachedSong = song("s1")
+            harness.library.cached = AlbumWithSongs(summary, listOf(cachedSong).toImmutableList())
+            harness.library.refreshResult = Result.failure(IOException("offline"))
+
+            harness.viewModel.playAlbumByFetch(summary, AlbumQuickPlayMode.PLAY_LATER)
+
+            assertTrue(harness.playback.playAlbumCalls.isEmpty())
+            assertTrue(harness.playback.playNextCalls.isEmpty())
+            assertEquals(listOf(listOf(cachedSong)), harness.playback.playLaterCalls)
+            assertEquals(
+                listOf(AlbumPlaybackNotice.PartialCacheFallback(cachedCount = 1, expectedCount = 12)),
+                harness.collectedNotices,
+            )
+        } finally {
+            harness.close()
+        }
+    }
+
+    @Test
+    fun playAlbumByFetch_playLaterOnEmptyCacheAndRefreshFails_doesNotQueueAndEmitsLoadFailed() {
+        val harness = QuickPlayHarness(activeServerId = remoteServer)
+        try {
+            val summary = album(songCount = 12)
+            harness.library.cached = null
+            harness.library.refreshResult = Result.failure(IOException("offline"))
+
+            harness.viewModel.playAlbumByFetch(summary, AlbumQuickPlayMode.PLAY_LATER)
+
+            assertTrue(harness.playback.playAlbumCalls.isEmpty())
+            assertTrue(harness.playback.playNextCalls.isEmpty())
+            assertTrue(harness.playback.playLaterCalls.isEmpty())
+            assertEquals(listOf(AlbumPlaybackNotice.LoadFailed), harness.collectedNotices)
+        } finally {
+            harness.close()
+        }
+    }
+
+    @Test
+    fun playAlbumByFetch_dualTierQueue_playNextAndPlayLaterProduceExactDistinctOrders() {
+        val songA = song("A")
+        val songB = song("B")
+        val songC = song("C")
+        val albumDE = album(id = "album-de", songCount = 2)
+        val songsDE = listOf(song("D"), song("E"))
+
+        // Verify PLAY_NEXT via LibraryBrowseViewModel.playAlbumByFetch: [A(cur), B(prio), C(cont)] -> [A, D, E, B, C]
+        val nextHarness = QuickPlayHarness(activeServerId = remoteServer)
+        try {
+            nextHarness.queue.setQueue(listOf(songA, songC), startIndex = 0)
+            nextHarness.queue.playNext(listOf(songB))
+            nextHarness.library.refreshResult = Result.success(AlbumWithSongs(albumDE, songsDE.toImmutableList()))
+
+            nextHarness.viewModel.playAlbumByFetch(albumDE, AlbumQuickPlayMode.PLAY_NEXT)
+
+            val snapshot = nextHarness.queue.currentSnapshot
+            assertEquals(listOf("A", "D", "E", "B", "C"), snapshot.items.map { it.song.id })
+            assertEquals(0, snapshot.currentIndex)
+            assertEquals(
+                listOf(
+                    QueueSection.CURRENT,
+                    QueueSection.UP_NEXT_PRIORITY,
+                    QueueSection.UP_NEXT_PRIORITY,
+                    QueueSection.UP_NEXT_PRIORITY,
+                    QueueSection.CONTINUATION,
+                ),
+                snapshot.items.map { it.section },
+            )
+            assertEquals(listOf(songsDE), nextHarness.playback.playNextCalls)
+            assertTrue(nextHarness.playback.playLaterCalls.isEmpty())
+            assertTrue(nextHarness.collectedNotices.isEmpty())
+        } finally {
+            nextHarness.close()
+        }
+
+        // Verify PLAY_LATER via LibraryBrowseViewModel.playAlbumByFetch: [A(cur), B(prio), C(cont)] -> [A, B, D, E, C]
+        val laterHarness = QuickPlayHarness(activeServerId = remoteServer)
+        try {
+            laterHarness.queue.setQueue(listOf(songA, songC), startIndex = 0)
+            laterHarness.queue.playNext(listOf(songB))
+            laterHarness.library.refreshResult = Result.success(AlbumWithSongs(albumDE, songsDE.toImmutableList()))
+
+            laterHarness.viewModel.playAlbumByFetch(albumDE, AlbumQuickPlayMode.PLAY_LATER)
+
+            val snapshot = laterHarness.queue.currentSnapshot
+            assertEquals(listOf("A", "B", "D", "E", "C"), snapshot.items.map { it.song.id })
+            assertEquals(0, snapshot.currentIndex)
+            assertEquals(
+                listOf(
+                    QueueSection.CURRENT,
+                    QueueSection.UP_NEXT_PRIORITY,
+                    QueueSection.UP_NEXT_PRIORITY,
+                    QueueSection.UP_NEXT_PRIORITY,
+                    QueueSection.CONTINUATION,
+                ),
+                snapshot.items.map { it.section },
+            )
+            assertTrue(laterHarness.playback.playNextCalls.isEmpty())
+            assertEquals(listOf(songsDE), laterHarness.playback.playLaterCalls)
+            assertTrue(laterHarness.collectedNotices.isEmpty())
+        } finally {
+            laterHarness.close()
         }
     }
 
@@ -251,20 +364,32 @@ class AlbumCacheCompletenessTest {
             refreshResult
     }
 
-    private class RecordingPlaybackController : PlaybackController by unusedProxy() {
+    private class RecordingPlaybackController(
+        private val queue: DualTierQueueManager,
+    ) : PlaybackController by unusedProxy() {
         override val playbackState: StateFlow<PlaybackUiState> = MutableStateFlow(PlaybackUiState())
         val playAlbumCalls = mutableListOf<PlayAlbumCall>()
         val playNextCalls = mutableListOf<List<Song>>()
+        val playLaterCalls = mutableListOf<List<Song>>()
 
         override fun playAlbum(album: Album, songs: List<Song>, startIndex: Int, shuffle: Boolean) {
             playAlbumCalls += PlayAlbumCall(album, songs, startIndex, shuffle)
+            queue.setQueue(songs = songs, startIndex = startIndex, shuffle = shuffle)
         }
 
         override fun playNext(songs: List<Song>) {
             playNextCalls += songs
+            queue.playNext(songs)
         }
 
-        override fun stopAndClearQueue() = Unit
+        override fun playLater(songs: List<Song>) {
+            playLaterCalls += songs
+            queue.playLater(songs)
+        }
+
+        override fun stopAndClearQueue() {
+            queue.clear()
+        }
     }
 
     private class StubServerRepository : ServerRepository by unusedProxy() {
@@ -274,8 +399,9 @@ class AlbumCacheCompletenessTest {
 
     private class QuickPlayHarness(activeServerId: ServerId) {
         private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val queue = DualTierQueueManager()
         val library = RecordingLibraryRepository()
-        val playback = RecordingPlaybackController()
+        val playback = RecordingPlaybackController(queue)
         val collectedNotices = mutableListOf<AlbumPlaybackNotice>()
         private val coordinator = ServerSessionCoordinator(
             disconnectAllConnections = {},
