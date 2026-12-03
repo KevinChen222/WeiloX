@@ -1084,6 +1084,90 @@ fun Modifier.liquidMenuTrigger(
 }
 
 /**
+ * Unified token-scoped lifecycle controller shared by both the reserved-anchor (`Initial` pass)
+ * and regular-panel (`Final` -> `Initial` pass) gesture branches of [Modifier.liquidMenuPanelDrag].
+ *
+ * Guarantees a single owner token across hover preview, drag claim, updates, finish/commit, and
+ * `finally`-block cancellation without conflating the two branches' pointer consumption rules.
+ */
+internal class LiquidMenuPanelDragLifecycle(
+    private val session: LiquidMenuDragSession,
+    val token: Any = Any(),
+) {
+    var hasClaimedDrag: Boolean = false
+        private set
+
+    var isFinished: Boolean = false
+        private set
+
+    fun previewHover(positionInRoot: Offset) {
+        if (isFinished || hasClaimedDrag) return
+        session.previewHover(token, positionInRoot)
+    }
+
+    fun claimDrag(
+        originInRoot: Offset,
+        initialPositionInRoot: Offset,
+    ) {
+        if (isFinished || hasClaimedDrag) return
+        hasClaimedDrag = true
+        session.beginDrag(
+            token = token,
+            originInRoot = originInRoot,
+            initialPositionInRoot = initialPositionInRoot,
+            movedBeyondThreshold = true,
+            panelInitiated = true,
+        )
+    }
+
+    fun updateDrag(
+        positionInRoot: Offset,
+        dragThresholdPx: Float,
+    ) {
+        if (isFinished || !hasClaimedDrag) return
+        session.updateDrag(
+            token = token,
+            positionInRoot = positionInRoot,
+            dragThresholdPx = dragThresholdPx,
+        )
+    }
+
+    fun finishDrag(finalPositionInRoot: Offset): LiquidMenuDragOutcome {
+        if (isFinished) return LiquidMenuDragOutcome.Ignored
+        isFinished = true
+        return session.finishDrag(token, finalPositionInRoot)
+    }
+
+    fun commitQuickTap(
+        originInRoot: Offset,
+        finalPositionInRoot: Offset,
+    ): LiquidMenuDragOutcome {
+        if (isFinished) return LiquidMenuDragOutcome.Ignored
+        isFinished = true
+        session.beginDrag(
+            token = token,
+            originInRoot = originInRoot,
+            initialPositionInRoot = finalPositionInRoot,
+            movedBeyondThreshold = true,
+            panelInitiated = true,
+        )
+        return session.finishDrag(token, finalPositionInRoot)
+    }
+
+    fun completeWithoutDrag() {
+        if (isFinished) return
+        isFinished = true
+        session.clearPreview(token)
+    }
+
+    fun cancelIfUnfinished() {
+        if (isFinished) return
+        isFinished = true
+        session.cancelDrag(token)
+    }
+}
+
+/**
  * Enables touch-and-drag scrubbing + container rubberband stretch directly on an already-open
  * Liquid Menu panel (e.g. opened via a single tap).
  *
@@ -1144,9 +1228,7 @@ fun Modifier.liquidMenuPanelDrag(
             if (startedInAnchor) {
                 down.consume()
                 val touchSlop = viewConfiguration.touchSlop
-                val token = Any()
-                var claimedDrag = false
-                var completed = false
+                val lifecycle = LiquidMenuPanelDragLifecycle(session)
                 try {
                     while (true) {
                         val event = awaitPointerEvent(pass = PointerEventPass.Initial)
@@ -1156,9 +1238,10 @@ fun Modifier.liquidMenuPanelDrag(
                         val moved = LiquidMenuTapPolicy.rootDistance(rootPos, downRoot)
 
                         if (!change.pressed) {
-                            if (claimedDrag) {
-                                session.finishDrag(token, rootPos)
+                            if (lifecycle.hasClaimedDrag) {
+                                lifecycle.finishDrag(rootPos)
                             } else {
+                                lifecycle.completeWithoutDrag()
                                 val action = LiquidMenuTapPolicy.evaluatePanelQuickTap(
                                     downInRoot = downRoot,
                                     upInRoot = rootPos,
@@ -1171,11 +1254,10 @@ fun Modifier.liquidMenuPanelDrag(
                                     currentOnDismissAtAnchor?.invoke()
                                 }
                             }
-                            completed = true
                             break
                         }
 
-                        if (!claimedDrag) {
+                        if (!lifecycle.hasClaimedDrag) {
                             if (
                                 currentEnabled &&
                                 LiquidMenuTapPolicy.shouldClaimDragFromReservedAnchor(
@@ -1186,55 +1268,41 @@ fun Modifier.liquidMenuPanelDrag(
                                     anchorBoundsInRoot = anchorBounds,
                                 )
                             ) {
-                                claimedDrag = true
-                                session.beginDrag(
-                                    token = token,
+                                lifecycle.claimDrag(
                                     originInRoot = downRoot,
                                     initialPositionInRoot = rootPos,
-                                    movedBeyondThreshold = true,
-                                    panelInitiated = true,
                                 )
                             }
                         } else {
-                            session.updateDrag(
-                                token = token,
+                            lifecycle.updateDrag(
                                 positionInRoot = rootPos,
                                 dragThresholdPx = dragHysteresisPx,
                             )
                         }
                     }
                 } finally {
-                    if (!completed && claimedDrag) {
-                        session.cancelDrag(token)
-                    }
+                    lifecycle.cancelIfUnfinished()
                 }
                 return@awaitEachGesture
             }
 
             if (!currentEnabled) return@awaitEachGesture
 
-            val token = Any()
-
-            session.previewHover(token, downRoot)
-
-            var claimedDrag = false
-            var completed = false
+            val lifecycle = LiquidMenuPanelDragLifecycle(session)
+            lifecycle.previewHover(downRoot)
 
             try {
                 while (true) {
-                    val pass = if (claimedDrag) PointerEventPass.Initial else PointerEventPass.Final
+                    val pass = if (lifecycle.hasClaimedDrag) PointerEventPass.Initial else PointerEventPass.Final
                     val event = awaitPointerEvent(pass = pass)
-                    val change = event.changes.firstOrNull { it.id == pointerId }
-                    if (change == null) {
-                        break
-                    }
+                    val change = event.changes.firstOrNull { it.id == pointerId } ?: break
 
                     val rootPos = currentOriginProvider() + change.position
 
                     if (!change.pressed) {
-                        if (claimedDrag) {
+                        if (lifecycle.hasClaimedDrag) {
                             change.consume()
-                            session.finishDrag(token, rootPos)
+                            lifecycle.finishDrag(rootPos)
                         } else if (!change.isConsumed) {
                             val hitId = session.targetRegistry?.hitTestInRoot(rootPos)?.id
                             val quickTapAction = LiquidMenuTapPolicy.evaluatePanelQuickTap(
@@ -1247,63 +1315,51 @@ fun Modifier.liquidMenuPanelDrag(
                             )
                             when (quickTapAction) {
                                 PanelQuickTapAction.COMMIT_TARGET_VIA_SESSION -> {
-                                    session.beginDrag(
-                                        token = token,
+                                    lifecycle.commitQuickTap(
                                         originInRoot = downRoot,
-                                        initialPositionInRoot = rootPos,
-                                        movedBeyondThreshold = true,
-                                        panelInitiated = true,
+                                        finalPositionInRoot = rootPos,
                                     )
-                                    session.finishDrag(token, rootPos)
                                 }
 
                                 PanelQuickTapAction.DISMISS_AT_ANCHOR -> {
                                     change.consume()
-                                    session.clearPreview(token)
+                                    lifecycle.completeWithoutDrag()
                                     currentOnDismissAtAnchor?.invoke()
                                 }
 
                                 PanelQuickTapAction.TARGET_HANDLES_TAP,
                                 PanelQuickTapAction.IGNORE,
                                 -> {
-                                    session.clearPreview(token)
+                                    lifecycle.completeWithoutDrag()
                                 }
                             }
                         } else {
-                            session.clearPreview(token)
+                            lifecycle.completeWithoutDrag()
                         }
-                        completed = true
                         break
                     }
 
-                    if (!claimedDrag) {
+                    if (!lifecycle.hasClaimedDrag) {
                         val moved = LiquidMenuTapPolicy.rootDistance(rootPos, downRoot)
                         if (moved >= dragHysteresisPx) {
-                            claimedDrag = true
                             change.consume()
-                            session.beginDrag(
-                                token = token,
+                            lifecycle.claimDrag(
                                 originInRoot = downRoot,
                                 initialPositionInRoot = rootPos,
-                                movedBeyondThreshold = true,
-                                panelInitiated = true,
                             )
                         } else {
-                            session.previewHover(token, rootPos)
+                            lifecycle.previewHover(rootPos)
                         }
                     } else {
                         change.consume()
-                        session.updateDrag(
-                            token = token,
+                        lifecycle.updateDrag(
                             positionInRoot = rootPos,
                             dragThresholdPx = dragHysteresisPx,
                         )
                     }
                 }
             } finally {
-                if (!completed) {
-                    session.cancelDrag(token)
-                }
+                lifecycle.cancelIfUnfinished()
             }
         }
     }

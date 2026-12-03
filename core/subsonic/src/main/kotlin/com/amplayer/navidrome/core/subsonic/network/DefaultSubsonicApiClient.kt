@@ -550,9 +550,9 @@ internal class DefaultSubsonicApiClient(
         } catch (ce: CancellationException) {
             throw ce
         } catch (err: Throwable) {
-            if (!requestEnhanced) throw err
+            if (!requestEnhanced || !isEnhancedLyricsParamUnsupported(err)) throw err
             // Some servers advertise songLyrics v2 loosely or reject the optional `enhanced` param;
-            // retry once as standard v1 so line-synced lyrics are never lost.
+            // retry once as standard v1 only on parameter/protocol incompatibility, never on 5xx/network failures.
             httpExecutor.executeAuthenticated(
                 server = server,
                 secret = secret,
@@ -561,6 +561,20 @@ internal class DefaultSubsonicApiClient(
             )
         }
         return SubsonicLyricsMapper.toStructuredLyricsList(response.lyricsList)
+    }
+
+    private fun isEnhancedLyricsParamUnsupported(error: Throwable): Boolean = when (error) {
+        is SubsonicHttpStatusException -> error.retryAfterMs == null &&
+            (error.statusCode == 400 || error.statusCode == 422 || error.statusCode == 501)
+        is SubsonicApiException -> error.retryAfterMs == null &&
+            !error.isAuthenticationError &&
+            !error.isAuthorizationError &&
+            (error.httpStatusCode == null || error.httpStatusCode in 400..499) &&
+            (error.code == SubsonicApiException.ERROR_GENERIC ||
+                error.code == SubsonicApiException.ERROR_MISSING_PARAMETER ||
+                error.code == SubsonicApiException.ERROR_INCOMPATIBLE_CLIENT_PROTOCOL ||
+                error.code == SubsonicApiException.ERROR_INCOMPATIBLE_SERVER_PROTOCOL)
+        else -> false
     }
 
     private suspend fun refreshCapabilitiesIfStaleForLyrics(server: ServerConfig): ServerConfig {

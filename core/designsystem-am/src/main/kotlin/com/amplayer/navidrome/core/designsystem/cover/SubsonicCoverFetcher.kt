@@ -20,7 +20,9 @@ import com.amplayer.navidrome.core.subsonic.CoverArtworkKey
 import com.amplayer.navidrome.core.subsonic.SharedOkHttpClient
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.FileInputStream
 import java.io.IOException
+import java.io.InputStream
 import java.net.URI
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -140,8 +142,16 @@ class SubsonicCoverFetcher(
         cacheKey: String,
         diskCache: DiskCache?,
     ): FetchResult? = withContext(Dispatchers.IO) {
-        val rawBytes = extractLocalRawBytes(data.coverArtId) ?: return@withContext null
-        val encodedBytes = downscaleToJpeg(rawBytes, data.tier.sizePx) ?: return@withContext null
+        val encodedBytes = try {
+            val rawBytes = extractLocalRawBytes(data.coverArtId)
+                ?.takeIf { it.size in 1..MAX_LOCAL_ARTWORK_BYTES }
+                ?: return@withContext null
+            downscaleToJpeg(rawBytes, data.tier.sizePx) ?: return@withContext null
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            return@withContext null
+        }
 
         if (options.diskCachePolicy.writeEnabled && diskCache != null) {
             val snapshot = runCatching {
@@ -177,14 +187,23 @@ class SubsonicCoverFetcher(
             coverArtId.startsWith(LOCAL_IMAGE_ART_PREFIX) -> {
                 val uriStr = coverArtId.removePrefix(LOCAL_IMAGE_ART_PREFIX).trim()
                 if (uriStr.isEmpty()) return@runCatching null
-                val raw = if (uriStr.startsWith("file:", ignoreCase = true)) {
-                    val file = runCatching { File(URI(uriStr)) }.getOrNull()
-                        ?: File(uriStr.removePrefix("file://").removePrefix("file:"))
-                    file.takeIf { it.exists() && it.isFile }?.readBytes()
-                } else {
-                    options.context.contentResolver.openInputStream(Uri.parse(uriStr))?.use { it.readBytes() }
+                when {
+                    uriStr.startsWith("file:", ignoreCase = true) -> {
+                        val file = runCatching { File(URI(uriStr)) }.getOrNull()
+                            ?: File(uriStr.removePrefix("file://").removePrefix("file:"))
+                        readBoundedFileBytes(file, MAX_LOCAL_ARTWORK_BYTES)
+                    }
+
+                    uriStr.startsWith("/") -> {
+                        readBoundedFileBytes(File(uriStr), MAX_LOCAL_ARTWORK_BYTES)
+                    }
+
+                    else -> {
+                        options.context.contentResolver.openInputStream(Uri.parse(uriStr))?.use { stream ->
+                            readBoundedBytes(stream, MAX_LOCAL_ARTWORK_BYTES)
+                        }
+                    }
                 }
-                raw?.takeIf { it.isNotEmpty() }
             }
 
             coverArtId.startsWith(LOCAL_AUDIO_ART_PREFIX) -> {
@@ -200,7 +219,7 @@ class SubsonicCoverFetcher(
                         } else {
                             retriever.setDataSource(options.context, Uri.parse(uriStr))
                         }
-                        retriever.embeddedPicture?.takeIf { it.isNotEmpty() }
+                        retriever.embeddedPicture?.takeIf { it.size in 1..MAX_LOCAL_ARTWORK_BYTES }
                     } finally {
                         runCatching { retriever.release() }
                     }
@@ -292,7 +311,39 @@ class SubsonicCoverFetcher(
         const val LOCAL_ART_PREFIX: String = "local-art:"
         const val LOCAL_AUDIO_ART_PREFIX: String = "local-art:audio:"
         const val LOCAL_IMAGE_ART_PREFIX: String = "local-art:img:"
+        const val MAX_LOCAL_ARTWORK_BYTES: Int = 16 * 1024 * 1024
         private const val LOCAL_ART_JPEG_QUALITY: Int = 88
         private const val MIME_JPEG: String = "image/jpeg"
+
+        internal fun readBoundedBytes(
+            input: InputStream,
+            maxBytes: Int = MAX_LOCAL_ARTWORK_BYTES,
+        ): ByteArray? {
+            if (maxBytes <= 0) return null
+            val buffer = ByteArray(8_192)
+            val out = ByteArrayOutputStream(minOf(maxBytes, 16_384))
+            var total = 0
+            while (true) {
+                val remaining = maxBytes - total
+                val toRead = minOf(buffer.size, remaining + 1)
+                val read = input.read(buffer, 0, toRead)
+                if (read < 0) break
+                if (read == 0) continue
+                total += read
+                if (total > maxBytes) return null
+                out.write(buffer, 0, read)
+            }
+            return out.toByteArray().takeIf { it.isNotEmpty() }
+        }
+
+        internal fun readBoundedFileBytes(
+            file: File,
+            maxBytes: Int = MAX_LOCAL_ARTWORK_BYTES,
+        ): ByteArray? {
+            if (maxBytes <= 0 || !file.exists() || !file.isFile) return null
+            val declaredLength = file.length()
+            if (declaredLength <= 0L || declaredLength > maxBytes.toLong()) return null
+            return FileInputStream(file).use { input -> readBoundedBytes(input, maxBytes) }
+        }
     }
 }

@@ -23,6 +23,7 @@ import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.model.VoiceAgent
 import com.amplayer.navidrome.core.subsonic.SubsonicApiClient
+import com.amplayer.navidrome.core.subsonic.SubsonicApiException
 import com.amplayer.navidrome.core.subsonic.model.AlbumListType
 import com.amplayer.navidrome.core.subsonic.model.AlbumWithSongs
 import com.amplayer.navidrome.core.subsonic.model.ArtistWithAlbums
@@ -464,16 +465,43 @@ class LyricsRepositoryChainTest {
     }
 
     @Test
-    fun structuredFailureWithEmptyLegacyUsesErrorCooldown() = runTest {
+    fun transientStructuredFailureSkipsLegacyFallbackAndUsesErrorCooldown() = runTest {
         var now = 0L
         val api = FakeSubsonicApiClient(onStructured = { throw IOException("unavailable") })
         val repo = DefaultLyricsRepository(FakeLyricsCacheRepository(), FakeLyricsPreferencesRepository(), setOf(OpenSubsonicLyricsProvider(api)), elapsedMs = { now })
         repo.observeLyrics(testSong).first { !it.isLoading }
-        assertEquals(1, api.getLyricsCalls)
+        assertEquals(1, api.getLyricsBySongIdCalls)
+        assertEquals(0, api.getLyricsCalls)
+        now = 29_999L
+        repo.observeLyrics(testSong).first { !it.isLoading }
+        assertEquals(1, api.getLyricsBySongIdCalls)
         now = 30_000L
         repo.observeLyrics(testSong).first { !it.isLoading }
         assertEquals(2, api.getLyricsBySongIdCalls)
-        assertEquals(2, api.getLyricsCalls)
+        assertEquals(0, api.getLyricsCalls)
+    }
+
+    @Test
+    fun unsupportedStructuredEndpointFallsBackToLegacyLyrics() = runTest {
+        val api = FakeSubsonicApiClient(
+            onStructured = {
+                throw SubsonicApiException(
+                    code = SubsonicApiException.ERROR_INCOMPATIBLE_SERVER_PROTOCOL,
+                    message = "Structured lyrics unsupported",
+                )
+            },
+            legacyResult = SubsonicLegacyLyrics(
+                artist = "M83",
+                title = "Midnight City",
+                value = "Legacy fallback line",
+            ),
+        )
+        val repo = DefaultLyricsRepository(FakeLyricsCacheRepository(), FakeLyricsPreferencesRepository(), setOf(OpenSubsonicLyricsProvider(api)))
+        val fetched = repo.refreshLyrics(testSong)
+        assertNotNull(fetched)
+        assertEquals(LyricsSource.OPEN_SUBSONIC_LEGACY, fetched!!.source)
+        assertEquals(1, api.getLyricsBySongIdCalls)
+        assertEquals(1, api.getLyricsCalls)
     }
 
     @Test

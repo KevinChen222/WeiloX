@@ -138,18 +138,33 @@ object FluidArtworkProcessor {
 
     private val textureCache = FluidTextureLruCache<Bitmap>(maxEntries = MAX_TEXTURE_CACHE_ENTRIES)
 
+    /**
+     * Returns a stable per-instance identity token for a live non-recycled [artworkBitmap], or
+     * `null` when unavailable. Passing this into [buildTextureCacheKey] guarantees that replacing
+     * a bitmap under the same `coverArtId` and quantized palette never serves a stale texture.
+     */
+    fun bitmapIdentity(artworkBitmap: Bitmap?): Int? =
+        artworkBitmap
+            ?.takeIf { !it.isRecycled && it.width > 0 && it.height > 0 }
+            ?.let(System::identityHashCode)
+
     fun buildTextureCacheKey(
         palette: ArtworkPalette,
         isDarkTheme: Boolean = palette.isDarkTheme,
         isOledMode: Boolean = palette.isOledMode,
         hasArtworkBitmap: Boolean = false,
+        bitmapIdentity: Int? = null,
     ): String {
         val tier = when {
             isOledMode -> "oled"
             isDarkTheme -> "dark"
             else -> "light"
         }
-        val sourceTag = if (hasArtworkBitmap) "bmp" else "pal"
+        val sourceTag = when {
+            bitmapIdentity != null -> "bmp:$bitmapIdentity"
+            hasArtworkBitmap -> "bmp"
+            else -> "pal"
+        }
         val anchorsHash = palette.fluidAnchors.hashCode() * 31 + palette.fluidWeights.hashCode()
         return "${palette.coverArtId}|$tier|$sourceTag|$anchorsHash"
     }
@@ -843,6 +858,7 @@ fun FluidArtworkBackground(
         isDarkTheme = effectiveDark,
         isOledMode = isOledMode,
         hasArtworkBitmap = initialArtworkBmp != null,
+        bitmapIdentity = FluidArtworkProcessor.bitmapIdentity(initialArtworkBmp),
     )
 
     // Synchronously resolve Frame 0 texture from the pre-warmed LRU cache (or synthesize the tiny
@@ -888,6 +904,7 @@ fun FluidArtworkBackground(
             isDarkTheme = effectiveDark,
             isOledMode = isOledMode,
             hasArtworkBitmap = validArtworkBmp != null,
+            bitmapIdentity = FluidArtworkProcessor.bitmapIdentity(validArtworkBmp),
         )
 
         val (prepared, blendedOld) = if (pipeline != FluidRenderPipeline.RADIAL_GRADIENT) {

@@ -67,6 +67,7 @@ import com.amplayer.navidrome.core.liquidglass.optics.LocalLiquidBackdrop
 import com.amplayer.navidrome.core.liquidglass.tokens.LocalLiquidGlassPalette
 import com.amplayer.navidrome.core.liquidglass.tokens.effectiveLiquidStiffness
 import com.amplayer.navidrome.core.liquidmenu.LiquidMenuAnchor
+import com.amplayer.navidrome.core.liquidmenu.LiquidMenuDragSession
 import com.amplayer.navidrome.core.liquidmenu.LiquidMenuOverlayHost
 import com.amplayer.navidrome.core.liquidmenu.LocalLiquidMenuDragSession
 import com.amplayer.navidrome.core.liquidmenu.liquidMenuTarget
@@ -148,20 +149,15 @@ fun AmContextMenuHost(
                 anchor = anchor,
                 onDismiss = { state.dismiss() },
                 onCommitTarget = { targetId ->
-                    val current = state.currentRequest ?: return@LiquidMenuOverlayHost
-                    val matched = current.findActionById(targetId) ?: return@LiquidMenuOverlayHost
-                    currentHaptics.tick()
-                    dragSession.recordDismissedAnchor(
-                        anchorId = current.anchorId,
-                        anchorBoundsInRoot = current.anchorBoundsInRoot,
+                    val expected = renderedRequest ?: state.currentRequest ?: return@LiquidMenuOverlayHost
+                    val matched = expected.findActionById(targetId) ?: return@LiquidMenuOverlayHost
+                    dispatchAmContextMenuAction(
+                        state = state,
+                        dragSession = dragSession,
+                        expectedRequest = expected,
+                        action = matched,
+                        onHapticTick = { currentHaptics.tick() },
                     )
-                    val epochBefore = state.immediateDismissEpoch
-                    current.onAction(matched)
-                    if (state.immediateDismissEpoch != epochBefore) {
-                        dragSession.notifyImmediateDismiss()
-                    } else if (state.currentRequest === current) {
-                        state.dismiss()
-                    }
                 },
                 backdrop = menuBackdrop,
                 isDarkSurface = useDarkCards,
@@ -190,21 +186,13 @@ fun AmContextMenuHost(
                     )
                 }
                 val onSelectAction: (AmContextMenuAction) -> Unit = { action ->
-                    val current = state.currentRequest
-                    if (current != null && current === req) {
-                        currentHaptics.tick()
-                        dragSession.recordDismissedAnchor(
-                            anchorId = current.anchorId,
-                            anchorBoundsInRoot = current.anchorBoundsInRoot,
-                        )
-                        val epochBefore = state.immediateDismissEpoch
-                        current.onAction(action)
-                        if (state.immediateDismissEpoch != epochBefore) {
-                            dragSession.notifyImmediateDismiss()
-                        } else if (state.currentRequest === current) {
-                            state.dismiss()
-                        }
-                    }
+                    dispatchAmContextMenuAction(
+                        state = state,
+                        dragSession = dragSession,
+                        expectedRequest = req,
+                        action = action,
+                        onHapticTick = { currentHaptics.tick() },
+                    )
                 }
                 AmContextMenuPanelContent(
                     request = req,
@@ -598,6 +586,46 @@ private fun ContextMenuActionList(
             }
         }
     }
+}
+
+internal fun dispatchAmContextMenuAction(
+    state: AmContextMenuState,
+    dragSession: LiquidMenuDragSession,
+    expectedRequest: AmContextMenuRequest?,
+    action: AmContextMenuAction,
+    onHapticTick: () -> Unit = {},
+): Boolean {
+    val current = state.currentRequest ?: return false
+    if (expectedRequest != null && current !== expectedRequest) return false
+    onHapticTick()
+    val epochBefore = state.immediateDismissEpoch
+    current.onAction(action)
+    when {
+        state.currentRequest === current -> {
+            dragSession.recordDismissedAnchor(
+                anchorId = current.anchorId,
+                anchorBoundsInRoot = current.anchorBoundsInRoot,
+            )
+            state.dismiss()
+        }
+
+        state.currentRequest == null -> {
+            if (state.immediateDismissEpoch != epochBefore) {
+                dragSession.notifyImmediateDismiss()
+            } else {
+                dragSession.recordDismissedAnchor(
+                    anchorId = current.anchorId,
+                    anchorBoundsInRoot = current.anchorBoundsInRoot,
+                )
+            }
+        }
+
+        else -> {
+            // Callback synchronously replaced the menu with a new request (with or without
+            // calling dismissImmediately() first): preserve the new menu and its drag session.
+        }
+    }
+    return true
 }
 
 internal fun resolveActionIconTint(

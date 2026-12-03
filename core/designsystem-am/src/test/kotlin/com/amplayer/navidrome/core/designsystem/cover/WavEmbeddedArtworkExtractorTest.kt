@@ -1,67 +1,62 @@
 package com.amplayer.navidrome.core.designsystem.cover
 
+import com.amplayer.navidrome.core.mediacontainer.WavEmbeddedArtworkReader
 import java.io.ByteArrayOutputStream
+import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.channels.SeekableByteChannel
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertNull
-import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 
 class WavEmbeddedArtworkExtractorTest {
+
+    @get:Rule
+    val tempFolder = TemporaryFolder()
 
     private val frontJpeg = byteArrayOf(
         0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xE0.toByte(),
         0x00, 0x10, 'J'.code.toByte(), 'F'.code.toByte(), 'I'.code.toByte(), 'F'.code.toByte(),
         0x01, 0x02, 0x03, 0x04, 0xFF.toByte(), 0xD9.toByte(),
     )
-    private val backPng = byteArrayOf(
-        0x89.toByte(), 'P'.code.toByte(), 'N'.code.toByte(), 'G'.code.toByte(),
-        0x0D, 0x0A, 0x1A, 0x0A, 0x01, 0x02, 0x03, 0x04,
-    )
 
     @Test
-    fun `seeks past large data chunk and prefers Front Cover APIC in WAV id3 chunk`() {
-        val backApic = buildApicFrame(mime = "image/png", picType = 4, desc = "Back", image = backPng)
-        val frontApic = buildApicFrame(mime = "image/jpeg", picType = 3, desc = "", image = frontJpeg)
-        val id3Body = backApic + frontApic
-        val wav = buildRiffWave(
-            riffChunk("data", ByteArray(512 * 1024)),
-            riffChunk("id3 ", buildId3Header(3, id3Body.size) + id3Body),
+    fun `designsystem wrapper matches WavEmbeddedArtworkReader for file URIs, raw paths, and bytes`() {
+        val apic = buildApicFrame(mime = "image/jpeg", picType = 3, desc = "", image = frontJpeg)
+        val wavBytes = buildRiffWave(
+            riffChunk("data", ByteArray(4096)),
+            riffChunk("id3 ", buildId3Header(3, apic.size) + apic),
         )
+        val file = tempFolder.newFile("sample.wav").apply { writeBytes(wavBytes) }
 
-        val channel = CountingChannel(wav)
-        val extracted = WavEmbeddedArtworkExtractor.extractFromChannel(channel)
-        assertArrayEquals(frontJpeg, extracted)
-        assertTrue(
-            "Must seek past 512KB data chunk instead of reading it; read=${channel.bytesRead}",
-            channel.bytesRead < 2_048L,
-        )
+        val expected = WavEmbeddedArtworkReader.extract(wavBytes)
+        assertArrayEquals(frontJpeg, expected)
+        assertArrayEquals(expected, WavEmbeddedArtworkExtractor.extractFromBytes(wavBytes))
+        assertArrayEquals(expected, WavEmbeddedArtworkExtractor.extract(null, file.toURI().toString()))
+        assertArrayEquals(expected, WavEmbeddedArtworkExtractor.extract(null, file.absolutePath))
     }
 
     @Test
-    fun `extracts ID3v2_2 PIC and ignores non-WAV files and URL APIC references`() {
-        val picPayload = ByteArrayOutputStream().apply {
-            write(0x00)
-            write("JPG".toByteArray(Charsets.US_ASCII))
-            write(0x03)
-            write(0x00)
-            write(frontJpeg)
-        }.toByteArray()
-        val picFrame = ByteArrayOutputStream().apply {
-            write("PIC".toByteArray(Charsets.US_ASCII))
-            write(byteArrayOf(0x00, ((picPayload.size ushr 8) and 0xFF).toByte(), (picPayload.size and 0xFF).toByte()))
-            write(picPayload)
-        }.toByteArray()
-        val v22Wav = buildRiffWave(
-            riffChunk("ID3 ", buildId3Header(2, picFrame.size) + picFrame),
-        )
-        assertArrayEquals(frontJpeg, WavEmbeddedArtworkExtractor.extractFromBytes(v22Wav))
+    fun `designsystem wrapper returns null cleanly on missing, non-WAV, null-context content URI, and non-seekable input`() {
+        val nonWav = tempFolder.newFile("plain.flac").apply { writeBytes("fLaC000000000000".toByteArray()) }
+        assertNull(WavEmbeddedArtworkExtractor.extract(null, nonWav.toURI().toString()))
+        assertNull(WavEmbeddedArtworkExtractor.extract(null, "/nonexistent/path/missing.wav"))
+        assertNull(WavEmbeddedArtworkExtractor.extract(null, "content://media/external/audio/1"))
+        assertNull(WavEmbeddedArtworkExtractor.extract(null, "https://example.com/a.wav"))
 
-        val urlApic = buildApicFrame(mime = "-->", picType = 3, desc = "", image = "https://example.com/a.jpg".toByteArray())
-        val urlWav = buildRiffWave(riffChunk("id3 ", buildId3Header(3, urlApic.size) + urlApic))
-        assertNull(WavEmbeddedArtworkExtractor.extractFromBytes(urlWav))
-        assertNull(WavEmbeddedArtworkExtractor.extractFromBytes("fLaC000000000000".toByteArray()))
+        val nonSeekable = object : SeekableByteChannel {
+            override fun isOpen(): Boolean = true
+            override fun close() = Unit
+            override fun read(dst: ByteBuffer): Int = throw IOException("non-seekable")
+            override fun write(src: ByteBuffer): Int = throw UnsupportedOperationException()
+            override fun position(): Long = throw IOException("non-seekable")
+            override fun position(newPosition: Long): SeekableByteChannel = throw IOException("non-seekable")
+            override fun size(): Long = throw IOException("non-seekable")
+            override fun truncate(size: Long): SeekableByteChannel = throw UnsupportedOperationException()
+        }
+        assertNull(WavEmbeddedArtworkExtractor.extractFromChannel(nonSeekable))
     }
 
     private fun buildApicFrame(mime: String, picType: Int, desc: String, image: ByteArray): ByteArray {
@@ -118,26 +113,4 @@ class WavEmbeddedArtworkExtractorTest {
         ((v ushr 24) and 0xFF).toByte(), ((v ushr 16) and 0xFF).toByte(),
         ((v ushr 8) and 0xFF).toByte(), (v and 0xFF).toByte(),
     )
-
-    private class CountingChannel(private val data: ByteArray) : SeekableByteChannel {
-        private var open = true
-        private var pos = 0
-        var bytesRead: Long = 0L
-
-        override fun isOpen(): Boolean = open
-        override fun close() { open = false }
-        override fun read(dst: ByteBuffer): Int {
-            if (pos >= data.size) return -1
-            val n = minOf(dst.remaining(), data.size - pos)
-            dst.put(data, pos, n)
-            pos += n
-            bytesRead += n.toLong()
-            return n
-        }
-        override fun write(src: ByteBuffer): Int = throw UnsupportedOperationException()
-        override fun position(): Long = pos.toLong()
-        override fun position(newPosition: Long): SeekableByteChannel { pos = newPosition.toInt(); return this }
-        override fun size(): Long = data.size.toLong()
-        override fun truncate(size: Long): SeekableByteChannel = throw UnsupportedOperationException()
-    }
 }

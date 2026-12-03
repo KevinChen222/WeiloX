@@ -315,6 +315,18 @@ fun LiquidMenuOverlayHost(
         }
     }
 
+    // Keep drag-session anchor metadata aligned when the active menu is synchronously replaced
+    // with another request while `visible` remains `true`.
+    LaunchedEffect(visible, activeAnchor.anchorId, activeAnchor.anchorBoundsInRoot) {
+        if (visible) {
+            activeSession.updateOverlayVisibility(
+                visible = true,
+                anchorId = activeAnchor.anchorId,
+                anchorBoundsInRoot = activeAnchor.anchorBoundsInRoot,
+            )
+        }
+    }
+
     // Single 120Hz frame loop keyed ONLY on isMounted so toggling drag never restarts the clock.
     // Parks with zero frame callbacks via snapshotFlow whenever morph & flex are both settled.
     LaunchedEffect(isMounted) {

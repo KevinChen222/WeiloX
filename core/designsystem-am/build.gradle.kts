@@ -12,6 +12,7 @@ dependencies {
     api(projects.core.model)
     api(projects.core.liquidglass)
     implementation(projects.core.subsonic)
+    implementation(project(":core:media-container"))
     api(libs.androidx.compose.ui)
     api(libs.androidx.compose.ui.graphics)
     api(libs.androidx.compose.foundation)

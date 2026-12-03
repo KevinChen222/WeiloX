@@ -2,6 +2,7 @@ package com.amplayer.navidrome.core.lyrics.provider
 
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import com.amplayer.navidrome.core.lyrics.parser.LyricsTimestampUtil
+import com.amplayer.navidrome.core.model.LyricsSource
 import com.amplayer.navidrome.core.model.ServerConfig
 import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.model.VoiceAgent
@@ -9,6 +10,7 @@ import com.amplayer.navidrome.core.subsonic.CredentialCipher
 import com.amplayer.navidrome.core.subsonic.ServerDraft
 import com.amplayer.navidrome.core.subsonic.SubsonicApiClient
 import com.amplayer.navidrome.core.subsonic.SubsonicClientFactory
+import com.amplayer.navidrome.core.subsonic.network.SubsonicHttpStatusException
 import com.amplayer.navidrome.core.subsonic.tls.SharedOkHttpClientFactory
 import com.amplayer.navidrome.core.subsonic.tls.TofuCertificateRegistry
 import kotlinx.coroutines.CoroutineScope
@@ -532,6 +534,70 @@ class OpenSubsonicCueLineLyricsTest {
         assertEquals(8_000L, contentLines[4].startTimeMs)
         assertEquals(3, contentLines[4].words.size)
         assertEquals("Cue wins once", LyricsTimestampUtil.joinWordsText(contentLines[4].words))
+    }
+
+    @Test
+    fun endToEndRequestCountsForUnsupportedEnhancedParamEmptyStructuredAnd5xx() = runTest {
+        val (saved, apiClient) = registerServer(
+            scope = backgroundScope,
+            extensionsJson = """[{"name":"formPost","versions":[1]},{"name":"songLyrics","versions":[1,2]}]""",
+            fileName = "e2e_request_counts.preferences_pb",
+        )
+        val provider = OpenSubsonicLyricsProvider(apiClient)
+        val song = Song(
+            id = "song-req-count",
+            serverId = saved.id,
+            title = "Midnight City",
+            displayArtist = "M83",
+            albumTitle = "Hurry Up",
+            durationMs = 243_000L,
+        )
+
+        // 1. Unsupported `enhanced=true` param (HTTP 400) -> 1 retry without enhanced -> 2 requests total
+        val beforeUnsupported = server.requestCount
+        server.enqueue(MockResponse().setResponseCode(400))
+        server.enqueue(
+            MockResponse().setBody(
+                """{"subsonic-response":{"status":"ok","version":"1.16.1","lyricsList":{"structuredLyrics":[{"synced":true,"line":[{"start":1000,"value":"V1 recovered"}]}]}}}""",
+            ),
+        )
+        val recovered = provider.fetch(song, LyricsFetchOptions())
+        assertNotNull(recovered)
+        assertEquals(LyricsSource.OPEN_SUBSONIC_STRUCTURED, recovered!!.source)
+        assertEquals(2, server.requestCount - beforeUnsupported)
+        val req1 = server.takeRequest()
+        assertEquals("/music/rest/getLyricsBySongId", req1.requestUrl?.encodedPath)
+        assertTrue(req1.body.readUtf8().contains("enhanced=true"))
+        val req2 = server.takeRequest()
+        assertEquals("/music/rest/getLyricsBySongId", req2.requestUrl?.encodedPath)
+        assertFalse(req2.body.readUtf8().contains("enhanced=true"))
+
+        // 2. Empty structured response -> falls back once to legacy getLyrics -> 2 requests total
+        val beforeEmpty = server.requestCount
+        server.enqueue(
+            MockResponse().setBody(
+                """{"subsonic-response":{"status":"ok","version":"1.16.1","lyricsList":{}}}""",
+            ),
+        )
+        server.enqueue(
+            MockResponse().setBody(
+                """{"subsonic-response":{"status":"ok","version":"1.16.1","lyrics":{"artist":"M83","title":"Midnight City","value":"Legacy line"}}}""",
+            ),
+        )
+        val legacy = provider.fetch(song, LyricsFetchOptions())
+        assertNotNull(legacy)
+        assertEquals(LyricsSource.OPEN_SUBSONIC_LEGACY, legacy!!.source)
+        assertEquals(2, server.requestCount - beforeEmpty)
+        assertEquals("/music/rest/getLyricsBySongId", server.takeRequest().requestUrl?.encodedPath)
+        assertEquals("/music/rest/getLyrics", server.takeRequest().requestUrl?.encodedPath)
+
+        // 3. Transient HTTP 503 -> fails fast with 1 request total (zero enhanced retry, zero legacy fallback)
+        val before503 = server.requestCount
+        server.enqueue(MockResponse().setResponseCode(503))
+        val err = runCatching { provider.fetch(song, LyricsFetchOptions()) }.exceptionOrNull()
+        assertTrue(err is SubsonicHttpStatusException && err.statusCode == 503)
+        assertEquals(1, server.requestCount - before503)
+        assertEquals("/music/rest/getLyricsBySongId", server.takeRequest().requestUrl?.encodedPath)
     }
 
     private suspend fun registerServer(

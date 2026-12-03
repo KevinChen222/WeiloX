@@ -84,6 +84,20 @@ class FluidArtworkBackgroundTest {
             isOledMode = false,
             hasArtworkBitmap = true,
         )
+        val keyBitmapInstance1 = FluidArtworkProcessor.buildTextureCacheKey(
+            palette = palA,
+            isDarkTheme = true,
+            isOledMode = false,
+            hasArtworkBitmap = true,
+            bitmapIdentity = 101,
+        )
+        val keyBitmapInstance2 = FluidArtworkProcessor.buildTextureCacheKey(
+            palette = palA,
+            isDarkTheme = true,
+            isOledMode = false,
+            hasArtworkBitmap = true,
+            bitmapIdentity = 202,
+        )
 
         assertNotEquals(keyDarkA, keyLightA)
         assertNotEquals(keyDarkA, keyOledA)
@@ -91,6 +105,13 @@ class FluidArtworkBackgroundTest {
         assertNotEquals(keyDarkA, keyDarkB)
         assertNotEquals(keyDarkA, keyDiffColors)
         assertNotEquals("Bitmap-backed and palette-fallback keys must never collide", keyDarkA, keyBitmapBacked)
+        assertNotEquals(
+            "Replacing bitmap under identical coverArtId + palette must produce a distinct texture cache key",
+            keyBitmapInstance1,
+            keyBitmapInstance2,
+        )
+        assertNotEquals(keyBitmapBacked, keyBitmapInstance1)
+        assertNull(FluidArtworkProcessor.bitmapIdentity(null))
     }
 
     @Test

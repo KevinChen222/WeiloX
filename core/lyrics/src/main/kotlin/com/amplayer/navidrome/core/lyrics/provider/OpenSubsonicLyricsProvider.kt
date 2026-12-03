@@ -46,13 +46,13 @@ class OpenSubsonicLyricsProvider(
         options: LyricsFetchOptions,
     ): LyricsTrack? {
         if (song.serverId.isLocalFolderId) return null
-        var structuredFailure: Exception? = null
         val structuredList = try {
             subsonicApiClient.getLyricsBySongId(serverId = song.serverId, songId = song.id)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: Exception) {
-            // Older servers may reject the structured endpoint while still supporting getLyrics.
+            // Older servers may reject the structured endpoint while still supporting getLyrics;
+            // transient 5xx, auth, rate-limit, and transport failures propagate without extra requests.
             val endpointUnsupported = when (failure) {
                 is SubsonicHttpStatusException -> failure.statusCode == 404 || failure.statusCode == 501
                 is SubsonicApiException -> failure.code == SubsonicApiException.ERROR_NOT_FOUND ||
@@ -60,7 +60,7 @@ class OpenSubsonicLyricsProvider(
                     failure.code == SubsonicApiException.ERROR_INCOMPATIBLE_SERVER_PROTOCOL
                 else -> false
             }
-            if (!endpointUnsupported) structuredFailure = failure
+            if (!endpointUnsupported) throw failure
             emptyList()
         }
         normalizeStructuredLyrics(song, structuredList)?.let { return it }
@@ -76,7 +76,7 @@ class OpenSubsonicLyricsProvider(
             if (failure.code != SubsonicApiException.ERROR_NOT_FOUND) throw failure
             null
         }
-        val track = legacy?.let {
+        return legacy?.let {
             parserRegistry.parse(
                 rawText = it.value,
                 context = LyricsParseContext(
@@ -88,8 +88,6 @@ class OpenSubsonicLyricsProvider(
                 ),
             )
         }
-        if (track == null && structuredFailure != null) throw structuredFailure
-        return track
     }
 
     private val inlineElrcParser = ElrcLyricsParser()

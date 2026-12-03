@@ -162,6 +162,48 @@ class LyricManualScrollStateTest {
         assertFalse(state.returnToPlaybackPending)
     }
 
+    @Test
+    fun hiddenAutoScrollGateSuppressesScrollOnHideAndResumesWhenVisiblyActive() = runTest {
+        val state = followState()
+        state.onDragStarted()
+        state.onDragStopped()
+        assertTrue(state.isBrowsing)
+
+        // Switching away from lyrics or backgrounding calls onHidden() while isVisiblyActive == false.
+        state.onHidden()
+        assertFalse(state.isBrowsing)
+        assertTrue(state.returnToPlaybackPending)
+
+        // Auto-scroll MUST stay gated off while hidden/outgoing/stopped so returnToPlaybackPending
+        // is preserved for re-entry instead of scrolling an invisible or exiting LazyColumn.
+        assertFalse(
+            shouldRunLyricsAutoScroll(
+                isVisiblyActive = false,
+                isSynced = true,
+                targetIndex = 5,
+                isBrowsing = state.isBrowsing,
+            ),
+        )
+        assertTrue(state.returnToPlaybackPending)
+
+        // Unsynced tracks, negative targets, and active browsing also stay gated off.
+        assertFalse(shouldRunLyricsAutoScroll(isVisiblyActive = true, isSynced = false, targetIndex = 5, isBrowsing = false))
+        assertFalse(shouldRunLyricsAutoScroll(isVisiblyActive = true, isSynced = true, targetIndex = -1, isBrowsing = false))
+        assertFalse(shouldRunLyricsAutoScroll(isVisiblyActive = true, isSynced = true, targetIndex = 5, isBrowsing = true))
+
+        // Once lyrics becomes visibly active again, auto-scroll unlocks and consumes the pending return.
+        assertTrue(
+            shouldRunLyricsAutoScroll(
+                isVisiblyActive = true,
+                isSynced = true,
+                targetIndex = 5,
+                isBrowsing = state.isBrowsing,
+            ),
+        )
+        state.onPlaybackPositioned()
+        assertFalse(state.returnToPlaybackPending)
+    }
+
     private fun TestScope.followState(
         isScrolling: StateFlow<Boolean> = MutableStateFlow(false),
     ): LyricManualScrollState {

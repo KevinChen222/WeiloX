@@ -375,6 +375,67 @@ class LiquidMenuTargetAndSessionTest {
         assertNull(session.hoveredTargetId)
     }
 
+    @Test
+    fun panelDragLifecycleUnifiesTokenAcrossPreviewClaimFinishAndCancellation() {
+        val registry = buildSampleRegistry()
+        val session = LiquidMenuDragSession()
+        session.targetRegistry = registry
+        session.updateMenuReadyForScrub(true)
+
+        val commits = mutableListOf<String>()
+        session.onCommitHovered = { commits += it }
+
+        val origin = Offset(300f + 300f, 200f + 290f) // add_to_playlist
+        val albumRow = Offset(300f + 300f, 200f + 460f) // go_to_album
+
+        // 1. Preview -> claim -> update -> finish commits hovered target with the same token
+        val lifecycle1 = LiquidMenuPanelDragLifecycle(session)
+        lifecycle1.previewHover(origin)
+        assertEquals("add_to_playlist", session.hoveredTargetId)
+        assertFalse(lifecycle1.hasClaimedDrag)
+
+        lifecycle1.claimDrag(originInRoot = origin, initialPositionInRoot = origin)
+        assertTrue(lifecycle1.hasClaimedDrag)
+        assertTrue(session.isDragging)
+
+        lifecycle1.updateDrag(albumRow, dragThresholdPx = 18f)
+        assertEquals("go_to_album", session.hoveredTargetId)
+
+        val outcome = lifecycle1.finishDrag(albumRow)
+        assertEquals(LiquidMenuDragOutcome.Committed("go_to_album"), outcome)
+        assertEquals(listOf("go_to_album"), commits)
+        assertTrue(lifecycle1.isFinished)
+        // cancelIfUnfinished after normal finish is a strict no-op
+        lifecycle1.cancelIfUnfinished()
+        assertFalse(session.isDragging)
+
+        // 2. Preview-only gesture cancelled abruptly clears preview without committing
+        val lifecycle2 = LiquidMenuPanelDragLifecycle(session)
+        lifecycle2.previewHover(origin)
+        assertEquals("add_to_playlist", session.hoveredTargetId)
+        lifecycle2.cancelIfUnfinished()
+        assertNull(session.hoveredTargetId)
+        assertFalse(session.isDragging)
+        assertEquals(listOf("go_to_album"), commits)
+
+        // 3. Claimed drag cancelled mid-flight cancels only its own token and never commits
+        val lifecycle3 = LiquidMenuPanelDragLifecycle(session)
+        lifecycle3.claimDrag(originInRoot = origin, initialPositionInRoot = albumRow)
+        assertTrue(session.isDragging)
+        lifecycle3.cancelIfUnfinished()
+        assertFalse(session.isDragging)
+        assertNull(session.hoveredTargetId)
+        assertEquals(listOf("go_to_album"), commits)
+
+        // 4. Quick-tap commit via session begins & finishes atomically on one token
+        val lifecycle4 = LiquidMenuPanelDragLifecycle(session)
+        assertEquals(
+            LiquidMenuDragOutcome.Committed("add_to_playlist"),
+            lifecycle4.commitQuickTap(originInRoot = origin, finalPositionInRoot = origin),
+        )
+        assertEquals(listOf("go_to_album", "add_to_playlist"), commits)
+    }
+
     private class FakeLayoutCoordinates(
         override val size: IntSize,
         private val childBoxes: Map<LayoutCoordinates, Rect> = emptyMap(),

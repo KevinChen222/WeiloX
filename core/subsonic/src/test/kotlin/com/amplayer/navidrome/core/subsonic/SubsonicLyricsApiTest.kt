@@ -5,6 +5,7 @@ import com.amplayer.navidrome.core.model.ServerConfig
 import com.amplayer.navidrome.core.subsonic.network.DefaultSubsonicApiClient
 import com.amplayer.navidrome.core.subsonic.network.ServerEndpointResolver
 import com.amplayer.navidrome.core.subsonic.network.SubsonicHttpExecutor
+import com.amplayer.navidrome.core.subsonic.network.SubsonicHttpStatusException
 import com.amplayer.navidrome.core.subsonic.storage.DataStoreServerRepository
 import com.amplayer.navidrome.core.subsonic.tls.SharedOkHttpClientFactory
 import com.amplayer.navidrome.core.subsonic.tls.TofuCertificateRegistry
@@ -788,8 +789,8 @@ class SubsonicLyricsApiTest {
         assertEquals(listOf("你好", "世界"), cjkLine.words.map { it.value })
         server.takeRequest()
 
-        // Case 3: Server rejects enhanced=true with 500 -> client retries without enhanced=true
-        server.enqueue(MockResponse().setResponseCode(500))
+        // Case 3: Server rejects enhanced=true as unsupported parameter (HTTP 400) -> client retries once without enhanced=true
+        server.enqueue(MockResponse().setResponseCode(400))
         server.enqueue(
             MockResponse().setBody(
                 """{"subsonic-response":{"status":"ok","version":"1.16.1","lyricsList":{"structuredLyrics":[{"synced":true,"line":[{"start":2000,"value":"Fallback v1 line"}]}]}}}""",
@@ -802,6 +803,75 @@ class SubsonicLyricsApiTest {
         assertTrue(firstAttempt.body.readUtf8().contains("enhanced=true"))
         val retryAttempt = server.takeRequest()
         assertFalse(retryAttempt.body.readUtf8().contains("enhanced=true"))
+    }
+
+    @Test
+    fun `getLyricsBySongId retries enhanced only on parameter-protocol incompatibility and fails fast on 5xx, auth, and 429`() = runTest {
+        val (saved, apiClient) = registerServer(
+            scope = backgroundScope,
+            extensionsJson = """[{"name":"formPost","versions":[1]},{"name":"songLyrics","versions":[1,2]}]""",
+            fileName = "lyrics_fallback_policy.preferences_pb",
+        )
+        val baselineRequests = server.requestCount
+
+        // 1. Subsonic protocol error (code 20) -> retries once without enhanced (2 requests)
+        server.enqueue(
+            MockResponse().setBody(
+                """{"subsonic-response":{"status":"failed","version":"1.16.1","error":{"code":20,"message":"Incompatible protocol"}}}""",
+            ),
+        )
+        server.enqueue(
+            MockResponse().setBody(
+                """{"subsonic-response":{"status":"ok","version":"1.16.1","lyricsList":{"structuredLyrics":[{"synced":true,"line":[{"start":1000,"value":"Standard v1"}]}]}}}""",
+            ),
+        )
+        val downgraded = apiClient.getLyricsBySongId(saved.id, songId = "song-compat")
+        assertEquals("Standard v1", downgraded.single().lines.single().value)
+        assertEquals(baselineRequests + 2, server.requestCount)
+        assertTrue(server.takeRequest().body.readUtf8().contains("enhanced=true"))
+        assertFalse(server.takeRequest().body.readUtf8().contains("enhanced=true"))
+
+        // 2. Empty structured lyrics -> 1 request (no retry)
+        server.enqueue(
+            MockResponse().setBody(
+                """{"subsonic-response":{"status":"ok","version":"1.16.1","lyricsList":{}}}""",
+            ),
+        )
+        assertTrue(apiClient.getLyricsBySongId(saved.id, songId = "song-empty").isEmpty())
+        assertEquals(baselineRequests + 3, server.requestCount)
+        server.takeRequest()
+
+        // 3. HTTP 500 -> 1 request (no fallback retry)
+        server.enqueue(MockResponse().setResponseCode(500))
+        val err500 = runCatching { apiClient.getLyricsBySongId(saved.id, songId = "song-500") }.exceptionOrNull()
+        assertTrue(err500 is SubsonicHttpStatusException && err500.statusCode == 500)
+        assertEquals(baselineRequests + 4, server.requestCount)
+        server.takeRequest()
+
+        // 4. HTTP 503 -> 1 request (no fallback retry)
+        server.enqueue(MockResponse().setResponseCode(503))
+        val err503 = runCatching { apiClient.getLyricsBySongId(saved.id, songId = "song-503") }.exceptionOrNull()
+        assertTrue(err503 is SubsonicHttpStatusException && err503.statusCode == 503)
+        assertEquals(baselineRequests + 5, server.requestCount)
+        server.takeRequest()
+
+        // 5. HTTP 429 Retry-After -> 1 request (no fallback retry)
+        server.enqueue(MockResponse().setResponseCode(429).addHeader("Retry-After", "5"))
+        val err429 = runCatching { apiClient.getLyricsBySongId(saved.id, songId = "song-429") }.exceptionOrNull()
+        assertTrue(err429 is SubsonicHttpStatusException && err429.statusCode == 429)
+        assertEquals(baselineRequests + 6, server.requestCount)
+        server.takeRequest()
+
+        // 6. Subsonic auth error (code 40) -> 1 request (no fallback retry)
+        server.enqueue(
+            MockResponse().setBody(
+                """{"subsonic-response":{"status":"failed","version":"1.16.1","error":{"code":40,"message":"Wrong username or password"}}}""",
+            ),
+        )
+        val errAuth = runCatching { apiClient.getLyricsBySongId(saved.id, songId = "song-auth") }.exceptionOrNull()
+        assertTrue(errAuth is SubsonicApiException && errAuth.code == SubsonicApiException.ERROR_WRONG_CREDENTIALS)
+        assertEquals(baselineRequests + 7, server.requestCount)
+        server.takeRequest()
     }
 
     private suspend fun registerServer(

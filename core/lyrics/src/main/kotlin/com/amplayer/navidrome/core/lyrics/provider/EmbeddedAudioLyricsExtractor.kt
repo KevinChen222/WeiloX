@@ -377,7 +377,10 @@ object EmbeddedAudioLyricsExtractor {
             } else {
                 rawSize
             }
+            if (effectiveSize < 0L) break
             val chunkStart = source.position
+            if (effectiveSize > Long.MAX_VALUE - chunkStart) break
+            val chunkEnd = minOf(chunkStart + effectiveSize, source.size ?: Long.MAX_VALUE)
             val pad = effectiveSize and 1L
             when {
                 chunkId == "ds64" && containerId == "RF64" && effectiveSize >= 24L -> {
@@ -385,10 +388,13 @@ object EmbeddedAudioLyricsExtractor {
                     if (!source.readExact(buf)) return null
                     rf64DataSize = readInt64LE(buf, 8).takeIf { it >= 0L }
                 }
-                chunkId.equals("id3 ", ignoreCase = true) || chunkId == "ID3 " -> {
-                    readId3At(source, chunkStart)?.let { return it }
+                chunkId.equals("id3 ", ignoreCase = true) -> {
+                    if (effectiveSize >= 10L) {
+                        readId3At(source, chunkStart, maxEndOffset = chunkEnd)?.let { return it }
+                    }
                 }
             }
+            if (pad > Long.MAX_VALUE - (chunkStart + effectiveSize)) break
             val nextChunk = chunkStart + effectiveSize + pad
             if (!source.seekOrSkipTo(nextChunk)) break
         }
@@ -404,7 +410,13 @@ object EmbeddedAudioLyricsExtractor {
         return 10L + readSyncSafe32(header, 6).toLong()
     }
 
-    private fun readId3At(source: ByteSource, offset: Long): String? {
+    private fun readId3At(
+        source: ByteSource,
+        offset: Long,
+        maxEndOffset: Long? = null,
+    ): String? {
+        val limitEnd = minOf(maxEndOffset ?: Long.MAX_VALUE, source.size ?: Long.MAX_VALUE)
+        if (offset < 0L || limitEnd - offset < 10L) return null
         if (!source.seekOrSkipTo(offset)) return null
         val hdr = ByteArray(10)
         if (!source.readExact(hdr) || ascii(hdr, 0, 3) != "ID3") return null
@@ -414,16 +426,36 @@ object EmbeddedAudioLyricsExtractor {
         val flags = hdr[5].toInt() and 0xFF
         val unsyncAll = (flags and 0x80) != 0
         val hasExtended = (flags and 0x40) != 0
+        if (major == 2 && hasExtended) return null
         val tagSize = readSyncSafe32(hdr, 6)
         if (tagSize <= 0) return null
 
-        val tagEnd = source.position + tagSize.toLong()
-        if (unsyncAll && tagSize <= 2 * 1024 * 1024) {
-            val raw = ByteArray(tagSize)
+        val bodyStart = source.position
+        val maxAvailable = (limitEnd - bodyStart).coerceAtLeast(0L)
+        val clampedBodySize = minOf(tagSize.toLong(), maxAvailable)
+        if (clampedBodySize <= 0L) return null
+        val tagEnd = bodyStart + clampedBodySize
+
+        if (unsyncAll && major <= 3) {
+            if (clampedBodySize > 2L * 1024 * 1024) return null
+            val raw = ByteArray(clampedBodySize.toInt())
             if (!source.readExact(raw)) return null
-            return parseId3Frames(ByteArraySource(removeUnsync(raw)), major, hasExtended, raw.size.toLong())
+            val deUnsynced = removeUnsync(raw)
+            return parseId3Frames(
+                source = ByteArraySource(deUnsynced),
+                major = major,
+                hasExtended = hasExtended,
+                tagEnd = deUnsynced.size.toLong(),
+                unsyncGlobal = false,
+            )
         }
-        return parseId3Frames(source, major, hasExtended, tagEnd)
+        return parseId3Frames(
+            source = source,
+            major = major,
+            hasExtended = hasExtended,
+            tagEnd = tagEnd,
+            unsyncGlobal = unsyncAll,
+        )
     }
 
     private fun parseId3Frames(
@@ -431,12 +463,21 @@ object EmbeddedAudioLyricsExtractor {
         major: Int,
         hasExtended: Boolean,
         tagEnd: Long,
+        unsyncGlobal: Boolean = false,
     ): String? {
         if (hasExtended && major >= 3) {
+            if (tagEnd - source.position < 4L) return null
             val extHdr = ByteArray(4)
             if (!source.readExact(extHdr)) return null
-            val extSize = if (major == 4) readSyncSafe32(extHdr, 0) - 4 else readUInt32BE(extHdr, 0).toInt()
-            if (extSize > 0 && !source.skipBytes(extSize.toLong())) return null
+            val extSize = if (major == 4) {
+                val totalExt = readSyncSafe32(extHdr, 0).toLong()
+                if (totalExt < 4L) return null
+                totalExt - 4L
+            } else {
+                readUInt32BE(extHdr, 0)
+            }
+            if (extSize < 0L || extSize > tagEnd - source.position) return null
+            if (extSize > 0L && !source.skipBytes(extSize)) return null
         }
 
         val frameHeaderSize = if (major == 2) 6 else 10
@@ -450,26 +491,27 @@ object EmbeddedAudioLyricsExtractor {
             if (frameHdr[0] == 0.toByte()) break
 
             val frameId = if (major == 2) ascii(frameHdr, 0, 3) else ascii(frameHdr, 0, 4)
-            val rawFrameSize = when (major) {
-                2 -> ((frameHdr[3].toInt() and 0xFF) shl 16) or
+            val rawFrameSize: Long = when (major) {
+                2 -> (((frameHdr[3].toInt() and 0xFF) shl 16) or
                     ((frameHdr[4].toInt() and 0xFF) shl 8) or
-                    (frameHdr[5].toInt() and 0xFF)
+                    (frameHdr[5].toInt() and 0xFF)).toLong()
                 4 -> {
                     val hasNonSyncSafeBit = (frameHdr[4].toInt() and 0x80) != 0 ||
                         (frameHdr[5].toInt() and 0x80) != 0 ||
                         (frameHdr[6].toInt() and 0x80) != 0 ||
                         (frameHdr[7].toInt() and 0x80) != 0
                     if (hasNonSyncSafeBit) {
-                        readUInt32BE(frameHdr, 4).toInt()
+                        readUInt32BE(frameHdr, 4)
                     } else {
-                        readSyncSafe32(frameHdr, 4)
+                        readSyncSafe32(frameHdr, 4).toLong()
                     }
                 }
-                else -> readUInt32BE(frameHdr, 4).toInt()
+                else -> readUInt32BE(frameHdr, 4)
             }
-            if (rawFrameSize <= 0) break
             val frameStart = source.position
-            val frameEnd = (frameStart + rawFrameSize.toLong()).coerceAtMost(tagEnd)
+            val remaining = tagEnd - frameStart
+            if (rawFrameSize <= 0L || rawFrameSize > remaining) break
+            val frameEnd = frameStart + rawFrameSize
             val frameFlags = if (major >= 3) {
                 ((frameHdr[8].toInt() and 0xFF) shl 8) or (frameHdr[9].toInt() and 0xFF)
             } else {
@@ -481,7 +523,7 @@ object EmbeddedAudioLyricsExtractor {
                 frameId == "TXXX" || frameId == "TXX"
 
             if (isLyricsFrame && rawFrameSize <= MAX_ID3_LYRICS_BYTES) {
-                val payload = ByteArray((frameEnd - frameStart).toInt())
+                val payload = ByteArray(rawFrameSize.toInt())
                 if (source.readExact(payload)) {
                     var bodyStart = 0
                     if (major == 4) {
@@ -496,7 +538,7 @@ object EmbeddedAudioLyricsExtractor {
                     } else {
                         payload
                     }
-                    val decodedPayload = if (major == 4 && (frameFlags and 0x0002) != 0) {
+                    val decodedPayload = if (major == 4 && (unsyncGlobal || (frameFlags and 0x0002) != 0)) {
                         removeUnsync(trimmedPayload)
                     } else {
                         trimmedPayload

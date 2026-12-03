@@ -334,7 +334,10 @@ fun AppleMusicLyricsView(
 
             // Auto-scroll to the active focus line using scrollBy (so Lookahead springPlacement
             // animates each line independently) or a quick fade-snap for long jumps.
+            // Gated on isLyricsVisiblyActive so outgoing/collapsed/backgrounded panels never run
+            // programmatic fade+scroll or prematurely clear returnToPlaybackPending.
             LaunchedEffect(
+                isLyricsVisiblyActive,
                 focusState.firstIndex,
                 manualScroll.isBrowsing,
                 manualScroll.returnToPlaybackPending,
@@ -344,11 +347,28 @@ fun AppleMusicLyricsView(
                 animationsDisabled,
             ) {
                 val targetIndex = focusState.firstIndex
-                if (!track.isSynced || targetIndex < 0) return@LaunchedEffect
-                if (manualScroll.isBrowsing) return@LaunchedEffect
+                if (
+                    !shouldRunLyricsAutoScroll(
+                        isVisiblyActive = isLyricsVisiblyActive,
+                        isSynced = track.isSynced,
+                        targetIndex = targetIndex,
+                        isBrowsing = manualScroll.isBrowsing,
+                    )
+                ) {
+                    return@LaunchedEffect
+                }
 
                 snapshotFlow { !listState.isScrollInProgress }.first { it }
-                if (manualScroll.isBrowsing) return@LaunchedEffect
+                if (
+                    !shouldRunLyricsAutoScroll(
+                        isVisiblyActive = latestIsActive,
+                        isSynced = track.isSynced,
+                        targetIndex = targetIndex,
+                        isBrowsing = manualScroll.isBrowsing,
+                    )
+                ) {
+                    return@LaunchedEffect
+                }
 
                 val layout = listState.layoutInfo
                 val visibleStart = layout.viewportStartOffset + keepAliveZonePx
@@ -381,7 +401,7 @@ fun AppleMusicLyricsView(
                     if (shouldSnap && !animationsDisabled && lyricAlpha.value > 0f) {
                         lyricAlpha.animateTo(0f, tween(SNAP_FADE_OUT_MS))
                     }
-                    if (manualScroll.isBrowsing || listState.isScrollInProgress) {
+                    if (!latestIsActive || manualScroll.isBrowsing || listState.isScrollInProgress) {
                         return@runInterruptibleLyricJump false
                     }
                     if (shouldSnap) {
@@ -861,6 +881,13 @@ internal fun createViewportEdgeFadeBrush(
         endY = heightPx,
     )
 }
+
+internal fun shouldRunLyricsAutoScroll(
+    isVisiblyActive: Boolean,
+    isSynced: Boolean,
+    targetIndex: Int,
+    isBrowsing: Boolean,
+): Boolean = isVisiblyActive && isSynced && targetIndex >= 0 && !isBrowsing
 
 private suspend fun runInterruptibleLyricJump(
     restoreVisibility: suspend () -> Unit,

@@ -28,6 +28,8 @@ import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.FileInputStream
+import java.io.InputStream
 import java.net.URI
 import kotlin.math.max
 
@@ -148,10 +150,16 @@ internal class MediaMetadataMapper(
         val coverArtId = song.coverArtId?.takeIf { it.isNotBlank() } ?: return null to null
 
         if (song.serverId.isLocalFolderId) {
-            val bytes = withContext(Dispatchers.IO) {
-                extractLocalArtworkBytes(coverArtId)?.let { raw ->
-                    downscaleToMaxDimension(raw, MAX_ARTWORK_DIMENSION_PX)
+            val bytes = try {
+                withContext(Dispatchers.IO) {
+                    extractLocalArtworkBytes(coverArtId)
+                        ?.takeIf { it.size in 1..MAX_LOCAL_ARTWORK_BYTES }
+                        ?.let { raw -> downscaleToMaxDimension(raw, MAX_ARTWORK_DIMENSION_PX) }
                 }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                null
             }
             return bytes to null
         }
@@ -191,7 +199,7 @@ internal class MediaMetadataMapper(
                             val ctx = context ?: return@runCatching null
                             retriever.setDataSource(ctx, Uri.parse(uriStr))
                         }
-                        retriever.embeddedPicture?.takeIf { it.isNotEmpty() }
+                        retriever.embeddedPicture?.takeIf { it.size in 1..MAX_LOCAL_ARTWORK_BYTES }
                     } finally {
                         runCatching { retriever.release() }
                     }
@@ -202,14 +210,23 @@ internal class MediaMetadataMapper(
             coverArtId.startsWith(LOCAL_IMAGE_ART_PREFIX) -> {
                 val uriStr = coverArtId.removePrefix(LOCAL_IMAGE_ART_PREFIX).trim()
                 if (uriStr.isEmpty()) return@runCatching null
-                val raw = if (uriStr.startsWith("file:", ignoreCase = true)) {
-                    val file = runCatching { File(URI(uriStr)) }.getOrNull()
-                        ?: File(uriStr.removePrefix("file://").removePrefix("file:"))
-                    file.takeIf { it.exists() && it.isFile }?.readBytes()
-                } else {
-                    context?.contentResolver?.openInputStream(Uri.parse(uriStr))?.use { it.readBytes() }
+                when {
+                    uriStr.startsWith("file:", ignoreCase = true) -> {
+                        val file = runCatching { File(URI(uriStr)) }.getOrNull()
+                            ?: File(uriStr.removePrefix("file://").removePrefix("file:"))
+                        readBoundedFileBytes(file, MAX_LOCAL_ARTWORK_BYTES)
+                    }
+
+                    uriStr.startsWith("/") -> {
+                        readBoundedFileBytes(File(uriStr), MAX_LOCAL_ARTWORK_BYTES)
+                    }
+
+                    else -> {
+                        context?.contentResolver?.openInputStream(Uri.parse(uriStr))?.use { stream ->
+                            readBoundedBytes(stream, MAX_LOCAL_ARTWORK_BYTES)
+                        }
+                    }
                 }
-                raw?.takeIf { it.isNotEmpty() }
             }
 
             else -> null
@@ -255,7 +272,39 @@ internal class MediaMetadataMapper(
 
     companion object {
         const val MAX_ARTWORK_DIMENSION_PX: Int = 512
+        const val MAX_LOCAL_ARTWORK_BYTES: Int = 16 * 1024 * 1024
         private const val ARTWORK_JPEG_QUALITY: Int = 88
+
+        internal fun readBoundedBytes(
+            input: InputStream,
+            maxBytes: Int = MAX_LOCAL_ARTWORK_BYTES,
+        ): ByteArray? {
+            if (maxBytes <= 0) return null
+            val buffer = ByteArray(8_192)
+            val out = ByteArrayOutputStream(minOf(maxBytes, 16_384))
+            var total = 0
+            while (true) {
+                val remaining = maxBytes - total
+                val toRead = minOf(buffer.size, remaining + 1)
+                val read = input.read(buffer, 0, toRead)
+                if (read < 0) break
+                if (read == 0) continue
+                total += read
+                if (total > maxBytes) return null
+                out.write(buffer, 0, read)
+            }
+            return out.toByteArray().takeIf { it.isNotEmpty() }
+        }
+
+        internal fun readBoundedFileBytes(
+            file: File,
+            maxBytes: Int = MAX_LOCAL_ARTWORK_BYTES,
+        ): ByteArray? {
+            if (maxBytes <= 0 || !file.exists() || !file.isFile) return null
+            val declaredLength = file.length()
+            if (declaredLength <= 0L || declaredLength > maxBytes.toLong()) return null
+            return FileInputStream(file).use { input -> readBoundedBytes(input, maxBytes) }
+        }
 
         const val LOCAL_ART_PREFIX: String = "local-art:"
         const val LOCAL_AUDIO_ART_PREFIX: String = "local-art:audio:"
