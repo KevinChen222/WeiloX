@@ -253,18 +253,12 @@ internal fun PlayerExtrasSheet(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = stringResource(R.string.hifi_dsp_entry_title),
-                                style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.SemiBold),
-                                color = Color.White,
-                            )
-                            Text(
-                                text = stringResource(R.string.hifi_dsp_entry_subtitle),
-                                fontSize = 11.sp,
-                                color = Color(0x99FFFFFF),
-                            )
-                        }
+                        Text(
+                            text = stringResource(R.string.hifi_dsp_entry_title),
+                            style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.SemiBold),
+                            color = Color.White,
+                            modifier = Modifier.weight(1f),
+                        )
                         Text(
                             text = "›",
                             style = AmTheme.typography.headline,

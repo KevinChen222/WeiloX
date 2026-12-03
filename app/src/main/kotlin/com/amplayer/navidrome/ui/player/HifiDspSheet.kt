@@ -298,7 +298,7 @@ internal fun HifiDspSheet(
                     // Mono check
                     DspSwitchRow(
                         title = stringResource(R.string.hifi_dsp_mono),
-                        subtitle = stringResource(R.string.hifi_dsp_mono_summary),
+                        subtitle = null,
                         checked = dspSettings.mono,
                         enabled = dspInteractive,
                         accentRed = accentRed,
@@ -341,7 +341,7 @@ internal fun HifiDspSheet(
                     // TPDF Dither
                     DspSwitchRow(
                         title = stringResource(R.string.hifi_dsp_dither),
-                        subtitle = stringResource(R.string.hifi_dsp_dither_summary),
+                        subtitle = null,
                         checked = dspSettings.dither == DitherMode.TPDF,
                         enabled = dspInteractive,
                         accentRed = accentRed,
@@ -579,7 +579,7 @@ private fun PerDeviceProfileSection(
         )
         DspSwitchRow(
             title = stringResource(R.string.hifi_per_device_enable),
-            subtitle = stringResource(R.string.hifi_per_device_enable_summary),
+            subtitle = null,
             checked = enabled,
             enabled = true,
             accentRed = accentRed,

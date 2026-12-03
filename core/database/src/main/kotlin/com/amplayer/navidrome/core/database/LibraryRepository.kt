@@ -5,6 +5,7 @@ import com.amplayer.navidrome.core.model.Album
 import com.amplayer.navidrome.core.model.Artist
 import com.amplayer.navidrome.core.model.Genre
 import com.amplayer.navidrome.core.model.LibraryAlbumSortOrder
+import com.amplayer.navidrome.core.model.LibrarySongSortOrder
 import com.amplayer.navidrome.core.model.LibraryTechFilter
 import com.amplayer.navidrome.core.model.LocalDirectoryListing
 import com.amplayer.navidrome.core.model.LocalTechFacets
@@ -327,6 +328,37 @@ interface LibraryRepository {
     fun observeAvailableLocalTechFacets(
         serverId: ServerId,
     ): Flow<LocalTechFacets> = flowOf(LocalTechFacets())
+
+    /**
+     * Pure Room observation of all indexed songs for [serverId] sorted by [sortOrder].
+     */
+    fun observeAllSongs(
+        serverId: ServerId,
+        sortOrder: LibrarySongSortOrder = LibrarySongSortOrder.Default,
+    ): Flow<ImmutableList<Song>> = flowOf(persistentListOf())
+
+    /**
+     * Paging 3 stream over all indexed songs for [serverId] sorted by [sortOrder].
+     */
+    fun pagedAllSongs(
+        serverId: ServerId,
+        sortOrder: LibrarySongSortOrder = LibrarySongSortOrder.Default,
+    ): Flow<PagingData<Song>> = flowOf(PagingData.empty())
+
+    /**
+     * Observes the total indexed song count for [serverId].
+     */
+    fun observeSongCount(serverId: ServerId): Flow<Int> = flowOf(0)
+
+    /**
+     * On-demand catalog backfill for online servers to populate Room's `songs` table.
+     * Local folder servers are already indexed directly and return their current Room count.
+     */
+    suspend fun refreshAllSongs(
+        serverId: ServerId,
+        musicFolderId: String? = null,
+        maxSongs: Int = 500,
+    ): Result<Int> = Result.success(0)
 }
 
 enum class LibraryDirectorySection { MUSIC_FOLDERS, GENRES, PLAYLISTS, ARTISTS }

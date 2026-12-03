@@ -13,11 +13,14 @@ import com.amplayer.navidrome.core.database.SearchSource
 import com.amplayer.navidrome.core.database.SearchUiResult
 import com.amplayer.navidrome.core.model.Album
 import com.amplayer.navidrome.core.model.Artist
+import com.amplayer.navidrome.core.model.ArtistAlbumSortOrder
 import com.amplayer.navidrome.core.model.ArtistRef
 import com.amplayer.navidrome.core.model.Genre
 import com.amplayer.navidrome.core.model.LibraryAlbumSortOrder
+import com.amplayer.navidrome.core.model.LibrarySongSortOrder
 import com.amplayer.navidrome.core.model.LibraryTechFilter
 import com.amplayer.navidrome.core.model.LocalDirectoryListing
+import com.amplayer.navidrome.core.model.LocalDirectorySortOrder
 import com.amplayer.navidrome.core.model.LocalTechFacets
 import com.amplayer.navidrome.core.model.MusicFolder
 import com.amplayer.navidrome.core.model.Playlist
@@ -39,6 +42,7 @@ import com.amplayer.navidrome.core.subsonic.model.AlbumWithSongs
 import com.amplayer.navidrome.core.subsonic.model.ArtistWithAlbums
 import com.amplayer.navidrome.core.subsonic.model.PlaylistWithSongs
 import com.amplayer.navidrome.core.subsonic.model.StarredItems
+import com.amplayer.navidrome.data.AppUiPreferencesRepository
 import com.amplayer.navidrome.local.LocalFolderLibraryManager
 import com.amplayer.navidrome.ui.local.LocalDirectorySortMode
 import com.amplayer.navidrome.ui.local.LocalFolderBrowserLogic
@@ -100,6 +104,7 @@ data class LibraryOverviewState(
     val musicFolders: ImmutableList<MusicFolder> = persistentListOf(),
     val sortedArtists: ImmutableList<Artist> = artists,
     val artistLetterIndexMap: ImmutableMap<Char, Int> = persistentMapOf(),
+    val songCount: Int = 0,
 )
 
 internal fun buildLibraryOverviewState(
@@ -217,6 +222,7 @@ class LibraryBrowseViewModel internal constructor(
     private val sessionCoordinator: ServerSessionCoordinator,
     scopeOverride: CoroutineScope?,
     private val otherCacheRepository: OtherCacheRepository? = null,
+    private val uiPreferencesRepository: AppUiPreferencesRepository? = null,
 ) : ViewModel() {
 
     @Inject
@@ -229,6 +235,7 @@ class LibraryBrowseViewModel internal constructor(
         localFolderLibraryManager: LocalFolderLibraryManager,
         sessionCoordinator: ServerSessionCoordinator,
         otherCacheRepository: OtherCacheRepository,
+        uiPreferencesRepository: AppUiPreferencesRepository,
     ) : this(
         serverRepository = serverRepository,
         subsonicApiClient = subsonicApiClient,
@@ -239,6 +246,7 @@ class LibraryBrowseViewModel internal constructor(
         sessionCoordinator = sessionCoordinator,
         scopeOverride = null,
         otherCacheRepository = otherCacheRepository,
+        uiPreferencesRepository = uiPreferencesRepository,
     )
 
     private val scope: CoroutineScope = scopeOverride ?: viewModelScope
@@ -378,6 +386,15 @@ class LibraryBrowseViewModel internal constructor(
     private val _selectedAlbumSortOrder = MutableStateFlow(LibraryAlbumSortOrder.RECENTLY_ADDED)
     val selectedAlbumSortOrder: StateFlow<LibraryAlbumSortOrder> = _selectedAlbumSortOrder.asStateFlow()
 
+    private val _selectedArtistAlbumSortOrder = MutableStateFlow(ArtistAlbumSortOrder.Default)
+    val selectedArtistAlbumSortOrder: StateFlow<ArtistAlbumSortOrder> = _selectedArtistAlbumSortOrder.asStateFlow()
+
+    private val _selectedSongSortOrder = MutableStateFlow(LibrarySongSortOrder.Default)
+    val selectedSongSortOrder: StateFlow<LibrarySongSortOrder> = _selectedSongSortOrder.asStateFlow()
+
+    private val _isRefreshingSongs = MutableStateFlow(false)
+    val isRefreshingSongs: StateFlow<Boolean> = _isRefreshingSongs.asStateFlow()
+
     private val _selectedGenre = MutableStateFlow<String?>(null)
     val selectedGenre: StateFlow<String?> = _selectedGenre.asStateFlow()
 
@@ -459,6 +476,8 @@ class LibraryBrowseViewModel internal constructor(
                         starred = starred,
                         musicFolders = folders,
                     )
+                }.combine(libraryRepository.observeSongCount(serverId)) { state, songCount ->
+                    state.copy(songCount = songCount)
                 }.flowOn(Dispatchers.Default)
             }
         }
@@ -467,6 +486,26 @@ class LibraryBrowseViewModel internal constructor(
             started = SharingStarted.WhileSubscribed(5_000L),
             initialValue = LibraryOverviewState(),
         )
+
+    /**
+     * Paged stream strictly pinned to [LibraryAlbumSortOrder.RECENTLY_ADDED] for Library Root's
+     * "最近添加" grid and Listen Now fallback, completely isolated from the `ALL_ALBUMS` subpage sort.
+     */
+    val pagedRecentlyAddedAlbums: Flow<PagingData<Album>> = activeServer
+        .map { server -> server?.let { it.id to it.musicFolderId } }
+        .distinctUntilChanged()
+        .flatMapLatest { serverPair ->
+            if (serverPair == null) {
+                flowOf(PagingData.empty())
+            } else {
+                libraryRepository.pagedAlbums(
+                    serverId = serverPair.first,
+                    sortOrder = LibraryAlbumSortOrder.RECENTLY_ADDED,
+                    musicFolderId = serverPair.second,
+                )
+            }
+        }
+        .cachedIn(scope)
 
     val pagedAlbums: Flow<PagingData<Album>> = combine(
         activeServer.map { server -> server?.let { it.id to it.musicFolderId } }.distinctUntilChanged(),
@@ -484,6 +523,23 @@ class LibraryBrowseViewModel internal constructor(
             )
         }
     }.cachedIn(scope)
+
+    val allSongs: StateFlow<ImmutableList<Song>> = combine(
+        activeServer.map { it?.id }.distinctUntilChanged(),
+        _selectedSongSortOrder,
+    ) { serverId, sortOrder ->
+        serverId to sortOrder
+    }.flatMapLatest { (serverId, sortOrder) ->
+        if (serverId == null) {
+            flowOf(persistentListOf())
+        } else {
+            libraryRepository.observeAllSongs(serverId = serverId, sortOrder = sortOrder)
+        }
+    }.stateIn(
+        scope = scope,
+        started = SharingStarted.WhileSubscribed(5_000L),
+        initialValue = persistentListOf(),
+    )
 
     val pagedGenreAlbums: Flow<PagingData<Album>> = combine(
         activeServer.map { server -> server?.let { it.id to it.musicFolderId } }.distinctUntilChanged(),
@@ -607,6 +663,17 @@ class LibraryBrowseViewModel internal constructor(
             }
         }
 
+        uiPreferencesRepository?.let { prefsRepo ->
+            scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                prefsRepo.preferences.collect { prefs ->
+                    applyAlbumSortOrderLocal(prefs.libraryAlbumSortOrder)
+                    _selectedArtistAlbumSortOrder.value = prefs.artistAlbumSortOrder
+                    _localDirectorySortMode.value = prefs.localDirectorySortOrder.toLocalDirectorySortMode()
+                    _selectedSongSortOrder.value = prefs.librarySongSortOrder
+                }
+            }
+        }
+
         scope.launch {
             serverRepository.activeServer
                 .distinctUntilChangedBy { server ->
@@ -657,7 +724,7 @@ class LibraryBrowseViewModel internal constructor(
         super.onCleared()
     }
 
-    fun selectAlbumSortOrder(sortOrder: LibraryAlbumSortOrder) {
+    private fun applyAlbumSortOrderLocal(sortOrder: LibraryAlbumSortOrder) {
         _selectedAlbumSortOrder.value = sortOrder
         val mappedListType = when (sortOrder) {
             LibraryAlbumSortOrder.RECENTLY_ADDED -> AlbumListType.NEWEST
@@ -675,9 +742,55 @@ class LibraryBrowseViewModel internal constructor(
         }
     }
 
+    fun selectAlbumSortOrder(sortOrder: LibraryAlbumSortOrder) {
+        applyAlbumSortOrderLocal(sortOrder)
+        uiPreferencesRepository?.let { repo ->
+            scope.launch { repo.setLibraryAlbumSortOrder(sortOrder) }
+        }
+    }
+
     fun selectAlbumListType(type: AlbumListType) {
         _selectedAlbumListType.value = type
-        _selectedAlbumSortOrder.value = type.toLibraryAlbumSortOrder()
+        val mappedSort = type.toLibraryAlbumSortOrder()
+        _selectedAlbumSortOrder.value = mappedSort
+        uiPreferencesRepository?.let { repo ->
+            scope.launch { repo.setLibraryAlbumSortOrder(mappedSort) }
+        }
+    }
+
+    fun selectArtistAlbumSortOrder(sortOrder: ArtistAlbumSortOrder) {
+        _selectedArtistAlbumSortOrder.value = sortOrder
+        uiPreferencesRepository?.let { repo ->
+            scope.launch { repo.setArtistAlbumSortOrder(sortOrder) }
+        }
+    }
+
+    fun selectSongSortOrder(sortOrder: LibrarySongSortOrder) {
+        _selectedSongSortOrder.value = sortOrder
+        uiPreferencesRepository?.let { repo ->
+            scope.launch { repo.setLibrarySongSortOrder(sortOrder) }
+        }
+    }
+
+    fun refreshAllSongs(force: Boolean = false) {
+        val server = activeServer.value ?: return
+        if (server.isLocalFolder) return
+        if (!force && allSongs.value.isNotEmpty()) return
+        if (_isRefreshingSongs.value) return
+        val epoch = sessionCoordinator.currentEpoch()
+        scope.launch {
+            _isRefreshingSongs.value = true
+            try {
+                libraryRepository.refreshAllSongs(
+                    serverId = server.id,
+                    musicFolderId = server.musicFolderId,
+                )
+            } finally {
+                if (sessionCoordinator.isSessionCurrent(epoch, server.id)) {
+                    _isRefreshingSongs.value = false
+                }
+            }
+        }
     }
 
     fun selectGenre(genre: String) {
@@ -1057,6 +1170,12 @@ class LibraryBrowseViewModel internal constructor(
         )
     }
 
+    fun playSingleSongOnly(song: Song) {
+        playIntentCoordinator.commitDirectReplace {
+            playbackController.playSingleSongOnly(song)
+        }
+    }
+
     fun playNext(song: Song) = playbackController.playNext(song)
 
     fun playLater(song: Song) = playbackController.playLater(song)
@@ -1258,6 +1377,21 @@ class LibraryBrowseViewModel internal constructor(
 
     internal fun setLocalDirectorySortMode(mode: LocalDirectorySortMode) {
         _localDirectorySortMode.value = mode
+        uiPreferencesRepository?.let { repo ->
+            scope.launch { repo.setLocalDirectorySortOrder(mode.toLocalDirectorySortOrder()) }
+        }
+    }
+
+    private fun LocalDirectorySortOrder.toLocalDirectorySortMode(): LocalDirectorySortMode = when (this) {
+        LocalDirectorySortOrder.TRACK_NUMBER -> LocalDirectorySortMode.TRACK_NUMBER
+        LocalDirectorySortOrder.FILE_NAME,
+        LocalDirectorySortOrder.TITLE,
+        -> LocalDirectorySortMode.FILENAME
+    }
+
+    private fun LocalDirectorySortMode.toLocalDirectorySortOrder(): LocalDirectorySortOrder = when (this) {
+        LocalDirectorySortMode.TRACK_NUMBER -> LocalDirectorySortOrder.TRACK_NUMBER
+        LocalDirectorySortMode.FILENAME -> LocalDirectorySortOrder.FILE_NAME
     }
 
     fun updateLocalTechFilter(filter: LibraryTechFilter) {

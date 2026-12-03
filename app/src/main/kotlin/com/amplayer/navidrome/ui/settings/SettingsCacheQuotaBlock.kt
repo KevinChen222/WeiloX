@@ -102,19 +102,31 @@ internal fun SettingsCacheQuotaBlock(
         lastFreedBytes = lastFreedBytes,
         usageSummarySuffix = usageSummarySuffix,
     )
-    Column(Modifier.fillMaxWidth().testTag(blockTestTag).padding(vertical = 8.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text(title, style = AmTheme.typography.body, color = colors.labelPrimary)
-                Text(
-                    text = status,
-                    modifier = Modifier
-                        .testTag("${blockTestTag}_status")
-                        .semantics { liveRegion = LiveRegionMode.Polite },
-                    style = AmTheme.typography.caption1.tabularNumbers,
-                    color = colors.labelSecondary,
-                )
-            }
+    Column(Modifier.fillMaxWidth().testTag(blockTestTag).padding(vertical = 4.dp)) {
+        SettingsLiquidOptionMenuRow(
+            title = title,
+            options = includingCurrent(presets, selectedQuotaMb),
+            current = selectedQuotaMb,
+            label = ::quotaLabel,
+            onSelect = onSelectQuotaMb,
+            triggerTestTag = "${blockTestTag}_trigger",
+            optionTestTag = { "${blockTestTag}_$it" },
+            anchorId = blockTestTag,
+            enabled = !isClearing,
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = status,
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("${blockTestTag}_status")
+                    .semantics { liveRegion = LiveRegionMode.Polite },
+                style = AmTheme.typography.caption1.tabularNumbers,
+                color = colors.labelSecondary,
+            )
             TextButton(
                 enabled = usedBytes > 0L && !isClearing,
                 modifier = Modifier.testTag(clearTestTag),
@@ -130,14 +142,6 @@ internal fun SettingsCacheQuotaBlock(
                 )
             }
         }
-        SettingsChoices(
-            options = includingCurrent(presets, selectedQuotaMb),
-            current = selectedQuotaMb,
-            label = ::quotaLabel,
-            onSelect = onSelectQuotaMb,
-            tag = { "${blockTestTag}_$it" },
-            enabled = !isClearing,
-        )
         if (extraContent != null) {
             extraContent()
         }
@@ -257,31 +261,17 @@ internal fun SettingsCacheRefreshPolicyBlock(
         modifier = Modifier
             .fillMaxWidth()
             .testTag("setting_cache_refresh_policy")
-            .padding(vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
+            .padding(vertical = 4.dp),
     ) {
-        Text(
-            text = "刷新策略",
-            style = AmTheme.typography.body,
-            color = colors.labelPrimary,
-        )
-        Text(
-            text = "仅在超过最长时限且再次点开页面时重新拉取",
-            style = AmTheme.typography.caption1,
-            color = colors.labelSecondary,
-        )
-        SettingsChoices(
+        SettingsLiquidOptionMenuRow(
+            title = "刷新策略",
             options = CacheRefreshPreset.entries,
             current = selectedPreset,
             label = { it.displayName },
             onSelect = onSelectPreset,
-            tag = { "setting_cache_refresh_preset_${it.name.lowercase(Locale.US)}" },
-        )
-        Text(
-            text = selectedPreset.description,
-            style = AmTheme.typography.caption1.copy(fontWeight = FontWeight.Normal),
-            color = colors.labelSecondary,
-            modifier = Modifier.testTag("setting_cache_refresh_preset_desc"),
+            triggerTestTag = "setting_cache_refresh_policy_trigger",
+            optionTestTag = { "setting_cache_refresh_preset_${it.name.lowercase(Locale.US)}" },
+            anchorId = "setting_cache_refresh_policy",
         )
 
         Row(

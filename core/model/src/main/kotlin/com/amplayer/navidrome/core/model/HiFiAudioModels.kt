@@ -76,8 +76,8 @@ enum class MixerNegotiationStatus {
  * User preference for DSD playback output delivery.
  */
 enum class DsdOutputMode(val displayName: String) {
-    PCM_CONVERSION("高质量 DSD → PCM"),
-    DOP_WHEN_VERIFIED_BIT_PERFECT("DoP（仅验证位精确直通时）"),
+    PCM_CONVERSION("PCM"),
+    DOP_WHEN_VERIFIED_BIT_PERFECT("DoP"),
 }
 
 /**

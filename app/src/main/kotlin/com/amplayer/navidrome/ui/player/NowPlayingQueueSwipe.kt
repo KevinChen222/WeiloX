@@ -1,5 +1,6 @@
 package com.amplayer.navidrome.ui.player
 
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
@@ -17,6 +18,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -73,6 +75,10 @@ internal object QueueModePillMetrics {
 internal object QueueSwipeRevealMath {
     const val REVEAL_WIDTH_DP: Float = 64f
     const val MAX_OVERSWIPE_DP: Float = 28f
+    const val AUTO_DELETE_MIN_THRESHOLD_DP: Float = 96f
+    const val AUTO_DELETE_WIDTH_FRACTION: Float = 0.32f
+    const val AUTO_DELETE_MAX_WIDTH_FRACTION: Float = 0.48f
+    const val AUTO_DELETE_EXTRA_TRAVEL_DP: Float = 120f
     const val TRASH_ICON_SIZE_DP: Float = 22f
     const val OPEN_THRESHOLD_FRACTION: Float = 0.42f
     const val FLING_VELOCITY_THRESHOLD_DP_PER_SEC: Float = 280f
@@ -81,11 +87,17 @@ internal object QueueSwipeRevealMath {
     const val INTERACTIVE_REVEAL_FRACTION: Float = 0.45f
     const val SWIPE_SPRING_DAMPING: Float = 0.86f
     const val SWIPE_SPRING_STIFFNESS: Float = 460f
+    val TRASH_ARMED_RED: Color = Color(0xFFFF3B30)
 
     enum class GestureLockDecision {
         UNDECIDED,
         LOCK_HORIZONTAL,
         YIELD_VERTICAL,
+    }
+
+    enum class SwipeReleaseOutcome {
+        RESET,
+        AUTO_DELETE,
     }
 
     @Immutable
@@ -95,6 +107,7 @@ internal object QueueSwipeRevealMath {
         val iconScale: Float,
         val iconTranslationXPx: Float,
         val isInteractive: Boolean,
+        val isAutoDeleteArmed: Boolean = false,
     )
 
     /**
@@ -169,6 +182,74 @@ internal object QueueSwipeRevealMath {
     }
 
     /**
+     * Resolves the horizontal swipe-left distance required to arm and trigger automatic removal.
+     * Scales with row width (~32%) while honoring a comfortable minimum (`96dp`) and upper cap.
+     */
+    fun resolveAutoDeleteThresholdPx(
+        rowWidthPx: Float,
+        minThresholdPx: Float,
+    ): Float {
+        val safeMin = if (minThresholdPx.isFinite() && minThresholdPx > 0f) minThresholdPx else 1f
+        if (!rowWidthPx.isFinite() || rowWidthPx <= 0f) return safeMin
+        val proportional = rowWidthPx * AUTO_DELETE_WIDTH_FRACTION
+        val upperBound = (rowWidthPx * AUTO_DELETE_MAX_WIDTH_FRACTION).coerceAtLeast(safeMin)
+        return maxOf(safeMin, proportional).coerceAtMost(upperBound)
+    }
+
+    /**
+     * Returns whether the current horizontal translation has reached the auto-delete threshold.
+     */
+    fun isAutoDeleteArmed(
+        offsetPx: Float,
+        autoDeleteThresholdPx: Float,
+    ): Boolean {
+        if (!offsetPx.isFinite() || !autoDeleteThresholdPx.isFinite() || autoDeleteThresholdPx <= 0f) {
+            return false
+        }
+        return (-offsetPx) >= autoDeleteThresholdPx
+    }
+
+    /**
+     * Maps raw horizontal drag offset for swipe-left auto-delete:
+     * - Hard clamp at `0f` (never drifts right).
+     * - 1:1 finger-locked travel up to `-autoDeleteThresholdPx` so crossing the delete threshold
+     *   feels direct and responsive.
+     * - Smooth asymptotic rubber-band damping beyond `-autoDeleteThresholdPx` for natural follow-through.
+     */
+    fun mapRawOffsetForAutoDeletePx(
+        rawOffsetPx: Float,
+        autoDeleteThresholdPx: Float,
+        maxExtraTravelPx: Float,
+    ): Float {
+        if (!rawOffsetPx.isFinite() || !autoDeleteThresholdPx.isFinite() || autoDeleteThresholdPx <= 0f) {
+            return 0f
+        }
+        if (rawOffsetPx >= 0f) return 0f
+        if (rawOffsetPx >= -autoDeleteThresholdPx) return rawOffsetPx
+
+        val safeExtra = if (maxExtraTravelPx.isFinite()) maxExtraTravelPx.coerceAtLeast(0f) else 0f
+        if (safeExtra <= 0f) return -autoDeleteThresholdPx
+
+        val excess = (-rawOffsetPx) - autoDeleteThresholdPx
+        val damped = safeExtra * (excess / (excess + safeExtra * 1.6f))
+        return -(autoDeleteThresholdPx + damped)
+    }
+
+    /**
+     * Decides release outcome for swipe-left auto-delete:
+     * - Armed (`-offset >= threshold`) -> immediately slide out and remove.
+     * - Below threshold (including sliding past threshold then retreating back) -> spring back to rest.
+     */
+    fun evaluateAutoDeleteRelease(
+        currentOffsetPx: Float,
+        autoDeleteThresholdPx: Float,
+    ): SwipeReleaseOutcome = if (isAutoDeleteArmed(currentOffsetPx, autoDeleteThresholdPx)) {
+        SwipeReleaseOutcome.AUTO_DELETE
+    } else {
+        SwipeReleaseOutcome.RESET
+    }
+
+    /**
      * Decides whether releasing a swipe at [currentOffsetPx] with horizontal release velocity
      * [velocityPxPerSec] (negative = swiping left) should snap open (`true`) or closed (`false`).
      */
@@ -196,6 +277,7 @@ internal object QueueSwipeRevealMath {
         offsetPx: Float,
         revealWidthPx: Float,
         maxOverswipePx: Float,
+        autoDeleteThresholdPx: Float = Float.POSITIVE_INFINITY,
     ): ActionVisuals {
         if (!offsetPx.isFinite() || revealWidthPx <= 0f || offsetPx >= 0f) {
             return ActionVisuals(
@@ -204,6 +286,7 @@ internal object QueueSwipeRevealMath {
                 iconScale = 0.76f,
                 iconTranslationXPx = revealWidthPx.coerceAtLeast(0f) * 0.22f,
                 isInteractive = false,
+                isAutoDeleteArmed = false,
             )
         }
         val revealedPx = -offsetPx
@@ -218,12 +301,14 @@ internal object QueueSwipeRevealMath {
         val alpha = ((clamped - 0.14f) / 0.62f).coerceIn(0f, 1f)
         val scale = 0.76f + 0.24f * clamped + 0.06f * overswipeFraction
         val shiftX = (1f - clamped) * (revealWidthPx * 0.22f)
+        val armed = isAutoDeleteArmed(offsetPx, autoDeleteThresholdPx)
         return ActionVisuals(
             revealFraction = rawFraction,
             iconAlpha = alpha,
             iconScale = scale,
             iconTranslationXPx = shiftX,
             isInteractive = rawFraction >= INTERACTIVE_REVEAL_FRACTION,
+            isAutoDeleteArmed = armed,
         )
     }
 
@@ -436,6 +521,47 @@ internal class QueueSwipeRowState(
             )
         }
     }
+
+    fun animateDismissOut(
+        targetPx: Float,
+        initialVelocityPxPerSec: Float,
+        stiffness: Float,
+        onDismissed: () -> Unit,
+    ) {
+        val fromPx = currentOffsetPx()
+        val generation = ++settleGeneration
+        val previousJob = settleJob
+        settleJob = null
+        previousJob?.cancel()
+
+        isUserDragging = false
+        activeSettleTargetPx = targetPx
+        liveDragOffsetPx.floatValue = fromPx
+        useLiveDragOffset.value = true
+
+        settleJob = scope.launch {
+            try {
+                animOffset.snapTo(fromPx)
+                if (settleGeneration != generation) return@launch
+                useLiveDragOffset.value = false
+                animOffset.animateTo(
+                    targetValue = targetPx,
+                    initialVelocity = initialVelocityPxPerSec.coerceAtMost(-600f),
+                    animationSpec = spring(
+                        dampingRatio = 1.0f,
+                        stiffness = stiffness,
+                    ),
+                )
+                if (settleGeneration == generation) {
+                    onDismissed()
+                }
+            } finally {
+                if (settleGeneration == generation) {
+                    activeSettleTargetPx = null
+                }
+            }
+        }
+    }
 }
 
 @Composable
@@ -520,6 +646,7 @@ internal fun QueueSwipeTrashRevealLayer(
     itemKey: String,
     revealWidthPx: Float,
     maxOverswipePx: Float,
+    autoDeleteThresholdPx: Float,
     offsetProvider: () -> Float,
     onDelete: () -> Unit,
     modifier: Modifier = Modifier,
@@ -530,6 +657,29 @@ internal fun QueueSwipeTrashRevealLayer(
         targetValue = if (isPressed) 1f else 0f,
         animationSpec = spring(dampingRatio = 0.80f, stiffness = 700f),
         label = "queue_trash_press",
+    )
+    // Flip at most once per threshold crossing so 120Hz dragging stays zero-recomposition.
+    val isAutoDeleteArmed by remember(itemKey, autoDeleteThresholdPx) {
+        derivedStateOf {
+            QueueSwipeRevealMath.isAutoDeleteArmed(
+                offsetPx = offsetProvider(),
+                autoDeleteThresholdPx = autoDeleteThresholdPx,
+            )
+        }
+    }
+    val trashTint by animateColorAsState(
+        targetValue = if (isAutoDeleteArmed) {
+            QueueSwipeRevealMath.TRASH_ARMED_RED
+        } else {
+            Color.White.copy(alpha = 0.92f)
+        },
+        animationSpec = spring(dampingRatio = 0.88f, stiffness = 560f),
+        label = "queue_trash_armed_tint",
+    )
+    val armedScale = animateFloatAsState(
+        targetValue = if (isAutoDeleteArmed) 1.16f else 1f,
+        animationSpec = spring(dampingRatio = 0.72f, stiffness = 560f),
+        label = "queue_trash_armed_scale",
     )
     var deleteDispatched by remember(itemKey) { mutableStateOf(false) }
     val latestOnDelete by rememberUpdatedState(onDelete)
@@ -569,6 +719,7 @@ internal fun QueueSwipeTrashRevealLayer(
                             offsetPx = offsetProvider(),
                             revealWidthPx = revealWidthPx,
                             maxOverswipePx = maxOverswipePx,
+                            autoDeleteThresholdPx = autoDeleteThresholdPx,
                         )
                         if (visuals.isInteractive) {
                             deleteDispatched = true
@@ -581,7 +732,7 @@ internal fun QueueSwipeTrashRevealLayer(
             Image(
                 painter = rememberVectorPainter(QueueSwipeIcons.TrashOutline),
                 contentDescription = null,
-                colorFilter = ColorFilter.tint(Color.White.copy(alpha = 0.92f)),
+                colorFilter = ColorFilter.tint(trashTint),
                 modifier = Modifier
                     .size(QueueSwipeRevealMath.TRASH_ICON_SIZE_DP.dp)
                     .graphicsLayer {
@@ -589,13 +740,15 @@ internal fun QueueSwipeTrashRevealLayer(
                             offsetPx = offsetProvider(),
                             revealWidthPx = revealWidthPx,
                             maxOverswipePx = maxOverswipePx,
+                            autoDeleteThresholdPx = autoDeleteThresholdPx,
                         )
                         val press = pressProgress.value
                         val pressScale = 1f - 0.14f * press
                         val pressAlpha = 1f - 0.35f * press
+                        val totalScale = visuals.iconScale * armedScale.value * pressScale
                         alpha = visuals.iconAlpha * pressAlpha
-                        scaleX = visuals.iconScale * pressScale
-                        scaleY = visuals.iconScale * pressScale
+                        scaleX = totalScale
+                        scaleY = totalScale
                         translationX = visuals.iconTranslationXPx
                     },
             )
@@ -615,25 +768,29 @@ internal fun QueueSwipeTrashRevealLayer(
 internal fun Modifier.queueHorizontalSwipeGesture(
     itemKey: String,
     enabled: Boolean,
-    revealWidthPx: Float,
-    maxOverswipePx: Float,
-    flingThresholdPxPerSec: Float,
+    autoDeleteThresholdPx: Float,
+    maxExtraTravelPx: Float,
+    rowWidthPx: Float,
     maxInitialVelocityPxPerSec: Float,
     rowState: QueueSwipeRowState,
     onSwipeStart: () -> Unit,
+    onAutoDeleteThresholdChanged: (armed: Boolean) -> Unit,
+    onAutoDeleteTriggered: () -> Unit,
     onSwipeSettled: (snappedOpen: Boolean) -> Unit,
 ): Modifier {
     val viewConfig = LocalViewConfiguration.current
     val motionConfig = LocalAmMotionConfig.current
     val latestEnabled by rememberUpdatedState(enabled)
-    val latestRevealWidthPx by rememberUpdatedState(revealWidthPx)
-    val latestMaxOverswipePx by rememberUpdatedState(maxOverswipePx)
-    val latestFlingThreshold by rememberUpdatedState(flingThresholdPxPerSec)
+    val latestThresholdPx by rememberUpdatedState(autoDeleteThresholdPx)
+    val latestMaxExtraTravelPx by rememberUpdatedState(maxExtraTravelPx)
+    val latestRowWidthPx by rememberUpdatedState(rowWidthPx)
     val latestMaxInitVel by rememberUpdatedState(maxInitialVelocityPxPerSec)
     val latestStiffness by rememberUpdatedState(
         motionConfig.effectiveStiffness(QueueSwipeRevealMath.SWIPE_SPRING_STIFFNESS),
     )
     val latestOnSwipeStart by rememberUpdatedState(onSwipeStart)
+    val latestOnThresholdChanged by rememberUpdatedState(onAutoDeleteThresholdChanged)
+    val latestOnAutoDelete by rememberUpdatedState(onAutoDeleteTriggered)
     val latestOnSwipeSettled by rememberUpdatedState(onSwipeSettled)
 
     return this.pointerInput(itemKey) {
@@ -650,6 +807,7 @@ internal fun Modifier.queueHorizontalSwipeGesture(
             var rawOffsetPx = 0f
             var cumulativeScreenX = 0f
             var settled = false
+            var wasArmed = false
             val velocityTracker = VelocityTracker()
             velocityTracker.addPosition(down.uptimeMillis, Offset.Zero)
 
@@ -663,19 +821,33 @@ internal fun Modifier.queueHorizontalSwipeGesture(
                             change.consume()
                             val velX = velocityTracker.calculateVelocity().x
                             val currentOffset = rowState.currentOffsetPx()
-                            val snapOpen = QueueSwipeRevealMath.shouldSnapOpen(
+                            val outcome = QueueSwipeRevealMath.evaluateAutoDeleteRelease(
                                 currentOffsetPx = currentOffset,
-                                velocityPxPerSec = velX,
-                                revealWidthPx = latestRevealWidthPx,
-                                flingThresholdPxPerSec = latestFlingThreshold,
+                                autoDeleteThresholdPx = latestThresholdPx,
                             )
-                            val targetPx = if (snapOpen) -latestRevealWidthPx else 0f
-                            rowState.settleTo(
-                                targetPx = targetPx,
-                                initialVelocityPxPerSec = velX.coerceIn(-latestMaxInitVel, latestMaxInitVel),
-                                stiffness = latestStiffness,
-                            )
-                            latestOnSwipeSettled(snapOpen)
+                            when (outcome) {
+                                QueueSwipeRevealMath.SwipeReleaseOutcome.AUTO_DELETE -> {
+                                    val dismissTargetPx = -(
+                                        latestRowWidthPx.coerceAtLeast(latestThresholdPx * 2.5f)
+                                    )
+                                    rowState.animateDismissOut(
+                                        targetPx = dismissTargetPx,
+                                        initialVelocityPxPerSec = velX.coerceIn(-latestMaxInitVel, 0f),
+                                        stiffness = latestStiffness,
+                                        onDismissed = { latestOnAutoDelete() },
+                                    )
+                                    latestOnSwipeSettled(false)
+                                }
+
+                                QueueSwipeRevealMath.SwipeReleaseOutcome.RESET -> {
+                                    rowState.settleTo(
+                                        targetPx = 0f,
+                                        initialVelocityPxPerSec = velX.coerceIn(-latestMaxInitVel, latestMaxInitVel),
+                                        stiffness = latestStiffness,
+                                    )
+                                    latestOnSwipeSettled(false)
+                                }
+                            }
                             settled = true
                         }
                         break
@@ -711,26 +883,40 @@ internal fun Modifier.queueHorizontalSwipeGesture(
                                 )
                                 latestOnSwipeStart()
                                 change.consume()
-                                rowState.updateDragOffset(
-                                    QueueSwipeRevealMath.mapRawOffsetToVisualPx(
-                                        rawOffsetPx = rawOffsetPx,
-                                        revealWidthPx = latestRevealWidthPx,
-                                        maxOverswipePx = latestMaxOverswipePx,
-                                    ),
+                                val visualOffset = QueueSwipeRevealMath.mapRawOffsetForAutoDeletePx(
+                                    rawOffsetPx = rawOffsetPx,
+                                    autoDeleteThresholdPx = latestThresholdPx,
+                                    maxExtraTravelPx = latestMaxExtraTravelPx,
                                 )
+                                rowState.updateDragOffset(visualOffset)
+                                val armedNow = QueueSwipeRevealMath.isAutoDeleteArmed(
+                                    offsetPx = visualOffset,
+                                    autoDeleteThresholdPx = latestThresholdPx,
+                                )
+                                if (armedNow != wasArmed) {
+                                    wasArmed = armedNow
+                                    latestOnThresholdChanged(armedNow)
+                                }
                             }
                         }
                     } else {
                         change.consume()
                         if (delta.x != 0f) {
                             rawOffsetPx += delta.x
-                            rowState.updateDragOffset(
-                                QueueSwipeRevealMath.mapRawOffsetToVisualPx(
-                                    rawOffsetPx = rawOffsetPx,
-                                    revealWidthPx = latestRevealWidthPx,
-                                    maxOverswipePx = latestMaxOverswipePx,
-                                ),
+                            val visualOffset = QueueSwipeRevealMath.mapRawOffsetForAutoDeletePx(
+                                rawOffsetPx = rawOffsetPx,
+                                autoDeleteThresholdPx = latestThresholdPx,
+                                maxExtraTravelPx = latestMaxExtraTravelPx,
                             )
+                            rowState.updateDragOffset(visualOffset)
+                            val armedNow = QueueSwipeRevealMath.isAutoDeleteArmed(
+                                offsetPx = visualOffset,
+                                autoDeleteThresholdPx = latestThresholdPx,
+                            )
+                            if (armedNow != wasArmed) {
+                                wasArmed = armedNow
+                                latestOnThresholdChanged(armedNow)
+                            }
                         }
                     }
                 }

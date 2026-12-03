@@ -103,6 +103,11 @@ internal class DefaultPlaybackController(
         playbackEngine.playAlbum(album, songs, startIndex, shuffle)
     }
 
+    override fun playSingleSongOnly(song: Song) {
+        ensureConnectedForPlayback()
+        playbackEngine.playSingleSongOnly(song)
+    }
+
     override fun playNext(song: Song) = playNext(listOf(song))
 
     override fun playNext(songs: List<Song>) {

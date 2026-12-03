@@ -1,5 +1,6 @@
 package com.amplayer.navidrome.core.database.dao
 
+import androidx.paging.PagingSource
 import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
@@ -240,6 +241,131 @@ interface SongDao {
 
     @Query("SELECT COUNT(*) FROM songs WHERE serverId = :serverId")
     suspend fun countByServer(serverId: String): Int
+
+    @Query("SELECT COUNT(*) FROM songs WHERE serverId = :serverId")
+    fun observeSongCountByServer(serverId: String): Flow<Int>
+
+    @Transaction
+    @Query(
+        """
+        SELECT * FROM songs
+        WHERE serverId = :serverId
+        ORDER BY title COLLATE NOCASE ASC, displayArtist COLLATE NOCASE ASC, id ASC
+        """,
+    )
+    fun observeAllSongsByTitle(serverId: String): Flow<List<SongWithRelations>>
+
+    @Transaction
+    @Query(
+        """
+        SELECT * FROM songs
+        WHERE serverId = :serverId
+        ORDER BY displayArtist COLLATE NOCASE ASC,
+                 COALESCE(albumTitle, '') COLLATE NOCASE ASC,
+                 discNumber ASC,
+                 COALESCE(trackNumber, 2147483647) ASC,
+                 title COLLATE NOCASE ASC,
+                 id ASC
+        """,
+    )
+    fun observeAllSongsByArtist(serverId: String): Flow<List<SongWithRelations>>
+
+    @Transaction
+    @Query(
+        """
+        SELECT * FROM songs
+        WHERE serverId = :serverId
+        ORDER BY CASE WHEN createdAtEpochMs IS NOT NULL AND createdAtEpochMs > 0 THEN 0 ELSE 1 END ASC,
+                 COALESCE(createdAtEpochMs, 0) DESC,
+                 title COLLATE NOCASE ASC,
+                 id ASC
+        """,
+    )
+    fun observeAllSongsByRecentlyAdded(serverId: String): Flow<List<SongWithRelations>>
+
+    @Transaction
+    @Query(
+        """
+        SELECT * FROM songs
+        WHERE serverId = :serverId
+        ORDER BY CASE WHEN year IS NOT NULL AND year > 0 THEN 0 ELSE 1 END ASC,
+                 COALESCE(year, 0) DESC,
+                 title COLLATE NOCASE ASC,
+                 id ASC
+        """,
+    )
+    fun observeAllSongsByReleaseYear(serverId: String): Flow<List<SongWithRelations>>
+
+    @Transaction
+    @Query(
+        """
+        SELECT * FROM songs
+        WHERE serverId = :serverId
+        ORDER BY durationMs DESC, title COLLATE NOCASE ASC, id ASC
+        """,
+    )
+    fun observeAllSongsByDuration(serverId: String): Flow<List<SongWithRelations>>
+
+    @Transaction
+    @Query(
+        """
+        SELECT * FROM songs
+        WHERE serverId = :serverId
+        ORDER BY title COLLATE NOCASE ASC, displayArtist COLLATE NOCASE ASC, id ASC
+        """,
+    )
+    fun pagingSourceAllSongsByTitle(serverId: String): PagingSource<Int, SongWithRelations>
+
+    @Transaction
+    @Query(
+        """
+        SELECT * FROM songs
+        WHERE serverId = :serverId
+        ORDER BY displayArtist COLLATE NOCASE ASC,
+                 COALESCE(albumTitle, '') COLLATE NOCASE ASC,
+                 discNumber ASC,
+                 COALESCE(trackNumber, 2147483647) ASC,
+                 title COLLATE NOCASE ASC,
+                 id ASC
+        """,
+    )
+    fun pagingSourceAllSongsByArtist(serverId: String): PagingSource<Int, SongWithRelations>
+
+    @Transaction
+    @Query(
+        """
+        SELECT * FROM songs
+        WHERE serverId = :serverId
+        ORDER BY CASE WHEN createdAtEpochMs IS NOT NULL AND createdAtEpochMs > 0 THEN 0 ELSE 1 END ASC,
+                 COALESCE(createdAtEpochMs, 0) DESC,
+                 title COLLATE NOCASE ASC,
+                 id ASC
+        """,
+    )
+    fun pagingSourceAllSongsByRecentlyAdded(serverId: String): PagingSource<Int, SongWithRelations>
+
+    @Transaction
+    @Query(
+        """
+        SELECT * FROM songs
+        WHERE serverId = :serverId
+        ORDER BY CASE WHEN year IS NOT NULL AND year > 0 THEN 0 ELSE 1 END ASC,
+                 COALESCE(year, 0) DESC,
+                 title COLLATE NOCASE ASC,
+                 id ASC
+        """,
+    )
+    fun pagingSourceAllSongsByReleaseYear(serverId: String): PagingSource<Int, SongWithRelations>
+
+    @Transaction
+    @Query(
+        """
+        SELECT * FROM songs
+        WHERE serverId = :serverId
+        ORDER BY durationMs DESC, title COLLATE NOCASE ASC, id ASC
+        """,
+    )
+    fun pagingSourceAllSongsByDuration(serverId: String): PagingSource<Int, SongWithRelations>
 
     @Query("DELETE FROM songs WHERE serverId = :serverId")
     suspend fun deleteByServer(serverId: String)

@@ -10,8 +10,12 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.amplayer.navidrome.core.designsystem.cover.AmImageLoaderFactory
+import com.amplayer.navidrome.core.model.ArtistAlbumSortOrder
 import com.amplayer.navidrome.core.model.CacheRefreshPreset
 import com.amplayer.navidrome.core.model.CacheRuntimePolicy
+import com.amplayer.navidrome.core.model.LibraryAlbumSortOrder
+import com.amplayer.navidrome.core.model.LibrarySongSortOrder
+import com.amplayer.navidrome.core.model.LocalDirectorySortOrder
 import com.amplayer.navidrome.core.model.OtherCacheQuotaAllocation
 import com.amplayer.navidrome.core.model.ServerId
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -42,15 +46,41 @@ enum class LibraryCategoryKey(
     PLAYLISTS("播放列表", "♫"),
     ARTISTS("艺人", "♪"),
     ALBUMS("专辑", "◉"),
+    SONGS("单曲", "♪"),
     GENRES("流派", "◈"),
     STARRED("红心挚爱", "♥"),
     MUSIC_FOLDERS("音乐文件夹", "▤"),
+    ;
+
+    companion object {
+        val DefaultOrder: ImmutableList<LibraryCategoryKey> = entries.toImmutableList()
+
+        /**
+         * Normalizes a persisted category order so unknown/duplicate entries are dropped and any
+         * newly introduced categories (such as [SONGS]) are appended in their default relative order.
+         */
+        fun normalizeOrder(rawNames: List<String>): ImmutableList<LibraryCategoryKey> {
+            if (rawNames.isEmpty()) return DefaultOrder
+            val seen = LinkedHashSet<LibraryCategoryKey>(entries.size)
+            for (name in rawNames) {
+                val parsed = runCatching { valueOf(name.trim()) }.getOrNull()
+                if (parsed != null) {
+                    seen.add(parsed)
+                }
+            }
+            for (entry in entries) {
+                seen.add(entry)
+            }
+            return seen.toList().toImmutableList()
+        }
+    }
 }
 
 data class AppUiPrefsSnapshot(
     val themeModeName: String = DEFAULT_THEME_MODE_NAME,
     val glassTierName: String = DEFAULT_GLASS_TIER_NAME,
     val hiddenLibraryCategories: ImmutableSet<LibraryCategoryKey> = emptySet<LibraryCategoryKey>().toImmutableSet(),
+    val libraryCategoryOrder: ImmutableList<LibraryCategoryKey> = LibraryCategoryKey.DefaultOrder,
     val recentSearches: ImmutableList<String> = persistentListOf(),
     val customFontPath: String? = null,
     val customFontName: String? = null,
@@ -59,6 +89,10 @@ data class AppUiPrefsSnapshot(
     val customAvatarPath: String? = null,
     val customPlaylistCovers: ImmutableMap<String, String> = persistentMapOf(),
     val customArtistImages: ImmutableMap<String, String> = persistentMapOf(),
+    val libraryAlbumSortOrder: LibraryAlbumSortOrder = LibraryAlbumSortOrder.RECENTLY_ADDED,
+    val artistAlbumSortOrder: ArtistAlbumSortOrder = ArtistAlbumSortOrder.Default,
+    val localDirectorySortOrder: LocalDirectorySortOrder = LocalDirectorySortOrder.Default,
+    val librarySongSortOrder: LibrarySongSortOrder = LibrarySongSortOrder.Default,
 ) {
     /** Backward-compatible alias pointing to [otherCacheLimitMb]. */
     val imageCacheLimitMb: Int
@@ -69,8 +103,11 @@ data class AppUiPrefsSnapshot(
             playlistCovers = customPlaylistCovers,
             artistImages = customArtistImages,
         )
+    val orderedLibraryCategories: ImmutableList<LibraryCategoryKey>
+        get() = LibraryCategoryKey.normalizeOrder(libraryCategoryOrder.map { it.name })
+
     val visibleLibraryCategories: ImmutableList<LibraryCategoryKey>
-        get() = LibraryCategoryKey.entries
+        get() = orderedLibraryCategories
             .filterNot { it in hiddenLibraryCategories }
             .toImmutableList()
 
@@ -117,6 +154,23 @@ class AppUiPreferencesRepository internal constructor(
             val hiddenKeys = hiddenNames.mapNotNull { name ->
                 runCatching { LibraryCategoryKey.valueOf(name) }.getOrNull()
             }.toImmutableSet()
+            val categoryOrder = LibraryCategoryKey.normalizeOrder(
+                (prefs[KEY_LIBRARY_CATEGORY_ORDER] ?: "")
+                    .split(CATEGORY_ORDER_SEPARATOR)
+                    .filter { it.isNotBlank() },
+            )
+            val libraryAlbumSortOrder = runCatching {
+                prefs[KEY_LIBRARY_ALBUM_SORT_ORDER]?.let(LibraryAlbumSortOrder::valueOf)
+            }.getOrNull() ?: LibraryAlbumSortOrder.RECENTLY_ADDED
+            val artistAlbumSortOrder = runCatching {
+                prefs[KEY_ARTIST_ALBUM_SORT_ORDER]?.let(ArtistAlbumSortOrder::valueOf)
+            }.getOrNull() ?: ArtistAlbumSortOrder.Default
+            val localDirectorySortOrder = LocalDirectorySortOrder.fromNameOrDefault(
+                prefs[KEY_LOCAL_DIRECTORY_SORT_ORDER],
+            )
+            val librarySongSortOrder = LibrarySongSortOrder.fromNameOrDefault(
+                prefs[KEY_LIBRARY_SONG_SORT_ORDER],
+            )
             val searches = (prefs[KEY_RECENT_SEARCHES] ?: "")
                 .split(SEARCH_SEPARATOR)
                 .map { it.trim() }
@@ -141,6 +195,7 @@ class AppUiPreferencesRepository internal constructor(
                 themeModeName = themeName,
                 glassTierName = glassTierName,
                 hiddenLibraryCategories = hiddenKeys,
+                libraryCategoryOrder = categoryOrder,
                 recentSearches = searches,
                 customFontPath = customFontPath,
                 customFontName = customFontName,
@@ -149,6 +204,10 @@ class AppUiPreferencesRepository internal constructor(
                 customAvatarPath = prefs[KEY_CUSTOM_AVATAR_PATH]?.takeIf { it.isNotBlank() },
                 customPlaylistCovers = CustomArtworkMapCodec.decode(prefs[KEY_CUSTOM_PLAYLIST_COVERS]),
                 customArtistImages = CustomArtworkMapCodec.decode(prefs[KEY_CUSTOM_ARTIST_IMAGES]),
+                libraryAlbumSortOrder = libraryAlbumSortOrder,
+                artistAlbumSortOrder = artistAlbumSortOrder,
+                localDirectorySortOrder = localDirectorySortOrder,
+                librarySongSortOrder = librarySongSortOrder,
             )
         }
 
@@ -287,6 +346,37 @@ class AppUiPreferencesRepository internal constructor(
         }
     }
 
+    suspend fun setLibraryCategoryOrder(order: List<LibraryCategoryKey>) {
+        val normalized = LibraryCategoryKey.normalizeOrder(order.map { it.name })
+        dataStore.edit { prefs ->
+            prefs[KEY_LIBRARY_CATEGORY_ORDER] = normalized.joinToString(CATEGORY_ORDER_SEPARATOR) { it.name }
+        }
+    }
+
+    suspend fun setLibraryAlbumSortOrder(order: LibraryAlbumSortOrder) {
+        dataStore.edit { prefs ->
+            prefs[KEY_LIBRARY_ALBUM_SORT_ORDER] = order.name
+        }
+    }
+
+    suspend fun setArtistAlbumSortOrder(order: ArtistAlbumSortOrder) {
+        dataStore.edit { prefs ->
+            prefs[KEY_ARTIST_ALBUM_SORT_ORDER] = order.name
+        }
+    }
+
+    suspend fun setLocalDirectorySortOrder(order: LocalDirectorySortOrder) {
+        dataStore.edit { prefs ->
+            prefs[KEY_LOCAL_DIRECTORY_SORT_ORDER] = order.name
+        }
+    }
+
+    suspend fun setLibrarySongSortOrder(order: LibrarySongSortOrder) {
+        dataStore.edit { prefs ->
+            prefs[KEY_LIBRARY_SONG_SORT_ORDER] = order.name
+        }
+    }
+
     suspend fun recordRecentSearch(query: String) {
         val cleaned = query.trim()
         if (cleaned.isEmpty()) return
@@ -310,6 +400,11 @@ class AppUiPreferencesRepository internal constructor(
         private val KEY_THEME_MODE = stringPreferencesKey("theme_mode")
         private val KEY_GLASS_TIER = stringPreferencesKey("glass_tier")
         private val KEY_HIDDEN_LIBRARY_CATEGORIES = stringSetPreferencesKey("hidden_library_categories")
+        internal val KEY_LIBRARY_CATEGORY_ORDER = stringPreferencesKey("library_category_order")
+        internal val KEY_LIBRARY_ALBUM_SORT_ORDER = stringPreferencesKey("library_album_sort_order")
+        internal val KEY_ARTIST_ALBUM_SORT_ORDER = stringPreferencesKey("artist_album_sort_order")
+        internal val KEY_LOCAL_DIRECTORY_SORT_ORDER = stringPreferencesKey("local_directory_sort_order")
+        internal val KEY_LIBRARY_SONG_SORT_ORDER = stringPreferencesKey("library_song_sort_order")
         private val KEY_RECENT_SEARCHES = stringPreferencesKey("recent_searches")
         private val KEY_CUSTOM_FONT_PATH = stringPreferencesKey("custom_font_path")
         private val KEY_CUSTOM_AVATAR_PATH = stringPreferencesKey("custom_avatar_path")
@@ -321,6 +416,7 @@ class AppUiPreferencesRepository internal constructor(
         internal val KEY_CACHE_REFRESH_PRESET = stringPreferencesKey("cache_refresh_preset")
         internal const val SHARED_PREFS_KEY_CACHE_REFRESH_PRESET = "cache_refresh_preset"
         private const val SEARCH_SEPARATOR = "\u001F"
+        private const val CATEGORY_ORDER_SEPARATOR = ","
         private const val MAX_RECENT_SEARCHES = 10
 
         fun syncRuntimePolicyFromSharedPrefs(context: Context) {

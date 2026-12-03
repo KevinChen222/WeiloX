@@ -330,6 +330,55 @@ class NowPlayingQueueSwipeTest {
         assertEquals(-120f, rowState.currentOffsetPx(), 1e-4f)
     }
 
+    @Test
+    fun `autoDelete threshold math arms past threshold, cancels on retreat, and triggers delete on release`() {
+        val minThresholdPx = 288f // 96dp @ 3x
+        // Narrow row uses min threshold; wide row scales to ~32% of row width
+        assertEquals(minThresholdPx, QueueSwipeRevealMath.resolveAutoDeleteThresholdPx(rowWidthPx = 800f, minThresholdPx = minThresholdPx), 1e-4f)
+        assertEquals(384f, QueueSwipeRevealMath.resolveAutoDeleteThresholdPx(rowWidthPx = 1200f, minThresholdPx = minThresholdPx), 1e-4f)
+        assertEquals(minThresholdPx, QueueSwipeRevealMath.resolveAutoDeleteThresholdPx(rowWidthPx = 0f, minThresholdPx = minThresholdPx), 1e-4f)
+
+        val threshold = 320f
+        val maxExtra = 360f
+
+        // 1:1 tracking up to -threshold, clamped at 0 on right drag, damped beyond -threshold
+        assertEquals(0f, QueueSwipeRevealMath.mapRawOffsetForAutoDeletePx(40f, threshold, maxExtra), 1e-4f)
+        assertEquals(-160f, QueueSwipeRevealMath.mapRawOffsetForAutoDeletePx(-160f, threshold, maxExtra), 1e-4f)
+        assertEquals(-320f, QueueSwipeRevealMath.mapRawOffsetForAutoDeletePx(-320f, threshold, maxExtra), 1e-4f)
+        val past = QueueSwipeRevealMath.mapRawOffsetForAutoDeletePx(-500f, threshold, maxExtra)
+        assertTrue(past < -threshold)
+        assertTrue(past > -(threshold + maxExtra))
+
+        // Below threshold -> not armed, release resets
+        assertFalse(QueueSwipeRevealMath.isAutoDeleteArmed(-240f, threshold))
+        assertEquals(
+            QueueSwipeRevealMath.SwipeReleaseOutcome.RESET,
+            QueueSwipeRevealMath.evaluateAutoDeleteRelease(-240f, threshold),
+        )
+
+        // Past threshold -> armed (red trash cue), release auto-deletes
+        assertTrue(QueueSwipeRevealMath.isAutoDeleteArmed(-320f, threshold))
+        assertTrue(QueueSwipeRevealMath.isAutoDeleteArmed(-410f, threshold))
+        assertEquals(
+            QueueSwipeRevealMath.SwipeReleaseOutcome.AUTO_DELETE,
+            QueueSwipeRevealMath.evaluateAutoDeleteRelease(-320f, threshold),
+        )
+        val armedVisuals = QueueSwipeRevealMath.computeActionVisuals(
+            offsetPx = -340f,
+            revealWidthPx = 192f,
+            maxOverswipePx = 84f,
+            autoDeleteThresholdPx = threshold,
+        )
+        assertTrue(armedVisuals.isAutoDeleteArmed)
+
+        // Sliding back inside threshold cancels armed state and resets on release
+        assertFalse(QueueSwipeRevealMath.isAutoDeleteArmed(-260f, threshold))
+        assertEquals(
+            QueueSwipeRevealMath.SwipeReleaseOutcome.RESET,
+            QueueSwipeRevealMath.evaluateAutoDeleteRelease(-260f, threshold),
+        )
+    }
+
     private class QueuedDispatcher : CoroutineDispatcher() {
         var dispatchedCount: Int = 0
             private set

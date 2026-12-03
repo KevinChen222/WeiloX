@@ -115,6 +115,7 @@ internal fun buildSongMoreMenuSpec(
     showLyricsControls: Boolean = false,
     lyricsControlsSubtitle: String? = null,
     includeAddToLibrary: Boolean = true,
+    includePlaySingleSongOnly: Boolean = false,
 ): BuiltContextMenuSpec {
     val quickActions = buildList {
         if (includeAddToLibrary) {
@@ -152,6 +153,17 @@ internal fun buildSongMoreMenuSpec(
 
     val actions = buildList {
         // Group 1
+        if (includePlaySingleSongOnly) {
+            add(
+                AmContextMenuAction(
+                    id = "play_single_song_only",
+                    label = "播放当前单曲",
+                    icon = AmIcons.Play,
+                    showChevron = false,
+                    groupId = 1,
+                ),
+            )
+        }
         add(
             AmContextMenuAction(
                 id = "add_to_playlist",
@@ -303,6 +315,7 @@ internal fun AmContextMenuState.showSongMenu(
     isDownloaded: Boolean = false,
     accentColor: Color? = null,
     albumSubtitleFallback: String? = null,
+    onPlaySingleSongOnly: ((Song) -> Unit)? = null,
     onPlayNext: (Song) -> Unit = {},
     onPlayLater: (Song) -> Unit = {},
     showQueueActions: Boolean = false,
@@ -332,6 +345,7 @@ internal fun AmContextMenuState.showSongMenu(
         showLyricsControls = showLyricsControls,
         lyricsControlsSubtitle = lyricsControlsSubtitle,
         includeAddToLibrary = onDownload != null,
+        includePlaySingleSongOnly = onPlaySingleSongOnly != null,
     )
     val actions = if (showQueueActions) {
         (spec.actions + listOf(
@@ -364,6 +378,7 @@ internal fun AmContextMenuState.showSongMenu(
                         ShareMediaHelper.shareSong(context, song)
                     }
                 }
+                "play_single_song_only" -> onPlaySingleSongOnly?.invoke(song)
                 "add_to_playlist" -> onAddToPlaylist(song)
                 "play_next" -> onPlayNext(song)
                 "play_later" -> onPlayLater(song)

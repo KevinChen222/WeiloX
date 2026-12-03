@@ -692,4 +692,35 @@ class AppleMusicContextMenusTest {
         assertFalse(state.isOverlayActive)
         assertEquals(2L, state.immediateDismissEpoch)
     }
+
+    @Test
+    fun `showSongMenu places playSingleSongOnly immediately above add_to_playlist and dispatches it`() {
+        val state = AmContextMenuState()
+        val song = sampleSong()
+        val events = mutableListOf<String>()
+
+        state.showSongMenu(
+            song = song,
+            onPlaySingleSongOnly = { events += "play_single:${it.id}" },
+            onAddToPlaylist = { events += "playlist:${it.id}" },
+        )
+
+        val request = requireNotNull(state.currentRequest)
+        val actionIds = request.actions.map { it.id }
+        val playSingleIdx = actionIds.indexOf("play_single_song_only")
+        val addToPlaylistIdx = actionIds.indexOf("add_to_playlist")
+        assertTrue("play_single_song_only must be present", playSingleIdx >= 0)
+        assertEquals(
+            "play_single_song_only must sit immediately above add_to_playlist",
+            addToPlaylistIdx - 1,
+            playSingleIdx,
+        )
+        val playSingleAction = request.actions[playSingleIdx]
+        assertEquals("播放当前单曲", playSingleAction.label)
+        assertEquals(AmIcons.Play, playSingleAction.icon)
+        assertEquals(1, playSingleAction.groupId)
+
+        request.onAction(playSingleAction)
+        assertEquals(listOf("play_single:song-1"), events)
+    }
 }

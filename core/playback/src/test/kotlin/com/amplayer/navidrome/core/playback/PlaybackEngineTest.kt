@@ -382,6 +382,46 @@ class PlaybackEngineTest {
         }
     }
 
+    @Test
+    fun playSingleSongOnly_clearsQueueEnqueuesSingleSongAndDisablesAutoplay() = runTest {
+        val harness = createHarness(testScheduler, initialServer = serverA)
+        try {
+            harness.attachPlayer()
+            testScheduler.advanceUntilIdle()
+
+            // Seed a multi-song queue with Autoplay enabled
+            harness.engine.playSongs(
+                songs = listOf(
+                    song(serverA.id, "s1"),
+                    song(serverA.id, "s2"),
+                    song(serverA.id, "s3"),
+                ),
+                startIndex = 0,
+            )
+            harness.engine.toggleAutoplay()
+            testScheduler.advanceUntilIdle()
+
+            assertEquals(3, harness.engine.uiState.value.queueSnapshot.items.size)
+            assertTrue(harness.engine.uiState.value.isAutoplayEnabled)
+
+            // Play a single song only -> clears entire queue, keeps only that song, disables Autoplay
+            val targetSong = song(serverA.id, "solo-track")
+            harness.engine.playSingleSongOnly(targetSong)
+            testScheduler.advanceUntilIdle()
+
+            val state = harness.engine.uiState.value
+            assertEquals(listOf("solo-track"), state.queueSnapshot.items.map { it.song.id })
+            assertEquals(0, state.queueSnapshot.currentIndex)
+            assertFalse(state.isAutoplayEnabled)
+            assertFalse(state.queueSnapshot.isAutoplayEnabled)
+            assertFalse(state.isShuffleEnabled)
+            assertEquals(1, harness.player.currentMediaIds.size)
+            assertTrue(harness.player.playWhenReady)
+        } finally {
+            harness.close()
+        }
+    }
+
     private fun createHarness(
         scheduler: TestCoroutineScheduler,
         initialServer: ServerConfig?,

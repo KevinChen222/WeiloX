@@ -58,6 +58,12 @@ interface PlaybackController {
         shuffle: Boolean = false,
     )
 
+    /**
+     * Atomically clears the active queue, enqueues and plays only [song], and disables Autoplay
+     * so playback stops cleanly when the track finishes.
+     */
+    fun playSingleSongOnly(song: Song) = Unit
+
     fun playNext(song: Song)
 
     fun playNext(songs: List<Song>)

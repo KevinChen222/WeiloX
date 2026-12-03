@@ -5,6 +5,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.amplayer.navidrome.core.designsystem.theme.AmThemeMode
 import com.amplayer.navidrome.core.liquidglass.tokens.LiquidGlassTier
+import com.amplayer.navidrome.core.model.ArtistAlbumSortOrder
 import com.amplayer.navidrome.core.model.AudioBufferProfile
 import com.amplayer.navidrome.core.model.AudioDeviceCategory
 import com.amplayer.navidrome.core.model.AudioOutputBackendPreference
@@ -12,6 +13,9 @@ import com.amplayer.navidrome.core.model.CacheRefreshPreset
 import com.amplayer.navidrome.core.model.CacheRuntimePolicy
 import com.amplayer.navidrome.core.model.DsdOutputMode
 import com.amplayer.navidrome.core.model.DspSettings
+import com.amplayer.navidrome.core.model.LibraryAlbumSortOrder
+import com.amplayer.navidrome.core.model.LibrarySongSortOrder
+import com.amplayer.navidrome.core.model.LocalDirectorySortOrder
 import com.amplayer.navidrome.core.model.PerDeviceAudioProfile
 import com.amplayer.navidrome.core.model.ReplayGainMode
 import com.amplayer.navidrome.core.model.ServerId
@@ -150,6 +154,51 @@ class UiSettingsViewModel internal constructor(
             scope = scope,
             started = SharingStarted.WhileSubscribed(5_000L),
             initialValue = persistentSetOf(),
+        )
+
+    val libraryCategoryOrder: StateFlow<ImmutableList<LibraryCategoryKey>> = uiPrefs
+        .map { it.orderedLibraryCategories }
+        .distinctUntilChanged()
+        .stateIn(
+            scope = scope,
+            started = SharingStarted.WhileSubscribed(5_000L),
+            initialValue = LibraryCategoryKey.DefaultOrder,
+        )
+
+    val libraryAlbumSortOrder: StateFlow<LibraryAlbumSortOrder> = uiPrefs
+        .map { it.libraryAlbumSortOrder }
+        .distinctUntilChanged()
+        .stateIn(
+            scope = scope,
+            started = SharingStarted.WhileSubscribed(5_000L),
+            initialValue = LibraryAlbumSortOrder.RECENTLY_ADDED,
+        )
+
+    val artistAlbumSortOrder: StateFlow<ArtistAlbumSortOrder> = uiPrefs
+        .map { it.artistAlbumSortOrder }
+        .distinctUntilChanged()
+        .stateIn(
+            scope = scope,
+            started = SharingStarted.WhileSubscribed(5_000L),
+            initialValue = ArtistAlbumSortOrder.Default,
+        )
+
+    val localDirectorySortOrder: StateFlow<LocalDirectorySortOrder> = uiPrefs
+        .map { it.localDirectorySortOrder }
+        .distinctUntilChanged()
+        .stateIn(
+            scope = scope,
+            started = SharingStarted.WhileSubscribed(5_000L),
+            initialValue = LocalDirectorySortOrder.Default,
+        )
+
+    val librarySongSortOrder: StateFlow<LibrarySongSortOrder> = uiPrefs
+        .map { it.librarySongSortOrder }
+        .distinctUntilChanged()
+        .stateIn(
+            scope = scope,
+            started = SharingStarted.WhileSubscribed(5_000L),
+            initialValue = LibrarySongSortOrder.Default,
         )
 
     val recentSearches: StateFlow<ImmutableList<String>> = uiPrefs
@@ -301,6 +350,36 @@ class UiSettingsViewModel internal constructor(
     fun toggleLibraryCategory(category: LibraryCategoryKey) {
         scope.launch {
             uiPreferencesRepository.toggleLibraryCategoryVisible(category)
+        }
+    }
+
+    fun setLibraryCategoryOrder(order: List<LibraryCategoryKey>) {
+        scope.launch {
+            uiPreferencesRepository.setLibraryCategoryOrder(order)
+        }
+    }
+
+    fun setLibraryAlbumSortOrder(order: LibraryAlbumSortOrder) {
+        scope.launch {
+            uiPreferencesRepository.setLibraryAlbumSortOrder(order)
+        }
+    }
+
+    fun setArtistAlbumSortOrder(order: ArtistAlbumSortOrder) {
+        scope.launch {
+            uiPreferencesRepository.setArtistAlbumSortOrder(order)
+        }
+    }
+
+    fun setLocalDirectorySortOrder(order: LocalDirectorySortOrder) {
+        scope.launch {
+            uiPreferencesRepository.setLocalDirectorySortOrder(order)
+        }
+    }
+
+    fun setLibrarySongSortOrder(order: LibrarySongSortOrder) {
+        scope.launch {
+            uiPreferencesRepository.setLibrarySongSortOrder(order)
         }
     }
 

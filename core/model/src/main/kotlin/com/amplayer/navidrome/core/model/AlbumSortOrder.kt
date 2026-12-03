@@ -85,6 +85,110 @@ enum class LocalDirectorySortOrder(val label: String) {
     TRACK_NUMBER("轨号"),
     FILE_NAME("文件名"),
     TITLE("曲目名"),
+    ;
+
+    companion object {
+        val Default: LocalDirectorySortOrder = FILE_NAME
+
+        fun fromNameOrDefault(name: String?): LocalDirectorySortOrder =
+            entries.firstOrNull { it.name == name } ?: Default
+    }
+}
+
+/**
+ * Canonical sort orders for the Library Songs screen (`ALL_SONGS`).
+ */
+enum class LibrarySongSortOrder(
+    val label: String,
+    val compactLabel: String = label,
+) {
+    TITLE_ASC("按名称", "按名称"),
+    ARTIST_ASC("按艺人", "按艺人"),
+    RECENTLY_ADDED("最近添加", "最近添加"),
+    RELEASE_YEAR_DESC("发行时间", "发行时间"),
+    DURATION_DESC("时长", "时长"),
+    ;
+
+    companion object {
+        val Default: LibrarySongSortOrder = TITLE_ASC
+
+        fun fromNameOrDefault(name: String?): LibrarySongSortOrder =
+            entries.firstOrNull { it.name == name } ?: Default
+    }
+}
+
+/**
+ * Deterministic song comparators whose semantics mirror the Room SQL queries in `:core:database`.
+ */
+object SongSortComparators {
+
+    val TitleAscending: Comparator<Song> = Comparator { a, b ->
+        val titleCmp = a.title.lowercase(Locale.ROOT).compareTo(b.title.lowercase(Locale.ROOT))
+        if (titleCmp != 0) return@Comparator titleCmp
+        val artistCmp = a.displayArtist.lowercase(Locale.ROOT).compareTo(b.displayArtist.lowercase(Locale.ROOT))
+        if (artistCmp != 0) return@Comparator artistCmp
+        a.id.compareTo(b.id)
+    }
+
+    val ArtistAscending: Comparator<Song> = Comparator { a, b ->
+        val artistCmp = a.displayArtist.lowercase(Locale.ROOT).compareTo(b.displayArtist.lowercase(Locale.ROOT))
+        if (artistCmp != 0) return@Comparator artistCmp
+        val albumCmp = (a.albumTitle ?: "").lowercase(Locale.ROOT).compareTo((b.albumTitle ?: "").lowercase(Locale.ROOT))
+        if (albumCmp != 0) return@Comparator albumCmp
+        val discCmp = a.discNumber.compareTo(b.discNumber)
+        if (discCmp != 0) return@Comparator discCmp
+        val trackCmp = (a.trackNumber ?: Int.MAX_VALUE).compareTo(b.trackNumber ?: Int.MAX_VALUE)
+        if (trackCmp != 0) return@Comparator trackCmp
+        TitleAscending.compare(a, b)
+    }
+
+    val RecentlyAddedDescending: Comparator<Song> = Comparator { a, b ->
+        val missingCmp = timestampMissingRank(a.createdAtEpochMs)
+            .compareTo(timestampMissingRank(b.createdAtEpochMs))
+        if (missingCmp != 0) return@Comparator missingCmp
+        val createdCmp = (b.createdAtEpochMs ?: 0L).compareTo(a.createdAtEpochMs ?: 0L)
+        if (createdCmp != 0) return@Comparator createdCmp
+        TitleAscending.compare(a, b)
+    }
+
+    val ReleaseYearDescending: Comparator<Song> = Comparator { a, b ->
+        val missingCmp = yearMissingRank(a.year).compareTo(yearMissingRank(b.year))
+        if (missingCmp != 0) return@Comparator missingCmp
+        val yearCmp = effectiveYear(b.year).compareTo(effectiveYear(a.year))
+        if (yearCmp != 0) return@Comparator yearCmp
+        TitleAscending.compare(a, b)
+    }
+
+    val DurationDescending: Comparator<Song> = Comparator { a, b ->
+        val durationCmp = b.durationMs.compareTo(a.durationMs)
+        if (durationCmp != 0) return@Comparator durationCmp
+        TitleAscending.compare(a, b)
+    }
+
+    fun comparatorFor(order: LibrarySongSortOrder): Comparator<Song> = when (order) {
+        LibrarySongSortOrder.TITLE_ASC -> TitleAscending
+        LibrarySongSortOrder.ARTIST_ASC -> ArtistAscending
+        LibrarySongSortOrder.RECENTLY_ADDED -> RecentlyAddedDescending
+        LibrarySongSortOrder.RELEASE_YEAR_DESC -> ReleaseYearDescending
+        LibrarySongSortOrder.DURATION_DESC -> DurationDescending
+    }
+
+    fun sortSongs(
+        songs: List<Song>,
+        order: LibrarySongSortOrder = LibrarySongSortOrder.Default,
+    ): List<Song> {
+        if (songs.size <= 1) return songs
+        return songs.sortedWith(comparatorFor(order))
+    }
+
+    private fun yearMissingRank(year: Int?): Int =
+        if (year != null && year > 0) 0 else 1
+
+    private fun effectiveYear(year: Int?): Int =
+        if (year != null && year > 0) year else 0
+
+    private fun timestampMissingRank(epochMs: Long?): Int =
+        if (epochMs != null && epochMs > 0L) 0 else 1
 }
 
 /**

@@ -577,6 +577,31 @@ internal class PlaybackEngine(
         )
     }
 
+    /**
+     * Atomically replaces the entire playback queue with only [song], disables Autoplay so
+     * playback stops once this song finishes, persists the updated queue state, and starts playback.
+     */
+    fun playSingleSongOnly(song: Song) {
+        runQueueMutationWithPlayer {
+            effects.cancelCrossfade()
+            autoplayFetchJob?.cancel()
+            autoplayFetchJob = null
+            autoplaySeedItemId = null
+            queueManager.setAutoplayEnabled(false)
+            val snapshot = queueManager.setQueue(
+                songs = listOf(song),
+                startIndex = 0,
+                sourceContext = null,
+                shuffle = false,
+            )
+            seekController.onTrackChanged(snapshot.currentItem?.queueItemId)
+            loadSnapshotIntoPlayer(snapshot = snapshot, autoPlay = true, prepareImmediately = true)
+            onActiveTrackBecameCurrent(snapshot, recordHistory = true)
+            persistSnapshotAsync(snapshot)
+            refreshUiState()
+        }
+    }
+
     fun playNext(songs: List<Song>) {
         if (songs.isEmpty()) return
         runQueueMutationWithPlayer {

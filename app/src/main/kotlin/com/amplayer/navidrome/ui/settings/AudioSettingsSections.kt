@@ -4,7 +4,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
@@ -39,21 +38,45 @@ private fun profileLabel(profile: TranscodeProfile): String = when {
     else -> "${profile.format.displayName} ${profile.maxBitRateKbps}k"
 }
 
-@Composable
-private fun ProfileRow(title: String, presets: List<TranscodeProfile>, current: TranscodeProfile, onChange: (TranscodeProfile) -> Unit) {
-    Column {
-        Text(title, style = AmTheme.typography.body, color = AmTheme.colors.labelPrimary)
-        val selected = presets.firstOrNull { it.cacheKeySegment == current.cacheKeySegment } ?: current
-        SettingsChoices(includingCurrent(presets, selected), selected, ::profileLabel, onChange)
-    }
+internal fun replayGainModeLabel(mode: ReplayGainMode): String = when (mode) {
+    ReplayGainMode.OFF -> "关闭"
+    ReplayGainMode.TRACK -> "单曲"
+    ReplayGainMode.ALBUM -> "专辑"
+    ReplayGainMode.AUTO -> "智能"
 }
 
 @Composable
-internal fun NetworkQualitySection(settings: PlaybackSettings, onWifi: (TranscodeProfile) -> Unit, onCellular: (TranscodeProfile) -> Unit) {
+private fun ProfileRow(
+    title: String,
+    presets: List<TranscodeProfile>,
+    current: TranscodeProfile,
+    anchorId: String,
+    onChange: (TranscodeProfile) -> Unit,
+) {
+    val selected = presets.firstOrNull { it.cacheKeySegment == current.cacheKeySegment } ?: current
+    SettingsLiquidOptionMenuRow(
+        title = title,
+        options = includingCurrent(presets, selected),
+        current = selected,
+        label = ::profileLabel,
+        onSelect = onChange,
+        rowTestTag = anchorId,
+        triggerTestTag = "${anchorId}_trigger",
+        optionTestTag = { "${anchorId}_${it.cacheKeySegment}" },
+        anchorId = anchorId,
+    )
+}
+
+@Composable
+internal fun NetworkQualitySection(
+    settings: PlaybackSettings,
+    onWifi: (TranscodeProfile) -> Unit,
+    onCellular: (TranscodeProfile) -> Unit,
+) {
     AudioSection("在线播放音质") {
-        ProfileRow("Wi-Fi", wifiPresets, settings.wifiProfile, onWifi)
+        ProfileRow("Wi-Fi", wifiPresets, settings.wifiProfile, "settings_wifi_quality", onWifi)
         AmHairlineDivider()
-        ProfileRow("移动网络", cellularPresets, settings.cellularProfile, onCellular)
+        ProfileRow("移动网络", cellularPresets, settings.cellularProfile, "settings_cellular_quality", onCellular)
     }
 }
 
@@ -65,60 +88,46 @@ internal fun HifiOutputSection(
     onDsdOutputMode: (DsdOutputMode) -> Unit = {},
 ) {
     AudioSection(stringResource(R.string.hifi_output_section_title)) {
-        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(
-                text = stringResource(R.string.hifi_output_backend_title),
-                style = AmTheme.typography.body,
-                color = AmTheme.colors.labelPrimary,
-            )
-            SettingsChoices(
-                options = AudioOutputBackendPreference.entries,
-                current = settings.outputBackendPreference,
-                label = { it.displayName },
-                onSelect = onOutputBackend,
-                tag = { "settings_output_backend_${it.name}" },
-            )
-        }
+        SettingsLiquidOptionMenuRow(
+            title = stringResource(R.string.hifi_output_backend_title),
+            options = AudioOutputBackendPreference.entries,
+            current = settings.outputBackendPreference,
+            label = { it.displayName },
+            onSelect = onOutputBackend,
+            rowTestTag = "settings_output_backend",
+            triggerTestTag = "settings_output_backend_trigger",
+            optionTestTag = { "settings_output_backend_${it.name}" },
+            anchorId = "settings_output_backend",
+        )
         AmHairlineDivider()
-        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(
-                text = stringResource(R.string.hifi_buffer_profile_title),
-                style = AmTheme.typography.body,
-                color = AmTheme.colors.labelPrimary,
-            )
-            SettingsChoices(
-                options = AudioBufferProfile.entries,
-                current = settings.bufferProfile,
-                label = { it.displayName },
-                onSelect = onBufferProfile,
-                tag = { "settings_buffer_profile_${it.name}" },
-            )
-        }
+        SettingsLiquidOptionMenuRow(
+            title = stringResource(R.string.hifi_buffer_profile_title),
+            options = AudioBufferProfile.entries,
+            current = settings.bufferProfile,
+            label = { it.displayName },
+            onSelect = onBufferProfile,
+            rowTestTag = "settings_buffer_profile",
+            triggerTestTag = "settings_buffer_profile_trigger",
+            optionTestTag = { "settings_buffer_profile_${it.name}" },
+            anchorId = "settings_buffer_profile",
+        )
         AmHairlineDivider()
-        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(
-                text = stringResource(R.string.hifi_dsd_output_mode_title),
-                style = AmTheme.typography.body,
-                color = AmTheme.colors.labelPrimary,
-            )
-            SettingsChoices(
-                options = DsdOutputMode.entries,
-                current = settings.dsdOutputMode,
-                label = { it.displayName },
-                onSelect = onDsdOutputMode,
-                tag = { "settings_dsd_output_mode_${it.name}" },
-            )
-            Text(
-                text = stringResource(R.string.hifi_dsd_output_mode_hint),
-                style = AmTheme.typography.caption1,
-                color = AmTheme.colors.labelSecondary,
-            )
-        }
+        SettingsLiquidOptionMenuRow(
+            title = stringResource(R.string.hifi_dsd_output_mode_title),
+            options = DsdOutputMode.entries,
+            current = settings.dsdOutputMode,
+            label = { it.displayName },
+            onSelect = onDsdOutputMode,
+            rowTestTag = "settings_dsd_output_mode",
+            triggerTestTag = "settings_dsd_output_mode_trigger",
+            optionTestTag = { "settings_dsd_output_mode_${it.name}" },
+            anchorId = "settings_dsd_output_mode",
+        )
     }
 }
 
 internal fun summarizeHifiDspStatus(settings: PlaybackSettings): String {
-    if (settings.directBypass) return "直通旁路"
+    if (settings.directBypass) return "音频直通"
     val dsp = settings.dspSettings
     val parts = buildList {
         if (dsp.parametricEq.enabled && dsp.parametricEq.bands.isNotEmpty()) {
@@ -146,7 +155,6 @@ internal fun PlaybackSettingsSection(
     AudioSection("播放效果") {
         SettingsToggleRow(
             title = stringResource(R.string.audio_direct_title),
-            subtitle = stringResource(R.string.audio_direct_summary),
             checked = settings.directBypass,
             testTag = "settings_direct_bypass",
             onCheckedChange = onDirectBypass,
@@ -163,17 +171,17 @@ internal fun PlaybackSettingsSection(
         }
         if (settings.directBypass) return@AudioSection
         AmHairlineDivider()
-        Column {
-            Text("响度归一化", style = AmTheme.typography.body, color = AmTheme.colors.labelPrimary)
-            SettingsChoices(ReplayGainMode.entries, settings.replayGainMode, { mode ->
-                when (mode) {
-                    ReplayGainMode.OFF -> "关闭"
-                    ReplayGainMode.TRACK -> "单曲"
-                    ReplayGainMode.ALBUM -> "专辑"
-                    ReplayGainMode.AUTO -> "智能"
-                }
-            }, onMode)
-        }
+        SettingsLiquidOptionMenuRow(
+            title = "响度归一化",
+            options = ReplayGainMode.entries,
+            current = settings.replayGainMode,
+            label = ::replayGainModeLabel,
+            onSelect = onMode,
+            rowTestTag = "settings_replay_gain",
+            triggerTestTag = "settings_replay_gain_trigger",
+            optionTestTag = { "settings_replay_gain_${it.name}" },
+            anchorId = "settings_replay_gain",
+        )
         if (settings.replayGainMode != ReplayGainMode.OFF) {
             SettingsSlider(
                 title = "预增益", value = settings.replayGainPreAmpDb.toFloat(),
@@ -198,7 +206,7 @@ private fun AudioSection(title: String, content: @Composable () -> Unit) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         SettingsSectionHeader(title)
         AmCard(shape = ContinuousRoundedRectangle(18.dp), modifier = Modifier.fillMaxWidth()) {
-            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) { content() }
+            Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) { content() }
         }
     }
 }

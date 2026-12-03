@@ -54,6 +54,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.platform.testTag
@@ -113,6 +114,7 @@ private sealed interface QueueDisplayEntry {
         val absoluteIndex: Int,
         val rowTestTag: String,
         val showDivider: Boolean,
+        val hideDividerForDrag: Boolean = false,
     ) : QueueDisplayEntry {
         override val key: String get() = "$QUEUE_ITEM_KEY_PREFIX${item.queueItemId}"
         override val contentType: String get() = "queue_track"
@@ -152,8 +154,11 @@ internal fun NowPlayingQueueView(
 
     val revealWidthPx = with(density) { QueueSwipeRevealMath.REVEAL_WIDTH_DP.dp.toPx() }
     val maxOverswipePx = with(density) { QueueSwipeRevealMath.MAX_OVERSWIPE_DP.dp.toPx() }
-    val flingThresholdPxPerSec = with(density) {
-        QueueSwipeRevealMath.FLING_VELOCITY_THRESHOLD_DP_PER_SEC.dp.toPx()
+    val minAutoDeleteThresholdPx = with(density) {
+        QueueSwipeRevealMath.AUTO_DELETE_MIN_THRESHOLD_DP.dp.toPx()
+    }
+    val maxAutoDeleteExtraTravelPx = with(density) {
+        QueueSwipeRevealMath.AUTO_DELETE_EXTRA_TRAVEL_DP.dp.toPx()
     }
     val maxInitialVelocityPxPerSec = with(density) {
         QueueSwipeRevealMath.MAX_INITIAL_SPRING_VELOCITY_DP_PER_SEC.dp.toPx()
@@ -224,11 +229,11 @@ internal fun NowPlayingQueueView(
         }
     }
 
-    val displayEntries = remember(effectiveUpcoming, minMoveIndex, draggedItemId) {
+    val displayEntries = remember(effectiveUpcoming, minMoveIndex, draggedItemId, settlingItemId) {
         buildUnifiedQueueEntries(
             upcoming = effectiveUpcoming,
             minMoveIndex = minMoveIndex,
-            draggedItemId = draggedItemId,
+            draggedItemId = draggedItemId ?: settlingItemId,
         )
     }
 
@@ -515,14 +520,21 @@ internal fun NowPlayingQueueView(
                             minMoveIndex = minMoveIndex,
                             rowTestTag = entry.rowTestTag,
                             showDivider = entry.showDivider,
+                            hideDividerForDrag = entry.hideDividerForDrag,
                             isDragging = isDraggingThis,
                             isAnyRowDragging = draggedItemId != null,
                             isElevated = isDraggingThis || isSettlingThis,
                             isSwipeOpen = swipeCoordinator.isItemOpen(item.queueItemId),
                             revealWidthPx = revealWidthPx,
                             maxOverswipePx = maxOverswipePx,
-                            flingThresholdPxPerSec = flingThresholdPxPerSec,
+                            minAutoDeleteThresholdPx = minAutoDeleteThresholdPx,
+                            maxAutoDeleteExtraTravelPx = maxAutoDeleteExtraTravelPx,
                             maxInitialVelocityPxPerSec = maxInitialVelocityPxPerSec,
+                            onAutoDeleteThresholdChanged = { armed ->
+                                if (armed) {
+                                    haptics.segmentTick()
+                                }
+                            },
                             translationYProvider = {
                                 when {
                                     isDraggingThis && dragHasValidAnchor -> {
@@ -698,12 +710,16 @@ private fun buildUnifiedQueueEntries(
     if (priority.isNotEmpty()) {
         entries.add(QueueDisplayEntry.Header(key = "priority_hdr", title = "插播队列 · ${priority.size}"))
         priority.forEachIndexed { idx, (absIdx, item) ->
+            val nextId = priority.getOrNull(idx + 1)?.second?.queueItemId
             entries.add(
                 QueueDisplayEntry.Track(
                     item = item,
                     absoluteIndex = absIdx,
                     rowTestTag = "queue_priority_${idx}_${item.song.id}",
-                    showDivider = idx < priority.lastIndex && draggedItemId != item.queueItemId,
+                    showDivider = idx < priority.lastIndex,
+                    hideDividerForDrag = draggedItemId != null && (
+                        draggedItemId == item.queueItemId || draggedItemId == nextId
+                    ),
                 ),
             )
         }
@@ -711,12 +727,16 @@ private fun buildUnifiedQueueEntries(
     if (continuation.isNotEmpty()) {
         entries.add(QueueDisplayEntry.Header(key = "cont_hdr", title = "队列延续 · ${continuation.size}"))
         continuation.forEachIndexed { idx, (absIdx, item) ->
+            val nextId = continuation.getOrNull(idx + 1)?.second?.queueItemId
             entries.add(
                 QueueDisplayEntry.Track(
                     item = item,
                     absoluteIndex = absIdx,
                     rowTestTag = "queue_item_${item.queueItemId}",
-                    showDivider = idx < continuation.lastIndex && draggedItemId != item.queueItemId,
+                    showDivider = idx < continuation.lastIndex,
+                    hideDividerForDrag = draggedItemId != null && (
+                        draggedItemId == item.queueItemId || draggedItemId == nextId
+                    ),
                 ),
             )
         }
@@ -724,12 +744,16 @@ private fun buildUnifiedQueueEntries(
     if (autoplay.isNotEmpty()) {
         entries.add(QueueDisplayEntry.Header(key = "auto_hdr", title = "∞ 相似歌曲自动播放 · ${autoplay.size}"))
         autoplay.forEachIndexed { idx, (absIdx, item) ->
+            val nextId = autoplay.getOrNull(idx + 1)?.second?.queueItemId
             entries.add(
                 QueueDisplayEntry.Track(
                     item = item,
                     absoluteIndex = absIdx,
                     rowTestTag = "queue_autoplay_${item.song.id}",
-                    showDivider = idx < autoplay.lastIndex && draggedItemId != item.queueItemId,
+                    showDivider = idx < autoplay.lastIndex,
+                    hideDividerForDrag = draggedItemId != null && (
+                        draggedItemId == item.queueItemId || draggedItemId == nextId
+                    ),
                 ),
             )
         }
@@ -817,14 +841,17 @@ private fun QueueTrackRow(
     minMoveIndex: Int,
     rowTestTag: String,
     showDivider: Boolean,
+    hideDividerForDrag: Boolean,
     isDragging: Boolean,
     isAnyRowDragging: Boolean,
     isElevated: Boolean,
     isSwipeOpen: Boolean,
     revealWidthPx: Float,
     maxOverswipePx: Float,
-    flingThresholdPxPerSec: Float,
+    minAutoDeleteThresholdPx: Float,
+    maxAutoDeleteExtraTravelPx: Float,
     maxInitialVelocityPxPerSec: Float,
+    onAutoDeleteThresholdChanged: (armed: Boolean) -> Unit,
     translationYProvider: () -> Float,
     onClick: () -> Unit,
     onSwipeStart: () -> Unit,
@@ -840,6 +867,11 @@ private fun QueueTrackRow(
     val viewConfig = LocalViewConfiguration.current
     val rowInteraction = remember { MutableInteractionSource() }
     val pressIndication = amTrackRowPressIndication(tint = Color.White, alpha = 0.12f)
+    var rowWidthPx by remember(item.queueItemId) { mutableFloatStateOf(0f) }
+    val autoDeleteThresholdPx = QueueSwipeRevealMath.resolveAutoDeleteThresholdPx(
+        rowWidthPx = rowWidthPx,
+        minThresholdPx = minAutoDeleteThresholdPx,
+    )
     val swipeRowState = rememberQueueSwipeRowState(
         itemKey = item.queueItemId,
         isSwipeOpen = isSwipeOpen,
@@ -868,15 +900,13 @@ private fun QueueTrackRow(
     Column(
         modifier = modifier
             .fillMaxWidth()
+            .onSizeChanged { size ->
+                rowWidthPx = size.width.toFloat()
+            }
             .graphicsLayer {
                 translationY = translationYProvider()
                 scaleX = liftScale
                 scaleY = liftScale
-                shadowElevation = if (isElevated || dragProgress > 0.01f) {
-                    14.dp.toPx() * dragProgress
-                } else {
-                    0f
-                }
             },
     ) {
         Box(
@@ -888,6 +918,7 @@ private fun QueueTrackRow(
                 itemKey = item.queueItemId,
                 revealWidthPx = revealWidthPx,
                 maxOverswipePx = maxOverswipePx,
+                autoDeleteThresholdPx = autoDeleteThresholdPx,
                 offsetProvider = { swipeRowState.currentOffsetPx() },
                 onDelete = onRemove,
                 modifier = Modifier.matchParentSize(),
@@ -897,7 +928,15 @@ private fun QueueTrackRow(
                 modifier = Modifier
                     .fillMaxWidth()
                     .graphicsLayer {
-                        translationX = swipeRowState.currentOffsetPx()
+                        val currentX = swipeRowState.currentOffsetPx()
+                        translationX = currentX
+                        val fadeStart = autoDeleteThresholdPx * 1.2f
+                        val dismissSpan = (rowWidthPx - fadeStart).coerceAtLeast(1f)
+                        alpha = if (-currentX > fadeStart && rowWidthPx > 0f) {
+                            (1f - ((-currentX - fadeStart) / dismissSpan)).coerceIn(0f, 1f)
+                        } else {
+                            1f
+                        }
                     }
                     .testTag(rowTestTag)
                     .semantics {
@@ -929,12 +968,14 @@ private fun QueueTrackRow(
                     .queueHorizontalSwipeGesture(
                         itemKey = item.queueItemId,
                         enabled = !isDragging && !isAnyRowDragging,
-                        revealWidthPx = revealWidthPx,
-                        maxOverswipePx = maxOverswipePx,
-                        flingThresholdPxPerSec = flingThresholdPxPerSec,
+                        autoDeleteThresholdPx = autoDeleteThresholdPx,
+                        maxExtraTravelPx = maxAutoDeleteExtraTravelPx,
+                        rowWidthPx = rowWidthPx,
                         maxInitialVelocityPxPerSec = maxInitialVelocityPxPerSec,
                         rowState = swipeRowState,
                         onSwipeStart = onSwipeStart,
+                        onAutoDeleteThresholdChanged = onAutoDeleteThresholdChanged,
+                        onAutoDeleteTriggered = onRemove,
                         onSwipeSettled = onSwipeSettled,
                     )
                     .padding(horizontal = 4.dp, vertical = 7.dp),
@@ -1043,7 +1084,11 @@ private fun QueueTrackRow(
         if (showDivider) {
             AmHairlineDivider(
                 startIndent = 64.dp,
-                color = Color.White.copy(alpha = 0.12f),
+                color = if (hideDividerForDrag || isDragging || isElevated) {
+                    Color.Transparent
+                } else {
+                    Color.White.copy(alpha = 0.12f)
+                },
             )
         }
     }

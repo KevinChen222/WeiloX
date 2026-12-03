@@ -32,6 +32,7 @@ import com.amplayer.navidrome.core.model.Artist
 import com.amplayer.navidrome.core.model.CacheCompleteness
 import com.amplayer.navidrome.core.model.CacheResourceKind
 import com.amplayer.navidrome.core.model.Genre
+import com.amplayer.navidrome.core.model.LibrarySongSortOrder
 import com.amplayer.navidrome.core.model.LibraryTechFilter
 import com.amplayer.navidrome.core.model.LocalDirectoryListing
 import com.amplayer.navidrome.core.model.LocalTechFacets
@@ -1268,6 +1269,106 @@ class OfflineFirstLibraryRepository internal constructor(
         serverId: ServerId,
     ): Flow<LocalTechFacets> = localFolderBrowseDao.observeSongTechFacetRows(serverId.value)
         .map(LocalFolderNodeBuilder::buildTechFacets)
+
+    override fun observeAllSongs(
+        serverId: ServerId,
+        sortOrder: LibrarySongSortOrder,
+    ): Flow<ImmutableList<Song>> {
+        val srv = serverId.value
+        val source = when (sortOrder) {
+            LibrarySongSortOrder.TITLE_ASC -> songDao.observeAllSongsByTitle(srv)
+            LibrarySongSortOrder.ARTIST_ASC -> songDao.observeAllSongsByArtist(srv)
+            LibrarySongSortOrder.RECENTLY_ADDED -> songDao.observeAllSongsByRecentlyAdded(srv)
+            LibrarySongSortOrder.RELEASE_YEAR_DESC -> songDao.observeAllSongsByReleaseYear(srv)
+            LibrarySongSortOrder.DURATION_DESC -> songDao.observeAllSongsByDuration(srv)
+        }
+        return source.map { relations -> relations.map { it.toDomain() }.toImmutableList() }
+    }
+
+    override fun pagedAllSongs(
+        serverId: ServerId,
+        sortOrder: LibrarySongSortOrder,
+    ): Flow<PagingData<Song>> {
+        val srv = serverId.value
+        return Pager(
+            config = PagingConfig(
+                pageSize = 60,
+                prefetchDistance = PREFETCH_DISTANCE,
+                enablePlaceholders = false,
+            ),
+            pagingSourceFactory = {
+                when (sortOrder) {
+                    LibrarySongSortOrder.TITLE_ASC -> songDao.pagingSourceAllSongsByTitle(srv)
+                    LibrarySongSortOrder.ARTIST_ASC -> songDao.pagingSourceAllSongsByArtist(srv)
+                    LibrarySongSortOrder.RECENTLY_ADDED -> songDao.pagingSourceAllSongsByRecentlyAdded(srv)
+                    LibrarySongSortOrder.RELEASE_YEAR_DESC -> songDao.pagingSourceAllSongsByReleaseYear(srv)
+                    LibrarySongSortOrder.DURATION_DESC -> songDao.pagingSourceAllSongsByDuration(srv)
+                }
+            },
+        ).flow.map { pagingData -> pagingData.map { it.toDomain() } }
+    }
+
+    override fun observeSongCount(serverId: ServerId): Flow<Int> =
+        songDao.observeSongCountByServer(serverId.value)
+
+    override suspend fun refreshAllSongs(
+        serverId: ServerId,
+        musicFolderId: String?,
+        maxSongs: Int,
+    ): Result<Int> = runSuspendCatching {
+        val isLocal = servers.first().firstOrNull { it.id == serverId }?.isLocalFolder == true
+        if (isLocal) {
+            return@runSuspendCatching songDao.countByServer(serverId.value)
+        }
+        val targetLimit = maxSongs.coerceIn(50, 2_000)
+        val pageSize = 200
+        var offset = 0
+        val fetched = LinkedHashMap<String, Song>(minOf(targetLimit, 512))
+        val startGen = otherCacheRepository.currentGeneration()
+
+        while (offset < targetLimit) {
+            currentCoroutineContext().ensureActive()
+            val batchSize = minOf(pageSize, targetLimit - offset)
+            val result = runCatching {
+                apiClient.search3(
+                    serverId = serverId,
+                    query = "",
+                    artistCount = 0,
+                    albumCount = 0,
+                    songCount = batchSize,
+                    songOffset = offset,
+                    musicFolderId = musicFolderId,
+                )
+            }.getOrNull()
+            val batch = result?.songs.orEmpty()
+            if (batch.isEmpty()) break
+            for (song in batch) {
+                fetched[song.id] = song
+            }
+            if (batch.size < batchSize) break
+            offset += batch.size
+        }
+
+        if (fetched.isEmpty()) {
+            val fallbackSongs = apiClient.getRandomSongs(
+                serverId = serverId,
+                size = minOf(targetLimit, 500),
+                musicFolderId = musicFolderId,
+            )
+            for (song in fallbackSongs) {
+                fetched[song.id] = song
+            }
+        }
+
+        if (fetched.isNotEmpty() && otherCacheRepository.currentGeneration() == startGen) {
+            database.withTransaction {
+                if (otherCacheRepository.currentGeneration() == startGen) {
+                    persistSongs(serverId = serverId, songs = fetched.values.toList())
+                }
+            }
+        }
+        songDao.countByServer(serverId.value)
+    }
 
     internal suspend fun searchOfflineLocal(
         serverId: ServerId,

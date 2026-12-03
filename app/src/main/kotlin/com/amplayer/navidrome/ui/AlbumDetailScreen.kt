@@ -123,6 +123,7 @@ import com.amplayer.navidrome.ui.common.AmTrackMoreButton
 import com.amplayer.navidrome.ui.common.NativeArtworkViewerOverlay
 import com.amplayer.navidrome.ui.common.NativeArtworkViewerTarget
 import com.amplayer.navidrome.ui.common.ShareMediaHelper
+import com.amplayer.navidrome.ui.common.TrackSwipeActionRow
 import com.amplayer.navidrome.ui.navigation.AlbumZoomController
 import com.amplayer.navidrome.ui.navigation.BindDockScrollMinimization
 import com.amplayer.navidrome.ui.navigation.LocalIsNavTransitioning
@@ -158,6 +159,7 @@ fun AlbumDetailScreen(
     isPlaying: Boolean,
     onBack: () -> Unit,
     onPlayAlbum: (Album, List<Song>, startIndex: Int, shuffle: Boolean) -> Unit,
+    onPlaySingleSongOnly: ((Song) -> Unit)? = null,
     onPlayNext: (Song) -> Unit,
     onPlayLater: (Song) -> Unit,
     onToggleStar: (Song) -> Unit,
@@ -989,6 +991,7 @@ fun AlbumDetailScreen(
                                         isDownloaded = isSongDownloaded,
                                         accentColor = colors.brandPrimary,
                                         albumSubtitleFallback = album.title,
+                                        onPlaySingleSongOnly = onPlaySingleSongOnly,
                                         onPlayNext = onPlayNext,
                                         onPlayLater = onPlayLater,
                                         showQueueActions = true,
@@ -1022,21 +1025,29 @@ fun AlbumDetailScreen(
                                         },
                                     )
                                 }
-                                ImmersiveAlbumTrackRow(
-                                    trackNumberLabel = AlbumMetadataFormatter.formatTrackNumber(
-                                        trackNumber = song.trackNumber,
-                                        fallbackZeroBasedIndex = localIdx,
-                                    ),
-                                    song = song,
-                                    isCurrent = isCurrent,
-                                    isPlaying = isPlaying,
-                                    primaryColor = primaryInk,
-                                    secondaryColor = secondaryInk,
-                                    moreIconColor = trackMoreInk,
-                                    isLightBackdrop = isLightBackdrop,
-                                    onPlay = { onPlayAlbum(album, songs, targetIndex, false) },
-                                    onOpenContextMenu = openSongContextMenu,
-                                )
+                                TrackSwipeActionRow(
+                                    itemKey = song.id,
+                                    onPlayNext = { onPlayNext(song) },
+                                    onPlayLater = { onPlayLater(song) },
+                                    idleIconTint = primaryInk.copy(alpha = 0.78f),
+                                    armedIconTint = colors.brandPrimary,
+                                ) {
+                                    ImmersiveAlbumTrackRow(
+                                        trackNumberLabel = AlbumMetadataFormatter.formatTrackNumber(
+                                            trackNumber = song.trackNumber,
+                                            fallbackZeroBasedIndex = localIdx,
+                                        ),
+                                        song = song,
+                                        isCurrent = isCurrent,
+                                        isPlaying = isPlaying,
+                                        primaryColor = primaryInk,
+                                        secondaryColor = secondaryInk,
+                                        moreIconColor = trackMoreInk,
+                                        isLightBackdrop = isLightBackdrop,
+                                        onPlay = { onPlayAlbum(album, songs, targetIndex, false) },
+                                        onOpenContextMenu = openSongContextMenu,
+                                    )
+                                }
                                 if (localIdx < discSongs.lastIndex) {
                                     AmHairlineDivider(
                                         startIndent = ALBUM_TRACK_DIVIDER_START_INDENT,

@@ -26,6 +26,8 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -41,15 +43,19 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.amplayer.navidrome.BuildConfig
+import com.amplayer.navidrome.core.contextmenu.AmContextMenuHost
+import com.amplayer.navidrome.core.contextmenu.rememberAmContextMenuState
 import com.amplayer.navidrome.core.designsystem.components.AmCard
 import com.amplayer.navidrome.core.designsystem.components.AmHairlineDivider
 import com.amplayer.navidrome.core.designsystem.components.AmIcons
-import com.amplayer.navidrome.core.designsystem.components.AmSegmentedControl
 import com.amplayer.navidrome.core.designsystem.components.AmTintedPillButton
 import com.amplayer.navidrome.core.designsystem.theme.AmShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.designsystem.theme.AmThemeMode
 import com.amplayer.navidrome.core.designsystem.theme.tabularNumbers
+import com.amplayer.navidrome.core.liquidglass.optics.LocalLiquidBackdrop
+import com.amplayer.navidrome.core.liquidglass.optics.liquidGlassSource
+import com.amplayer.navidrome.core.liquidglass.optics.rememberLiquidBackdrop
 import com.amplayer.navidrome.core.liquidglass.tokens.LiquidGlassTier
 import com.amplayer.navidrome.core.lyrics.data.LyricsPreferences
 import com.amplayer.navidrome.core.model.AudioBufferProfile
@@ -81,23 +87,18 @@ import com.amplayer.navidrome.ui.settings.OtherCacheBreakdownExpandable
 import com.amplayer.navidrome.ui.settings.PlaybackSettingsSection
 import com.amplayer.navidrome.ui.settings.SettingsCacheQuotaBlock
 import com.amplayer.navidrome.ui.settings.SettingsCacheRefreshPolicyBlock
+import com.amplayer.navidrome.ui.settings.SettingsLiquidOptionMenuRow
 import com.amplayer.navidrome.ui.settings.audioCachePresets
 import com.amplayer.navidrome.ui.settings.cacheUsageLabel
 import com.amplayer.navidrome.ui.settings.otherCachePresets
 import com.amplayer.navidrome.ui.settings.rememberSettingsBackupSection
+import com.amplayer.navidrome.ui.settings.themeModeDisplayName
 import com.amplayer.navidrome.ui.settings.AppLauncherIconSelector
 import com.amplayer.navidrome.ui.settings.ColorOsKeepAliveHelper
 import com.amplayer.navidrome.ui.settings.LauncherIconSwitcher
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
-
-private val SettingsThemeLabels: ImmutableList<String> = persistentListOf(
-    "跟随系统",
-    "浅色",
-    "深色",
-    "OLED 黑",
-)
 
 @Composable
 @Suppress("UNUSED_PARAMETER")
@@ -156,22 +157,43 @@ fun SettingsCenterScreen(
     onSetPerDeviceProfilesEnabled: (Boolean) -> Unit = {},
     onUpdatePerDeviceProfile: (PerDeviceAudioProfile) -> Unit = {},
 ) {
-    BackHandler(onBack = onBack)
-
     val context = LocalContext.current
     val colors = AmTheme.colors
     val cardShape = AmShapes.ContextMenu
     val backup = backupSection ?: rememberSettingsBackupSection()
     var showHifiDspSheet by remember { mutableStateOf(false) }
+    val settingsContextMenuState = rememberAmContextMenuState()
+    val settingsMenuBackdrop = rememberLiquidBackdrop()
 
-    Column(
-        modifier = modifier
-            .fillMaxSize()
-            .testTag("settings_center_screen")
-            .background(colors.bgGroupedPrimary)
-            .statusBarsPadding()
-            .navigationBarsPadding(),
-    ) {
+    DisposableEffect(settingsContextMenuState) {
+        onDispose { settingsContextMenuState.dismissImmediately() }
+    }
+
+    BackHandler {
+        if (settingsContextMenuState.isVisible) {
+            settingsContextMenuState.dismiss()
+        } else {
+            onBack()
+        }
+    }
+
+    CompositionLocalProvider(LocalLiquidBackdrop provides settingsMenuBackdrop) {
+        AmContextMenuHost(
+            state = settingsContextMenuState,
+            modifier = modifier.fillMaxSize(),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .liquidGlassSource(
+                        backdrop = settingsMenuBackdrop,
+                        enabled = settingsContextMenuState.isOverlayActive,
+                    )
+                    .testTag("settings_center_screen")
+                    .background(colors.bgGroupedPrimary)
+                    .statusBarsPadding()
+                    .navigationBarsPadding(),
+            ) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -232,49 +254,46 @@ fun SettingsCenterScreen(
                     SettingsSectionHeader("外观")
                     AmCard(shape = cardShape, modifier = Modifier.fillMaxWidth()) {
                         Column(
-                            modifier = Modifier.padding(16.dp),
-                            verticalArrangement = Arrangement.spacedBy(14.dp),
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
                         ) {
-                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text(
-                                    text = "主题模式",
-                                    style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.Medium),
-                                    color = colors.labelPrimary,
-                                    modifier = Modifier.testTag("settings_theme_status"),
-                                )
-                                AmSegmentedControl(
-                                    options = SettingsThemeLabels,
-                                    selectedIndex = AmThemeMode.entries.indexOf(themeMode),
-                                    onSelectIndex = { idx ->
-                                        val next = AmThemeMode.entries[idx]
-                                        DebugEventRecorder.log("SETTINGS", "ThemeMode -> ${next.name}")
-                                        onSelectThemeMode(next)
-                                    },
-                                    modifier = Modifier.testTag("theme_mode_segmented"),
-                                )
-                            }
+                            SettingsLiquidOptionMenuRow(
+                                title = "主题模式",
+                                options = AmThemeMode.entries,
+                                current = themeMode,
+                                label = ::themeModeDisplayName,
+                                onSelect = { next ->
+                                    DebugEventRecorder.log("SETTINGS", "ThemeMode -> ${next.name}")
+                                    onSelectThemeMode(next)
+                                },
+                                rowTestTag = "settings_theme_status",
+                                triggerTestTag = "theme_mode_segmented",
+                                optionTestTag = { "settings_theme_mode_${it.name}" },
+                                anchorId = "settings_theme_mode",
+                            )
 
                             AmHairlineDivider()
 
                             var activeLauncherIcon by remember(context) {
                                 mutableStateOf(LauncherIconSwitcher.currentIcon(context))
                             }
-                            AppLauncherIconSelector(
-                                selectedIcon = activeLauncherIcon,
-                                onSelectIcon = { nextIcon ->
-                                    if (LauncherIconSwitcher.applyIcon(context, nextIcon)) {
-                                        activeLauncherIcon = nextIcon
-                                        DebugEventRecorder.log("SETTINGS", "LauncherIcon -> ${nextIcon.name}")
-                                        Toast.makeText(
-                                            context,
-                                            "已切换为${nextIcon.displayLabel}图标，桌面稍后刷新",
-                                            Toast.LENGTH_SHORT,
-                                        ).show()
-                                    } else {
-                                        Toast.makeText(context, "图标切换失败，请重试", Toast.LENGTH_SHORT).show()
-                                    }
-                                },
-                            )
+                            Box(modifier = Modifier.padding(vertical = 10.dp)) {
+                                AppLauncherIconSelector(
+                                    selectedIcon = activeLauncherIcon,
+                                    onSelectIcon = { nextIcon ->
+                                        if (LauncherIconSwitcher.applyIcon(context, nextIcon)) {
+                                            activeLauncherIcon = nextIcon
+                                            DebugEventRecorder.log("SETTINGS", "LauncherIcon -> ${nextIcon.name}")
+                                            Toast.makeText(
+                                                context,
+                                                "已切换为${nextIcon.displayLabel}图标，桌面稍后刷新",
+                                                Toast.LENGTH_SHORT,
+                                            ).show()
+                                        } else {
+                                            Toast.makeText(context, "图标切换失败，请重试", Toast.LENGTH_SHORT).show()
+                                        }
+                                    },
+                                )
+                            }
                         }
                     }
                 }
@@ -498,6 +517,8 @@ fun SettingsCenterScreen(
                     }
                 }
             }
+        }
+        }
         }
     }
 

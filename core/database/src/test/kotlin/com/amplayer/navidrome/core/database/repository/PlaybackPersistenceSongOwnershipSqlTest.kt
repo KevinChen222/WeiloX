@@ -1,5 +1,6 @@
 package com.amplayer.navidrome.core.database.repository
 
+import androidx.paging.PagingSource
 import com.amplayer.navidrome.core.database.dao.SongDao
 import com.amplayer.navidrome.core.database.entity.ListeningHistoryEntity
 import com.amplayer.navidrome.core.database.entity.PlaybackQueueItemEntity
@@ -778,6 +779,17 @@ class PlaybackPersistenceSongOwnershipSqlTest {
         override suspend fun getSongsByPlaylist(serverId: String, playlistId: String): List<SongWithRelations> = error("Unused")
         override fun observeStarredSongs(serverId: String): Flow<List<SongWithRelations>> = error("Unused")
         override suspend fun clearStarredFlags(serverId: String) = error("Unused")
+        override fun observeSongCountByServer(serverId: String): Flow<Int> = error("Unused")
+        override fun observeAllSongsByTitle(serverId: String): Flow<List<SongWithRelations>> = error("Unused")
+        override fun observeAllSongsByArtist(serverId: String): Flow<List<SongWithRelations>> = error("Unused")
+        override fun observeAllSongsByRecentlyAdded(serverId: String): Flow<List<SongWithRelations>> = error("Unused")
+        override fun observeAllSongsByReleaseYear(serverId: String): Flow<List<SongWithRelations>> = error("Unused")
+        override fun observeAllSongsByDuration(serverId: String): Flow<List<SongWithRelations>> = error("Unused")
+        override fun pagingSourceAllSongsByTitle(serverId: String): PagingSource<Int, SongWithRelations> = error("Unused")
+        override fun pagingSourceAllSongsByArtist(serverId: String): PagingSource<Int, SongWithRelations> = error("Unused")
+        override fun pagingSourceAllSongsByRecentlyAdded(serverId: String): PagingSource<Int, SongWithRelations> = error("Unused")
+        override fun pagingSourceAllSongsByReleaseYear(serverId: String): PagingSource<Int, SongWithRelations> = error("Unused")
+        override fun pagingSourceAllSongsByDuration(serverId: String): PagingSource<Int, SongWithRelations> = error("Unused")
         override suspend fun countByServer(serverId: String): Int = error("Unused")
         override suspend fun deleteByServer(serverId: String) = error("Unused")
     }

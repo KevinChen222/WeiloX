@@ -8,6 +8,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -61,11 +62,13 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.path
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.boundsInRoot
@@ -147,6 +150,7 @@ import kotlinx.coroutines.launch
 
 enum class LibrarySubPage {
     ALL_ALBUMS,
+    ALL_SONGS,
     ALL_ARTISTS,
     ALL_PLAYLISTS,
     ALL_GENRES,
@@ -163,6 +167,7 @@ enum class LibrarySubPage {
 class LibrarySubPageScrollStates(
     val albumsGridState: LazyGridState,
     val genreAlbumsGridState: LazyGridState,
+    val songsListState: LazyListState,
     val artistsListState: LazyListState,
     val playlistsListState: LazyListState,
     val genresListState: LazyListState,
@@ -178,6 +183,7 @@ class LibrarySubPageScrollStates(
 fun rememberLibrarySubPageScrollStates(): LibrarySubPageScrollStates {
     val albumsGridState = rememberLazyGridState()
     val genreAlbumsGridState = rememberLazyGridState()
+    val songsListState = rememberLazyListState()
     val artistsListState = rememberLazyListState()
     val playlistsListState = rememberLazyListState()
     val genresListState = rememberLazyListState()
@@ -186,6 +192,7 @@ fun rememberLibrarySubPageScrollStates(): LibrarySubPageScrollStates {
     return remember(
         albumsGridState,
         genreAlbumsGridState,
+        songsListState,
         artistsListState,
         playlistsListState,
         genresListState,
@@ -195,6 +202,7 @@ fun rememberLibrarySubPageScrollStates(): LibrarySubPageScrollStates {
         LibrarySubPageScrollStates(
             albumsGridState = albumsGridState,
             genreAlbumsGridState = genreAlbumsGridState,
+            songsListState = songsListState,
             artistsListState = artistsListState,
             playlistsListState = playlistsListState,
             genresListState = genresListState,
@@ -212,6 +220,8 @@ fun LibraryRootScreen(
     overview: LibraryOverviewState,
     pagedAlbums: LazyPagingItems<Album>,
     hiddenCategories: ImmutableSet<LibraryCategoryKey>,
+    categoryOrder: ImmutableList<LibraryCategoryKey> = LibraryCategoryKey.DefaultOrder,
+    onReorderCategories: (List<LibraryCategoryKey>) -> Unit = {},
     onScrollMinimizedChanged: (Boolean) -> Unit = {},
     onOpenSettings: (() -> Unit)? = null,
     onToggleCategoryVisible: (LibraryCategoryKey) -> Unit,
@@ -232,6 +242,7 @@ fun LibraryRootScreen(
     onAddLocalFolder: (String) -> Unit = {},
 ) {
     val colors = AmTheme.colors
+    val density = LocalDensity.current
     val bottomClearance = LocalAmBottomChromePadding.current
     val isNavTransitioning = LocalIsNavTransitioning.current
     val contextMenu = LocalAmContextMenuState.current
@@ -240,6 +251,17 @@ fun LibraryRootScreen(
     val collapseState = rememberLargeTitleCollapseState(listState)
     var editMode by remember { mutableStateOf(false) }
 
+    val normalizedOrder = remember(categoryOrder) {
+        LibraryCategoryKey.normalizeOrder(categoryOrder.map { it.name })
+    }
+    var workingCategoryOrder by remember(normalizedOrder, editMode) {
+        mutableStateOf(normalizedOrder.toList())
+    }
+    var draggedCategory by remember { mutableStateOf<LibraryCategoryKey?>(null) }
+    var draggedCategoryOffsetY by remember { mutableFloatStateOf(0f) }
+    val categoryRowHeightPx = with(density) { AmTheme.spacing.libraryCategoryRowHeight.toPx() }.coerceAtLeast(1f)
+    val currentOnReorderCategories by rememberUpdatedState(onReorderCategories)
+
     BindDockScrollMinimization(
         listState = listState,
         onScrollMinimizedChanged = onScrollMinimizedChanged,
@@ -247,9 +269,9 @@ fun LibraryRootScreen(
     )
 
     val displayedCategories = if (editMode) {
-        LibraryCategoryKey.entries
+        workingCategoryOrder
     } else {
-        LibraryCategoryKey.entries.filterNot { it in hiddenCategories }
+        normalizedOrder.filterNot { it in hiddenCategories }
     }
 
     val pinnedTopBarBottomPx = remember { mutableFloatStateOf(0f) }
@@ -293,6 +315,7 @@ fun LibraryRootScreen(
         ) {
         LazyColumn(
             state = listState,
+            userScrollEnabled = draggedCategory == null,
             modifier = Modifier
                 .fillMaxSize()
                 .liquidGlassSource(topBarBackdrop, enabled = pinnedTopBarSamplingEnabled)
@@ -392,10 +415,14 @@ fun LibraryRootScreen(
                     key = { _, cat -> "cat_${cat.name}" },
                 ) { index, category ->
                     val isVisible = category !in hiddenCategories
+                    val isDraggingThis = editMode && draggedCategory == category
+                    val nextCategory = displayedCategories.getOrNull(index + 1)
+                    val hideDividerForDrag = isDraggingThis || (editMode && nextCategory == draggedCategory)
                     val countLabel = when (category) {
                         LibraryCategoryKey.PLAYLISTS -> overview.playlists.size.toString()
                         LibraryCategoryKey.ARTISTS -> overview.artists.size.toString()
                         LibraryCategoryKey.ALBUMS -> pagedAlbums.itemCount.takeIf { it > 0 }?.toString() ?: ""
+                        LibraryCategoryKey.SONGS -> overview.songCount.takeIf { it > 0 }?.toString() ?: ""
                         LibraryCategoryKey.GENRES -> overview.genres.size.toString()
                         LibraryCategoryKey.STARRED -> (
                             overview.starred.albums.size +
@@ -408,25 +435,83 @@ fun LibraryRootScreen(
                             overview.musicFolders.size.toString()
                         }
                     }
-                    LibraryCategoryRow(
-                        icon = category.vectorIcon(),
-                        label = category.label,
-                        countLabel = countLabel,
-                        editMode = editMode,
-                        isVisible = isVisible,
-                        testTag = "library_cat_${category.name.lowercase()}",
-                        onClick = {
-                            haptics.tick()
-                            if (editMode) {
-                                onToggleCategoryVisible(category)
-                            } else {
-                                onOpenCategory(category)
-                            }
-                        },
-                    )
-                    AmHairlineDivider(
-                        startIndent = if (index == displayedCategories.lastIndex) 20.dp else 60.dp,
-                    )
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .zIndex(if (isDraggingThis) 10f else 0f)
+                            .graphicsLayer {
+                                if (isDraggingThis) {
+                                    translationY = draggedCategoryOffsetY
+                                    scaleX = 1.018f
+                                    scaleY = 1.018f
+                                }
+                            },
+                    ) {
+                        LibraryCategoryRow(
+                            icon = category.vectorIcon(),
+                            label = category.label,
+                            countLabel = countLabel,
+                            editMode = editMode,
+                            isVisible = isVisible,
+                            isDragging = isDraggingThis,
+                            testTag = "library_cat_${category.name.lowercase()}",
+                            dragHandleTestTag = "library_cat_drag_${category.name.lowercase()}",
+                            onClick = {
+                                if (draggedCategory != null) return@LibraryCategoryRow
+                                haptics.tick()
+                                if (editMode) {
+                                    onToggleCategoryVisible(category)
+                                } else {
+                                    onOpenCategory(category)
+                                }
+                            },
+                            onDragStart = {
+                                haptics.tick()
+                                draggedCategory = category
+                                draggedCategoryOffsetY = 0f
+                            },
+                            onDragDeltaY = { dy ->
+                                if (draggedCategory != category) return@LibraryCategoryRow
+                                draggedCategoryOffsetY += dy
+                                val threshold = categoryRowHeightPx * 0.5f
+                                var currentIndex = workingCategoryOrder.indexOf(category)
+                                while (
+                                    currentIndex in 0 until workingCategoryOrder.lastIndex &&
+                                    draggedCategoryOffsetY > threshold
+                                ) {
+                                    val updated = workingCategoryOrder.toMutableList()
+                                    val moved = updated.removeAt(currentIndex)
+                                    updated.add(currentIndex + 1, moved)
+                                    workingCategoryOrder = updated
+                                    draggedCategoryOffsetY -= categoryRowHeightPx
+                                    currentIndex += 1
+                                    haptics.tick()
+                                }
+                                while (currentIndex > 0 && draggedCategoryOffsetY < -threshold) {
+                                    val updated = workingCategoryOrder.toMutableList()
+                                    val moved = updated.removeAt(currentIndex)
+                                    updated.add(currentIndex - 1, moved)
+                                    workingCategoryOrder = updated
+                                    draggedCategoryOffsetY += categoryRowHeightPx
+                                    currentIndex -= 1
+                                    haptics.tick()
+                                }
+                            },
+                            onDragEnd = {
+                                if (draggedCategory == category) {
+                                    val committed = workingCategoryOrder.toList()
+                                    draggedCategory = null
+                                    draggedCategoryOffsetY = 0f
+                                    currentOnReorderCategories(committed)
+                                }
+                            },
+                        )
+                        if (!hideDividerForDrag) {
+                            AmHairlineDivider(
+                                startIndent = if (index == displayedCategories.lastIndex) 20.dp else 60.dp,
+                            )
+                        }
+                    }
                 }
 
                 // Recently Added 2-column G2 Squircle Album Grid
@@ -582,6 +667,7 @@ fun LibrarySubPageScreen(
     onPlayAlbumQuick: (Album, AlbumQuickPlayMode) -> Unit,
     onPlayPlaylistQuick: (Playlist, Boolean) -> Unit,
     onPlaySong: (Song) -> Unit,
+    onPlaySingleSongOnly: ((Song) -> Unit)? = null,
     onPlayNextSong: (Song) -> Unit,
     onPlayLaterSong: (Song) -> Unit,
     onToggleStarSong: (Song) -> Unit,
@@ -649,6 +735,7 @@ fun LibrarySubPageScreen(
         else -> null
     }
     val activeListState = when (subPage) {
+        LibrarySubPage.ALL_SONGS -> scrollStates.songsListState
         LibrarySubPage.ALL_ARTISTS -> scrollStates.artistsListState
         LibrarySubPage.ALL_PLAYLISTS -> scrollStates.playlistsListState
         LibrarySubPage.ALL_GENRES -> scrollStates.genresListState
@@ -673,7 +760,7 @@ fun LibrarySubPageScreen(
 
     val usesExternalAlbumSort = selectedAlbumSortOrder != null && onSelectAlbumSortOrder != null
     val effectiveAlbumSortOrder = when {
-        usesExternalAlbumSort -> selectedAlbumSortOrder!!
+        usesExternalAlbumSort -> selectedAlbumSortOrder
         scrollStates.localReleaseYearSort != null -> scrollStates.localReleaseYearSort!!
         else -> selectedAlbumListType.toLibraryAlbumSortOrder()
     }
@@ -707,6 +794,7 @@ fun LibrarySubPageScreen(
 
     val pageTitle = when (subPage) {
         LibrarySubPage.ALL_ALBUMS -> "专辑"
+        LibrarySubPage.ALL_SONGS -> "单曲"
         LibrarySubPage.ALL_ARTISTS -> "艺人"
         LibrarySubPage.ALL_PLAYLISTS -> "播放列表"
         LibrarySubPage.ALL_GENRES -> "流派"
@@ -864,6 +952,7 @@ fun LibrarySubPageScreen(
                                     song = song,
                                     anchorYFraction = anchorY,
                                     anchorBoundsInRoot = anchorBounds,
+                                    onPlaySingleSongOnly = onPlaySingleSongOnly,
                                     onPlayNext = onPlayNextSong,
                                     onPlayLater = onPlayLaterSong,
                                     showQueueActions = true,
@@ -1097,6 +1186,7 @@ fun LibrarySubPageScreen(
                                         contextMenu?.showSongMenu(
                                             song = song,
                                             anchorYFraction = anchorY,
+                                            onPlaySingleSongOnly = onPlaySingleSongOnly,
                                             onPlayNext = onPlayNextSong,
                                             onPlayLater = onPlayLaterSong,
                                             showQueueActions = true,
@@ -1184,6 +1274,7 @@ fun LibrarySubPageScreen(
                                     song = song,
                                     anchorYFraction = anchorY,
                                     anchorBoundsInRoot = anchorBounds,
+                                    onPlaySingleSongOnly = onPlaySingleSongOnly,
                                     onPlayNext = onPlayNextSong,
                                     onPlayLater = onPlayLaterSong,
                                     showQueueActions = true,
@@ -1479,15 +1570,34 @@ private fun LibraryCategoryRow(
     isVisible: Boolean,
     testTag: String,
     onClick: () -> Unit,
+    isDragging: Boolean = false,
+    dragHandleTestTag: String? = null,
+    onDragStart: (() -> Unit)? = null,
+    onDragDeltaY: ((Float) -> Unit)? = null,
+    onDragEnd: (() -> Unit)? = null,
 ) {
     val colors = AmTheme.colors
+    val currentOnDragStart by rememberUpdatedState(onDragStart)
+    val currentOnDragDeltaY by rememberUpdatedState(onDragDeltaY)
+    val currentOnDragEnd by rememberUpdatedState(onDragEnd)
+
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .height(AmTheme.spacing.libraryCategoryRowHeight)
+            .then(
+                if (isDragging) {
+                    Modifier
+                        .padding(horizontal = 8.dp)
+                        .clip(AmShapes.ArtworkCard)
+                        .background(colors.surfaceElevated, AmShapes.ArtworkCard)
+                        .padding(horizontal = 12.dp)
+                } else {
+                    Modifier.padding(horizontal = 20.dp)
+                },
+            )
             .testTag(testTag)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 20.dp),
+            .clickable(onClick = onClick),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (editMode) {
@@ -1549,7 +1659,36 @@ private fun LibraryCategoryRow(
             )
             Spacer(modifier = Modifier.width(6.dp))
         }
-        if (!editMode) {
+        if (editMode && onDragDeltaY != null) {
+            Box(
+                modifier = Modifier
+                    .size(width = 40.dp, height = AmTheme.spacing.libraryCategoryRowHeight)
+                    .then(
+                        if (dragHandleTestTag != null) Modifier.testTag(dragHandleTestTag) else Modifier,
+                    )
+                    .pointerInput(testTag) {
+                        detectDragGestures(
+                            onDragStart = { currentOnDragStart?.invoke() },
+                            onDrag = { change, dragAmount ->
+                                change.consume()
+                                currentOnDragDeltaY?.invoke(dragAmount.y)
+                            },
+                            onDragEnd = { currentOnDragEnd?.invoke() },
+                            onDragCancel = { currentOnDragEnd?.invoke() },
+                        )
+                    },
+                contentAlignment = Alignment.CenterEnd,
+            ) {
+                Image(
+                    painter = rememberVectorPainter(AmIcons.DragHandle),
+                    contentDescription = "拖动排序",
+                    colorFilter = ColorFilter.tint(
+                        if (isDragging) colors.brandPrimary else colors.labelTertiary,
+                    ),
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+        } else if (!editMode) {
             Image(
                 painter = rememberVectorPainter(AmIcons.ChevronRight),
                 contentDescription = null,
@@ -1564,6 +1703,7 @@ private fun LibraryCategoryKey.vectorIcon(): ImageVector = when (this) {
     LibraryCategoryKey.PLAYLISTS -> AmIcons.QueueList
     LibraryCategoryKey.ARTISTS -> LibraryCategoryIcons.Artist
     LibraryCategoryKey.ALBUMS -> AmIcons.Library
+    LibraryCategoryKey.SONGS -> AmIcons.MusicNote
     LibraryCategoryKey.GENRES -> LibraryCategoryIcons.Genre
     LibraryCategoryKey.STARRED -> LibraryCategoryIcons.HeartOutline
     LibraryCategoryKey.MUSIC_FOLDERS -> LibraryCategoryIcons.Folder

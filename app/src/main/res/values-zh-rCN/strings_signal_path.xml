@@ -60,9 +60,9 @@
     <string name="signal_decoded_pcm">解码 PCM</string>
     <string name="signal_decoded_rate">解码采样率</string>
     <string name="signal_decoded_channels">解码声道数</string>
-    <string name="signal_direct">Direct 纯净直通</string>
+    <string name="signal_direct">音频直通</string>
     <string name="signal_dsp_status">DSP 处理链</string>
-    <string name="signal_direct_bypassed_all">Direct 直通模式已绕过全部 DSP</string>
+    <string name="signal_direct_bypassed_all">音频直通已绕过全部 DSP</string>
     <string name="signal_enabled">开启</string>
     <string name="signal_disabled">关闭</string>
     <string name="signal_gain_applied">已应用的 ReplayGain</string>
@@ -111,6 +111,6 @@
     <string name="signal_mixer_unsupported">不支持此设备</string>
     <string name="signal_mixer_detail">混音器详情</string>
     <string name="signal_dsd_delivery">DSD 输出方式</string>
-    <string name="signal_dsd_delivery_pcm">DSD → PCM</string>
-    <string name="signal_dsd_delivery_dop">DoP (DSD over PCM)</string>
+    <string name="signal_dsd_delivery_pcm">PCM</string>
+    <string name="signal_dsd_delivery_dop">DoP</string>
 </resources>

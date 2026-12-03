@@ -1,6 +1,13 @@
 package com.amplayer.navidrome.ui.settings
 
+import com.amplayer.navidrome.core.designsystem.theme.AmThemeMode
+import com.amplayer.navidrome.core.model.DsdOutputMode
+import com.amplayer.navidrome.core.model.ReplayGainMode
+import com.amplayer.navidrome.core.playback.PlaybackSettings
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SettingsValueControlsTest {
@@ -77,5 +84,54 @@ class SettingsValueControlsTest {
         assertEquals(-8.5f, snapSetting(-8.52f, range, 0.5f), 0f)
         assertEquals(0f, snapSetting(0.01f, range, 0.5f), 0f)
         assertEquals(12f, snapSetting(12.3f, range, 0.5f), 0f)
+    }
+
+    @Test
+    fun dsdOutputModeDisplayNamesAreConcisePcmAndDop() {
+        assertEquals("PCM", DsdOutputMode.PCM_CONVERSION.displayName)
+        assertEquals("DoP", DsdOutputMode.DOP_WHEN_VERIFIED_BIT_PERFECT.displayName)
+    }
+
+    @Test
+    fun liquidMenuActionsMarkOnlyCurrentSelectionAndResolveByActionId() {
+        val options = DsdOutputMode.entries
+        val actions = buildSettingsLiquidMenuActions(
+            options = options,
+            current = DsdOutputMode.DOP_WHEN_VERIFIED_BIT_PERFECT,
+            label = { it.displayName },
+            optionTestTag = { "tag_${it.name}" },
+            selectedIcon = null,
+            unselectedIcon = null,
+        )
+
+        assertEquals(2, actions.size)
+        assertEquals("PCM", actions[0].label)
+        assertFalse(actions[0].isActive)
+        assertEquals("tag_PCM_CONVERSION", actions[0].testTag)
+
+        assertEquals("DoP", actions[1].label)
+        assertTrue(actions[1].isActive)
+        assertEquals("tag_DOP_WHEN_VERIFIED_BIT_PERFECT", actions[1].testTag)
+
+        assertEquals(DsdOutputMode.PCM_CONVERSION, resolveSettingsLiquidMenuSelection(options, actions[0].id))
+        assertEquals(DsdOutputMode.DOP_WHEN_VERIFIED_BIT_PERFECT, resolveSettingsLiquidMenuSelection(options, actions[1].id))
+        assertNull(resolveSettingsLiquidMenuSelection(options, "invalid"))
+        assertNull(resolveSettingsLiquidMenuSelection(options, "opt_99"))
+    }
+
+    @Test
+    fun themeAndReplayGainAndDirectStatusLabelsMatchRequirements() {
+        assertEquals("跟随系统", themeModeDisplayName(AmThemeMode.SYSTEM))
+        assertEquals("浅色", themeModeDisplayName(AmThemeMode.LIGHT))
+        assertEquals("深色", themeModeDisplayName(AmThemeMode.DARK))
+        assertEquals("OLED 黑", themeModeDisplayName(AmThemeMode.OLED_BLACK))
+
+        assertEquals("关闭", replayGainModeLabel(ReplayGainMode.OFF))
+        assertEquals("单曲", replayGainModeLabel(ReplayGainMode.TRACK))
+        assertEquals("专辑", replayGainModeLabel(ReplayGainMode.ALBUM))
+        assertEquals("智能", replayGainModeLabel(ReplayGainMode.AUTO))
+
+        assertEquals("音频直通", summarizeHifiDspStatus(PlaybackSettings(directBypass = true)))
+        assertEquals("默认", summarizeHifiDspStatus(PlaybackSettings(directBypass = false)))
     }
 }

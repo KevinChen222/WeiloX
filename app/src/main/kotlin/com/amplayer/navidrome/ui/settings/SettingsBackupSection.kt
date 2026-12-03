@@ -4,8 +4,6 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -15,6 +13,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -24,14 +23,16 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.amplayer.navidrome.core.contextmenu.AmContextMenuAction
 import com.amplayer.navidrome.core.designsystem.components.AmCard
+import com.amplayer.navidrome.core.designsystem.components.AmIcons
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.model.ServerKind
 import com.amplayer.navidrome.ui.SettingsSectionHeader
 import com.kyant.capsule.ContinuousRoundedRectangle
+import kotlinx.collections.immutable.persistentListOf
 
 /** Register SAF callbacks at screen level so scrolling the entry off-screen cannot unregister them. */
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun rememberSettingsBackupSection(onboarding: Boolean = false): @Composable () -> Unit {
     val model: BackupViewModel = viewModel(key = if (onboarding) "onboardingBackup" else "settingsBackup")
@@ -141,37 +142,54 @@ internal fun rememberSettingsBackupSection(onboarding: Boolean = false): @Compos
                 BackupStatus(state)
             }
         } else {
+            val backupMenuActions = remember {
+                persistentListOf(
+                    AmContextMenuAction(
+                        id = "export_v3",
+                        label = "导出备份 (v3)",
+                        groupId = 0,
+                        testTag = "settings_backup_menu_export_v3",
+                    ),
+                    AmContextMenuAction(
+                        id = "export_v2",
+                        label = "导出兼容备份 (v2)",
+                        groupId = 0,
+                        testTag = "settings_backup_export_v2",
+                    ),
+                    AmContextMenuAction(
+                        id = "import",
+                        label = "从备份恢复",
+                        groupId = 1,
+                        testTag = "settings_backup_import",
+                    ),
+                )
+            }
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 SettingsSectionHeader("备份与恢复")
                 AmCard(shape = ContinuousRoundedRectangle(18.dp), modifier = Modifier.fillMaxWidth()) {
                     Column(
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            TextButton(
-                                onClick = { model.chooseFile { exportPicker.launch("WeiloX_backup_v3.json") } },
-                                modifier = Modifier.testTag("settings_backup_export"),
-                                enabled = state.canChooseFile,
-                            ) { Text("导出备份", color = colors.brandText) }
-                            TextButton(
-                                onClick = {
-                                    model.requestV2Export { fileName -> exportPicker.launch(fileName) }
-                                },
-                                modifier = Modifier.testTag("settings_backup_export_v2"),
-                                enabled = state.canChooseFile,
-                            ) { Text("导出兼容 v2", color = colors.labelPrimary) }
-                            TextButton(
-                                onClick = launchImport,
-                                modifier = Modifier.testTag("settings_backup_import"),
-                                enabled = state.canChooseFile,
-                            ) { Text("导入备份", color = colors.brandText) }
-                        }
-                        Text(
-                            "默认导出 v3（完整保留多线路、网络范围、逐线证书与缓存策略），导入兼容 v1/v2/v3。备份含明文凭据，请勿分享。",
-                            style = AmTheme.typography.caption1,
-                            color = colors.labelSecondary,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp),
+                        SettingsLiquidActionMenuRow(
+                            title = "备份与恢复",
+                            currentValue = if (state is BackupState.Working) "处理中…" else "操作",
+                            trailingIcon = AmIcons.MoreHorizontal,
+                            actions = backupMenuActions,
+                            onAction = { action ->
+                                when (action.id) {
+                                    "export_v3" -> model.chooseFile {
+                                        exportPicker.launch("WeiloX_backup_v3.json")
+                                    }
+                                    "export_v2" -> model.requestV2Export { fileName ->
+                                        exportPicker.launch(fileName)
+                                    }
+                                    "import" -> launchImport()
+                                }
+                            },
+                            triggerTestTag = "settings_backup_export",
+                            anchorId = "settings_backup_actions",
+                            enabled = state.canChooseFile,
                         )
                         BackupStatus(state)
                     }

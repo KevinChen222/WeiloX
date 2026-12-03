@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="audio_direct_title">Direct playback</string>
-    <string name="audio_direct_summary">Play at normal speed and bypass loudness normalization, equalization and crossfade for local and server audio.</string>
-    <string name="audio_direct_active">Direct playback is on</string>
+    <string name="audio_direct_title">Direct Audio</string>
+    <string name="audio_direct_summary">Bypass loudness normalization, equalization and crossfade.</string>
+    <string name="audio_direct_active">Direct audio is on</string>
 </resources>

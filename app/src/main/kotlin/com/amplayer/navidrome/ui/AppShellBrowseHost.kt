@@ -226,6 +226,7 @@ private fun SignedInBrowseHost(
     val librarySubScrollStates = rememberLibrarySubPageScrollStates()
     val searchListState = rememberLazyListState()
     val detailScrollStates = rememberBrowseDetailScrollStates()
+    val pagedRecentlyAddedAlbums = libraryBrowseViewModel.pagedRecentlyAddedAlbums.collectAsLazyPagingItems()
     val pagedAlbums = libraryBrowseViewModel.pagedAlbums.collectAsLazyPagingItems()
 
     val activeBackStackIds = navState.backStack.mapTo(HashSet()) { it.id }
@@ -382,7 +383,7 @@ private fun SignedInBrowseHost(
                     AmTabDestination.LISTEN_NOW -> {
                         ListenNowTabHost(
                             activeServer = signedInServer,
-                            pagedAlbums = pagedAlbums,
+                            pagedAlbums = pagedRecentlyAddedAlbums,
                             scrollStates = homeScrollStates,
                             serverSessionViewModel = serverSessionViewModel,
                             libraryBrowseViewModel = libraryBrowseViewModel,
@@ -398,7 +399,7 @@ private fun SignedInBrowseHost(
                     AmTabDestination.LIBRARY -> {
                         LibraryTabHost(
                             activeServer = signedInServer,
-                            pagedAlbums = pagedAlbums,
+                            pagedAlbums = pagedRecentlyAddedAlbums,
                             listState = libraryListState,
                             serverSessionViewModel = serverSessionViewModel,
                             libraryBrowseViewModel = libraryBrowseViewModel,
@@ -591,6 +592,7 @@ private fun LibraryTabHost(
 ) {
     val libraryOverview by libraryBrowseViewModel.libraryOverview.collectAsStateWithLifecycle()
     val hiddenCategories by uiSettingsViewModel.hiddenLibraryCategories.collectAsStateWithLifecycle()
+    val categoryOrder by uiSettingsViewModel.libraryCategoryOrder.collectAsStateWithLifecycle()
     val offlineMode by uiSettingsViewModel.offlineMode.collectAsStateWithLifecycle()
     val downloadedSongIds by downloadsViewModel.downloadedSongIds.collectAsStateWithLifecycle()
     val servers by serverSessionViewModel.servers.collectAsStateWithLifecycle()
@@ -601,6 +603,8 @@ private fun LibraryTabHost(
         overview = libraryOverview,
         pagedAlbums = pagedAlbums,
         hiddenCategories = hiddenCategories,
+        categoryOrder = categoryOrder,
+        onReorderCategories = uiSettingsViewModel::setLibraryCategoryOrder,
         onScrollMinimizedChanged = navState::updateDockMinimized,
         onOpenSettings = {
             navState.openModal(
@@ -615,6 +619,7 @@ private fun LibraryTabHost(
                 LibraryCategoryKey.PLAYLISTS -> LibrarySubPage.ALL_PLAYLISTS
                 LibraryCategoryKey.ARTISTS -> LibrarySubPage.ALL_ARTISTS
                 LibraryCategoryKey.ALBUMS -> LibrarySubPage.ALL_ALBUMS
+                LibraryCategoryKey.SONGS -> LibrarySubPage.ALL_SONGS
                 LibraryCategoryKey.GENRES -> LibrarySubPage.ALL_GENRES
                 LibraryCategoryKey.STARRED -> LibrarySubPage.STARRED
                 LibraryCategoryKey.MUSIC_FOLDERS -> LibrarySubPage.MUSIC_FOLDERS
@@ -745,6 +750,52 @@ private fun LibrarySubRouteHost(
     onOpenAlbumWithZoom: (Album, AlbumZoomAnchor) -> Unit,
     onGoToArtists: (ServerId, ImmutableList<ArtistRef>) -> Unit,
 ) {
+    if (subPage == LibrarySubPage.ALL_SONGS) {
+        val allSongs by libraryBrowseViewModel.allSongs.collectAsStateWithLifecycle()
+        val selectedSongSortOrder by libraryBrowseViewModel.selectedSongSortOrder.collectAsStateWithLifecycle()
+        val isRefreshingSongs by libraryBrowseViewModel.isRefreshingSongs.collectAsStateWithLifecycle()
+        val trackIndicator by libraryBrowseViewModel.activeTrackIndicator.collectAsStateWithLifecycle()
+
+        LaunchedEffect(activeServer.id) {
+            if (!activeServer.isLocalFolder) {
+                libraryBrowseViewModel.refreshAllSongs(force = false)
+            }
+        }
+
+        LibrarySongsScreen(
+            activeServer = activeServer,
+            songs = allSongs,
+            selectedSortOrder = selectedSongSortOrder,
+            isRefreshing = isRefreshingSongs,
+            currentPlayingSongId = trackIndicator.songId,
+            isPlaying = trackIndicator.isPlaying,
+            onBack = onBack,
+            onSelectSortOrder = libraryBrowseViewModel::selectSongSortOrder,
+            onRefreshSongs = { libraryBrowseViewModel.refreshAllSongs(force = true) },
+            onPlaySongsAtIndex = { songs, startIndex, shuffle ->
+                libraryBrowseViewModel.playSongs(
+                    songs = songs,
+                    startIndex = startIndex,
+                    shuffle = shuffle,
+                )
+            },
+            onPlaySingleSongOnly = libraryBrowseViewModel::playSingleSongOnly,
+            onPlayNextSong = libraryBrowseViewModel::playNext,
+            onPlayLaterSong = libraryBrowseViewModel::playLater,
+            onToggleStarSong = libraryBrowseViewModel::toggleFavorite,
+            onGoToAlbum = { srv, albumId ->
+                libraryBrowseViewModel.openAlbumById(srv, albumId)
+                onPushRoute(BrowseRoute.AlbumDetail(srv, albumId))
+            },
+            onGoToArtists = onGoToArtists,
+            onShowMediaInfo = libraryBrowseViewModel::showMediaInfo,
+            onScrollMinimizedChanged = navState::updateDockMinimized,
+            handleSystemBack = false,
+            listState = scrollStates.songsListState,
+        )
+        return
+    }
+
     val libraryOverview by libraryBrowseViewModel.libraryOverview.collectAsStateWithLifecycle()
     val selectedGenre = if (subPage == LibrarySubPage.GENRE_ALBUMS) {
         libraryBrowseViewModel.selectedGenre.collectAsStateWithLifecycle().value
@@ -848,6 +899,7 @@ private fun LibrarySubRouteHost(
         onPlayAlbumQuick = libraryBrowseViewModel::playAlbumByFetch,
         onPlayPlaylistQuick = libraryBrowseViewModel::playPlaylistByFetch,
         onPlaySong = { song -> libraryBrowseViewModel.playSongs(listOf(song)) },
+        onPlaySingleSongOnly = libraryBrowseViewModel::playSingleSongOnly,
         onPlayNextSong = libraryBrowseViewModel::playNext,
         onPlayLaterSong = libraryBrowseViewModel::playLater,
         onToggleStarSong = libraryBrowseViewModel::toggleFavorite,
@@ -924,6 +976,7 @@ private fun AlbumDetailRouteHost(
         isPlaying = trackIndicator.isPlaying,
         onBack = onBack,
         onPlayAlbum = libraryBrowseViewModel::playAlbum,
+        onPlaySingleSongOnly = libraryBrowseViewModel::playSingleSongOnly,
         onPlayNext = libraryBrowseViewModel::playNext,
         onPlayLater = libraryBrowseViewModel::playLater,
         onToggleStar = libraryBrowseViewModel::toggleFavorite,
@@ -965,9 +1018,7 @@ private fun ArtistDetailRouteHost(
     }
     val artistRouteState by artistStateFlow.collectAsStateWithLifecycle()
     val listState = remember(entryId) { detailScrollStates.listStateFor(entryId) }
-    var selectedSortOrder by remember(entryId) {
-        mutableStateOf(detailScrollStates.artistSortOrderFor(entryId))
-    }
+    val persistedSortOrder by libraryBrowseViewModel.selectedArtistAlbumSortOrder.collectAsStateWithLifecycle()
 
     DisposableEffect(entryId) {
         onDispose {
@@ -993,10 +1044,10 @@ private fun ArtistDetailRouteHost(
         onScrollMinimizedChanged = navState::updateDockMinimized,
         handleSystemBack = false,
         listState = listState,
-        selectedSortOrderOverride = selectedSortOrder,
+        selectedSortOrderOverride = persistedSortOrder,
         onSelectedSortOrderChange = { nextOrder ->
-            selectedSortOrder = nextOrder
             detailScrollStates.updateArtistSortOrder(entryId, nextOrder)
+            libraryBrowseViewModel.selectArtistAlbumSortOrder(nextOrder)
         },
     )
 }
