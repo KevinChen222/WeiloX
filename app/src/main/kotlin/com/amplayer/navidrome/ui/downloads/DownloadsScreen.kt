@@ -44,6 +44,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.amplayer.navidrome.core.database.DownloadStatus
+import com.amplayer.navidrome.core.database.OfflineDownloadRecord
 import com.amplayer.navidrome.core.designsystem.components.AmCard
 import com.amplayer.navidrome.core.designsystem.components.AmHairlineDivider
 import com.amplayer.navidrome.core.designsystem.theme.AmShapes
@@ -393,6 +394,82 @@ fun DownloadsScreen(
     }
 }
 
+internal enum class DownloadPrimaryAction {
+    NONE,
+    PAUSE,
+    RESUME,
+    RETRY_DOWNLOAD,
+}
+
+internal enum class DownloadStatusTone {
+    NEUTRAL,
+    COMPLETED,
+    DESTRUCTIVE,
+}
+
+internal data class DownloadRowPresentation(
+    val statusText: String,
+    val statusTone: DownloadStatusTone,
+    val primaryAction: DownloadPrimaryAction,
+    val deleteLabel: String,
+    val showProgressBar: Boolean,
+)
+
+internal fun resolveDownloadRowPresentation(record: OfflineDownloadRecord): DownloadRowPresentation {
+    val errorText = record.errorMessage?.trim()?.takeIf { it.isNotEmpty() }
+    return when (record.status) {
+        DownloadStatus.QUEUED -> DownloadRowPresentation(
+            statusText = "排队中",
+            statusTone = DownloadStatusTone.NEUTRAL,
+            primaryAction = DownloadPrimaryAction.PAUSE,
+            deleteLabel = "删除",
+            showProgressBar = false,
+        )
+        DownloadStatus.DOWNLOADING -> DownloadRowPresentation(
+            statusText = "下载中",
+            statusTone = DownloadStatusTone.NEUTRAL,
+            primaryAction = DownloadPrimaryAction.PAUSE,
+            deleteLabel = "删除",
+            showProgressBar = record.totalBytes > 0L,
+        )
+        DownloadStatus.PUBLISHING -> DownloadRowPresentation(
+            statusText = "正在保存",
+            statusTone = DownloadStatusTone.NEUTRAL,
+            primaryAction = DownloadPrimaryAction.NONE,
+            deleteLabel = "删除",
+            showProgressBar = false,
+        )
+        DownloadStatus.PAUSED -> DownloadRowPresentation(
+            statusText = "已暂停",
+            statusTone = DownloadStatusTone.NEUTRAL,
+            primaryAction = DownloadPrimaryAction.RESUME,
+            deleteLabel = "删除",
+            showProgressBar = false,
+        )
+        DownloadStatus.COMPLETED -> DownloadRowPresentation(
+            statusText = "已离线",
+            statusTone = DownloadStatusTone.COMPLETED,
+            primaryAction = DownloadPrimaryAction.NONE,
+            deleteLabel = "删除",
+            showProgressBar = false,
+        )
+        DownloadStatus.DELETING -> DownloadRowPresentation(
+            statusText = errorText ?: "正在删除",
+            statusTone = if (errorText != null) DownloadStatusTone.DESTRUCTIVE else DownloadStatusTone.NEUTRAL,
+            primaryAction = DownloadPrimaryAction.NONE,
+            deleteLabel = if (errorText != null) "重试删除" else "删除",
+            showProgressBar = false,
+        )
+        DownloadStatus.FAILED -> DownloadRowPresentation(
+            statusText = errorText ?: "下载失败",
+            statusTone = DownloadStatusTone.NEUTRAL,
+            primaryAction = DownloadPrimaryAction.RETRY_DOWNLOAD,
+            deleteLabel = "删除",
+            showProgressBar = false,
+        )
+    }
+}
+
 @Composable
 private fun DownloadRecordRow(
     item: DownloadItemUi,
@@ -404,12 +481,11 @@ private fun DownloadRecordRow(
     val record = item.record
     val colors = AmTheme.colors
     val cardShape = ContinuousRoundedRectangle(14.dp)
-    val statusText = when (record.status) {
-        DownloadStatus.QUEUED -> "排队中"
-        DownloadStatus.DOWNLOADING -> "下载中"
-        DownloadStatus.PAUSED -> "已暂停"
-        DownloadStatus.COMPLETED -> "已离线"
-        DownloadStatus.FAILED -> record.errorMessage ?: "下载失败"
+    val presentation = resolveDownloadRowPresentation(record)
+    val statusColor = when (presentation.statusTone) {
+        DownloadStatusTone.COMPLETED -> colors.brandText
+        DownloadStatusTone.DESTRUCTIVE -> colors.destructive
+        DownloadStatusTone.NEUTRAL -> colors.labelSecondary
     }
 
     AmCard(shape = cardShape, modifier = Modifier.fillMaxWidth()) {
@@ -445,28 +521,22 @@ private fun DownloadRecordRow(
                         )
                     }
                     Text(
-                        text = "$statusText · ${record.format.uppercase()} · ${formatMegabytes(record.bytesDownloaded)}",
+                        text = "${presentation.statusText} · ${record.format.uppercase()} · ${formatMegabytes(record.bytesDownloaded)}",
                         style = AmTheme.typography.caption1.tabularNumbers,
-                        color = if (record.status == DownloadStatus.COMPLETED) colors.brandText else colors.labelSecondary,
+                        color = statusColor,
                     )
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    when (record.status) {
-                        DownloadStatus.DOWNLOADING, DownloadStatus.QUEUED -> {
-                            ActionLink("暂停", colors.labelPrimary, onPause)
-                        }
-                        DownloadStatus.PAUSED -> {
-                            ActionLink("继续", colors.brandText, onResume)
-                        }
-                        DownloadStatus.FAILED -> {
-                            ActionLink("重试", colors.brandText, onRetry)
-                        }
-                        DownloadStatus.COMPLETED -> Unit
+                    when (presentation.primaryAction) {
+                        DownloadPrimaryAction.PAUSE -> ActionLink("暂停", colors.labelPrimary, onPause)
+                        DownloadPrimaryAction.RESUME -> ActionLink("继续", colors.brandText, onResume)
+                        DownloadPrimaryAction.RETRY_DOWNLOAD -> ActionLink("重试", colors.brandText, onRetry)
+                        DownloadPrimaryAction.NONE -> Unit
                     }
-                    ActionLink("删除", colors.destructive, onDelete)
+                    ActionLink(presentation.deleteLabel, colors.destructive, onDelete)
                 }
             }
-            if (record.status == DownloadStatus.DOWNLOADING && record.totalBytes > 0L) {
+            if (presentation.showProgressBar) {
                 val progress = (record.bytesDownloaded.toFloat() / record.totalBytes.toFloat()).coerceIn(0f, 1f)
                 LinearProgressIndicator(
                     progress = { progress },

@@ -261,6 +261,7 @@ fun rememberAmbientArtwork(
                         isDarkTheme = effectiveDark,
                         isOledMode = isOledMode,
                         hasArtworkBitmap = true,
+                        bitmapIdentity = FluidArtworkProcessor.bitmapIdentity(loaded),
                     )
                     FluidArtworkProcessor.prewarmTexture(
                         cacheKey = textureKey,
@@ -289,6 +290,7 @@ fun rememberAmbientArtwork(
                 isDarkTheme = effectiveDark,
                 isOledMode = isOledMode,
                 hasArtworkBitmap = bmp != null,
+                bitmapIdentity = FluidArtworkProcessor.bitmapIdentity(bmp),
             )
             if (FluidArtworkProcessor.getCachedTexture(textureKey) == null) {
                 withContext(Dispatchers.Default) {
