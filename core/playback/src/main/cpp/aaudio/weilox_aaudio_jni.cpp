@@ -18,6 +18,7 @@
 
 #define LOG_TAG "WeiloXAaudio"
 #define LOGE(...) ((void)__android_log_print(ANDROID_LOG_ERROR, LOG_TAG, __VA_ARGS__))
+#define LOGW(...) ((void)__android_log_print(ANDROID_LOG_WARN, LOG_TAG, __VA_ARGS__))
 #define LOGI(...) ((void)__android_log_print(ANDROID_LOG_INFO, LOG_TAG, __VA_ARGS__))
 
 namespace {
@@ -298,8 +299,98 @@ AAudioStream* tryOpenStream(
   aaudio_result_t res = AAudioStreamBuilder_openStream(builder, &stream);
   AAudioStreamBuilder_delete(builder);
   if (res != AAUDIO_OK || !stream) {
+    LOGW(
+        "AAudioStreamBuilder_openStream failed: res=%d (%s) rate=%d ch=%d fmt=%d sharing=%d perf=%d deviceId=%d sessionId=%d",
+        static_cast<int>(res),
+        AAudio_convertResultToText(res),
+        sampleRate,
+        channelCount,
+        static_cast<int>(format),
+        static_cast<int>(sharingMode),
+        static_cast<int>(perfMode),
+        deviceId,
+        sessionId);
     if (stream) AAudioStream_close(stream);
     return nullptr;
+  }
+  const aaudio_format_t actualFmt = AAudioStream_getFormat(stream);
+  const int32_t actualChannels = AAudioStream_getChannelCount(stream);
+  const int32_t actualRate = AAudioStream_getSampleRate(stream);
+  if (actualFmt != format || actualChannels != channelCount || actualRate != sampleRate) {
+    LOGW(
+        "AAudio stream format/rate mismatch: req=(%dHz,%dch,fmt=%d) got=(%dHz,%dch,fmt=%d) sharing=%d",
+        sampleRate,
+        channelCount,
+        static_cast<int>(format),
+        actualRate,
+        actualChannels,
+        static_cast<int>(actualFmt),
+        static_cast<int>(AAudioStream_getSharingMode(stream)));
+    AAudioStream_close(stream);
+    return nullptr;
+  }
+  return stream;
+}
+
+AAudioStream* openWithFallbackModes(
+    WeiloXAaudioStream* ctx,
+    int32_t sampleRate,
+    int32_t channelCount,
+    aaudio_format_t requestedFmt,
+    bool preferExclusive,
+    aaudio_performance_mode_t perfMode,
+    int32_t deviceId,
+    int32_t sessionId,
+    int32_t bufferCapacityFrames) {
+  AAudioStream* stream = nullptr;
+  if (preferExclusive) {
+    // Exclusive MMAP succeeds best with AAUDIO_SESSION_ID_NONE.
+    stream = tryOpenStream(
+        ctx,
+        sampleRate,
+        channelCount,
+        requestedFmt,
+        AAUDIO_SHARING_MODE_EXCLUSIVE,
+        perfMode,
+        deviceId,
+        0,
+        bufferCapacityFrames);
+    if (!stream && perfMode != AAUDIO_PERFORMANCE_MODE_NONE) {
+      stream = tryOpenStream(
+          ctx,
+          sampleRate,
+          channelCount,
+          requestedFmt,
+          AAUDIO_SHARING_MODE_EXCLUSIVE,
+          AAUDIO_PERFORMANCE_MODE_NONE,
+          deviceId,
+          0,
+          bufferCapacityFrames);
+    }
+  }
+  if (!stream) {
+    stream = tryOpenStream(
+        ctx,
+        sampleRate,
+        channelCount,
+        requestedFmt,
+        AAUDIO_SHARING_MODE_SHARED,
+        perfMode,
+        deviceId,
+        sessionId,
+        bufferCapacityFrames);
+  }
+  if (!stream && perfMode != AAUDIO_PERFORMANCE_MODE_NONE) {
+    stream = tryOpenStream(
+        ctx,
+        sampleRate,
+        channelCount,
+        requestedFmt,
+        AAUDIO_SHARING_MODE_SHARED,
+        AAUDIO_PERFORMANCE_MODE_NONE,
+        deviceId,
+        sessionId,
+        bufferCapacityFrames);
   }
   return stream;
 }
@@ -324,53 +415,26 @@ jlong nativeOpenStream(
   const aaudio_performance_mode_t perfMode =
       lowLatency ? AAUDIO_PERFORMANCE_MODE_LOW_LATENCY : AAUDIO_PERFORMANCE_MODE_NONE;
 
-  AAudioStream* stream = nullptr;
-  if (preferExclusive) {
-    // Exclusive MMAP succeeds best with AAUDIO_SESSION_ID_NONE.
-    stream = tryOpenStream(
+  AAudioStream* stream = openWithFallbackModes(
+      ctx.get(),
+      sampleRate,
+      channelCount,
+      requestedFmt,
+      preferExclusive == JNI_TRUE,
+      perfMode,
+      deviceId,
+      sessionId,
+      bufferCapacityFrames);
+  if (!stream && deviceId > 0) {
+    LOGW("Retrying AAudio stream open with AAUDIO_UNSPECIFIED (0) after deviceId=%d failed", deviceId);
+    stream = openWithFallbackModes(
         ctx.get(),
         sampleRate,
         channelCount,
         requestedFmt,
-        AAUDIO_SHARING_MODE_EXCLUSIVE,
+        preferExclusive == JNI_TRUE,
         perfMode,
-        deviceId,
         0,
-        bufferCapacityFrames);
-    if (!stream && perfMode != AAUDIO_PERFORMANCE_MODE_NONE) {
-      stream = tryOpenStream(
-          ctx.get(),
-          sampleRate,
-          channelCount,
-          requestedFmt,
-          AAUDIO_SHARING_MODE_EXCLUSIVE,
-          AAUDIO_PERFORMANCE_MODE_NONE,
-          deviceId,
-          0,
-          bufferCapacityFrames);
-    }
-  }
-  if (!stream) {
-    stream = tryOpenStream(
-        ctx.get(),
-        sampleRate,
-        channelCount,
-        requestedFmt,
-        AAUDIO_SHARING_MODE_SHARED,
-        perfMode,
-        deviceId,
-        sessionId,
-        bufferCapacityFrames);
-  }
-  if (!stream && perfMode != AAUDIO_PERFORMANCE_MODE_NONE) {
-    stream = tryOpenStream(
-        ctx.get(),
-        sampleRate,
-        channelCount,
-        requestedFmt,
-        AAUDIO_SHARING_MODE_SHARED,
-        AAUDIO_PERFORMANCE_MODE_NONE,
-        deviceId,
         sessionId,
         bufferCapacityFrames);
   }

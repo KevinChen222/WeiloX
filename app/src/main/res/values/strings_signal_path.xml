@@ -110,4 +110,7 @@
     <string name="signal_mixer_default">System mixer</string>
     <string name="signal_mixer_unsupported">Not supported on this device</string>
     <string name="signal_mixer_detail">Mixer detail</string>
+    <string name="signal_dsd_delivery">DSD delivery</string>
+    <string name="signal_dsd_delivery_pcm">DSD → PCM</string>
+    <string name="signal_dsd_delivery_dop">DoP (DSD over PCM)</string>
 </resources>

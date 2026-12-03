@@ -10,6 +10,7 @@ import com.amplayer.navidrome.core.model.AudioDeviceCategory
 import com.amplayer.navidrome.core.model.AudioOutputBackendPreference
 import com.amplayer.navidrome.core.model.CacheRefreshPreset
 import com.amplayer.navidrome.core.model.CacheRuntimePolicy
+import com.amplayer.navidrome.core.model.DsdOutputMode
 import com.amplayer.navidrome.core.model.DspSettings
 import com.amplayer.navidrome.core.model.PerDeviceAudioProfile
 import com.amplayer.navidrome.core.model.ReplayGainMode
@@ -345,6 +346,10 @@ class UiSettingsViewModel internal constructor(
 
     fun updateBufferProfile(profile: AudioBufferProfile) {
         scope.launch { playbackSettingsRepository.updateBufferProfile(profile) }
+    }
+
+    fun updateDsdOutputMode(mode: DsdOutputMode) {
+        scope.launch { playbackSettingsRepository.updateDsdOutputMode(mode) }
     }
 
     fun updateDspSettings(dspSettings: DspSettings) {

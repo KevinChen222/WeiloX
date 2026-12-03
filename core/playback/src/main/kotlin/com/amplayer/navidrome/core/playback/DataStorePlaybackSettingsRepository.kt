@@ -15,6 +15,7 @@ import com.amplayer.navidrome.core.model.AudioDeviceCategory
 import com.amplayer.navidrome.core.model.AudioFormat
 import com.amplayer.navidrome.core.model.AudioOutputBackendPreference
 import com.amplayer.navidrome.core.model.DitherMode
+import com.amplayer.navidrome.core.model.DsdOutputMode
 import com.amplayer.navidrome.core.model.DspSettings
 import com.amplayer.navidrome.core.model.LimiterSettings
 import com.amplayer.navidrome.core.model.ParametricEqSettings
@@ -139,6 +140,10 @@ internal class DataStorePlaybackSettingsRepository(
         }
     }
 
+    override suspend fun updateDsdOutputMode(mode: DsdOutputMode) {
+        dataStore.edit { prefs -> prefs[KEY_DSD_OUTPUT_MODE] = mode.name }
+    }
+
     override suspend fun updateSettings(transform: (PlaybackSettings) -> PlaybackSettings) {
         dataStore.edit { prefs ->
             val updated = transform(prefs.toPlaybackSettings())
@@ -164,6 +169,7 @@ internal class DataStorePlaybackSettingsRepository(
             prefs.writeDspSettings(updated.dspSettings)
             prefs[KEY_PER_DEVICE_PROFILES_ENABLED] = updated.perDeviceProfilesEnabled
             prefs[KEY_PER_DEVICE_PROFILES] = encodePerDeviceProfiles(updated.perDeviceProfiles)
+            prefs[KEY_DSD_OUTPUT_MODE] = updated.dsdOutputMode.name
         }
     }
 
@@ -272,8 +278,13 @@ internal class DataStorePlaybackSettingsRepository(
             dspSettings = dspSettings,
             perDeviceProfilesEnabled = this[KEY_PER_DEVICE_PROFILES_ENABLED] ?: false,
             perDeviceProfiles = decodePerDeviceProfiles(this[KEY_PER_DEVICE_PROFILES]),
+            dsdOutputMode = this[KEY_DSD_OUTPUT_MODE]?.let(::parseDsdOutputMode)
+                ?: DsdOutputMode.PCM_CONVERSION,
         )
     }
+
+    private fun parseDsdOutputMode(raw: String): DsdOutputMode? =
+        DsdOutputMode.entries.firstOrNull { it.name == raw }
 
     private fun parseAudioFormat(raw: String): AudioFormat? =
         AudioFormat.entries.firstOrNull { it.name == raw }
@@ -326,6 +337,7 @@ internal class DataStorePlaybackSettingsRepository(
         val KEY_DSP_DITHER = stringPreferencesKey("dsp_dither")
         val KEY_PER_DEVICE_PROFILES_ENABLED = booleanPreferencesKey("per_device_profiles_enabled")
         val KEY_PER_DEVICE_PROFILES = stringPreferencesKey("per_device_profiles_v1")
+        val KEY_DSD_OUTPUT_MODE = stringPreferencesKey("dsd_output_mode")
 
         fun encodePeqBands(bands: List<PeqBand>): String =
             bands.take(ParametricEqSettings.MAX_BANDS).joinToString(";") { band ->

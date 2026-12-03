@@ -15,6 +15,7 @@ import androidx.media3.extractor.ExtractorsFactory
 import androidx.media3.extractor.ogg.OggExtractor
 import androidx.media3.extractor.text.SubtitleParser
 import com.amplayer.navidrome.core.playback.PlaybackAudioSourceObservation
+import com.amplayer.navidrome.core.playback.PlaybackOutputRoutes
 import com.amplayer.navidrome.core.playback.cache.PlaybackStreamUri
 import com.amplayer.navidrome.core.playback.download.AudioRouteTarget
 import com.amplayer.navidrome.core.playback.download.UnifiedAudioDataSourceFactory
@@ -121,7 +122,10 @@ private class AudioExtractorsFactory(
 
     private fun withAudioExtractors(extractors: Array<Extractor>): Array<Extractor> = arrayOf(
         AiffExtractor(),
-        DsdExtractor(),
+        DsdExtractor(
+            dopGateProvider = PlaybackOutputRoutes::evaluateDopGate,
+            onDopInvalidatedMidStream = PlaybackOutputRoutes::notifyDopInvalidatedMidStream,
+        ),
         WavPackExtractor(),
         ApeExtractor(),
         *extractors.map { if (it is OggExtractor) OggOpusPaddingExtractor(it) else it }.toTypedArray(),

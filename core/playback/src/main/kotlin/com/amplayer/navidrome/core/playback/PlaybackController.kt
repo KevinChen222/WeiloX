@@ -6,6 +6,7 @@ import com.amplayer.navidrome.core.model.Album
 import com.amplayer.navidrome.core.model.Artist
 import com.amplayer.navidrome.core.model.AudioBufferProfile
 import com.amplayer.navidrome.core.model.AudioOutputBackendPreference
+import com.amplayer.navidrome.core.model.DsdOutputMode
 import com.amplayer.navidrome.core.model.DspSettings
 import com.amplayer.navidrome.core.model.PerDeviceAudioProfile
 import com.amplayer.navidrome.core.model.Playlist
@@ -184,4 +185,6 @@ interface PlaybackController {
     fun setPerDeviceProfilesEnabled(enabled: Boolean) = Unit
 
     fun updatePerDeviceProfile(profile: PerDeviceAudioProfile) = Unit
+
+    fun setDsdOutputMode(mode: DsdOutputMode) = Unit
 }

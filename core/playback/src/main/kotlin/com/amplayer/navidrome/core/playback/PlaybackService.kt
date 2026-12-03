@@ -77,7 +77,14 @@ class PlaybackService : MediaLibraryService() {
         super.onCreate()
         PlaybackOutputRoutes.initContext(applicationContext)
         val audioManager = applicationContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
-        mixerNegotiator = Android14MixerAttributeNegotiator(audioManager)
+        val negotiator = Android14MixerAttributeNegotiator(audioManager)
+        mixerNegotiator = negotiator
+        PlaybackOutputRoutes.registerDopRuntime(
+            mixerNegotiator = negotiator,
+            settingsProvider = { playbackEngine.currentPlaybackSettings },
+            playerVolumeProvider = { playbackEngine.currentPlayerVolume },
+            onDopInvalidatedMidStream = playbackEngine::onDopInvalidatedMidStream,
+        )
         val audioAnalytics = PlaybackAudioAnalytics()
         val decoderRetry = AudioDecoderRetryState()
         val primary = buildConfiguredExoPlayer(
@@ -142,6 +149,7 @@ class PlaybackService : MediaLibraryService() {
     }
 
     override fun onDestroy() {
+        PlaybackOutputRoutes.clearDopRuntime()
         playbackEngine.onOutputBackendConfigChanged = null
         playbackEngine.detachServicePlayer()
         mixerNegotiator?.clear()

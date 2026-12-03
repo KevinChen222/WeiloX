@@ -36,6 +36,9 @@ internal object AaudioOutputRoutingDecision {
         if (isPlaybackSpeedActive) return false
         return AaudioNativeBridge.toAaudioFormat(encoding) != null
     }
+
+    fun resolveRequestedDeviceId(explicitPreferredDeviceId: Int?): Int =
+        explicitPreferredDeviceId?.takeIf { it > 0 } ?: 0
 }
 
 @UnstableApi
@@ -122,7 +125,8 @@ internal class AaudioAudioOutputProvider(
 
     override fun getAudioOutput(config: AudioOutputProvider.OutputConfig): AudioOutput {
         val routing = routingStateProvider()
-        val targetDevice = lastPreferredDevice ?: routedDeviceProvider()
+        val explicitPreferredDevice = lastPreferredDevice
+        val targetDevice = explicitPreferredDevice ?: routedDeviceProvider()
         mixerNegotiator?.let { negotiator ->
             val negotiation = negotiator.negotiate(
                 device = targetDevice,
@@ -148,7 +152,9 @@ internal class AaudioAudioOutputProvider(
             val preferExclusive = routing.directBypass ||
                 routing.preference == AudioOutputBackendPreference.ANDROID14_BIT_PERFECT
             val lowLatency = routing.preference != AudioOutputBackendPreference.AUDIOTRACK_STANDARD
-            val deviceId = targetDevice?.id ?: 0
+            // Pass an explicit deviceId only when Media3 requested one; otherwise let AudioPolicyManager
+            // route USAGE_MEDIA to the active hardware device and retry deviceId=0 if rejected.
+            val deviceId = AaudioOutputRoutingDecision.resolveRequestedDeviceId(explicitPreferredDevice?.id)
             val sessionId = if (routing.directBypass) 0 else config.audioSessionId.coerceAtLeast(0)
             val capacityFrames = (config.bufferSize / frameBytes).coerceAtLeast(0)
 

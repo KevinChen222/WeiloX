@@ -5,6 +5,7 @@ import com.amplayer.navidrome.core.model.AudioBufferProfile
 import com.amplayer.navidrome.core.model.AudioDeviceCategory
 import com.amplayer.navidrome.core.model.AudioOutputBackendPreference
 import com.amplayer.navidrome.core.model.DitherMode
+import com.amplayer.navidrome.core.model.DsdOutputMode
 import com.amplayer.navidrome.core.model.DspSettings
 import com.amplayer.navidrome.core.model.LimiterSettings
 import com.amplayer.navidrome.core.model.ParametricEqSettings
@@ -119,6 +120,7 @@ class HifiDspUiReducerTest {
 
             vm.updateOutputBackendPreference(AudioOutputBackendPreference.ANDROID14_BIT_PERFECT)
             vm.updateBufferProfile(AudioBufferProfile.HIRES_RESILIENT)
+            vm.updateDsdOutputMode(DsdOutputMode.DOP_WHEN_VERIFIED_BIT_PERFECT)
             val customDsp = DspSettings(
                 parametricEq = ParametricEqSettings(
                     enabled = true,
@@ -144,6 +146,7 @@ class HifiDspUiReducerTest {
                 vm.playbackSettings.first {
                     it.outputBackendPreference == AudioOutputBackendPreference.ANDROID14_BIT_PERFECT &&
                         it.bufferProfile == AudioBufferProfile.HIRES_RESILIENT &&
+                        it.dsdOutputMode == DsdOutputMode.DOP_WHEN_VERIFIED_BIT_PERFECT &&
                         it.dspSettings == customDsp &&
                         it.perDeviceProfilesEnabled &&
                         it.perDeviceProfiles[AudioDeviceCategory.USB_DAC] == dacProfile
@@ -151,6 +154,7 @@ class HifiDspUiReducerTest {
             }
             assertEquals(AudioOutputBackendPreference.ANDROID14_BIT_PERFECT, converged.outputBackendPreference)
             assertEquals(AudioBufferProfile.HIRES_RESILIENT, converged.bufferProfile)
+            assertEquals(DsdOutputMode.DOP_WHEN_VERIFIED_BIT_PERFECT, converged.dsdOutputMode)
             assertEquals(customDsp, converged.dspSettings)
             assertEquals(dacProfile, converged.perDeviceProfiles[AudioDeviceCategory.USB_DAC])
         } finally {

@@ -714,6 +714,7 @@ private fun SettingsModalHost(
         activeRouteRuntime = activeServer?.let { routeRuntimeStates[it.id] },
         onUpdateOutputBackendPreference = uiSettingsViewModel::updateOutputBackendPreference,
         onUpdateBufferProfile = uiSettingsViewModel::updateBufferProfile,
+        onUpdateDsdOutputMode = uiSettingsViewModel::updateDsdOutputMode,
         onUpdateDspSettings = uiSettingsViewModel::updateDspSettings,
         onSetPerDeviceProfilesEnabled = uiSettingsViewModel::setPerDeviceProfilesEnabled,
         onUpdatePerDeviceProfile = uiSettingsViewModel::updatePerDeviceProfile,

@@ -3,6 +3,8 @@
     <string name="hifi_output_section_title">Hi-Fi Audio Output &amp; Buffer</string>
     <string name="hifi_output_backend_title">Output path</string>
     <string name="hifi_buffer_profile_title">Buffer profile</string>
+    <string name="hifi_dsd_output_mode_title">DSD output mode</string>
+    <string name="hifi_dsd_output_mode_hint">DoP activates only when Direct bypass is enabled and USB DAC passes Android 14+ Bit-Perfect verification; otherwise it safely falls back to DSD → PCM.</string>
     <string name="hifi_dsp_entry_title">Audiophile DSP &amp; PEQ Center</string>
     <string name="hifi_dsp_entry_subtitle">32-band PEQ, AutoEQ import, Crossfeed, Limiter &amp; Per-Device Profiles</string>
     <string name="hifi_dsp_sheet_title">Audiophile DSP Center</string>

@@ -12,6 +12,7 @@ import com.amplayer.navidrome.core.model.Album
 import com.amplayer.navidrome.core.model.Artist
 import com.amplayer.navidrome.core.model.AudioBufferProfile
 import com.amplayer.navidrome.core.model.AudioOutputBackendPreference
+import com.amplayer.navidrome.core.model.DsdOutputMode
 import com.amplayer.navidrome.core.model.DspSettings
 import com.amplayer.navidrome.core.model.PerDeviceAudioProfile
 import com.amplayer.navidrome.core.model.Playlist
@@ -248,6 +249,9 @@ internal class DefaultPlaybackController(
 
     override fun updatePerDeviceProfile(profile: PerDeviceAudioProfile) =
         playbackEngine.updatePerDeviceProfile(profile)
+
+    override fun setDsdOutputMode(mode: DsdOutputMode) =
+        playbackEngine.setDsdOutputMode(mode)
 
     private fun ensureConnectedForPlayback() {
         if (controllerFuture == null) {

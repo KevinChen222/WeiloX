@@ -4,6 +4,7 @@ import com.amplayer.navidrome.core.model.AudioBufferProfile
 import com.amplayer.navidrome.core.model.AudioDeviceCategory
 import com.amplayer.navidrome.core.model.AudioOutputBackendPreference
 import com.amplayer.navidrome.core.model.AudioStreamSpec
+import com.amplayer.navidrome.core.model.DsdOutputMode
 import com.amplayer.navidrome.core.model.DspSettings
 import com.amplayer.navidrome.core.model.PerDeviceAudioProfile
 import com.amplayer.navidrome.core.model.PlaybackQueueSnapshot
@@ -45,6 +46,7 @@ data class PlaybackUiState(
     val perDeviceProfilesEnabled: Boolean = false,
     val perDeviceProfiles: Map<AudioDeviceCategory, PerDeviceAudioProfile> = emptyMap(),
     val activeDeviceCategory: AudioDeviceCategory? = null,
+    val dsdOutputMode: DsdOutputMode = DsdOutputMode.PCM_CONVERSION,
 ) {
     val hasQueue: Boolean
         get() = queueSnapshot.items.isNotEmpty()

@@ -3,6 +3,7 @@ package com.amplayer.navidrome.core.playback
 import androidx.media3.common.C
 import androidx.media3.common.Format
 import androidx.media3.common.util.UnstableApi
+import com.amplayer.navidrome.core.model.DsdDeliveryMode
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -162,5 +163,28 @@ class AudioTelemetryTest {
         outgoing.onOpened(original = false, stream = false)
         assertNull(outgoing.isSourceOriginal)
         assertNull(outgoing.routedToStream)
+    }
+
+    @Test
+    fun dsdDeliveryObservationPropagatesPerPeriodIntoTelemetry() {
+        val dsdInput = PlaybackAudioInput(mimeType = "audio/raw", sampleRateHz = 176_400, channelCount = 2)
+        tracker.onInput(
+            key = first,
+            input = dsdInput,
+            upstreamDecoder = null,
+            reusedDecoder = null,
+            dsdDelivery = DsdDeliveryObservation(DsdDeliveryMode.DOP),
+        )
+        assertEquals(DsdDeliveryMode.DOP, tracker.snapshot(first)?.dsdDeliveryMode)
+        assertEquals(DsdDeliveryMode.NONE, tracker.snapshot(next, flac)?.dsdDeliveryMode)
+
+        tracker.onInput(
+            key = first,
+            input = dsdInput,
+            upstreamDecoder = null,
+            reusedDecoder = null,
+            dsdDelivery = DsdDeliveryObservation(DsdDeliveryMode.DSD_TO_PCM),
+        )
+        assertEquals(DsdDeliveryMode.DSD_TO_PCM, tracker.snapshot(first)?.dsdDeliveryMode)
     }
 }

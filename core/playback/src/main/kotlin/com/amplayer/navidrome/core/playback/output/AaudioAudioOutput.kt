@@ -215,7 +215,7 @@ internal class AaudioAudioOutput(
     ): Boolean {
         if (released) return false
         if (previousOutputConfig != nextOutputConfig) return false
-        val nextDeviceId = nextFormatConfig.preferredDevice?.id ?: currentDeviceId
+        val nextDeviceId = nextFormatConfig.preferredDevice?.id ?: 0
         return nextDeviceId == currentDeviceId && routingSnapshot == AaudioRoutingKey(
             preference = routingSnapshot.preference,
             directBypass = routingSnapshot.directBypass,

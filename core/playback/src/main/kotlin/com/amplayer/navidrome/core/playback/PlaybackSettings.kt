@@ -3,6 +3,7 @@ package com.amplayer.navidrome.core.playback
 import com.amplayer.navidrome.core.model.AudioBufferProfile
 import com.amplayer.navidrome.core.model.AudioDeviceCategory
 import com.amplayer.navidrome.core.model.AudioOutputBackendPreference
+import com.amplayer.navidrome.core.model.DsdOutputMode
 import com.amplayer.navidrome.core.model.DspSettings
 import com.amplayer.navidrome.core.model.PerDeviceAudioProfile
 import com.amplayer.navidrome.core.model.ReplayGainMode
@@ -44,6 +45,7 @@ data class PlaybackSettings(
     val dspSettings: DspSettings = DspSettings(),
     val perDeviceProfilesEnabled: Boolean = false,
     val perDeviceProfiles: Map<AudioDeviceCategory, PerDeviceAudioProfile> = emptyMap(),
+    val dsdOutputMode: DsdOutputMode = DsdOutputMode.PCM_CONVERSION,
 ) {
     init {
         require(replayGainPreAmpDb.isFinite() && replayGainPreAmpDb in MIN_PRE_AMP_DB..MAX_PRE_AMP_DB) {
@@ -130,6 +132,9 @@ interface PlaybackSettingsRepository {
 
     suspend fun updatePerDeviceProfile(profile: PerDeviceAudioProfile) =
         updateSettings { it.copy(perDeviceProfiles = it.perDeviceProfiles + (profile.category to profile)) }
+
+    suspend fun updateDsdOutputMode(mode: DsdOutputMode) =
+        updateSettings { it.copy(dsdOutputMode = mode) }
 
     suspend fun updateSettings(transform: (PlaybackSettings) -> PlaybackSettings)
 }

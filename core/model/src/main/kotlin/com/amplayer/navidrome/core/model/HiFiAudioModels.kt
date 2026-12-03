@@ -72,6 +72,23 @@ enum class MixerNegotiationStatus {
     FAILED_FALLBACK,
 }
 
+/**
+ * User preference for DSD playback output delivery.
+ */
+enum class DsdOutputMode(val displayName: String) {
+    PCM_CONVERSION("高质量 DSD → PCM"),
+    DOP_WHEN_VERIFIED_BIT_PERFECT("DoP（仅验证位精确直通时）"),
+}
+
+/**
+ * Observed DSD delivery path active for the current track.
+ */
+enum class DsdDeliveryMode {
+    NONE,
+    DSD_TO_PCM,
+    DOP,
+}
+
 /** Filter shapes supported by the software parametric equalizer. */
 enum class PeqFilterType {
     PEAK,

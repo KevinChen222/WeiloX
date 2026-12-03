@@ -1,6 +1,7 @@
 package com.amplayer.navidrome.core.playback.output
 
 import android.bluetooth.BluetoothCodecConfig
+import android.media.AudioDeviceInfo
 import android.media.AudioFormat
 import androidx.media3.common.C
 import com.amplayer.navidrome.core.model.AudioDeviceCategory
@@ -12,7 +13,10 @@ import com.amplayer.navidrome.core.model.PerDeviceAudioProfile
 import com.amplayer.navidrome.core.model.PeqBand
 import com.amplayer.navidrome.core.model.PeqFilterType
 import com.amplayer.navidrome.core.model.ReplayGainMode
+import com.amplayer.navidrome.core.playback.OutputDeviceDescriptor
+import com.amplayer.navidrome.core.playback.OutputDeviceSelector
 import com.amplayer.navidrome.core.playback.PlaybackSettings
+import com.amplayer.navidrome.core.playback.categorizeAudioDeviceType
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -215,5 +219,36 @@ class AaudioAndMixerRoutingTest {
         val speakerResolution = PerDeviceProfileCoordinator.resolveDeviceSwitch(settings, AudioDeviceCategory.SPEAKER)!!
         assertFalse(speakerResolution.updatedSettings.directBypass)
         assertNull(speakerResolution.safeVolumeMaxPercent)
+    }
+
+    @Test
+    fun outputDeviceSelectorPrefersMediaSpeakerOverEarpieceAndTelephony() {
+        assertEquals(AudioDeviceCategory.SPEAKER, categorizeAudioDeviceType(AudioDeviceInfo.TYPE_BUILTIN_SPEAKER))
+        assertEquals(AudioDeviceCategory.OTHER, categorizeAudioDeviceType(AudioDeviceInfo.TYPE_BUILTIN_EARPIECE))
+
+        // Earpiece and Telephony appear first in GET_DEVICES_OUTPUTS on phones; speaker must win.
+        val phoneOutputs = listOf(
+            OutputDeviceDescriptor(id = 1, type = AudioDeviceInfo.TYPE_BUILTIN_EARPIECE),
+            OutputDeviceDescriptor(id = 2, type = AudioDeviceInfo.TYPE_TELEPHONY),
+            OutputDeviceDescriptor(id = 3, type = AudioDeviceInfo.TYPE_REMOTE_SUBMIX),
+            OutputDeviceDescriptor(id = 4, type = AudioDeviceInfo.TYPE_BUILTIN_SPEAKER),
+            OutputDeviceDescriptor(id = 99, type = AudioDeviceInfo.TYPE_USB_DEVICE, isSink = false),
+        )
+        assertEquals(4, OutputDeviceSelector.selectBestMediaOutputId(phoneOutputs))
+
+        // Full priority order: USB_DAC > WIRED > BLUETOOTH A2DP > BT SCO > SPEAKER > other media > earpiece/telephony
+        val withBtAndWired = phoneOutputs + listOf(
+            OutputDeviceDescriptor(id = 5, type = AudioDeviceInfo.TYPE_BLUETOOTH_SCO),
+            OutputDeviceDescriptor(id = 6, type = AudioDeviceInfo.TYPE_BLUETOOTH_A2DP),
+        )
+        assertEquals(6, OutputDeviceSelector.selectBestMediaOutputId(withBtAndWired))
+
+        val withUsb = withBtAndWired + OutputDeviceDescriptor(id = 7, type = AudioDeviceInfo.TYPE_USB_DEVICE)
+        assertEquals(7, OutputDeviceSelector.selectBestMediaOutputId(withUsb))
+
+        // Unrequested Media3 preferred device maps to AAUDIO_UNSPECIFIED (0); explicit positive id passes through.
+        assertEquals(0, AaudioOutputRoutingDecision.resolveRequestedDeviceId(null))
+        assertEquals(0, AaudioOutputRoutingDecision.resolveRequestedDeviceId(0))
+        assertEquals(18, AaudioOutputRoutingDecision.resolveRequestedDeviceId(18))
     }
 }

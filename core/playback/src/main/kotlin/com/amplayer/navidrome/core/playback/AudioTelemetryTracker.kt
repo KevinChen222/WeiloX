@@ -1,6 +1,10 @@
 package com.amplayer.navidrome.core.playback
 
+import com.amplayer.navidrome.core.model.DsdDeliveryMode
+
 internal data class AudioPeriodKey<P : Any>(val queueItemId: String, val period: P)
+
+internal data class DsdDeliveryObservation(val mode: DsdDeliveryMode)
 
 internal data class ObservedAudioDecoder(val name: String, val mode: PlaybackAudioDecoderMode) {
     companion object {
@@ -26,6 +30,7 @@ internal class AudioTelemetryTracker<P : Any> {
         var output: PlaybackAudioOutput? = null
         var outputMode: PlaybackAudioDecoderMode? = null
         var decodedPcm: PlaybackAudioOutput? = null
+        var dsdDeliveryMode: DsdDeliveryMode = DsdDeliveryMode.NONE
 
         fun clearOutput() {
             output = null
@@ -45,6 +50,7 @@ internal class AudioTelemetryTracker<P : Any> {
         input: PlaybackAudioInput,
         upstreamDecoder: ApeDecoderObservation?,
         reusedDecoder: ObservedAudioDecoder?,
+        dsdDelivery: DsdDeliveryObservation? = null,
     ) = update(key) {
         if (this.input != null && (this.input != input || this.upstreamDecoder != upstreamDecoder ||
                 (decoder != null && reusedDecoder == null && !decoderInitializedSinceInput))
@@ -53,6 +59,9 @@ internal class AudioTelemetryTracker<P : Any> {
         }
         this.input = input
         this.upstreamDecoder = upstreamDecoder
+        if (dsdDelivery != null) {
+            this.dsdDeliveryMode = dsdDelivery.mode
+        }
         decoder = reusedDecoder ?: decoder.takeIf { decoderInitializedSinceInput }
         decoderInitializedSinceInput = false
     }
@@ -88,6 +97,7 @@ internal class AudioTelemetryTracker<P : Any> {
         key: AudioPeriodKey<P>,
         selectedInput: PlaybackAudioInput? = null,
         selectedApeDecoder: ApeDecoderObservation? = null,
+        selectedDsdDelivery: DsdDeliveryObservation? = null,
     ): PlaybackAudioTelemetry? {
         val observed = observations[key]
         val upstream = observed?.upstreamDecoder ?: selectedApeDecoder
@@ -97,8 +107,19 @@ internal class AudioTelemetryTracker<P : Any> {
         val output = observed?.output
         val mode = observed?.outputMode ?: decoder?.mode
         val decodedPcm = observed?.decodedPcm
+        val dsdMode = observed?.dsdDeliveryMode?.takeUnless { it == DsdDeliveryMode.NONE }
+            ?: selectedDsdDelivery?.mode
+            ?: DsdDeliveryMode.NONE
         if (input == null && decoder == null && output == null && decodedPcm == null) return null
-        return PlaybackAudioTelemetry(key.queueItemId, input, decoder?.name, mode, output, decodedPcm = decodedPcm)
+        return PlaybackAudioTelemetry(
+            queueItemId = key.queueItemId,
+            input = input,
+            decoderName = decoder?.name,
+            decoderMode = mode,
+            output = output,
+            decodedPcm = decodedPcm,
+            dsdDeliveryMode = dsdMode,
+        )
     }
 
     fun clear() = observations.clear()

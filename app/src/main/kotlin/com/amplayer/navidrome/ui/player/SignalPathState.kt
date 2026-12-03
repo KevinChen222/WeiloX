@@ -9,6 +9,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.amplayer.navidrome.R
 import com.amplayer.navidrome.core.model.AudioDeviceCategory
 import com.amplayer.navidrome.core.model.DitherMode
+import com.amplayer.navidrome.core.model.DsdDeliveryMode
 import com.amplayer.navidrome.core.model.MixerNegotiationStatus
 import com.amplayer.navidrome.core.model.OutputBackendKind
 import com.amplayer.navidrome.core.playback.PlaybackAudioOutput
@@ -111,6 +112,13 @@ internal fun signalPathOutputRows(
     }
     (device?.xRunCount ?: telemetry?.xRunCount)?.let { xruns ->
         add(R.string.signal_xrun_count row xruns.toString())
+    }
+    when (telemetry?.dsdDeliveryMode) {
+        DsdDeliveryMode.DSD_TO_PCM ->
+            add(R.string.signal_dsd_delivery.localized(R.string.signal_dsd_delivery_pcm))
+        DsdDeliveryMode.DOP ->
+            add(R.string.signal_dsd_delivery.localized(R.string.signal_dsd_delivery_dop))
+        DsdDeliveryMode.NONE, null -> Unit
     }
     if (output == null) {
         add(R.string.signal_write_format.localized(R.string.signal_unobserved))

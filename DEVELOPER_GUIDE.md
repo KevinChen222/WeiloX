@@ -9,7 +9,7 @@
 > - 若仓库根目录存在本地未入库的 `DEVELOPER_GUIDE.local.md`（受 `.gitignore` 忽略），本机开发与 AI 协作时请**一并读取并遵守**其中的本机交付、设备调试与子代理协作约定；切勿将本机路径、端口、密钥或私有工作流写回本公开文档。
 > - **文档保鲜与防截断纪律（硬性）**：**每次功能/架构/配置更新都必须同步更新本文档**；更新时必须顺手排查并**删去已过时、被替代或重复的旧条目**，用现行架构与结论替换历史过程，控制全文精炼紧凑（目标保持在 **300 行以内**），避免文档无限膨胀导致后续会话读取截断。
 
-1. **当前版本与自动递增**：当前版本 **`1.35`**（`versionCode = 36`，`app/build.gradle.kts`）。每次代码/功能/动效更新交付时，自动递增 `versionName` **`+0.01`**（固定两位小数 `X.YY`）并同步 `versionCode` **`+1`**，且必须同步更新并精简本文档。
+1. **当前版本与自动递增**：当前版本 **`1.36`**（`versionCode = 37`，`app/build.gradle.kts`）。每次代码/功能/动效更新交付时，自动递增 `versionName` **`+0.01`**（固定两位小数 `X.YY`）并同步 `versionCode` **`+1`**，且必须同步更新并精简本文档。
 2. **标准构建与发布顺序**：
    - ① 本地运行全模块/相关模块 JVM 单测，编译 `arm64-v8a` Debug + Release APK（含 `:app:lintVitalRelease`）；本地存在未入库的 `keystore.properties`（或对应 `SIGNING_KEYSTORE_*` 环境变量）时，`:app:assembleRelease` 自动使用正式发布 Keystore（v2+v3）签名，与 GitHub Release 保持同签；未配置时回退 `debug` 签名，CI 侧由仓库 `SIGNING_KEYSTORE_*` Secrets 重签；
    - ② 同步更新 `DEVELOPER_GUIDE.md`（删除过期旧述，已实现功能直接融入主体架构章节），提交时在 commit 信息中简要说明本次更新内容，并推送至 `origin/main`（https://github.com/KevinChen222/WeiloX）；
@@ -62,7 +62,7 @@ flowchart TD
     LS[":core:local-scanner (0-Compose Multi-Folder Scan, 4-Way Parse, CUE/M3U)"]
     LYR[":core:lyrics (0-Compose Parsers, @IntoSet Providers, Room Cache)"]
     PB[":core:playback (0-Compose Media3 Service, Cache, Offline, Scrobble, DSP)"]
-    DB[":core:database (Room v9 SSOT, Paging 3, FTS4, Local Playlists)"]
+    DB[":core:database (Room v10 SSOT, Paging 3, FTS4, Local Playlists)"]
     SUB[":core:subsonic (OpenSubsonic REST, Auth, TOFU TLS, 4-Slot Budget)"]
     MC[":core:media-container (Pure JVM ISO BMFF & WAV Artwork Reader, 0 Android Deps)"]
     MDL[":core:model (Pure JVM Domain Models, 0 Android Deps)"]
@@ -115,7 +115,7 @@ flowchart TD
 ## 3. 逐模块精准源码地图
 
 ### 3.1 `:core:model` & `:core:media-container`（纯 JVM，0 Android）
-- **`:core:model`（`com.amplayer.navidrome.core.model`）**：`ServerConfig.kt`、`MusicModels.kt`（`Song`/`Album` 含版权/厂牌/目录号/发行版/MBID/DR、`LocalFolderNodeSummary`、`LocalDirectoryListing`、`LibraryTechFilter`、`LocalTechFacets`）、`AlbumSortOrder.kt`、`AudioQuality.kt`（含 `.dsf`/`.dff`/`.wv`/`.ape`）、`HiFiAudioModels.kt`（输出后端/缓冲档位/外设分类/32 段 PEQ/AutoEQ/Crossfeed/Limiter/TPDF Dither/外设独立配置）、`CachePolicy.kt`、`PlaybackModels.kt`、`LyricsModels.kt`。
+- **`:core:model`（`com.amplayer.navidrome.core.model`）**：`ServerConfig.kt`、`MusicModels.kt`（`Song`/`Album` 含版权/厂牌/目录号/发行版/MBID/DR、`LocalFolderNodeSummary`、`LocalDirectoryListing`、`LibraryTechFilter`、`LocalTechFacets`）、`AlbumSortOrder.kt`、`AudioQuality.kt`（含 `.dsf`/`.dff`/`.wv`/`.ape`）、`HiFiAudioModels.kt`（输出后端/缓冲档位/外设分类/`DsdOutputMode`/`DsdDeliveryMode`/32 段 PEQ/AutoEQ/Crossfeed/Limiter/TPDF Dither/外设独立配置）、`CachePolicy.kt`、`PlaybackModels.kt`、`LyricsModels.kt`。
 - **`:core:media-container`（`com.amplayer.navidrome.core.mediacontainer`）**：`IsoContainerWalker.kt`、`IsoBox.kt`、`WavEmbeddedArtworkReader.kt`、`FlacCuesheetReader.kt`（`STREAMINFO`/`VORBIS_COMMENT`/`CUESHEET`/`PICTURE`）与 `DsdAudioHeaderReader.kt`（`.dsf`/`.dff` 头部与内嵌 ID3 偏移）。
 
 ### 3.2 `:core:subsonic`（`com.amplayer.navidrome.core.subsonic`）
@@ -128,8 +128,8 @@ flowchart TD
 
 ### 3.4 `:core:playback`（`com.amplayer.navidrome.core.playback`，0 Compose）
 - **服务与时钟**：`PlaybackService.kt`（前景 `MediaLibraryService`，主副播放器独立 DSP）、`PlaybackEngine.kt`（会话与队列代次 session/queue-generation 校验，防止过期异步恢复覆盖当前队列与播放态）、`PlaybackPositionInterpolator.kt`（单调锁相插值时钟，250ms 轮询实现零回跳 60/120Hz 歌词消费）、`DefaultPlaybackController.kt`、`PlaybackUiState.kt`（含按 period 透传的 `audioTelemetry`）、`PlaybackSettings.kt` & `DataStorePlaybackSettingsRepository.kt`。
-- **流媒体/离线/无损解码**：`stream/SubsonicMediaSourceFactory.kt`（`.cue` 切片 + 纯 Kotlin `DsdExtractor` 查表 Blackman-sinc FIR 低通 + `WavPackExtractor` / `ApeExtractor` + 增编 `wavpack`/`ape` 的 LGPL-2.1 FFmpeg 8.1.2）、`buffer/AmLoadControlFactory.kt`（`STANDARD` 12 MB / `HIRES_RESILIENT` 32 MB）、`network/NetworkStreamPolicy.kt`、`NasResilientLoadErrorPolicy.kt`、`download/`、`UnifiedAudioDataSourceFactory`。
-- **AAudio / DSP / 队列 / 同步**：`cpp/aaudio/weilox_aaudio_jni.cpp` + `scripts/build-aaudio-android.sh`（16KB 对齐 `libweilox_aaudio.so`，支持 SPSC 环形缓冲、`MMAP EXCLUSIVE`/`SHARED` 与 XRun 观测）、`output/`（`AaudioAudioOutputProvider` 无缝回退 `AudioTrack`、`Android14MixerAttributeNegotiator` `Bit-Perfect` 协商、`BluetoothCodecObserver`、`PerDeviceProfileCoordinator` 安全音量限幅）、`dsp/`（`DspProcessorChain` 含 ReplayGain + 32 段 PEQ + Crossfeed/Balance/Mono + Limiter + TPDF Dither、`Direct` 100% 旁路）、`queue/DualTierQueueManager.kt`、`crossfade/CrossfadeEngine.kt`、`sync/`、`auto/*`、`media/probe/*`。
+- **流媒体/离线/无损解码**：`stream/SubsonicMediaSourceFactory.kt`（`.cue` 切片 + 纯 Kotlin `DsdExtractor` 查表 Blackman-sinc FIR 低通与 fail-closed `DopEncapsulator`/`DopSafetyGate`〔DSF/DFF 24/32-bit DoP v1.1，仅在 Direct + 1.0x/满音量 + USB DAC Android 14+ `BIT_PERFECT_ACTIVE` 放行，否则回退 `DSD_TO_PCM`〕+ `WavPackExtractor` / `ApeExtractor` + 增编 `wavpack`/`ape` 的 LGPL-2.1 FFmpeg 8.1.2）、`buffer/AmLoadControlFactory.kt`（`STANDARD` 12 MB / `HIRES_RESILIENT` 32 MB）、`network/NetworkStreamPolicy.kt`、`NasResilientLoadErrorPolicy.kt`、`download/`、`UnifiedAudioDataSourceFactory`。
+- **AAudio / DSP / 队列 / 同步**：`cpp/aaudio/weilox_aaudio_jni.cpp` + `scripts/build-aaudio-android.sh`（16KB 对齐 `libweilox_aaudio.so`，支持 SPSC 环形缓冲、`MMAP EXCLUSIVE`/`SHARED`、XRun 观测与 `AAudio_convertResultToText` 错误诊断）、`output/`（`AaudioAudioOutputProvider` 含 `deviceId=0` 与 `AudioTrack` 回退、`PlaybackOutputRoutes` 含 `AudioTrack` 并发释放 `runCatching` 保护与 API 33+ `SPEAKER` 优先选路、`Android14MixerAttributeNegotiator`、`BluetoothCodecObserver`、`PerDeviceProfileCoordinator`；另见 [docs/stage5-usb-dac/README.md](docs/stage5-usb-dac/README.md) USB 独占后端评估入口）、`dsp/`（`DspProcessorChain` 含 ReplayGain + 32 段 PEQ + Crossfeed/Balance/Mono + Limiter + TPDF Dither、`Direct` 100% 旁路）、`queue/DualTierQueueManager.kt`、`crossfade/CrossfadeEngine.kt`、`sync/`、`auto/*`、`media/probe/*`。
 
 ### 3.5 `:core:lyrics`（`com.amplayer.navidrome.core.lyrics`，0 Compose）
 - `parser/`（`LrcParser`、逐字 `EnhancedLrcParser` / `YrcParser` / `QrcParser` / `TtmlParser`、`LyricsParserRegistry`、`LyricsInterludeInjector`）。
@@ -170,8 +170,8 @@ flowchart TD
 - **领域 ViewModel 与数据**：`ServerSessionViewModel.kt` & `ServerSessionCoordinator.kt`、`LibraryBrowseViewModel.kt` + `LibraryPlayIntentCoordinator.kt`（播放意图代次防竞态）+ `DetailRouteStarOverlay.kt`（详情页收藏乐观叠加隔离）& `AlbumCacheCompleteness.kt`（`RouteDetailStateCache` + Room Paging 3 + `AlbumQuickPlayMode` 四模式与残缺缓存提示 + `MiniPlayerSnapshot` 透传 `coverAlbum`）、`UiSettingsViewModel.kt`（主题/字体/头像/自定义歌单与艺人封面/缓存/播放设置）、`downloads/DownloadsViewModel.kt`、`lyrics/LyricsViewModel.kt`、`playlists/PlaylistEditor*.kt`、`settings/BackupViewModel.kt`（分阶段恢复错误呈现）、`data/AppUiPreferences.kt`（静默忽略遗留 `bottom_bar_blur_radius_dp`/`glass_tier` 键）、`data/CustomFontManager.kt`、`data/CustomAvatarManager.kt`、`data/CustomArtworkManager.kt`（复用 32 MB 限流/`ImageDecoder` 裁切/`ATOMIC_MOVE`+`fsync` 原子落盘至 `filesDir/custom_playlist_covers/` 与 `custom_artist_images/`，按 `(serverId, id)` 严格隔离）。
 - **核心页面**：
   - `ListenNowScreen.kt`、`LibraryScreen.kt` & `LibraryAlbumBrowseSection.kt`（本地技术规格筛选条 `LocalTechFilterBar`）、`ui/local/LocalFolderBrowserScreen.kt`（纯 Room 多层级目录直览、面包屑、定位当前播放、排序切换与递归目录播放）、`SearchScreen.kt`。
-  - `DetailCornerGlassControls.kt`、`AlbumDetailScreen.kt`（发烧元信息/DR 徽标与点击封面弹出 `NativeArtworkViewerOverlay` 无压缩原生高清封面查看器）、`ArtistDetailScreen.kt`、`PlaylistDetailScreen.kt`、`ServerManagementSheet.kt`、`SettingsCenterSheet.kt` & `ui/settings/`（含 Hi-Fi 输出后端/缓冲设置与 `HifiDspSheet`）、`ui/downloads/`、`ui/local/`、`AppleMusicContextMenus.kt`、`ui/common/AmTrackMoreButton.kt`。
-- **播放页 (`ui/player/`)**：`PlayerSheetScaffold.kt`、`NowPlayingFullScreen.kt`（点击封面支持 `NativeArtworkViewerOverlay` 原生高清查看）、`NowPlayingDetailPanelHost.kt` & `NowPlayingGoToSheet.kt`、`NowPlayingControlsView.kt` & `AudioQualityDialog.kt`（5 段 Signal Path 真实展示 AAudio/AudioTrack 后端、缓冲帧/XRun、Android 14+ 混音协商、蓝牙真实编码与完整 DSP 链）、`NowPlayingCompactHeader.kt`、`NowPlayingQueueView.kt` + `NowPlayingQueueSwipe.kt`、`PlayerMediaInfo*.kt` & `PlayerSourceProbeViewModel.kt`、`PlayerExtrasSheet.kt` & `HifiDspSheet.kt`（32 段 PEQ、AutoEQ 解析应用、声学/保护开关与按外设独立配置）。
+  - `DetailCornerGlassControls.kt`、`AlbumDetailScreen.kt`（发烧元信息/DR 徽标与点击封面弹出 `NativeArtworkViewerOverlay` 无压缩原生高清封面查看器）、`ArtistDetailScreen.kt`、`PlaylistDetailScreen.kt`、`ServerManagementSheet.kt`、`SettingsCenterSheet.kt` & `ui/settings/`（含 Hi-Fi 输出后端/缓冲/`DsdOutputMode` 设置与 `HifiDspSheet`）、`ui/downloads/`、`ui/local/`、`AppleMusicContextMenus.kt`、`ui/common/AmTrackMoreButton.kt`。
+- **播放页 (`ui/player/`)**：`PlayerSheetScaffold.kt`、`NowPlayingFullScreen.kt`（点击封面支持 `NativeArtworkViewerOverlay` 原生高清查看）、`NowPlayingDetailPanelHost.kt` & `NowPlayingGoToSheet.kt`、`NowPlayingControlsView.kt` & `AudioQualityDialog.kt`（5 段 Signal Path 真实展示 AAudio/AudioTrack 后端、缓冲帧/XRun、Android 14+ 混音协商、`DSD → PCM`/`DoP` 交付态、蓝牙真实编码与完整 DSP 链）、`NowPlayingCompactHeader.kt`、`NowPlayingQueueView.kt` + `NowPlayingQueueSwipe.kt`、`PlayerMediaInfo*.kt` & `PlayerSourceProbeViewModel.kt`、`PlayerExtrasSheet.kt` & `HifiDspSheet.kt`（32 段 PEQ、AutoEQ 解析应用、声学/保护开关与按外设独立配置）。
 - **生态与隔离**：`widget/AmGlanceWidget.kt`、`shortcuts/AmAppShortcuts.kt`、`backup/BackupManager.kt` & `BackupTransfer.kt`（`ValidatedBackupRestorePlan` 恢复前全量预校验、稳定枚举编解码、`BackupRestoreException` 分阶段恢复错误上报，v3 备份保存多线路与 Direct 设置，支持旧格式导入和显式 v2 降级导出）、`app/src/debug/.../debug/`（`DebugPerfHudOverlay`、`MotionLab*` 含第 7 场景 `ComponentConsistencyLabScene`）与 `app/src/release/.../debug/` 空桩、`app/src/main/baseline-prof.txt`。
 
 ### 3.13 `:benchmark`
@@ -182,7 +182,7 @@ flowchart TD
 ## 4. 五条核心端到端数据流
 
 1. **认证、TOFU、多备用容灾与统一 4 并发预算**：`OnboardingServerScreen` / `AddServerScreen` → `SubsonicUrlNormalizer` 保留子路径 → `TofuTlsManager` 主备全链路指纹钉扎 → `getOpenSubsonicExtensions` 探活 → 动态盐/API Key + AES-GCM 持久化 → `ServerEndpointResolver` 按序主备容灾；全链路 REST/封面/流/下载/歌词经 `SubsonicRequestBudget` 跨主备线路共享按服 **4 并发**与 `HttpRetryAfter` 退避。
-2. **Room v9 SSOT + 歌曲缓存/其他缓存 + 分层惰性 TTL**：UI 仅观察 Room `Flow`/`PagingData`；歌曲缓存与「其他缓存（远程封面 SWR 304/200 条件校验 + 目录/主页/详情/远程歌词/音轨探测分层惰性 TTL + 较快/标准/省流三档刷新预设）」分离治理，严格“超期且再点开才拉取”，清理或限容时 100% 保护永久离线下载、设备歌单、本地曲库与歌词手调偏移；搜索先查 FTS4 再合并 `search3`；封面按 `(serverId, albumId)` 及归一化标签复用，四档解码（`240/400/640/64`）。
+2. **Room v10 SSOT + 歌曲缓存/其他缓存 + 分层惰性 TTL**：UI 仅观察 Room `Flow`/`PagingData`；歌曲缓存与「其他缓存（远程封面 SWR 304/200 条件校验 + 目录/主页/详情/远程歌词/音轨探测分层惰性 TTL + 较快/标准/省流三档刷新预设）」分离治理，严格“超期且再点开才拉取”，清理或限容时 100% 保护永久离线下载、设备歌单、本地曲库与歌词手调偏移；搜索先查 FTS4 再合并 `search3`；封面按 `(serverId, albumId)` 及归一化标签复用，四档解码（`240/400/640/64`）。
 3. **Media3 三级音频路由、离线 206 校验与按需探测**：
 ```mermaid
 flowchart LR

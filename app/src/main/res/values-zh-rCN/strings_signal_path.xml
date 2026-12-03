@@ -110,4 +110,7 @@
     <string name="signal_mixer_default">系统混音</string>
     <string name="signal_mixer_unsupported">不支持此设备</string>
     <string name="signal_mixer_detail">混音器详情</string>
+    <string name="signal_dsd_delivery">DSD 输出方式</string>
+    <string name="signal_dsd_delivery_pcm">DSD → PCM</string>
+    <string name="signal_dsd_delivery_dop">DoP (DSD over PCM)</string>
 </resources>

@@ -17,6 +17,7 @@ import com.amplayer.navidrome.core.model.AudioBufferProfile
 import com.amplayer.navidrome.core.model.AudioFormat
 import com.amplayer.navidrome.core.model.AudioOutputBackendPreference
 import com.amplayer.navidrome.core.model.DitherMode
+import com.amplayer.navidrome.core.model.DsdOutputMode
 import com.amplayer.navidrome.core.model.ReplayGainMode
 import com.amplayer.navidrome.core.model.TranscodeProfile
 import com.amplayer.navidrome.core.playback.PlaybackSettings
@@ -61,6 +62,7 @@ internal fun HifiOutputSection(
     settings: PlaybackSettings,
     onOutputBackend: (AudioOutputBackendPreference) -> Unit,
     onBufferProfile: (AudioBufferProfile) -> Unit,
+    onDsdOutputMode: (DsdOutputMode) -> Unit = {},
 ) {
     AudioSection(stringResource(R.string.hifi_output_section_title)) {
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -90,6 +92,26 @@ internal fun HifiOutputSection(
                 label = { it.displayName },
                 onSelect = onBufferProfile,
                 tag = { "settings_buffer_profile_${it.name}" },
+            )
+        }
+        AmHairlineDivider()
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(
+                text = stringResource(R.string.hifi_dsd_output_mode_title),
+                style = AmTheme.typography.body,
+                color = AmTheme.colors.labelPrimary,
+            )
+            SettingsChoices(
+                options = DsdOutputMode.entries,
+                current = settings.dsdOutputMode,
+                label = { it.displayName },
+                onSelect = onDsdOutputMode,
+                tag = { "settings_dsd_output_mode_${it.name}" },
+            )
+            Text(
+                text = stringResource(R.string.hifi_dsd_output_mode_hint),
+                style = AmTheme.typography.caption1,
+                color = AmTheme.colors.labelSecondary,
             )
         }
     }

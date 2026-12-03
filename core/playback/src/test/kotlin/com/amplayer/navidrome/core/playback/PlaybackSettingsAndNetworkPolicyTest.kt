@@ -6,6 +6,7 @@ import com.amplayer.navidrome.core.model.AudioDeviceCategory
 import com.amplayer.navidrome.core.model.AudioFormat
 import com.amplayer.navidrome.core.model.AudioOutputBackendPreference
 import com.amplayer.navidrome.core.model.DitherMode
+import com.amplayer.navidrome.core.model.DsdOutputMode
 import com.amplayer.navidrome.core.model.DspSettings
 import com.amplayer.navidrome.core.model.LimiterSettings
 import com.amplayer.navidrome.core.model.ParametricEqSettings
@@ -49,6 +50,7 @@ class PlaybackSettingsAndNetworkPolicyTest {
         assertEquals(0, defaults.crossfadeDurationSec)
         assertEquals(1024, defaults.cacheSizeLimitMb)
         assertFalse(defaults.directBypass)
+        assertEquals(DsdOutputMode.PCM_CONVERSION, defaults.dsdOutputMode)
 
         repository.updateWifiProfile(TranscodeProfile(AudioFormat.FLAC, 0))
         repository.updateCellularProfile(TranscodeProfile.DataSaver)
@@ -117,6 +119,7 @@ class PlaybackSettingsAndNetworkPolicyTest {
             safeVolumeRestorePercent = 50,
         )
         repository.updateOutputBackendPreference(AudioOutputBackendPreference.ANDROID14_BIT_PERFECT)
+        repository.updateDsdOutputMode(DsdOutputMode.DOP_WHEN_VERIFIED_BIT_PERFECT)
         repository.updateBufferProfile(AudioBufferProfile.HIRES_RESILIENT)
         repository.updateDspSettings(customDsp)
         repository.updatePerDeviceProfilesEnabled(true)
@@ -124,6 +127,7 @@ class PlaybackSettingsAndNetworkPolicyTest {
 
         val hifi = repository.settings.first()
         assertEquals(AudioOutputBackendPreference.ANDROID14_BIT_PERFECT, hifi.outputBackendPreference)
+        assertEquals(DsdOutputMode.DOP_WHEN_VERIFIED_BIT_PERFECT, hifi.dsdOutputMode)
         assertEquals(AudioBufferProfile.HIRES_RESILIENT, hifi.bufferProfile)
         assertEquals(customDsp, hifi.dspSettings)
         assertTrue(hifi.perDeviceProfilesEnabled)

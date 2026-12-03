@@ -4,6 +4,7 @@ import android.media.AudioDeviceInfo
 import com.amplayer.navidrome.R
 import com.amplayer.navidrome.core.model.AudioDeviceCategory
 import com.amplayer.navidrome.core.model.DitherMode
+import com.amplayer.navidrome.core.model.DsdDeliveryMode
 import com.amplayer.navidrome.core.model.DspSettings
 import com.amplayer.navidrome.core.model.LimiterSettings
 import com.amplayer.navidrome.core.model.MixerNegotiationStatus
@@ -158,5 +159,47 @@ class SignalPathRowsTest {
         assertFalse(R.string.signal_peq in directRows)
         assertFalse(R.string.signal_crossfeed in directRows)
         assertFalse(R.string.signal_limiter in directRows)
+    }
+
+    @Test
+    fun dsdDeliveryModePcmConversionAppearsInOutputRowsWhenPlayingDsd() {
+        val output = PlaybackAudioOutput(176_400, 2, PlaybackPcmEncoding.PCM_24_BIT)
+        val changes = PlaybackPcmChanges.between(output, output)
+        val telemetry = PlaybackAudioTelemetry(
+            queueItemId = "dsd-pcm",
+            dsdDeliveryMode = DsdDeliveryMode.DSD_TO_PCM,
+        )
+        val rows = signalPathOutputRows(output, changes, device = null, telemetry = telemetry).toMap()
+        assertEquals(R.string.signal_dsd_delivery_pcm, rows[R.string.signal_dsd_delivery]?.resource)
+
+        val nonDsdRows = signalPathOutputRows(
+            output,
+            changes,
+            device = null,
+            telemetry = telemetry.copy(dsdDeliveryMode = DsdDeliveryMode.NONE),
+        ).toMap()
+        assertFalse(R.string.signal_dsd_delivery in nonDsdRows)
+    }
+
+    @Test
+    fun dsdDeliveryModeDopAppearsInOutputRowsWhenVerifiedBitPerfect() {
+        val device = PlaybackOutputDevice(
+            type = AudioDeviceInfo.TYPE_USB_DEVICE,
+            productName = "Chord Mojo 2",
+            category = AudioDeviceCategory.USB_DAC,
+            mixerStatus = MixerNegotiationStatus.BIT_PERFECT_ACTIVE,
+            backendKind = OutputBackendKind.AAUDIO_MMAP_EXCLUSIVE,
+        )
+        val output = PlaybackAudioOutput(176_400, 2, PlaybackPcmEncoding.PCM_24_BIT)
+        val changes = PlaybackPcmChanges.between(output, output)
+        val telemetry = PlaybackAudioTelemetry(
+            queueItemId = "dsd-dop",
+            backendKind = OutputBackendKind.AAUDIO_MMAP_EXCLUSIVE,
+            mixerStatus = MixerNegotiationStatus.BIT_PERFECT_ACTIVE,
+            dsdDeliveryMode = DsdDeliveryMode.DOP,
+        )
+        val rows = signalPathOutputRows(output, changes, device = device, telemetry = telemetry).toMap()
+        assertEquals(R.string.signal_dsd_delivery_dop, rows[R.string.signal_dsd_delivery]?.resource)
+        assertEquals(R.string.signal_backend_aaudio_mmap_exclusive, rows[R.string.signal_output_backend]?.resource)
     }
 }

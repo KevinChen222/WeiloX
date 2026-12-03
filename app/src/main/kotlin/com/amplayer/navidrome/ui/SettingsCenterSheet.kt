@@ -55,6 +55,7 @@ import com.amplayer.navidrome.core.lyrics.data.LyricsPreferences
 import com.amplayer.navidrome.core.model.AudioBufferProfile
 import com.amplayer.navidrome.core.model.AudioOutputBackendPreference
 import com.amplayer.navidrome.core.model.CacheRefreshPreset
+import com.amplayer.navidrome.core.model.DsdOutputMode
 import com.amplayer.navidrome.core.model.DspSettings
 import com.amplayer.navidrome.core.model.PerDeviceAudioProfile
 import com.amplayer.navidrome.core.model.ReplayGainMode
@@ -150,6 +151,7 @@ fun SettingsCenterScreen(
     onDirectBypass: (Boolean) -> Unit = {},
     onUpdateOutputBackendPreference: (AudioOutputBackendPreference) -> Unit = {},
     onUpdateBufferProfile: (AudioBufferProfile) -> Unit = {},
+    onUpdateDsdOutputMode: (DsdOutputMode) -> Unit = {},
     onUpdateDspSettings: (DspSettings) -> Unit = {},
     onSetPerDeviceProfilesEnabled: (Boolean) -> Unit = {},
     onUpdatePerDeviceProfile: (PerDeviceAudioProfile) -> Unit = {},
@@ -295,6 +297,7 @@ fun SettingsCenterScreen(
                     settings = playbackSettings,
                     onOutputBackend = onUpdateOutputBackendPreference,
                     onBufferProfile = onUpdateBufferProfile,
+                    onDsdOutputMode = onUpdateDsdOutputMode,
                 )
             }
             item(key = "settings_audio_engine") {

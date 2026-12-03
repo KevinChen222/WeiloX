@@ -1,5 +1,6 @@
 package com.amplayer.navidrome.core.playback
 
+import com.amplayer.navidrome.core.model.DsdDeliveryMode
 import com.amplayer.navidrome.core.model.MixerNegotiationStatus
 import com.amplayer.navidrome.core.model.OutputBackendKind
 
@@ -22,6 +23,7 @@ data class PlaybackAudioTelemetry(
     val bufferCapacityFrames: Int? = null,
     val xRunCount: Int? = null,
     val bluetoothCodecLabel: String? = null,
+    val dsdDeliveryMode: DsdDeliveryMode = DsdDeliveryMode.NONE,
 )
 
 enum class PlaybackAudioSourceKind { LOCAL_FILE, OFFLINE_DOWNLOAD, STREAM_OR_CACHE }

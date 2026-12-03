@@ -4,6 +4,7 @@ import android.util.Log
 import com.amplayer.navidrome.core.database.StarTargetType
 import com.amplayer.navidrome.core.model.AudioBufferProfile
 import com.amplayer.navidrome.core.model.AudioOutputBackendPreference
+import com.amplayer.navidrome.core.model.DsdOutputMode
 import com.amplayer.navidrome.core.model.DspSettings
 import com.amplayer.navidrome.core.model.PerDeviceAudioProfile
 import com.amplayer.navidrome.core.model.ServerId
@@ -61,6 +62,7 @@ internal class PlaybackIoCoordinator(
         data class UpdateDspSettings(val dspSettings: DspSettings) : SettingsCommand
         data class UpdatePerDeviceProfilesEnabled(val enabled: Boolean) : SettingsCommand
         data class UpdatePerDeviceProfile(val profile: PerDeviceAudioProfile) : SettingsCommand
+        data class UpdateDsdOutputMode(val mode: DsdOutputMode) : SettingsCommand
         data class ApplyTransform(val label: String, val transform: (PlaybackSettings) -> PlaybackSettings) : SettingsCommand
     }
 
@@ -107,6 +109,7 @@ internal class PlaybackIoCoordinator(
                 is SettingsCommand.UpdateDspSettings -> "updateDspSettings"
                 is SettingsCommand.UpdatePerDeviceProfilesEnabled -> "updatePerDeviceProfilesEnabled(${cmd.enabled})"
                 is SettingsCommand.UpdatePerDeviceProfile -> "updatePerDeviceProfile(${cmd.profile.category})"
+                is SettingsCommand.UpdateDsdOutputMode -> "updateDsdOutputMode(${cmd.mode})"
                 is SettingsCommand.ApplyTransform -> cmd.label
             }
         },
@@ -126,6 +129,7 @@ internal class PlaybackIoCoordinator(
                 is SettingsCommand.UpdatePerDeviceProfilesEnabled ->
                     settingsRepository.updatePerDeviceProfilesEnabled(cmd.enabled)
                 is SettingsCommand.UpdatePerDeviceProfile -> settingsRepository.updatePerDeviceProfile(cmd.profile)
+                is SettingsCommand.UpdateDsdOutputMode -> settingsRepository.updateDsdOutputMode(cmd.mode)
                 is SettingsCommand.ApplyTransform -> settingsRepository.updateSettings(cmd.transform)
             }
         },
@@ -223,6 +227,10 @@ internal class PlaybackIoCoordinator(
 
     fun updatePerDeviceProfile(profile: PerDeviceAudioProfile) {
         settingsLane.enqueue(SettingsCommand.UpdatePerDeviceProfile(profile))
+    }
+
+    fun setDsdOutputMode(mode: DsdOutputMode) {
+        settingsLane.enqueue(SettingsCommand.UpdateDsdOutputMode(mode))
     }
 
     fun applySettingsTransform(label: String, transform: (PlaybackSettings) -> PlaybackSettings) {

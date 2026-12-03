@@ -58,7 +58,13 @@ internal class PlaybackAudioAnalytics : DefaultAnalyticsCollector(Clock.DEFAULT)
                 val reusedDecoder = decoderReuseEvaluation
                     ?.takeIf { it.result != DecoderReuseEvaluation.REUSE_RESULT_NO }
                     ?.let { observedDecoder(it.decoderName) }
-                tracker.onInput(key, format.toAudioInput(), format.customData as? ApeDecoderObservation, reusedDecoder)
+                tracker.onInput(
+                    key = key,
+                    input = format.toAudioInput(),
+                    upstreamDecoder = format.customData as? ApeDecoderObservation,
+                    reusedDecoder = reusedDecoder,
+                    dsdDelivery = format.customData as? DsdDeliveryObservation,
+                )
             }
 
             override fun onAudioDecoderInitialized(
@@ -132,7 +138,12 @@ internal class PlaybackAudioAnalytics : DefaultAnalyticsCollector(Clock.DEFAULT)
             if (group.type != C.TRACK_TYPE_AUDIO) null
             else (0 until group.length).firstOrNull(group::isTrackSelected)?.let(group::getTrackFormat)
         } ?: return null
-        val telemetry = tracker.snapshot(key, selected.toAudioInput(), selected.customData as? ApeDecoderObservation)
+        val telemetry = tracker.snapshot(
+            key = key,
+            selectedInput = selected.toAudioInput(),
+            selectedApeDecoder = selected.customData as? ApeDecoderObservation,
+            selectedDsdDelivery = selected.customData as? DsdDeliveryObservation,
+        )
             ?: return null
         val mode = telemetry.decoderMode ?: PlaybackAudioDecoderMode.PCM.takeIf {
             telemetry.output?.pcmEncoding != null && telemetry.input?.mimeType == MimeTypes.AUDIO_RAW

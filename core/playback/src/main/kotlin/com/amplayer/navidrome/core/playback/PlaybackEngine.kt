@@ -22,6 +22,8 @@ import com.amplayer.navidrome.core.model.AudioFormat
 import com.amplayer.navidrome.core.model.AudioOutputBackendPreference
 import com.amplayer.navidrome.core.model.AudioQualityBadge
 import com.amplayer.navidrome.core.model.AudioStreamSpec
+import com.amplayer.navidrome.core.model.DsdDeliveryMode
+import com.amplayer.navidrome.core.model.DsdOutputMode
 import com.amplayer.navidrome.core.model.DspSettings
 import com.amplayer.navidrome.core.model.PerDeviceAudioProfile
 import com.amplayer.navidrome.core.model.PlaybackQueueItem
@@ -57,6 +59,7 @@ import com.amplayer.navidrome.core.playback.timer.SleepTimerState
 import com.amplayer.navidrome.core.subsonic.ServerRepository
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.coroutines.CancellationException
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -150,7 +153,11 @@ internal class PlaybackEngine(
     val currentPlaybackSettings: PlaybackSettings
         get() = currentSettings
 
+    val currentPlayerVolume: Float
+        get() = player?.volume ?: 1f
+
     var onOutputBackendConfigChanged: (() -> Unit)? = null
+    private val dopReprepareQueued = AtomicBoolean(false)
 
     @Volatile
     private var lastObservedDeviceCategory: AudioDeviceCategory? = null
@@ -344,11 +351,21 @@ internal class PlaybackEngine(
                 effects.updateSettings(updated, queueManager.currentSnapshot)
                 statusBarLyricsBridge.setEnabled(updated.statusBarLyricsEnabled)
                 ioCoordinator.syncStreamCacheQuotaFromSettings(updated.cacheSizeLimitMb)
-                if (previous.outputBackendPreference != updated.outputBackendPreference ||
-                    previous.directBypass != updated.directBypass ||
-                    previous.playbackSpeed != updated.playbackSpeed
-                ) {
+                val outputConfigChanged =
+                    previous.outputBackendPreference != updated.outputBackendPreference ||
+                        previous.directBypass != updated.directBypass ||
+                        previous.playbackSpeed != updated.playbackSpeed
+                val dsdConfigChanged =
+                    outputConfigChanged || previous.dsdOutputMode != updated.dsdOutputMode
+                if (outputConfigChanged) {
                     onOutputBackendConfigChanged?.invoke()
+                }
+                if (dsdConfigChanged) {
+                    PlaybackOutputRoutes.resetDopProbeCache()
+                    val activeDsd = _uiState.value.audioTelemetry?.dsdDeliveryMode
+                    if (activeDsd == DsdDeliveryMode.DOP || activeDsd == DsdDeliveryMode.DSD_TO_PCM) {
+                        reprepareCurrentTrackPreservingPosition()
+                    }
                 }
                 refreshUiState()
                 initialSettingsApplied.complete(Unit)
@@ -369,6 +386,9 @@ internal class PlaybackEngine(
                             PerDeviceProfileCoordinator.applySafeVolumeCap(audioManager, percent)
                         }
                     }
+                }
+                if (changed && _uiState.value.audioTelemetry?.dsdDeliveryMode == DsdDeliveryMode.DOP) {
+                    reprepareCurrentTrackPreservingPosition()
                 }
                 refreshUiState()
             }
@@ -1013,6 +1033,38 @@ internal class PlaybackEngine(
         ioCoordinator.setOutputBackendPreference(preference)
     }
 
+    fun setDsdOutputMode(mode: DsdOutputMode) {
+        ioCoordinator.setDsdOutputMode(mode)
+    }
+
+    fun onDopInvalidatedMidStream() {
+        if (dopReprepareQueued.compareAndSet(false, true)) {
+            mainScope.launch {
+                try {
+                    reprepareCurrentTrackPreservingPosition()
+                } finally {
+                    dopReprepareQueued.set(false)
+                }
+            }
+        }
+    }
+
+    @MainThread
+    private fun reprepareCurrentTrackPreservingPosition() {
+        val exo = player ?: return
+        val snapshot = queueManager.currentSnapshot
+        val currentSong = snapshot.currentItem?.song ?: return
+        if (exo.playbackState == Player.STATE_IDLE || snapshot.items.isEmpty()) return
+        val currentPos = currentEffectivePositionMs(exo, currentSong)
+        queueManager.updatePositionMs(currentPos)
+        PlaybackOutputRoutes.resetDopProbeCache()
+        loadSnapshotIntoPlayer(
+            snapshot = queueManager.currentSnapshot,
+            autoPlay = exo.playWhenReady,
+            prepareImmediately = true,
+        )
+    }
+
     fun setBufferProfile(profile: AudioBufferProfile) {
         ioCoordinator.setBufferProfile(profile)
     }
@@ -1526,6 +1578,7 @@ internal class PlaybackEngine(
                 statusBarLyricsEnabled = currentSettings.statusBarLyricsEnabled,
                 directBypass = currentSettings.directBypass,
                 outputBackendPreference = currentSettings.outputBackendPreference,
+                dsdOutputMode = currentSettings.dsdOutputMode,
                 bufferProfile = currentSettings.bufferProfile,
                 dspSettings = currentSettings.dspSettings,
                 perDeviceProfilesEnabled = currentSettings.perDeviceProfilesEnabled,
