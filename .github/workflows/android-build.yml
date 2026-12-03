@@ -94,6 +94,13 @@ jobs:
           normalize_sha256() {
             printf '%s' "$1" | tr -d '[:space:]:' | tr '[:upper:]' '[:lower:]'
           }
+          extract_apk_signer_sha256s() {
+            # Supports both legacy (`Signer #1`, `Signer (minSdkVersion=...)`) and
+            # newer build-tools (`V1/V2/V3.0/V3.1/V3.2 ... Signer: (...)`) formats,
+            # while strictly excluding `Source Stamp Signer` and `public key SHA-256 digest`.
+            printf '%s\n' "$1" | sed -nE \
+              '/^((V[0-9]+(\.[0-9]+)?[[:space:]]+(Hybrid[[:space:]]+(Classical|PQC)[[:space:]]+)?)?Signer([[:space:]]+#[0-9]+)?:?([[:space:]]+\(minSdkVersion=[^)]*(\(dev release=true\)[^)]*)?\))?)[[:space:]]+certificate SHA-256 digest:[[:space:]]*[0-9A-Fa-f:]+[[:space:]]*$/s/.*certificate SHA-256 digest:[[:space:]]*([0-9A-Fa-f:]+)[[:space:]]*$/\1/p'
+          }
 
           if [ -n "${SIGNING_KEYSTORE_BASE64}" ] && \
              [ -n "${SIGNING_KEYSTORE_PASSWORD}" ] && \
@@ -162,13 +169,23 @@ jobs:
                 echo "ERROR: ${apk} is still signed with Android Debug certificate!" >&2
                 exit 1
               fi
-              APK_SHA256_RAW="$(printf '%s\n' "${VERIFY_OUT}" | sed -nE 's/^Signer #1 certificate SHA-256 digest:[[:space:]]*([0-9A-Fa-f:]+).*/\1/p' | head -n 1)"
-              APK_SHA256="$(normalize_sha256 "${APK_SHA256_RAW}")"
-              if [ "${APK_SHA256}" != "${KEYSTORE_SHA256}" ]; then
-                echo "ERROR: ${apk} SHA-256 cert digest (${APK_SHA256}) does not match keystore (${KEYSTORE_SHA256})." >&2
+              APK_SHA256_LIST=()
+              while IFS= read -r raw_digest; do
+                [ -n "${raw_digest}" ] || continue
+                APK_SHA256_LIST+=("$(normalize_sha256 "${raw_digest}")")
+              done < <(extract_apk_signer_sha256s "${VERIFY_OUT}")
+              if [ "${#APK_SHA256_LIST[@]}" -eq 0 ]; then
+                echo "ERROR: Failed to extract any APK signer SHA-256 certificate digest for ${apk}." >&2
+                printf '%s\n' "${VERIFY_OUT}" >&2
                 exit 1
               fi
-              echo "Verified ${apk} signing cert SHA-256: ${APK_SHA256}"
+              for apk_sha256 in "${APK_SHA256_LIST[@]}"; do
+                if [[ ! "${apk_sha256}" =~ ^[0-9a-f]{64}$ ]] || [ "${apk_sha256}" != "${KEYSTORE_SHA256}" ]; then
+                  echo "ERROR: ${apk} SHA-256 cert digest (${apk_sha256}) does not match keystore (${KEYSTORE_SHA256})." >&2
+                  exit 1
+                fi
+              done
+              echo "Verified ${apk} signing cert SHA-256 (${#APK_SHA256_LIST[@]} signer(s)): ${KEYSTORE_SHA256}"
             done
 
             echo "signed_with_release_key=true" >> "${GITHUB_OUTPUT}"
@@ -269,6 +286,13 @@ jobs:
           normalize_sha256() {
             printf '%s' "$1" | tr -d '[:space:]:' | tr '[:upper:]' '[:lower:]'
           }
+          extract_apk_signer_sha256s() {
+            # Supports both legacy (`Signer #1`, `Signer (minSdkVersion=...)`) and
+            # newer build-tools (`V1/V2/V3.0/V3.1/V3.2 ... Signer: (...)`) formats,
+            # while strictly excluding `Source Stamp Signer` and `public key SHA-256 digest`.
+            printf '%s\n' "$1" | sed -nE \
+              '/^((V[0-9]+(\.[0-9]+)?[[:space:]]+(Hybrid[[:space:]]+(Classical|PQC)[[:space:]]+)?)?Signer([[:space:]]+#[0-9]+)?:?([[:space:]]+\(minSdkVersion=[^)]*(\(dev release=true\)[^)]*)?\))?)[[:space:]]+certificate SHA-256 digest:[[:space:]]*[0-9A-Fa-f:]+[[:space:]]*$/s/.*certificate SHA-256 digest:[[:space:]]*([0-9A-Fa-f:]+)[[:space:]]*$/\1/p'
+          }
 
           if [ "${SIGNED_WITH_RELEASE_KEY}" != "true" ] || [ -z "${RELEASE_CERT_SHA256}" ]; then
             echo "ERROR: Refusing to publish GitHub Release without verified release keystore signing." >&2
@@ -296,19 +320,30 @@ jobs:
               echo "ERROR: Refusing to publish debug-signed APK: ${apk}" >&2
               exit 1
             fi
-            APK_SHA256_RAW="$(printf '%s\n' "${VERIFY_OUT}" | sed -nE 's/^Signer #1 certificate SHA-256 digest:[[:space:]]*([0-9A-Fa-f:]+).*/\1/p' | head -n 1)"
-            APK_SHA256="$(normalize_sha256 "${APK_SHA256_RAW}")"
-            if [ "${APK_SHA256}" != "${RELEASE_CERT_SHA256}" ]; then
-              echo "ERROR: Staged APK ${apk} cert SHA-256 (${APK_SHA256}) != verified release cert (${RELEASE_CERT_SHA256})." >&2
+            APK_SHA256_LIST=()
+            while IFS= read -r raw_digest; do
+              [ -n "${raw_digest}" ] || continue
+              APK_SHA256_LIST+=("$(normalize_sha256 "${raw_digest}")")
+            done < <(extract_apk_signer_sha256s "${VERIFY_OUT}")
+            if [ "${#APK_SHA256_LIST[@]}" -eq 0 ]; then
+              echo "ERROR: Failed to extract any APK signer SHA-256 certificate digest for staged APK: ${apk}" >&2
+              printf '%s\n' "${VERIFY_OUT}" >&2
               exit 1
             fi
+            EXPECTED_NORM=""
             if [ -n "${EXPECTED_RELEASE_CERT_SHA256}" ]; then
               EXPECTED_NORM="$(normalize_sha256 "${EXPECTED_RELEASE_CERT_SHA256}")"
-              if [ "${APK_SHA256}" != "${EXPECTED_NORM}" ]; then
-                echo "ERROR: Staged APK ${apk} cert SHA-256 (${APK_SHA256}) != EXPECTED_RELEASE_CERT_SHA256 (${EXPECTED_NORM})." >&2
+            fi
+            for apk_sha256 in "${APK_SHA256_LIST[@]}"; do
+              if [[ ! "${apk_sha256}" =~ ^[0-9a-f]{64}$ ]] || [ "${apk_sha256}" != "${RELEASE_CERT_SHA256}" ]; then
+                echo "ERROR: Staged APK ${apk} cert SHA-256 (${apk_sha256}) != verified release cert (${RELEASE_CERT_SHA256})." >&2
                 exit 1
               fi
-            fi
+              if [ -n "${EXPECTED_NORM}" ] && [ "${apk_sha256}" != "${EXPECTED_NORM}" ]; then
+                echo "ERROR: Staged APK ${apk} cert SHA-256 (${apk_sha256}) != EXPECTED_RELEASE_CERT_SHA256 (${EXPECTED_NORM})." >&2
+                exit 1
+              fi
+            done
           done
 
           # Refuse to force-move an existing version tag to a different commit.
