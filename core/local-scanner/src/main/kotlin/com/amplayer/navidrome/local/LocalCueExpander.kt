@@ -9,6 +9,7 @@ data class LocalCueInput(
     val relativeDir: String,
     val sourceFolderUri: String?,
     val sheet: LocalCueSheet,
+    val isEmbedded: Boolean = false,
 )
 
 class LocalCueExpansion internal constructor(
@@ -30,7 +31,10 @@ class LocalCueExpansion internal constructor(
 }
 
 object LocalCueExpander {
-    /** Replaces a physical source only after the entire multi-track sheet has resolved and validated. */
+    /**
+     * Replaces a physical source only after the entire multi-track sheet has resolved and validated.
+     * External `.cue` sheets always take priority over embedded FLAC `CUESHEET` blocks.
+     */
     fun expand(files: List<LocalAudioFileMetadata>, cueSheets: List<LocalCueInput>): LocalCueExpansion {
         if (cueSheets.isEmpty()) return LocalCueExpansion(files, emptyMap(), emptyMap())
         val index = LocalAudioPathIndex(files)
@@ -40,7 +44,7 @@ object LocalCueExpander {
         val playbackPaths = mutableMapOf<String, String>()
         val idsBySourceKey = mutableMapOf<String, MutableList<String>>()
 
-        for (cue in cueSheets.sortedBy { it.relativeKey }) {
+        for (cue in cueSheets.sortedWith(compareBy<LocalCueInput>({ it.isEmbedded }, { it.relativeKey }))) {
             if (cue.relativeKey in claimedSheets) continue
             val sources = resolveSources(cue, index) ?: continue
             if (sources.any { it.audio.uriString in claimedFiles }) continue
@@ -59,13 +63,23 @@ object LocalCueExpander {
                 for ((indexInFile, track) in tracks.withIndex()) {
                     if (!track.isAudio) continue
                     val start = checkNotNull(track.index01Ms)
-                    val end = tracks.getOrNull(indexInFile + 1)?.index01Ms
+                    val nextTrack = tracks.getOrNull(indexInFile + 1)
+                    val end = nextTrack?.index01Ms
                         ?: source.durationMs.takeIf { it > 0 }
+                    val startFrames75 = track.index01Frames75
+                    val endFrames75 = nextTrack?.index01Frames75
+                        ?: source.durationMs.takeIf { it > 0 && (source.samplingRateHz == null || source.samplingRateHz == 44_100) }
+                            ?.let { (it * LocalCueParser.FRAMES_PER_SECOND) / 1_000L }
+                    val pregapFrames75 = track.pregapFrames75
+                        ?: track.index00Frames75?.let { idx00 ->
+                            startFrames75?.minus(idx00)?.takeIf { it > 0L }
+                        }
                     val key = "$virtualDir/${track.number}"
                     val id = songId(key)
                     virtual += source.copy(
                         relativeKey = key,
                         relativeDir = virtualDir,
+                        directoryPath = cue.relativeDir,
                         virtualAlbumKey = cue.relativeKey,
                         parentFolderName = album,
                         title = LocalAudioTagParser.sanitizeTagText(track.title) ?: "Track ${track.number}",
@@ -75,9 +89,15 @@ object LocalCueExpander {
                         genre = cue.sheet.genre ?: source.genre,
                         year = cue.sheet.year ?: source.year,
                         copyright = cue.sheet.copyright ?: source.copyright,
+                        recordLabel = cue.sheet.recordLabel ?: source.recordLabel,
+                        catalogNumber = cue.sheet.catalogNumber ?: source.catalogNumber,
+                        originalReleaseDate = cue.sheet.originalReleaseDate ?: source.originalReleaseDate,
                         trackNumber = track.number,
                         discNumber = first.discNumber,
                         durationMs = end?.minus(start) ?: 0L,
+                        cueFrameRate75Start = startFrames75,
+                        cueFrameRate75End = endFrames75,
+                        cuePregapFrames75 = pregapFrames75,
                     )
                     playbackPaths[id] = LocalCuePlaybackPath(source.uriString, start, end).encode()
                     idsBySourceKey.getOrPut(source.relativeKey) { mutableListOf() }.add(id)

@@ -1,6 +1,7 @@
 package com.amplayer.navidrome.core.playback
 
 import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.MutablePreferences
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.doublePreferencesKey
@@ -9,7 +10,17 @@ import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
+import com.amplayer.navidrome.core.model.AudioBufferProfile
+import com.amplayer.navidrome.core.model.AudioDeviceCategory
 import com.amplayer.navidrome.core.model.AudioFormat
+import com.amplayer.navidrome.core.model.AudioOutputBackendPreference
+import com.amplayer.navidrome.core.model.DitherMode
+import com.amplayer.navidrome.core.model.DspSettings
+import com.amplayer.navidrome.core.model.LimiterSettings
+import com.amplayer.navidrome.core.model.ParametricEqSettings
+import com.amplayer.navidrome.core.model.PerDeviceAudioProfile
+import com.amplayer.navidrome.core.model.PeqBand
+import com.amplayer.navidrome.core.model.PeqFilterType
 import com.amplayer.navidrome.core.model.ReplayGainMode
 import com.amplayer.navidrome.core.model.TranscodeProfile
 import com.amplayer.navidrome.core.playback.dsp.PlaybackSpeedConfig
@@ -105,6 +116,29 @@ internal class DataStorePlaybackSettingsRepository(
         dataStore.edit { prefs -> prefs[KEY_DIRECT_BYPASS] = enabled }
     }
 
+    override suspend fun updateOutputBackendPreference(preference: AudioOutputBackendPreference) {
+        dataStore.edit { prefs -> prefs[KEY_OUTPUT_BACKEND_PREFERENCE] = preference.name }
+    }
+
+    override suspend fun updateBufferProfile(profile: AudioBufferProfile) {
+        dataStore.edit { prefs -> prefs[KEY_BUFFER_PROFILE] = profile.name }
+    }
+
+    override suspend fun updateDspSettings(dspSettings: DspSettings) {
+        dataStore.edit { prefs -> prefs.writeDspSettings(dspSettings) }
+    }
+
+    override suspend fun updatePerDeviceProfilesEnabled(enabled: Boolean) {
+        dataStore.edit { prefs -> prefs[KEY_PER_DEVICE_PROFILES_ENABLED] = enabled }
+    }
+
+    override suspend fun updatePerDeviceProfile(profile: PerDeviceAudioProfile) {
+        dataStore.edit { prefs ->
+            val current = decodePerDeviceProfiles(prefs[KEY_PER_DEVICE_PROFILES])
+            prefs[KEY_PER_DEVICE_PROFILES] = encodePerDeviceProfiles(current + (profile.category to profile))
+        }
+    }
+
     override suspend fun updateSettings(transform: (PlaybackSettings) -> PlaybackSettings) {
         dataStore.edit { prefs ->
             val updated = transform(prefs.toPlaybackSettings())
@@ -125,7 +159,25 @@ internal class DataStorePlaybackSettingsRepository(
             prefs[KEY_LOCK_PITCH] = updated.lockPitch
             prefs[KEY_STATUS_BAR_LYRICS_ENABLED] = updated.statusBarLyricsEnabled
             prefs[KEY_DIRECT_BYPASS] = updated.directBypass
+            prefs[KEY_OUTPUT_BACKEND_PREFERENCE] = updated.outputBackendPreference.name
+            prefs[KEY_BUFFER_PROFILE] = updated.bufferProfile.name
+            prefs.writeDspSettings(updated.dspSettings)
+            prefs[KEY_PER_DEVICE_PROFILES_ENABLED] = updated.perDeviceProfilesEnabled
+            prefs[KEY_PER_DEVICE_PROFILES] = encodePerDeviceProfiles(updated.perDeviceProfiles)
         }
+    }
+
+    private fun MutablePreferences.writeDspSettings(dsp: DspSettings) {
+        this[KEY_PEQ_ENABLED] = dsp.parametricEq.enabled
+        this[KEY_PEQ_PREAMP_DB] = dsp.parametricEq.preampDb.coerceIn(-24.0, 24.0)
+        this[KEY_PEQ_BANDS] = encodePeqBands(dsp.parametricEq.bands)
+        this[KEY_LIMITER_ENABLED] = dsp.limiter.enabled
+        this[KEY_LIMITER_THRESHOLD_DB] = dsp.limiter.thresholdDb.coerceIn(-24.0, 0.0)
+        this[KEY_RG_PREVENT_CLIPPING] = dsp.replayGainPreventClipping
+        this[KEY_DSP_BALANCE] = DspSettings.sanitizeBalance(dsp.balance)
+        this[KEY_DSP_MONO] = dsp.mono
+        this[KEY_DSP_CROSSFEED] = DspSettings.sanitizeCrossfeed(dsp.crossfeed)
+        this[KEY_DSP_DITHER] = dsp.dither.name
     }
 
     private fun Preferences.toPlaybackSettings(): PlaybackSettings {
@@ -165,6 +217,32 @@ internal class DataStorePlaybackSettingsRepository(
             this[KEY_PLAYBACK_SPEED] ?: PlaybackSpeedConfig.DEFAULT_SPEED,
         )
 
+        val peqPreamp = (this[KEY_PEQ_PREAMP_DB] ?: 0.0)
+            .takeIf { it.isFinite() }
+            ?.coerceIn(-24.0, 24.0)
+            ?: 0.0
+        val peqBands = decodePeqBands(this[KEY_PEQ_BANDS])
+        val limiterThreshold = (this[KEY_LIMITER_THRESHOLD_DB] ?: -1.0)
+            .takeIf { it.isFinite() }
+            ?.coerceIn(-24.0, 0.0)
+            ?: -1.0
+        val dspSettings = DspSettings(
+            parametricEq = ParametricEqSettings(
+                enabled = this[KEY_PEQ_ENABLED] ?: false,
+                preampDb = peqPreamp,
+                bands = peqBands,
+            ),
+            limiter = LimiterSettings(
+                enabled = this[KEY_LIMITER_ENABLED] ?: false,
+                thresholdDb = limiterThreshold,
+            ),
+            replayGainPreventClipping = this[KEY_RG_PREVENT_CLIPPING] ?: true,
+            balance = DspSettings.sanitizeBalance(this[KEY_DSP_BALANCE] ?: 0f),
+            mono = this[KEY_DSP_MONO] ?: false,
+            crossfeed = DspSettings.sanitizeCrossfeed(this[KEY_DSP_CROSSFEED] ?: 0f),
+            dither = this[KEY_DSP_DITHER]?.let(::parseDitherMode) ?: DitherMode.OFF,
+        )
+
         return PlaybackSettings(
             wifiProfile = TranscodeProfile(
                 format = wifiFormat,
@@ -187,6 +265,13 @@ internal class DataStorePlaybackSettingsRepository(
             lockPitch = this[KEY_LOCK_PITCH] ?: true,
             statusBarLyricsEnabled = this[KEY_STATUS_BAR_LYRICS_ENABLED] ?: false,
             directBypass = this[KEY_DIRECT_BYPASS] ?: false,
+            outputBackendPreference = this[KEY_OUTPUT_BACKEND_PREFERENCE]?.let(::parseBackendPreference)
+                ?: AudioOutputBackendPreference.AUTO,
+            bufferProfile = this[KEY_BUFFER_PROFILE]?.let(::parseBufferProfile)
+                ?: AudioBufferProfile.STANDARD,
+            dspSettings = dspSettings,
+            perDeviceProfilesEnabled = this[KEY_PER_DEVICE_PROFILES_ENABLED] ?: false,
+            perDeviceProfiles = decodePerDeviceProfiles(this[KEY_PER_DEVICE_PROFILES]),
         )
     }
 
@@ -198,6 +283,15 @@ internal class DataStorePlaybackSettingsRepository(
 
     private fun parseDownloadQuality(raw: String): OfflineDownloadQuality? =
         OfflineDownloadQuality.entries.firstOrNull { it.name == raw }
+
+    private fun parseBackendPreference(raw: String): AudioOutputBackendPreference? =
+        AudioOutputBackendPreference.entries.firstOrNull { it.name == raw }
+
+    private fun parseBufferProfile(raw: String): AudioBufferProfile? =
+        AudioBufferProfile.entries.firstOrNull { it.name == raw }
+
+    private fun parseDitherMode(raw: String): DitherMode? =
+        DitherMode.entries.firstOrNull { it.name == raw }
 
     private companion object {
         val KEY_WIFI_FORMAT = stringPreferencesKey("wifi_format")
@@ -217,5 +311,98 @@ internal class DataStorePlaybackSettingsRepository(
         val KEY_LOCK_PITCH = booleanPreferencesKey("lock_pitch")
         val KEY_STATUS_BAR_LYRICS_ENABLED = booleanPreferencesKey("status_bar_lyrics_enabled")
         val KEY_DIRECT_BYPASS = booleanPreferencesKey("direct_bypass")
+
+        val KEY_OUTPUT_BACKEND_PREFERENCE = stringPreferencesKey("output_backend_preference")
+        val KEY_BUFFER_PROFILE = stringPreferencesKey("audio_buffer_profile")
+        val KEY_PEQ_ENABLED = booleanPreferencesKey("dsp_peq_enabled")
+        val KEY_PEQ_PREAMP_DB = doublePreferencesKey("dsp_peq_preamp_db")
+        val KEY_PEQ_BANDS = stringPreferencesKey("dsp_peq_bands")
+        val KEY_LIMITER_ENABLED = booleanPreferencesKey("dsp_limiter_enabled")
+        val KEY_LIMITER_THRESHOLD_DB = doublePreferencesKey("dsp_limiter_threshold_db")
+        val KEY_RG_PREVENT_CLIPPING = booleanPreferencesKey("dsp_rg_prevent_clipping")
+        val KEY_DSP_BALANCE = floatPreferencesKey("dsp_balance")
+        val KEY_DSP_MONO = booleanPreferencesKey("dsp_mono")
+        val KEY_DSP_CROSSFEED = floatPreferencesKey("dsp_crossfeed")
+        val KEY_DSP_DITHER = stringPreferencesKey("dsp_dither")
+        val KEY_PER_DEVICE_PROFILES_ENABLED = booleanPreferencesKey("per_device_profiles_enabled")
+        val KEY_PER_DEVICE_PROFILES = stringPreferencesKey("per_device_profiles_v1")
+
+        fun encodePeqBands(bands: List<PeqBand>): String =
+            bands.take(ParametricEqSettings.MAX_BANDS).joinToString(";") { band ->
+                "${band.type.name}:${band.frequencyHz}:${band.q}:${band.gainDb}"
+            }
+
+        fun decodePeqBands(raw: String?): List<PeqBand> {
+            if (raw.isNullOrBlank()) return emptyList()
+            return raw.split(';')
+                .mapNotNull { token ->
+                    val parts = token.split(':')
+                    if (parts.size != 4) return@mapNotNull null
+                    runCatching {
+                        val type = PeqFilterType.entries.firstOrNull { it.name == parts[0] }
+                            ?: return@runCatching null
+                        PeqBand(
+                            type = type,
+                            frequencyHz = parts[1].toDouble(),
+                            q = parts[2].toDouble(),
+                            gainDb = parts[3].toDouble(),
+                        )
+                    }.getOrNull()
+                }
+                .take(ParametricEqSettings.MAX_BANDS)
+        }
+
+        fun encodePerDeviceProfiles(profiles: Map<AudioDeviceCategory, PerDeviceAudioProfile>): String =
+            profiles.values.joinToString("\n") { p ->
+                val rg = p.replayGainMode?.name.orEmpty()
+                val safeVol = p.safeVolumeRestorePercent?.toString().orEmpty()
+                val bands = encodePeqBands(p.peq.bands)
+                listOf(
+                    p.category.name,
+                    p.directBypass.toString(),
+                    rg,
+                    p.crossfeed.toString(),
+                    safeVol,
+                    p.peq.enabled.toString(),
+                    p.peq.preampDb.toString(),
+                    bands,
+                ).joinToString("|")
+            }
+
+        fun decodePerDeviceProfiles(raw: String?): Map<AudioDeviceCategory, PerDeviceAudioProfile> {
+            if (raw.isNullOrBlank()) return emptyMap()
+            val map = LinkedHashMap<AudioDeviceCategory, PerDeviceAudioProfile>()
+            raw.lineSequence().forEach { line ->
+                if (line.isBlank()) return@forEach
+                val parts = line.split('|', limit = 8)
+                if (parts.size < 8) return@forEach
+                runCatching {
+                    val category = AudioDeviceCategory.entries.firstOrNull { it.name == parts[0] }
+                        ?: return@runCatching
+                    val direct = parts[1].toBooleanStrictOrNull() ?: false
+                    val rgMode = parts[2].takeIf { it.isNotEmpty() }?.let { name ->
+                        ReplayGainMode.entries.firstOrNull { it.name == name }
+                    }
+                    val crossfeed = DspSettings.sanitizeCrossfeed(parts[3].toFloatOrNull() ?: 0f)
+                    val safeVol = parts[4].takeIf { it.isNotEmpty() }?.toIntOrNull()?.coerceIn(0, 100)
+                    val peqEnabled = parts[5].toBooleanStrictOrNull() ?: false
+                    val peqPreamp = (parts[6].toDoubleOrNull() ?: 0.0).coerceIn(-24.0, 24.0)
+                    val peqBands = decodePeqBands(parts[7])
+                    map[category] = PerDeviceAudioProfile(
+                        category = category,
+                        directBypass = direct,
+                        peq = ParametricEqSettings(
+                            enabled = peqEnabled,
+                            preampDb = peqPreamp,
+                            bands = peqBands,
+                        ),
+                        replayGainMode = rgMode,
+                        crossfeed = crossfeed,
+                        safeVolumeRestorePercent = safeVol,
+                    )
+                }
+            }
+            return map
+        }
     }
 }

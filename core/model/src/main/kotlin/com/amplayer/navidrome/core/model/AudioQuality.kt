@@ -216,6 +216,9 @@ enum class AudioFormat(
                 "audio/mpeg-l2", "audio/mp2" -> return "MP2"
                 "audio/3gpp", "audio/amr", "audio/amr-wb" -> return "AMR"
                 "audio/webm" -> return "WebM"
+                "audio/dsd", "audio/x-dsd", "audio/dsf", "audio/x-dsf", "audio/dff" -> return "DSD"
+                "audio/wavpack", "audio/x-wavpack" -> return "WavPack"
+                "audio/ape", "audio/x-ape" -> return "APE"
             }
             val ext = suffix?.trim()?.lowercase(Locale.ROOT)?.removePrefix(".")
             return when (ext) {
@@ -229,6 +232,9 @@ enum class AudioFormat(
                 "m4a", "m4b" -> "M4A"
                 "mp4" -> "MP4"
                 "mka", "webm" -> "WebM"
+                "dsf", "dff" -> "DSD"
+                "wv" -> "WavPack"
+                "ape" -> "APE"
                 else -> when (mime) {
                     "audio/m4a", "audio/x-m4a" -> "M4A"
                     "audio/mp4", "video/mp4", "application/mp4" -> "M4A"

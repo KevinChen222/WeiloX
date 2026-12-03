@@ -76,12 +76,180 @@ class DatabaseMigrationsTest {
     }
 
     @Test
-    fun `DatabaseMigrations ALL includes contiguous chain from v1 through v9`() {
+    fun `DatabaseMigrations ALL includes contiguous chain from v1 through v10`() {
         val pairs = DatabaseMigrations.ALL.map { it.startVersion to it.endVersion }
         assertEquals(
-            listOf(1 to 2, 2 to 3, 3 to 4, 4 to 5, 5 to 6, 6 to 7, 7 to 8, 8 to 9),
+            listOf(1 to 2, 2 to 3, 3 to 4, 4 to 5, 5 to 6, 6 to 7, 7 to 8, 8 to 9, 9 to 10),
             pairs,
         )
+    }
+
+    @Test
+    fun `migration 9 to 10 preserves v9 data and adds audiophile columns, tech indices, and local_folder_nodes`() {
+        DriverManager.getConnection("jdbc:sqlite::memory:").use { connection ->
+            val v9Schema = loadSchemaJson(9)
+            val v10Schema = loadSchemaJson(10)
+            connection.installSchema(v9Schema)
+
+            connection.execute(
+                """
+                INSERT INTO albums (
+                    serverId, id, title, displayArtist, genres, songCount, durationSec,
+                    playCount, isStarred, isCompilation, discTitles, copyright
+                ) VALUES (
+                    'local:main', 'alb-v9', 'Kind of Blue', 'Miles Davis', '["Jazz"]',
+                    5, 2700, 3, 1, 0, '{}', '℗ 1959 Columbia'
+                )
+                """.trimIndent(),
+            )
+            connection.execute(
+                """
+                INSERT INTO songs (
+                    serverId, id, title, albumId, albumTitle, displayArtist, discNumber,
+                    durationMs, sizeBytes, suffix, samplingRateHz, bitDepth, channelCount,
+                    rg_trackGainDb, rg_trackPeak, playCount, isStarred, path, isExplicit, composers
+                ) VALUES (
+                    'local:main', 'sg-v9', 'So What', 'alb-v9', 'Kind of Blue', 'Miles Davis', 1,
+                    562000, 50000000, 'flac', 96000, 24, 2,
+                    -6.5, 0.92, 8, 1, 'file:///music/Jazz/01.flac', 0, '[]'
+                )
+                """.trimIndent(),
+            )
+            connection.execute(
+                """
+                INSERT INTO local_root_snapshots (serverId, rootId, uri, pendingReconnect, lastScannedAtEpochMs)
+                VALUES ('local:main', 'dir-1', 'file:///music', 0, 1700000000000)
+                """.trimIndent(),
+            )
+            connection.execute(
+                """
+                INSERT INTO offline_downloads (
+                    serverId, songId, localFilePath, format, maxBitRateKbps, status,
+                    bytesDownloaded, totalBytes, createdAtEpochMs
+                ) VALUES ('srv-a', 'dl-1', '/offline/1.flac', 'raw', 0, 'COMPLETED', 1000, 1000, 100)
+                """.trimIndent(),
+            )
+            connection.execute(
+                """
+                INSERT INTO song_lyrics_user_offsets (serverId, songId, userOffsetMs, updatedAtEpochMs)
+                VALUES ('local:main', 'sg-v9', 250, 1000)
+                """.trimIndent(),
+            )
+
+            DatabaseMigrations.MIGRATION_9_10.migrate(connection.asSupportSqliteDatabase())
+
+            connection.createStatement().use { stmt ->
+                stmt.executeQuery(
+                    """
+                    SELECT title, relativeDirectoryPath, fileName, isHiRes, rg_trackGainDb,
+                           recordLabel, cueFrameRate75Start
+                    FROM songs WHERE serverId = 'local:main' AND id = 'sg-v9'
+                    """.trimIndent(),
+                ).use { rs ->
+                    assertTrue(rs.next())
+                    assertEquals("So What", rs.getString(1))
+                    assertEquals("", rs.getString(2))
+                    assertEquals("", rs.getString(3))
+                    assertEquals(0, rs.getInt(4))
+                    assertEquals(-6.5, rs.getDouble(5), 1e-6)
+                    assertNull(rs.getString(6))
+                    assertNull(rs.getObject(7))
+                }
+            }
+            connection.createStatement().use { stmt ->
+                stmt.executeQuery("SELECT status FROM offline_downloads WHERE songId = 'dl-1'").use { rs ->
+                    assertTrue(rs.next())
+                    assertEquals("COMPLETED", rs.getString(1))
+                }
+                stmt.executeQuery("SELECT userOffsetMs FROM song_lyrics_user_offsets WHERE songId = 'sg-v9'").use { rs ->
+                    assertTrue(rs.next())
+                    assertEquals(250L, rs.getLong(1))
+                }
+                stmt.executeQuery("SELECT uri FROM local_root_snapshots WHERE rootId = 'dir-1'").use { rs ->
+                    assertTrue(rs.next())
+                    assertEquals("file:///music", rs.getString(1))
+                }
+            }
+
+            for (tableName in listOf("songs", "albums", "local_folder_nodes")) {
+                val expectedEntity = tableEntity(v10Schema, tableName)
+                assertEquals(
+                    "Column mismatch on $tableName after v9->v10 migration",
+                    expectedColumnsFor(expectedEntity),
+                    connection.tableColumns(tableName),
+                )
+                assertEquals(
+                    "Index mismatch on $tableName after v9->v10 migration",
+                    expectedIndexNamesFor(expectedEntity),
+                    connection.tableIndexNames(tableName),
+                )
+            }
+        }
+    }
+
+    @Test
+    fun `full schema v1 to v10 migration chain preserves v1 songs and matches every v10 table schema`() {
+        DriverManager.getConnection("jdbc:sqlite::memory:").use { connection ->
+            val v1Schema = loadSchemaJson(1)
+            val v10Schema = loadSchemaJson(10)
+            connection.installSchema(v1Schema)
+
+            connection.execute(
+                """
+                INSERT INTO songs (
+                    serverId, id, title, displayArtist, discNumber, durationMs, sizeBytes,
+                    playCount, isStarred, isExplicit
+                ) VALUES (
+                    'server-a', 'v1-song-1', 'Time', 'Pink Floyd', 1, 413000, 99999,
+                    12, 1, 0
+                )
+                """.trimIndent(),
+            )
+            connection.execute(
+                """
+                INSERT INTO song_artist_cross_ref (serverId, songId, artistId, artistName, role, position)
+                VALUES ('server-a', 'v1-song-1', 'art-pf', 'Pink Floyd', 'ARTIST', 0)
+                """.trimIndent(),
+            )
+
+            val supportDb = connection.asSupportSqliteDatabase()
+            for (migration in DatabaseMigrations.ALL) {
+                migration.migrate(supportDb)
+            }
+
+            connection.createStatement().use { stmt ->
+                stmt.executeQuery(
+                    "SELECT title, displayArtist, playCount, isStarred, composers, relativeDirectoryPath, isHiRes " +
+                        "FROM songs WHERE serverId = 'server-a' AND id = 'v1-song-1'",
+                ).use { rs ->
+                    assertTrue(rs.next())
+                    assertEquals("Time", rs.getString(1))
+                    assertEquals("Pink Floyd", rs.getString(2))
+                    assertEquals(12L, rs.getLong(3))
+                    assertEquals(1, rs.getInt(4))
+                    assertEquals("[]", rs.getString(5))
+                    assertEquals("", rs.getString(6))
+                    assertEquals(0, rs.getInt(7))
+                }
+            }
+
+            val v10Entities = v10Schema.getValue("database").jsonObject.getValue("entities").jsonArray
+            for (entityElem in v10Entities) {
+                val obj = entityElem.jsonObject
+                if (obj.containsKey("ftsVersion")) continue
+                val tableName = obj.getValue("tableName").jsonPrimitive.content
+                assertEquals(
+                    "Schema mismatch on table $tableName after v1->v10 migration",
+                    expectedColumnsFor(obj),
+                    connection.tableColumns(tableName),
+                )
+                assertEquals(
+                    "Index mismatch on table $tableName after v1->v10 migration",
+                    expectedIndexNamesFor(obj),
+                    connection.tableIndexNames(tableName),
+                )
+            }
+        }
     }
 
     @Test
@@ -192,7 +360,7 @@ class DatabaseMigrationsTest {
             )
 
             val supportDb = connection.asSupportSqliteDatabase()
-            for (migration in DatabaseMigrations.ALL) {
+            for (migration in DatabaseMigrations.ALL.filter { it.endVersion <= 8 }) {
                 migration.migrate(supportDb)
             }
 

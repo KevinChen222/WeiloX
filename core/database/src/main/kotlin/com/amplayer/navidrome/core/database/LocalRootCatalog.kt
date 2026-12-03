@@ -5,7 +5,12 @@ import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.subsonic.model.PlaylistWithSongs
 
 /** A manifest root identity is independent of the current access URI. */
-data class LocalCatalogRoot(val id: String, val uri: String, val enabled: Boolean)
+data class LocalCatalogRoot(
+    val id: String,
+    val uri: String,
+    val enabled: Boolean,
+    val displayName: String = "",
+)
 
 data class LocalRootSnapshotStatus(
     val rootId: String,

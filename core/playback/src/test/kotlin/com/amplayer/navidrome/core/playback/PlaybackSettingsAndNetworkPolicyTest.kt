@@ -1,7 +1,17 @@
 package com.amplayer.navidrome.core.playback
 
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import com.amplayer.navidrome.core.model.AudioBufferProfile
+import com.amplayer.navidrome.core.model.AudioDeviceCategory
 import com.amplayer.navidrome.core.model.AudioFormat
+import com.amplayer.navidrome.core.model.AudioOutputBackendPreference
+import com.amplayer.navidrome.core.model.DitherMode
+import com.amplayer.navidrome.core.model.DspSettings
+import com.amplayer.navidrome.core.model.LimiterSettings
+import com.amplayer.navidrome.core.model.ParametricEqSettings
+import com.amplayer.navidrome.core.model.PerDeviceAudioProfile
+import com.amplayer.navidrome.core.model.PeqBand
+import com.amplayer.navidrome.core.model.PeqFilterType
 import com.amplayer.navidrome.core.model.ReplayGainMode
 import com.amplayer.navidrome.core.model.TranscodeProfile
 import com.amplayer.navidrome.core.playback.buffer.AmLoadControlFactory
@@ -80,6 +90,44 @@ class PlaybackSettingsAndNetworkPolicyTest {
         // Stream cache limit 0 MB (disabled) must be accepted
         repository.updateCacheSizeLimitMb(0)
         assertEquals(0, repository.settings.first().cacheSizeLimitMb)
+
+        // Stage 4 Hi-Fi output backend, buffer profile, DSP & per-device profile persistence
+        val customDsp = DspSettings(
+            parametricEq = ParametricEqSettings(
+                enabled = true,
+                preampDb = -4.5,
+                bands = listOf(
+                    PeqBand(PeqFilterType.LOW_SHELF, 90.0, 0.71, 3.5),
+                    PeqBand(PeqFilterType.PEAK, 3_500.0, 1.4, -2.0),
+                ),
+            ),
+            limiter = LimiterSettings(enabled = true, thresholdDb = -1.5),
+            replayGainPreventClipping = false,
+            balance = -0.25f,
+            mono = true,
+            crossfeed = 0.4f,
+            dither = DitherMode.TPDF,
+        )
+        val dacProfile = PerDeviceAudioProfile(
+            category = AudioDeviceCategory.USB_DAC,
+            directBypass = true,
+            peq = customDsp.parametricEq,
+            replayGainMode = ReplayGainMode.TRACK,
+            crossfeed = 0.15f,
+            safeVolumeRestorePercent = 50,
+        )
+        repository.updateOutputBackendPreference(AudioOutputBackendPreference.ANDROID14_BIT_PERFECT)
+        repository.updateBufferProfile(AudioBufferProfile.HIRES_RESILIENT)
+        repository.updateDspSettings(customDsp)
+        repository.updatePerDeviceProfilesEnabled(true)
+        repository.updatePerDeviceProfile(dacProfile)
+
+        val hifi = repository.settings.first()
+        assertEquals(AudioOutputBackendPreference.ANDROID14_BIT_PERFECT, hifi.outputBackendPreference)
+        assertEquals(AudioBufferProfile.HIRES_RESILIENT, hifi.bufferProfile)
+        assertEquals(customDsp, hifi.dspSettings)
+        assertTrue(hifi.perDeviceProfilesEnabled)
+        assertEquals(dacProfile, hifi.perDeviceProfiles[AudioDeviceCategory.USB_DAC])
     }
 
     @Test
@@ -111,5 +159,7 @@ class PlaybackSettingsAndNetworkPolicyTest {
         assertEquals(1_500, AmLoadControlFactory.BUFFER_FOR_PLAYBACK_MS)
         assertEquals(3_000, AmLoadControlFactory.BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS)
         assertFalse(AmLoadControlFactory.PRIORITIZE_TIME_OVER_SIZE_THRESHOLDS)
+        AmLoadControlFactory.create(AudioBufferProfile.STANDARD)
+        AmLoadControlFactory.create(AudioBufferProfile.HIRES_RESILIENT)
     }
 }

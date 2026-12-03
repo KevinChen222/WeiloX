@@ -712,6 +712,11 @@ private fun SettingsModalHost(
         listState = listState,
         confirmedLocalFolderRemoval = confirmedLocalFolderRemoval,
         activeRouteRuntime = activeServer?.let { routeRuntimeStates[it.id] },
+        onUpdateOutputBackendPreference = uiSettingsViewModel::updateOutputBackendPreference,
+        onUpdateBufferProfile = uiSettingsViewModel::updateBufferProfile,
+        onUpdateDspSettings = uiSettingsViewModel::updateDspSettings,
+        onSetPerDeviceProfilesEnabled = uiSettingsViewModel::setPerDeviceProfilesEnabled,
+        onUpdatePerDeviceProfile = uiSettingsViewModel::updatePerDeviceProfile,
     )
 }
 
@@ -1072,6 +1077,9 @@ private fun NowPlayingFullScreenHost(
             }
         },
         onUpdateCrossfadeDurationSec = uiSettingsViewModel::updateCrossfadeDurationSec,
+        onUpdateDspSettings = uiSettingsViewModel::updateDspSettings,
+        onSetPerDeviceProfilesEnabled = uiSettingsViewModel::setPerDeviceProfilesEnabled,
+        onUpdatePerDeviceProfile = uiSettingsViewModel::updatePerDeviceProfile,
         onToggleLyricsTranslation = lyricsViewModel::toggleTranslation,
         onToggleLyricsRomanization = lyricsViewModel::toggleRomanization,
         onAdjustLyricsOffsetMs = lyricsViewModel::adjustOffsetMs,

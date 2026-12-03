@@ -1,5 +1,8 @@
 package com.amplayer.navidrome.core.playback
 
+import com.amplayer.navidrome.core.model.MixerNegotiationStatus
+import com.amplayer.navidrome.core.model.OutputBackendKind
+
 /** Observations from the primary player for one queue entry. Null fields have no confirmed value. */
 data class PlaybackAudioTelemetry(
     val queueItemId: String,
@@ -13,6 +16,12 @@ data class PlaybackAudioTelemetry(
     /** PCM delivered by the decoder to the sink, before sink processors. */
     val decodedPcm: PlaybackAudioOutput? = null,
     val sourceKind: PlaybackAudioSourceKind? = null,
+    val backendKind: OutputBackendKind? = null,
+    val mixerStatus: MixerNegotiationStatus? = null,
+    val mixerDetail: String? = null,
+    val bufferCapacityFrames: Int? = null,
+    val xRunCount: Int? = null,
+    val bluetoothCodecLabel: String? = null,
 )
 
 enum class PlaybackAudioSourceKind { LOCAL_FILE, OFFLINE_DOWNLOAD, STREAM_OR_CACHE }

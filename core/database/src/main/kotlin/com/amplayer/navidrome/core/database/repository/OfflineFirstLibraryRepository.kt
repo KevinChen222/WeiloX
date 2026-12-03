@@ -32,6 +32,9 @@ import com.amplayer.navidrome.core.model.Artist
 import com.amplayer.navidrome.core.model.CacheCompleteness
 import com.amplayer.navidrome.core.model.CacheResourceKind
 import com.amplayer.navidrome.core.model.Genre
+import com.amplayer.navidrome.core.model.LibraryTechFilter
+import com.amplayer.navidrome.core.model.LocalDirectoryListing
+import com.amplayer.navidrome.core.model.LocalTechFacets
 import com.amplayer.navidrome.core.model.MusicFolder
 import com.amplayer.navidrome.core.model.Playlist
 import com.amplayer.navidrome.core.model.ServerConfig
@@ -49,11 +52,14 @@ import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
@@ -94,6 +100,7 @@ class OfflineFirstLibraryRepository internal constructor(
     private val ledgerDao = database.cacheFreshnessLedgerDao()
     private val userOffsetDao = database.songLyricsUserOffsetDao()
     private val remoteTrackProbeDao = database.remoteTrackProbeDao()
+    private val localFolderBrowseDao = database.localFolderBrowseDao()
 
     private data class BrowseScope(val serverId: ServerId, val musicFolderId: String?)
     private data class DirectoryKey(val scope: BrowseScope, val section: LibraryDirectorySection)
@@ -1005,6 +1012,7 @@ class OfflineFirstLibraryRepository internal constructor(
         val id = serverId.value
         database.withTransaction {
             playbackPersistenceDao.deleteQueueItemsByServer(id)
+            localFolderBrowseDao.deleteNodesByServer(id)
             database.localRootDao().deleteEntries(id)
             database.localRootDao().deleteSnapshots(id)
             playbackPersistenceDao.deleteQueueStateByServer(id)
@@ -1084,6 +1092,7 @@ class OfflineFirstLibraryRepository internal constructor(
             }
 
             // 2. Clear catalog tables and their dependent references.
+            localFolderBrowseDao.deleteNodesByServer(srv)
             albumDao.deleteAllListEntriesByServer(srv)
             remoteKeyDao.deleteByServer(srv)
             songDao.deleteByServer(srv)
@@ -1137,6 +1146,128 @@ class OfflineFirstLibraryRepository internal constructor(
             limit = limit,
         ).map { it.toDomain() }.toImmutableList()
     }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    override fun observeLocalDirectoryListing(
+        serverId: ServerId,
+        rootId: String?,
+        relativePath: String,
+    ): Flow<LocalDirectoryListing> {
+        val normalizedPath = LocalFolderNodeBuilder.normalizeDirectoryPath(relativePath)
+        val scopedRootId = rootId?.takeIf { it.isNotBlank() }
+        if (scopedRootId != null) {
+            return observeDirectoryForRoot(serverId, scopedRootId, normalizedPath)
+        }
+        return localFolderBrowseDao.observeRootNodes(serverId.value).flatMapLatest { rootNodes ->
+            when {
+                rootNodes.isEmpty() -> flowOf(
+                    LocalDirectoryListing(
+                        rootId = null,
+                        currentPath = normalizedPath,
+                        folders = persistentListOf(),
+                        songs = persistentListOf(),
+                    ),
+                )
+                rootNodes.size == 1 -> observeDirectoryForRoot(
+                    serverId = serverId,
+                    rootId = rootNodes.single().rootId,
+                    normalizedPath = normalizedPath,
+                )
+                normalizedPath.isEmpty() -> flowOf(
+                    LocalDirectoryListing(
+                        rootId = null,
+                        currentPath = "",
+                        folders = rootNodes.map { it.toSummary() }.toImmutableList(),
+                        songs = persistentListOf(),
+                    ),
+                )
+                else -> flowOf(
+                    LocalDirectoryListing(
+                        rootId = null,
+                        currentPath = normalizedPath,
+                        folders = persistentListOf(),
+                        songs = persistentListOf(),
+                    ),
+                )
+            }
+        }
+    }
+
+    private fun observeDirectoryForRoot(
+        serverId: ServerId,
+        rootId: String,
+        normalizedPath: String,
+    ): Flow<LocalDirectoryListing> = combine(
+        localFolderBrowseDao.observeChildNodes(
+            serverId = serverId.value,
+            rootId = rootId,
+            parentPath = normalizedPath,
+        ),
+        localFolderBrowseDao.observeSongsInDirectory(
+            serverId = serverId.value,
+            rootId = rootId,
+            relativeDirectoryPath = normalizedPath,
+        ),
+    ) { folders, songs ->
+        LocalDirectoryListing(
+            rootId = rootId,
+            currentPath = normalizedPath,
+            folders = folders.map { it.toSummary() }.toImmutableList(),
+            songs = songs.map { it.toDomain() }.toImmutableList(),
+        )
+    }
+
+    override suspend fun getLocalDirectorySongsRecursive(
+        serverId: ServerId,
+        rootId: String?,
+        relativePath: String,
+    ): ImmutableList<Song> {
+        val normalizedPath = LocalFolderNodeBuilder.normalizeDirectoryPath(relativePath)
+        val scopedRootId = rootId?.takeIf { it.isNotBlank() }
+        val prefixPattern = LocalFolderNodeBuilder.prefixLikePattern(normalizedPath)
+        return localFolderBrowseDao.getSongsRecursive(
+            serverId = serverId.value,
+            rootId = scopedRootId,
+            relativeDirectoryPath = normalizedPath,
+            prefixLikePattern = prefixPattern,
+        ).map { it.toDomain() }.toImmutableList()
+    }
+
+    override suspend fun findSongDirectoryLocation(
+        serverId: ServerId,
+        songId: String,
+    ): Pair<String, String>? {
+        val row = localFolderBrowseDao.findSongDirectoryLocation(
+            serverId = serverId.value,
+            songId = songId,
+        ) ?: return null
+        val normalizedDir = LocalFolderNodeBuilder.normalizeDirectoryPath(row.relativeDirectoryPath)
+        val resolvedRootId = row.rootId?.takeIf { it.isNotBlank() }
+            ?: localFolderBrowseDao.listRootNodes(serverId.value).singleOrNull()?.rootId
+            ?: return null
+        return resolvedRootId to normalizedDir
+    }
+
+    override fun observeLocalSongsFiltered(
+        serverId: ServerId,
+        filter: LibraryTechFilter,
+    ): Flow<ImmutableList<Song>> = localFolderBrowseDao.observeSongsMatchingNumericTech(
+        serverId = serverId.value,
+        minSampleRateHz = filter.minSampleRateHz,
+        minBitDepth = filter.minBitDepth,
+        channels = filter.channels,
+    ).map { relations ->
+        relations
+            .asSequence()
+            .map { it.toDomain() }
+            .filter { filter.matches(it) }
+            .toImmutableList()
+    }
+
+    override fun observeAvailableLocalTechFacets(
+        serverId: ServerId,
+    ): Flow<LocalTechFacets> = localFolderBrowseDao.observeSongTechFacetRows(serverId.value)
+        .map(LocalFolderNodeBuilder::buildTechFacets)
 
     internal suspend fun searchOfflineLocal(
         serverId: ServerId,

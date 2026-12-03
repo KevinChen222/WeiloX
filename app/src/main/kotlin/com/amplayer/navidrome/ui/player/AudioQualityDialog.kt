@@ -145,8 +145,8 @@ internal fun NowPlayingMediaInfoDialog(
                     listOf(R.string.signal_settings, R.string.signal_runtime),
                     signalPathProcessingRows(playbackState, appliedGain, changes),
                 )
-                MediaInfoSection(R.string.signal_stage_track, listOf(R.string.signal_runtime), signalPathOutputRows(output, changes))
-                MediaInfoSection(R.string.signal_stage_route, listOf(R.string.signal_runtime), signalPathRouteRows(device))
+                MediaInfoSection(R.string.signal_stage_track, listOf(R.string.signal_runtime), signalPathOutputRows(output, changes, device, telemetry))
+                MediaInfoSection(R.string.signal_stage_route, listOf(R.string.signal_runtime), signalPathRouteRows(device, telemetry))
             }
         },
         confirmButton = {

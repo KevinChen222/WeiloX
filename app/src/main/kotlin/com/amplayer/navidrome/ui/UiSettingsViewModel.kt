@@ -5,8 +5,13 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.amplayer.navidrome.core.designsystem.theme.AmThemeMode
 import com.amplayer.navidrome.core.liquidglass.tokens.LiquidGlassTier
+import com.amplayer.navidrome.core.model.AudioBufferProfile
+import com.amplayer.navidrome.core.model.AudioDeviceCategory
+import com.amplayer.navidrome.core.model.AudioOutputBackendPreference
 import com.amplayer.navidrome.core.model.CacheRefreshPreset
 import com.amplayer.navidrome.core.model.CacheRuntimePolicy
+import com.amplayer.navidrome.core.model.DspSettings
+import com.amplayer.navidrome.core.model.PerDeviceAudioProfile
 import com.amplayer.navidrome.core.model.ReplayGainMode
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.TranscodeProfile
@@ -332,6 +337,26 @@ class UiSettingsViewModel internal constructor(
 
     fun updateCrossfadeDurationSec(seconds: Int) {
         scope.launch { playbackSettingsRepository.updateCrossfadeDurationSec(seconds) }
+    }
+
+    fun updateOutputBackendPreference(preference: AudioOutputBackendPreference) {
+        scope.launch { playbackSettingsRepository.updateOutputBackendPreference(preference) }
+    }
+
+    fun updateBufferProfile(profile: AudioBufferProfile) {
+        scope.launch { playbackSettingsRepository.updateBufferProfile(profile) }
+    }
+
+    fun updateDspSettings(dspSettings: DspSettings) {
+        scope.launch { playbackSettingsRepository.updateDspSettings(dspSettings) }
+    }
+
+    fun setPerDeviceProfilesEnabled(enabled: Boolean) {
+        scope.launch { playbackSettingsRepository.updatePerDeviceProfilesEnabled(enabled) }
+    }
+
+    fun updatePerDeviceProfile(profile: PerDeviceAudioProfile) {
+        scope.launch { playbackSettingsRepository.updatePerDeviceProfile(profile) }
     }
 }
 

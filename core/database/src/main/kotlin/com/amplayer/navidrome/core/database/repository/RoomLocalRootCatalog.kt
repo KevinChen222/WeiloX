@@ -29,6 +29,7 @@ internal class RoomLocalRootCatalog(private val db: AmPlayerDatabase) {
     private val songs = db.songDao()
     private val albums = db.albumDao()
     private val playlists = db.playlistDao()
+    private val folderBrowseDao = db.localFolderBrowseDao()
     private val projection = LocalCatalogProjection(db)
     private val playlistLinks = RoomLocalPlaylistLinks(db)
 
@@ -163,7 +164,18 @@ internal class RoomLocalRootCatalog(private val db: AmPlayerDatabase) {
             entries = otherRoots + songEntries,
             suppliedAlbums = suppliedAlbums,
         )
-        dao.upsertSnapshot(LocalRootSnapshotEntity(server, root.id, root.uri, false, System.currentTimeMillis()))
+        val nowMs = System.currentTimeMillis()
+        val folderNodes = LocalFolderNodeBuilder.buildNodes(
+            serverId = server,
+            rootId = root.id,
+            rootDisplayName = root.displayName,
+            rootUri = root.uri,
+            songs = updated,
+            updatedAtEpochMs = nowMs,
+        )
+        folderBrowseDao.deleteNodesForRoot(server, root.id)
+        folderBrowseDao.upsertNodes(folderNodes)
+        dao.upsertSnapshot(LocalRootSnapshotEntity(server, root.id, root.uri, false, nowMs))
         aliases
     }
 
@@ -205,6 +217,7 @@ internal class RoomLocalRootCatalog(private val db: AmPlayerDatabase) {
                     )
                 }
                 playlistIds.chunked(BIND_LIMIT).forEach { playlists.deleteRemoteByIds(server, it) }
+                folderBrowseDao.deleteNodesForRoot(server, snapshot.rootId)
                 dao.deleteEntries(server, snapshot.rootId)
                 dao.deleteSnapshot(server, snapshot.rootId)
                 songIds.isNotEmpty() || playlistIds.isNotEmpty()
@@ -266,6 +279,20 @@ private class LocalCatalogProjection(db: AmPlayerDatabase) {
                     tracks.mapNotNull { it.createdAtEpochMs }.maxOrNull(), old?.createdAtEpochMs?.takeIf { hasLegacy },
                 ).maxOrNull(),
                 copyright = copyrights.singleOrNull(),
+                recordLabel = supplied?.recordLabel
+                    ?: tracks.firstNotNullOfOrNull { it.recordLabel }
+                    ?: old?.recordLabel?.takeIf { hasLegacy },
+                catalogNumber = supplied?.catalogNumber
+                    ?: tracks.firstNotNullOfOrNull { it.catalogNumber }
+                    ?: old?.catalogNumber?.takeIf { hasLegacy },
+                releaseVersion = supplied?.releaseVersion
+                    ?: tracks.firstNotNullOfOrNull { it.releaseVersion }
+                    ?: old?.releaseVersion?.takeIf { hasLegacy },
+                originalReleaseDate = supplied?.originalReleaseDate
+                    ?: tracks.firstNotNullOfOrNull { it.originalReleaseDate }
+                    ?: old?.originalReleaseDate?.takeIf { hasLegacy },
+                musicBrainzId = supplied?.musicBrainzId
+                    ?: old?.musicBrainzId?.takeIf { hasLegacy },
                 isStarred = old?.isStarred ?: false,
                 starredAtEpochMs = old?.starredAtEpochMs,
                 playCount = old?.playCount ?: 0L,

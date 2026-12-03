@@ -52,7 +52,11 @@ import com.amplayer.navidrome.core.designsystem.theme.AmThemeMode
 import com.amplayer.navidrome.core.designsystem.theme.tabularNumbers
 import com.amplayer.navidrome.core.liquidglass.tokens.LiquidGlassTier
 import com.amplayer.navidrome.core.lyrics.data.LyricsPreferences
+import com.amplayer.navidrome.core.model.AudioBufferProfile
+import com.amplayer.navidrome.core.model.AudioOutputBackendPreference
 import com.amplayer.navidrome.core.model.CacheRefreshPreset
+import com.amplayer.navidrome.core.model.DspSettings
+import com.amplayer.navidrome.core.model.PerDeviceAudioProfile
 import com.amplayer.navidrome.core.model.ReplayGainMode
 import com.amplayer.navidrome.core.model.ServerConfig
 import com.amplayer.navidrome.core.model.ServerRouteRuntimeState
@@ -69,6 +73,8 @@ import com.amplayer.navidrome.ui.server.extractReadableHost
 import com.amplayer.navidrome.ui.server.resolveActiveEndpoint
 import com.amplayer.navidrome.core.model.EndpointProbeStatus
 import android.widget.Toast
+import com.amplayer.navidrome.ui.player.HifiDspSheet
+import com.amplayer.navidrome.ui.settings.HifiOutputSection
 import com.amplayer.navidrome.ui.settings.NetworkQualitySection
 import com.amplayer.navidrome.ui.settings.OtherCacheBreakdownExpandable
 import com.amplayer.navidrome.ui.settings.PlaybackSettingsSection
@@ -142,6 +148,11 @@ fun SettingsCenterScreen(
     backupSection: (@Composable () -> Unit)? = null,
     activeRouteRuntime: ServerRouteRuntimeState? = null,
     onDirectBypass: (Boolean) -> Unit = {},
+    onUpdateOutputBackendPreference: (AudioOutputBackendPreference) -> Unit = {},
+    onUpdateBufferProfile: (AudioBufferProfile) -> Unit = {},
+    onUpdateDspSettings: (DspSettings) -> Unit = {},
+    onSetPerDeviceProfilesEnabled: (Boolean) -> Unit = {},
+    onUpdatePerDeviceProfile: (PerDeviceAudioProfile) -> Unit = {},
 ) {
     BackHandler(onBack = onBack)
 
@@ -149,6 +160,7 @@ fun SettingsCenterScreen(
     val colors = AmTheme.colors
     val cardShape = AmShapes.ContextMenu
     val backup = backupSection ?: rememberSettingsBackupSection()
+    var showHifiDspSheet by remember { mutableStateOf(false) }
 
     Column(
         modifier = modifier
@@ -278,8 +290,22 @@ fun SettingsCenterScreen(
             item(key = "settings_network_quality") {
                 NetworkQualitySection(playbackSettings, onUpdateWifiProfile, onUpdateCellularProfile)
             }
+            item(key = "settings_hifi_output") {
+                HifiOutputSection(
+                    settings = playbackSettings,
+                    onOutputBackend = onUpdateOutputBackendPreference,
+                    onBufferProfile = onUpdateBufferProfile,
+                )
+            }
             item(key = "settings_audio_engine") {
-                PlaybackSettingsSection(playbackSettings, onUpdateReplayGainMode, onUpdateReplayGainPreAmpDb, onUpdateCrossfadeDurationSec, onDirectBypass)
+                PlaybackSettingsSection(
+                    settings = playbackSettings,
+                    onMode = onUpdateReplayGainMode,
+                    onGain = onUpdateReplayGainPreAmpDb,
+                    onCrossfade = onUpdateCrossfadeDurationSec,
+                    onDirectBypass = onDirectBypass,
+                    onOpenHifiDsp = { showHifiDspSheet = true },
+                )
             }
 
             // Lyrics
@@ -470,6 +496,19 @@ fun SettingsCenterScreen(
                 }
             }
         }
+    }
+
+    if (showHifiDspSheet) {
+        HifiDspSheet(
+            dspSettings = playbackSettings.dspSettings,
+            directBypass = playbackSettings.directBypass,
+            perDeviceProfilesEnabled = playbackSettings.perDeviceProfilesEnabled,
+            perDeviceProfiles = playbackSettings.perDeviceProfiles,
+            onUpdateDspSettings = onUpdateDspSettings,
+            onSetPerDeviceProfilesEnabled = onSetPerDeviceProfilesEnabled,
+            onUpdatePerDeviceProfile = onUpdatePerDeviceProfile,
+            onDismiss = { showHifiDspSheet = false },
+        )
     }
 }
 

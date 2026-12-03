@@ -256,6 +256,14 @@ AVCodecContext* createContext(JNIEnv* env, const AVCodec* codec,
     context->sample_rate = rawSampleRate;
     av_channel_layout_default(&context->ch_layout, rawChannelCount);
   }
+  if (context->codec_id == AV_CODEC_ID_APE && context->extradata &&
+      context->extradata_size >= 8) {
+    context->bits_per_coded_sample =
+        (int)context->extradata[6] | ((int)context->extradata[7] << 8);
+    context->extradata_size = 6;
+    context->sample_rate = rawSampleRate;
+    av_channel_layout_default(&context->ch_layout, rawChannelCount);
+  }
   context->err_recognition = AV_EF_IGNORE_ERR;
   int result = avcodec_open2(context, codec, NULL);
   if (result < 0) {

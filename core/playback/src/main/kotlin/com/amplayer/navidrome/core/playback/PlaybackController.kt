@@ -4,6 +4,10 @@ import android.content.Intent
 import com.amplayer.navidrome.core.database.OfflineDownloadRecord
 import com.amplayer.navidrome.core.model.Album
 import com.amplayer.navidrome.core.model.Artist
+import com.amplayer.navidrome.core.model.AudioBufferProfile
+import com.amplayer.navidrome.core.model.AudioOutputBackendPreference
+import com.amplayer.navidrome.core.model.DspSettings
+import com.amplayer.navidrome.core.model.PerDeviceAudioProfile
 import com.amplayer.navidrome.core.model.Playlist
 import com.amplayer.navidrome.core.model.QueueSourceContext
 import com.amplayer.navidrome.core.model.ServerId
@@ -166,4 +170,18 @@ interface PlaybackController {
     fun setStatusBarLyricsEnabled(enabled: Boolean)
 
     fun updateLiveLyricLine(text: String?)
+
+    // --- Stage 4 Hi-Fi Output & DSP ---
+
+    fun setDirectBypass(enabled: Boolean) = Unit
+
+    fun setOutputBackendPreference(preference: AudioOutputBackendPreference) = Unit
+
+    fun setBufferProfile(profile: AudioBufferProfile) = Unit
+
+    fun setDspSettings(dspSettings: DspSettings) = Unit
+
+    fun setPerDeviceProfilesEnabled(enabled: Boolean) = Unit
+
+    fun updatePerDeviceProfile(profile: PerDeviceAudioProfile) = Unit
 }

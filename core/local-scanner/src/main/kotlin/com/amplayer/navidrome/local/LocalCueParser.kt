@@ -7,6 +7,11 @@ data class LocalCueSheet(
     val year: Int?,
     val files: List<LocalCueFile>,
     val copyright: String? = null,
+    val discId: String? = null,
+    val comment: String? = null,
+    val recordLabel: String? = null,
+    val catalogNumber: String? = null,
+    val originalReleaseDate: String? = null,
 )
 
 data class LocalCueFile(val reference: String, val tracks: List<LocalCueTrack>)
@@ -17,14 +22,37 @@ data class LocalCueTrack(
     val title: String? = null,
     val performer: String? = null,
     val index01Ms: Long? = null,
+    val index00Frames75: Long? = null,
+    val index01Frames75: Long? = null,
+    val pregapFrames75: Long? = null,
+    val postgapFrames75: Long? = null,
+    val songWriter: String? = null,
+    val isrc: String? = null,
 )
 
-/** Parses CUE directives after the scanner has decoded the file using its configured encoding. */
+/**
+ * Parses CUE directives using exact 75fps CD-DA integer frames (588 samples/frame at 44.1 kHz)
+ * while retaining integer-millisecond fields for Media3 clipping compatibility.
+ */
 object LocalCueParser {
+    const val FRAMES_PER_SECOND: Long = 75L
+    const val CD_SAMPLES_PER_FRAME: Long = 588L
+
     private val fileArgument = Regex("""^(\"[^\"]*\"|.+?)\s+\S+$""")
     private val trackArgument = Regex("""^([0-9]{1,2})\s+(\S+)$""")
-    private val indexArgument = Regex("""^01\s+([0-9]{1,8}):([0-9]{2}):([0-9]{2})$""")
+    private val msfArgument = Regex("""^([0-9]{1,8}):([0-9]{2}):([0-9]{2})$""")
+    private val indexArgument = Regex("""^([0-9]{2})\s+([0-9]{1,8}:[0-9]{2}:[0-9]{2})$""")
     private val command = Regex("""^(\S+)(?:\s+(.*))?$""")
+
+    fun frames75ToMs(frames75: Long): Long = (frames75 * 1_000L) / FRAMES_PER_SECOND
+
+    fun parseFrames75(msf: String): Long? {
+        val (minutes, seconds, frames) = msfArgument.matchEntire(msf.trim())?.destructured ?: return null
+        val secondsPart = seconds.toInt().takeIf { it < 60 } ?: return null
+        val framesPart = frames.toInt().takeIf { it < FRAMES_PER_SECOND } ?: return null
+        val mins = minutes.toLongOrNull() ?: return null
+        return (mins * 60L + secondsPart.toLong()) * FRAMES_PER_SECOND + framesPart.toLong()
+    }
 
     fun parse(text: String): LocalCueSheet {
         var title: String? = null
@@ -32,6 +60,11 @@ object LocalCueParser {
         var genre: String? = null
         var year: Int? = null
         var copyright: String? = null
+        var discId: String? = null
+        var comment: String? = null
+        var recordLabel: String? = null
+        var catalogNumber: String? = null
+        var originalReleaseDate: String? = null
         val files = mutableListOf<LocalCueFile>()
         var reference: String? = null
         var track: LocalCueTrack? = null
@@ -80,30 +113,83 @@ object LocalCueParser {
                 } else {
                     performer = value.cueText()
                 }
-                "INDEX" -> if (track != null && value.takeWhile { !it.isWhitespace() } == "01") {
-                    track = track?.copy(index01Ms = if (index01Seen) null else parseIndex01Ms(value))
-                    index01Seen = true
+                "SONGWRITER" -> if (inTrack) {
+                    track = track?.copy(songWriter = value.cueText())
+                }
+                "ISRC" -> if (inTrack) {
+                    track = track?.copy(isrc = value.cueText())
+                }
+                "CATALOG" -> if (!inTrack) {
+                    catalogNumber = value.cueText()
+                }
+                "PREGAP" -> if (inTrack && track != null) {
+                    val frames = parseFrames75(value)
+                    if (frames != null) {
+                        track = track?.copy(pregapFrames75 = frames)
+                    }
+                }
+                "POSTGAP" -> if (inTrack && track != null) {
+                    val frames = parseFrames75(value)
+                    if (frames != null) {
+                        track = track?.copy(postgapFrames75 = frames)
+                    }
+                }
+                "INDEX" -> if (track != null) {
+                    val match = indexArgument.matchEntire(value.trim()) ?: continue
+                    val idxNum = match.groupValues[1]
+                    val frames = parseFrames75(match.groupValues[2])
+                    when (idxNum) {
+                        "00" -> if (frames != null) {
+                            track = track?.copy(index00Frames75 = frames)
+                        }
+                        "01" -> {
+                            track = if (index01Seen || frames == null) {
+                                track?.copy(index01Ms = null, index01Frames75 = null)
+                            } else {
+                                track?.copy(
+                                    index01Ms = frames75ToMs(frames),
+                                    index01Frames75 = frames,
+                                )
+                            }
+                            index01Seen = true
+                        }
+                    }
                 }
                 "REM" -> if (!inTrack) {
                     val remark = command.matchEntire(value) ?: continue
-                    val data = remark.groupValues[2].cueText()
+                    val data = remark.groupValues[2].cueText() ?: continue
                     when (remark.groupValues[1].uppercase()) {
                         "GENRE" -> genre = data
-                        "DATE" -> year = data?.take(4)?.toIntOrNull()?.takeIf { it in 1..9999 }
+                        "DATE" -> year = data.take(4).toIntOrNull()?.takeIf { it in 1..9999 }
+                        "ORIGINALDATE" -> {
+                            originalReleaseDate = data
+                            if (year == null) {
+                                year = data.take(4).toIntOrNull()?.takeIf { it in 1..9999 }
+                            }
+                        }
                         "COPYRIGHT" -> copyright = data
+                        "DISCID" -> discId = data
+                        "COMMENT" -> comment = data
+                        "LABEL" -> recordLabel = data
+                        "CATALOG", "CATALOGNUMBER" -> if (catalogNumber == null) catalogNumber = data
                     }
                 }
             }
         }
         finishFile()
-        return LocalCueSheet(title, performer, genre, year, files, copyright)
-    }
-
-    private fun parseIndex01Ms(value: String): Long? {
-        val (minutes, seconds, frames) = indexArgument.matchEntire(value)?.destructured ?: return null
-        val secondsPart = seconds.toInt().takeIf { it < 60 } ?: return null
-        val framesPart = frames.toInt().takeIf { it < 75 } ?: return null
-        return (minutes.toLong() * 60 + secondsPart) * 1_000 + framesPart * 1_000 / 75
+        return LocalCueSheet(
+            title = title,
+            performer = performer,
+            genre = genre,
+            year = year,
+            files = files,
+            copyright = copyright,
+            discId = discId,
+            comment = comment,
+            recordLabel = recordLabel,
+            catalogNumber = catalogNumber,
+            originalReleaseDate = originalReleaseDate,
+        )
     }
 
     private fun String.cueText(): String? = trim().removeSurrounding("\"").trim().ifEmpty { null }

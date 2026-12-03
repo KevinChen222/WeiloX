@@ -51,7 +51,21 @@ internal class LocalFolderScanPipeline(private val workers: LocalScanWorkers) {
             }
         }
 
-        val expansion = LocalCueExpander.expand(physicalFiles, cueSheets)
+        val embeddedCueSheets = if (config.parseCue) {
+            physicalFiles.mapNotNull { file ->
+                val embedded = file.embeddedCueSheet ?: return@mapNotNull null
+                LocalCueInput(
+                    relativeKey = "${file.relativeKey}#embedded-cue",
+                    relativeDir = file.relativeDir,
+                    sourceFolderUri = file.sourceFolderUri,
+                    sheet = embedded,
+                    isEmbedded = true,
+                )
+            }
+        } else {
+            emptyList()
+        }
+        val expansion = LocalCueExpander.expand(physicalFiles, cueSheets + embeddedCueSheets)
         val built = expansion.applyPlaybackPaths(
             LocalAudioTagParser.buildLibrary(serverId = serverId, files = expansion.files, config = config),
         )
@@ -98,6 +112,10 @@ internal data class DiscoveredAudioFile(
 ) {
     val isWav: Boolean get() = WavRiffTagReader.isWavFile(displayName, mimeType)
     val isMp3: Boolean get() = LocalLegacyTagReader.isMp3File(displayName, mimeType)
+    val isDsd: Boolean
+        get() = displayName.substringAfterLast('.', "").lowercase() in setOf("dsf", "dff")
+    val isApeOrWavPack: Boolean
+        get() = displayName.substringAfterLast('.', "").lowercase() in setOf("ape", "wv")
 
     fun cacheInput(config: LocalScannerConfig) = LocalScanCache.Input(
         key = uriString,
@@ -106,7 +124,7 @@ internal data class DiscoveredAudioFile(
                 file = it,
                 mimeType = mimeType,
                 extension = displayName.substringAfterLast('.', "").lowercase(),
-                tagEncoding = config.tagEncoding.takeIf { isWav || isMp3 },
+                tagEncoding = config.tagEncoding.takeIf { isWav || isMp3 || isDsd },
             )
         },
     )

@@ -200,6 +200,11 @@ public final class FfmpegAudioDecoder
         return getVorbisExtraData(initializationData);
       case MimeTypes.AUDIO_FLAC:
         return getFlacExtraData(initializationData);
+      case "audio/wavpack":
+      case "audio/x-wavpack":
+      case "audio/ape":
+      case "audio/x-ape":
+        return initializationData.isEmpty() ? null : initializationData.get(0);
       default:
         // Other codecs do not require extra data.
         return null;

@@ -16,7 +16,7 @@ nasm_version=2.16.03
 abis=(arm64-v8a x86_64)
 modules=(avcodec avutil swresample)
 # Audio decoders named by the Media3 FfmpegLibrary MIME map.
-decoders=aac,ac3,eac3,truehd,dca,mp3,vorbis,opus,amrnb,amrwb,flac,alac,pcm_mulaw,pcm_alaw
+decoders=aac,ac3,eac3,truehd,dca,mp3,vorbis,opus,amrnb,amrwb,flac,alac,pcm_mulaw,pcm_alaw,wavpack,ape
 
 if [[ $# -gt 1 || ( $# -eq 1 && $1 != --verify ) ]]; then
   echo "Usage: $0 [--verify]" >&2

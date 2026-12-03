@@ -10,6 +10,10 @@ import androidx.media3.session.SessionToken
 import com.amplayer.navidrome.core.database.OfflineDownloadRecord
 import com.amplayer.navidrome.core.model.Album
 import com.amplayer.navidrome.core.model.Artist
+import com.amplayer.navidrome.core.model.AudioBufferProfile
+import com.amplayer.navidrome.core.model.AudioOutputBackendPreference
+import com.amplayer.navidrome.core.model.DspSettings
+import com.amplayer.navidrome.core.model.PerDeviceAudioProfile
 import com.amplayer.navidrome.core.model.Playlist
 import com.amplayer.navidrome.core.model.QueueSourceContext
 import com.amplayer.navidrome.core.model.ServerId
@@ -227,6 +231,23 @@ internal class DefaultPlaybackController(
         playbackEngine.setStatusBarLyricsEnabled(enabled)
 
     override fun updateLiveLyricLine(text: String?) = playbackEngine.updateLiveLyricLine(text)
+
+    override fun setDirectBypass(enabled: Boolean) = playbackEngine.setDirectBypass(enabled)
+
+    override fun setOutputBackendPreference(preference: AudioOutputBackendPreference) =
+        playbackEngine.setOutputBackendPreference(preference)
+
+    override fun setBufferProfile(profile: AudioBufferProfile) =
+        playbackEngine.setBufferProfile(profile)
+
+    override fun setDspSettings(dspSettings: DspSettings) =
+        playbackEngine.setDspSettings(dspSettings)
+
+    override fun setPerDeviceProfilesEnabled(enabled: Boolean) =
+        playbackEngine.setPerDeviceProfilesEnabled(enabled)
+
+    override fun updatePerDeviceProfile(profile: PerDeviceAudioProfile) =
+        playbackEngine.updatePerDeviceProfile(profile)
 
     private fun ensureConnectedForPlayback() {
         if (controllerFuture == null) {

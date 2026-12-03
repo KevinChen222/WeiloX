@@ -150,6 +150,12 @@ public final class FfmpegLibrary {
         return "pcm_mulaw";
       case MimeTypes.AUDIO_ALAW:
         return "pcm_alaw";
+      case "audio/wavpack":
+      case "audio/x-wavpack":
+        return "wavpack";
+      case "audio/ape":
+      case "audio/x-ape":
+        return "ape";
       case MimeTypes.VIDEO_H264:
         return "h264";
       case MimeTypes.VIDEO_H265:

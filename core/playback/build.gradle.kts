@@ -9,7 +9,7 @@ android {
     // AGP compiles the vendored 1.11.1 classes from src/main/java and consumes
     // the prebuilt shared libraries from src/main/jniLibs for every variant.
     defaultConfig {
-        consumerProguardFiles("third_party/ffmpeg/consumer-rules.pro")
+        consumerProguardFiles("consumer-rules.pro", "third_party/ffmpeg/consumer-rules.pro")
     }
 }
 

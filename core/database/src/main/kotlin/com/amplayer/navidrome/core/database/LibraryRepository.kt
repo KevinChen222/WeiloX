@@ -5,6 +5,9 @@ import com.amplayer.navidrome.core.model.Album
 import com.amplayer.navidrome.core.model.Artist
 import com.amplayer.navidrome.core.model.Genre
 import com.amplayer.navidrome.core.model.LibraryAlbumSortOrder
+import com.amplayer.navidrome.core.model.LibraryTechFilter
+import com.amplayer.navidrome.core.model.LocalDirectoryListing
+import com.amplayer.navidrome.core.model.LocalTechFacets
 import com.amplayer.navidrome.core.model.MusicFolder
 import com.amplayer.navidrome.core.model.Playlist
 import com.amplayer.navidrome.core.model.ServerId
@@ -271,6 +274,59 @@ interface LibraryRepository {
         listType: AlbumListType,
         limit: Int = 12,
     ): ImmutableList<Album>
+
+    /**
+     * Pure Room query observing direct subfolders and tracks inside `(rootId, relativePath)` with
+     * zero SAF directory traversal.
+     */
+    fun observeLocalDirectoryListing(
+        serverId: ServerId,
+        rootId: String? = null,
+        relativePath: String = "",
+    ): Flow<LocalDirectoryListing> = flowOf(
+        LocalDirectoryListing(
+            rootId = rootId,
+            currentPath = relativePath,
+            folders = persistentListOf(),
+            songs = persistentListOf(),
+        ),
+    )
+
+    /**
+     * Loads all tracks recursively under `(rootId, relativePath)` in deterministic directory and
+     * disc/track order for one-tap folder or subtree playback.
+     */
+    suspend fun getLocalDirectorySongsRecursive(
+        serverId: ServerId,
+        rootId: String? = null,
+        relativePath: String = "",
+    ): ImmutableList<Song> = persistentListOf()
+
+    /**
+     * Resolves `(rootId, relativeDirectoryPath)` for [songId] to locate the currently playing track
+     * in the local folder browser.
+     */
+    suspend fun findSongDirectoryLocation(
+        serverId: ServerId,
+        songId: String,
+    ): Pair<String, String>? = null
+
+    /**
+     * Observes local tracks matching [filter] (lossless, Hi-Res, codec, sample rate, bit depth,
+     * channels) from Room.
+     */
+    fun observeLocalSongsFiltered(
+        serverId: ServerId,
+        filter: LibraryTechFilter,
+    ): Flow<ImmutableList<Song>> = flowOf(persistentListOf())
+
+    /**
+     * Observes available audio codec, sample-rate, bit-depth, and channel facets present in Room
+     * for [serverId].
+     */
+    fun observeAvailableLocalTechFacets(
+        serverId: ServerId,
+    ): Flow<LocalTechFacets> = flowOf(LocalTechFacets())
 }
 
 enum class LibraryDirectorySection { MUSIC_FOLDERS, GENRES, PLAYLISTS, ARTISTS }

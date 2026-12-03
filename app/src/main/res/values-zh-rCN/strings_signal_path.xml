@@ -5,7 +5,7 @@
     <string name="signal_stage_source">1. 原始媒体源</string>
     <string name="signal_stage_decoder">2. 解码器与解码 PCM</string>
     <string name="signal_stage_dsp">3. DSP 与重采样</string>
-    <string name="signal_stage_track">4. AudioTrack 写入格式</string>
+    <string name="signal_stage_track">4. 音频输出与缓冲</string>
     <string name="signal_stage_route">5. 系统输出路由</string>
     <string name="signal_file_probe">文件头探测</string>
     <string name="signal_runtime">播放时观测</string>
@@ -61,6 +61,8 @@
     <string name="signal_decoded_rate">解码采样率</string>
     <string name="signal_decoded_channels">解码声道数</string>
     <string name="signal_direct">Direct 纯净直通</string>
+    <string name="signal_dsp_status">DSP 处理链</string>
+    <string name="signal_direct_bypassed_all">Direct 直通模式已绕过全部 DSP</string>
     <string name="signal_enabled">开启</string>
     <string name="signal_disabled">关闭</string>
     <string name="signal_gain_applied">已应用的 ReplayGain</string>
@@ -86,4 +88,26 @@
     <string name="signal_other_device">其他输出</string>
     <string name="signal_bt_codec">蓝牙协商编码</string>
     <string name="signal_hardware_format">外设最终格式</string>
+    <string name="signal_peq">32 段参数均衡器 (PEQ)</string>
+    <string name="signal_peq_active_bands">开启 · %1$d 段</string>
+    <string name="signal_crossfeed">Crossfeed 交叉馈音</string>
+    <string name="signal_balance">左右声道平衡</string>
+    <string name="signal_mono">单声道检查</string>
+    <string name="signal_limiter">防削波 Limiter</string>
+    <string name="signal_limiter_active_db">开启 (%1$.1f dB)</string>
+    <string name="signal_dither">TPDF 降位深抖动</string>
+    <string name="signal_output_backend">输出后端</string>
+    <string name="signal_backend_audiotrack">AudioTrack</string>
+    <string name="signal_backend_aaudio_mmap_exclusive">AAudio MMAP 独占</string>
+    <string name="signal_backend_aaudio_mmap_shared">AAudio MMAP 共享</string>
+    <string name="signal_backend_aaudio_low_latency">AAudio 低延迟</string>
+    <string name="signal_buffer_frames">实际缓冲区</string>
+    <string name="signal_buffer_frames_value">%1$d 帧</string>
+    <string name="signal_xrun_count">欠载次数 (XRun)</string>
+    <string name="signal_mixer_negotiation">Android 14+ 混音协商</string>
+    <string name="signal_mixer_bit_perfect">Bit-Perfect 位精确直通已激活</string>
+    <string name="signal_mixer_native_rate">原生采样率对齐</string>
+    <string name="signal_mixer_default">系统混音</string>
+    <string name="signal_mixer_unsupported">不支持此设备</string>
+    <string name="signal_mixer_detail">混音器详情</string>
 </resources>

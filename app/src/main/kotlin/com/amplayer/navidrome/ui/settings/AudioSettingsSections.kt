@@ -8,19 +8,24 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
-import com.amplayer.navidrome.R
-import com.amplayer.navidrome.ui.SettingsToggleRow
 import androidx.compose.ui.unit.dp
+import com.amplayer.navidrome.R
 import com.amplayer.navidrome.core.designsystem.components.AmCard
 import com.amplayer.navidrome.core.designsystem.components.AmHairlineDivider
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
+import com.amplayer.navidrome.core.model.AudioBufferProfile
 import com.amplayer.navidrome.core.model.AudioFormat
+import com.amplayer.navidrome.core.model.AudioOutputBackendPreference
+import com.amplayer.navidrome.core.model.DitherMode
 import com.amplayer.navidrome.core.model.ReplayGainMode
 import com.amplayer.navidrome.core.model.TranscodeProfile
 import com.amplayer.navidrome.core.playback.PlaybackSettings
+import com.amplayer.navidrome.ui.SettingsNavigationRow
 import com.amplayer.navidrome.ui.SettingsSectionHeader
+import com.amplayer.navidrome.ui.SettingsToggleRow
 import com.kyant.capsule.ContinuousRoundedRectangle
 import java.util.Locale
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 private val opus160 = TranscodeProfile(AudioFormat.OPUS, 160)
@@ -52,7 +57,70 @@ internal fun NetworkQualitySection(settings: PlaybackSettings, onWifi: (Transcod
 }
 
 @Composable
-internal fun PlaybackSettingsSection(settings: PlaybackSettings, onMode: (ReplayGainMode) -> Unit, onGain: (Double) -> Unit, onCrossfade: (Int) -> Unit, onDirectBypass: (Boolean) -> Unit) {
+internal fun HifiOutputSection(
+    settings: PlaybackSettings,
+    onOutputBackend: (AudioOutputBackendPreference) -> Unit,
+    onBufferProfile: (AudioBufferProfile) -> Unit,
+) {
+    AudioSection(stringResource(R.string.hifi_output_section_title)) {
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(
+                text = stringResource(R.string.hifi_output_backend_title),
+                style = AmTheme.typography.body,
+                color = AmTheme.colors.labelPrimary,
+            )
+            SettingsChoices(
+                options = AudioOutputBackendPreference.entries,
+                current = settings.outputBackendPreference,
+                label = { it.displayName },
+                onSelect = onOutputBackend,
+                tag = { "settings_output_backend_${it.name}" },
+            )
+        }
+        AmHairlineDivider()
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(
+                text = stringResource(R.string.hifi_buffer_profile_title),
+                style = AmTheme.typography.body,
+                color = AmTheme.colors.labelPrimary,
+            )
+            SettingsChoices(
+                options = AudioBufferProfile.entries,
+                current = settings.bufferProfile,
+                label = { it.displayName },
+                onSelect = onBufferProfile,
+                tag = { "settings_buffer_profile_${it.name}" },
+            )
+        }
+    }
+}
+
+internal fun summarizeHifiDspStatus(settings: PlaybackSettings): String {
+    if (settings.directBypass) return "直通旁路"
+    val dsp = settings.dspSettings
+    val parts = buildList {
+        if (dsp.parametricEq.enabled && dsp.parametricEq.bands.isNotEmpty()) {
+            add("PEQ ${dsp.parametricEq.bands.size}段")
+        }
+        if (dsp.crossfeed > 0.001f) add("Crossfeed")
+        if (abs(dsp.balance) > 0.001f) add("平衡")
+        if (dsp.mono) add("单声道")
+        if (dsp.limiter.enabled) add("Limiter")
+        if (dsp.dither == DitherMode.TPDF) add("TPDF")
+        if (settings.perDeviceProfilesEnabled) add("外设配置")
+    }
+    return if (parts.isEmpty()) "默认" else parts.joinToString(" · ")
+}
+
+@Composable
+internal fun PlaybackSettingsSection(
+    settings: PlaybackSettings,
+    onMode: (ReplayGainMode) -> Unit,
+    onGain: (Double) -> Unit,
+    onCrossfade: (Int) -> Unit,
+    onDirectBypass: (Boolean) -> Unit,
+    onOpenHifiDsp: (() -> Unit)? = null,
+) {
     AudioSection("播放效果") {
         SettingsToggleRow(
             title = stringResource(R.string.audio_direct_title),
@@ -61,6 +129,16 @@ internal fun PlaybackSettingsSection(settings: PlaybackSettings, onMode: (Replay
             testTag = "settings_direct_bypass",
             onCheckedChange = onDirectBypass,
         )
+        if (onOpenHifiDsp != null) {
+            AmHairlineDivider()
+            SettingsNavigationRow(
+                title = stringResource(R.string.hifi_dsp_entry_title),
+                titleColor = AmTheme.colors.labelPrimary,
+                trailingText = summarizeHifiDspStatus(settings),
+                testTag = "settings_open_hifi_dsp",
+                onClick = onOpenHifiDsp,
+            )
+        }
         if (settings.directBypass) return@AudioSection
         AmHairlineDivider()
         Column {

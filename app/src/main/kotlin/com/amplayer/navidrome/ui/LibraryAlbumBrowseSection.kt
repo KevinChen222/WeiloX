@@ -22,18 +22,22 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.paging.ItemSnapshotList
 import androidx.paging.LoadState
 import androidx.paging.compose.LazyPagingItems
+import com.amplayer.navidrome.R
 import com.amplayer.navidrome.core.contextmenu.AmContextMenuState
 import com.amplayer.navidrome.core.contextmenu.amContextMenuTrigger
+import com.amplayer.navidrome.core.designsystem.components.AmHairlineDivider
 import com.amplayer.navidrome.core.designsystem.components.AmIcons
 import com.amplayer.navidrome.core.designsystem.cover.AmCoverArtwork
 import com.amplayer.navidrome.core.designsystem.cover.CoverArtTier
@@ -44,8 +48,14 @@ import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.model.Album
 import com.amplayer.navidrome.core.model.ArtistRef
 import com.amplayer.navidrome.core.model.LibraryAlbumSortOrder
+import com.amplayer.navidrome.core.model.LibraryTechFilter
+import com.amplayer.navidrome.core.model.LocalTechFacets
 import com.amplayer.navidrome.core.model.ServerId
+import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.subsonic.model.AlbumListType
+import com.amplayer.navidrome.ui.local.LocalFolderBrowserLogic
+import com.amplayer.navidrome.ui.local.LocalTechFilterBar
+import com.amplayer.navidrome.ui.local.LocalTechSongRow
 import com.amplayer.navidrome.ui.navigation.AlbumTileBoundsRef
 import com.amplayer.navidrome.ui.navigation.AlbumZoomAnchor
 import com.amplayer.navidrome.ui.navigation.albumZoomSourceArtwork
@@ -140,6 +150,15 @@ internal fun LazyGridScope.libraryAllAlbumsGridItems(
     onOpenAlbumWithAnchor: ((Album, AlbumZoomAnchor) -> Unit)?,
     onPlayAlbumQuick: (Album, AlbumQuickPlayMode) -> Unit,
     onGoToArtists: (ServerId, ImmutableList<ArtistRef>) -> Unit,
+    isLocalServer: Boolean = false,
+    localTechFilter: LibraryTechFilter = LibraryTechFilter(),
+    localTechFacets: LocalTechFacets = LocalTechFacets(),
+    filteredLocalSongs: ImmutableList<Song> = persistentListOf(),
+    currentPlayingSongId: String? = null,
+    isPlaying: Boolean = false,
+    onUpdateLocalTechFilter: (LibraryTechFilter) -> Unit = {},
+    onPlayLocalFilteredSong: (songs: List<Song>, index: Int) -> Unit = { _, _ -> },
+    onOpenSongContextMenu: (song: Song, anchorY: Float, anchorBounds: Rect) -> Unit = { _, _, _ -> },
 ) {
     item(
         key = "album_sort_bar",
@@ -153,6 +172,69 @@ internal fun LazyGridScope.libraryAllAlbumsGridItems(
             onSelectAlbumListType = onSelectAlbumListType,
             onSelectAlbumSortOrder = onSelectAlbumSortOrder,
         )
+    }
+
+    if (isLocalServer) {
+        item(
+            key = "local_tech_filter_bar",
+            span = { GridItemSpan(maxLineSpan) },
+        ) {
+            LocalTechFilterBar(
+                filter = localTechFilter,
+                facets = localTechFacets,
+                onFilterChange = onUpdateLocalTechFilter,
+            )
+        }
+        if (LocalFolderBrowserLogic.isFilterActive(localTechFilter)) {
+            item(
+                key = "local_tech_filter_count",
+                span = { GridItemSpan(maxLineSpan) },
+            ) {
+                Text(
+                    text = stringResource(R.string.local_tech_filter_tracks_title, filteredLocalSongs.size),
+                    style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.SemiBold),
+                    color = colors.labelSecondary,
+                    modifier = Modifier.padding(top = 4.dp),
+                )
+            }
+            if (filteredLocalSongs.isEmpty()) {
+                item(
+                    key = "local_tech_filter_empty",
+                    span = { GridItemSpan(maxLineSpan) },
+                ) {
+                    Text(
+                        text = "没有符合所选技术规格的本地曲目",
+                        style = AmTheme.typography.subhead,
+                        color = colors.labelSecondary,
+                        modifier = Modifier.padding(vertical = 24.dp),
+                    )
+                }
+            } else {
+                items(
+                    count = filteredLocalSongs.size,
+                    span = { GridItemSpan(maxLineSpan) },
+                    key = { idx -> "filtered_local_song_${filteredLocalSongs[idx].id}" },
+                ) { idx ->
+                    val song = filteredLocalSongs[idx]
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        LocalTechSongRow(
+                            song = song,
+                            isCurrent = song.id == currentPlayingSongId,
+                            isPlaying = isPlaying,
+                            deferColdLoad = isNavTransitioning,
+                            onClick = { onPlayLocalFilteredSong(filteredLocalSongs, idx) },
+                            onOpenMenu = { anchorY, anchorBounds ->
+                                onOpenSongContextMenu(song, anchorY, anchorBounds)
+                            },
+                        )
+                        if (idx < filteredLocalSongs.lastIndex) {
+                            AmHairlineDivider(startIndent = 56.dp)
+                        }
+                    }
+                }
+            }
+            return
+        }
     }
 
     if (albumCount == 0) {

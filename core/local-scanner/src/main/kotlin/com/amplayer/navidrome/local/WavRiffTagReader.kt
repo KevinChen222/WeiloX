@@ -31,6 +31,18 @@ data class WavTagMetadata(
     val hasEmbeddedArtwork: Boolean = false,
     val embeddedLyrics: String? = null,
     val copyright: String? = null,
+    val replayGainTrackGainDb: Double? = null,
+    val replayGainTrackPeak: Double? = null,
+    val replayGainAlbumGainDb: Double? = null,
+    val replayGainAlbumPeak: Double? = null,
+    val recordLabel: String? = null,
+    val catalogNumber: String? = null,
+    val releaseVersion: String? = null,
+    val originalReleaseDate: String? = null,
+    val trackMusicBrainzId: String? = null,
+    val albumMusicBrainzId: String? = null,
+    val dynamicRangeDr: Int? = null,
+    val dynamicRangeSource: String? = null,
 ) {
     val hasAnyTag: Boolean
         get() = title != null ||
@@ -44,7 +56,16 @@ data class WavTagMetadata(
             discNumber != null ||
             hasEmbeddedArtwork ||
             embeddedLyrics != null ||
-            copyright != null
+            copyright != null ||
+            replayGainTrackGainDb != null ||
+            replayGainAlbumGainDb != null ||
+            recordLabel != null ||
+            catalogNumber != null ||
+            releaseVersion != null ||
+            originalReleaseDate != null ||
+            trackMusicBrainzId != null ||
+            albumMusicBrainzId != null ||
+            dynamicRangeDr != null
 }
 
 /**
@@ -148,6 +169,19 @@ object WavRiffTagReader {
             composer = tags.composer,
             embeddedLyrics = tags.embeddedLyrics,
             copyright = tags.copyright ?: tags.userCopyright,
+            hasEmbeddedArtwork = tags.hasEmbeddedArtwork,
+            replayGainTrackGainDb = tags.replayGainTrackGainDb,
+            replayGainTrackPeak = tags.replayGainTrackPeak,
+            replayGainAlbumGainDb = tags.replayGainAlbumGainDb,
+            replayGainAlbumPeak = tags.replayGainAlbumPeak,
+            recordLabel = tags.recordLabel,
+            catalogNumber = tags.catalogNumber,
+            releaseVersion = tags.releaseVersion,
+            originalReleaseDate = tags.originalReleaseDate,
+            trackMusicBrainzId = tags.trackMusicBrainzId,
+            albumMusicBrainzId = tags.albumMusicBrainzId,
+            dynamicRangeDr = tags.dynamicRangeDr,
+            dynamicRangeSource = if (tags.dynamicRangeDr != null) "TAG" else null,
         )
     }
 
@@ -286,6 +320,18 @@ object WavRiffTagReader {
             hasEmbeddedArtwork = id3Tags.hasEmbeddedArtwork,
             embeddedLyrics = id3Tags.embeddedLyrics,
             copyright = id3Tags.copyright ?: id3Tags.userCopyright ?: infoTags.copyright,
+            replayGainTrackGainDb = id3Tags.replayGainTrackGainDb,
+            replayGainTrackPeak = id3Tags.replayGainTrackPeak,
+            replayGainAlbumGainDb = id3Tags.replayGainAlbumGainDb,
+            replayGainAlbumPeak = id3Tags.replayGainAlbumPeak,
+            recordLabel = id3Tags.recordLabel,
+            catalogNumber = id3Tags.catalogNumber,
+            releaseVersion = id3Tags.releaseVersion,
+            originalReleaseDate = id3Tags.originalReleaseDate,
+            trackMusicBrainzId = id3Tags.trackMusicBrainzId,
+            albumMusicBrainzId = id3Tags.albumMusicBrainzId,
+            dynamicRangeDr = id3Tags.dynamicRangeDr,
+            dynamicRangeSource = if (id3Tags.dynamicRangeDr != null) "TAG" else null,
         )
         return merged.takeIf {
             it.hasAnyTag || it.durationMs != null || it.samplingRateHz != null || it.bitDepth != null
@@ -519,9 +565,10 @@ object WavRiffTagReader {
             }
 
             val isLyricsFrame = (majorVersion == 2 && frameId == "ULT") || (majorVersion >= 3 && frameId == "USLT")
+            val isUfidFrame = (majorVersion == 2 && frameId == "UFI") || (majorVersion >= 3 && frameId == "UFID")
             val isWantedTextFrame = isSupportedId3TextFrame(majorVersion, frameId)
             val maxAllowedBytes = if (isLyricsFrame) MAX_LYRICS_FRAME_BYTES else MAX_TEXT_FRAME_BYTES
-            if ((!isWantedTextFrame && !isLyricsFrame) || frameSize > maxAllowedBytes) {
+            if ((!isWantedTextFrame && !isLyricsFrame && !isUfidFrame) || frameSize > maxAllowedBytes) {
                 if (!source.skipBytes(frameSize)) break
                 continue
             }
@@ -538,12 +585,12 @@ object WavRiffTagReader {
             val textOffset = (if (grouped) 1 else 0) + (if (hasDataLengthIndicator) 4 else 0)
             if (textOffset >= payload.size) continue
             val textPayload = if (textOffset == 0) payload else payload.copyOfRange(textOffset, payload.size)
-            if (isLyricsFrame) {
-                if (out.embeddedLyrics == null) {
+            when {
+                isLyricsFrame -> if (out.embeddedLyrics == null) {
                     out.embeddedLyrics = decodeId3UsltFrame(textPayload, decoding)
                 }
-            } else {
-                applyId3TextFrame(frameId, textPayload, out, decoding)
+                isUfidFrame -> applyId3UfidFrame(textPayload, out)
+                else -> applyId3TextFrame(frameId, textPayload, out, decoding)
             }
         }
     }
@@ -853,6 +900,31 @@ object WavRiffTagReader {
                 "COMPOSER" -> if (out.composer == null) out.composer = value
                 "COPYRIGHT", "COPYRIGHTMESSAGE", "PHONOGRAPHICCOPYRIGHT", "PLINE" ->
                     if (out.userCopyright == null) out.userCopyright = value
+                "REPLAYGAINTRACKGAIN" -> if (out.replayGainTrackGainDb == null) {
+                    out.replayGainTrackGainDb = LocalAudioTagParser.parseReplayGainDb(value)
+                }
+                "REPLAYGAINTRACKPEAK" -> if (out.replayGainTrackPeak == null) {
+                    out.replayGainTrackPeak = LocalAudioTagParser.parseReplayGainPeak(value)
+                }
+                "REPLAYGAINALBUMGAIN" -> if (out.replayGainAlbumGainDb == null) {
+                    out.replayGainAlbumGainDb = LocalAudioTagParser.parseReplayGainDb(value)
+                }
+                "REPLAYGAINALBUMPEAK" -> if (out.replayGainAlbumPeak == null) {
+                    out.replayGainAlbumPeak = LocalAudioTagParser.parseReplayGainPeak(value)
+                }
+                "LABEL", "RECORDLABEL", "PUBLISHER", "ORGANIZATION" ->
+                    if (out.recordLabel == null) out.recordLabel = value
+                "CATALOGNUMBER", "CATALOG", "CATALOG#", "CATALOGNO", "LABELNO" ->
+                    if (out.catalogNumber == null) out.catalogNumber = value
+                "RELEASEVERSION", "EDITION", "VERSION", "ALBUMVERSION", "RELEASESUBTITLE" ->
+                    if (out.releaseVersion == null) out.releaseVersion = value
+                "ORIGINALDATE", "ORIGINALRELEASEDATE", "ORIGINALYEAR" ->
+                    if (out.originalReleaseDate == null) out.originalReleaseDate = value
+                "MUSICBRAINZALBUMID" -> if (out.albumMusicBrainzId == null) out.albumMusicBrainzId = value
+                "MUSICBRAINZRELEASETRACKID", "MUSICBRAINZTRACKID" ->
+                    if (out.trackMusicBrainzId == null) out.trackMusicBrainzId = value
+                "DR", "DYNAMICRANGE", "ALBUMDYNAMICRANGE" ->
+                    if (out.dynamicRangeDr == null) out.dynamicRangeDr = LocalAudioTagParser.parseDynamicRangeDr(value)
             }
             return
         }
@@ -865,6 +937,8 @@ object WavRiffTagReader {
             "TPE2", "TP2" -> if (out.albumArtist == null) out.albumArtist = text
             "TCOM", "TCM" -> out.composer = text
             "TCOP", "TCR" -> if (out.copyright == null) out.copyright = text
+            "TPUB", "TPB" -> if (out.recordLabel == null) out.recordLabel = text
+            "TDOR", "TORY", "TOR" -> if (out.originalReleaseDate == null) out.originalReleaseDate = text
             "TCON", "TCO" -> if (out.genre == null) out.genre = normalizeGenre(text)
             "TYER", "TDRC", "TDAT", "TYE", "TDA" -> {
                 if (out.year == null) {
@@ -1139,6 +1213,30 @@ object WavRiffTagReader {
         var embeddedLyrics: String? = null
         var copyright: String? = null
         var userCopyright: String? = null
+        var replayGainTrackGainDb: Double? = null
+        var replayGainTrackPeak: Double? = null
+        var replayGainAlbumGainDb: Double? = null
+        var replayGainAlbumPeak: Double? = null
+        var recordLabel: String? = null
+        var catalogNumber: String? = null
+        var releaseVersion: String? = null
+        var originalReleaseDate: String? = null
+        var trackMusicBrainzId: String? = null
+        var albumMusicBrainzId: String? = null
+        var dynamicRangeDr: Int? = null
+    }
+
+    private fun applyId3UfidFrame(payload: ByteArray, out: TagAccumulator) {
+        val nulIdx = payload.indexOf(0.toByte())
+        if (nulIdx <= 0 || nulIdx + 1 >= payload.size) return
+        val owner = ascii(payload, 0, nulIdx).trim().lowercase()
+        if ("musicbrainz" !in owner) return
+        val id = LocalAudioTagParser.sanitizeTagText(
+            String(payload, nulIdx + 1, payload.size - (nulIdx + 1), Charsets.ISO_8859_1),
+        ) ?: return
+        if (out.trackMusicBrainzId == null) {
+            out.trackMusicBrainzId = id
+        }
     }
 
     private interface ByteSource {
@@ -1276,6 +1374,9 @@ object WavRiffTagReader {
         "TPOS",
         "TCOM",
         "TCOP",
+        "TPUB",
+        "TDOR",
+        "TORY",
         "TXXX",
     )
 
@@ -1291,6 +1392,8 @@ object WavRiffTagReader {
         "TPA",
         "TCM",
         "TCR",
+        "TPB",
+        "TOR",
         "TXX",
     )
 

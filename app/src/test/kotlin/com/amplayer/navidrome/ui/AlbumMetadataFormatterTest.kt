@@ -1,5 +1,6 @@
 package com.amplayer.navidrome.ui
 
+import com.amplayer.navidrome.core.model.Album
 import com.amplayer.navidrome.core.model.AudioFormat
 import com.amplayer.navidrome.core.model.AudioQualityBadge
 import com.amplayer.navidrome.core.model.ServerId
@@ -464,6 +465,48 @@ class AlbumMetadataFormatterTest {
                 canDownload = false,
             ),
         )
+    }
+
+    @Test
+    fun `resolveAudiophileMetadata extracts album fields with song fallback and omits blanks`() {
+        val album = Album(
+            id = "al-hifi",
+            serverId = testServerId,
+            title = "Kind of Blue",
+            displayArtist = "Miles Davis",
+            recordLabel = "Columbia",
+            catalogNumber = "  ",
+            releaseVersion = "2013 Remaster",
+            originalReleaseDate = "1959-08-17",
+            musicBrainzId = "",
+        )
+        val song = Song(
+            id = "s-1",
+            serverId = testServerId,
+            title = "So What",
+            displayArtist = "Miles Davis",
+            catalogNumber = "CS 8163",
+            musicBrainzId = "mbid-1234",
+            dynamicRangeDr = 14,
+            dynamicRangeSource = "TAG",
+        )
+        val meta = AlbumMetadataFormatter.resolveAudiophileMetadata(album, listOf(song))
+        assertTrue(meta.hasAny)
+        assertEquals("Columbia", meta.recordLabel)
+        assertEquals("CS 8163", meta.catalogNumber)
+        assertEquals("2013 Remaster", meta.releaseVersion)
+        assertEquals("1959-08-17", meta.originalReleaseDate)
+        assertEquals("mbid-1234", meta.musicBrainzId)
+        assertEquals(14, meta.dynamicRangeDr)
+        assertEquals("TAG", meta.dynamicRangeSource)
+
+        val emptyMeta = AlbumMetadataFormatter.resolveAudiophileMetadata(
+            album = Album(id = "al-empty", serverId = testServerId, title = "Empty", displayArtist = "Artist"),
+            songs = emptyList(),
+        )
+        assertFalse(emptyMeta.hasAny)
+        assertNull(emptyMeta.musicBrainzId)
+        assertNull(emptyMeta.dynamicRangeDr)
     }
 
     private fun sampleSong(

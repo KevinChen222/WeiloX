@@ -95,6 +95,9 @@ import com.amplayer.navidrome.core.lyrics.ui.rememberLyricsControlsAutoHideState
 import com.amplayer.navidrome.core.miniplayer.LocalMiniPlayerContentRevealProvider
 import com.amplayer.navidrome.core.model.Album
 import com.amplayer.navidrome.core.model.ArtistRef
+import com.amplayer.navidrome.core.model.DitherMode
+import com.amplayer.navidrome.core.model.DspSettings
+import com.amplayer.navidrome.core.model.PerDeviceAudioProfile
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.playback.PlaybackSettings
@@ -109,6 +112,8 @@ import com.amplayer.navidrome.ui.SongDownloadActionOutcome
 import com.amplayer.navidrome.ui.formatLyricsControlsSubtitle
 import com.amplayer.navidrome.ui.prewarmAmbientArtwork
 import com.amplayer.navidrome.ui.resolveSongDownloadActionOutcome
+import com.amplayer.navidrome.ui.common.NativeArtworkViewerOverlay
+import com.amplayer.navidrome.ui.common.NativeArtworkViewerTarget
 import com.amplayer.navidrome.ui.common.ShareMediaHelper
 import com.amplayer.navidrome.ui.playlists.LocalPlaylistActions
 import com.amplayer.navidrome.ui.rememberSystemVolumeController
@@ -208,6 +213,9 @@ fun NowPlayingFullScreen(
     onCompactArtworkAnchorActiveChanged: ((Boolean) -> Unit)? = null,
     onLyricsPanelVisibleChanged: ((Boolean) -> Unit)? = null,
     positionSource: PlaybackPositionSource? = null,
+    onUpdateDspSettings: (DspSettings) -> Unit = {},
+    onSetPerDeviceProfilesEnabled: (Boolean) -> Unit = {},
+    onUpdatePerDeviceProfile: (PerDeviceAudioProfile) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -249,7 +257,9 @@ fun NowPlayingFullScreen(
     }
     val currentSong = playbackState.currentSong
     var showQualityDialog by remember(currentSong?.serverId, currentSong?.id) { mutableStateOf(false) }
+    var showArtworkViewer by remember(currentSong?.serverId, currentSong?.id) { mutableStateOf(false) }
     var showExtrasSheet by rememberSaveable { mutableStateOf(false) }
+    var showHifiDspSheet by rememberSaveable { mutableStateOf(false) }
     var showGoToSheet by rememberSaveable { mutableStateOf(false) }
     var isNavigatingGoToCollapse by remember { mutableStateOf(false) }
     var showHistorySection by rememberSaveable { mutableStateOf(false) }
@@ -363,6 +373,8 @@ fun NowPlayingFullScreen(
         }
         if (!isExpanded) {
             showQualityDialog = false
+            showArtworkViewer = false
+            showHifiDspSheet = false
             showGoToSheet = false
             showLyricsControlsSheet = false
             isNavigatingGoToCollapse = false
@@ -853,6 +865,11 @@ fun NowPlayingFullScreen(
                         rootCoordinatesProvider = { fullScreenRootCoords },
                         onGoToAnchorBoundsChanged = { controlsGoToAnchorRect = it },
                         marqueeEnabled = isMorphSettled && !isMenuBackdropActive,
+                        onArtworkClick = {
+                            if (isMorphSettled && !currentSong?.coverArtId.isNullOrBlank()) {
+                                showArtworkViewer = true
+                            }
+                        },
                         modifier = Modifier
                             .weight(0.46f)
                             .fillMaxHeight(),
@@ -979,6 +996,11 @@ fun NowPlayingFullScreen(
                             marqueeEnabled = isMorphSettled && !isMenuBackdropActive,
                             artworkHorizontalPadding = NOW_PLAYING_ARTWORK_HORIZONTAL_PADDING,
                             controlsHorizontalPadding = NOW_PLAYING_HORIZONTAL_PADDING,
+                            onArtworkClick = {
+                                if (isMorphSettled && !currentSong?.coverArtId.isNullOrBlank()) {
+                                    showArtworkViewer = true
+                                }
+                            },
                             modifier = Modifier
                                 .fillMaxSize()
                                 .padding(bottom = consoleMetrics.reservedHeight)
@@ -1252,9 +1274,17 @@ fun NowPlayingFullScreen(
 
                             NowPlayingBottomDock(
                                 subView = subView,
-                                showExtrasSheet = showExtrasSheet,
+                                showExtrasSheet = showExtrasSheet || showHifiDspSheet,
                                 hasActiveExtras = hasActiveSleepTimer || (!playbackSettings.directBypass && (
-                                    eqState.isEnabled || abs(playbackState.playbackSpeed - 1.0f) > 0.02f ||
+                                    eqState.isEnabled ||
+                                        (playbackSettings.dspSettings.parametricEq.enabled &&
+                                            playbackSettings.dspSettings.parametricEq.bands.isNotEmpty()) ||
+                                        playbackSettings.dspSettings.crossfeed > 0.001f ||
+                                        abs(playbackSettings.dspSettings.balance) > 0.001f ||
+                                        playbackSettings.dspSettings.mono ||
+                                        playbackSettings.dspSettings.limiter.enabled ||
+                                        playbackSettings.dspSettings.dither == DitherMode.TPDF ||
+                                        abs(playbackState.playbackSpeed - 1.0f) > 0.02f ||
                                         playbackSettings.crossfadeDurationSec > 0
                                     )),
                                 bottomPadding = consoleMetrics.dockBottomPadding,
@@ -1394,6 +1424,18 @@ fun NowPlayingFullScreen(
         )
     }
 
+    if (isExpanded && showArtworkViewer && currentSong?.coverArtId != null) {
+        NativeArtworkViewerOverlay(
+            target = NativeArtworkViewerTarget(
+                serverId = currentSong.serverId,
+                coverArtId = currentSong.coverArtId!!,
+                title = currentSong.title,
+                subtitle = currentSong.displayArtist,
+            ),
+            onDismiss = { showArtworkViewer = false },
+        )
+    }
+
     if (showExtrasSheet) {
         PlayerExtrasSheet(
             sleepTimerState = sleepTimerState,
@@ -1403,6 +1445,7 @@ fun NowPlayingFullScreen(
             eqState = eqState,
             crossfadeDurationSec = playbackSettings.crossfadeDurationSec,
             directBypass = playbackSettings.directBypass,
+            onOpenHifiDsp = { showHifiDspSheet = true },
             onUpdateCrossfadeDurationSec = onUpdateCrossfadeDurationSec,
             onStartSleepTimer = onStartSleepTimer,
             onStartSleepTimerEndOfTrack = onStartSleepTimerEndOfTrack,
@@ -1414,6 +1457,20 @@ fun NowPlayingFullScreen(
             onSetEqBandLevel = onSetEqBandLevel,
             onCreateSystemEqIntent = onCreateSystemEqIntent,
             onDismiss = { showExtrasSheet = false },
+        )
+    }
+
+    if (showHifiDspSheet) {
+        HifiDspSheet(
+            dspSettings = playbackSettings.dspSettings,
+            directBypass = playbackSettings.directBypass,
+            perDeviceProfilesEnabled = playbackSettings.perDeviceProfilesEnabled,
+            perDeviceProfiles = playbackSettings.perDeviceProfiles,
+            activeDeviceCategory = playbackState.activeDeviceCategory,
+            onUpdateDspSettings = onUpdateDspSettings,
+            onSetPerDeviceProfilesEnabled = onSetPerDeviceProfilesEnabled,
+            onUpdatePerDeviceProfile = onUpdatePerDeviceProfile,
+            onDismiss = { showHifiDspSheet = false },
         )
     }
 }

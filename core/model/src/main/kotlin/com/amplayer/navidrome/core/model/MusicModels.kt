@@ -1,5 +1,6 @@
 package com.amplayer.navidrome.core.model
 
+import java.util.Locale
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.ImmutableMap
 import kotlinx.collections.immutable.persistentListOf
@@ -65,6 +66,11 @@ data class Album(
     val discTitles: ImmutableMap<Int, String> = persistentMapOf(),
     val musicFolderId: String? = null,
     val copyright: String? = null,
+    val recordLabel: String? = null,
+    val catalogNumber: String? = null,
+    val releaseVersion: String? = null,
+    val originalReleaseDate: String? = null,
+    val musicBrainzId: String? = null,
 ) {
     init {
         require(id.isNotBlank()) { "Album id must not be blank" }
@@ -131,6 +137,19 @@ data class Song(
     val isExplicit: Boolean = false,
     val composers: ImmutableList<String> = persistentListOf(),
     val createdAtEpochMs: Long? = null,
+    val relativeDirectoryPath: String = "",
+    val fileName: String = "",
+    val isHiRes: Boolean = false,
+    val recordLabel: String? = null,
+    val catalogNumber: String? = null,
+    val releaseVersion: String? = null,
+    val originalReleaseDate: String? = null,
+    val musicBrainzId: String? = null,
+    val dynamicRangeDr: Int? = null,
+    val dynamicRangeSource: String? = null,
+    val cueFrameRate75Start: Long? = null,
+    val cueFrameRate75End: Long? = null,
+    val cuePregapFrames75: Long? = null,
 ) {
     init {
         require(id.isNotBlank()) { "Song id must not be blank" }
@@ -150,9 +169,31 @@ data class Song(
 
     val audioFormat: AudioFormat
         get() = AudioFormat.fromSuffixOrMime(
-            suffix = suffix?.takeIf { it.isNotBlank() } ?: AudioFormat.extractExtensionFromPath(path),
+            suffix = effectiveSuffix,
             contentType = contentType,
         )
+
+    private val effectiveSuffix: String?
+        get() = suffix?.takeIf { it.isNotBlank() } ?: AudioFormat.extractExtensionFromPath(path)
+
+    val isDsdAudio: Boolean
+        get() = isDsdAudioSource(effectiveSuffix, contentType)
+
+    val isLosslessAudio: Boolean
+        get() = audioFormat.isLossless || AudioFormat.isAdditionalLossless(
+            suffix = effectiveSuffix,
+            contentType = contentType,
+        )
+
+    val isEffectiveHiRes: Boolean
+        get() = isHiRes ||
+            (isDsdAudio && (samplingRateHz ?: 0) > 0) ||
+            (isLosslessAudio &&
+                (samplingRateHz ?: 0) >= AudioQualityBadge.HI_RES_MIN_SAMPLING_RATE_HZ &&
+                (bitDepth == null || bitDepth >= AudioQualityBadge.HI_RES_MIN_BIT_DEPTH))
+
+    val canonicalCodecLabel: String?
+        get() = resolveCanonicalCodecLabel(effectiveSuffix, contentType, audioFormat)
 
     val isDolbyAtmos: Boolean
         get() = DolbyAtmosCodecMatcher.isDolbyAtmos(
@@ -261,5 +302,130 @@ data class MusicFolder(
     init {
         require(id.isNotBlank()) { "MusicFolder id must not be blank" }
         require(name.isNotBlank()) { "MusicFolder name must not be blank" }
+    }
+}
+
+/**
+ * Persisted directory tree summary node for zero-SAF Room folder browsing.
+ */
+data class LocalFolderNodeSummary(
+    val rootId: String,
+    val relativePath: String,
+    val parentPath: String,
+    val name: String,
+    val songCount: Int = 0,
+    val subfolderCount: Int = 0,
+    val coverSongId: String? = null,
+    val coverArtId: String? = null,
+    val updatedAtEpochMs: Long = 0L,
+)
+
+typealias LocalFolderBrowseNode = LocalFolderNodeSummary
+
+/**
+ * Room-backed directory listing for a local library root and relative directory path.
+ */
+data class LocalDirectoryListing(
+    val rootId: String?,
+    val currentPath: String,
+    val folders: ImmutableList<LocalFolderNodeSummary> = persistentListOf(),
+    val songs: ImmutableList<Song> = persistentListOf(),
+)
+
+/**
+ * Technical specification filter for local library track browsing.
+ */
+data class LibraryTechFilter(
+    val losslessOnly: Boolean = false,
+    val hiResOnly: Boolean = false,
+    val codec: String? = null,
+    val minSampleRateHz: Int? = null,
+    val minBitDepth: Int? = null,
+    val channels: Int? = null,
+) {
+    val isActive: Boolean
+        get() = losslessOnly ||
+            hiResOnly ||
+            !codec.isNullOrBlank() ||
+            minSampleRateHz != null ||
+            minBitDepth != null ||
+            channels != null
+
+    fun matches(song: Song): Boolean {
+        if (losslessOnly && !song.isLosslessAudio) return false
+        if (hiResOnly && !song.isEffectiveHiRes) return false
+        val targetCodec = normalizeCodecFilterToken(codec)
+        if (targetCodec != null) {
+            val songCodec = song.canonicalCodecLabel?.uppercase(Locale.ROOT)
+            val songSuffix = (song.suffix ?: AudioFormat.extractExtensionFromPath(song.path))
+                ?.trim()
+                ?.lowercase(Locale.ROOT)
+                ?.removePrefix(".")
+                ?.uppercase(Locale.ROOT)
+            if (songCodec != targetCodec && songSuffix != targetCodec) {
+                return false
+            }
+        }
+        if (minSampleRateHz != null && (song.samplingRateHz ?: 0) < minSampleRateHz) return false
+        if (minBitDepth != null && (song.bitDepth ?: 0) < minBitDepth) return false
+        if (channels != null && song.channelCount != channels) return false
+        return true
+    }
+}
+
+/**
+ * Available technical specification facets observed across the active local library.
+ */
+data class LocalTechFacets(
+    val codecs: ImmutableList<String> = persistentListOf(),
+    val sampleRatesHz: ImmutableList<Int> = persistentListOf(),
+    val bitDepths: ImmutableList<Int> = persistentListOf(),
+    val channelCounts: ImmutableList<Int> = persistentListOf(),
+    val hasLossless: Boolean = false,
+    val hasHiRes: Boolean = false,
+)
+
+fun isDsdAudioSource(suffix: String?, contentType: String?): Boolean {
+    val ext = suffix?.trim()?.lowercase(Locale.ROOT)?.removePrefix(".")
+    if (ext == "dsf" || ext == "dff") return true
+    val mime = contentType?.substringBefore(';')?.trim()?.lowercase(Locale.ROOT).orEmpty()
+    return mime == "audio/dsd" || mime == "audio/x-dsd" || mime == "audio/dsf" ||
+        mime == "audio/x-dsf" || mime == "audio/dff" || mime == "audio/x-dff"
+}
+
+fun resolveCanonicalCodecLabel(
+    suffix: String?,
+    contentType: String?,
+    audioFormat: AudioFormat = AudioFormat.fromSuffixOrMime(suffix = suffix, contentType = contentType),
+): String? {
+    val ext = suffix?.trim()?.lowercase(Locale.ROOT)?.removePrefix(".")
+    val mime = contentType?.substringBefore(';')?.trim()?.lowercase(Locale.ROOT).orEmpty()
+    if (isDsdAudioSource(ext, mime)) return "DSD"
+    if (ext == "ape" || mime == "audio/ape" || mime == "audio/x-ape") return "APE"
+    if (ext == "wv" || mime == "audio/wavpack" || mime == "audio/x-wavpack") return "WV"
+    return when (audioFormat) {
+        AudioFormat.FLAC -> "FLAC"
+        AudioFormat.ALAC -> "ALAC"
+        AudioFormat.WAV -> "WAV"
+        AudioFormat.AIFF -> "AIFF"
+        AudioFormat.OPUS -> "OPUS"
+        AudioFormat.AAC -> "AAC"
+        AudioFormat.MP3 -> "MP3"
+        AudioFormat.OGG -> "OGG"
+        AudioFormat.RAW -> null
+        AudioFormat.UNKNOWN -> AudioFormat.resolveKnownCodecLabel(ext, contentType)?.uppercase(Locale.ROOT)
+            ?: ext?.takeIf { it.isNotEmpty() }?.uppercase(Locale.ROOT)
+    }
+}
+
+private fun normalizeCodecFilterToken(raw: String?): String? {
+    val cleaned = raw?.trim()?.uppercase(Locale.ROOT)?.takeIf { it.isNotEmpty() } ?: return null
+    return when (cleaned) {
+        "WAVPACK" -> "WV"
+        "DSF", "DFF" -> "DSD"
+        "VORBIS" -> "OGG"
+        "WAVE" -> "WAV"
+        "AIF" -> "AIFF"
+        else -> cleaned
     }
 }

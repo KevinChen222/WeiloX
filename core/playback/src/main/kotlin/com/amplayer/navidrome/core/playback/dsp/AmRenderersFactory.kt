@@ -22,11 +22,25 @@ import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 @UnstableApi
 internal class AmRenderersFactory(
     context: Context,
-    private val replayGainAudioProcessor: ReplayGainAudioProcessor,
+    private val dspChain: DspProcessorChain,
     private val onOutputCreated: (AudioOutput) -> Unit = {},
     private val onDecodedPcmConfigured: ((AudioSink.AudioSinkConfig) -> Unit)? = null,
     private val createAudioOutputProvider: (Context) -> AudioOutputProvider = { AudioTrackAudioOutputProvider.Builder(it).build() },
 ) : DefaultRenderersFactory(context) {
+
+    constructor(
+        context: Context,
+        replayGainAudioProcessor: ReplayGainAudioProcessor,
+        onOutputCreated: (AudioOutput) -> Unit = {},
+        onDecodedPcmConfigured: ((AudioSink.AudioSinkConfig) -> Unit)? = null,
+        createAudioOutputProvider: (Context) -> AudioOutputProvider = { AudioTrackAudioOutputProvider.Builder(it).build() },
+    ) : this(
+        context = context,
+        dspChain = DspProcessorChain(replayGainAudioProcessor),
+        onOutputCreated = onOutputCreated,
+        onDecodedPcmConfigured = onDecodedPcmConfigured,
+        createAudioOutputProvider = createAudioOutputProvider,
+    )
 
     init {
         // Try other MediaCodec decoders if the first decoder fails to initialize.
@@ -66,12 +80,14 @@ internal class AmRenderersFactory(
         enableAudioTrackPlaybackParams: Boolean,
     ): AudioSink {
         val outputProvider = PcmOutputProvider(
-            createAudioOutputProvider(context), replayGainAudioProcessor, onOutputCreated = onOutputCreated,
+            delegate = createAudioOutputProvider(context),
+            dspChain = dspChain,
+            onOutputCreated = onOutputCreated,
         )
         val sink = DefaultAudioSink.Builder(context)
             .setEnableFloatOutput(enableFloatOutput)
             .setEnableAudioOutputPlaybackParameters(enableAudioTrackPlaybackParams)
-            .setAudioProcessors(arrayOf(replayGainAudioProcessor))
+            .setAudioProcessors(dspChain.audioProcessors)
             .setAudioOutputProvider(outputProvider)
             .build()
         return PlaybackPcmSink(sink, outputProvider, onDecodedPcmConfigured)

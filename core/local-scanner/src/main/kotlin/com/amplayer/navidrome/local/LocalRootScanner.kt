@@ -56,7 +56,7 @@ internal class LocalRootScanner(
     }
 }
 
-internal fun LocalFolderEntry.catalogRoot() = LocalCatalogRoot(rootId, uri, enabled)
+internal fun LocalFolderEntry.catalogRoot() = LocalCatalogRoot(rootId, uri, enabled, displayName)
 
 internal fun LocalFolderEntry.scanStats(previous: LocalRootSnapshotStatus?, scanning: Boolean = false) = LocalFolderStats(
     uri = uri,
@@ -72,4 +72,5 @@ internal fun LocalFolderEntry.scanStats(previous: LocalRootSnapshotStatus?, scan
         else -> LocalFolderScanStatus.IDLE
     },
     lastScannedAtEpochMs = previous?.lastScannedAtEpochMs,
+    rootId = rootId,
 )

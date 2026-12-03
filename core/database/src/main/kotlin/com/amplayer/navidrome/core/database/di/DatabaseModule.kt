@@ -16,6 +16,8 @@ import com.amplayer.navidrome.core.database.dao.AlbumDao
 import com.amplayer.navidrome.core.database.dao.ArtistDao
 import com.amplayer.navidrome.core.database.dao.CacheFreshnessLedgerDao
 import com.amplayer.navidrome.core.database.dao.GenreDao
+import com.amplayer.navidrome.core.database.dao.LocalFolderBrowseDao
+import com.amplayer.navidrome.core.database.dao.LocalRootDao
 import com.amplayer.navidrome.core.database.dao.LyricsCacheDao
 import com.amplayer.navidrome.core.database.dao.MusicFolderDao
 import com.amplayer.navidrome.core.database.dao.OfflineDownloadDao
@@ -112,6 +114,14 @@ object DatabaseModule {
     @Provides
     fun provideRemoteTrackProbeDao(database: AmPlayerDatabase): RemoteTrackProbeDao =
         database.remoteTrackProbeDao()
+
+    @Provides
+    fun provideLocalRootDao(database: AmPlayerDatabase): LocalRootDao =
+        database.localRootDao()
+
+    @Provides
+    fun provideLocalFolderBrowseDao(database: AmPlayerDatabase): LocalFolderBrowseDao =
+        database.localFolderBrowseDao()
 }
 
 @Module

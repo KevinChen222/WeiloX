@@ -4,7 +4,7 @@ The Java sources in `src/main/java/androidx/media3/decoder/ffmpeg/`, `ffmpeg_jni
 
 `ffmpeg-8.1.2.tar.xz` is the complete, unmodified FFmpeg release source. The build enables `libavcodec`, `libavutil`, and `libswresample` as shared libraries under LGPL-2.1-or-later, with `GPL`, `VERSION3`, and `NONFREE` disabled. Keep the license texts and source headers with any redistribution. The detached upstream signature was verified with key fingerprint `FCF9 86EA 15E6 E293 A564 4F10 B432 2F04 D676 58D8`. [FFmpeg release archive](https://ffmpeg.org/releases/ffmpeg-8.1.2.tar.xz) · [FFmpeg license](COPYING.LGPLv2.1) · [Media3 license](LICENSE-Media3-Apache-2.0.txt)
 
-The audio allowlist enables AAC, AC-3, E-AC-3, TrueHD, DTS (DCA), MPEG audio via the `mp3` decoder, Vorbis, Opus, AMR-NB, AMR-WB, FLAC, ALAC, and G.711 μ-law/A-law. Media3 supplies demuxed audio packets. Video decoders, encoders, demuxers, protocols, and optional external libraries are disabled.
+The audio allowlist enables AAC, AC-3, E-AC-3, TrueHD, DTS (DCA), MPEG audio via the `mp3` decoder, Vorbis, Opus, AMR-NB, AMR-WB, FLAC, ALAC, G.711 μ-law/A-law, WavPack (`wavpack`), and Monkey's Audio (`ape`). Media3 supplies demuxed audio packets. Video decoders, encoders, demuxers, protocols, and optional external libraries are disabled.
 
 ## Rebuild and verify
 

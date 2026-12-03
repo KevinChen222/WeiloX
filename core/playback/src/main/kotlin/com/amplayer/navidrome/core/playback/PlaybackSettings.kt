@@ -1,5 +1,10 @@
 package com.amplayer.navidrome.core.playback
 
+import com.amplayer.navidrome.core.model.AudioBufferProfile
+import com.amplayer.navidrome.core.model.AudioDeviceCategory
+import com.amplayer.navidrome.core.model.AudioOutputBackendPreference
+import com.amplayer.navidrome.core.model.DspSettings
+import com.amplayer.navidrome.core.model.PerDeviceAudioProfile
 import com.amplayer.navidrome.core.model.ReplayGainMode
 import com.amplayer.navidrome.core.model.TranscodeProfile
 import com.amplayer.navidrome.core.playback.dsp.PlaybackSpeedConfig
@@ -18,7 +23,7 @@ enum class OfflineDownloadQuality {
 
 /**
  * User-configurable audio streaming, loudness normalization, crossfade, cache,
- * offline mode, playback speed, and status bar lyrics settings.
+ * offline mode, playback speed, output backend, buffer profile, DSP, and per-device profiles.
  */
 data class PlaybackSettings(
     val wifiProfile: TranscodeProfile = TranscodeProfile.WiFiDefault,
@@ -34,6 +39,11 @@ data class PlaybackSettings(
     val lockPitch: Boolean = true,
     val statusBarLyricsEnabled: Boolean = false,
     val directBypass: Boolean = false,
+    val outputBackendPreference: AudioOutputBackendPreference = AudioOutputBackendPreference.AUTO,
+    val bufferProfile: AudioBufferProfile = AudioBufferProfile.STANDARD,
+    val dspSettings: DspSettings = DspSettings(),
+    val perDeviceProfilesEnabled: Boolean = false,
+    val perDeviceProfiles: Map<AudioDeviceCategory, PerDeviceAudioProfile> = emptyMap(),
 ) {
     init {
         require(replayGainPreAmpDb.isFinite() && replayGainPreAmpDb in MIN_PRE_AMP_DB..MAX_PRE_AMP_DB) {
@@ -105,6 +115,21 @@ interface PlaybackSettingsRepository {
     suspend fun updateStatusBarLyricsEnabled(enabled: Boolean)
 
     suspend fun setDirectBypass(enabled: Boolean) = updateSettings { it.copy(directBypass = enabled) }
+
+    suspend fun updateOutputBackendPreference(preference: AudioOutputBackendPreference) =
+        updateSettings { it.copy(outputBackendPreference = preference) }
+
+    suspend fun updateBufferProfile(profile: AudioBufferProfile) =
+        updateSettings { it.copy(bufferProfile = profile) }
+
+    suspend fun updateDspSettings(dspSettings: DspSettings) =
+        updateSettings { it.copy(dspSettings = dspSettings) }
+
+    suspend fun updatePerDeviceProfilesEnabled(enabled: Boolean) =
+        updateSettings { it.copy(perDeviceProfilesEnabled = enabled) }
+
+    suspend fun updatePerDeviceProfile(profile: PerDeviceAudioProfile) =
+        updateSettings { it.copy(perDeviceProfiles = it.perDeviceProfiles + (profile.category to profile)) }
 
     suspend fun updateSettings(transform: (PlaybackSettings) -> PlaybackSettings)
 }

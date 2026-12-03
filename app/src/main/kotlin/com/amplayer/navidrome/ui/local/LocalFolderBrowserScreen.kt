@@ -1,0 +1,329 @@
+package com.amplayer.navidrome.ui.local
+
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.vector.rememberVectorPainter
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.amplayer.navidrome.R
+import com.amplayer.navidrome.core.designsystem.components.AmHairlineDivider
+import com.amplayer.navidrome.core.designsystem.components.AmIcons
+import com.amplayer.navidrome.core.designsystem.theme.AmColors
+import com.amplayer.navidrome.core.designsystem.theme.AmShapes
+import com.amplayer.navidrome.core.designsystem.theme.AmTheme
+import com.amplayer.navidrome.core.designsystem.theme.tabularNumbers
+import com.amplayer.navidrome.core.model.LocalDirectoryListing
+import com.amplayer.navidrome.core.model.LocalFolderNodeSummary
+import com.amplayer.navidrome.core.model.Song
+import com.amplayer.navidrome.local.LocalFolderStats
+
+internal fun LazyListScope.localFolderBrowserItems(
+    listing: LocalDirectoryListing,
+    location: LocalFolderNavLocation,
+    sortMode: LocalDirectorySortMode,
+    localFolders: List<LocalFolderStats>,
+    currentPlayingSongId: String?,
+    isPlaying: Boolean,
+    canLocatePlaying: Boolean,
+    deferColdLoad: Boolean,
+    onSelectBreadcrumb: (LocalFolderNavLocation) -> Unit,
+    onEnterFolder: (LocalFolderNodeSummary) -> Unit,
+    onToggleSortMode: (LocalDirectorySortMode) -> Unit,
+    onLocateCurrentPlaying: () -> Unit,
+    onPlayCurrentDirectory: () -> Unit,
+    onPlayDirectoryRecursive: () -> Unit,
+    onPlaySongAtIndex: (songs: List<Song>, index: Int) -> Unit,
+    onOpenSongMenu: (song: Song, anchorY: Float, anchorBounds: Rect) -> Unit,
+    onOpenSourceManagement: () -> Unit,
+) {
+    item(key = "local_browser_header") {
+        val colors = AmTheme.colors
+        val rootDisplayName = remember(location.rootId, localFolders) {
+            val id = location.rootId ?: return@remember null
+            localFolders.firstOrNull { it.rootId == id || it.uri == id || it.displayName == id }?.displayName
+                ?: id.substringAfterLast('/').ifBlank { id }
+        }
+        val rootLabel = stringResource(R.string.local_browser_root_breadcrumb)
+        val breadcrumbs = remember(rootLabel, rootDisplayName, location) {
+            LocalFolderBrowserLogic.buildBreadcrumbs(
+                rootLabel = rootLabel,
+                rootDisplayName = rootDisplayName,
+                location = location,
+            )
+        }
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(bottom = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            // Breadcrumb bar
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .testTag("local_folder_breadcrumbs"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                breadcrumbs.forEachIndexed { idx, segment ->
+                    val isLast = idx == breadcrumbs.lastIndex
+                    Text(
+                        text = segment.label,
+                        style = AmTheme.typography.subhead.copy(
+                            fontWeight = if (isLast) FontWeight.SemiBold else FontWeight.Medium,
+                        ),
+                        color = if (isLast) colors.labelPrimary else colors.brandText,
+                        modifier = Modifier
+                            .testTag("local_breadcrumb_$idx")
+                            .clip(AmShapes.Pill)
+                            .background(
+                                if (isLast) colors.surfaceElevated else colors.brandContainer,
+                                AmShapes.Pill,
+                            )
+                            .clickable {
+                                onSelectBreadcrumb(
+                                    LocalFolderNavLocation(
+                                        rootId = segment.rootId,
+                                        relativePath = segment.relativePath,
+                                    ),
+                                )
+                            }
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                    )
+                    if (!isLast) {
+                        Text(
+                            text = "›",
+                            style = AmTheme.typography.subhead,
+                            color = colors.labelTertiary,
+                            modifier = Modifier.padding(horizontal = 2.dp),
+                        )
+                    }
+                }
+            }
+
+            // Action strip: Locate playing + Sort toggle + Play current / recursive
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                BrowserActionPill(
+                    label = stringResource(R.string.local_browser_locate_playing),
+                    highlighted = false,
+                    enabled = canLocatePlaying,
+                    colors = colors,
+                    testTag = "local_browser_locate_playing",
+                    onClick = onLocateCurrentPlaying,
+                )
+                val nextSort = if (sortMode == LocalDirectorySortMode.FILENAME) {
+                    LocalDirectorySortMode.TRACK_NUMBER
+                } else {
+                    LocalDirectorySortMode.FILENAME
+                }
+                BrowserActionPill(
+                    label = stringResource(
+                        if (sortMode == LocalDirectorySortMode.FILENAME) {
+                            R.string.local_browser_sort_filename
+                        } else {
+                            R.string.local_browser_sort_track
+                        },
+                    ),
+                    highlighted = false,
+                    enabled = true,
+                    colors = colors,
+                    testTag = "local_browser_sort_toggle",
+                    onClick = { onToggleSortMode(nextSort) },
+                )
+                BrowserActionPill(
+                    label = stringResource(R.string.local_browser_play_current),
+                    highlighted = true,
+                    enabled = listing.songs.isNotEmpty(),
+                    colors = colors,
+                    testTag = "local_browser_play_current",
+                    onClick = onPlayCurrentDirectory,
+                )
+                BrowserActionPill(
+                    label = stringResource(R.string.local_browser_play_recursive),
+                    highlighted = false,
+                    enabled = listing.folders.isNotEmpty() || listing.songs.isNotEmpty(),
+                    colors = colors,
+                    testTag = "local_browser_play_recursive",
+                    onClick = onPlayDirectoryRecursive,
+                )
+            }
+        }
+    }
+
+    if (listing.folders.isEmpty() && listing.songs.isEmpty()) {
+        item(key = "local_browser_empty") {
+            val colors = AmTheme.colors
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 36.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text(
+                    text = stringResource(R.string.local_browser_empty),
+                    style = AmTheme.typography.subhead,
+                    color = colors.labelSecondary,
+                )
+                if (localFolders.isEmpty()) {
+                    BrowserActionPill(
+                        label = stringResource(R.string.local_browser_manage_sources),
+                        highlighted = true,
+                        enabled = true,
+                        colors = colors,
+                        testTag = "local_browser_empty_manage_sources",
+                        onClick = onOpenSourceManagement,
+                    )
+                }
+            }
+        }
+        return
+    }
+
+    itemsIndexed(
+        items = listing.folders,
+        key = { _, folder -> "folder_${folder.rootId}_${folder.relativePath}" },
+        contentType = { _, _ -> "local_folder_node" },
+    ) { index, folder ->
+        val colors = AmTheme.colors
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 54.dp)
+                .testTag("local_folder_node_${folder.relativePath}")
+                .clickable { onEnterFolder(folder) }
+                .padding(vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(AmShapes.ArtworkThumb)
+                    .background(colors.brandContainer, AmShapes.ArtworkThumb),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = "📁",
+                    style = AmTheme.typography.headline,
+                )
+            }
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = folder.name,
+                    style = AmTheme.typography.body.copy(fontWeight = FontWeight.Medium),
+                    color = colors.labelPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                val summary = buildList {
+                    if (folder.subfolderCount > 0) add("${folder.subfolderCount} 个子文件夹")
+                    if (folder.songCount > 0 || folder.subfolderCount == 0) add("${folder.songCount} 首")
+                }.joinToString(" · ")
+                Text(
+                    text = summary,
+                    style = AmTheme.typography.caption1.tabularNumbers,
+                    color = colors.labelSecondary,
+                    maxLines = 1,
+                )
+            }
+            Image(
+                painter = rememberVectorPainter(AmIcons.ChevronRight),
+                contentDescription = null,
+                colorFilter = ColorFilter.tint(colors.labelTertiary),
+                modifier = Modifier.size(16.dp),
+            )
+        }
+        if (index < listing.folders.lastIndex || listing.songs.isNotEmpty()) {
+            AmHairlineDivider(startIndent = 52.dp)
+        }
+    }
+
+    itemsIndexed(
+        items = listing.songs,
+        key = { _, song -> "song_${song.id}" },
+        contentType = { _, _ -> "local_folder_song" },
+    ) { index, song ->
+        LocalTechSongRow(
+            song = song,
+            isCurrent = song.id == currentPlayingSongId,
+            isPlaying = isPlaying,
+            deferColdLoad = deferColdLoad,
+            onClick = { onPlaySongAtIndex(listing.songs, index) },
+            onOpenMenu = { anchorY, anchorBounds -> onOpenSongMenu(song, anchorY, anchorBounds) },
+            modifier = Modifier.testTag("local_folder_song_${song.id}"),
+        )
+        if (index < listing.songs.lastIndex) {
+            AmHairlineDivider(startIndent = 56.dp)
+        }
+    }
+}
+
+@Composable
+private fun BrowserActionPill(
+    label: String,
+    highlighted: Boolean,
+    enabled: Boolean,
+    colors: AmColors,
+    testTag: String,
+    onClick: () -> Unit,
+) {
+    Text(
+        text = label,
+        style = AmTheme.typography.caption1.copy(fontWeight = FontWeight.SemiBold),
+        color = when {
+            !enabled -> colors.labelTertiary
+            highlighted -> Color.White
+            else -> colors.labelPrimary
+        },
+        modifier = Modifier
+            .testTag(testTag)
+            .clip(AmShapes.Pill)
+            .background(
+                when {
+                    !enabled -> colors.surfaceElevated.copy(alpha = 0.55f)
+                    highlighted -> colors.brandPrimary
+                    else -> colors.surfaceElevated
+                },
+                AmShapes.Pill,
+            )
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 7.dp),
+    )
+}

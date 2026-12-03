@@ -7,6 +7,8 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import com.amplayer.navidrome.core.playback.PlaybackAudioSourceObservation
 import com.amplayer.navidrome.core.playback.PlayerAudioChain
+import com.amplayer.navidrome.core.playback.dsp.DspProcessorChain
+import com.amplayer.navidrome.core.playback.dsp.DspSettings
 import com.amplayer.navidrome.core.playback.dsp.ReplayGainAudioProcessor
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -37,6 +39,7 @@ internal class CrossfadeEngine(
         nextQueueIndex: Int,
         nextMediaItem: () -> MediaItem,
         configureReplayGain: (ReplayGainAudioProcessor) -> Unit,
+        configureDsp: (DspProcessorChain) -> Unit = {},
         onCrossfadeComplete: (targetIndex: Int, handoffPositionMs: Long) -> Unit,
     ) {
         if (effectiveCrossfadeSec <= 0) return
@@ -51,6 +54,7 @@ internal class CrossfadeEngine(
         val chain = createSecondaryPlayer().also { secondaryChain = it }
         val secondary = chain.player
         configureSecondaryGain = configureReplayGain
+        configureDsp(chain.dspChain)
         configureReplayGain(chain.replayGain)
         secondary.playbackParameters = playbackParameters
         secondary.volume = 0f
@@ -126,6 +130,10 @@ internal class CrossfadeEngine(
 
     fun refreshReplayGain() {
         secondaryChain?.let { configureSecondaryGain?.invoke(it.replayGain) }
+    }
+
+    fun refreshDsp(settings: DspSettings, directBypass: Boolean) {
+        secondaryChain?.dspChain?.applySettings(settings, directBypass)
     }
 
     fun cancelCrossfade(primaryPlayer: Player?) {

@@ -37,6 +37,11 @@ data class ReplayGainEmbedded(
         Index(value = ["serverId", "createdAtEpochMs"]),
         Index(value = ["serverId", "playCount"]),
         Index(value = ["serverId", "musicFolderId"]),
+        Index(value = ["serverId", "relativeDirectoryPath"]),
+        Index(value = ["serverId", "isHiRes"]),
+        Index(value = ["serverId", "suffix"]),
+        Index(value = ["serverId", "samplingRateHz"]),
+        Index(value = ["serverId", "bitDepth"]),
     ],
 )
 data class SongEntity(
@@ -72,6 +77,22 @@ data class SongEntity(
     val createdAtEpochMs: Long? = null,
     @ColumnInfo(defaultValue = "'[]'")
     val composers: List<String> = emptyList(),
+    @ColumnInfo(defaultValue = "''")
+    val relativeDirectoryPath: String = "",
+    @ColumnInfo(defaultValue = "''")
+    val fileName: String = "",
+    @ColumnInfo(defaultValue = "0")
+    val isHiRes: Boolean = false,
+    val recordLabel: String? = null,
+    val catalogNumber: String? = null,
+    val releaseVersion: String? = null,
+    val originalReleaseDate: String? = null,
+    val musicBrainzId: String? = null,
+    val dynamicRangeDr: Int? = null,
+    val dynamicRangeSource: String? = null,
+    val cueFrameRate75Start: Long? = null,
+    val cueFrameRate75End: Long? = null,
+    val cuePregapFrames75: Long? = null,
 )
 
 /**

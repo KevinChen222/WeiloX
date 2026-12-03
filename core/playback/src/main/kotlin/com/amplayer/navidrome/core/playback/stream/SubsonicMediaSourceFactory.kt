@@ -4,6 +4,7 @@ import android.net.Uri
 import androidx.media3.common.MediaItem
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
+import androidx.media3.decoder.ffmpeg.FfmpegLibrary
 import androidx.media3.exoplayer.drm.DrmSessionManagerProvider
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.MediaSource
@@ -18,9 +19,13 @@ import com.amplayer.navidrome.core.playback.cache.PlaybackStreamUri
 import com.amplayer.navidrome.core.playback.download.AudioRouteTarget
 import com.amplayer.navidrome.core.playback.download.UnifiedAudioDataSourceFactory
 import com.amplayer.navidrome.core.playback.media.aiff.AiffExtractor
+import com.amplayer.navidrome.core.playback.media.ape.ApeExtractor
+import com.amplayer.navidrome.core.playback.media.ape.LOCAL_APE_MIME
 import com.amplayer.navidrome.core.playback.media.ape.createLocalApeSource
 import com.amplayer.navidrome.core.playback.media.ape.isLocalApeItem
+import com.amplayer.navidrome.core.playback.media.dsd.DsdExtractor
 import com.amplayer.navidrome.core.playback.media.opus.OggOpusPaddingExtractor
+import com.amplayer.navidrome.core.playback.media.wavpack.WavPackExtractor
 import com.amplayer.navidrome.core.playback.network.NasResilientLoadErrorPolicy
 
 /**
@@ -64,7 +69,7 @@ class SubsonicMediaSourceFactory(
     override fun getSupportedTypes(): IntArray = sourceFactory.supportedTypes
 
     override fun createMediaSource(mediaItem: MediaItem): MediaSource {
-        if (mediaItem.isLocalApeItem()) {
+        if (mediaItem.isLocalApeItem() && !runCatching { FfmpegLibrary.supportsFormat(LOCAL_APE_MIME) }.getOrDefault(false)) {
             return createLocalApeSource(mediaItem, unifiedDataSourceFactory, loadErrorHandlingPolicy)
         }
 
@@ -114,8 +119,13 @@ private class AudioExtractorsFactory(
     override fun createExtractors(uri: Uri, responseHeaders: Map<String, List<String>>): Array<Extractor> =
         withAudioExtractors(defaults.createExtractors(uri, responseHeaders))
 
-    private fun withAudioExtractors(extractors: Array<Extractor>): Array<Extractor> =
-        arrayOf(AiffExtractor(), *extractors.map { if (it is OggExtractor) OggOpusPaddingExtractor(it) else it }.toTypedArray())
+    private fun withAudioExtractors(extractors: Array<Extractor>): Array<Extractor> = arrayOf(
+        AiffExtractor(),
+        DsdExtractor(),
+        WavPackExtractor(),
+        ApeExtractor(),
+        *extractors.map { if (it is OggExtractor) OggOpusPaddingExtractor(it) else it }.toTypedArray(),
+    )
 
     override fun setSubtitleParserFactory(factory: SubtitleParser.Factory): ExtractorsFactory {
         defaults.setSubtitleParserFactory(factory)

@@ -16,6 +16,9 @@ import com.amplayer.navidrome.core.model.Artist
 import com.amplayer.navidrome.core.model.ArtistRef
 import com.amplayer.navidrome.core.model.Genre
 import com.amplayer.navidrome.core.model.LibraryAlbumSortOrder
+import com.amplayer.navidrome.core.model.LibraryTechFilter
+import com.amplayer.navidrome.core.model.LocalDirectoryListing
+import com.amplayer.navidrome.core.model.LocalTechFacets
 import com.amplayer.navidrome.core.model.MusicFolder
 import com.amplayer.navidrome.core.model.Playlist
 import com.amplayer.navidrome.core.model.QueueSourceContext
@@ -37,6 +40,9 @@ import com.amplayer.navidrome.core.subsonic.model.ArtistWithAlbums
 import com.amplayer.navidrome.core.subsonic.model.PlaylistWithSongs
 import com.amplayer.navidrome.core.subsonic.model.StarredItems
 import com.amplayer.navidrome.local.LocalFolderLibraryManager
+import com.amplayer.navidrome.ui.local.LocalDirectorySortMode
+import com.amplayer.navidrome.ui.local.LocalFolderBrowserLogic
+import com.amplayer.navidrome.ui.local.LocalFolderNavLocation
 import dagger.hilt.android.lifecycle.HiltViewModel
 import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
@@ -518,6 +524,73 @@ class LibraryBrowseViewModel internal constructor(
             started = SharingStarted.WhileSubscribed(5_000L),
             initialValue = SearchUiResult(query = "", source = SearchSource.OFFLINE_FTS),
         )
+
+    private val _localFolderLocation = MutableStateFlow(LocalFolderNavLocation())
+    internal val localFolderLocation: StateFlow<LocalFolderNavLocation> = _localFolderLocation.asStateFlow()
+
+    private val _localDirectorySortMode = MutableStateFlow(LocalDirectorySortMode.FILENAME)
+    internal val localDirectorySortMode: StateFlow<LocalDirectorySortMode> = _localDirectorySortMode.asStateFlow()
+
+    internal val localDirectoryListing: StateFlow<LocalDirectoryListing> = combine(
+        activeServer.map { server -> server?.takeIf { it.isLocalFolder }?.id }.distinctUntilChanged(),
+        _localFolderLocation,
+    ) { serverId, location ->
+        serverId to location
+    }.flatMapLatest { (serverId, location) ->
+        if (serverId == null) {
+            flowOf(LocalDirectoryListing(rootId = null, currentPath = "", folders = persistentListOf(), songs = persistentListOf()))
+        } else {
+            combine(
+                libraryRepository.observeLocalDirectoryListing(
+                    serverId = serverId,
+                    rootId = location.rootId,
+                    relativePath = location.relativePath,
+                ),
+                _localDirectorySortMode,
+            ) { listing, sortMode ->
+                listing.copy(
+                    songs = LocalFolderBrowserLogic.sortSongs(listing.songs, sortMode),
+                )
+            }.flowOn(Dispatchers.Default)
+        }
+    }.stateIn(
+        scope = scope,
+        started = SharingStarted.WhileSubscribed(5_000L),
+        initialValue = LocalDirectoryListing(rootId = null, currentPath = "", folders = persistentListOf(), songs = persistentListOf()),
+    )
+
+    private val _localTechFilter = MutableStateFlow(LibraryTechFilter())
+    val localTechFilter: StateFlow<LibraryTechFilter> = _localTechFilter.asStateFlow()
+
+    val availableLocalTechFacets: StateFlow<LocalTechFacets> = activeServer
+        .map { server -> server?.takeIf { it.isLocalFolder }?.id }
+        .distinctUntilChanged()
+        .flatMapLatest { serverId ->
+            if (serverId == null) flowOf(LocalTechFacets())
+            else libraryRepository.observeAvailableLocalTechFacets(serverId)
+        }
+        .stateIn(
+            scope = scope,
+            started = SharingStarted.WhileSubscribed(5_000L),
+            initialValue = LocalTechFacets(),
+        )
+
+    val filteredLocalSongs: StateFlow<ImmutableList<Song>> = combine(
+        activeServer.map { server -> server?.takeIf { it.isLocalFolder }?.id }.distinctUntilChanged(),
+        _localTechFilter,
+    ) { serverId, filter ->
+        serverId to filter
+    }.flatMapLatest { (serverId, filter) ->
+        if (serverId == null || !LocalFolderBrowserLogic.isFilterActive(filter)) {
+            flowOf(persistentListOf())
+        } else {
+            libraryRepository.observeLocalSongsFiltered(serverId, filter)
+        }
+    }.stateIn(
+        scope = scope,
+        started = SharingStarted.WhileSubscribed(5_000L),
+        initialValue = persistentListOf(),
+    )
 
     init {
         unregisterIsolationListener = sessionCoordinator.registerIsolationListener {
@@ -1169,6 +1242,91 @@ class LibraryBrowseViewModel internal constructor(
         _searchQuery.value = ""
         _mediaInfoSong.value = null
         _artistPickerTargets.value = persistentListOf()
+        _localFolderLocation.value = LocalFolderNavLocation()
+        _localTechFilter.value = LibraryTechFilter()
+    }
+
+    internal fun selectLocalFolderLocation(location: LocalFolderNavLocation) {
+        _localFolderLocation.value = location
+    }
+
+    internal fun navigateLocalFolderUp(): Boolean {
+        val parent = LocalFolderBrowserLogic.navigateUp(_localFolderLocation.value) ?: return false
+        _localFolderLocation.value = parent
+        return true
+    }
+
+    internal fun setLocalDirectorySortMode(mode: LocalDirectorySortMode) {
+        _localDirectorySortMode.value = mode
+    }
+
+    fun updateLocalTechFilter(filter: LibraryTechFilter) {
+        _localTechFilter.value = filter
+    }
+
+    fun locateCurrentPlayingInLocalFolders() {
+        val server = activeServer.value?.takeIf { it.isLocalFolder } ?: return
+        val currentSong = playbackState.value.currentSong?.takeIf { it.serverId == server.id } ?: return
+        val epoch = sessionCoordinator.currentEpoch()
+        scope.launch {
+            val found = libraryRepository.findSongDirectoryLocation(server.id, currentSong.id) ?: return@launch
+            if (!sessionCoordinator.isSessionCurrent(epoch, server.id)) return@launch
+            _localFolderLocation.value = LocalFolderNavLocation(
+                rootId = found.first,
+                relativePath = found.second,
+            )
+        }
+    }
+
+    fun playLocalDirectory(
+        includeSubdirectories: Boolean,
+        shuffle: Boolean = false,
+    ) {
+        val server = activeServer.value?.takeIf { it.isLocalFolder } ?: return
+        val loc = _localFolderLocation.value
+        val sortMode = _localDirectorySortMode.value
+        if (!includeSubdirectories) {
+            val songs = localDirectoryListing.value.songs
+            if (songs.isNotEmpty()) {
+                playSongs(
+                    songs = songs,
+                    startIndex = 0,
+                    sourceContext = QueueSourceContext(
+                        title = loc.relativePath.substringAfterLast('/').ifBlank { server.name },
+                        type = QueueSourceType.PLAYLIST,
+                        sourceId = "local-dir:${loc.rootId.orEmpty()}:${loc.relativePath}",
+                    ),
+                    shuffle = shuffle,
+                )
+            }
+            return
+        }
+        val epoch = sessionCoordinator.currentEpoch()
+        playIntentCoordinator.launchReplaceFetch(
+            isSessionCurrent = { sessionCoordinator.isSessionCurrent(epoch, server.id) },
+            fetch = {
+                val recursive = libraryRepository.getLocalDirectorySongsRecursive(
+                    serverId = server.id,
+                    rootId = loc.rootId,
+                    relativePath = loc.relativePath,
+                )
+                LocalFolderBrowserLogic.sortSongs(recursive, sortMode)
+            },
+            onCommit = { songs ->
+                if (songs.isNotEmpty()) {
+                    commitPlaySongs(
+                        songs = songs,
+                        startIndex = 0,
+                        sourceContext = QueueSourceContext(
+                            title = loc.relativePath.substringAfterLast('/').ifBlank { server.name },
+                            type = QueueSourceType.PLAYLIST,
+                            sourceId = "local-dir-rec:${loc.rootId.orEmpty()}:${loc.relativePath}",
+                        ),
+                        shuffle = shuffle,
+                    )
+                }
+            },
+        )
     }
 
     private fun launchAlbumRefresh(key: DetailRouteKey, force: Boolean = false) = launchDetailRefresh(

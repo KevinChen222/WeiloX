@@ -33,6 +33,14 @@ class ReplayGainAudioProcessor : BaseAudioProcessor() {
     var directBypass: Boolean = false
         internal set
 
+    @Volatile
+    private var preventClippingEnabled: Boolean = true
+
+    private var lastInfo: ReplayGainInfo? = null
+    private var lastMode: ReplayGainMode = ReplayGainMode.OFF
+    private var lastPreferAlbumGain: Boolean = false
+    private var lastPreAmpDb: Double = 0.0
+
     internal val effectiveLinearGain: Float
         get() = if (directBypass) 1f else linearGain
 
@@ -41,6 +49,18 @@ class ReplayGainAudioProcessor : BaseAudioProcessor() {
 
     val currentAppliedGainDb: Double?
         get() = if (directBypass) null else appliedGainDb
+
+    internal fun setPreventClipping(enabled: Boolean) {
+        if (preventClippingEnabled == enabled) return
+        preventClippingEnabled = enabled
+        updateReplayGain(
+            info = lastInfo,
+            mode = lastMode,
+            preferAlbumGain = lastPreferAlbumGain,
+            preAmpDb = lastPreAmpDb,
+            preventClipping = enabled,
+        )
+    }
 
     /**
      * Updates active gain from OpenSubsonic [ReplayGainInfo] and user ReplayGain settings.
@@ -51,8 +71,13 @@ class ReplayGainAudioProcessor : BaseAudioProcessor() {
         mode: ReplayGainMode,
         preferAlbumGain: Boolean,
         preAmpDb: Double,
-        preventClipping: Boolean = true,
+        preventClipping: Boolean = preventClippingEnabled,
     ): Double? {
+        lastInfo = info
+        lastMode = mode
+        lastPreferAlbumGain = preferAlbumGain
+        lastPreAmpDb = preAmpDb
+        preventClippingEnabled = preventClipping
         if (mode == ReplayGainMode.OFF || info == null) {
             linearGain = 1.0f
             appliedGainDb = null

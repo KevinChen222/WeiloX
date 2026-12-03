@@ -79,6 +79,15 @@ enum class ArtistAlbumSortOrder(
 }
 
 /**
+ * Sort order for tracks inside the local folder browser.
+ */
+enum class LocalDirectorySortOrder(val label: String) {
+    TRACK_NUMBER("轨号"),
+    FILE_NAME("文件名"),
+    TITLE("曲目名"),
+}
+
+/**
  * Deterministic album comparators whose semantics mirror the Room SQL queries in `:core:database`.
  *
  * Missing (`null`) or non-positive (`<= 0`) release years always sort at the end regardless of

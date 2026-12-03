@@ -14,14 +14,22 @@ import java.nio.ByteOrder
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-/** Media3's Float branch bypasses its custom audio processor chain. Apply the same gain at output. */
+/** Media3's Float branch bypasses its custom audio processor chain. Apply the full DSP chain at output. */
 @UnstableApi
 internal class PcmOutputProvider(
     delegate: AudioOutputProvider,
-    private val replayGain: ReplayGainAudioProcessor,
+    private val dspChain: DspProcessorChain,
     private val minBufferSize: (Int, Int, Int) -> Int = AudioTrack::getMinBufferSize,
     private val onOutputCreated: (AudioOutput) -> Unit = {},
 ) : ForwardingAudioOutputProvider(delegate) {
+
+    constructor(
+        delegate: AudioOutputProvider,
+        replayGain: ReplayGainAudioProcessor,
+        minBufferSize: (Int, Int, Int) -> Int = AudioTrack::getMinBufferSize,
+        onOutputCreated: (AudioOutput) -> Unit = {},
+    ) : this(delegate, DspProcessorChain(replayGain), minBufferSize, onOutputCreated)
+
     // Accessed on the playback thread during the sink's synchronous initialization callback.
     private var actualOutputConfig: AudioOutputProvider.OutputConfig? = null
 
@@ -55,6 +63,9 @@ internal class PcmOutputProvider(
         if (config.encoding != C.ENCODING_PCM_FLOAT) {
             return createDelegate(config)
         }
+        val channels = Integer.bitCount(config.channelMask).coerceAtLeast(1)
+        dspChain.configureStages(config.sampleRate, channels)
+
         val output = if (minBufferSize(config.sampleRate, config.channelMask, C.ENCODING_PCM_FLOAT) > 0) {
             try {
                 super.getAudioOutput(config)
@@ -67,13 +78,13 @@ internal class PcmOutputProvider(
         if (output != null) {
             actualOutputConfig = config
             onOutputCreated(output)
-            return FloatPcmOutput(output, replayGain, outputPcm16 = false, config.channelMask)
+            return FloatPcmOutput(output, dspChain, outputPcm16 = false, config.channelMask)
         }
         val pcm16Config = config.buildUpon()
             .setEncoding(C.ENCODING_PCM_16BIT)
             .setBufferSize(maxOf(config.bufferSize / 2, minBufferSize(config.sampleRate, config.channelMask, C.ENCODING_PCM_16BIT)))
             .build()
-        return FloatPcmOutput(createDelegate(pcm16Config), replayGain, outputPcm16 = true, config.channelMask)
+        return FloatPcmOutput(createDelegate(pcm16Config), dspChain, outputPcm16 = true, config.channelMask)
     }
 
     private fun createDelegate(config: AudioOutputProvider.OutputConfig): AudioOutput =
@@ -94,36 +105,75 @@ internal class PcmOutputProvider(
 @UnstableApi
 internal class FloatPcmOutput(
     delegate: AudioOutput,
-    private val replayGain: ReplayGainAudioProcessor,
+    private val dspChain: DspProcessorChain,
     private val outputPcm16: Boolean,
     channelMask: Int,
 ) : ForwardingAudioOutput(delegate) {
+
+    constructor(
+        delegate: AudioOutput,
+        replayGain: ReplayGainAudioProcessor,
+        outputPcm16: Boolean,
+        channelMask: Int,
+    ) : this(delegate, DspProcessorChain(replayGain), outputPcm16, channelMask)
+
     private val channels = Integer.bitCount(channelMask).coerceAtLeast(1)
+    private val floatScratch = ByteBuffer.allocateDirect(16 * 1024).order(ByteOrder.nativeOrder()).apply { limit(0) }
     private val staged = ByteBuffer.allocateDirect(16 * 1024).order(ByteOrder.nativeOrder()).apply { limit(0) }
     private val outputSampleBytes = if (outputPcm16) Short.SIZE_BYTES else Float.SIZE_BYTES
 
     override fun write(buffer: ByteBuffer, encodedAccessUnitCount: Int, presentationTimeUs: Long): Boolean {
         while (buffer.hasRemaining()) {
             if (!staged.hasRemaining()) {
-                val gain = replayGain.effectiveLinearGain
-                val unity = abs(gain - 1f) < 1e-5f
-                if (unity && !outputPcm16) return super.write(buffer, encodedAccessUnitCount, presentationTimeUs)
+                val direct = dspChain.isDirectBypassed
+                val gain = dspChain.replayGain.effectiveLinearGain
+                val unityGain = abs(gain - 1f) < 1e-5f
+                val anyStageActive = !direct && (
+                    !unityGain ||
+                        dspChain.eqStage.isActive ||
+                        dspChain.stereoStage.isActive ||
+                        dspChain.limiterStage.isActive ||
+                        (outputPcm16 && dspChain.ditherStage.isActive)
+                    )
 
-                val samples = minOf(buffer.remaining() / Float.SIZE_BYTES, staged.capacity() / outputSampleBytes)
+                if ((direct || !anyStageActive) && !outputPcm16) {
+                    return super.write(buffer, encodedAccessUnitCount, presentationTimeUs)
+                }
+
+                val maxSamplesByStaged = staged.capacity() / outputSampleBytes
+                val maxSamplesByFloatScratch = floatScratch.capacity() / Float.SIZE_BYTES
+                val samples = minOf(
+                    buffer.remaining() / Float.SIZE_BYTES,
+                    maxSamplesByStaged,
+                    maxSamplesByFloatScratch,
+                )
                 val frameAlignedSamples = samples - samples % channels
                 check(frameAlignedSamples > 0)
-                staged.clear()
+
+                floatScratch.clear()
                 var readOffset = buffer.position()
                 repeat(frameAlignedSamples) {
-                    val sample = buffer.getFloat(readOffset)
-                    val scaled = if (unity) sample else (sample * gain).coerceIn(-1f, 1f)
-                    if (outputPcm16) {
-                        val pcm = if (scaled.isNaN()) 0 else (scaled.coerceIn(-1f, 1f) * 32768f).roundToInt()
-                        staged.putShort(pcm.coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort())
-                    } else {
-                        staged.putFloat(scaled)
-                    }
+                    floatScratch.putFloat(buffer.getFloat(readOffset))
                     readOffset += Float.SIZE_BYTES
+                }
+                floatScratch.flip()
+
+                if (!direct && anyStageActive) {
+                    dspChain.processFloatBuffer(floatScratch, outputPcm16 = outputPcm16)
+                }
+
+                staged.clear()
+                if (outputPcm16) {
+                    var offset = 0
+                    val limit = floatScratch.limit()
+                    while (offset + Float.SIZE_BYTES <= limit) {
+                        val sample = floatScratch.getFloat(offset)
+                        val pcm = if (sample.isNaN()) 0 else (sample.coerceIn(-1f, 1f) * 32768f).roundToInt()
+                        staged.putShort(pcm.coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort())
+                        offset += Float.SIZE_BYTES
+                    }
+                } else {
+                    staged.put(floatScratch)
                 }
                 staged.flip()
             }
@@ -138,6 +188,7 @@ internal class FloatPcmOutput(
 
     override fun flush() {
         staged.limit(0)
+        floatScratch.limit(0)
         super.flush()
     }
 }

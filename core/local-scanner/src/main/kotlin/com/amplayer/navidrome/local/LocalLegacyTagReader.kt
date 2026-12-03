@@ -20,6 +20,19 @@ data class LocalLegacyTags(
     val composer: String? = null,
     val embeddedLyrics: String? = null,
     val copyright: String? = null,
+    val hasEmbeddedArtwork: Boolean = false,
+    val replayGainTrackGainDb: Double? = null,
+    val replayGainTrackPeak: Double? = null,
+    val replayGainAlbumGainDb: Double? = null,
+    val replayGainAlbumPeak: Double? = null,
+    val recordLabel: String? = null,
+    val catalogNumber: String? = null,
+    val releaseVersion: String? = null,
+    val originalReleaseDate: String? = null,
+    val trackMusicBrainzId: String? = null,
+    val albumMusicBrainzId: String? = null,
+    val dynamicRangeDr: Int? = null,
+    val dynamicRangeSource: String? = null,
 )
 
 /** Reads the leading ID3v2 tag and, on seekable MP3s, the trailing 128-byte ID3v1 tag. */
@@ -97,6 +110,19 @@ object LocalLegacyTagReader {
             composer = tags.composer ?: base.composer,
             embeddedLyrics = base.embeddedLyrics ?: tags.embeddedLyrics,
             copyright = tags.copyright ?: base.copyright,
+            hasEmbeddedArtwork = base.hasEmbeddedArtwork || tags.hasEmbeddedArtwork,
+            replayGainTrackGainDb = tags.replayGainTrackGainDb ?: base.replayGainTrackGainDb,
+            replayGainTrackPeak = tags.replayGainTrackPeak ?: base.replayGainTrackPeak,
+            replayGainAlbumGainDb = tags.replayGainAlbumGainDb ?: base.replayGainAlbumGainDb,
+            replayGainAlbumPeak = tags.replayGainAlbumPeak ?: base.replayGainAlbumPeak,
+            recordLabel = tags.recordLabel ?: base.recordLabel,
+            catalogNumber = tags.catalogNumber ?: base.catalogNumber,
+            releaseVersion = tags.releaseVersion ?: base.releaseVersion,
+            originalReleaseDate = tags.originalReleaseDate ?: base.originalReleaseDate,
+            trackMusicBrainzId = tags.trackMusicBrainzId ?: base.trackMusicBrainzId,
+            albumMusicBrainzId = tags.albumMusicBrainzId ?: base.albumMusicBrainzId,
+            dynamicRangeDr = tags.dynamicRangeDr ?: base.dynamicRangeDr,
+            dynamicRangeSource = tags.dynamicRangeSource ?: base.dynamicRangeSource,
         )
     }
 

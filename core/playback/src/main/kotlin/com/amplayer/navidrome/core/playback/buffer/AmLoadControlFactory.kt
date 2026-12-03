@@ -3,11 +3,12 @@ package com.amplayer.navidrome.core.playback.buffer
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.LoadControl
+import com.amplayer.navidrome.core.model.AudioBufferProfile
 import com.amplayer.navidrome.core.playback.PlaybackModuleContract
 
 /**
- * Creates Media3 [LoadControl] instances enforcing the strict 12 MB audio buffer ceiling
- * and 15s-60s radio-friendly buffering window (M2.2).
+ * Creates Media3 [LoadControl] instances enforcing the configured [AudioBufferProfile]
+ * ceiling (12 MB standard or 32 MB hi-res resilient) and radio-friendly buffering window (M2.2).
  */
 @UnstableApi
 object AmLoadControlFactory {
@@ -18,14 +19,15 @@ object AmLoadControlFactory {
     const val BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS: Int = 3_000
     const val PRIORITIZE_TIME_OVER_SIZE_THRESHOLDS: Boolean = false
 
-    fun create(): LoadControl = DefaultLoadControl.Builder()
-        .setTargetBufferBytes(TARGET_BUFFER_BYTES)
-        .setBufferDurationsMs(
-            MIN_BUFFER_MS,
-            MAX_BUFFER_MS,
-            BUFFER_FOR_PLAYBACK_MS,
-            BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS,
-        )
-        .setPrioritizeTimeOverSizeThresholds(PRIORITIZE_TIME_OVER_SIZE_THRESHOLDS)
-        .build()
+    fun create(profile: AudioBufferProfile = AudioBufferProfile.STANDARD): LoadControl =
+        DefaultLoadControl.Builder()
+            .setTargetBufferBytes(profile.targetBufferBytes)
+            .setBufferDurationsMs(
+                profile.minBufferMs,
+                profile.maxBufferMs,
+                profile.bufferForPlaybackMs,
+                profile.bufferForPlaybackMs * 2,
+            )
+            .setPrioritizeTimeOverSizeThresholds(PRIORITIZE_TIME_OVER_SIZE_THRESHOLDS)
+            .build()
 }

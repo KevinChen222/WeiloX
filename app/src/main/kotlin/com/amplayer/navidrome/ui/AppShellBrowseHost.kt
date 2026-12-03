@@ -45,10 +45,16 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import com.amplayer.navidrome.core.model.Album
 import com.amplayer.navidrome.core.model.ArtistRef
+import com.amplayer.navidrome.core.model.LibraryTechFilter
+import com.amplayer.navidrome.core.model.LocalDirectoryListing
+import com.amplayer.navidrome.core.model.LocalTechFacets
 import com.amplayer.navidrome.core.model.ServerConfig
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.data.LibraryCategoryKey
 import com.amplayer.navidrome.ui.downloads.DownloadsViewModel
+import com.amplayer.navidrome.ui.local.LocalDirectorySortMode
+import com.amplayer.navidrome.ui.local.LocalFolderNavLocation
+import kotlinx.collections.immutable.persistentListOf
 import com.amplayer.navidrome.ui.navigation.AlbumZoomAnchor
 import com.amplayer.navidrome.ui.navigation.AlbumZoomController
 import com.amplayer.navidrome.ui.navigation.AlbumZoomTransitionHost
@@ -306,7 +312,13 @@ private fun SignedInBrowseHost(
         contextMenuState = contextMenuState,
         playerSheetState = playerSheetState,
         albumZoomController = albumZoomController,
-        onPopRoute = popRoute,
+        onPopRoute = {
+            val isLocalFolders = navState.currentRoute == BrowseRoute.LibrarySub(LibrarySubPage.MUSIC_FOLDERS) &&
+                signedInServer.isLocalFolder
+            if (!isLocalFolders || !libraryBrowseViewModel.navigateLocalFolderUp()) {
+                popRoute()
+            }
+        },
         onClearSearchQuery = { libraryBrowseViewModel.updateSearchQuery("") },
     )
 
@@ -754,7 +766,10 @@ private fun LibrarySubRouteHost(
     } else {
         null
     }
-    val trackIndicator = if (subPage == LibrarySubPage.STARRED) {
+    val trackIndicator = if (
+        subPage == LibrarySubPage.STARRED ||
+        (activeServer.isLocalFolder && (subPage == LibrarySubPage.MUSIC_FOLDERS || subPage == LibrarySubPage.ALL_ALBUMS))
+    ) {
         libraryBrowseViewModel.activeTrackIndicator.collectAsStateWithLifecycle().value
     } else {
         ActiveTrackIndicator()
@@ -762,12 +777,42 @@ private fun LibrarySubRouteHost(
     val localFolders = if (subPage == LibrarySubPage.MUSIC_FOLDERS) {
         serverSessionViewModel.activeLocalFolders.collectAsStateWithLifecycle().value
     } else {
-        kotlinx.collections.immutable.persistentListOf()
+        persistentListOf()
     }
     val isRefreshing = if (subPage == LibrarySubPage.MUSIC_FOLDERS) {
         libraryBrowseViewModel.isRefreshing.collectAsStateWithLifecycle().value
     } else {
         false
+    }
+    val localDirectoryListing = if (subPage == LibrarySubPage.MUSIC_FOLDERS && activeServer.isLocalFolder) {
+        libraryBrowseViewModel.localDirectoryListing.collectAsStateWithLifecycle().value
+    } else {
+        LocalDirectoryListing(rootId = null, currentPath = "", folders = persistentListOf(), songs = persistentListOf())
+    }
+    val localFolderLocation = if (subPage == LibrarySubPage.MUSIC_FOLDERS && activeServer.isLocalFolder) {
+        libraryBrowseViewModel.localFolderLocation.collectAsStateWithLifecycle().value
+    } else {
+        LocalFolderNavLocation()
+    }
+    val localDirectorySortMode = if (subPage == LibrarySubPage.MUSIC_FOLDERS && activeServer.isLocalFolder) {
+        libraryBrowseViewModel.localDirectorySortMode.collectAsStateWithLifecycle().value
+    } else {
+        LocalDirectorySortMode.FILENAME
+    }
+    val localTechFilter = if (subPage == LibrarySubPage.ALL_ALBUMS && activeServer.isLocalFolder) {
+        libraryBrowseViewModel.localTechFilter.collectAsStateWithLifecycle().value
+    } else {
+        LibraryTechFilter()
+    }
+    val localTechFacets = if (subPage == LibrarySubPage.ALL_ALBUMS && activeServer.isLocalFolder) {
+        libraryBrowseViewModel.availableLocalTechFacets.collectAsStateWithLifecycle().value
+    } else {
+        LocalTechFacets()
+    }
+    val filteredLocalSongs = if (subPage == LibrarySubPage.ALL_ALBUMS && activeServer.isLocalFolder) {
+        libraryBrowseViewModel.filteredLocalSongs.collectAsStateWithLifecycle().value
+    } else {
+        persistentListOf()
     }
 
     LibrarySubPageScreen(
@@ -823,6 +868,19 @@ private fun LibrarySubRouteHost(
         scrollStates = scrollStates,
         selectedAlbumSortOrder = selectedAlbumSortOrder,
         onSelectAlbumSortOrder = libraryBrowseViewModel::selectAlbumSortOrder,
+        localDirectoryListing = localDirectoryListing,
+        localFolderLocation = localFolderLocation,
+        localDirectorySortMode = localDirectorySortMode,
+        onSelectLocalFolderLocation = libraryBrowseViewModel::selectLocalFolderLocation,
+        onSetLocalDirectorySortMode = libraryBrowseViewModel::setLocalDirectorySortMode,
+        onLocateCurrentPlayingInLocalFolders = libraryBrowseViewModel::locateCurrentPlayingInLocalFolders,
+        onPlayLocalDirectory = { recursive -> libraryBrowseViewModel.playLocalDirectory(includeSubdirectories = recursive) },
+        onPlayLocalSongsAtIndex = { songs, idx -> libraryBrowseViewModel.playSongs(songs, startIndex = idx) },
+        onOpenLocalSourceManagement = { navState.openServersFrom(AppShellModalOverlay.NONE) },
+        localTechFilter = localTechFilter,
+        localTechFacets = localTechFacets,
+        filteredLocalSongs = filteredLocalSongs,
+        onUpdateLocalTechFilter = libraryBrowseViewModel::updateLocalTechFilter,
     )
 }
 

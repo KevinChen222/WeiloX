@@ -7,11 +7,17 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.amplayer.navidrome.R
+import com.amplayer.navidrome.core.model.AudioDeviceCategory
+import com.amplayer.navidrome.core.model.DitherMode
+import com.amplayer.navidrome.core.model.MixerNegotiationStatus
+import com.amplayer.navidrome.core.model.OutputBackendKind
 import com.amplayer.navidrome.core.playback.PlaybackAudioOutput
 import com.amplayer.navidrome.core.playback.PlaybackAudioTelemetry
 import com.amplayer.navidrome.core.playback.PlaybackOutputDevice
 import com.amplayer.navidrome.core.playback.PlaybackPcmChanges
 import com.amplayer.navidrome.core.playback.PlaybackUiState
+import kotlin.math.abs
+import kotlin.math.roundToInt
 import kotlinx.coroutines.flow.Flow
 
 internal data class SignalPathText(
@@ -43,10 +49,35 @@ internal fun signalPathProcessingRows(
     changes: PlaybackPcmChanges,
 ): List<SignalPathRow> = buildList {
     add(R.string.signal_direct.localized(if (state.directBypass) R.string.signal_enabled else R.string.signal_disabled))
-    if (!state.directBypass) {
+    if (state.directBypass) {
+        add(R.string.signal_dsp_status.localized(R.string.signal_direct_bypassed_all))
+    } else {
         appliedGainDb?.let { add(R.string.signal_gain_applied row formatGain(it)) }
-        if (state.eqState.isEnabled && state.eqState.isHardwareAttached && !state.eqState.isBypassed) {
+        val dsp = state.dspSettings
+        if (dsp.parametricEq.enabled && dsp.parametricEq.bands.isNotEmpty()) {
+            add(R.string.signal_peq.localized(R.string.signal_peq_active_bands, dsp.parametricEq.bands.size))
+        } else if (state.eqState.isEnabled && state.eqState.isHardwareAttached && !state.eqState.isBypassed) {
             add(R.string.signal_eq.localized(R.string.signal_enabled))
+        }
+        if (dsp.crossfeed > 0.001f) {
+            add(R.string.signal_crossfeed row "${(dsp.crossfeed * 100f).roundToInt()}%")
+        }
+        if (abs(dsp.balance) > 0.001f) {
+            add(R.string.signal_balance row HifiDspUiReducer.formatBalance(dsp.balance))
+        }
+        if (dsp.mono) {
+            add(R.string.signal_mono.localized(R.string.signal_enabled))
+        }
+        if (dsp.limiter.enabled) {
+            add(
+                R.string.signal_limiter.localized(
+                    R.string.signal_limiter_active_db,
+                    dsp.limiter.thresholdDb,
+                ),
+            )
+        }
+        if (dsp.dither == DitherMode.TPDF) {
+            add(R.string.signal_dither.localized(R.string.signal_enabled))
         }
         if (state.playbackSpeed != 1f) add(R.string.signal_speed row "${state.playbackSpeed}×")
     }
@@ -58,7 +89,29 @@ internal fun signalPathProcessingRows(
     add(R.string.signal_resampling.localized(resampling))
 }
 
-internal fun signalPathOutputRows(output: PlaybackAudioOutput?, changes: PlaybackPcmChanges): List<SignalPathRow> = buildList {
+internal fun signalPathOutputRows(
+    output: PlaybackAudioOutput?,
+    changes: PlaybackPcmChanges,
+    device: PlaybackOutputDevice? = null,
+    telemetry: PlaybackAudioTelemetry? = null,
+): List<SignalPathRow> = buildList {
+    val backendKind = device?.backendKind ?: telemetry?.backendKind
+    val backendRes = when (backendKind) {
+        OutputBackendKind.AAUDIO_MMAP_EXCLUSIVE -> R.string.signal_backend_aaudio_mmap_exclusive
+        OutputBackendKind.AAUDIO_MMAP_SHARED -> R.string.signal_backend_aaudio_mmap_shared
+        OutputBackendKind.AAUDIO_LEGACY_LOW_LATENCY -> R.string.signal_backend_aaudio_low_latency
+        OutputBackendKind.AUDIOTRACK -> R.string.signal_backend_audiotrack
+        null -> null
+    }
+    if (backendRes != null) {
+        add(R.string.signal_output_backend.localized(backendRes))
+    }
+    (device?.bufferCapacityFrames ?: telemetry?.bufferCapacityFrames)?.takeIf { it > 0 }?.let { frames ->
+        add(R.string.signal_buffer_frames.localized(R.string.signal_buffer_frames_value, frames))
+    }
+    (device?.xRunCount ?: telemetry?.xRunCount)?.let { xruns ->
+        add(R.string.signal_xrun_count row xruns.toString())
+    }
     if (output == null) {
         add(R.string.signal_write_format.localized(R.string.signal_unobserved))
     } else {
@@ -71,9 +124,19 @@ internal fun signalPathOutputRows(output: PlaybackAudioOutput?, changes: Playbac
     }
 }
 
-internal fun signalPathRouteRows(device: PlaybackOutputDevice?): List<SignalPathRow> = buildList {
+internal fun signalPathRouteRows(
+    device: PlaybackOutputDevice?,
+    telemetry: PlaybackAudioTelemetry? = null,
+): List<SignalPathRow> = buildList {
     val route = when (device?.type) {
-        null -> R.string.signal_unobserved
+        null -> when (device?.category) {
+            null -> R.string.signal_unobserved
+            AudioDeviceCategory.SPEAKER -> R.string.signal_speaker
+            AudioDeviceCategory.WIRED -> R.string.signal_wired
+            AudioDeviceCategory.USB_DAC -> R.string.signal_usb
+            AudioDeviceCategory.BLUETOOTH -> R.string.signal_bluetooth
+            AudioDeviceCategory.OTHER -> R.string.signal_other_device
+        }
         AudioDeviceInfo.TYPE_BUILTIN_SPEAKER, AudioDeviceInfo.TYPE_BUILTIN_SPEAKER_SAFE -> R.string.signal_speaker
         AudioDeviceInfo.TYPE_BUILTIN_EARPIECE -> R.string.signal_earpiece
         AudioDeviceInfo.TYPE_WIRED_HEADSET, AudioDeviceInfo.TYPE_WIRED_HEADPHONES,
@@ -89,9 +152,31 @@ internal fun signalPathRouteRows(device: PlaybackOutputDevice?): List<SignalPath
     }
     add(R.string.signal_device.localized(route))
     device?.productName?.let { add(R.string.signal_device_name row it) }
+    val mixerStatus = device?.mixerStatus?.takeUnless {
+        it == MixerNegotiationStatus.NOT_APPLICABLE && telemetry?.mixerStatus != null
+    } ?: telemetry?.mixerStatus
+    mixerStatus?.let { status ->
+        val mixerRes = when (status) {
+            MixerNegotiationStatus.BIT_PERFECT_ACTIVE -> R.string.signal_mixer_bit_perfect
+            MixerNegotiationStatus.NATIVE_RATE_MATCHED -> R.string.signal_mixer_native_rate
+            MixerNegotiationStatus.DEFAULT_MIXER -> R.string.signal_mixer_default
+            MixerNegotiationStatus.UNSUPPORTED_API,
+            MixerNegotiationStatus.NOT_APPLICABLE,
+            MixerNegotiationStatus.FAILED_FALLBACK,
+            -> R.string.signal_mixer_unsupported
+        }
+        add(R.string.signal_mixer_negotiation.localized(mixerRes))
+    }
+    (device?.mixerDetail ?: telemetry?.mixerDetail)?.takeIf { it.isNotBlank() }?.let { detail ->
+        add(R.string.signal_mixer_detail row detail)
+    }
     if (route == R.string.signal_bluetooth) {
-        // Public Android APIs expose codec capabilities, but no active negotiated codec for this route.
-        add(R.string.signal_bt_codec.localized(R.string.signal_system_unavailable))
+        val btCodec = (device?.bluetoothCodecLabel ?: telemetry?.bluetoothCodecLabel)?.takeIf { it.isNotBlank() }
+        if (btCodec != null) {
+            add(R.string.signal_bt_codec row btCodec)
+        } else {
+            add(R.string.signal_bt_codec.localized(R.string.signal_system_unavailable))
+        }
     }
     add(R.string.signal_hardware_format.localized(R.string.signal_system_unavailable))
 }

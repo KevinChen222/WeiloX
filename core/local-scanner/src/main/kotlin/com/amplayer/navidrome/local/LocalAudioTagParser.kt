@@ -3,10 +3,15 @@ package com.amplayer.navidrome.local
 import com.amplayer.navidrome.core.model.Album
 import com.amplayer.navidrome.core.model.Artist
 import com.amplayer.navidrome.core.model.ArtistRef
+import com.amplayer.navidrome.core.model.AudioFormat
+import com.amplayer.navidrome.core.model.AudioQualityBadge
 import com.amplayer.navidrome.core.model.Genre
+import com.amplayer.navidrome.core.model.ReplayGainInfo
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
+import com.amplayer.navidrome.core.model.isDsdAudioSource
 import java.security.MessageDigest
+import java.util.Locale
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
@@ -44,6 +49,23 @@ data class LocalAudioFileMetadata(
     val channelCount: Int? = null,
     val embeddedLyrics: String? = null,
     val copyright: String? = null,
+    val directoryPath: String = relativeDir,
+    val replayGainTrackGainDb: Double? = null,
+    val replayGainTrackPeak: Double? = null,
+    val replayGainAlbumGainDb: Double? = null,
+    val replayGainAlbumPeak: Double? = null,
+    val recordLabel: String? = null,
+    val catalogNumber: String? = null,
+    val releaseVersion: String? = null,
+    val originalReleaseDate: String? = null,
+    val trackMusicBrainzId: String? = null,
+    val albumMusicBrainzId: String? = null,
+    val dynamicRangeDr: Int? = null,
+    val dynamicRangeSource: String? = null,
+    val embeddedCueSheet: LocalCueSheet? = null,
+    val cueFrameRate75Start: Long? = null,
+    val cueFrameRate75End: Long? = null,
+    val cuePregapFrames75: Long? = null,
 )
 
 /**
@@ -87,6 +109,8 @@ object LocalAudioTagParser {
         "mka",
         "wv",
         "ape",
+        "dsf",
+        "dff",
     )
 
     val SUPPORTED_IMAGE_EXTENSIONS: Set<String> = setOf(
@@ -282,8 +306,46 @@ object LocalAudioTagParser {
             hasEmbeddedArtwork = base.hasEmbeddedArtwork || wavTags.hasEmbeddedArtwork,
             embeddedLyrics = base.embeddedLyrics ?: wavTags.embeddedLyrics,
             copyright = sanitizeTagText(wavTags.copyright) ?: sanitizeTagText(base.copyright),
+            replayGainTrackGainDb = wavTags.replayGainTrackGainDb ?: base.replayGainTrackGainDb,
+            replayGainTrackPeak = wavTags.replayGainTrackPeak ?: base.replayGainTrackPeak,
+            replayGainAlbumGainDb = wavTags.replayGainAlbumGainDb ?: base.replayGainAlbumGainDb,
+            replayGainAlbumPeak = wavTags.replayGainAlbumPeak ?: base.replayGainAlbumPeak,
+            recordLabel = sanitizeTagText(wavTags.recordLabel) ?: sanitizeTagText(base.recordLabel),
+            catalogNumber = sanitizeTagText(wavTags.catalogNumber) ?: sanitizeTagText(base.catalogNumber),
+            releaseVersion = sanitizeTagText(wavTags.releaseVersion) ?: sanitizeTagText(base.releaseVersion),
+            originalReleaseDate = sanitizeTagText(wavTags.originalReleaseDate) ?: sanitizeTagText(base.originalReleaseDate),
+            trackMusicBrainzId = sanitizeTagText(wavTags.trackMusicBrainzId) ?: sanitizeTagText(base.trackMusicBrainzId),
+            albumMusicBrainzId = sanitizeTagText(wavTags.albumMusicBrainzId) ?: sanitizeTagText(base.albumMusicBrainzId),
+            dynamicRangeDr = wavTags.dynamicRangeDr ?: base.dynamicRangeDr,
+            dynamicRangeSource = wavTags.dynamicRangeSource ?: base.dynamicRangeSource,
         )
     }
+
+    fun parseReplayGainDb(raw: String?): Double? {
+        val cleaned = sanitizeTagText(raw) ?: return null
+        val numberPart = cleaned.split(Regex("\\s+")).firstOrNull()?.replace(',', '.') ?: return null
+        return numberPart.toDoubleOrNull()?.takeIf { it.isFinite() && it in -60.0..60.0 }
+    }
+
+    fun parseReplayGainPeak(raw: String?): Double? {
+        val cleaned = sanitizeTagText(raw) ?: return null
+        val numberPart = cleaned.split(Regex("\\s+")).firstOrNull()?.replace(',', '.') ?: return null
+        return numberPart.toDoubleOrNull()?.takeIf { it.isFinite() && it > 0.0 && it <= 10.0 }
+    }
+
+    fun parseDynamicRangeDr(raw: String?): Int? {
+        val cleaned = sanitizeTagText(raw)?.uppercase(Locale.ROOT) ?: return null
+        val digits = cleaned.removePrefix("DR").trim()
+        return digits.toIntOrNull()?.takeIf { it in 1..40 }
+    }
+
+    fun normalizeDirectoryPath(raw: String?): String =
+        raw.orEmpty()
+            .trim()
+            .replace('\\', '/')
+            .split('/')
+            .filter { it.isNotEmpty() && it != "." && it != ".." }
+            .joinToString("/")
 
     fun buildLibrary(
         serverId: ServerId,
@@ -427,6 +489,34 @@ object LocalAudioTagParser {
                 else -> null
             }
 
+            val replayGain = ReplayGainInfo(
+                trackGainDb = file.replayGainTrackGainDb,
+                albumGainDb = file.replayGainAlbumGainDb,
+                trackPeak = file.replayGainTrackPeak,
+                albumPeak = file.replayGainAlbumPeak,
+            ).takeIf {
+                it.trackGainDb != null || it.albumGainDb != null || it.trackPeak != null || it.albumPeak != null
+            }
+            val format = AudioFormat.fromSuffixOrMime(suffix = ext, contentType = file.mimeType)
+            val isLossless = format.isLossless || AudioFormat.isAdditionalLossless(suffix = ext, contentType = file.mimeType)
+            val isDsd = isDsdAudioSource(suffix = ext, contentType = file.mimeType)
+            val isHiRes = (isDsd && (file.samplingRateHz ?: 0) > 0) ||
+                AudioQualityBadge.resolve(
+                    sourceFormat = format,
+                    bitRateKbps = file.bitRateKbps,
+                    bitDepth = file.bitDepth,
+                    samplingRateHz = file.samplingRateHz,
+                    isLosslessSource = isLossless,
+                ) == AudioQualityBadge.HiResLossless
+            val songRecordLabel = sanitizeTagText(file.recordLabel)
+            val songCatalogNumber = sanitizeTagText(file.catalogNumber)
+            val songReleaseVersion = sanitizeTagText(file.releaseVersion)
+            val songOriginalDate = sanitizeTagText(file.originalReleaseDate)
+            val songTrackMbid = sanitizeTagText(file.trackMusicBrainzId)
+            val songAlbumMbid = sanitizeTagText(file.albumMusicBrainzId)
+            val songDr = file.dynamicRangeDr?.takeIf { it in 1..40 }
+            val songDrSource = if (songDr != null) (sanitizeTagText(file.dynamicRangeSource) ?: "TAG") else null
+
             val song = Song(
                 id = songId,
                 serverId = serverId,
@@ -452,8 +542,22 @@ object LocalAudioTagParser {
                 bitDepth = file.bitDepth,
                 samplingRateHz = file.samplingRateHz,
                 channelCount = file.channelCount,
+                replayGain = replayGain,
                 path = file.uriString,
                 createdAtEpochMs = file.lastModifiedMs.takeIf { it > 0L },
+                relativeDirectoryPath = normalizeDirectoryPath(file.directoryPath),
+                fileName = file.displayName,
+                isHiRes = isHiRes,
+                recordLabel = songRecordLabel,
+                catalogNumber = songCatalogNumber,
+                releaseVersion = songReleaseVersion,
+                originalReleaseDate = songOriginalDate,
+                musicBrainzId = songTrackMbid ?: songAlbumMbid,
+                dynamicRangeDr = songDr,
+                dynamicRangeSource = songDrSource,
+                cueFrameRate75Start = file.cueFrameRate75Start,
+                cueFrameRate75End = file.cueFrameRate75End,
+                cuePregapFrames75 = file.cuePregapFrames75,
             )
             rawSongs += song
             if (file.virtualAlbumKey == null && !file.embeddedLyrics.isNullOrBlank()) {
@@ -479,6 +583,11 @@ object LocalAudioTagParser {
                 acc.latestModifiedMs = file.lastModifiedMs
             }
             sanitizeTagText(file.copyright)?.let(acc::recordCopyright)
+            songRecordLabel?.let(acc::recordLabel)
+            songCatalogNumber?.let(acc::recordCatalogNumber)
+            songReleaseVersion?.let(acc::recordReleaseVersion)
+            songOriginalDate?.let(acc::recordOriginalReleaseDate)
+            songAlbumMbid?.let(acc::recordMusicBrainzId)
             for (genreName in genres) {
                 acc.genres += genreName
                 genreSongCounts[genreName] = (genreSongCounts[genreName] ?: 0) + 1
@@ -527,6 +636,11 @@ object LocalAudioTagParser {
                 durationSec = totalDurationSec,
                 createdAtEpochMs = acc.latestModifiedMs.takeIf { it > 0L },
                 copyright = acc.resolveCopyright(),
+                recordLabel = acc.resolveRecordLabel(),
+                catalogNumber = acc.resolveCatalogNumber(),
+                releaseVersion = acc.resolveReleaseVersion(),
+                originalReleaseDate = acc.resolveOriginalReleaseDate(),
+                musicBrainzId = acc.resolveMusicBrainzId(),
             )
         }.sortedByDescending { it.createdAtEpochMs ?: 0L }
 
@@ -636,15 +750,34 @@ object LocalAudioTagParser {
         var latestModifiedMs: Long = 0L,
         val genres: LinkedHashSet<String> = LinkedHashSet(),
         private val copyrightCounts: LinkedHashMap<String, Pair<String, Int>> = LinkedHashMap(),
+        private val labelCounts: LinkedHashMap<String, Pair<String, Int>> = LinkedHashMap(),
+        private val catalogCounts: LinkedHashMap<String, Pair<String, Int>> = LinkedHashMap(),
+        private val versionCounts: LinkedHashMap<String, Pair<String, Int>> = LinkedHashMap(),
+        private val originalDateCounts: LinkedHashMap<String, Pair<String, Int>> = LinkedHashMap(),
+        private val mbidCounts: LinkedHashMap<String, Pair<String, Int>> = LinkedHashMap(),
     ) {
-        fun recordCopyright(cleaned: String) {
+        fun recordCopyright(cleaned: String) = record(copyrightCounts, cleaned)
+        fun recordLabel(cleaned: String) = record(labelCounts, cleaned)
+        fun recordCatalogNumber(cleaned: String) = record(catalogCounts, cleaned)
+        fun recordReleaseVersion(cleaned: String) = record(versionCounts, cleaned)
+        fun recordOriginalReleaseDate(cleaned: String) = record(originalDateCounts, cleaned)
+        fun recordMusicBrainzId(cleaned: String) = record(mbidCounts, cleaned)
+
+        fun resolveCopyright(): String? = resolve(copyrightCounts)
+        fun resolveRecordLabel(): String? = resolve(labelCounts)
+        fun resolveCatalogNumber(): String? = resolve(catalogCounts)
+        fun resolveReleaseVersion(): String? = resolve(versionCounts)
+        fun resolveOriginalReleaseDate(): String? = resolve(originalDateCounts)
+        fun resolveMusicBrainzId(): String? = resolve(mbidCounts)
+
+        private fun record(map: LinkedHashMap<String, Pair<String, Int>>, cleaned: String) {
             val key = cleaned.lowercase()
-            val prev = copyrightCounts[key]
-            copyrightCounts[key] = if (prev == null) cleaned to 1 else prev.first to (prev.second + 1)
+            val prev = map[key]
+            map[key] = if (prev == null) cleaned to 1 else prev.first to (prev.second + 1)
         }
 
-        fun resolveCopyright(): String? =
-            copyrightCounts.values.maxByOrNull { it.second }?.first
+        private fun resolve(map: LinkedHashMap<String, Pair<String, Int>>): String? =
+            map.values.maxByOrNull { it.second }?.first
     }
 
     private const val DEFAULT_ARTIST_NAME = "未知艺人"

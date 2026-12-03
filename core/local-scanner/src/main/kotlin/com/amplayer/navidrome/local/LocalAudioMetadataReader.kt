@@ -18,6 +18,9 @@ internal class LocalAudioMetadataReader(private val context: Context) {
     fun read(entry: DiscoveredAudioFile, tagEncoding: String): LocalAudioFileMetadata {
         val directFile = resolveDirectFile(entry.uriString)
         val uri = Uri.parse(entry.uriString)
+        if (entry.isDsd) {
+            return readDsdMetadata(entry, uri, directFile, tagEncoding)
+        }
         val retriever = MediaMetadataRetriever()
         val baseMetadata = try {
             if (directFile != null) {
@@ -161,27 +164,89 @@ internal class LocalAudioMetadataReader(private val context: Context) {
                     LocalLegacyTagReader.read(context, uri, tagEncoding)
                 }
                 val applied = LocalLegacyTagReader.applyTo(trackEnriched, legacyTags)
-                if (applied.embeddedLyrics != null) {
+                val withApe = if (applied.replayGainTrackGainDb == null && applied.recordLabel == null) {
+                    val extra = readExtraHiFiTags(uri, directFile, entry.displayName, tagEncoding)
+                    LocalHiFiTagReader.applyTo(applied, extra)
+                } else {
                     applied
+                }
+                if (withApe.embeddedLyrics != null) {
+                    withApe
                 } else {
                     readEmbeddedContainerLyrics(uri, directFile)?.let {
-                        applied.copy(embeddedLyrics = it)
-                    } ?: applied
+                        withApe.copy(embeddedLyrics = it)
+                    } ?: withApe
                 }
             }
             else -> {
                 val embedded = readEmbeddedContainerLyrics(uri, directFile)
-                val copyright = readEmbeddedContainerCopyright(uri, directFile, tagEncoding)
-                if (embedded != null || copyright != null) {
-                    trackEnriched.copy(
-                        embeddedLyrics = embedded ?: trackEnriched.embeddedLyrics,
-                        copyright = copyright ?: trackEnriched.copyright,
-                    )
+                val extra = readExtraHiFiTags(uri, directFile, entry.displayName, tagEncoding)
+                val withHiFi = LocalHiFiTagReader.applyTo(
+                    base = trackEnriched,
+                    extra = extra,
+                    preferStreamSpecs = entry.isApeOrWavPack,
+                )
+                val withLyrics = if (embedded != null && withHiFi.embeddedLyrics == null) {
+                    withHiFi.copy(embeddedLyrics = embedded)
                 } else {
-                    trackEnriched
+                    withHiFi
+                }
+                if (withLyrics.copyright == null) {
+                    readEmbeddedContainerCopyright(uri, directFile, tagEncoding)?.let {
+                        withLyrics.copy(copyright = it)
+                    } ?: withLyrics
+                } else {
+                    withLyrics
                 }
             }
         }
+    }
+
+    private fun readDsdMetadata(
+        entry: DiscoveredAudioFile,
+        uri: Uri,
+        directFile: File?,
+        tagEncoding: String,
+    ): LocalAudioFileMetadata {
+        val extra = readExtraHiFiTags(uri, directFile, entry.displayName, tagEncoding)
+        if (extra == null) {
+            val readable = try {
+                if (directFile != null) directFile.inputStream().use { true }
+                else context.contentResolver.openInputStream(uri)?.use { true } == true
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Exception) {
+                false
+            }
+            if (!readable) throw LocalScanReadException(entry.uriString)
+        }
+        val base = LocalAudioFileMetadata(
+            uriString = entry.uriString,
+            relativeKey = entry.relativeKey,
+            displayName = entry.displayName,
+            parentFolderName = entry.parentFolderName,
+            sizeBytes = entry.sizeBytes,
+            lastModifiedMs = entry.lastModifiedMs,
+            title = null,
+            artist = null,
+            album = null,
+            albumArtist = null,
+            genre = null,
+            year = null,
+            trackNumber = null,
+            discNumber = null,
+            durationMs = 0L,
+            bitRateKbps = null,
+            samplingRateHz = null,
+            bitDepth = 1,
+            mimeType = entry.mimeType,
+            hasEmbeddedArtwork = false,
+            folderCoverUri = entry.folderCoverUri,
+            relativeDir = entry.relativeDir,
+            sidecarCoverUri = entry.sidecarCoverUri,
+            sourceFolderUri = entry.sourceFolderUri,
+        )
+        return LocalHiFiTagReader.applyTo(base, extra, preferStreamSpecs = true)
     }
 
     private fun enrichWithAudioTrackProperties(
@@ -377,6 +442,22 @@ internal class LocalAudioMetadataReader(private val context: Context) {
                 WavRiffTagReader.read(channel, slice.startOffset, slice.length, tagEncoding)
             },
             readStream = { stream -> WavRiffTagReader.read(stream, tagEncoding) },
+        )
+    }
+
+    private fun readExtraHiFiTags(
+        uri: Uri,
+        directFile: File?,
+        displayName: String,
+        tagEncoding: String,
+    ): LocalExtraAudioTags? {
+        if (directFile != null) return LocalHiFiTagReader.read(directFile, displayName, tagEncoding)
+        return readSeekableContentSliceOrStream(
+            uri = uri,
+            readSlice = { channel, slice ->
+                LocalHiFiTagReader.read(channel, slice.startOffset, slice.length, displayName, tagEncoding)
+            },
+            readStream = { stream -> LocalHiFiTagReader.read(stream, displayName, tagEncoding) },
         )
     }
 

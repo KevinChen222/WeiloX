@@ -1,6 +1,7 @@
 package com.amplayer.navidrome.core.playback.di
 
 import android.content.Context
+import android.media.AudioManager
 import android.util.Log
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
@@ -348,6 +349,7 @@ internal object PlaybackModule {
     @Provides
     @Singleton
     internal fun providePlaybackEngine(
+        @ApplicationContext context: Context,
         settingsRepository: PlaybackSettingsRepository,
         networkStreamPolicy: NetworkStreamPolicy,
         autoplayRadioController: AutoplayRadioController,
@@ -377,6 +379,7 @@ internal object PlaybackModule {
         offlineDownloadManager = offlineDownloadManager,
         streamCacheController = streamCacheController,
         syncScheduler = syncScheduler,
+        audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager,
     )
 
     @Provides

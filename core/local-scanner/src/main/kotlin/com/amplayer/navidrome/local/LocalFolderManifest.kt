@@ -39,6 +39,7 @@ data class LocalFolderStats(
     val songCount: Int = 0,
     val status: LocalFolderScanStatus = if (enabled) LocalFolderScanStatus.IDLE else LocalFolderScanStatus.DISABLED,
     val lastScannedAtEpochMs: Long? = null,
+    val rootId: String = LocalAudioTagParser.stableId("dir", uri.trim()),
 )
 
 /**
@@ -235,6 +236,7 @@ object LocalFolderManifestCodec {
                     enabled = entry.enabled,
                     status = if (!entry.enabled) LocalFolderScanStatus.DISABLED else existing.status,
                     songCount = if (!entry.enabled) 0 else existing.songCount,
+                    rootId = entry.rootId,
                 )
             } else {
                 LocalFolderStats(
@@ -244,6 +246,7 @@ object LocalFolderManifestCodec {
                     enabled = entry.enabled,
                     songCount = 0,
                     status = if (entry.enabled) LocalFolderScanStatus.IDLE else LocalFolderScanStatus.DISABLED,
+                    rootId = entry.rootId,
                 )
             }
         }

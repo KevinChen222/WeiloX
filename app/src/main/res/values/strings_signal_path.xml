@@ -5,7 +5,7 @@
     <string name="signal_stage_source">1. Original source</string>
     <string name="signal_stage_decoder">2. Decoder &amp; decoded PCM</string>
     <string name="signal_stage_dsp">3. DSP &amp; resampling</string>
-    <string name="signal_stage_track">4. AudioTrack write format</string>
+    <string name="signal_stage_track">4. Audio output &amp; buffer</string>
     <string name="signal_stage_route">5. System output route</string>
     <string name="signal_file_probe">File headers</string>
     <string name="signal_runtime">Observed during playback</string>
@@ -61,6 +61,8 @@
     <string name="signal_decoded_rate">Decoded sample rate</string>
     <string name="signal_decoded_channels">Decoded channels</string>
     <string name="signal_direct">Direct Bypass</string>
+    <string name="signal_dsp_status">DSP chain</string>
+    <string name="signal_direct_bypassed_all">Direct bypass active (all DSP bypassed)</string>
     <string name="signal_enabled">On</string>
     <string name="signal_disabled">Off</string>
     <string name="signal_gain_applied">Applied ReplayGain</string>
@@ -86,4 +88,26 @@
     <string name="signal_other_device">Other output</string>
     <string name="signal_bt_codec">Negotiated Bluetooth codec</string>
     <string name="signal_hardware_format">Final hardware format</string>
+    <string name="signal_peq">32-band Parametric EQ</string>
+    <string name="signal_peq_active_bands">On · %1$d bands</string>
+    <string name="signal_crossfeed">Crossfeed</string>
+    <string name="signal_balance">Channel balance</string>
+    <string name="signal_mono">Mono mix</string>
+    <string name="signal_limiter">Anti-clipping limiter</string>
+    <string name="signal_limiter_active_db">On (%1$.1f dB)</string>
+    <string name="signal_dither">TPDF dither</string>
+    <string name="signal_output_backend">Output backend</string>
+    <string name="signal_backend_audiotrack">AudioTrack</string>
+    <string name="signal_backend_aaudio_mmap_exclusive">AAudio MMAP Exclusive</string>
+    <string name="signal_backend_aaudio_mmap_shared">AAudio MMAP Shared</string>
+    <string name="signal_backend_aaudio_low_latency">AAudio Low Latency</string>
+    <string name="signal_buffer_frames">Buffer capacity</string>
+    <string name="signal_buffer_frames_value">%1$d frames</string>
+    <string name="signal_xrun_count">XRun underruns</string>
+    <string name="signal_mixer_negotiation">Android 14+ mixer</string>
+    <string name="signal_mixer_bit_perfect">Bit-Perfect direct active</string>
+    <string name="signal_mixer_native_rate">Native sample rate matched</string>
+    <string name="signal_mixer_default">System mixer</string>
+    <string name="signal_mixer_unsupported">Not supported on this device</string>
+    <string name="signal_mixer_detail">Mixer detail</string>
 </resources>

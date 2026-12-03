@@ -107,6 +107,9 @@ import com.amplayer.navidrome.core.model.AlbumSortComparators
 import com.amplayer.navidrome.core.model.Artist
 import com.amplayer.navidrome.core.model.ArtistRef
 import com.amplayer.navidrome.core.model.LibraryAlbumSortOrder
+import com.amplayer.navidrome.core.model.LibraryTechFilter
+import com.amplayer.navidrome.core.model.LocalDirectoryListing
+import com.amplayer.navidrome.core.model.LocalTechFacets
 import com.amplayer.navidrome.core.model.Playlist
 import com.amplayer.navidrome.core.model.ServerConfig
 import com.amplayer.navidrome.core.model.ServerId
@@ -123,7 +126,10 @@ import com.amplayer.navidrome.ui.common.PlaylistCoverArtwork
 import com.amplayer.navidrome.ui.common.PlaylistCustomCoverPolicy
 import com.amplayer.navidrome.ui.common.rememberCustomImagePicker
 import com.amplayer.navidrome.ui.common.rememberWritablePlaylistIds
+import com.amplayer.navidrome.ui.local.LocalDirectorySortMode
 import com.amplayer.navidrome.ui.local.LocalFolderManagerCard
+import com.amplayer.navidrome.ui.local.LocalFolderNavLocation
+import com.amplayer.navidrome.ui.local.localFolderBrowserItems
 import com.amplayer.navidrome.ui.navigation.AlbumZoomAnchor
 import com.amplayer.navidrome.ui.navigation.BindDockScrollMinimization
 import com.amplayer.navidrome.ui.navigation.LocalAlbumZoomController
@@ -593,6 +599,19 @@ fun LibrarySubPageScreen(
     scrollStates: LibrarySubPageScrollStates = rememberLibrarySubPageScrollStates(),
     selectedAlbumSortOrder: LibraryAlbumSortOrder? = null,
     onSelectAlbumSortOrder: ((LibraryAlbumSortOrder) -> Unit)? = null,
+    localDirectoryListing: LocalDirectoryListing = LocalDirectoryListing(null, "", persistentListOf(), persistentListOf()),
+    localFolderLocation: LocalFolderNavLocation = LocalFolderNavLocation(),
+    localDirectorySortMode: LocalDirectorySortMode = LocalDirectorySortMode.FILENAME,
+    onSelectLocalFolderLocation: (LocalFolderNavLocation) -> Unit = {},
+    onSetLocalDirectorySortMode: (LocalDirectorySortMode) -> Unit = {},
+    onLocateCurrentPlayingInLocalFolders: () -> Unit = {},
+    onPlayLocalDirectory: (Boolean) -> Unit = {},
+    onPlayLocalSongsAtIndex: (List<Song>, Int) -> Unit = { _, _ -> },
+    onOpenLocalSourceManagement: () -> Unit = {},
+    localTechFilter: LibraryTechFilter = LibraryTechFilter(),
+    localTechFacets: LocalTechFacets = LocalTechFacets(),
+    filteredLocalSongs: ImmutableList<Song> = persistentListOf(),
+    onUpdateLocalTechFilter: (LibraryTechFilter) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     if (handleSystemBack) {
@@ -832,6 +851,29 @@ fun LibrarySubPageScreen(
                             onOpenAlbumWithAnchor = onOpenAlbumWithAnchor,
                             onPlayAlbumQuick = onPlayAlbumQuick,
                             onGoToArtists = onGoToArtists,
+                            isLocalServer = activeServer?.isLocalFolder == true,
+                            localTechFilter = localTechFilter,
+                            localTechFacets = localTechFacets,
+                            filteredLocalSongs = filteredLocalSongs,
+                            currentPlayingSongId = currentPlayingSongId,
+                            isPlaying = isPlaying,
+                            onUpdateLocalTechFilter = onUpdateLocalTechFilter,
+                            onPlayLocalFilteredSong = onPlayLocalSongsAtIndex,
+                            onOpenSongContextMenu = { song, anchorY, anchorBounds ->
+                                contextMenu?.showSongMenu(
+                                    song = song,
+                                    anchorYFraction = anchorY,
+                                    anchorBoundsInRoot = anchorBounds,
+                                    onPlayNext = onPlayNextSong,
+                                    onPlayLater = onPlayLaterSong,
+                                    showQueueActions = true,
+                                    onToggleStar = onToggleStarSong,
+                                    onAddToPlaylist = { playlistActions.add(listOf(it)) },
+                                    onGoToAlbum = onGoToAlbum,
+                                    onGoToArtists = onGoToArtists,
+                                    onShowMediaInfo = onShowMediaInfo,
+                                )
+                            },
                         )
                     }
 
@@ -858,6 +900,16 @@ fun LibrarySubPageScreen(
             val artistNameStyle = AmTheme.typography.body.copy(color = colors.labelPrimary)
             val artistCountStyle = AmTheme.typography.caption1.tabularNumbers.copy(color = colors.labelSecondary)
             val monogramStyle = AmTheme.typography.headline.copy(color = colors.brandText)
+            val mergedLocalFolders = remember(subPage, activeServer?.isLocalFolder, activeServer?.primaryUrl, localFolders) {
+                if (subPage == LibrarySubPage.MUSIC_FOLDERS && activeServer?.isLocalFolder == true) {
+                    LocalFolderManifestCodec.mergeWithStats(
+                        rawPrimaryUrl = activeServer.primaryUrl,
+                        scannedStats = localFolders,
+                    ).toImmutableList()
+                } else {
+                    persistentListOf()
+                }
+            }
             LazyColumn(
                 state = activeListState,
                 modifier = Modifier
@@ -1104,23 +1156,46 @@ fun LibrarySubPageScreen(
 
                 LibrarySubPage.MUSIC_FOLDERS -> {
                     if (activeServer?.isLocalFolder == true) {
-                        item(key = "local_folder_manager") {
-                            val mergedFolders = remember(activeServer.primaryUrl, localFolders) {
-                                LocalFolderManifestCodec.mergeWithStats(
-                                    rawPrimaryUrl = activeServer.primaryUrl,
-                                    scannedStats = localFolders,
-                                ).toImmutableList()
-                            }
-                            LocalFolderManagerCard(
-                                folders = mergedFolders,
-                                isScanning = isLocalScanning,
-                                onAddFolder = onAddLocalFolder,
-                                onToggleFolderEnabled = onToggleLocalFolderEnabled,
-                                onRemoveFolder = onRemoveLocalFolder,
-                                onRescan = onRescanActiveLocalFolder,
-                                modifier = Modifier.padding(top = 8.dp),
-                            )
-                        }
+                        localFolderBrowserItems(
+                            listing = localDirectoryListing,
+                            location = localFolderLocation,
+                            sortMode = localDirectorySortMode,
+                            localFolders = mergedLocalFolders,
+                            currentPlayingSongId = currentPlayingSongId,
+                            isPlaying = isPlaying,
+                            canLocatePlaying = currentPlayingSongId != null,
+                            deferColdLoad = isNavTransitioning,
+                            onSelectBreadcrumb = onSelectLocalFolderLocation,
+                            onEnterFolder = { node ->
+                                onSelectLocalFolderLocation(
+                                    LocalFolderNavLocation(
+                                        rootId = node.rootId,
+                                        relativePath = node.relativePath,
+                                    ),
+                                )
+                            },
+                            onToggleSortMode = onSetLocalDirectorySortMode,
+                            onLocateCurrentPlaying = onLocateCurrentPlayingInLocalFolders,
+                            onPlayCurrentDirectory = { onPlayLocalDirectory(false) },
+                            onPlayDirectoryRecursive = { onPlayLocalDirectory(true) },
+                            onPlaySongAtIndex = onPlayLocalSongsAtIndex,
+                            onOpenSongMenu = { song, anchorY, anchorBounds ->
+                                contextMenu?.showSongMenu(
+                                    song = song,
+                                    anchorYFraction = anchorY,
+                                    anchorBoundsInRoot = anchorBounds,
+                                    onPlayNext = onPlayNextSong,
+                                    onPlayLater = onPlayLaterSong,
+                                    showQueueActions = true,
+                                    onToggleStar = onToggleStarSong,
+                                    onAddToPlaylist = { playlistActions.add(listOf(it)) },
+                                    onGoToAlbum = onGoToAlbum,
+                                    onGoToArtists = onGoToArtists,
+                                    onShowMediaInfo = onShowMediaInfo,
+                                )
+                            },
+                            onOpenSourceManagement = onOpenLocalSourceManagement,
+                        )
                     } else {
                         item(key = "folder_all") {
                             val allSelected = activeServer?.musicFolderId == null
@@ -1246,6 +1321,17 @@ fun LibrarySubPageScreen(
                             modifier = Modifier.size(20.dp),
                         )
                     }
+                } else if (subPage == LibrarySubPage.MUSIC_FOLDERS && activeServer?.isLocalFolder == true) {
+                    Text(
+                        text = stringResource(R.string.local_browser_manage_sources),
+                        style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.SemiBold),
+                        color = colors.brandText,
+                        modifier = Modifier
+                            .testTag("local_folder_manage_sources_button")
+                            .clip(AmShapes.Pill)
+                            .clickable(onClick = onOpenLocalSourceManagement)
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                    )
                 }
             },
         )

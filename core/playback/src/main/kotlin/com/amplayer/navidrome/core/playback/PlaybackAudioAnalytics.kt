@@ -146,10 +146,17 @@ internal class PlaybackAudioAnalytics : DefaultAnalyticsCollector(Clock.DEFAULT)
             tag?.routedToStream == true -> PlaybackAudioSourceKind.STREAM_OR_CACHE
             else -> null
         }
+        val routeSnapshot = PlaybackOutputRoutes.currentTelemetrySnapshot()
         return telemetry.copy(
             decoderMode = mode,
             isSourceOriginal = if (isLocal) true else tag?.isSourceOriginal,
             sourceKind = sourceKind,
+            backendKind = routeSnapshot?.backendKind,
+            mixerStatus = routeSnapshot?.mixerStatus,
+            mixerDetail = routeSnapshot?.mixerDetail,
+            bufferCapacityFrames = routeSnapshot?.bufferCapacityFrames,
+            xRunCount = routeSnapshot?.xRunCount,
+            bluetoothCodecLabel = routeSnapshot?.bluetoothCodecLabel,
         )
     }
 

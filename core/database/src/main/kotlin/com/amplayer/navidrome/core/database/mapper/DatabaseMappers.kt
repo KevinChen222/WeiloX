@@ -44,6 +44,11 @@ fun Album.toEntity(): AlbumEntity = AlbumEntity(
     discTitles = discTitles.toMap(),
     musicFolderId = musicFolderId,
     copyright = copyright,
+    recordLabel = recordLabel,
+    catalogNumber = catalogNumber,
+    releaseVersion = releaseVersion,
+    originalReleaseDate = originalReleaseDate,
+    musicBrainzId = musicBrainzId,
 )
 
 fun Album.toArtistCrossRefs(): List<AlbumArtistCrossRef> {
@@ -122,6 +127,11 @@ fun AlbumWithRelations.toDomain(): Album {
         discTitles = album.discTitles.toImmutableMap(),
         musicFolderId = album.musicFolderId,
         copyright = album.copyright,
+        recordLabel = album.recordLabel,
+        catalogNumber = album.catalogNumber,
+        releaseVersion = album.releaseVersion,
+        originalReleaseDate = album.originalReleaseDate,
+        musicBrainzId = album.musicBrainzId,
     )
 }
 
@@ -183,6 +193,19 @@ fun Song.toEntity(createdAtEpochMs: Long? = this.createdAtEpochMs): SongEntity =
     isExplicit = isExplicit,
     createdAtEpochMs = createdAtEpochMs,
     composers = composers.toList(),
+    relativeDirectoryPath = relativeDirectoryPath,
+    fileName = fileName,
+    isHiRes = isHiRes,
+    recordLabel = recordLabel,
+    catalogNumber = catalogNumber,
+    releaseVersion = releaseVersion,
+    originalReleaseDate = originalReleaseDate,
+    musicBrainzId = musicBrainzId,
+    dynamicRangeDr = dynamicRangeDr,
+    dynamicRangeSource = dynamicRangeSource,
+    cueFrameRate75Start = cueFrameRate75Start,
+    cueFrameRate75End = cueFrameRate75End,
+    cuePregapFrames75 = cuePregapFrames75,
 )
 
 fun Song.toArtistCrossRefs(): List<SongArtistCrossRef> {
@@ -299,6 +322,19 @@ fun SongWithRelations.toDomain(): Song {
         isExplicit = song.isExplicit,
         composers = song.composers.toImmutableList(),
         createdAtEpochMs = song.createdAtEpochMs,
+        relativeDirectoryPath = song.relativeDirectoryPath,
+        fileName = song.fileName,
+        isHiRes = song.isHiRes,
+        recordLabel = song.recordLabel,
+        catalogNumber = song.catalogNumber,
+        releaseVersion = song.releaseVersion,
+        originalReleaseDate = song.originalReleaseDate,
+        musicBrainzId = song.musicBrainzId,
+        dynamicRangeDr = song.dynamicRangeDr,
+        dynamicRangeSource = song.dynamicRangeSource,
+        cueFrameRate75Start = song.cueFrameRate75Start,
+        cueFrameRate75End = song.cueFrameRate75End,
+        cuePregapFrames75 = song.cuePregapFrames75,
     )
 }
 

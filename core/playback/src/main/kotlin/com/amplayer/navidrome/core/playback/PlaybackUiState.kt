@@ -1,6 +1,11 @@
 package com.amplayer.navidrome.core.playback
 
+import com.amplayer.navidrome.core.model.AudioBufferProfile
+import com.amplayer.navidrome.core.model.AudioDeviceCategory
+import com.amplayer.navidrome.core.model.AudioOutputBackendPreference
 import com.amplayer.navidrome.core.model.AudioStreamSpec
+import com.amplayer.navidrome.core.model.DspSettings
+import com.amplayer.navidrome.core.model.PerDeviceAudioProfile
 import com.amplayer.navidrome.core.model.PlaybackQueueSnapshot
 import com.amplayer.navidrome.core.model.RepeatMode
 import com.amplayer.navidrome.core.model.Song
@@ -34,6 +39,12 @@ data class PlaybackUiState(
     val statusBarLyricsEnabled: Boolean = false,
     val audioTelemetry: PlaybackAudioTelemetry? = null,
     val directBypass: Boolean = false,
+    val outputBackendPreference: AudioOutputBackendPreference = AudioOutputBackendPreference.AUTO,
+    val bufferProfile: AudioBufferProfile = AudioBufferProfile.STANDARD,
+    val dspSettings: DspSettings = DspSettings(),
+    val perDeviceProfilesEnabled: Boolean = false,
+    val perDeviceProfiles: Map<AudioDeviceCategory, PerDeviceAudioProfile> = emptyMap(),
+    val activeDeviceCategory: AudioDeviceCategory? = null,
 ) {
     val hasQueue: Boolean
         get() = queueSnapshot.items.isNotEmpty()

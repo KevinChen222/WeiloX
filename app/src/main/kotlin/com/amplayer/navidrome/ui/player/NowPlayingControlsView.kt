@@ -4,6 +4,8 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -287,6 +289,7 @@ internal fun NowPlayingControlsView(
     marqueeEnabled: Boolean = true,
     artworkHorizontalPadding: Dp = 0.dp,
     controlsHorizontalPadding: Dp = 0.dp,
+    onArtworkClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val revealProvider = LocalMiniPlayerContentRevealProvider.current
@@ -351,6 +354,17 @@ internal fun NowPlayingControlsView(
                 modifier = Modifier
                     .padding(top = topOffset)
                     .size(artworkSide)
+                    .then(
+                        if (onArtworkClick != null && !currentSong?.coverArtId.isNullOrBlank()) {
+                            Modifier.clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                                onClick = onArtworkClick,
+                            )
+                        } else {
+                            Modifier
+                        },
+                    )
                     .testTag("now_playing_artwork"),
             )
         }

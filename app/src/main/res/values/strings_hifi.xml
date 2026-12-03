@@ -1,0 +1,60 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="hifi_output_section_title">Hi-Fi Audio Output &amp; Buffer</string>
+    <string name="hifi_output_backend_title">Output path</string>
+    <string name="hifi_buffer_profile_title">Buffer profile</string>
+    <string name="hifi_dsp_entry_title">Audiophile DSP &amp; PEQ Center</string>
+    <string name="hifi_dsp_entry_subtitle">32-band PEQ, AutoEQ import, Crossfeed, Limiter &amp; Per-Device Profiles</string>
+    <string name="hifi_dsp_sheet_title">Audiophile DSP Center</string>
+    <string name="hifi_dsp_direct_bypass_banner">Direct bypass active — all DSP effects bypassed</string>
+    <string name="hifi_dsp_peq_title">32-band Parametric EQ (PEQ)</string>
+    <string name="hifi_dsp_peq_preamp">Pre-amp</string>
+    <string name="hifi_dsp_peq_add_band">+ Add band</string>
+    <string name="hifi_dsp_peq_autoeq_toggle">Import AutoEQ text</string>
+    <string name="hifi_dsp_peq_autoeq_hint">Paste AutoEQ Filter lines or frequency-gain columns…</string>
+    <string name="hifi_dsp_peq_autoeq_preview">Parsed %1$d bands · Recommended Pre-amp %2$+.1f dB</string>
+    <string name="hifi_dsp_peq_autoeq_empty">No valid PEQ bands recognized yet</string>
+    <string name="hifi_dsp_peq_autoeq_apply">Apply AutoEQ</string>
+    <string name="hifi_dsp_acoustics_title">Acoustics &amp; Protection</string>
+    <string name="hifi_dsp_crossfeed">Crossfeed</string>
+    <string name="hifi_dsp_balance">L/R Balance</string>
+    <string name="hifi_dsp_mono">Mono check</string>
+    <string name="hifi_dsp_mono_summary">Sum left and right channels to check phase</string>
+    <string name="hifi_dsp_limiter">Anti-clipping Limiter</string>
+    <string name="hifi_dsp_limiter_threshold">Ceiling threshold</string>
+    <string name="hifi_dsp_dither">TPDF Dither</string>
+    <string name="hifi_dsp_dither_summary">Triangular PDF dither for bit-depth reduction</string>
+    <string name="hifi_dsp_rg_prevent_clipping">ReplayGain clip protection</string>
+    <string name="hifi_per_device_title">Per-Device Profiles</string>
+    <string name="hifi_per_device_enable">Enable per-device profiles</string>
+    <string name="hifi_per_device_enable_summary">Automatically switch Direct, PEQ &amp; safe volume by output route</string>
+    <string name="hifi_per_device_direct">Prefer Direct bypass</string>
+    <string name="hifi_per_device_peq">Enable PEQ for this route</string>
+    <string name="hifi_per_device_safe_volume">Safe volume restore</string>
+    <string name="hifi_per_device_safe_volume_off">Off</string>
+
+    <string name="local_browser_root_breadcrumb">All folders</string>
+    <string name="local_browser_locate_playing">Locate playing</string>
+    <string name="local_browser_play_current">Play folder</string>
+    <string name="local_browser_play_recursive">Play with subfolders</string>
+    <string name="local_browser_sort_filename">Sort: Filename</string>
+    <string name="local_browser_sort_track">Sort: Track #</string>
+    <string name="local_browser_manage_sources">Manage sources</string>
+    <string name="local_browser_empty">No subfolders or tracks in this directory</string>
+    <string name="local_tech_filter_all">All</string>
+    <string name="local_tech_filter_hires">Hi-Res</string>
+    <string name="local_tech_filter_lossless">Lossless</string>
+    <string name="local_tech_filter_tracks_title">Filtered tracks (%1$d)</string>
+
+    <string name="album_meta_label">Label</string>
+    <string name="album_meta_catalog">Catalog #</string>
+    <string name="album_meta_edition">Edition</string>
+    <string name="album_meta_original_date">Original release</string>
+    <string name="album_meta_mbid">MusicBrainz ID</string>
+    <string name="album_meta_dr_badge">DR%1$d · Tag</string>
+
+    <string name="artwork_viewer_loading">Decoding native high-res artwork…</string>
+    <string name="artwork_viewer_failed">Unable to decode full-resolution artwork</string>
+    <string name="artwork_viewer_hint">Pinch to zoom · Double-tap to reset</string>
+    <string name="artwork_viewer_close">Close artwork viewer</string>
+</resources>

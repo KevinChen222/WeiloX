@@ -2,6 +2,15 @@ package com.amplayer.navidrome.ui.player
 
 import android.media.AudioDeviceInfo
 import com.amplayer.navidrome.R
+import com.amplayer.navidrome.core.model.AudioDeviceCategory
+import com.amplayer.navidrome.core.model.DitherMode
+import com.amplayer.navidrome.core.model.DspSettings
+import com.amplayer.navidrome.core.model.LimiterSettings
+import com.amplayer.navidrome.core.model.MixerNegotiationStatus
+import com.amplayer.navidrome.core.model.OutputBackendKind
+import com.amplayer.navidrome.core.model.ParametricEqSettings
+import com.amplayer.navidrome.core.model.PeqBand
+import com.amplayer.navidrome.core.model.PeqFilterType
 import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.playback.PlaybackAudioInput
@@ -68,5 +77,86 @@ class SignalPathRowsTest {
         assertEquals("DAC model", usb[R.string.signal_device_name]?.literal)
         assertEquals(R.string.signal_system_unavailable, usb[R.string.signal_hardware_format]?.resource)
         assertEquals(R.string.signal_system_unavailable, bluetooth[R.string.signal_bt_codec]?.resource)
+    }
+
+    @Test
+    fun aaudioBackendBufferXrunsAndMixerNegotiationAndBtCodecRenderAccurately() {
+        val device = PlaybackOutputDevice(
+            type = AudioDeviceInfo.TYPE_USB_DEVICE,
+            productName = "Chord Mojo 2",
+            category = AudioDeviceCategory.USB_DAC,
+            mixerStatus = MixerNegotiationStatus.BIT_PERFECT_ACTIVE,
+            mixerDetail = "192000 Hz · PCM_24_BIT_PACKED",
+            backendKind = OutputBackendKind.AAUDIO_MMAP_EXCLUSIVE,
+            bufferCapacityFrames = 2048,
+            xRunCount = 1,
+        )
+        val actual = PlaybackAudioOutput(192_000, 2, PlaybackPcmEncoding.PCM_24_BIT)
+        val changes = PlaybackPcmChanges.between(actual, actual)
+        val outputRows = signalPathOutputRows(actual, changes, device).toMap()
+        assertEquals(R.string.signal_backend_aaudio_mmap_exclusive, outputRows[R.string.signal_output_backend]?.resource)
+        assertEquals(R.string.signal_buffer_frames_value, outputRows[R.string.signal_buffer_frames]?.resource)
+        assertEquals(listOf(2048), outputRows[R.string.signal_buffer_frames]?.args)
+        assertEquals("1", outputRows[R.string.signal_xrun_count]?.literal)
+
+        val routeRows = signalPathRouteRows(device).toMap()
+        assertEquals(R.string.signal_mixer_bit_perfect, routeRows[R.string.signal_mixer_negotiation]?.resource)
+        assertEquals("192000 Hz · PCM_24_BIT_PACKED", routeRows[R.string.signal_mixer_detail]?.literal)
+
+        val btDevice = PlaybackOutputDevice(
+            type = AudioDeviceInfo.TYPE_BLUETOOTH_A2DP,
+            productName = "WH-1000XM5",
+            bluetoothCodecLabel = "LDAC",
+            mixerStatus = MixerNegotiationStatus.DEFAULT_MIXER,
+            backendKind = OutputBackendKind.AAUDIO_LEGACY_LOW_LATENCY,
+        )
+        val btRouteRows = signalPathRouteRows(btDevice).toMap()
+        assertEquals("LDAC", btRouteRows[R.string.signal_bt_codec]?.literal)
+        assertEquals(R.string.signal_mixer_default, btRouteRows[R.string.signal_mixer_negotiation]?.resource)
+    }
+
+    @Test
+    fun dspProcessingRowsListActiveStagesAndBypassAllInDirectMode() {
+        val activeDsp = DspSettings(
+            parametricEq = ParametricEqSettings(
+                enabled = true,
+                bands = listOf(
+                    PeqBand(PeqFilterType.PEAK, 100.0, 1.4, 3.0),
+                    PeqBand(PeqFilterType.HIGH_SHELF, 8000.0, 0.7, -1.5),
+                ),
+            ),
+            crossfeed = 0.35f,
+            balance = -0.25f,
+            mono = true,
+            limiter = LimiterSettings(enabled = true, thresholdDb = -1.5),
+            dither = DitherMode.TPDF,
+        )
+        val output = PlaybackAudioOutput(96_000, 2, PlaybackPcmEncoding.PCM_FLOAT)
+        val changes = PlaybackPcmChanges.between(output, output)
+        val activeRows = signalPathProcessingRows(
+            PlaybackUiState(directBypass = false, dspSettings = activeDsp),
+            appliedGainDb = -3.2,
+            changes = changes,
+        ).toMap()
+        assertEquals(R.string.signal_disabled, activeRows[R.string.signal_direct]?.resource)
+        assertEquals(R.string.signal_peq_active_bands, activeRows[R.string.signal_peq]?.resource)
+        assertEquals(listOf(2), activeRows[R.string.signal_peq]?.args)
+        assertEquals("35%", activeRows[R.string.signal_crossfeed]?.literal)
+        assertEquals("L 25%", activeRows[R.string.signal_balance]?.literal)
+        assertEquals(R.string.signal_enabled, activeRows[R.string.signal_mono]?.resource)
+        assertEquals(R.string.signal_limiter_active_db, activeRows[R.string.signal_limiter]?.resource)
+        assertEquals(listOf(-1.5), activeRows[R.string.signal_limiter]?.args)
+        assertEquals(R.string.signal_enabled, activeRows[R.string.signal_dither]?.resource)
+
+        val directRows = signalPathProcessingRows(
+            PlaybackUiState(directBypass = true, dspSettings = activeDsp),
+            appliedGainDb = -3.2,
+            changes = changes,
+        ).toMap()
+        assertEquals(R.string.signal_enabled, directRows[R.string.signal_direct]?.resource)
+        assertEquals(R.string.signal_direct_bypassed_all, directRows[R.string.signal_dsp_status]?.resource)
+        assertFalse(R.string.signal_peq in directRows)
+        assertFalse(R.string.signal_crossfeed in directRows)
+        assertFalse(R.string.signal_limiter in directRows)
     }
 }

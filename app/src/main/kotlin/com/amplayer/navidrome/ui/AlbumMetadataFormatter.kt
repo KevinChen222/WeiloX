@@ -1,5 +1,6 @@
 package com.amplayer.navidrome.ui
 
+import com.amplayer.navidrome.core.model.Album
 import com.amplayer.navidrome.core.model.AudioFormat
 import com.amplayer.navidrome.core.model.AudioQualityBadge
 import com.amplayer.navidrome.core.model.DolbyAtmosCodecMatcher
@@ -285,6 +286,43 @@ internal object AlbumMetadataFormatter {
             .filter { it.isNotEmpty() }
             .joinToString("\n")
         return normalized.takeIf { it.isNotEmpty() }
+    }
+
+    data class AudiophileMetadata(
+        val recordLabel: String? = null,
+        val catalogNumber: String? = null,
+        val releaseVersion: String? = null,
+        val originalReleaseDate: String? = null,
+        val musicBrainzId: String? = null,
+        val dynamicRangeDr: Int? = null,
+        val dynamicRangeSource: String? = null,
+    ) {
+        val hasAny: Boolean
+            get() = recordLabel != null ||
+                catalogNumber != null ||
+                releaseVersion != null ||
+                originalReleaseDate != null ||
+                musicBrainzId != null ||
+                dynamicRangeDr != null
+    }
+
+    fun resolveAudiophileMetadata(album: Album, songs: List<Song>): AudiophileMetadata {
+        fun clean(raw: String?): String? = raw?.trim()?.takeIf { it.isNotEmpty() }
+        val label = clean(album.recordLabel) ?: songs.firstNotNullOfOrNull { clean(it.recordLabel) }
+        val catalog = clean(album.catalogNumber) ?: songs.firstNotNullOfOrNull { clean(it.catalogNumber) }
+        val version = clean(album.releaseVersion) ?: songs.firstNotNullOfOrNull { clean(it.releaseVersion) }
+        val origDate = clean(album.originalReleaseDate) ?: songs.firstNotNullOfOrNull { clean(it.originalReleaseDate) }
+        val mbid = clean(album.musicBrainzId) ?: songs.firstNotNullOfOrNull { clean(it.musicBrainzId) }
+        val drSong = songs.firstOrNull { (it.dynamicRangeDr ?: 0) > 0 }
+        return AudiophileMetadata(
+            recordLabel = label,
+            catalogNumber = catalog,
+            releaseVersion = version,
+            originalReleaseDate = origDate,
+            musicBrainzId = mbid,
+            dynamicRangeDr = drSong?.dynamicRangeDr,
+            dynamicRangeSource = clean(drSong?.dynamicRangeSource),
+        )
     }
 
     private fun extractUniqueGenres(rawEntries: List<String>, cap: Int): List<String> {

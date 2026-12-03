@@ -54,6 +54,11 @@ class DatabaseMappersTest {
             discTitles = persistentMapOf(1 to "Side A", 2 to "Bonus Disc"),
             musicFolderId = "folder-1",
             copyright = "℗ 2013 Daft Life Ltd. under exclusive license to Columbia Records",
+            recordLabel = "Columbia",
+            catalogNumber = "88883716862",
+            releaseVersion = "Deluxe Edition",
+            originalReleaseDate = "2013-05-17",
+            musicBrainzId = "mb-alb-1",
         )
 
         val foreignRef = AlbumArtistCrossRef(
@@ -121,6 +126,19 @@ class DatabaseMappersTest {
             path = "/music/Daft Punk/RAM/08 Get Lucky.flac",
             musicFolderId = "folder-1",
             isExplicit = false,
+            relativeDirectoryPath = "Daft Punk/RAM",
+            fileName = "08 Get Lucky.flac",
+            isHiRes = true,
+            recordLabel = "Columbia",
+            catalogNumber = "88883716862",
+            releaseVersion = "24-bit Master",
+            originalReleaseDate = "2013-05-17",
+            musicBrainzId = "mb-trk-42",
+            dynamicRangeDr = 9,
+            dynamicRangeSource = "TAG",
+            cueFrameRate75Start = 1234L,
+            cueFrameRate75End = 5678L,
+            cuePregapFrames75 = 150L,
         )
 
         val foreignArtistRef = SongArtistCrossRef(

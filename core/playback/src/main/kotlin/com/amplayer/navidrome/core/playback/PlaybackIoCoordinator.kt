@@ -2,6 +2,10 @@ package com.amplayer.navidrome.core.playback
 
 import android.util.Log
 import com.amplayer.navidrome.core.database.StarTargetType
+import com.amplayer.navidrome.core.model.AudioBufferProfile
+import com.amplayer.navidrome.core.model.AudioOutputBackendPreference
+import com.amplayer.navidrome.core.model.DspSettings
+import com.amplayer.navidrome.core.model.PerDeviceAudioProfile
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
 import kotlinx.coroutines.CancellationException
@@ -51,6 +55,13 @@ internal class PlaybackIoCoordinator(
         data class UpdateOfflineMode(val enabled: Boolean) : SettingsCommand
         data class UpdateStatusBarLyricsEnabled(val enabled: Boolean) : SettingsCommand
         data class UpdateCacheSizeLimitMb(val limitMb: Int) : SettingsCommand
+        data class UpdateDirectBypass(val enabled: Boolean) : SettingsCommand
+        data class UpdateOutputBackendPreference(val preference: AudioOutputBackendPreference) : SettingsCommand
+        data class UpdateBufferProfile(val profile: AudioBufferProfile) : SettingsCommand
+        data class UpdateDspSettings(val dspSettings: DspSettings) : SettingsCommand
+        data class UpdatePerDeviceProfilesEnabled(val enabled: Boolean) : SettingsCommand
+        data class UpdatePerDeviceProfile(val profile: PerDeviceAudioProfile) : SettingsCommand
+        data class ApplyTransform(val label: String, val transform: (PlaybackSettings) -> PlaybackSettings) : SettingsCommand
     }
 
     private sealed interface CacheCommand {
@@ -90,6 +101,13 @@ internal class PlaybackIoCoordinator(
                 is SettingsCommand.UpdateOfflineMode -> "updateOfflineMode(${cmd.enabled})"
                 is SettingsCommand.UpdateStatusBarLyricsEnabled -> "updateStatusBarLyricsEnabled(${cmd.enabled})"
                 is SettingsCommand.UpdateCacheSizeLimitMb -> "updateCacheSizeLimitMb(${cmd.limitMb})"
+                is SettingsCommand.UpdateDirectBypass -> "setDirectBypass(${cmd.enabled})"
+                is SettingsCommand.UpdateOutputBackendPreference -> "updateOutputBackendPreference(${cmd.preference})"
+                is SettingsCommand.UpdateBufferProfile -> "updateBufferProfile(${cmd.profile})"
+                is SettingsCommand.UpdateDspSettings -> "updateDspSettings"
+                is SettingsCommand.UpdatePerDeviceProfilesEnabled -> "updatePerDeviceProfilesEnabled(${cmd.enabled})"
+                is SettingsCommand.UpdatePerDeviceProfile -> "updatePerDeviceProfile(${cmd.profile.category})"
+                is SettingsCommand.ApplyTransform -> cmd.label
             }
         },
         execute = { cmd ->
@@ -100,6 +118,15 @@ internal class PlaybackIoCoordinator(
                 is SettingsCommand.UpdateStatusBarLyricsEnabled ->
                     settingsRepository.updateStatusBarLyricsEnabled(cmd.enabled)
                 is SettingsCommand.UpdateCacheSizeLimitMb -> settingsRepository.updateCacheSizeLimitMb(cmd.limitMb)
+                is SettingsCommand.UpdateDirectBypass -> settingsRepository.setDirectBypass(cmd.enabled)
+                is SettingsCommand.UpdateOutputBackendPreference ->
+                    settingsRepository.updateOutputBackendPreference(cmd.preference)
+                is SettingsCommand.UpdateBufferProfile -> settingsRepository.updateBufferProfile(cmd.profile)
+                is SettingsCommand.UpdateDspSettings -> settingsRepository.updateDspSettings(cmd.dspSettings)
+                is SettingsCommand.UpdatePerDeviceProfilesEnabled ->
+                    settingsRepository.updatePerDeviceProfilesEnabled(cmd.enabled)
+                is SettingsCommand.UpdatePerDeviceProfile -> settingsRepository.updatePerDeviceProfile(cmd.profile)
+                is SettingsCommand.ApplyTransform -> settingsRepository.updateSettings(cmd.transform)
             }
         },
     )
@@ -172,6 +199,34 @@ internal class PlaybackIoCoordinator(
 
     fun setStatusBarLyricsEnabled(enabled: Boolean) {
         settingsLane.enqueue(SettingsCommand.UpdateStatusBarLyricsEnabled(enabled))
+    }
+
+    fun setDirectBypass(enabled: Boolean) {
+        settingsLane.enqueue(SettingsCommand.UpdateDirectBypass(enabled))
+    }
+
+    fun setOutputBackendPreference(preference: AudioOutputBackendPreference) {
+        settingsLane.enqueue(SettingsCommand.UpdateOutputBackendPreference(preference))
+    }
+
+    fun setBufferProfile(profile: AudioBufferProfile) {
+        settingsLane.enqueue(SettingsCommand.UpdateBufferProfile(profile))
+    }
+
+    fun setDspSettings(dspSettings: DspSettings) {
+        settingsLane.enqueue(SettingsCommand.UpdateDspSettings(dspSettings))
+    }
+
+    fun setPerDeviceProfilesEnabled(enabled: Boolean) {
+        settingsLane.enqueue(SettingsCommand.UpdatePerDeviceProfilesEnabled(enabled))
+    }
+
+    fun updatePerDeviceProfile(profile: PerDeviceAudioProfile) {
+        settingsLane.enqueue(SettingsCommand.UpdatePerDeviceProfile(profile))
+    }
+
+    fun applySettingsTransform(label: String, transform: (PlaybackSettings) -> PlaybackSettings) {
+        settingsLane.enqueue(SettingsCommand.ApplyTransform(label, transform))
     }
 
     fun clearStreamCache() {

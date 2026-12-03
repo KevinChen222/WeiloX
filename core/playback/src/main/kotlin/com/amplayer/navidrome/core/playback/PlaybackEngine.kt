@@ -1,6 +1,7 @@
 package com.amplayer.navidrome.core.playback
 
 import android.content.Intent
+import android.media.AudioManager
 import android.os.SystemClock
 import androidx.annotation.MainThread
 import androidx.media3.common.MediaItem
@@ -15,9 +16,14 @@ import com.amplayer.navidrome.core.database.PlaybackPersistenceRepository
 import com.amplayer.navidrome.core.database.StarTargetType
 import com.amplayer.navidrome.core.model.Album
 import com.amplayer.navidrome.core.model.Artist
+import com.amplayer.navidrome.core.model.AudioBufferProfile
+import com.amplayer.navidrome.core.model.AudioDeviceCategory
 import com.amplayer.navidrome.core.model.AudioFormat
+import com.amplayer.navidrome.core.model.AudioOutputBackendPreference
 import com.amplayer.navidrome.core.model.AudioQualityBadge
 import com.amplayer.navidrome.core.model.AudioStreamSpec
+import com.amplayer.navidrome.core.model.DspSettings
+import com.amplayer.navidrome.core.model.PerDeviceAudioProfile
 import com.amplayer.navidrome.core.model.PlaybackQueueItem
 import com.amplayer.navidrome.core.model.PlaybackQueueSnapshot
 import com.amplayer.navidrome.core.model.Playlist
@@ -39,6 +45,7 @@ import com.amplayer.navidrome.core.playback.dsp.PlaybackEffectsCoordinator
 import com.amplayer.navidrome.core.playback.lyrics.StatusBarLyricsBridge
 import com.amplayer.navidrome.core.playback.media.MediaMetadataMapper
 import com.amplayer.navidrome.core.playback.network.NetworkStreamPolicy
+import com.amplayer.navidrome.core.playback.output.PerDeviceProfileCoordinator
 import com.amplayer.navidrome.core.playback.queue.DualTierQueueManager
 import com.amplayer.navidrome.core.playback.stream.TranscodeOffsetSeekController
 import com.amplayer.navidrome.core.playback.stream.TranscodeSeekPlan
@@ -98,6 +105,7 @@ internal class PlaybackEngine(
     private val elapsedRealtimeMsProvider: () -> Long = SystemClock::elapsedRealtime,
     private val mediaItemFactory: ((PlaybackQueueItem, TranscodeProfile, Int?) -> MediaItem)? = null,
     queuePersistenceErrorLogger: ((operation: String, error: Throwable) -> Unit)? = null,
+    private val audioManager: AudioManager? = null,
 ) {
     private data class QueueRestoreRequest(
         val serverId: ServerId,
@@ -138,6 +146,14 @@ internal class PlaybackEngine(
 
     @Volatile
     private var currentSettings: PlaybackSettings = PlaybackSettings()
+
+    val currentPlaybackSettings: PlaybackSettings
+        get() = currentSettings
+
+    var onOutputBackendConfigChanged: (() -> Unit)? = null
+
+    @Volatile
+    private var lastObservedDeviceCategory: AudioDeviceCategory? = null
 
     @Volatile
     private var serversById: Map<ServerId, ServerConfig> = emptyMap()
@@ -322,13 +338,39 @@ internal class PlaybackEngine(
     init {
         mainScope.launch {
             settingsRepository.settings.collectLatest { updated ->
+                val previous = currentSettings
                 currentSettings = updated
                 if (updated.offlineMode) autoplayFetchJob?.cancel()
                 effects.updateSettings(updated, queueManager.currentSnapshot)
                 statusBarLyricsBridge.setEnabled(updated.statusBarLyricsEnabled)
                 ioCoordinator.syncStreamCacheQuotaFromSettings(updated.cacheSizeLimitMb)
+                if (previous.outputBackendPreference != updated.outputBackendPreference ||
+                    previous.directBypass != updated.directBypass ||
+                    previous.playbackSpeed != updated.playbackSpeed
+                ) {
+                    onOutputBackendConfigChanged?.invoke()
+                }
                 refreshUiState()
                 initialSettingsApplied.complete(Unit)
+            }
+        }
+
+        mainScope.launch {
+            PlaybackOutputRoutes.activeCategory.collectLatest { category ->
+                if (category == null) return@collectLatest
+                val changed = lastObservedDeviceCategory != null && lastObservedDeviceCategory != category
+                lastObservedDeviceCategory = category
+                if (changed && currentSettings.perDeviceProfilesEnabled) {
+                    PerDeviceProfileCoordinator.resolveDeviceSwitch(currentSettings, category)?.let { resolution ->
+                        ioCoordinator.applySettingsTransform("applyPerDeviceProfile($category)") {
+                            resolution.updatedSettings
+                        }
+                        resolution.safeVolumeMaxPercent?.let { percent ->
+                            PerDeviceProfileCoordinator.applySafeVolumeCap(audioManager, percent)
+                        }
+                    }
+                }
+                refreshUiState()
             }
         }
 
@@ -963,6 +1005,30 @@ internal class PlaybackEngine(
         _uiState.update { it.copy(errorMessage = null) }
     }
 
+    fun setDirectBypass(enabled: Boolean) {
+        ioCoordinator.setDirectBypass(enabled)
+    }
+
+    fun setOutputBackendPreference(preference: AudioOutputBackendPreference) {
+        ioCoordinator.setOutputBackendPreference(preference)
+    }
+
+    fun setBufferProfile(profile: AudioBufferProfile) {
+        ioCoordinator.setBufferProfile(profile)
+    }
+
+    fun setDspSettings(dspSettings: DspSettings) {
+        ioCoordinator.setDspSettings(dspSettings)
+    }
+
+    fun setPerDeviceProfilesEnabled(enabled: Boolean) {
+        ioCoordinator.setPerDeviceProfilesEnabled(enabled)
+    }
+
+    fun updatePerDeviceProfile(profile: PerDeviceAudioProfile) {
+        ioCoordinator.updatePerDeviceProfile(profile)
+    }
+
     private fun playInternal(exo: ExoPlayer) {
         val snapshot = queueManager.currentSnapshot
         if (snapshot.items.isEmpty()) return
@@ -1459,6 +1525,12 @@ internal class PlaybackEngine(
                 offlineMode = currentSettings.offlineMode,
                 statusBarLyricsEnabled = currentSettings.statusBarLyricsEnabled,
                 directBypass = currentSettings.directBypass,
+                outputBackendPreference = currentSettings.outputBackendPreference,
+                bufferProfile = currentSettings.bufferProfile,
+                dspSettings = currentSettings.dspSettings,
+                perDeviceProfilesEnabled = currentSettings.perDeviceProfilesEnabled,
+                perDeviceProfiles = currentSettings.perDeviceProfiles,
+                activeDeviceCategory = lastObservedDeviceCategory ?: PlaybackOutputRoutes.activeCategory.value,
             )
         }
     }

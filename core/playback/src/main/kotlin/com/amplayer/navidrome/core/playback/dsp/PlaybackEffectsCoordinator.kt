@@ -32,7 +32,7 @@ internal class PlaybackEffectsCoordinator(
         detach()
         primary = chain
         crossfade = CrossfadeEngine(scope, createSecondary)
-        chain.replayGain.directBypass = settings.directBypass
+        chain.dspChain.applySettings(settings.dspSettings, settings.directBypass)
         applyReplayGain(snapshot)
         chain.player.setPlaybackParameters(settings.effectiveSpeedConfig.toPlaybackParameters())
         onAudioSessionIdChanged(chain.player.audioSessionId)
@@ -49,9 +49,9 @@ internal class PlaybackEffectsCoordinator(
         val previous = settings
         settings = updated
         val chain = primary
+        chain?.dspChain?.applySettings(updated.dspSettings, updated.directBypass)
         if (updated.directBypass != previous.directBypass) {
             crossfade?.cancelFades(chain?.player)
-            chain?.replayGain?.directBypass = updated.directBypass
             sessionEffects.setDirectBypass(updated.directBypass)
             if (updated.directBypass && chain != null) {
                 if (sleepTimer.isFadingOut) chain.player.volume = 1f
@@ -65,6 +65,7 @@ internal class PlaybackEffectsCoordinator(
             chain?.player?.setPlaybackParameters(updated.effectiveSpeedConfig.toPlaybackParameters())
         }
         applyReplayGain(snapshot)
+        crossfade?.refreshDsp(updated.dspSettings, updated.directBypass)
         crossfade?.refreshReplayGain()
     }
 
@@ -101,7 +102,13 @@ internal class PlaybackEffectsCoordinator(
     }
 
     private fun configureGain(processor: ReplayGainAudioProcessor, song: Song?, preferAlbumGain: Boolean) {
-        processor.updateReplayGain(song?.replayGain, settings.replayGainMode, preferAlbumGain, settings.replayGainPreAmpDb)
+        processor.updateReplayGain(
+            info = song?.replayGain,
+            mode = settings.replayGainMode,
+            preferAlbumGain = preferAlbumGain,
+            preAmpDb = settings.replayGainPreAmpDb,
+            preventClipping = settings.dspSettings.replayGainPreventClipping,
+        )
     }
 
     fun cancelCrossfade() = crossfade?.cancelCrossfade(primary?.player)
@@ -135,7 +142,12 @@ internal class PlaybackEffectsCoordinator(
             effectiveCrossfadeSec = fadeSeconds,
             nextQueueIndex = nextIndex,
             nextMediaItem = { mediaItemAt(nextIndex) },
-            configureReplayGain = { configureGain(it, nextSong, snapshot.preferAlbumReplayGain) },
+            configureReplayGain = {
+                configureGain(it, nextSong, snapshot.preferAlbumReplayGain)
+            },
+            configureDsp = { dspChain ->
+                dspChain.applySettings(settings.dspSettings, settings.directBypass)
+            },
             onCrossfadeComplete = onComplete,
         )
     }

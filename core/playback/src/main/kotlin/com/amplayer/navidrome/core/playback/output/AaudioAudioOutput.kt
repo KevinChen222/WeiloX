@@ -1,0 +1,239 @@
+package com.amplayer.navidrome.core.playback.output
+
+import android.media.AudioDeviceInfo
+import android.media.AudioTrack
+import androidx.media3.common.C
+import androidx.media3.common.PlaybackParameters
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.common.util.Util
+import androidx.media3.exoplayer.audio.AudioOutput
+import androidx.media3.exoplayer.audio.AudioOutputProvider
+import java.nio.ByteBuffer
+import java.util.concurrent.CopyOnWriteArraySet
+import kotlin.math.min
+
+@UnstableApi
+internal class AaudioAudioOutput(
+    private val backend: AaudioNativeBackend,
+    private val streamHandle: Long,
+    internal val outputConfig: AudioOutputProvider.OutputConfig,
+    private val routingSnapshot: AaudioRoutingKey,
+    initialDeviceId: Int,
+    private val onInfoUpdated: (AaudioStreamInfo) -> Unit,
+    private val onReleased: () -> Unit,
+    private val onRerouteRequested: () -> Unit,
+) : AudioOutput {
+
+    private val listeners = CopyOnWriteArraySet<AudioOutput.Listener>()
+    private val channelCount = Integer.bitCount(outputConfig.channelMask).coerceAtLeast(1)
+    private val frameBytes = Util.getPcmFrameSize(outputConfig.encoding, channelCount).coerceAtLeast(1)
+    private val scratchArray = ByteArray(16 * 1024)
+
+    @Volatile
+    private var released = false
+
+    @Volatile
+    private var currentDeviceId = initialDeviceId
+
+    @Volatile
+    private var playbackParameters = PlaybackParameters.DEFAULT
+
+    @Volatile
+    private var lastInfo: AaudioStreamInfo? = backend.getStreamInfo(streamHandle)?.also(onInfoUpdated)
+
+    private var writeCountSinceTelemetry = 0
+
+    val currentStreamInfo: AaudioStreamInfo?
+        get() = lastInfo
+
+    override fun play() {
+        if (released) return
+        backend.play(streamHandle)
+        refreshTelemetry()
+    }
+
+    override fun pause() {
+        if (released) return
+        backend.pause(streamHandle)
+        refreshTelemetry()
+    }
+
+    override fun write(
+        buffer: ByteBuffer,
+        encodedAccessUnitCount: Int,
+        presentationTimeUs: Long,
+    ): Boolean {
+        if (released) {
+            throw AudioOutput.WriteException(AudioTrack.ERROR_INVALID_OPERATION, false)
+        }
+        val remaining = buffer.remaining()
+        if (remaining == 0) return true
+        val alignedBytes = remaining - (remaining % frameBytes)
+        if (alignedBytes <= 0) return true
+
+        val written = when {
+            buffer.isDirect -> backend.write(
+                handle = streamHandle,
+                directBuffer = buffer,
+                byteArray = null,
+                offsetBytes = buffer.position(),
+                sizeBytes = alignedBytes,
+            )
+            buffer.hasArray() -> backend.write(
+                handle = streamHandle,
+                directBuffer = null,
+                byteArray = buffer.array(),
+                offsetBytes = buffer.arrayOffset() + buffer.position(),
+                sizeBytes = alignedBytes,
+            )
+            else -> {
+                val chunk = min(alignedBytes, scratchArray.size - (scratchArray.size % frameBytes))
+                if (chunk <= 0) {
+                    0
+                } else {
+                    val savedPos = buffer.position()
+                    buffer.get(scratchArray, 0, chunk)
+                    buffer.position(savedPos)
+                    backend.write(
+                        handle = streamHandle,
+                        directBuffer = null,
+                        byteArray = scratchArray,
+                        offsetBytes = 0,
+                        sizeBytes = chunk,
+                    )
+                }
+            }
+        }
+
+        if (written == AaudioNativeBridge.WRITE_ERROR_DISCONNECTED) {
+            refreshTelemetry()
+            throw AudioOutput.WriteException(AudioTrack.ERROR_DEAD_OBJECT, true)
+        }
+        if (written < 0) {
+            throw AudioOutput.WriteException(AudioTrack.ERROR_INVALID_OPERATION, false)
+        }
+        if (written > 0) {
+            buffer.position(buffer.position() + written)
+        }
+
+        if (++writeCountSinceTelemetry >= TELEMETRY_WRITE_STRIDE) {
+            writeCountSinceTelemetry = 0
+            val prevXRuns = lastInfo?.xRunCount ?: 0
+            val info = refreshTelemetry()
+            if (info != null && info.xRunCount > prevXRuns) {
+                listeners.forEach { it.onUnderrun() }
+            }
+        }
+
+        return !buffer.hasRemaining()
+    }
+
+    override fun flush() {
+        if (released) return
+        backend.flush(streamHandle)
+        refreshTelemetry()
+    }
+
+    override fun stop() {
+        if (released) return
+        backend.stop(streamHandle)
+        refreshTelemetry()
+    }
+
+    override fun release() {
+        if (released) return
+        released = true
+        backend.close(streamHandle)
+        onReleased()
+        listeners.forEach { it.onReleased() }
+        listeners.clear()
+    }
+
+    override fun setVolume(volume: Float) {
+        if (released) return
+        backend.setVolume(streamHandle, volume)
+    }
+
+    override fun isOffloadedPlayback(): Boolean = false
+
+    override fun getAudioSessionId(): Int {
+        val id = lastInfo?.sessionId ?: 0
+        return if (id > 0) id else C.AUDIO_SESSION_ID_UNSET
+    }
+
+    override fun getSampleRate(): Int =
+        lastInfo?.sampleRate?.takeIf { it > 0 } ?: outputConfig.sampleRate
+
+    override fun getBufferSizeInFrames(): Long =
+        (lastInfo?.bufferSizeFrames?.toLong() ?: (outputConfig.bufferSize / frameBytes).toLong())
+            .coerceAtLeast(1L)
+
+    override fun getPositionUs(): Long =
+        if (released) 0L else backend.getPositionUs(streamHandle).coerceAtLeast(0L)
+
+    override fun getPlaybackParameters(): PlaybackParameters = playbackParameters
+
+    override fun isStalled(): Boolean =
+        if (released) false else backend.isStalled(streamHandle)
+
+    override fun addListener(listener: AudioOutput.Listener) {
+        listeners.add(listener)
+    }
+
+    override fun removeListener(listener: AudioOutput.Listener) {
+        listeners.remove(listener)
+    }
+
+    override fun setPlaybackParameters(playbackParameters: PlaybackParameters) {
+        this.playbackParameters = playbackParameters
+        if (playbackParameters != PlaybackParameters.DEFAULT) {
+            // AAudio does not run Sonic time-stretching; request sink reconfiguration to AudioTrack.
+            onRerouteRequested()
+        }
+    }
+
+    override fun setOffloadDelayPadding(delayInFrames: Int, paddingInFrames: Int) = Unit
+
+    override fun setOffloadEndOfStream() = Unit
+
+    override fun attachAuxEffect(effectId: Int) = Unit
+
+    override fun setAuxEffectSendLevel(level: Float) = Unit
+
+    override fun setPreferredDevice(audioDeviceInfo: AudioDeviceInfo?) {
+        val nextId = audioDeviceInfo?.id ?: 0
+        if (nextId != currentDeviceId) {
+            currentDeviceId = nextId
+            onRerouteRequested()
+        }
+    }
+
+    override fun canReuseAudioOutput(
+        previousOutputConfig: AudioOutputProvider.OutputConfig,
+        nextFormatConfig: AudioOutputProvider.FormatConfig,
+        nextOutputConfig: AudioOutputProvider.OutputConfig,
+    ): Boolean {
+        if (released) return false
+        if (previousOutputConfig != nextOutputConfig) return false
+        val nextDeviceId = nextFormatConfig.preferredDevice?.id ?: currentDeviceId
+        return nextDeviceId == currentDeviceId && routingSnapshot == AaudioRoutingKey(
+            preference = routingSnapshot.preference,
+            directBypass = routingSnapshot.directBypass,
+            playbackSpeedActive = nextFormatConfig.enablePlaybackParameters && playbackParameters != PlaybackParameters.DEFAULT,
+        )
+    }
+
+    fun matchesRouting(currentKey: AaudioRoutingKey): Boolean = routingSnapshot == currentKey
+
+    private fun refreshTelemetry(): AaudioStreamInfo? {
+        if (released) return lastInfo
+        val updated = backend.getStreamInfo(streamHandle) ?: return lastInfo
+        lastInfo = updated
+        onInfoUpdated(updated)
+        return updated
+    }
+
+    private companion object {
+        const val TELEMETRY_WRITE_STRIDE = 24
+    }
+}

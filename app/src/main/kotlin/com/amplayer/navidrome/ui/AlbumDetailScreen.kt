@@ -75,6 +75,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
@@ -87,6 +88,7 @@ import androidx.compose.ui.unit.sp
 import coil3.SingletonImageLoader
 import coil3.compose.AsyncImage
 import coil3.memory.MemoryCache
+import com.amplayer.navidrome.R
 import com.amplayer.navidrome.core.contextmenu.AmContextMenuAction
 import com.amplayer.navidrome.core.contextmenu.LocalAmContextMenuState
 import com.amplayer.navidrome.core.designsystem.components.AmHairlineDivider
@@ -118,6 +120,8 @@ import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.subsonic.model.AlbumWithSongs
 import com.amplayer.navidrome.ui.common.AmTrackMoreButton
+import com.amplayer.navidrome.ui.common.NativeArtworkViewerOverlay
+import com.amplayer.navidrome.ui.common.NativeArtworkViewerTarget
 import com.amplayer.navidrome.ui.common.ShareMediaHelper
 import com.amplayer.navidrome.ui.navigation.AlbumZoomController
 import com.amplayer.navidrome.ui.navigation.BindDockScrollMinimization
@@ -213,6 +217,7 @@ fun AlbumDetailScreen(
 
     val album = albumDetail?.album ?: albumSummary
     val songs = albumDetail?.songs.orEmpty()
+    var showArtworkViewer by remember(album?.serverId, album?.id) { mutableStateOf(false) }
     val ambient = rememberAmbientArtwork(
         serverId = album?.serverId,
         coverArtId = album?.coverArtId,
@@ -441,6 +446,13 @@ fun AlbumDetailScreen(
                                     modifier = Modifier
                                         .size(heroCoverSize)
                                         .testTag("album_detail_hero_artwork")
+                                        .clickable(
+                                            enabled = !isZoomTransitioning && !album.coverArtId.isNullOrBlank(),
+                                            interactionSource = remember { MutableInteractionSource() },
+                                            indication = null,
+                                        ) {
+                                            showArtworkViewer = true
+                                        }
                                         .onGloballyPositioned { heroCoords ->
                                             val root = albumRootCoords
                                             if (
@@ -1046,10 +1058,13 @@ fun AlbumDetailScreen(
                         val footerCopyright = remember(album.copyright) {
                             AlbumMetadataFormatter.normalizeAlbumCopyright(album.copyright)
                         }
+                        val audiophileMeta = remember(album, songs) {
+                            AlbumMetadataFormatter.resolveAudiophileMetadata(album, songs)
+                        }
                         val copyrightInk = remember(secondaryInk) {
                             secondaryInk.copy(alpha = (secondaryInk.alpha * 0.85f).coerceIn(0.38f, 0.58f))
                         }
-                        if (footerSummary.isNotEmpty() || footerCopyright != null) {
+                        if (footerSummary.isNotEmpty() || footerCopyright != null || audiophileMeta.hasAny) {
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -1069,6 +1084,15 @@ fun AlbumDetailScreen(
                                             lineHeight = 17.sp,
                                         ).tabularNumbers,
                                         color = secondaryInk,
+                                    )
+                                }
+                                if (audiophileMeta.hasAny) {
+                                    Spacer(modifier = Modifier.height(8.dp))
+                                    AlbumAudiophileMetadataBlock(
+                                        meta = audiophileMeta,
+                                        badgeFill = actionCircleFill,
+                                        primaryInk = primaryInk,
+                                        secondaryInk = copyrightInk,
                                     )
                                 }
                                 if (footerCopyright != null) {
@@ -1213,6 +1237,68 @@ fun AlbumDetailScreen(
                     }
                 }
             }
+        }
+    }
+
+    if (showArtworkViewer && album?.coverArtId != null) {
+        NativeArtworkViewerOverlay(
+            target = NativeArtworkViewerTarget(
+                serverId = album.serverId,
+                coverArtId = album.coverArtId!!,
+                title = album.title,
+                subtitle = album.displayArtist,
+            ),
+            onDismiss = { showArtworkViewer = false },
+        )
+    }
+}
+
+@Composable
+private fun AlbumAudiophileMetadataBlock(
+    meta: AlbumMetadataFormatter.AudiophileMetadata,
+    badgeFill: Color,
+    primaryInk: Color,
+    secondaryInk: Color,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("album_detail_audiophile_meta"),
+        verticalArrangement = Arrangement.spacedBy(3.dp),
+    ) {
+        meta.dynamicRangeDr?.let { dr ->
+            Text(
+                text = stringResource(R.string.album_meta_dr_badge, dr),
+                style = AmTheme.typography.badgeMicro.tabularNumbers.copy(
+                    fontWeight = FontWeight.SemiBold,
+                ),
+                color = primaryInk,
+                modifier = Modifier
+                    .padding(bottom = 3.dp)
+                    .clip(ContinuousCapsule)
+                    .background(badgeFill, ContinuousCapsule)
+                    .padding(horizontal = 8.dp, vertical = 3.dp)
+                    .testTag("album_detail_dr_badge"),
+            )
+        }
+        val entries = listOfNotNull(
+            meta.recordLabel?.let { stringResource(R.string.album_meta_label) to it },
+            meta.catalogNumber?.let { stringResource(R.string.album_meta_catalog) to it },
+            meta.releaseVersion?.let { stringResource(R.string.album_meta_edition) to it },
+            meta.originalReleaseDate?.let { stringResource(R.string.album_meta_original_date) to it },
+            meta.musicBrainzId?.let { stringResource(R.string.album_meta_mbid) to it },
+        )
+        entries.forEach { (label, value) ->
+            Text(
+                text = "$label · $value",
+                style = AmTheme.typography.caption1.tabularNumbers.copy(
+                    fontSize = 12.sp,
+                    lineHeight = 16.sp,
+                ),
+                color = secondaryInk,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }

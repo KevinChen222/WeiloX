@@ -110,6 +110,7 @@ internal fun PlayerExtrasSheet(
     onUpdateCrossfadeDurationSec: (Int) -> Unit = {},
     sleepTimerSource: SleepTimerSource? = null,
     directBypass: Boolean = false,
+    onOpenHifiDsp: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val accentRed = AmTheme.colors.brandPrimary
@@ -236,6 +237,42 @@ internal fun PlayerExtrasSheet(
                 }
 
                 AmHairlineDivider(color = Color(0x22FFFFFF))
+
+                if (onOpenHifiDsp != null) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("player_extras_open_hifi_dsp")
+                            .clip(AmShapes.Pill)
+                            .background(Color(0x1FFFFFFF), AmShapes.Pill)
+                            .clickable {
+                                onDismiss()
+                                onOpenHifiDsp()
+                            }
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = stringResource(R.string.hifi_dsp_entry_title),
+                                style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.SemiBold),
+                                color = Color.White,
+                            )
+                            Text(
+                                text = stringResource(R.string.hifi_dsp_entry_subtitle),
+                                fontSize = 11.sp,
+                                color = Color(0x99FFFFFF),
+                            )
+                        }
+                        Text(
+                            text = "›",
+                            style = AmTheme.typography.headline,
+                            color = Color(0xCCFFFFFF),
+                        )
+                    }
+                    AmHairlineDivider(color = Color(0x22FFFFFF))
+                }
 
                 if (directBypass) {
                     Text(stringResource(R.string.audio_direct_active), style = AmTheme.typography.body, color = Color.White)

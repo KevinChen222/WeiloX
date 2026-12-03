@@ -316,6 +316,81 @@ object DatabaseMigrations {
         }
     }
 
+    /**
+     * Adds Hi-Fi audiophile metadata columns (`songs`, `albums`), technical filter indices on
+     * `songs`, 75fps CUE frame bounds, and the precomputed `local_folder_nodes` directory tree
+     * table while preserving all v9 data.
+     */
+    val MIGRATION_9_10: Migration = object : Migration(9, 10) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL("ALTER TABLE `songs` ADD COLUMN `relativeDirectoryPath` TEXT NOT NULL DEFAULT ''")
+            db.execSQL("ALTER TABLE `songs` ADD COLUMN `fileName` TEXT NOT NULL DEFAULT ''")
+            db.execSQL("ALTER TABLE `songs` ADD COLUMN `isHiRes` INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("ALTER TABLE `songs` ADD COLUMN `recordLabel` TEXT")
+            db.execSQL("ALTER TABLE `songs` ADD COLUMN `catalogNumber` TEXT")
+            db.execSQL("ALTER TABLE `songs` ADD COLUMN `releaseVersion` TEXT")
+            db.execSQL("ALTER TABLE `songs` ADD COLUMN `originalReleaseDate` TEXT")
+            db.execSQL("ALTER TABLE `songs` ADD COLUMN `musicBrainzId` TEXT")
+            db.execSQL("ALTER TABLE `songs` ADD COLUMN `dynamicRangeDr` INTEGER")
+            db.execSQL("ALTER TABLE `songs` ADD COLUMN `dynamicRangeSource` TEXT")
+            db.execSQL("ALTER TABLE `songs` ADD COLUMN `cueFrameRate75Start` INTEGER")
+            db.execSQL("ALTER TABLE `songs` ADD COLUMN `cueFrameRate75End` INTEGER")
+            db.execSQL("ALTER TABLE `songs` ADD COLUMN `cuePregapFrames75` INTEGER")
+
+            db.execSQL(
+                "CREATE INDEX IF NOT EXISTS `index_songs_serverId_relativeDirectoryPath` " +
+                    "ON `songs` (`serverId`, `relativeDirectoryPath`)",
+            )
+            db.execSQL(
+                "CREATE INDEX IF NOT EXISTS `index_songs_serverId_isHiRes` " +
+                    "ON `songs` (`serverId`, `isHiRes`)",
+            )
+            db.execSQL(
+                "CREATE INDEX IF NOT EXISTS `index_songs_serverId_suffix` " +
+                    "ON `songs` (`serverId`, `suffix`)",
+            )
+            db.execSQL(
+                "CREATE INDEX IF NOT EXISTS `index_songs_serverId_samplingRateHz` " +
+                    "ON `songs` (`serverId`, `samplingRateHz`)",
+            )
+            db.execSQL(
+                "CREATE INDEX IF NOT EXISTS `index_songs_serverId_bitDepth` " +
+                    "ON `songs` (`serverId`, `bitDepth`)",
+            )
+
+            db.execSQL("ALTER TABLE `albums` ADD COLUMN `recordLabel` TEXT")
+            db.execSQL("ALTER TABLE `albums` ADD COLUMN `catalogNumber` TEXT")
+            db.execSQL("ALTER TABLE `albums` ADD COLUMN `releaseVersion` TEXT")
+            db.execSQL("ALTER TABLE `albums` ADD COLUMN `originalReleaseDate` TEXT")
+            db.execSQL("ALTER TABLE `albums` ADD COLUMN `musicBrainzId` TEXT")
+
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS `local_folder_nodes` (
+                    `serverId` TEXT NOT NULL,
+                    `rootId` TEXT NOT NULL,
+                    `relativePath` TEXT NOT NULL,
+                    `parentPath` TEXT NOT NULL,
+                    `name` TEXT NOT NULL,
+                    `songCount` INTEGER NOT NULL,
+                    `subfolderCount` INTEGER NOT NULL,
+                    `coverSongId` TEXT,
+                    `updatedAtEpochMs` INTEGER NOT NULL,
+                    PRIMARY KEY(`serverId`, `rootId`, `relativePath`)
+                )
+                """.trimIndent(),
+            )
+            db.execSQL(
+                "CREATE INDEX IF NOT EXISTS `index_local_folder_nodes_serverId_rootId_parentPath` " +
+                    "ON `local_folder_nodes` (`serverId`, `rootId`, `parentPath`)",
+            )
+            db.execSQL(
+                "CREATE INDEX IF NOT EXISTS `index_local_folder_nodes_serverId_parentPath` " +
+                    "ON `local_folder_nodes` (`serverId`, `parentPath`)",
+            )
+        }
+    }
+
     val ALL: Array<Migration> = arrayOf(
         MIGRATION_1_2,
         MIGRATION_2_3,
@@ -325,5 +400,6 @@ object DatabaseMigrations {
         MIGRATION_6_7,
         MIGRATION_7_8,
         MIGRATION_8_9,
+        MIGRATION_9_10,
     )
 }

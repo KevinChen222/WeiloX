@@ -1,0 +1,60 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="hifi_output_section_title">Hi-Fi 音频输出与缓冲</string>
+    <string name="hifi_output_backend_title">输出路径</string>
+    <string name="hifi_buffer_profile_title">缓冲档位</string>
+    <string name="hifi_dsp_entry_title">发烧级 DSP 与 32 段 PEQ</string>
+    <string name="hifi_dsp_entry_subtitle">32 段参数均衡、AutoEQ 导入、Crossfeed、防削波与按外设独立配置</string>
+    <string name="hifi_dsp_sheet_title">发烧级 DSP 控制中心</string>
+    <string name="hifi_dsp_direct_bypass_banner">直通模式已绕过所有音效</string>
+    <string name="hifi_dsp_peq_title">32 段参数均衡器 (PEQ)</string>
+    <string name="hifi_dsp_peq_preamp">全局 Pre-amp</string>
+    <string name="hifi_dsp_peq_add_band">+ 添加频段</string>
+    <string name="hifi_dsp_peq_autoeq_toggle">粘贴 / 导入 AutoEQ 文本</string>
+    <string name="hifi_dsp_peq_autoeq_hint">粘贴 AutoEQ Filter 行或 频率-增益 两列文本…</string>
+    <string name="hifi_dsp_peq_autoeq_preview">已解析 %1$d 段 · 推荐防削波 Pre-amp %2$+.1f dB</string>
+    <string name="hifi_dsp_peq_autoeq_empty">暂未识别到有效 PEQ 频段</string>
+    <string name="hifi_dsp_peq_autoeq_apply">一键应用 AutoEQ</string>
+    <string name="hifi_dsp_acoustics_title">声学与输出保护</string>
+    <string name="hifi_dsp_crossfeed">Crossfeed 交叉馈音</string>
+    <string name="hifi_dsp_balance">左右声道平衡</string>
+    <string name="hifi_dsp_mono">单声道检查</string>
+    <string name="hifi_dsp_mono_summary">合并左右声道用于监听相位</string>
+    <string name="hifi_dsp_limiter">防削波 Limiter</string>
+    <string name="hifi_dsp_limiter_threshold">限幅阈值</string>
+    <string name="hifi_dsp_dither">降位深 TPDF Dither</string>
+    <string name="hifi_dsp_dither_summary">输出降位深时添加三角分布抖动噪声</string>
+    <string name="hifi_dsp_rg_prevent_clipping">ReplayGain 防削波保护</string>
+    <string name="hifi_per_device_title">按外设独立配置</string>
+    <string name="hifi_per_device_enable">启用外设独立配置</string>
+    <string name="hifi_per_device_enable_summary">切换扬声器 / 有线 / USB DAC / 蓝牙时自动应用对应方案</string>
+    <string name="hifi_per_device_direct">优先 Direct 直通</string>
+    <string name="hifi_per_device_peq">启用该外设 PEQ</string>
+    <string name="hifi_per_device_safe_volume">切入安全音量保护</string>
+    <string name="hifi_per_device_safe_volume_off">关闭</string>
+
+    <string name="local_browser_root_breadcrumb">全部目录</string>
+    <string name="local_browser_locate_playing">定位当前播放</string>
+    <string name="local_browser_play_current">播放当前目录</string>
+    <string name="local_browser_play_recursive">含子目录播放</string>
+    <string name="local_browser_sort_filename">按文件名</string>
+    <string name="local_browser_sort_track">按轨号</string>
+    <string name="local_browser_manage_sources">来源管理</string>
+    <string name="local_browser_empty">当前目录下暂无子文件夹或曲目</string>
+    <string name="local_tech_filter_all">全部</string>
+    <string name="local_tech_filter_hires">Hi-Res</string>
+    <string name="local_tech_filter_lossless">无损</string>
+    <string name="local_tech_filter_tracks_title">筛选曲目（%1$d 首）</string>
+
+    <string name="album_meta_label">厂牌</string>
+    <string name="album_meta_catalog">目录号</string>
+    <string name="album_meta_edition">发行版本</string>
+    <string name="album_meta_original_date">原始发行</string>
+    <string name="album_meta_mbid">MusicBrainz ID</string>
+    <string name="album_meta_dr_badge">DR%1$d · 标签自带</string>
+
+    <string name="artwork_viewer_loading">正在解码原生高清封面…</string>
+    <string name="artwork_viewer_failed">无法读取高清原图</string>
+    <string name="artwork_viewer_hint">双指缩放 · 双击复位</string>
+    <string name="artwork_viewer_close">关闭高清封面查看器</string>
+</resources>
