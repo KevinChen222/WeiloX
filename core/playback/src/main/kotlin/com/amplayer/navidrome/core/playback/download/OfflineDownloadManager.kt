@@ -30,6 +30,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
@@ -47,7 +48,7 @@ import javax.inject.Singleton
  */
 @UnstableApi
 @Singleton
-class OfflineDownloadManager(
+class OfflineDownloadManager internal constructor(
     private val downloadStore: OfflineDownloadStore,
     private val coverArtUrlProvider: CoverArtUrlProvider,
     streamingOkHttpClient: OkHttpClient,
@@ -55,13 +56,39 @@ class OfflineDownloadManager(
     private val storageDirs: OfflineStorageDirs,
     private val settingsRepository: PlaybackSettingsRepository,
     private val networkStreamPolicy: NetworkStreamPolicy,
-    private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
+    private val scope: CoroutineScope,
+    private val fileSystem: OfflineFileSystem,
 ) {
-    private val rangeDownloader = OfflineRangeDownloader(streamingOkHttpClient, storageDirs)
+    constructor(
+        downloadStore: OfflineDownloadStore,
+        coverArtUrlProvider: CoverArtUrlProvider,
+        streamingOkHttpClient: OkHttpClient,
+        streamCacheController: StreamCacheController,
+        storageDirs: OfflineStorageDirs,
+        settingsRepository: PlaybackSettingsRepository,
+        networkStreamPolicy: NetworkStreamPolicy,
+        scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
+    ) : this(
+        downloadStore = downloadStore,
+        coverArtUrlProvider = coverArtUrlProvider,
+        streamingOkHttpClient = streamingOkHttpClient,
+        streamCacheController = streamCacheController,
+        storageDirs = storageDirs,
+        settingsRepository = settingsRepository,
+        networkStreamPolicy = networkStreamPolicy,
+        scope = scope,
+        fileSystem = DefaultOfflineFileSystem,
+    )
+
+    private val rangeDownloader = OfflineRangeDownloader(streamingOkHttpClient, storageDirs, fileSystem)
     private val concurrencySemaphore = Semaphore(MAX_CONCURRENT_DOWNLOADS)
     private val activeJobs = ConcurrentHashMap<DownloadKey, Job>()
     private val commandTails = mutableMapOf<DownloadKey, Job>()
     private val completedFilesCache = ConcurrentHashMap<DownloadKey, CompletedFile>()
+    private val completedIndexLock = Any()
+    private var boundIndexServerId: ServerId? = null
+    private var initializedIndexServerId: ServerId? = null
+    private var completedIndexJob: Job? = null
     private val wifiPausedJobs = ConcurrentHashMap<DownloadKey, Job>()
 
     @Volatile
@@ -92,18 +119,87 @@ class OfflineDownloadManager(
     fun observeCompletedSongIds(serverId: ServerId): Flow<Set<String>> =
         downloadStore.observeCompletedSongIds(serverId)
 
-    fun bindCompletedIndex(serverId: ServerId) {
-        scope.launch {
-            downloadStore.observeAll(serverId).collectLatest { records ->
-                records.forEach { rec ->
-                    val key = DownloadKey(rec.serverId, rec.songId)
-                    val file = rec.localFilePath.takeIf { it.isNotBlank() }?.let(::File)
-                    if (rec.status == DownloadStatus.COMPLETED && file != null && file.isFile && file.length() > 0L) {
-                        completedFilesCache[key] = CompletedFile(file, rec.isSourceOriginal())
-                    } else {
-                        completedFilesCache.remove(key)
+    /**
+     * Maintains at most one active Room Flow subscription for the active server's completed-file
+     * index. Rebinding the same active server is a no-op; switching servers or passing `null`
+     * cancels the previous subscription and prunes its cached entries. The initial emission per
+     * bind also reconciles pending publish/delete rows and orphan files on disk.
+     */
+    fun bindCompletedIndex(serverId: ServerId?) {
+        val previousJob: Job?
+        val newJob: Job?
+        synchronized(completedIndexLock) {
+            val hasLiveJob = completedIndexJob?.let { !it.isCompleted && !it.isCancelled } == true
+            if (serverId == boundIndexServerId && (serverId == null || hasLiveJob)) {
+                return
+            }
+            previousJob = completedIndexJob
+            val previousServerId = boundIndexServerId
+            completedIndexJob = null
+            boundIndexServerId = serverId
+            initializedIndexServerId = null
+            if (previousServerId != null && previousServerId != serverId) {
+                pruneCompletedCacheForServer(previousServerId)
+            }
+            newJob = serverId?.let { targetServerId ->
+                lateinit var launched: Job
+                launched = scope.launch(start = CoroutineStart.LAZY) {
+                    var reconciledOnBind = false
+                    downloadStore.observeAll(targetServerId).collect { records ->
+                        reconcileCompletedCacheEmission(targetServerId, launched, records)
+                        if (!reconciledOnBind) {
+                            reconciledOnBind = true
+                            reconcileSnapshot(targetServerId, records)
+                        }
                     }
                 }
+                completedIndexJob = launched
+                launched
+            }
+        }
+        previousJob?.cancel()
+        newJob?.start()
+    }
+
+    internal suspend fun reconcile(serverId: ServerId) {
+        val records = downloadStore.observeAll(serverId).first()
+        reconcileSnapshot(serverId, records)
+    }
+
+    private fun pruneCompletedCacheForServer(serverId: ServerId) {
+        completedFilesCache.keys.removeIf { it.serverId == serverId }
+    }
+
+    private fun isIndexInitializedFor(serverId: ServerId): Boolean = synchronized(completedIndexLock) {
+        boundIndexServerId == serverId && initializedIndexServerId == serverId
+    }
+
+    private fun shouldCachePointLookupFor(serverId: ServerId): Boolean = synchronized(completedIndexLock) {
+        boundIndexServerId == null || boundIndexServerId == serverId
+    }
+
+    private fun reconcileCompletedCacheEmission(
+        serverId: ServerId,
+        ownerJob: Job,
+        records: List<OfflineDownloadRecord>,
+    ) {
+        val activeCompleted = HashMap<DownloadKey, CompletedFile>(records.size)
+        records.forEach { rec ->
+            if (rec.serverId != serverId) return@forEach
+            val file = rec.localFilePath.takeIf { it.isNotBlank() }?.let(::File)
+            if (rec.status == DownloadStatus.COMPLETED && file != null && fileSystem.isNonEmptyFile(file)) {
+                activeCompleted[DownloadKey(rec.serverId, rec.songId)] =
+                    CompletedFile(file, rec.isSourceOriginal())
+            }
+        }
+        synchronized(completedIndexLock) {
+            if (boundIndexServerId != serverId || completedIndexJob !== ownerJob) return
+            initializedIndexServerId = serverId
+            completedFilesCache.keys.removeIf { key ->
+                key.serverId == serverId && !activeCompleted.containsKey(key)
+            }
+            activeCompleted.forEach { (key, completed) ->
+                completedFilesCache[key] = completed
             }
         }
     }
@@ -111,13 +207,22 @@ class OfflineDownloadManager(
     fun resolveCompletedOfflineFile(serverId: ServerId, songId: String): File? {
         val key = DownloadKey(serverId, songId)
         completedFilesCache[key]?.let { cached ->
-            if (cached.file.isFile && cached.file.length() > 0L) return cached.file
+            if (fileSystem.isNonEmptyFile(cached.file)) return cached.file
             completedFilesCache.remove(key, cached)
         }
-        // Legacy paths are identified by the persisted index because their names can collide.
-        val found = storageDirs.findCompletedTarget(serverId, songId)
-        if (found != null) completedFilesCache.putIfAbsent(key, CompletedFile(found, null))
-        return found
+        // Only trust committed COMPLETED records from Room; never scan raw disk files, which could
+        // resurrect uncommitted publishes or files whose deletion failed.
+        if (isIndexInitializedFor(serverId)) return null
+        val record = runCatching {
+            runBlocking { downloadStore.getDownload(serverId, songId) }
+        }.getOrNull() ?: return null
+        if (record.status != DownloadStatus.COMPLETED) return null
+        val file = record.localFilePath.takeIf { it.isNotBlank() }?.let(::File) ?: return null
+        if (!fileSystem.isNonEmptyFile(file)) return null
+        if (shouldCachePointLookupFor(serverId)) {
+            completedFilesCache.putIfAbsent(key, CompletedFile(file, record.isSourceOriginal()))
+        }
+        return file
     }
 
     internal fun completedFileIsSourceOriginal(serverId: ServerId, songId: String, file: File): Boolean? =
@@ -172,15 +277,7 @@ class OfflineDownloadManager(
     fun delete(serverId: ServerId, songId: String) {
         val key = DownloadKey(serverId, songId)
         submit(key) {
-            activeJobs[key]?.cancelAndJoin()
-            wifiPausedJobs.remove(key)
-            completedFilesCache.remove(key)
-            downloadStore.getDownload(serverId, songId)?.localFilePath?.takeIf { it.isNotBlank() }?.let { path ->
-                val target = File(path)
-                target.delete()
-                rangeDownloader.discardPartial(target)
-            }
-            downloadStore.delete(serverId, songId)
+            deleteInternal(key)
         }
     }
 
@@ -191,7 +288,7 @@ class OfflineDownloadManager(
     }
 
     /** Commands for one song execute in submission order, including cancellation and writer cleanup. */
-    private fun submit(key: DownloadKey, action: suspend () -> Unit) {
+    private fun submit(key: DownloadKey, action: suspend () -> Unit): Job {
         val command = synchronized(commandTails) {
             val previous = commandTails[key]
             scope.launch(start = CoroutineStart.LAZY) {
@@ -203,20 +300,193 @@ class OfflineDownloadManager(
             synchronized(commandTails) { commandTails.remove(key, command) }
         }
         command.start()
+        return command
+    }
+
+    private suspend fun deleteInternal(key: DownloadKey) {
+        activeJobs[key]?.cancelAndJoin()
+        wifiPausedJobs.remove(key)
+        completedFilesCache.remove(key)
+        val existing = downloadStore.getDownload(key.serverId, key.songId) ?: return
+        downloadStore.markStatus(key.serverId, key.songId, DownloadStatus.DELETING, errorMessage = null)
+        if (deleteFilesForRecord(existing)) {
+            downloadStore.delete(key.serverId, key.songId)
+        } else {
+            downloadStore.markStatus(
+                key.serverId,
+                key.songId,
+                DownloadStatus.DELETING,
+                errorMessage = DELETE_FAILED_MESSAGE,
+            )
+        }
+    }
+
+    private fun deleteFilesForRecord(record: OfflineDownloadRecord): Boolean {
+        val path = record.localFilePath.takeIf { it.isNotBlank() } ?: return true
+        val target = File(path)
+        val targetRemoved = deleteFileChecked(target)
+        val partialsRemoved = rangeDownloader.discardPartial(target)
+        val cacheStageRemoved = deleteFileChecked(File(target.parentFile, "${target.name}.cache.part"))
+        return targetRemoved && partialsRemoved && cacheStageRemoved
+    }
+
+    private fun deleteFileChecked(file: File): Boolean {
+        if (!fileSystem.exists(file)) return true
+        val deleted = runCatching { fileSystem.delete(file) }.getOrDefault(false)
+        return (deleted && !fileSystem.exists(file)) || !fileSystem.exists(file)
+    }
+
+    private suspend fun reconcileSnapshot(
+        serverId: ServerId,
+        records: List<OfflineDownloadRecord>,
+    ) {
+        records.forEach { rec ->
+            if (rec.serverId != serverId) return@forEach
+            val key = DownloadKey(rec.serverId, rec.songId)
+            val needsCheck = when (rec.status) {
+                DownloadStatus.PUBLISHING,
+                DownloadStatus.DELETING,
+                -> true
+                DownloadStatus.COMPLETED -> {
+                    val file = rec.localFilePath.takeIf { it.isNotBlank() }?.let(::File)
+                    file == null || !fileSystem.isNonEmptyFile(file)
+                }
+                else -> false
+            }
+            if (needsCheck) {
+                submit(key) { reconcileRecord(key) }.join()
+            }
+        }
+        cleanOrphanFiles(serverId, records)
+    }
+
+    private suspend fun reconcileRecord(key: DownloadKey) {
+        if (activeJobs[key]?.isCompleted == false) return
+        val record = downloadStore.getDownload(key.serverId, key.songId) ?: return
+        when (record.status) {
+            DownloadStatus.DELETING -> {
+                completedFilesCache.remove(key)
+                if (deleteFilesForRecord(record)) {
+                    downloadStore.delete(key.serverId, key.songId)
+                } else {
+                    downloadStore.markStatus(
+                        key.serverId,
+                        key.songId,
+                        DownloadStatus.DELETING,
+                        errorMessage = DELETE_FAILED_MESSAGE,
+                    )
+                }
+            }
+
+            DownloadStatus.PUBLISHING -> {
+                val target = validPublishedTarget(record)
+                if (target != null) {
+                    rangeDownloader.discardPartial(target)
+                    deleteFileChecked(File(target.parentFile, "${target.name}.cache.part"))
+                    val size = fileSystem.length(target)
+                    downloadStore.markCompleted(record.serverId, record.songId, target.absolutePath, size)
+                    completedFilesCache[key] = CompletedFile(target, record.isSourceOriginal())
+                } else {
+                    completedFilesCache.remove(key)
+                    record.localFilePath.takeIf { it.isNotBlank() }?.let { path ->
+                        val targetFile = File(path)
+                        if (fileSystem.exists(targetFile)) deleteFileChecked(targetFile)
+                    }
+                    downloadStore.markStatus(
+                        record.serverId,
+                        record.songId,
+                        DownloadStatus.FAILED,
+                        errorMessage = PUBLISH_INCOMPLETE_MESSAGE,
+                    )
+                }
+            }
+
+            DownloadStatus.COMPLETED -> {
+                val file = record.localFilePath.takeIf { it.isNotBlank() }?.let(::File)
+                if (file == null || !fileSystem.isNonEmptyFile(file)) {
+                    completedFilesCache.remove(key)
+                    downloadStore.markStatus(
+                        record.serverId,
+                        record.songId,
+                        DownloadStatus.FAILED,
+                        errorMessage = MISSING_LOCAL_FILE_MESSAGE,
+                    )
+                }
+            }
+
+            else -> Unit
+        }
+    }
+
+    private fun validPublishedTarget(record: OfflineDownloadRecord): File? {
+        val path = record.localFilePath.takeIf { it.isNotBlank() } ?: return null
+        val target = File(path)
+        if (target.name.endsWith(".part", ignoreCase = true)) return null
+        val expectedDir = storageDirs.serverDirFor(record.serverId)
+        val expectedPrefix = "${storageDirs.songDigest(record.songId)}."
+        if (target.parentFile?.absolutePath != expectedDir.absolutePath || !target.name.startsWith(expectedPrefix)) {
+            return null
+        }
+        val isOpusSpec = record.format.equals(AudioFormat.OPUS.apiFormatParam, ignoreCase = true) &&
+            record.maxBitRateKbps > 0
+        if (isOpusSpec && !target.extension.equals("opus", ignoreCase = true)) return null
+        if (!fileSystem.isNonEmptyFile(target)) return null
+        val actualLength = fileSystem.length(target)
+        if (record.totalBytes > 0L && actualLength != record.totalBytes) return null
+        return target
+    }
+
+    private fun cleanOrphanFiles(serverId: ServerId, records: List<OfflineDownloadRecord>) {
+        val serverDir = storageDirs.serverDirFor(serverId)
+        if (!fileSystem.exists(serverDir)) return
+        val referencedPaths = HashSet<String>(records.size)
+        records.forEach { rec ->
+            if (rec.serverId == serverId && rec.localFilePath.isNotBlank()) {
+                referencedPaths += rec.localFilePath
+            }
+        }
+        completedFilesCache.forEach { (key, completed) ->
+            if (key.serverId == serverId) referencedPaths += completed.file.absolutePath
+        }
+        val inFlightDigests = HashSet<String>()
+        activeJobs.keys.forEach { key ->
+            if (key.serverId == serverId) inFlightDigests += storageDirs.songDigest(key.songId)
+        }
+        synchronized(commandTails) {
+            commandTails.keys.forEach { key ->
+                if (key.serverId == serverId) inFlightDigests += storageDirs.songDigest(key.songId)
+            }
+        }
+        fileSystem.listFiles(serverDir).forEach { file ->
+            if (!file.isFile || file.name.endsWith(".part", ignoreCase = true)) return@forEach
+            if (file.absolutePath in referencedPaths) return@forEach
+            if (inFlightDigests.any { digest -> file.name.startsWith("$digest.") }) return@forEach
+            deleteFileChecked(file)
+        }
     }
 
     private suspend fun resumeDownload(key: DownloadKey) {
         if (activeJobs[key]?.isCompleted == false) return
         val existing = downloadStore.getDownload(key.serverId, key.songId) ?: return
-        if (existing.status == DownloadStatus.COMPLETED) return
-        val target = storageDirs.targetFileFor(key.serverId, key.songId, File(existing.localFilePath).extension)
-        val record = existing.copy(
+        if (existing.status == DownloadStatus.DELETING) {
+            deleteInternal(key)
+            return
+        }
+        if (existing.status == DownloadStatus.PUBLISHING) {
+            reconcileRecord(key)
+            val afterReconcile = downloadStore.getDownload(key.serverId, key.songId) ?: return
+            if (afterReconcile.status == DownloadStatus.COMPLETED) return
+        }
+        val latest = downloadStore.getDownload(key.serverId, key.songId) ?: return
+        if (latest.status == DownloadStatus.COMPLETED) return
+        val target = storageDirs.targetFileFor(key.serverId, key.songId, File(latest.localFilePath).extension)
+        val record = latest.copy(
             localFilePath = target.absolutePath,
             status = DownloadStatus.QUEUED,
             errorMessage = null,
-            bytesDownloaded = if (target.absolutePath == existing.localFilePath) existing.bytesDownloaded else 0L,
+            bytesDownloaded = if (target.absolutePath == latest.localFilePath) latest.bytesDownloaded else 0L,
         )
-        if (record.localFilePath == existing.localFilePath) {
+        if (record.localFilePath == latest.localFilePath) {
             downloadStore.markStatus(key.serverId, key.songId, DownloadStatus.QUEUED, errorMessage = null)
         } else {
             // Historical filenames are not safe write targets. Retain the existing file and start fresh.
@@ -235,9 +505,28 @@ class OfflineDownloadManager(
         if (activeJobs[key]?.isCompleted == false) return
         wifiPausedJobs.remove(key)
         val existing = downloadStore.getDownload(song.serverId, song.id)
-        if (existing?.status == DownloadStatus.COMPLETED && File(existing.localFilePath).length() > 0L) {
+        if (existing?.status == DownloadStatus.DELETING) {
+            if (!deleteFilesForRecord(existing)) {
+                downloadStore.markStatus(
+                    song.serverId,
+                    song.id,
+                    DownloadStatus.DELETING,
+                    errorMessage = DELETE_FAILED_MESSAGE,
+                )
+                return
+            }
+            downloadStore.delete(song.serverId, song.id)
+        }
+        if (existing?.status == DownloadStatus.PUBLISHING) {
+            reconcileRecord(key)
+        }
+        val refreshed = downloadStore.getDownload(song.serverId, song.id)
+        if (refreshed?.status == DownloadStatus.COMPLETED &&
+            refreshed.localFilePath.isNotBlank() &&
+            fileSystem.isNonEmptyFile(File(refreshed.localFilePath))
+        ) {
             completedFilesCache[key] =
-                CompletedFile(File(existing.localFilePath), existing.isSourceOriginal())
+                CompletedFile(File(refreshed.localFilePath), refreshed.isSourceOriginal())
             return
         }
         val (formatParam, maxBitRate, ext) = when (quality) {
@@ -256,11 +545,12 @@ class OfflineDownloadManager(
             format = formatParam,
             maxBitRateKbps = maxBitRate,
             status = DownloadStatus.QUEUED,
-            bytesDownloaded = storageDirs.tempPartFileFor(targetFile).takeIf { it.exists() }?.length() ?: 0L,
+            bytesDownloaded = storageDirs.tempPartFileFor(targetFile).takeIf { fileSystem.exists(it) }
+                ?.let { fileSystem.length(it) } ?: 0L,
             totalBytes = song.sizeBytes.coerceAtLeast(0L),
             albumId = albumId,
             playlistId = playlistId,
-            createdAtEpochMs = existing?.createdAtEpochMs ?: System.currentTimeMillis(),
+            createdAtEpochMs = refreshed?.createdAtEpochMs ?: System.currentTimeMillis(),
         )
         downloadStore.upsert(record)
         launchDownloadJob(record)
@@ -314,6 +604,9 @@ class OfflineDownloadManager(
             completeDownload(record, storageDirs.tempPartFileFor(targetFile), targetFile, total)
         } catch (cancel: CancellationException) {
             throw cancel
+        } catch (_: PublishCommitFailedException) {
+            // File was already atomically published under PUBLISHING; keep PUBLISHING so restart
+            // reconciliation or retry can finalize Room without downgrading to FAILED.
         } catch (error: Exception) {
             ensureActive()
             downloadStore.markStatus(
@@ -321,19 +614,34 @@ class OfflineDownloadManager(
                 error.localizedMessage ?: error.javaClass.simpleName,
             )
         } finally {
-            cacheStage.delete()
+            deleteFileChecked(cacheStage)
         }
     }
 
     private suspend fun completeDownload(record: OfflineDownloadRecord, part: File, target: File, total: Long) {
         kotlin.coroutines.coroutineContext.ensureActive()
-        // Once publication starts, pause/delete must wait for the file and database state to agree.
+        // Persist PUBLISHING intent before renaming, commit COMPLETED in Room, and expose in
+        // memory cache only after Room confirms the commit.
         withContext(NonCancellable) {
+            downloadStore.updateProgress(
+                serverId = record.serverId,
+                songId = record.songId,
+                bytesDownloaded = total,
+                totalBytes = total,
+                status = DownloadStatus.PUBLISHING,
+            )
             rangeDownloader.publish(part, target)
-            completedFilesCache[DownloadKey(record.serverId, record.songId)] = CompletedFile(target, record.isSourceOriginal())
-            downloadStore.markCompleted(record.serverId, record.songId, target.absolutePath, total)
+            try {
+                downloadStore.markCompleted(record.serverId, record.songId, target.absolutePath, total)
+            } catch (error: Throwable) {
+                throw PublishCommitFailedException(error)
+            }
+            completedFilesCache[DownloadKey(record.serverId, record.songId)] =
+                CompletedFile(target, record.isSourceOriginal())
         }
     }
+
+    private class PublishCommitFailedException(cause: Throwable) : Exception(cause)
 
     private suspend fun resolveDownloadUrl(record: OfflineDownloadRecord, profile: TranscodeProfile): String? =
         if (record.format.equals(AudioFormat.RAW.apiFormatParam, ignoreCase = true) && record.maxBitRateKbps == 0) {
@@ -378,5 +686,8 @@ class OfflineDownloadManager(
         const val MAX_CONCURRENT_DOWNLOADS: Int = 2
         const val OPUS_OFFLINE_BITRATE_KBPS: Int = 128
         const val WIFI_ONLY_PAUSED_MESSAGE: String = "已暂停：等待 Wi-Fi 网络"
+        const val DELETE_FAILED_MESSAGE: String = "删除本地文件失败，请重试"
+        const val PUBLISH_INCOMPLETE_MESSAGE: String = "保存离线文件未完成，请重试"
+        const val MISSING_LOCAL_FILE_MESSAGE: String = "本地离线文件已丢失"
     }
 }

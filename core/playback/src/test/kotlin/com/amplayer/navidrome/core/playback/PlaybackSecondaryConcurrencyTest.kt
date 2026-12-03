@@ -610,6 +610,12 @@ class PlaybackSecondaryConcurrencyTest {
             musicFolderId: String?,
         ): Flow<PagingData<Album>> = emptyFlow()
 
+        override fun pagedAlbumsByReleaseYear(
+            serverId: ServerId,
+            descending: Boolean,
+            musicFolderId: String?,
+        ): Flow<PagingData<Album>> = emptyFlow()
+
         override fun observeAlbumDetail(serverId: ServerId, albumId: String): Flow<AlbumWithSongs?> = flowOf(null)
         override suspend fun refreshAlbumDetail(serverId: ServerId, albumId: String): Result<AlbumWithSongs> =
             Result.failure(UnsupportedOperationException())

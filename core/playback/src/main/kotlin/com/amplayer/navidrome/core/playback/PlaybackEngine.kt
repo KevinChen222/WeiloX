@@ -51,10 +51,13 @@ import com.amplayer.navidrome.core.playback.timer.SleepTimerState
 import com.amplayer.navidrome.core.subsonic.ServerRepository
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -90,13 +93,33 @@ internal class PlaybackEngine(
     private val offlineDownloadManager: OfflineDownloadManager,
     private val streamCacheController: StreamCacheController,
     private val syncScheduler: OfflineSyncScheduler,
+    mainDispatcher: CoroutineDispatcher = Dispatchers.Main.immediate,
+    ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val elapsedRealtimeNanosProvider: () -> Long = SystemClock::elapsedRealtimeNanos,
+    private val elapsedRealtimeMsProvider: () -> Long = SystemClock::elapsedRealtime,
+    private val mediaItemFactory: ((PlaybackQueueItem, TranscodeProfile, Int?) -> MediaItem)? = null,
+    queuePersistenceErrorLogger: ((operation: String, error: Throwable) -> Unit)? = null,
 ) {
-    private val mainScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val queuePersistenceWriter = QueuePersistenceWriter(
-        repository = persistenceRepository,
-        scope = ioScope,
+    private data class QueueRestoreRequest(
+        val serverId: ServerId,
+        val sessionGeneration: Long,
+        val queueMutationGeneration: Long,
     )
+
+    private val mainScope = CoroutineScope(SupervisorJob() + mainDispatcher)
+    private val ioScope = CoroutineScope(SupervisorJob() + ioDispatcher)
+    private val queuePersistenceWriter = if (queuePersistenceErrorLogger != null) {
+        QueuePersistenceWriter(
+            repository = persistenceRepository,
+            scope = ioScope,
+            onError = queuePersistenceErrorLogger,
+        )
+    } else {
+        QueuePersistenceWriter(
+            repository = persistenceRepository,
+            scope = ioScope,
+        )
+    }
     private val ioCoordinator = PlaybackIoCoordinator(
         scope = ioScope,
         setStarred = starSyncManager::setStarred,
@@ -134,7 +157,10 @@ internal class PlaybackEngine(
     private var wasSuppressedByTransientFocusLoss: Boolean = false
     private var lastPersistedPositionElapsedMs: Long = 0L
     private var lastRecordedHistoryItemId: String? = null
-    private var hasAttemptedColdRestore: Boolean = false
+    private var sessionGeneration: Long = 0L
+    private var queueMutationGeneration: Long = 0L
+    private var restoreJob: Job? = null
+    private var activeRestoreRequest: QueueRestoreRequest? = null
     private var scrobbleQueueItemId: String? = null
 
     private var progressTickerJob: Job? = null
@@ -144,7 +170,12 @@ internal class PlaybackEngine(
     private val positionInterpolator = PlaybackPositionInterpolator()
 
     fun currentInterpolatedPositionMs(): Long =
-        positionInterpolator.currentPositionMs(SystemClock.elapsedRealtimeNanos())
+        positionInterpolator.currentPositionMs(elapsedRealtimeNanosProvider())
+
+    internal fun releaseForTesting() {
+        mainScope.cancel()
+        ioScope.cancel()
+    }
 
     private val playerListener = object : Player.Listener {
         override fun onIsPlayingChanged(isPlaying: Boolean) {
@@ -260,7 +291,7 @@ internal class PlaybackEngine(
             val currentSong = snapshot.currentItem?.song
             positionInterpolator.updateAnchor(
                 positionMs = _uiState.value.positionMs,
-                nowNanos = SystemClock.elapsedRealtimeNanos(),
+                nowNanos = elapsedRealtimeNanosProvider(),
                 isPlaying = false,
                 isBuffering = retrying,
                 playbackSpeed = currentSettings.playbackSpeed,
@@ -319,17 +350,23 @@ internal class PlaybackEngine(
         mainScope.launch {
             serverRepository.activeServer.collectLatest { server ->
                 val previous = activeServerId
-                activeServerId = server?.id
-                if (previous != null && previous != server?.id) {
-                    if (queueManager.currentSnapshot.currentItem?.song?.serverId != server?.id) {
+                val nextServerId = server?.id
+                val serverChanged = previous != nextServerId
+                activeServerId = nextServerId
+                if (serverChanged) {
+                    sessionGeneration++
+                    cancelPendingRestore()
+                }
+                if (previous != null && serverChanged) {
+                    if (queueManager.currentSnapshot.currentItem?.song?.serverId != nextServerId) {
                         stopAndClearQueueOnMain()
                     }
                 }
-                if (server != null) {
-                    offlineDownloadManager.bindCompletedIndex(server.id)
-                }
-                if (server != null && previous != server.id && queueManager.currentSnapshot.items.isEmpty()) {
-                    restorePersistedQueueIfNeeded(server.id)
+                offlineDownloadManager.bindCompletedIndex(nextServerId)
+                if (nextServerId != null && serverChanged &&
+                    queueManager.currentSnapshot.items.isEmpty() && pendingServiceActions.isEmpty()
+                ) {
+                    launchQueueRestoreIfNeeded(nextServerId)
                 }
             }
         }
@@ -337,7 +374,7 @@ internal class PlaybackEngine(
 
     fun attachServicePlayer(
         exoPlayer: ExoPlayer,
-        audioAnalytics: PlaybackAudioAnalytics,
+        audioAnalytics: PlaybackAudioAnalytics?,
         decoderRetry: AudioDecoderRetryState,
         secondaryPlayerFactory: () -> ExoPlayer,
         onSessionLayoutChanged: (isStarred: Boolean, repeatMode: RepeatMode) -> Unit,
@@ -351,7 +388,7 @@ internal class PlaybackEngine(
 
             player = exoPlayer
             this@PlaybackEngine.audioAnalytics = audioAnalytics
-            audioAnalytics.onTelemetryChanged = ::refreshUiState
+            audioAnalytics?.onTelemetryChanged = ::refreshUiState
             this@PlaybackEngine.decoderRetry = decoderRetry
             sessionLayoutUpdater = onSessionLayoutChanged
             crossfadeEngine = CrossfadeEngine(
@@ -380,8 +417,8 @@ internal class PlaybackEngine(
                 )
             } else {
                 val targetServer = activeServerId ?: serverRepository.activeServer.firstOrNull()?.id
-                if (targetServer != null) {
-                    restorePersistedQueueIfNeeded(targetServer)
+                if (targetServer != null && activeServerId == targetServer) {
+                    launchQueueRestoreIfNeeded(targetServer)
                 }
             }
 
@@ -416,10 +453,10 @@ internal class PlaybackEngine(
         _uiState.update { it.copy(isConnected = connected) }
         if (connected) {
             mainScope.launch {
-                if (queueManager.currentSnapshot.items.isEmpty()) {
+                if (queueManager.currentSnapshot.items.isEmpty() && pendingServiceActions.isEmpty()) {
                     val serverId = activeServerId ?: serverRepository.activeServer.firstOrNull()?.id
-                    if (serverId != null) {
-                        restorePersistedQueueIfNeeded(serverId)
+                    if (serverId != null && activeServerId == serverId) {
+                        launchQueueRestoreIfNeeded(serverId)
                     }
                 }
                 refreshUiState()
@@ -437,9 +474,8 @@ internal class PlaybackEngine(
         sourceContext: QueueSourceContext? = null,
         shuffle: Boolean = false,
     ) {
-        runWithPlayer {
+        runQueueMutationWithPlayer {
             crossfadeEngine?.cancelCrossfade(player)
-            hasAttemptedColdRestore = true
             val snapshot = queueManager.setQueue(
                 songs = songs,
                 startIndex = startIndex,
@@ -474,7 +510,7 @@ internal class PlaybackEngine(
 
     fun playNext(songs: List<Song>) {
         if (songs.isEmpty()) return
-        runWithPlayer {
+        runQueueMutationWithPlayer {
             val wasEmpty = queueManager.currentSnapshot.items.isEmpty()
             val snapshot = queueManager.playNext(songs)
             if (wasEmpty) {
@@ -491,7 +527,7 @@ internal class PlaybackEngine(
 
     fun playLater(songs: List<Song>) {
         if (songs.isEmpty()) return
-        runWithPlayer {
+        runQueueMutationWithPlayer {
             val wasEmpty = queueManager.currentSnapshot.items.isEmpty()
             val snapshot = queueManager.playLater(songs)
             if (wasEmpty) {
@@ -507,13 +543,13 @@ internal class PlaybackEngine(
     }
 
     fun removeQueueItem(queueItemId: String) {
-        runWithPlayer {
+        runQueueMutationWithPlayer {
             val before = queueManager.currentSnapshot
             val removeIdx = before.items.indexOfFirst { it.queueItemId == queueItemId }
-            if (removeIdx < 0) return@runWithPlayer
+            if (removeIdx < 0) return@runQueueMutationWithPlayer
 
             val snapshot = queueManager.removeItem(queueItemId)
-            val exo = player ?: return@runWithPlayer
+            val exo = player ?: return@runQueueMutationWithPlayer
             withInternalMutation {
                 if (snapshot.items.isEmpty()) {
                     crossfadeEngine?.cancelCrossfade(exo)
@@ -533,12 +569,12 @@ internal class PlaybackEngine(
     }
 
     fun moveQueueItem(fromIndex: Int, toIndex: Int) {
-        runWithPlayer {
+        runQueueMutationWithPlayer {
             val before = queueManager.currentSnapshot
             val snapshot = queueManager.moveItem(fromIndex, toIndex)
-            if (snapshot === before) return@runWithPlayer
+            if (snapshot === before) return@runQueueMutationWithPlayer
 
-            val exo = player ?: return@runWithPlayer
+            val exo = player ?: return@runQueueMutationWithPlayer
             withInternalMutation {
                 if (fromIndex in 0 until exo.mediaItemCount && toIndex in 0 until exo.mediaItemCount) {
                     exo.moveMediaItem(fromIndex, toIndex)
@@ -550,15 +586,15 @@ internal class PlaybackEngine(
     }
 
     fun skipToQueueIndex(index: Int) {
-        runWithPlayer {
+        runQueueMutationWithPlayer {
             val before = queueManager.currentSnapshot
-            if (index !in before.items.indices) return@runWithPlayer
+            if (index !in before.items.indices) return@runQueueMutationWithPlayer
 
             crossfadeEngine?.cancelCrossfade(player)
             val snapshot = queueManager.skipToIndex(index)
             seekController.onTrackChanged(snapshot.currentItem?.queueItemId)
 
-            val exo = player ?: return@runWithPlayer
+            val exo = player ?: return@runQueueMutationWithPlayer
             if (index < before.currentIndex && before.priorityUpNextItems.isNotEmpty()) {
                 // Backward jump re-normalized section order; reload cleanly at target index.
                 loadSnapshotIntoPlayer(snapshot = snapshot, autoPlay = true, prepareImmediately = true)
@@ -621,7 +657,7 @@ internal class PlaybackEngine(
         autoplayFetchJob = null
         pendingServiceActions.clear()
         lastRecordedHistoryItemId = null
-        hasAttemptedColdRestore = false
+        markUserQueueMutation()
 
         val exo = player
         audioAnalytics?.clear()
@@ -1152,7 +1188,7 @@ internal class PlaybackEngine(
                 evaluateCrossfade(exo, snapshot, effectivePos, durationMs)
                 refreshUiState()
 
-                val nowElapsed = SystemClock.elapsedRealtime()
+                val nowElapsed = elapsedRealtimeMsProvider()
                 if (nowElapsed - lastPersistedPositionElapsedMs >= POSITION_PERSIST_INTERVAL_MS) {
                     lastPersistedPositionElapsedMs = nowElapsed
                     flushPositionAsync()
@@ -1215,18 +1251,64 @@ internal class PlaybackEngine(
         )
     }
 
-    private suspend fun restorePersistedQueueIfNeeded(serverId: ServerId) {
-        if (hasAttemptedColdRestore && queueManager.currentSnapshot.items.isNotEmpty()) return
-        hasAttemptedColdRestore = true
+    private fun cancelPendingRestore() {
+        restoreJob?.cancel()
+        restoreJob = null
+        activeRestoreRequest = null
+    }
+
+    private fun markUserQueueMutation() {
+        queueMutationGeneration++
+        cancelPendingRestore()
+    }
+
+    private fun isRestoreRequestStillValid(request: QueueRestoreRequest): Boolean =
+        activeServerId == request.serverId &&
+            sessionGeneration == request.sessionGeneration &&
+            queueMutationGeneration == request.queueMutationGeneration &&
+            queueManager.currentSnapshot.items.isEmpty() &&
+            pendingServiceActions.isEmpty()
+
+    private fun launchQueueRestoreIfNeeded(serverId: ServerId) {
+        if (activeServerId != serverId) return
+        if (queueManager.currentSnapshot.items.isNotEmpty() || pendingServiceActions.isNotEmpty()) return
+        val request = QueueRestoreRequest(
+            serverId = serverId,
+            sessionGeneration = sessionGeneration,
+            queueMutationGeneration = queueMutationGeneration,
+        )
+        if (activeRestoreRequest == request && restoreJob?.let { !it.isCompleted && !it.isCancelled } == true) {
+            return
+        }
+        cancelPendingRestore()
+        activeRestoreRequest = request
+        lateinit var launched: Job
+        launched = mainScope.launch(start = CoroutineStart.LAZY) {
+            try {
+                restorePersistedQueue(request)
+            } finally {
+                if (restoreJob === launched) {
+                    restoreJob = null
+                    activeRestoreRequest = null
+                }
+            }
+        }
+        restoreJob = launched
+        launched.start()
+    }
+
+    private suspend fun restorePersistedQueue(request: QueueRestoreRequest) {
+        if (!isRestoreRequestStillValid(request)) return
         val restored = try {
-            queuePersistenceWriter.loadQueueSnapshot(serverId)
+            queuePersistenceWriter.loadQueueSnapshot(request.serverId)
         } catch (ce: CancellationException) {
             throw ce
         } catch (_: Throwable) {
             null
         } ?: return
 
-        if (restored.items.isEmpty() || queueManager.currentSnapshot.items.isNotEmpty()) return
+        if (restored.items.isEmpty() || !isRestoreRequestStillValid(request)) return
+        if (restored.items.any { it.song.serverId != request.serverId }) return
 
         queueManager.restoreSnapshot(restored)
         seekController.onTrackChanged(restored.currentItem?.queueItemId)
@@ -1254,6 +1336,7 @@ internal class PlaybackEngine(
         profile: TranscodeProfile,
         timeOffsetSec: Int?,
     ): MediaItem {
+        mediaItemFactory?.let { return it(item, profile, timeOffsetSec) }
         val song = item.song
         val supportsTranscodeOffset = serversById[song.serverId]
             ?.capabilities
@@ -1358,7 +1441,7 @@ internal class PlaybackEngine(
         val currentSong = snapshot.currentItem?.song
         val profile = activeTranscodeProfile()
         val durationMs = resolveDurationMs(exo, currentSong)
-        val nowNanos = SystemClock.elapsedRealtimeNanos()
+        val nowNanos = elapsedRealtimeNanosProvider()
         val positionMs = if (exo != null && exo.playbackState != Player.STATE_IDLE) {
             currentEffectivePositionMs(exo, currentSong)
         } else {
@@ -1432,6 +1515,17 @@ internal class PlaybackEngine(
 
     private inline fun runWithPlayer(crossinline block: () -> Unit) {
         mainScope.launch {
+            if (player != null) {
+                block()
+            } else {
+                pendingServiceActions.addLast { block() }
+            }
+        }
+    }
+
+    private inline fun runQueueMutationWithPlayer(crossinline block: () -> Unit) {
+        mainScope.launch {
+            markUserQueueMutation()
             if (player != null) {
                 block()
             } else {

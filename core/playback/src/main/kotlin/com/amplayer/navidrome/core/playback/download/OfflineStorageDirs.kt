@@ -39,13 +39,9 @@ class OfflineStorageDirs(
         return File(serverDir, "${idDigest(songId)}.$safeExt")
     }
 
-    internal fun findCompletedTarget(serverId: ServerId, songId: String): File? {
-        val prefix = "${idDigest(songId)}."
-        return serverDir(serverId).listFiles()?.firstOrNull { file ->
-            file.name.startsWith(prefix) && EXTENSION.matches(file.name.removePrefix(prefix)) &&
-                file.extension != "part" && file.isFile && file.length() > 0L
-        }
-    }
+    internal fun serverDirFor(serverId: ServerId): File = serverDir(serverId)
+
+    internal fun songDigest(songId: String): String = idDigest(songId)
 
     private fun serverDir(serverId: ServerId): File =
         File(File(offlineDownloadsDir, ".by-id"), idDigest(serverId.value))

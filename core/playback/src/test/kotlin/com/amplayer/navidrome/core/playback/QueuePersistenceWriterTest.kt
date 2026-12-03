@@ -20,6 +20,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -295,6 +296,125 @@ class QueuePersistenceWriterTest {
         assertTrue(pendingIdle.await().exceptionOrNull() is CancellationException)
         assertTrue(runCatching { writer.loadQueueSnapshot(serverA) }.exceptionOrNull() is CancellationException)
         assertTrue(runCatching { writer.awaitIdle() }.exceptionOrNull() is CancellationException)
+    }
+
+    @Test
+    fun blockedWrite_coalescesSameServerPositionsWithinSegmentsWhilePreservingSnapshotsReadsAndBarriers() = runTest {
+        val saveGate = CompletableDeferred<Unit>()
+        val saveEntered = CompletableDeferred<Unit>()
+        val repo = FakePlaybackPersistenceRepository(
+            onSave = { callIndex, _, _ ->
+                if (callIndex == 1) {
+                    saveEntered.complete(Unit)
+                    saveGate.await()
+                }
+            },
+        )
+        val writer = QueuePersistenceWriter(
+            repository = repo,
+            scope = backgroundScope,
+            onError = { _, error -> throw AssertionError("Unexpected persistence error", error) },
+        )
+
+        val snapA1 = snapshot(serverA, listOf("a1", "a2"), currentIndex = 0, positionMs = 0L, sourceTitle = "A1")
+        val snapB1 = snapshot(serverB, listOf("b1"), currentIndex = 0, positionMs = 0L, sourceTitle = "B1")
+        val snapA2 = snapshot(serverA, listOf("a3", "a4"), currentIndex = 0, positionMs = 0L, sourceTitle = "A2")
+
+        writer.enqueueSnapshot(serverA, snapA1)
+        runCurrent()
+        assertTrue(saveEntered.isCompleted)
+
+        // Burst of position updates while the first write is blocked: A and B each coalesce within their segment.
+        writer.enqueuePosition(serverA, currentIndex = 0, positionMs = 1_000L)
+        writer.enqueuePosition(serverA, currentIndex = 0, positionMs = 2_000L)
+        writer.enqueuePosition(serverA, currentIndex = 1, positionMs = 3_000L)
+        writer.enqueueSnapshot(serverB, snapB1)
+        writer.enqueuePosition(serverB, currentIndex = 0, positionMs = 500L)
+        writer.enqueuePosition(serverB, currentIndex = 0, positionMs = 900L)
+        writer.enqueuePosition(serverA, currentIndex = 1, positionMs = 4_500L)
+
+        // LoadSnapshot splits A's coalescing segment so it observes 4_500L, not later updates.
+        val midLoadA = async { writer.loadQueueSnapshot(serverA) }
+        runCurrent()
+        writer.enqueuePosition(serverA, currentIndex = 1, positionMs = 6_000L)
+        writer.enqueuePosition(serverA, currentIndex = 1, positionMs = 7_500L)
+
+        // SaveSnapshot starts a new queue version for A.
+        writer.enqueueSnapshot(serverA, snapA2)
+        writer.enqueuePosition(serverA, currentIndex = 0, positionMs = 100L)
+        writer.enqueuePosition(serverA, currentIndex = 0, positionMs = 250L)
+
+        // Barrier splits the segment again so subsequent updates happen strictly after awaitIdle().
+        val barrier = async { writer.awaitIdle() }
+        runCurrent()
+        writer.enqueuePosition(serverA, currentIndex = 0, positionMs = 500L)
+        runCurrent()
+
+        saveGate.complete(Unit)
+        val observedMidA = midLoadA.await()
+        barrier.await()
+        val finalA = writer.loadQueueSnapshot(serverA)
+        val finalB = writer.loadQueueSnapshot(serverB)
+
+        assertEquals(
+            listOf(
+                "save:srv-a:a1,a2",
+                "pos:srv-a:1:4500",
+                "save:srv-b:b1",
+                "pos:srv-b:0:900",
+                "load:srv-a",
+                "pos:srv-a:1:7500",
+                "save:srv-a:a3,a4",
+                "pos:srv-a:0:250",
+                "pos:srv-a:0:500",
+                "load:srv-a",
+                "load:srv-b",
+            ),
+            repo.events,
+        )
+        assertNotNull(observedMidA)
+        assertEquals(listOf("a1", "a2"), observedMidA!!.items.map { it.song.id })
+        assertEquals(1, observedMidA.currentIndex)
+        assertEquals(4_500L, observedMidA.positionMs)
+
+        assertNotNull(finalA)
+        assertEquals(listOf("a3", "a4"), finalA!!.items.map { it.song.id })
+        assertEquals(0, finalA.currentIndex)
+        assertEquals(500L, finalA.positionMs)
+
+        assertNotNull(finalB)
+        assertEquals(900L, finalB!!.positionMs)
+    }
+
+    @Test
+    fun cancelledPendingLoad_isSkippedBeforeHittingRepository() = runTest {
+        val saveGate = CompletableDeferred<Unit>()
+        val saveEntered = CompletableDeferred<Unit>()
+        val repo = FakePlaybackPersistenceRepository(
+            onSave = { _, _, _ ->
+                saveEntered.complete(Unit)
+                saveGate.await()
+            },
+        )
+        val writer = QueuePersistenceWriter(
+            repository = repo,
+            scope = backgroundScope,
+            onError = { _, error -> throw AssertionError("Unexpected persistence error", error) },
+        )
+
+        writer.enqueueSnapshot(serverA, snapshot(serverA, listOf("s1"), currentIndex = 0, positionMs = 0L))
+        runCurrent()
+        assertTrue(saveEntered.isCompleted)
+
+        val cancelledLoad = launch { writer.loadQueueSnapshot(serverA) }
+        runCurrent()
+        cancelledLoad.cancel()
+        runCurrent()
+
+        saveGate.complete(Unit)
+        writer.awaitIdle()
+
+        assertEquals(listOf("save:srv-a:s1"), repo.events)
     }
 
     private fun snapshot(

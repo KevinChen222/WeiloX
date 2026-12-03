@@ -29,6 +29,7 @@ import kotlin.coroutines.coroutineContext
 internal class OfflineRangeDownloader(
     private val streamingOkHttpClient: OkHttpClient,
     private val storageDirs: OfflineStorageDirs,
+    private val fileSystem: OfflineFileSystem = DefaultOfflineFileSystem,
 ) {
     suspend fun downloadToPart(
         url: String,
@@ -199,15 +200,22 @@ internal class OfflineRangeDownloader(
     }
 
     fun publish(partFile: File, targetFile: File) {
-        if (!partFile.renameTo(targetFile)) {
+        if (!fileSystem.rename(partFile, targetFile)) {
             throw IOException("Failed to rename ${partFile.name} -> ${targetFile.name}")
         }
         discardPartial(targetFile)
     }
 
-    fun discardPartial(targetFile: File) {
-        storageDirs.tempPartFileFor(targetFile).delete()
-        resumeFileFor(targetFile).delete()
+    fun discardPartial(targetFile: File): Boolean {
+        val partRemoved = deleteIfExists(storageDirs.tempPartFileFor(targetFile))
+        val resumeRemoved = deleteIfExists(resumeFileFor(targetFile))
+        return partRemoved && resumeRemoved
+    }
+
+    private fun deleteIfExists(file: File): Boolean {
+        if (!fileSystem.exists(file)) return true
+        val deleted = runCatching { fileSystem.delete(file) }.getOrDefault(false)
+        return deleted && !fileSystem.exists(file) || !fileSystem.exists(file)
     }
 
     private fun resumeFileFor(targetFile: File) = File(targetFile.parentFile, "${targetFile.name}.resume.part")

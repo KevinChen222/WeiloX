@@ -30,8 +30,14 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onCompletion
+import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.update
+import java.io.IOException
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.withTimeout
@@ -468,12 +474,395 @@ class OfflineDownloadManagerTest {
         assertTrue(files.drop(1).all(File::isFile))
     }
 
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test
+    fun bindCompletedIndex_switchAtoBtoARepeatAAndNull_keepsSingleSubscriptionAndRoutesOffline() = runBlocking {
+        val serverA = ServerId("srv-a")
+        val serverB = ServerId("srv-b")
+        val dirs = OfflineStorageDirs(tempFolder.newFolder("bind_sub_dl"), tempFolder.newFolder("bind_sub_cache"))
+        val store = InMemoryOfflineDownloadStore()
+        val dispatcher = StandardTestDispatcher()
+        val scope = CoroutineScope(SupervisorJob() + dispatcher)
+        val manager = newManager(dirs, store, MutableNetworkPolicy(false), scope = scope)
+
+        val fileA = File(dirs.offlineDownloadsDir, "legacy-a/track-a.flac").apply {
+            parentFile?.mkdirs()
+            writeBytes("FLAC_A".toByteArray())
+        }
+        val fileB = File(dirs.offlineDownloadsDir, "legacy-b/track-b.opus").apply {
+            parentFile?.mkdirs()
+            writeBytes("OPUS_B".toByteArray())
+        }
+        store.upsert(
+            OfflineDownloadRecord(
+                serverId = serverA,
+                songId = "song-a",
+                localFilePath = fileA.absolutePath,
+                format = AudioFormat.RAW.apiFormatParam,
+                maxBitRateKbps = 0,
+                status = DownloadStatus.COMPLETED,
+            ),
+        )
+        store.upsert(
+            OfflineDownloadRecord(
+                serverId = serverB,
+                songId = "song-b",
+                localFilePath = fileB.absolutePath,
+                format = AudioFormat.OPUS.apiFormatParam,
+                maxBitRateKbps = OfflineDownloadManager.OPUS_OFFLINE_BITRATE_KBPS,
+                status = DownloadStatus.COMPLETED,
+            ),
+        )
+
+        try {
+            manager.bindCompletedIndex(serverA)
+            dispatcher.scheduler.runCurrent()
+
+            assertEquals(1, store.activeSubscriptions(serverA))
+            assertEquals(1, store.totalSubscriptions(serverA))
+            assertEquals(0, store.activeSubscriptions(serverB))
+            assertEquals(fileA, manager.resolveCompletedOfflineFile(serverA, "song-a"))
+            assertEquals(true, manager.completedFileIsSourceOriginal(serverA, "song-a", fileA))
+
+            // Repeated bind on the same server must be a no-op (no duplicate subscription or churn).
+            repeat(3) { manager.bindCompletedIndex(serverA) }
+            dispatcher.scheduler.runCurrent()
+
+            assertEquals(1, store.activeSubscriptions(serverA))
+            assertEquals(1, store.totalSubscriptions(serverA))
+            assertEquals(0, store.totalCancellations(serverA))
+
+            // Switch A -> B: A's Flow is cancelled & cached entries pruned; B has 1 active Flow.
+            manager.bindCompletedIndex(serverB)
+            dispatcher.scheduler.runCurrent()
+
+            assertEquals(0, store.activeSubscriptions(serverA))
+            assertEquals(1, store.totalCancellations(serverA))
+            assertEquals(1, store.activeSubscriptions(serverB))
+            assertEquals(1, store.totalSubscriptions(serverB))
+            assertNull("Server A's cached index entry must be pruned on switch to B", manager.completedFileIsSourceOriginal(serverA, "song-a", fileA))
+            assertEquals(fileB, manager.resolveCompletedOfflineFile(serverB, "song-b"))
+            assertEquals(false, manager.completedFileIsSourceOriginal(serverB, "song-b", fileB))
+            // Point lookup for unbound server A must not repopulate A into B's hot cache.
+            assertEquals(fileA, manager.resolveCompletedOfflineFile(serverA, "song-a"))
+            assertNull(manager.completedFileIsSourceOriginal(serverA, "song-a", fileA))
+
+            // Switch B -> A: B's Flow is cancelled & pruned; A re-subscribes with exactly 1 active Flow.
+            manager.bindCompletedIndex(serverA)
+            dispatcher.scheduler.runCurrent()
+
+            assertEquals(0, store.activeSubscriptions(serverB))
+            assertEquals(1, store.totalCancellations(serverB))
+            assertEquals(1, store.activeSubscriptions(serverA))
+            assertEquals(2, store.totalSubscriptions(serverA))
+            assertNull("Server B's cached index entry must be pruned on switch to A", manager.completedFileIsSourceOriginal(serverB, "song-b", fileB))
+            assertEquals(fileA, manager.resolveCompletedOfflineFile(serverA, "song-a"))
+            assertEquals(true, manager.completedFileIsSourceOriginal(serverA, "song-a", fileA))
+
+            // Switch A -> null: all subscriptions cancelled and cache cleared.
+            manager.bindCompletedIndex(null)
+            dispatcher.scheduler.runCurrent()
+
+            assertEquals(0, store.activeSubscriptions(serverA))
+            assertEquals(0, store.activeSubscriptions(serverB))
+            assertEquals(2, store.totalCancellations(serverA))
+            assertNull("Server A's cached index entry must be pruned on unbind", manager.completedFileIsSourceOriginal(serverA, "song-a", fileA))
+        } finally {
+            scope.cancel()
+            dispatcher.scheduler.runCurrent()
+        }
+    }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test
+    fun bindCompletedIndex_prunesDeletedRecordFromCompletedCacheOnEmission() = runBlocking {
+        val server = ServerId("srv-prune")
+        val dirs = OfflineStorageDirs(tempFolder.newFolder("bind_prune_dl"), tempFolder.newFolder("bind_prune_cache"))
+        val store = InMemoryOfflineDownloadStore()
+        val dispatcher = StandardTestDispatcher()
+        val scope = CoroutineScope(SupervisorJob() + dispatcher)
+        val manager = newManager(dirs, store, MutableNetworkPolicy(false), scope = scope)
+
+        val legacyFile = File(dirs.offlineDownloadsDir, "legacy-prune/song-1.flac").apply {
+            parentFile?.mkdirs()
+            writeBytes("FLAC_BYTES".toByteArray())
+        }
+        store.upsert(
+            OfflineDownloadRecord(
+                serverId = server,
+                songId = "song-1",
+                localFilePath = legacyFile.absolutePath,
+                status = DownloadStatus.COMPLETED,
+            ),
+        )
+
+        try {
+            manager.bindCompletedIndex(server)
+            dispatcher.scheduler.runCurrent()
+            assertEquals(legacyFile, manager.resolveCompletedOfflineFile(server, "song-1"))
+            assertEquals(true, manager.completedFileIsSourceOriginal(server, "song-1", legacyFile))
+
+            store.delete(server, "song-1")
+            dispatcher.scheduler.runCurrent()
+            assertNull(manager.resolveCompletedOfflineFile(server, "song-1"))
+            assertNull(manager.completedFileIsSourceOriginal(server, "song-1", legacyFile))
+        } finally {
+            scope.cancel()
+            dispatcher.scheduler.runCurrent()
+        }
+    }
+
+    @Test
+    fun delete_whenFileDeleteFails_keepsDeletingStatusBlocksPlaybackAndRetriesDeletionNotDownload() = runBlocking {
+        val server = ServerId("srv-del-fail")
+        val dirs = OfflineStorageDirs(tempFolder.newFolder("del_fail_dl"), tempFolder.newFolder("del_fail_cache"))
+        val store = InMemoryOfflineDownloadStore()
+        val fs = ControllableOfflineFileSystem()
+        val scope = CoroutineScope(SupervisorJob() + kotlinx.coroutines.Dispatchers.IO)
+        val manager = newManager(dirs, store, MutableNetworkPolicy(false), scope = scope, fileSystem = fs)
+        val payload = "LOSSLESS_AUDIO_PAYLOAD".toByteArray()
+        mockWebServer.enqueue(MockResponse().setBody(Buffer().write(payload)))
+
+        try {
+            manager.bindCompletedIndex(server)
+            val song = Song(id = "song-del", serverId = server, title = "Del", displayArtist = "A", suffix = "flac")
+            manager.enqueueSong(song, OfflineDownloadQuality.ORIGINAL_LOSSLESS)
+            withTimeout(4_000) {
+                while (store.getDownload(server, song.id)?.status != DownloadStatus.COMPLETED) delay(10)
+            }
+            val target = requireNotNull(manager.resolveCompletedOfflineFile(server, song.id))
+            assertEquals(1, mockWebServer.requestCount)
+            assertTrue(store.observeCompletedSongIds(server).first().contains(song.id))
+
+            // Simulate filesystem refusing to delete target file.
+            fs.blockedDeletePaths.add(target.absolutePath)
+            manager.delete(server, song.id)
+            withTimeout(4_000) {
+                while (store.getDownload(server, song.id)?.errorMessage != OfflineDownloadManager.DELETE_FAILED_MESSAGE) {
+                    delay(10)
+                }
+            }
+            val failedDelete = requireNotNull(store.getDownload(server, song.id))
+            assertEquals(DownloadStatus.DELETING, failedDelete.status)
+            assertTrue("Target file still exists on disk", target.exists())
+            assertTrue("Completed IDs must exclude DELETING", !store.observeCompletedSongIds(server).first().contains(song.id))
+            assertNull("Playback lookup must not resurrect failed-delete file via disk scan", manager.resolveCompletedOfflineFile(server, song.id))
+
+            // Retry while delete is still blocked must retry deletion, NOT re-download from network.
+            manager.retry(server, song.id)
+            delay(80L)
+            assertEquals(1, mockWebServer.requestCount)
+            assertEquals(DownloadStatus.DELETING, store.getDownload(server, song.id)?.status)
+            assertNull(manager.resolveCompletedOfflineFile(server, song.id))
+
+            // Unblock delete -> retry cleanly removes both disk file and Room row.
+            fs.blockedDeletePaths.remove(target.absolutePath)
+            manager.retry(server, song.id)
+            withTimeout(4_000) {
+                while (store.getDownload(server, song.id) != null) delay(10)
+            }
+            assertTrue(!target.exists())
+            assertNull(manager.resolveCompletedOfflineFile(server, song.id))
+            assertEquals(1, mockWebServer.requestCount)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun crashAfterFileRenameBeforeRoomCommit_staysUncommittedUntilRestartReconcilesCompleted() = runBlocking {
+        val server = ServerId("srv-pub-crash")
+        val dirs = OfflineStorageDirs(tempFolder.newFolder("pub_crash_dl"), tempFolder.newFolder("pub_crash_cache"))
+        val store = InMemoryOfflineDownloadStore()
+        val fs = ControllableOfflineFileSystem()
+        val firstScope = CoroutineScope(SupervisorJob() + kotlinx.coroutines.Dispatchers.IO)
+        val firstManager = newManager(dirs, store, MutableNetworkPolicy(false), scope = firstScope, fileSystem = fs)
+        val payload = "PUBLISHED_FLAC_DATA".toByteArray()
+        mockWebServer.enqueue(MockResponse().setBody(Buffer().write(payload)))
+
+        val song = Song(id = "song-pub", serverId = server, title = "Pub", displayArtist = "A", suffix = "flac")
+        val target = dirs.targetFileFor(server, song.id, "flac")
+        val part = dirs.tempPartFileFor(target)
+
+        // Inject DB failure right on markCompleted (after file rename succeeds).
+        store.onMarkCompleted = { _, _ -> throw IOException("Simulated Room commit crash") }
+        try {
+            firstManager.bindCompletedIndex(server)
+            firstManager.enqueueSong(song, OfflineDownloadQuality.ORIGINAL_LOSSLESS)
+            withTimeout(4_000) {
+                while (!target.exists() || store.getDownload(server, song.id)?.status != DownloadStatus.PUBLISHING) {
+                    delay(10)
+                }
+            }
+            delay(80L)
+
+            // File is renamed on disk, Room still PUBLISHING, UI & playback agree it is NOT completed.
+            assertTrue(target.isFile)
+            assertArrayEquals(payload, target.readBytes())
+            assertTrue(!part.exists())
+            assertEquals(DownloadStatus.PUBLISHING, store.getDownload(server, song.id)?.status)
+            assertTrue(store.observeCompletedSongIds(server).first().isEmpty())
+            assertNull(firstManager.resolveCompletedOfflineFile(server, song.id))
+        } finally {
+            firstScope.cancel()
+        }
+
+        // Simulate process restart with healthy Room DB -> bindCompletedIndex reconciles PUBLISHING -> COMPLETED.
+        store.onMarkCompleted = { _, _ -> }
+        val restartScope = CoroutineScope(SupervisorJob() + kotlinx.coroutines.Dispatchers.IO)
+        val restartedManager = newManager(dirs, store, MutableNetworkPolicy(false), scope = restartScope, fileSystem = fs)
+        try {
+            restartedManager.bindCompletedIndex(server)
+            withTimeout(4_000) {
+                while (store.getDownload(server, song.id)?.status != DownloadStatus.COMPLETED) delay(10)
+            }
+            assertEquals(setOf(song.id), store.observeCompletedSongIds(server).first())
+            assertTrue(target.isFile)
+            assertArrayEquals(payload, target.readBytes())
+            assertEquals(target, restartedManager.resolveCompletedOfflineFile(server, song.id))
+            assertEquals(true, restartedManager.completedFileIsSourceOriginal(server, song.id, target))
+        } finally {
+            restartScope.cancel()
+        }
+    }
+
+    @Test
+    fun deleteFailedAndCacheEvicted_restartReconcilesDeletionAndAlignsDbDiskAndPlayback() = runBlocking {
+        val server = ServerId("srv-del-restart")
+        val dirs = OfflineStorageDirs(tempFolder.newFolder("del_restart_dl"), tempFolder.newFolder("del_restart_cache"))
+        val store = InMemoryOfflineDownloadStore()
+        val fs = ControllableOfflineFileSystem()
+        val firstScope = CoroutineScope(SupervisorJob() + kotlinx.coroutines.Dispatchers.IO)
+        val firstManager = newManager(dirs, store, MutableNetworkPolicy(false), scope = firstScope, fileSystem = fs)
+        val payload = "TRACK_TO_DELETE".toByteArray()
+        mockWebServer.enqueue(MockResponse().setBody(Buffer().write(payload)))
+
+        val song = Song(id = "song-del-restart", serverId = server, title = "DelRestart", displayArtist = "A", suffix = "flac")
+        val target: File
+        try {
+            firstManager.bindCompletedIndex(server)
+            firstManager.enqueueSong(song, OfflineDownloadQuality.ORIGINAL_LOSSLESS)
+            withTimeout(4_000) {
+                while (store.getDownload(server, song.id)?.status != DownloadStatus.COMPLETED) delay(10)
+            }
+            target = requireNotNull(firstManager.resolveCompletedOfflineFile(server, song.id))
+            fs.blockedDeletePaths.add(target.absolutePath)
+            firstManager.delete(server, song.id)
+            withTimeout(4_000) {
+                while (store.getDownload(server, song.id)?.errorMessage != OfflineDownloadManager.DELETE_FAILED_MESSAGE) {
+                    delay(10)
+                }
+            }
+            assertEquals(DownloadStatus.DELETING, store.getDownload(server, song.id)?.status)
+            assertTrue(target.exists())
+            assertNull(firstManager.resolveCompletedOfflineFile(server, song.id))
+        } finally {
+            firstScope.cancel()
+        }
+
+        // Restart once filesystem allows deletion -> reconciliation finishes deleting file and DB row.
+        fs.blockedDeletePaths.remove(target.absolutePath)
+        val restartScope = CoroutineScope(SupervisorJob() + kotlinx.coroutines.Dispatchers.IO)
+        val restartedManager = newManager(dirs, store, MutableNetworkPolicy(false), scope = restartScope, fileSystem = fs)
+        try {
+            restartedManager.bindCompletedIndex(server)
+            withTimeout(4_000) {
+                while (store.getDownload(server, song.id) != null) delay(10)
+            }
+            assertTrue(!target.exists())
+            assertTrue(store.observeAll(server).first().isEmpty())
+            assertNull(restartedManager.resolveCompletedOfflineFile(server, song.id))
+        } finally {
+            restartScope.cancel()
+        }
+    }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test
+    fun startupReconciliation_handlesIncompletePublishingMissingCompletedAndOrphanFiles() = runBlocking {
+        val server = ServerId("srv-reconcile")
+        val dirs = OfflineStorageDirs(tempFolder.newFolder("rec_dl"), tempFolder.newFolder("rec_cache"))
+        val store = InMemoryOfflineDownloadStore()
+        val dispatcher = StandardTestDispatcher()
+        val scope = CoroutineScope(SupervisorJob() + dispatcher)
+        val manager = newManager(dirs, store, MutableNetworkPolicy(false), scope = scope)
+
+        // (a) PUBLISHING with missing target file -> FAILED
+        val missingPubTarget = dirs.targetFileFor(server, "song-missing-pub", "flac")
+        store.upsert(
+            OfflineDownloadRecord(
+                serverId = server,
+                songId = "song-missing-pub",
+                localFilePath = missingPubTarget.absolutePath,
+                status = DownloadStatus.PUBLISHING,
+                totalBytes = 100L,
+            ),
+        )
+
+        // (b) PUBLISHING with size-mismatched target file -> deletes corrupt file & marks FAILED
+        val wrongSizeTarget = dirs.targetFileFor(server, "song-wrong-size", "flac").apply {
+            writeBytes("SHORT".toByteArray())
+        }
+        store.upsert(
+            OfflineDownloadRecord(
+                serverId = server,
+                songId = "song-wrong-size",
+                localFilePath = wrongSizeTarget.absolutePath,
+                status = DownloadStatus.PUBLISHING,
+                totalBytes = 999L,
+            ),
+        )
+
+        // (c) COMPLETED whose disk file disappeared externally -> marks FAILED & cache empty
+        val goneCompletedTarget = dirs.targetFileFor(server, "song-gone", "flac")
+        store.upsert(
+            OfflineDownloadRecord(
+                serverId = server,
+                songId = "song-gone",
+                localFilePath = goneCompletedTarget.absolutePath,
+                status = DownloadStatus.COMPLETED,
+                totalBytes = 42L,
+            ),
+        )
+
+        // (d) Orphan permanent file with no DB row -> cleaned up & never served; .part preserved
+        val orphanTarget = dirs.targetFileFor(server, "song-orphan", "flac").apply {
+            writeBytes("ORPHAN_BYTES".toByteArray())
+        }
+        val resumablePart = dirs.tempPartFileFor(dirs.targetFileFor(server, "song-part", "flac")).apply {
+            writeBytes("PARTIAL".toByteArray())
+        }
+
+        try {
+            assertNull(manager.resolveCompletedOfflineFile(server, "song-orphan"))
+            manager.bindCompletedIndex(server)
+            dispatcher.scheduler.runCurrent()
+
+            assertEquals(DownloadStatus.FAILED, store.getDownload(server, "song-missing-pub")?.status)
+            assertEquals(OfflineDownloadManager.PUBLISH_INCOMPLETE_MESSAGE, store.getDownload(server, "song-missing-pub")?.errorMessage)
+
+            assertEquals(DownloadStatus.FAILED, store.getDownload(server, "song-wrong-size")?.status)
+            assertTrue(!wrongSizeTarget.exists())
+
+            assertEquals(DownloadStatus.FAILED, store.getDownload(server, "song-gone")?.status)
+            assertEquals(OfflineDownloadManager.MISSING_LOCAL_FILE_MESSAGE, store.getDownload(server, "song-gone")?.errorMessage)
+            assertNull(manager.resolveCompletedOfflineFile(server, "song-gone"))
+
+            assertTrue("Orphan permanent file must be removed on reconciliation", !orphanTarget.exists())
+            assertTrue("Resumable .part file must be preserved", resumablePart.exists())
+        } finally {
+            scope.cancel()
+            dispatcher.scheduler.runCurrent()
+        }
+    }
+
     private fun newManager(
         dirs: OfflineStorageDirs,
         store: OfflineDownloadStore,
         network: NetworkStreamPolicy,
         wifiOnly: Boolean = false,
         scope: CoroutineScope? = null,
+        fileSystem: OfflineFileSystem = DefaultOfflineFileSystem,
     ): OfflineDownloadManager {
         val urls = object : CoverArtUrlProvider {
             override suspend fun buildCoverArtUrl(serverId: ServerId, coverArtId: String, sizePx: Int?): String? = null
@@ -488,10 +877,25 @@ class OfflineDownloadManagerTest {
                     .build().toString()
         }
         return OfflineDownloadManager(
-            store, urls, OkHttpClient(), StreamCacheController(EmptyCache(), DynamicLruCacheEvictor(1024), dirs), dirs,
-            InMemoryPlaybackSettingsRepo(PlaybackSettings(wifiOnlyDownloads = wifiOnly)), network,
+            downloadStore = store,
+            coverArtUrlProvider = urls,
+            streamingOkHttpClient = OkHttpClient(),
+            streamCacheController = StreamCacheController(EmptyCache(), DynamicLruCacheEvictor(1024), dirs),
+            storageDirs = dirs,
+            settingsRepository = InMemoryPlaybackSettingsRepo(PlaybackSettings(wifiOnlyDownloads = wifiOnly)),
+            networkStreamPolicy = network,
             scope = scope ?: CoroutineScope(SupervisorJob() + kotlinx.coroutines.Dispatchers.IO),
+            fileSystem = fileSystem,
         )
+    }
+
+    private class ControllableOfflineFileSystem : OfflineFileSystem {
+        val blockedDeletePaths = ConcurrentHashMap.newKeySet<String>()
+
+        override fun delete(file: File): Boolean {
+            if (file.absolutePath in blockedDeletePaths) return false
+            return file.delete()
+        }
     }
 
     private class MutableNetworkPolicy(isMetered: Boolean) : NetworkStreamPolicy {
@@ -522,9 +926,25 @@ class OfflineDownloadManagerTest {
 
     private class InMemoryOfflineDownloadStore : OfflineDownloadStore {
         private val state = MutableStateFlow<Map<Pair<ServerId, String>, OfflineDownloadRecord>>(emptyMap())
+        private val activeSubs = ConcurrentHashMap<ServerId, AtomicInteger>()
+        private val totalSubs = ConcurrentHashMap<ServerId, AtomicInteger>()
+        private val totalCancels = ConcurrentHashMap<ServerId, AtomicInteger>()
+        var onMarkCompleted: (ServerId, String) -> Unit = { _, _ -> }
+
+        fun activeSubscriptions(serverId: ServerId): Int = activeSubs[serverId]?.get() ?: 0
+        fun totalSubscriptions(serverId: ServerId): Int = totalSubs[serverId]?.get() ?: 0
+        fun totalCancellations(serverId: ServerId): Int = totalCancels[serverId]?.get() ?: 0
 
         override fun observeAll(serverId: ServerId): Flow<ImmutableList<OfflineDownloadRecord>> =
             state.map { map -> map.values.filter { it.serverId == serverId }.toImmutableList() }
+                .onStart {
+                    activeSubs.computeIfAbsent(serverId) { AtomicInteger(0) }.incrementAndGet()
+                    totalSubs.computeIfAbsent(serverId) { AtomicInteger(0) }.incrementAndGet()
+                }
+                .onCompletion {
+                    activeSubs.computeIfAbsent(serverId) { AtomicInteger(0) }.decrementAndGet()
+                    totalCancels.computeIfAbsent(serverId) { AtomicInteger(0) }.incrementAndGet()
+                }
 
         override fun observeCompletedSongIds(serverId: ServerId): Flow<Set<String>> =
             state.map { map ->
@@ -557,6 +977,7 @@ class OfflineDownloadManagerTest {
             totalBytes: Long,
             completedAtEpochMs: Long,
         ) {
+            onMarkCompleted(serverId, songId)
             val cur = state.value[serverId to songId] ?: return
             upsert(
                 cur.copy(
