@@ -1,6 +1,7 @@
 package com.amplayer.navidrome.ui.player
 
 import androidx.lifecycle.ViewModel
+import com.amplayer.navidrome.core.database.OtherCacheRepository
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.playback.media.SourceAudioTrackProbe
@@ -27,12 +28,18 @@ internal data class SongProbeCacheKey(
 }
 
 /**
- * Bounded per-song LRU cache for on-demand source audio track probing, preventing repeated HTTP
- * Range probes when reopening the audio quality details dialog or revisiting the same track.
+ * Bounded per-song in-memory LRU cache for non-empty source audio track probe results.
+ *
+ * Empty results are never cached here so transient network failures, offline-mode misses prior
+ * to download completion, and lower-layer cooldown expiry are never permanently shadowed.
+ * All entries automatically invalidate whenever [currentGeneration] advances (e.g. after clearing
+ * "Other Cache").
  */
 internal class SourceProbeResultCache(
     private val maxEntries: Int = DEFAULT_MAX_ENTRIES,
+    private val currentGeneration: () -> Long = { 0L },
 ) {
+    private var lastGeneration: Long = currentGeneration()
     private val entries = object : LinkedHashMap<SongProbeCacheKey, List<AudioTrackInfo>>(
         maxEntries,
         0.75f,
@@ -44,15 +51,54 @@ internal class SourceProbeResultCache(
     }
 
     @Synchronized
-    fun get(key: SongProbeCacheKey): List<AudioTrackInfo>? = entries[key]
+    fun generationSnapshot(): Long {
+        syncGenerationLocked()
+        return lastGeneration
+    }
+
+    @Synchronized
+    fun get(key: SongProbeCacheKey): List<AudioTrackInfo>? {
+        syncGenerationLocked()
+        return entries[key]
+    }
 
     @Synchronized
     fun put(key: SongProbeCacheKey, tracks: List<AudioTrackInfo>) {
+        syncGenerationLocked()
+        if (tracks.isEmpty()) return
         entries[key] = tracks
     }
 
     @Synchronized
-    fun size(): Int = entries.size
+    fun putIfGenerationMatches(
+        key: SongProbeCacheKey,
+        tracks: List<AudioTrackInfo>,
+        expectedGeneration: Long,
+    ) {
+        syncGenerationLocked()
+        if (tracks.isEmpty() || lastGeneration != expectedGeneration) return
+        entries[key] = tracks
+    }
+
+    @Synchronized
+    fun clear() {
+        entries.clear()
+        lastGeneration = currentGeneration()
+    }
+
+    @Synchronized
+    fun size(): Int {
+        syncGenerationLocked()
+        return entries.size
+    }
+
+    private fun syncGenerationLocked() {
+        val current = currentGeneration()
+        if (current != lastGeneration) {
+            entries.clear()
+            lastGeneration = current
+        }
+    }
 
     companion object {
         const val DEFAULT_MAX_ENTRIES: Int = 64
@@ -61,8 +107,9 @@ internal class SourceProbeResultCache(
 
 /**
  * Pure gate + cache coordinator for on-demand source probing:
- * returns cached tracks if already probed, never invokes [fetch] when [shouldProbe] is `false`,
- * and caches fetched results by song identity when [shouldProbe] is `true`.
+ * returns cached non-empty tracks if already probed in the current cache generation, never invokes
+ * [fetch] when [shouldProbe] is `false`, and only remembers non-empty results whose generation
+ * matches the snapshot taken before [fetch] started.
  */
 internal suspend fun resolveOnDemandProbedTracks(
     song: Song?,
@@ -75,16 +122,32 @@ internal suspend fun resolveOnDemandProbedTracks(
     val key = SongProbeCacheKey.from(song, offlineMode)
     cache.get(key)?.let { return it }
     if (!shouldProbe) return emptyList()
+    val startGeneration = cache.generationSnapshot()
     val probed = fetch(song, offlineMode)
-    cache.put(key, probed)
+    if (probed.isNotEmpty()) {
+        cache.putIfGenerationMatches(key, probed, expectedGeneration = startGeneration)
+    }
     return probed
 }
 
 @HiltViewModel
-class PlayerSourceProbeViewModel @Inject constructor(
-    private val sourceProbe: SourceAudioTrackProbe,
+class PlayerSourceProbeViewModel internal constructor(
+    private val fetchTracks: suspend (Song, Boolean) -> List<AudioTrackInfo>,
+    private val otherCacheRepository: OtherCacheRepository? = null,
 ) : ViewModel() {
-    private val cache = SourceProbeResultCache()
+
+    @Inject
+    constructor(
+        sourceProbe: SourceAudioTrackProbe,
+        otherCacheRepository: OtherCacheRepository,
+    ) : this(
+        fetchTracks = sourceProbe::tracks,
+        otherCacheRepository = otherCacheRepository,
+    )
+
+    private val cache = SourceProbeResultCache(
+        currentGeneration = { otherCacheRepository?.currentGeneration() ?: 0L },
+    )
 
     internal fun cachedTracks(song: Song, offlineMode: Boolean): List<AudioTrackInfo>? =
         cache.get(SongProbeCacheKey.from(song, offlineMode))
@@ -98,7 +161,7 @@ class PlayerSourceProbeViewModel @Inject constructor(
         offlineMode = offlineMode,
         shouldProbe = shouldProbe,
         cache = cache,
-        fetch = sourceProbe::tracks,
+        fetch = fetchTracks,
     )
 
     suspend fun tracks(song: Song, offlineMode: Boolean): List<AudioTrackInfo> =

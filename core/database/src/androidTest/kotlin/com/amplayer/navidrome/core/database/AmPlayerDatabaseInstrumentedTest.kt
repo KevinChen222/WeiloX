@@ -105,13 +105,16 @@ class AmPlayerDatabaseInstrumentedTest {
         fakeApi = FakeSubsonicApiClient()
         repository = OfflineFirstLibraryRepository(database = database, apiClient = fakeApi, servers = flowOf(persistentListOf()))
         playbackPersistence = RoomPlaybackPersistenceRepository(database = database)
-        lyricsCacheRepository = RoomLyricsCacheRepository(lyricsCacheDao = database.lyricsCacheDao())
+        lyricsCacheRepository = RoomLyricsCacheRepository(
+            lyricsCacheDao = database.lyricsCacheDao(),
+            userOffsetDao = database.songLyricsUserOffsetDao(),
+        )
         offlineDownloadStore = RoomOfflineDownloadStore(offlineDownloadDao = database.offlineDownloadDao())
         syncMutationRepository = RoomSyncMutationRepository(
             syncMutationDao = database.syncMutationDao(),
             albumDao = database.albumDao(),
             artistDao = database.artistDao(),
-            lyricsCacheDao = database.lyricsCacheDao(),
+            userOffsetDao = database.songLyricsUserOffsetDao(),
         )
     }
 
@@ -490,7 +493,12 @@ class AmPlayerDatabaseInstrumentedTest {
         assertEquals(-300L, lyricsCacheRepository.getCachedLyrics(serverB, "song-lyrics-1")?.userOffsetMs)
 
         lyricsCacheRepository.deleteCachedLyrics(serverA, "song-lyrics-1")
-        assertNull(lyricsCacheRepository.getCachedLyrics(serverA, "song-lyrics-1"))
+        val afterDeleteA = lyricsCacheRepository.getCachedLyrics(serverA, "song-lyrics-1")
+        assertNotNull(afterDeleteA)
+        assertEquals(-400L, afterDeleteA?.userOffsetMs)
+        assertEquals(0, afterDeleteA?.formatVersion)
+        assertEquals("", afterDeleteA?.payloadJson)
+        assertNull(database.lyricsCacheDao().getBySongId(serverA.value, "song-lyrics-1"))
         assertNotNull(lyricsCacheRepository.getCachedLyrics(serverB, "song-lyrics-1"))
     }
 

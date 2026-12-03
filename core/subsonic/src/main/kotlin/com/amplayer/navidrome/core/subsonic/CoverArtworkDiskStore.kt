@@ -1,35 +1,72 @@
 package com.amplayer.navidrome.core.subsonic
 
 import android.content.Context
+import android.content.SharedPreferences
+import com.amplayer.navidrome.core.model.CacheRuntimePolicy
+import com.amplayer.navidrome.core.model.OtherCacheQuotaAllocation
 import java.io.File
 import java.io.IOException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 
-/** Storage and quota shared by the remote artwork loader and the image-cache settings screen. */
+/** Storage and quota shared by the remote artwork loader and the cache settings screen. */
 object CoverArtworkStorage {
     const val DIRECTORY_NAME = "am_cover_cache"
     const val PREFS_NAME = "am_image_cache_prefs"
+    const val OTHER_CACHE_QUOTA_KEY = "other_cache_quota_mb"
     const val QUOTA_KEY = "image_cache_quota_mb"
-    const val DEFAULT_QUOTA_MB = 256
-    const val MIN_QUOTA_MB = 64
-    const val MAX_QUOTA_MB = 2048
-    const val BYTES_PER_MB = 1024L * 1024L
+    const val DEFAULT_QUOTA_MB = OtherCacheQuotaAllocation.DEFAULT_LIMIT_MB
+    const val MIN_QUOTA_MB = OtherCacheQuotaAllocation.MIN_LIMIT_MB
+    const val MAX_QUOTA_MB = OtherCacheQuotaAllocation.MAX_LIMIT_MB
+    const val BYTES_PER_MB = OtherCacheQuotaAllocation.BYTES_PER_MB
 
-    fun clampQuotaMb(quotaMb: Int): Int = quotaMb.coerceIn(MIN_QUOTA_MB, MAX_QUOTA_MB)
+    fun clampQuotaMb(quotaMb: Int): Int = OtherCacheQuotaAllocation.clampLimitMb(quotaMb)
 
-    fun readQuotaMb(context: Context): Int = clampQuotaMb(
-        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .getInt(QUOTA_KEY, DEFAULT_QUOTA_MB),
+    fun readQuotaMb(context: Context): Int = readQuotaMb(
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE),
     )
 
-    // The remaining quarter holds local artwork and generic URLs in Coil's disk cache.
-    fun coilQuotaBytes(quotaMb: Int): Long = clampQuotaMb(quotaMb) * BYTES_PER_MB / 4
+    internal fun readQuotaMb(prefs: SharedPreferences): Int {
+        val raw = when {
+            prefs.contains(OTHER_CACHE_QUOTA_KEY) -> prefs.getInt(OTHER_CACHE_QUOTA_KEY, DEFAULT_QUOTA_MB)
+            prefs.contains(QUOTA_KEY) -> prefs.getInt(QUOTA_KEY, DEFAULT_QUOTA_MB)
+            else -> DEFAULT_QUOTA_MB
+        }
+        return clampQuotaMb(raw)
+    }
 
-    internal fun remoteQuotaBytes(quotaMb: Int): Long =
-        clampQuotaMb(quotaMb) * BYTES_PER_MB - coilQuotaBytes(quotaMb)
+    fun persistQuotaMb(context: Context, limitMb: Int): Int = persistQuotaMb(
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE),
+        limitMb,
+    )
+
+    internal fun persistQuotaMb(prefs: SharedPreferences, limitMb: Int): Int {
+        val clamped = clampQuotaMb(limitMb)
+        prefs.edit()
+            .putInt(OTHER_CACHE_QUOTA_KEY, clamped)
+            .putInt(QUOTA_KEY, clamped)
+            .apply()
+        CacheRuntimePolicy.otherCacheLimitMb = clamped
+        return clamped
+    }
+
+    // Local preview thumbnails stay bounded separately from remote server cover artwork.
+    fun coilQuotaBytes(quotaMb: Int): Long =
+        OtherCacheQuotaAllocation.forLimitMb(quotaMb).localPreviewBytes
+
+    // Remote cover artwork receives 70% of the configured "Other Cache" quota.
+    fun remoteQuotaBytes(quotaMb: Int): Long =
+        OtherCacheQuotaAllocation.forLimitMb(quotaMb).remoteArtworkBytes
 
     internal fun remoteDirectory(context: Context): File =
         context.cacheDir.resolve("${DIRECTORY_NAME}_remote_v1")
 }
+
+internal data class ArtworkValidationMeta(
+    val validatedAtEpochMs: Long,
+    val etag: String? = null,
+    val lastModified: String? = null,
+)
 
 internal class CoverArtworkDiskStore(
     private val directory: File,
@@ -38,19 +75,41 @@ internal class CoverArtworkDiskStore(
     private val albumIndex = LinkedHashMap<String, AlbumEntry>(16, 0.75f, true)
 
     @Synchronized
-    fun read(key: CoverArtworkKey): ByteArray? = readFile(fileFor(key))
+    fun read(key: CoverArtworkKey): ByteArray? = readEntry(key)?.bytes
 
     @Synchronized
-    fun readAlbum(album: CoverArtworkAlbumKey, minSizePx: Int): AlbumArtwork? {
+    fun readEntry(key: CoverArtworkKey): StoredArtwork? = readEntryFile(fileFor(key))
+
+    @Synchronized
+    fun readMeta(key: CoverArtworkKey): ArtworkValidationMeta? {
+        val file = fileFor(key)
+        if (!hasArtwork(file)) return null
+        return readMetaFile(metaFileFor(file))
+            ?: ArtworkValidationMeta(validatedAtEpochMs = file.lastModified().coerceAtLeast(0L))
+    }
+
+    @Synchronized
+    fun readAlbum(album: CoverArtworkAlbumKey, minSizePx: Int): AlbumArtwork? =
+        readAlbumEntry(album, minSizePx)
+
+    @Synchronized
+    fun readAlbumEntry(album: CoverArtworkAlbumKey, minSizePx: Int): AlbumArtwork? {
         val indexFile = indexFileFor(album)
         val entry = loadIndex(indexFile) ?: return null
         if (entry.sizePx < minSizePx) return null
-        val bytes = readFile(directory.resolve(entry.artworkFile)) ?: run {
+        val stored = readEntryFile(directory.resolve(entry.artworkFile)) ?: run {
             delete(indexFile)
             return null
         }
         indexFile.setLastModified(System.currentTimeMillis())
-        return AlbumArtwork(entry.sizePx, bytes)
+        return AlbumArtwork(
+            sizePx = entry.sizePx,
+            bytes = stored.bytes,
+            validatedAtEpochMs = stored.validatedAtEpochMs,
+            etag = stored.etag,
+            lastModified = stored.lastModified,
+            artworkFileName = entry.artworkFile,
+        )
     }
 
     @Synchronized
@@ -86,28 +145,116 @@ internal class CoverArtworkDiskStore(
         }
     }
 
-    private fun readFile(file: File): ByteArray? {
-        if (!file.isFile) return null
+    private fun readEntryFile(file: File): StoredArtwork? {
+        if (!file.isFile) {
+            metaFileFor(file).delete()
+            return null
+        }
         if (!hasArtwork(file)) {
-            file.delete()
+            deleteArtworkAndMeta(file)
             return null
         }
         return try {
-            file.readBytes().takeIf { it.isNotEmpty() }?.also { file.setLastModified(System.currentTimeMillis()) }
+            val bytes = file.readBytes().takeIf { it.isNotEmpty() } ?: return null
+            val metaFile = metaFileFor(file)
+            val existingMeta = readMetaFile(metaFile)
+            val meta = if (existingMeta != null) {
+                existingMeta
+            } else {
+                val legacyValidatedAt = file.lastModified().coerceAtLeast(0L)
+                ArtworkValidationMeta(validatedAtEpochMs = legacyValidatedAt).also { fallback ->
+                    if (legacyValidatedAt > 0L) {
+                        try {
+                            writeMetaFile(metaFile, fallback)
+                        } catch (_: IOException) {
+                            // Legacy file without .meta still serves bytes if backfill fails.
+                        }
+                    }
+                }
+            }
+            // Refresh only the artwork file mtime for LRU; validatedAtEpochMs stays untouched.
+            file.setLastModified(System.currentTimeMillis())
+            StoredArtwork(
+                bytes = bytes,
+                validatedAtEpochMs = meta.validatedAtEpochMs,
+                etag = meta.etag,
+                lastModified = meta.lastModified,
+            )
         } catch (_: IOException) {
             null
         }
     }
 
     @Synchronized
-    fun write(key: CoverArtworkKey, bytes: ByteArray, album: CoverArtworkAlbumKey? = null) {
+    fun write(
+        key: CoverArtworkKey,
+        bytes: ByteArray,
+        album: CoverArtworkAlbumKey? = null,
+        validatedAtEpochMs: Long = System.currentTimeMillis(),
+        etag: String? = null,
+        lastModified: String? = null,
+        replaceSameSizeAlbum: Boolean = false,
+    ) {
         val limit = maxBytes()
         if (bytes.size !in 1..CoverArtworkCache.MAX_RESPONSE_BYTES || bytes.size.toLong() > limit) return
         if (!directory.isDirectory && !directory.mkdirs()) return
         val file = fileFor(key)
         if (writeAtomically(file, bytes)) {
-            if (album != null) rememberFile(file, key.sizePx, album)
+            val meta = ArtworkValidationMeta(
+                validatedAtEpochMs = validatedAtEpochMs,
+                etag = sanitizeMetaHeader(etag),
+                lastModified = sanitizeMetaHeader(lastModified),
+            )
+            try {
+                writeMetaFile(metaFileFor(file), meta)
+            } catch (_: IOException) {
+                // Keep artwork payload even if companion metadata write fails.
+            }
+            if (album != null) rememberFile(file, key.sizePx, album, replaceSameSize = replaceSameSizeAlbum)
             trim(limit)
+        }
+    }
+
+    @Synchronized
+    fun refreshValidation(
+        key: CoverArtworkKey,
+        validatedAt: Long,
+        etag: String? = null,
+        lastModified: String? = null,
+    ): Boolean = refreshValidationForFile(fileFor(key), validatedAt, etag, lastModified)
+
+    @Synchronized
+    internal fun refreshValidationByFileName(
+        artworkFileName: String,
+        validatedAt: Long,
+        etag: String? = null,
+        lastModified: String? = null,
+    ): Boolean {
+        if (!artworkFilename.matches(artworkFileName)) return false
+        return refreshValidationForFile(directory.resolve(artworkFileName), validatedAt, etag, lastModified)
+    }
+
+    private fun refreshValidationForFile(
+        file: File,
+        validatedAt: Long,
+        etag: String?,
+        lastModified: String?,
+    ): Boolean {
+        if (!hasArtwork(file)) {
+            deleteArtworkAndMeta(file)
+            return false
+        }
+        val metaFile = metaFileFor(file)
+        val existing = readMetaFile(metaFile)
+        val resolved = ArtworkValidationMeta(
+            validatedAtEpochMs = validatedAt,
+            etag = sanitizeMetaHeader(etag) ?: existing?.etag,
+            lastModified = sanitizeMetaHeader(lastModified) ?: existing?.lastModified,
+        )
+        return try {
+            writeMetaFile(metaFile, resolved)
+        } catch (_: IOException) {
+            false
         }
     }
 
@@ -118,12 +265,22 @@ internal class CoverArtworkDiskStore(
         if (rememberFile(file, key.sizePx, album)) trim(maxBytes())
     }
 
-    private fun rememberFile(file: File, sizePx: Int, album: CoverArtworkAlbumKey): Boolean {
+    private fun rememberFile(
+        file: File,
+        sizePx: Int,
+        album: CoverArtworkAlbumKey,
+        replaceSameSize: Boolean = false,
+    ): Boolean {
         val indexFile = indexFileFor(album)
         val previous = loadIndex(indexFile)
-        if (previous != null && previous.sizePx >= sizePx && hasArtwork(directory.resolve(previous.artworkFile))) {
-            if (previous.artworkFile == file.name) indexFile.setLastModified(System.currentTimeMillis())
-            return false
+        if (previous != null && hasArtwork(directory.resolve(previous.artworkFile))) {
+            if (previous.artworkFile == file.name && previous.sizePx == sizePx) {
+                indexFile.setLastModified(System.currentTimeMillis())
+                return false
+            }
+            if (previous.sizePx > sizePx || (!replaceSameSize && previous.sizePx == sizePx)) {
+                return false
+            }
         }
         val entry = AlbumEntry(sizePx, file.name)
         return try {
@@ -157,11 +314,54 @@ internal class CoverArtworkDiskStore(
         if (albumIndex.size > MAX_MEMORY_ALBUM_ENTRIES) albumIndex.remove(albumIndex.keys.first())
     }
 
+    private fun readMetaFile(metaFile: File): ArtworkValidationMeta? {
+        if (!metaFile.isFile) return null
+        val meta = try {
+            if (metaFile.length() in 1L..MAX_META_ENTRY_BYTES) {
+                val lines = metaFile.readText().split('\n')
+                val validatedAt = lines.getOrNull(0)?.trim()?.toLongOrNull()
+                if (validatedAt != null && validatedAt > 0L) {
+                    ArtworkValidationMeta(
+                        validatedAtEpochMs = validatedAt,
+                        etag = sanitizeMetaHeader(lines.getOrNull(1)),
+                        lastModified = sanitizeMetaHeader(lines.getOrNull(2)),
+                    )
+                } else {
+                    null
+                }
+            } else {
+                null
+            }
+        } catch (_: IOException) {
+            null
+        }
+        if (meta == null) metaFile.delete()
+        return meta
+    }
+
+    private fun writeMetaFile(metaFile: File, meta: ArtworkValidationMeta): Boolean {
+        if (!directory.isDirectory && !directory.mkdirs()) return false
+        val payload = buildString {
+            append(meta.validatedAtEpochMs)
+            append('\n')
+            append(meta.etag.orEmpty())
+            append('\n')
+            append(meta.lastModified.orEmpty())
+        }
+        return writeAtomically(metaFile, payload.encodeToByteArray())
+    }
+
     private fun writeAtomically(file: File, bytes: ByteArray): Boolean {
         val temp = File.createTempFile("cover-", ".tmp", directory)
         try {
             temp.writeBytes(bytes)
-            return temp.renameTo(file)
+            if (temp.renameTo(file)) return true
+            return try {
+                Files.move(temp.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING)
+                true
+            } catch (_: IOException) {
+                false
+            }
         } finally {
             temp.delete()
         }
@@ -171,21 +371,63 @@ internal class CoverArtworkDiskStore(
 
     @Synchronized
     fun trim(limitBytes: Long) {
-        val files = directory.listFiles()?.filter { it.isFile }.orEmpty()
-        var albumCount = files.count { it.name.endsWith(ALBUM_SUFFIX) }
-        var used = files.sumOf { it.length() }
-        if (limitBytes <= 0) albumIndex.clear()
-        if (limitBytes > 0 && used <= limitBytes && albumCount <= MAX_DISK_ALBUM_ENTRIES) return
-        for (file in files.sortedBy { it.lastModified() }) {
+        val allFiles = directory.listFiles()?.filter { it.isFile }.orEmpty()
+        if (limitBytes <= 0L) {
+            albumIndex.clear()
+            for (file in allFiles) {
+                delete(file)
+            }
+            return
+        }
+
+        val existingNames = allFiles.mapTo(HashSet(allFiles.size)) { it.name }
+        val remaining = mutableListOf<File>()
+        for (file in allFiles) {
+            if (file.name.endsWith(META_SUFFIX)) {
+                val parentName = file.name.removeSuffix(META_SUFFIX)
+                if (parentName !in existingNames) {
+                    file.delete()
+                    continue
+                }
+            }
+            remaining.add(file)
+        }
+
+        var albumCount = remaining.count { it.name.endsWith(ALBUM_SUFFIX) }
+        var used = remaining.sumOf { it.length() }
+        if (used <= limitBytes && albumCount <= MAX_DISK_ALBUM_ENTRIES) return
+
+        // .meta sidecars follow their parent artwork lifecycle rather than being evicted independently.
+        val evictable = remaining
+            .filterNot { it.name.endsWith(META_SUFFIX) }
+            .sortedBy { it.lastModified() }
+
+        for (file in evictable) {
             val isIndex = file.name.endsWith(ALBUM_SUFFIX)
-            if (limitBytes > 0 && used <= limitBytes && (!isIndex || albumCount <= MAX_DISK_ALBUM_ENTRIES)) continue
+            if (used <= limitBytes && (!isIndex || albumCount <= MAX_DISK_ALBUM_ENTRIES)) continue
             val length = file.length()
             if (delete(file)) {
                 used -= length
                 if (isIndex) albumCount--
+                if (artworkFilename.matches(file.name)) {
+                    val meta = metaFileFor(file)
+                    if (meta.isFile) {
+                        val metaLength = meta.length()
+                        if (meta.delete()) {
+                            used -= metaLength
+                        }
+                    }
+                }
             }
-            if (limitBytes > 0 && used <= limitBytes && albumCount <= MAX_DISK_ALBUM_ENTRIES) break
+            if (used <= limitBytes && albumCount <= MAX_DISK_ALBUM_ENTRIES) break
         }
+    }
+
+    internal fun fileNameFor(key: CoverArtworkKey): String = fileFor(key).name
+
+    private fun deleteArtworkAndMeta(file: File) {
+        delete(file)
+        metaFileFor(file).delete()
     }
 
     private fun delete(file: File): Boolean {
@@ -199,6 +441,9 @@ internal class CoverArtworkDiskStore(
         return directory.resolve(coverArtworkHash(identity))
     }
 
+    private fun metaFileFor(artworkFile: File): File =
+        directory.resolve("${artworkFile.name}$META_SUFFIX")
+
     private fun indexFileFor(album: CoverArtworkAlbumKey): File = directory.resolve("${album.hash}$ALBUM_SUFFIX")
 
     private fun aliasFileFor(tags: CoverArtworkAlbumKey): File = directory.resolve("${tags.hash}.alias$ALBUM_SUFFIX")
@@ -206,7 +451,28 @@ internal class CoverArtworkDiskStore(
     private fun hasArtwork(file: File): Boolean =
         file.isFile && file.length() in 1L..CoverArtworkCache.MAX_RESPONSE_BYTES.toLong()
 
-    data class AlbumArtwork(val sizePx: Int, val bytes: ByteArray)
+    private fun sanitizeMetaHeader(raw: String?): String? {
+        if (raw == null) return null
+        val cleaned = raw.replace('\r', ' ').replace('\n', ' ').trim()
+        if (cleaned.isEmpty()) return null
+        return cleaned.take(MAX_META_HEADER_CHARS)
+    }
+
+    data class StoredArtwork(
+        val bytes: ByteArray,
+        val validatedAtEpochMs: Long,
+        val etag: String? = null,
+        val lastModified: String? = null,
+    )
+
+    data class AlbumArtwork(
+        val sizePx: Int,
+        val bytes: ByteArray,
+        val validatedAtEpochMs: Long = 0L,
+        val etag: String? = null,
+        val lastModified: String? = null,
+        val artworkFileName: String? = null,
+    )
 
     private data class AlbumEntry(val sizePx: Int, val artworkFile: String)
 
@@ -214,7 +480,10 @@ internal class CoverArtworkDiskStore(
         internal const val MAX_MEMORY_ALBUM_ENTRIES = 256
         internal const val MAX_DISK_ALBUM_ENTRIES = 2048
         private const val MAX_ALBUM_ENTRY_BYTES = 75L
+        private const val MAX_META_ENTRY_BYTES = 2048L
+        private const val MAX_META_HEADER_CHARS = 512
         private const val ALBUM_SUFFIX = ".album"
+        internal const val META_SUFFIX = ".meta"
         private const val AMBIGUOUS_ALIAS = "!"
         private val artworkFilename = Regex("[0-9a-f]{64}")
     }

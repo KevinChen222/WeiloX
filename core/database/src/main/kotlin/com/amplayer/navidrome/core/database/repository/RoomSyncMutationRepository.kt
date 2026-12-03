@@ -7,7 +7,7 @@ import com.amplayer.navidrome.core.database.StarTargetType
 import com.amplayer.navidrome.core.database.SyncMutationRepository
 import com.amplayer.navidrome.core.database.dao.AlbumDao
 import com.amplayer.navidrome.core.database.dao.ArtistDao
-import com.amplayer.navidrome.core.database.dao.LyricsCacheDao
+import com.amplayer.navidrome.core.database.dao.SongLyricsUserOffsetDao
 import com.amplayer.navidrome.core.database.dao.SyncMutationDao
 import com.amplayer.navidrome.core.database.entity.PendingScrobbleEntity
 import com.amplayer.navidrome.core.database.entity.PendingStarMutationEntity
@@ -24,7 +24,7 @@ class RoomSyncMutationRepository @Inject constructor(
     private val syncMutationDao: SyncMutationDao,
     private val albumDao: AlbumDao,
     private val artistDao: ArtistDao,
-    private val lyricsCacheDao: LyricsCacheDao,
+    private val userOffsetDao: SongLyricsUserOffsetDao,
 ) : SyncMutationRepository {
 
     override suspend fun enqueueScrobble(
@@ -150,7 +150,7 @@ class RoomSyncMutationRepository @Inject constructor(
     }
 
     override fun observeAllLyricsOffsets(serverId: ServerId): Flow<Map<String, Long>> =
-        lyricsCacheDao.observeNonZeroUserOffsets(serverId.value).map { rows ->
+        userOffsetDao.observeNonZeroUserOffsets(serverId.value).map { rows ->
             LinkedHashMap<String, Long>(rows.size).apply {
                 rows.forEach { row ->
                     put(row.songId, CachedLyricsRecord.clampUserOffsetMs(row.userOffsetMs))
@@ -170,7 +170,7 @@ class RoomSyncMutationRepository @Inject constructor(
             }
         }
         if (normalized.isEmpty()) return
-        lyricsCacheDao.restoreUserOffsets(
+        userOffsetDao.restoreUserOffsets(
             serverId = serverId.value,
             offsetsBySongId = normalized,
             nowEpochMs = System.currentTimeMillis(),

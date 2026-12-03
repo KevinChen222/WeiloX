@@ -1,5 +1,7 @@
 package com.amplayer.navidrome.core.designsystem.cover
 
+import com.amplayer.navidrome.core.model.OtherCacheQuotaAllocation
+import com.amplayer.navidrome.core.subsonic.CoverArtworkStorage
 import java.io.File
 import java.nio.file.Files
 import org.junit.Assert.assertEquals
@@ -67,6 +69,48 @@ class AmImageLoaderFactoryTest {
             assertTrue(journal.exists())
             assertFalse(oldest.exists())
             assertFalse(middle.exists())
+            assertTrue(newest.exists())
+            assertEquals(1000L, AmImageLoaderFactory.computeDirectoryBytes(cacheDir))
+        } finally {
+            tempRoot.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `other cache quota key and local preview dynamic trim respect active allocation`() {
+        assertEquals("other_cache_quota_mb", AmImageLoaderFactory.KEY_OTHER_CACHE_QUOTA_MB)
+        assertEquals(
+            OtherCacheQuotaAllocation.forLimitMb(256).localPreviewBytes,
+            CoverArtworkStorage.coilQuotaBytes(256),
+        )
+        assertEquals(
+            OtherCacheQuotaAllocation.forLimitMb(256).remoteArtworkBytes,
+            CoverArtworkStorage.remoteQuotaBytes(256),
+        )
+
+        val tempRoot = Files.createTempDirectory("am_img_dynamic_trim_test").toFile()
+        try {
+            val cacheDir = File(tempRoot, AmImageLoaderFactory.DISK_CACHE_DIR_NAME).apply { mkdirs() }
+            val journal = File(cacheDir, "journal").apply { writeBytes(ByteArray(64)) }
+            val oldest = File(cacheDir, "a.0").apply {
+                writeBytes(ByteArray(1000))
+                setLastModified(1_000L)
+            }
+            val newest = File(cacheDir, "b.0").apply {
+                writeBytes(ByteArray(1000))
+                setLastModified(2_000L)
+            }
+
+            // Reserve headroom for an incoming 600-byte preview inside a 1800-byte dynamic cap.
+            AmImageLoaderFactory.trimLocalPreviewCacheToQuota(
+                cacheDir = cacheDir,
+                maxBytes = 1800L,
+                diskCache = null,
+                incomingBytes = 600L,
+            )
+
+            assertTrue(journal.exists())
+            assertFalse(oldest.exists())
             assertTrue(newest.exists())
             assertEquals(1000L, AmImageLoaderFactory.computeDirectoryBytes(cacheDir))
         } finally {

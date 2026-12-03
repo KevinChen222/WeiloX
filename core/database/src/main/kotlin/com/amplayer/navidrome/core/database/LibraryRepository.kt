@@ -71,6 +71,11 @@ interface LibraryRepository {
         albumId: String,
     ): Result<AlbumWithSongs>
 
+    suspend fun isAlbumDetailFresh(
+        serverId: ServerId,
+        albumId: String,
+    ): Boolean = false
+
     fun observeArtists(serverId: ServerId): Flow<ImmutableList<Artist>>
 
     suspend fun refreshArtists(
@@ -88,6 +93,11 @@ interface LibraryRepository {
         artistId: String,
     ): Result<ArtistWithAlbums>
 
+    suspend fun isArtistDetailFresh(
+        serverId: ServerId,
+        artistId: String,
+    ): Boolean = false
+
     fun observePlaylists(serverId: ServerId): Flow<ImmutableList<Playlist>>
 
     suspend fun refreshPlaylists(serverId: ServerId): Result<Unit>
@@ -101,6 +111,11 @@ interface LibraryRepository {
         serverId: ServerId,
         playlistId: String,
     ): Result<PlaylistWithSongs>
+
+    suspend fun isPlaylistDetailFresh(
+        serverId: ServerId,
+        playlistId: String,
+    ): Boolean = false
 
     /** Device playlists and the online playlists writable by the configured account. */
     fun observeWritablePlaylists(serverId: ServerId): Flow<ImmutableList<Playlist>> =
@@ -172,6 +187,30 @@ interface LibraryRepository {
         musicFolderId: String?,
         limit: Int,
     ): Result<ImmutableList<Album>> = Result.failure(UnsupportedOperationException("Shared album paging unavailable"))
+
+    /** Loads cached home section albums from Room without triggering any network request. */
+    suspend fun loadCachedHomeAlbums(
+        serverId: ServerId,
+        type: AlbumListType,
+        musicFolderId: String?,
+        limit: Int,
+    ): ImmutableList<Album> = persistentListOf()
+
+    /**
+     * Loads home section albums, returning Room cache immediately when fresh (0 network) or
+     * refreshing lazily when stale/empty or when [force] is true.
+     */
+    suspend fun loadHomeAlbumsIfStale(
+        serverId: ServerId,
+        type: AlbumListType,
+        musicFolderId: String?,
+        limit: Int,
+        force: Boolean = false,
+    ): Result<ImmutableList<Album>> = if (type == AlbumListType.NEWEST) {
+        loadNewestAlbumsForHome(serverId, musicFolderId, limit)
+    } else {
+        Result.failure(UnsupportedOperationException("Home album cache unavailable"))
+    }
 
     /** Refreshes the requested catalog section when its last successful refresh has expired. */
     suspend fun refreshDirectoryIfStale(

@@ -20,6 +20,9 @@ internal class OnlinePlaylistSync(
     private val appendMissingSongs: suspend (ServerId, String, List<String>) -> PlaylistAppendSnapshot,
     private val replaceList: suspend (ServerId, List<Playlist>) -> Unit,
     private val replaceDetail: suspend (PlaylistWithSongs) -> Unit,
+    private val currentGeneration: () -> Long = { 0L },
+    private val commitListWithGeneration: (suspend (ServerId, List<Playlist>, Long) -> Unit)? = null,
+    private val commitDetailWithGeneration: (suspend (PlaylistWithSongs, Long) -> Unit)? = null,
 ) {
     private val serverLocks = ConcurrentHashMap<ServerId, Mutex>()
 
@@ -28,13 +31,20 @@ internal class OnlinePlaylistSync(
         serverLocks.computeIfAbsent(serverId) { Mutex() }.withLock { block() }
 
     suspend fun refreshList(serverId: ServerId) = withServerLock(serverId) {
+        val startGen = currentGeneration()
         val playlists = loadPlaylists(serverId)
         check(playlists.all { it.serverId == serverId }) { "Playlist list belongs to a different server" }
-        replaceList(serverId, playlists.filterNot { it.id.isDevicePlaylistId() })
+        val remote = playlists.filterNot { it.id.isDevicePlaylistId() }
+        commitListWithGeneration?.invoke(serverId, remote, startGen) ?: replaceList(serverId, remote)
     }
 
     suspend fun refreshDetail(serverId: ServerId, playlistId: String): PlaylistWithSongs =
-        withServerLock(serverId) { readDetail(serverId, playlistId).also { replaceDetail(it) } }
+        withServerLock(serverId) {
+            val startGen = currentGeneration()
+            readDetail(serverId, playlistId).also { detail ->
+                commitDetailWithGeneration?.invoke(detail, startGen) ?: replaceDetail(detail)
+            }
+        }
 
     suspend fun create(serverId: ServerId, name: String, songs: List<Song>): PlaylistWithSongs {
         require(!serverId.isLocalFolderId) { "Expected an online server" }

@@ -7,6 +7,7 @@ import androidx.paging.PagingData
 import androidx.paging.cachedIn
 import com.amplayer.navidrome.core.database.LibraryDirectorySection
 import com.amplayer.navidrome.core.database.LibraryRepository
+import com.amplayer.navidrome.core.database.OtherCacheRepository
 import com.amplayer.navidrome.core.database.PlaybackPersistenceRepository
 import com.amplayer.navidrome.core.database.SearchSource
 import com.amplayer.navidrome.core.database.SearchUiResult
@@ -64,6 +65,7 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.distinctUntilChangedBy
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
@@ -208,6 +210,7 @@ class LibraryBrowseViewModel internal constructor(
     private val localFolderLibraryManager: LocalFolderSessionBridge,
     private val sessionCoordinator: ServerSessionCoordinator,
     scopeOverride: CoroutineScope?,
+    private val otherCacheRepository: OtherCacheRepository? = null,
 ) : ViewModel() {
 
     @Inject
@@ -219,6 +222,7 @@ class LibraryBrowseViewModel internal constructor(
         playbackController: PlaybackController,
         localFolderLibraryManager: LocalFolderLibraryManager,
         sessionCoordinator: ServerSessionCoordinator,
+        otherCacheRepository: OtherCacheRepository,
     ) : this(
         serverRepository = serverRepository,
         subsonicApiClient = subsonicApiClient,
@@ -228,6 +232,7 @@ class LibraryBrowseViewModel internal constructor(
         localFolderLibraryManager = DefaultLocalFolderSessionBridge(localFolderLibraryManager),
         sessionCoordinator = sessionCoordinator,
         scopeOverride = null,
+        otherCacheRepository = otherCacheRepository,
     )
 
     private val scope: CoroutineScope = scopeOverride ?: viewModelScope
@@ -519,6 +524,16 @@ class LibraryBrowseViewModel internal constructor(
             clearSessionBrowseState()
         }
 
+        otherCacheRepository?.let { cacheRepo ->
+            scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                cacheRepo.clearGeneration
+                    .drop(1)
+                    .collect {
+                        clearRemoteOtherCacheMemoryState()
+                    }
+            }
+        }
+
         scope.launch {
             serverRepository.activeServer
                 .distinctUntilChangedBy { server ->
@@ -545,7 +560,7 @@ class LibraryBrowseViewModel internal constructor(
                     if (server.isLocalFolder) {
                         activateLocalFolderSession(server, epoch)
                     } else {
-                        launchOnlineHomeRefresh(server, epoch)
+                        launchOnlineHomeRefresh(server, epoch, force = false)
                     }
                 }
         }
@@ -1038,17 +1053,43 @@ class LibraryBrowseViewModel internal constructor(
             activeRefreshJob?.cancel()
             activeRefreshJob = scope.launch { scanAndLoadLocalFolder(server, epoch, force = true) }
         } else {
-            launchOnlineHomeRefresh(server, epoch)
+            launchOnlineHomeRefresh(server, epoch, force = true)
         }
     }
 
-    private fun launchOnlineHomeRefresh(server: ServerConfig, epoch: Long) {
+    /**
+     * Lazily repopulates Listen Now sections (with `force = false`) if in-memory home state was
+     * cleared (e.g. after clearing "Other Cache" in Settings) and the user returns to Home.
+     */
+    fun ensureListenNowLoaded() {
+        val server = activeServer.value ?: return
+        if (server.isLocalFolder) return
+        val sections = _listenNowSections.value
+        val hasAny = sections.heroAlbums.isNotEmpty() ||
+            sections.newestAlbums.isNotEmpty() ||
+            sections.recentAlbums.isNotEmpty() ||
+            sections.frequentAlbums.isNotEmpty() ||
+            sections.starredAlbums.isNotEmpty() ||
+            sections.randomAlbums.isNotEmpty()
+        if (!hasAny) {
+            launchOnlineHomeRefresh(server, sessionCoordinator.currentEpoch(), force = false)
+        }
+    }
+
+    private fun launchOnlineHomeRefresh(
+        server: ServerConfig,
+        epoch: Long,
+        force: Boolean = false,
+    ) {
         if (!sessionCoordinator.isSessionCurrent(epoch, server.id)) return
         val previous = activeRefreshJob
-        if (previous?.isActive == true) return
+        if (previous?.isActive == true) {
+            if (!force) return
+            previous.cancel()
+        }
         val next = scope.launch(start = CoroutineStart.LAZY) {
             onlineHomeRefreshLock.withLock {
-                refreshMetadataAndListenNow(server.id, server.musicFolderId, epoch)
+                refreshMetadataAndListenNow(server.id, server.musicFolderId, epoch, force = force)
             }
         }
         activeRefreshJob = next
@@ -1087,6 +1128,20 @@ class LibraryBrowseViewModel internal constructor(
         }
     }
 
+    private fun clearRemoteOtherCacheMemoryState() {
+        val active = activeServer.value
+        if (active == null || !active.isLocalFolder) {
+            activeRefreshJob?.cancel()
+            _isRefreshing.value = false
+            _listenNowSections.value = ListenNowSectionsState()
+            active?.id?.let { libraryRepository.invalidateSearch(it) }
+        }
+        cancelDetailRefreshJobs()
+        albumDetailCache.clear()
+        artistDetailCache.clear()
+        playlistDetailCache.clear()
+    }
+
     private fun clearSessionBrowseState() {
         activeRefreshJob?.cancel()
         cancelDetailRefreshJobs()
@@ -1109,9 +1164,24 @@ class LibraryBrowseViewModel internal constructor(
     }
 
     private fun launchAlbumRefresh(key: DetailRouteKey, force: Boolean = false) = launchDetailRefresh(
-        DetailType.ALBUM, key, force, albumDetailCache,
+        type = DetailType.ALBUM,
+        key = key,
+        force = force,
+        cache = albumDetailCache,
         observe = libraryRepository::observeAlbumDetail,
         refresh = libraryRepository::refreshAlbumDetail,
+        isFreshInLedger = libraryRepository::isAlbumDetailFresh,
+        isDetailComplete = { detail ->
+            val summaryAlbum = albumDetailCache.snapshot(key, AlbumWithSongs::album).summary ?: detail.album
+            when (classifyAlbumCacheCompleteness(summaryAlbum, detail)) {
+                is AlbumCacheCompleteness.Complete,
+                is AlbumCacheCompleteness.UnknownCompleteness,
+                -> true
+                is AlbumCacheCompleteness.Partial,
+                AlbumCacheCompleteness.Empty,
+                -> false
+            }
+        },
         summary = AlbumWithSongs::album,
         matchesRoute = { it.serverId == key.serverId && it.id == key.entityId },
         starOverlay = albumStarOverlay,
@@ -1120,9 +1190,18 @@ class LibraryBrowseViewModel internal constructor(
     )
 
     private fun launchArtistRefresh(key: DetailRouteKey, force: Boolean = false) = launchDetailRefresh(
-        DetailType.ARTIST, key, force, artistDetailCache,
+        type = DetailType.ARTIST,
+        key = key,
+        force = force,
+        cache = artistDetailCache,
         observe = libraryRepository::observeArtistDetail,
         refresh = libraryRepository::refreshArtistDetail,
+        isFreshInLedger = libraryRepository::isArtistDetailFresh,
+        isDetailComplete = { detail ->
+            detail.artist.serverId.isLocalFolderId ||
+                detail.albums.isNotEmpty() ||
+                detail.artist.albumCount == 0
+        },
         summary = ArtistWithAlbums::artist,
         matchesRoute = { it.serverId == key.serverId && it.id == key.entityId },
         starOverlay = artistStarOverlay,
@@ -1131,9 +1210,19 @@ class LibraryBrowseViewModel internal constructor(
     )
 
     private fun launchPlaylistRefresh(key: DetailRouteKey, force: Boolean = false) = launchDetailRefresh(
-        DetailType.PLAYLIST, key, force, playlistDetailCache,
+        type = DetailType.PLAYLIST,
+        key = key,
+        force = force,
+        cache = playlistDetailCache,
         observe = libraryRepository::observePlaylistDetail,
         refresh = libraryRepository::refreshPlaylistDetail,
+        isFreshInLedger = libraryRepository::isPlaylistDetailFresh,
+        isDetailComplete = { detail ->
+            detail.playlist.serverId.isLocalFolderId ||
+                detail.playlist.id.startsWith("device-playlist:") ||
+                detail.playlist.songCount == 0 ||
+                (detail.songs.isNotEmpty() && detail.songs.size >= detail.playlist.songCount)
+        },
         summary = PlaylistWithSongs::playlist,
         matchesRoute = { it.serverId == key.serverId && it.id == key.entityId },
     )
@@ -1145,6 +1234,8 @@ class LibraryBrowseViewModel internal constructor(
         cache: RouteDetailStateCache<S, D>,
         observe: (ServerId, String) -> Flow<D?>,
         refresh: suspend (ServerId, String) -> Result<D>,
+        isFreshInLedger: suspend (ServerId, String) -> Boolean,
+        isDetailComplete: (D) -> Boolean,
         summary: (D) -> S,
         matchesRoute: (S) -> Boolean,
         starOverlay: DetailRouteStarOverlay? = null,
@@ -1156,11 +1247,9 @@ class LibraryBrowseViewModel internal constructor(
         val job = synchronized(detailRefreshJobsLock) {
             if (!sessionCoordinator.isSessionCurrent(epoch, key.serverId)) return
             val latest = detailRefreshLanes[refreshKey]?.latest
-            if (latest?.epoch == epoch && !latest.job.isCompleted && !latest.job.isCancelled) return
-            val fresh = freshDetails[refreshKey]
-            if (!force && cache.hasDetail(key) && fresh?.epoch == epoch &&
-                detailClockMs() - fresh.loadedAtMs in 0 until DETAIL_TTL_MS
-            ) return
+            if (latest?.epoch == epoch && !latest.job.isCompleted && !latest.job.isCancelled) {
+                if (!force) return
+            }
 
             val lane = detailRefreshLanes.getOrPut(refreshKey) { DetailRefreshLane() }
             lane.users++
@@ -1169,19 +1258,20 @@ class LibraryBrowseViewModel internal constructor(
                     if (!sessionCoordinator.isSessionCurrent(epoch, key.serverId)) return@withLock
                     val generation = detailLoadGeneration.incrementAndGet()
                     val starRefreshHandle = starOverlay?.beginRefresh(key)
-                    cache.markLoading(key, generation)
+                    var markedLoading = false
                     try {
-                        if (!cache.hasDetail(key)) {
-                            val cached = observe(key.serverId, key.entityId).firstOrNull()
+                        var cachedDetail = cache.snapshot(key, summary).detail
+                        if (cachedDetail == null) {
+                            val observed = observe(key.serverId, key.entityId).firstOrNull()
                             coroutineContext.ensureActive()
-                            if (cached != null) {
+                            if (observed != null) {
                                 synchronized(detailRefreshJobsLock) {
-                                    if (matchesRoute(summary(cached)) &&
+                                    if (matchesRoute(summary(observed)) &&
                                         sessionCoordinator.isSessionCurrent(epoch, key.serverId)
                                     ) {
                                         val reconciled = reconcileDetailStar(
                                             key = key,
-                                            detail = cached,
+                                            detail = observed,
                                             starOverlay = starOverlay,
                                             refreshHandle = starRefreshHandle,
                                             extractStarred = extractStarred,
@@ -1189,9 +1279,40 @@ class LibraryBrowseViewModel internal constructor(
                                             isAuthoritativeServerRefresh = false,
                                         )
                                         cache.putDetail(key, reconciled, summary)
+                                        cachedDetail = reconciled
                                     }
                                 }
                             }
+                        }
+
+                        // Persistent lazy-TTL gate: if Room already has complete data and the
+                        // ledger entry is still fresh (including across app restarts), serve
+                        // directly with 0 network requests.
+                        val hasCompleteCache = cachedDetail != null && isDetailComplete(cachedDetail)
+                        if (!force && hasCompleteCache) {
+                            val freshInLedger = runCancellableCatching {
+                                isFreshInLedger(key.serverId, key.entityId)
+                            }.getOrDefault(false)
+                            coroutineContext.ensureActive()
+                            if (freshInLedger) {
+                                synchronized(detailRefreshJobsLock) {
+                                    if (sessionCoordinator.isSessionCurrent(epoch, key.serverId)) {
+                                        freshDetails[refreshKey] = FreshDetail(epoch, detailClockMs())
+                                        if (freshDetails.size > DETAIL_CACHE_LIMIT * DetailType.entries.size) {
+                                            freshDetails.remove(freshDetails.keys.first())
+                                        }
+                                    }
+                                }
+                                return@withLock
+                            }
+                        }
+
+                        // Stale-While-Revalidate: keep displaying cached Room data without
+                        // clearing or showing a blocking spinner; only mark loading when no
+                        // cached detail exists yet or the user requested a forced refresh.
+                        if (cachedDetail == null || force) {
+                            cache.markLoading(key, generation)
+                            markedLoading = true
                         }
                         val detail = refresh(key.serverId, key.entityId).getOrNull() ?: return@withLock
                         coroutineContext.ensureActive()
@@ -1217,7 +1338,9 @@ class LibraryBrowseViewModel internal constructor(
                         if (starOverlay != null && starRefreshHandle != null) {
                             starOverlay.endRefresh(key, starRefreshHandle)
                         }
-                        cache.clearLoading(key, generation)
+                        if (markedLoading) {
+                            cache.clearLoading(key, generation)
+                        }
                     }
                 }
             }
@@ -1263,6 +1386,10 @@ class LibraryBrowseViewModel internal constructor(
             if (activeJobs.isEmpty()) return
             activeJobs.forEach { it.join() }
         }
+    }
+
+    internal suspend fun awaitActiveHomeRefresh() {
+        activeRefreshJob?.join()
     }
 
     private fun detailClockMs(): Long = System.nanoTime() / 1_000_000L
@@ -1339,48 +1466,150 @@ class LibraryBrowseViewModel internal constructor(
         }
     }
 
+    private data class HomeSectionBatch(
+        val newest: ImmutableList<Album>,
+        val recent: ImmutableList<Album>,
+        val frequent: ImmutableList<Album>,
+        val starred: ImmutableList<Album>,
+        val random: ImmutableList<Album>,
+    ) {
+        val hasAny: Boolean
+            get() = newest.isNotEmpty() ||
+                recent.isNotEmpty() ||
+                frequent.isNotEmpty() ||
+                starred.isNotEmpty() ||
+                random.isNotEmpty()
+    }
+
+    private suspend fun loadHomeSectionAlbums(
+        serverId: ServerId,
+        type: AlbumListType,
+        musicFolderId: String?,
+        force: Boolean,
+        fallback: ImmutableList<Album>,
+    ): ImmutableList<Album> = runCancellableCatching {
+        val result = libraryRepository.loadHomeAlbumsIfStale(
+            serverId = serverId,
+            type = type,
+            musicFolderId = musicFolderId,
+            limit = HOME_SECTION_PAGE_SIZE,
+            force = force,
+        )
+        if (result.exceptionOrNull() is UnsupportedOperationException) {
+            if (type == AlbumListType.NEWEST) {
+                val sharedHead = libraryRepository.loadNewestAlbumsForHome(
+                    serverId = serverId,
+                    musicFolderId = musicFolderId,
+                    limit = HOME_SECTION_PAGE_SIZE,
+                )
+                if (sharedHead.exceptionOrNull() !is UnsupportedOperationException) {
+                    return@runCancellableCatching sharedHead.getOrThrow()
+                }
+            }
+            subsonicApiClient.getAlbumList2(
+                serverId = serverId,
+                type = type,
+                size = HOME_SECTION_PAGE_SIZE,
+                musicFolderId = musicFolderId,
+            )
+        } else {
+            result.getOrThrow()
+        }
+    }.getOrElse { fallback }
+
     /**
      * Gentle staged server refresh respecting the global `<= 4` online sync concurrency cap:
-     * - Stage 1: shared `NEWEST` paging head + `RECENT` (`size = 12`), emitted immediately.
-     * - Stage 2 (Secondary Home, 3 concurrent): `FREQUENT` + `STARRED` + `RANDOM` (`size = 12`), merged into Home.
-     * - Stage 3 (Gentle background directory indexes, max 2 concurrent then sequential):
-     *   `musicFolders` & `genres`, then `playlists`, then `starred`, then `artists`.
+     * - When `force == false`, loads Room-cached home sections immediately and only refreshes
+     *   stale or empty sections via [LibraryRepository.loadHomeAlbumsIfStale] & [LibraryRepository.refreshDirectoryIfStale].
+     * - When `force == true` (manual pull-to-refresh), forces all home & directory sections to refresh.
+     * - Stage 1 (max 2 concurrent): `NEWEST` + `RECENT`, emitted immediately.
+     * - Stage 2 (max 3 concurrent): `FREQUENT` + `STARRED` + `RANDOM`, merged into Home.
+     * - Stage 3 (max 2 concurrent then sequential): `musicFolders` & `genres`, then `playlists`,
+     *   then `starred`, then `artists`.
      */
     private suspend fun refreshMetadataAndListenNow(
         serverId: ServerId,
         musicFolderId: String?,
         epoch: Long,
+        force: Boolean = false,
     ) {
         if (!sessionCoordinator.isSessionCurrent(epoch, serverId)) return
-        _isRefreshing.value = true
+        var hasCachedHome = false
+        if (!force) {
+            val cached = coroutineScope {
+                val newestDeferred = async {
+                    runCancellableCatching {
+                        libraryRepository.loadCachedHomeAlbums(serverId, AlbumListType.NEWEST, musicFolderId, HOME_SECTION_PAGE_SIZE)
+                    }.getOrDefault(persistentListOf())
+                }
+                val recentDeferred = async {
+                    runCancellableCatching {
+                        libraryRepository.loadCachedHomeAlbums(serverId, AlbumListType.RECENT, musicFolderId, HOME_SECTION_PAGE_SIZE)
+                    }.getOrDefault(persistentListOf())
+                }
+                val frequentDeferred = async {
+                    runCancellableCatching {
+                        libraryRepository.loadCachedHomeAlbums(serverId, AlbumListType.FREQUENT, musicFolderId, HOME_SECTION_PAGE_SIZE)
+                    }.getOrDefault(persistentListOf())
+                }
+                val starredDeferred = async {
+                    runCancellableCatching {
+                        libraryRepository.loadCachedHomeAlbums(serverId, AlbumListType.STARRED, musicFolderId, HOME_SECTION_PAGE_SIZE)
+                    }.getOrDefault(persistentListOf())
+                }
+                val randomDeferred = async {
+                    runCancellableCatching {
+                        libraryRepository.loadCachedHomeAlbums(serverId, AlbumListType.RANDOM, musicFolderId, HOME_SECTION_PAGE_SIZE)
+                    }.getOrDefault(persistentListOf())
+                }
+                HomeSectionBatch(
+                    newest = newestDeferred.await(),
+                    recent = recentDeferred.await(),
+                    frequent = frequentDeferred.await(),
+                    starred = starredDeferred.await(),
+                    random = randomDeferred.await(),
+                )
+            }
+            if (!sessionCoordinator.isSessionCurrent(epoch, serverId)) return
+            hasCachedHome = cached.hasAny
+            if (hasCachedHome) {
+                _listenNowSections.update { current ->
+                    mergeStage2ListenNow(
+                        current = current,
+                        newest = cached.newest.ifEmpty { current.newestAlbums },
+                        recent = cached.recent.ifEmpty { current.recentAlbums },
+                        frequent = cached.frequent.ifEmpty { current.frequentAlbums },
+                        starred = cached.starred.ifEmpty { current.starredAlbums },
+                        random = cached.random.ifEmpty { current.randomAlbums },
+                    )
+                }
+            }
+        }
+
+        val showRefreshingIndicator = force || !hasCachedHome
+        if (showRefreshingIndicator) {
+            _isRefreshing.value = true
+        }
         try {
             // Stage 1: Priority Home (2 concurrent calls)
             val (newest, recent) = coroutineScope {
                 val newestDeferred = async {
-                    runCancellableCatching {
-                        val sharedHead = libraryRepository.loadNewestAlbumsForHome(serverId, musicFolderId, HOME_SECTION_PAGE_SIZE)
-                        if (sharedHead.exceptionOrNull() is UnsupportedOperationException) {
-                            // Compatibility for repository implementations without shared paging.
-                            subsonicApiClient.getAlbumList2(
-                                serverId = serverId,
-                                type = AlbumListType.NEWEST,
-                                size = HOME_SECTION_PAGE_SIZE,
-                                musicFolderId = musicFolderId,
-                            )
-                        } else {
-                            sharedHead.getOrThrow()
-                        }
-                    }.getOrElse { _listenNowSections.value.newestAlbums }
+                    loadHomeSectionAlbums(
+                        serverId = serverId,
+                        type = AlbumListType.NEWEST,
+                        musicFolderId = musicFolderId,
+                        force = force,
+                        fallback = _listenNowSections.value.newestAlbums,
+                    )
                 }
                 val recentDeferred = async {
-                    runCancellableCatching {
-                        subsonicApiClient.getAlbumList2(
-                            serverId = serverId,
-                            type = AlbumListType.RECENT,
-                            size = HOME_SECTION_PAGE_SIZE,
-                            musicFolderId = musicFolderId,
-                        )
-                    }.getOrDefault(persistentListOf())
+                    loadHomeSectionAlbums(
+                        serverId = serverId,
+                        type = AlbumListType.RECENT,
+                        musicFolderId = musicFolderId,
+                        force = force,
+                        fallback = _listenNowSections.value.recentAlbums,
+                    )
                 }
                 newestDeferred.await() to recentDeferred.await()
             }
@@ -1393,34 +1622,31 @@ class LibraryBrowseViewModel internal constructor(
             // Stage 2: Secondary Home (3 concurrent calls, within <= 4 online sync cap)
             val (frequent, starred, random) = coroutineScope {
                 val frequentDeferred = async {
-                    runCancellableCatching {
-                        subsonicApiClient.getAlbumList2(
-                            serverId = serverId,
-                            type = AlbumListType.FREQUENT,
-                            size = HOME_SECTION_PAGE_SIZE,
-                            musicFolderId = musicFolderId,
-                        )
-                    }.getOrDefault(persistentListOf())
+                    loadHomeSectionAlbums(
+                        serverId = serverId,
+                        type = AlbumListType.FREQUENT,
+                        musicFolderId = musicFolderId,
+                        force = force,
+                        fallback = _listenNowSections.value.frequentAlbums,
+                    )
                 }
                 val starredDeferred = async {
-                    runCancellableCatching {
-                        subsonicApiClient.getAlbumList2(
-                            serverId = serverId,
-                            type = AlbumListType.STARRED,
-                            size = HOME_SECTION_PAGE_SIZE,
-                            musicFolderId = musicFolderId,
-                        )
-                    }.getOrDefault(persistentListOf())
+                    loadHomeSectionAlbums(
+                        serverId = serverId,
+                        type = AlbumListType.STARRED,
+                        musicFolderId = musicFolderId,
+                        force = force,
+                        fallback = _listenNowSections.value.starredAlbums,
+                    )
                 }
                 val randomDeferred = async {
-                    runCancellableCatching {
-                        subsonicApiClient.getAlbumList2(
-                            serverId = serverId,
-                            type = AlbumListType.RANDOM,
-                            size = HOME_SECTION_PAGE_SIZE,
-                            musicFolderId = musicFolderId,
-                        )
-                    }.getOrDefault(persistentListOf())
+                    loadHomeSectionAlbums(
+                        serverId = serverId,
+                        type = AlbumListType.RANDOM,
+                        musicFolderId = musicFolderId,
+                        force = force,
+                        fallback = _listenNowSections.value.randomAlbums,
+                    )
                 }
                 Triple(
                     frequentDeferred.await(),
@@ -1444,24 +1670,52 @@ class LibraryBrowseViewModel internal constructor(
             // Stage 3: Gentle background directory indexes (max 2 concurrent, then sequential)
             if (!sessionCoordinator.isSessionCurrent(epoch, serverId)) return
             coroutineScope {
-                launch { runCancellableCatching { libraryRepository.refreshDirectoryIfStale(serverId, LibraryDirectorySection.MUSIC_FOLDERS, musicFolderId) } }
-                launch { runCancellableCatching { libraryRepository.refreshDirectoryIfStale(serverId, LibraryDirectorySection.GENRES, musicFolderId) } }
+                launch {
+                    runCancellableCatching {
+                        if (force) {
+                            libraryRepository.refreshMusicFolders(serverId)
+                        } else {
+                            libraryRepository.refreshDirectoryIfStale(serverId, LibraryDirectorySection.MUSIC_FOLDERS, musicFolderId)
+                        }
+                    }
+                }
+                launch {
+                    runCancellableCatching {
+                        if (force) {
+                            libraryRepository.refreshGenres(serverId)
+                        } else {
+                            libraryRepository.refreshDirectoryIfStale(serverId, LibraryDirectorySection.GENRES, musicFolderId)
+                        }
+                    }
+                }
             }
 
             if (!sessionCoordinator.isSessionCurrent(epoch, serverId)) return
-            runCancellableCatching { libraryRepository.refreshDirectoryIfStale(serverId, LibraryDirectorySection.PLAYLISTS, musicFolderId) }
-
-            if (!sessionCoordinator.isSessionCurrent(epoch, serverId)) return
-            runCancellableCatching { libraryRepository.reconcileStarred(serverId, musicFolderId) }
+            runCancellableCatching {
+                if (force) {
+                    libraryRepository.refreshPlaylists(serverId)
+                } else {
+                    libraryRepository.refreshDirectoryIfStale(serverId, LibraryDirectorySection.PLAYLISTS, musicFolderId)
+                }
+            }
 
             if (!sessionCoordinator.isSessionCurrent(epoch, serverId)) return
             runCancellableCatching {
-                libraryRepository.refreshDirectoryIfStale(serverId, LibraryDirectorySection.ARTISTS, musicFolderId)
+                libraryRepository.reconcileStarred(serverId, musicFolderId, afterQueueDrain = force)
+            }
+
+            if (!sessionCoordinator.isSessionCurrent(epoch, serverId)) return
+            runCancellableCatching {
+                if (force) {
+                    libraryRepository.refreshArtists(serverId, musicFolderId)
+                } else {
+                    libraryRepository.refreshDirectoryIfStale(serverId, LibraryDirectorySection.ARTISTS, musicFolderId)
+                }
             }
         } catch (ce: CancellationException) {
             throw ce
         } finally {
-            if (sessionCoordinator.isSessionCurrent(epoch, serverId)) {
+            if (showRefreshingIndicator && sessionCoordinator.isSessionCurrent(epoch, serverId)) {
                 _isRefreshing.value = false
             }
         }
@@ -1480,7 +1734,6 @@ class LibraryBrowseViewModel internal constructor(
         const val HOME_SECTION_PAGE_SIZE: Int = 12
         const val HOME_HERO_LIMIT: Int = 6
         private const val DETAIL_CACHE_LIMIT: Int = 16
-        private const val DETAIL_TTL_MS = 60_000L
 
         internal fun mergeStage1ListenNow(
             current: ListenNowSectionsState,

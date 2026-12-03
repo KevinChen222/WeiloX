@@ -13,6 +13,8 @@ import com.amplayer.navidrome.core.database.entity.AlbumWithRelations
 import com.amplayer.navidrome.core.database.entity.RemoteKeyEntity
 import com.amplayer.navidrome.core.database.mapper.toArtistCrossRefs
 import com.amplayer.navidrome.core.database.mapper.toEntity
+import com.amplayer.navidrome.core.model.CacheResourceKind
+import com.amplayer.navidrome.core.model.CacheRuntimePolicy
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.subsonic.SubsonicApiClient
 import com.amplayer.navidrome.core.subsonic.model.AlbumListType
@@ -37,8 +39,10 @@ class AlbumRemoteMediator internal constructor(
     private val runInTransaction: suspend (suspend () -> Unit) -> Unit,
     private val apiClient: SubsonicApiClient,
     private val pageSize: Int = DEFAULT_PAGE_SIZE,
-    private val cacheTimeoutMs: Long = DEFAULT_CACHE_TIMEOUT_MS,
+    private val cacheTimeoutMs: Long? = null,
     private val clockMs: () -> Long = System::currentTimeMillis,
+    private val currentGeneration: () -> Long = { 0L },
+    private val onRefreshCommitted: (suspend (startGen: Long, isEmpty: Boolean) -> Unit)? = null,
 ) : RemoteMediator<Int, AlbumWithRelations>() {
 
     constructor(
@@ -49,8 +53,10 @@ class AlbumRemoteMediator internal constructor(
         database: AmPlayerDatabase,
         apiClient: SubsonicApiClient,
         pageSize: Int = DEFAULT_PAGE_SIZE,
-        cacheTimeoutMs: Long = DEFAULT_CACHE_TIMEOUT_MS,
+        cacheTimeoutMs: Long? = null,
         clockMs: () -> Long = System::currentTimeMillis,
+        currentGeneration: () -> Long = { 0L },
+        onRefreshCommitted: (suspend (startGen: Long, isEmpty: Boolean) -> Unit)? = null,
     ) : this(
         serverId = serverId,
         listType = listType,
@@ -63,11 +69,16 @@ class AlbumRemoteMediator internal constructor(
         pageSize = pageSize,
         cacheTimeoutMs = cacheTimeoutMs,
         clockMs = clockMs,
+        currentGeneration = currentGeneration,
+        onRefreshCommitted = onRefreshCommitted,
     )
 
     private val filterKey: String = buildFilterKey(genre = genre, musicFolderId = musicFolderId)
     private val ttlMode: PagingTtlMode = listType.pagingTtlMode()
     private val loadLock = Mutex()
+
+    private fun effectiveCacheTimeoutMs(): Long =
+        cacheTimeoutMs ?: CacheRuntimePolicy.ttlMs(listType.cacheResourceKind())
 
     override suspend fun initialize(): InitializeAction = if (freshKey() == null) {
         InitializeAction.LAUNCH_INITIAL_REFRESH
@@ -81,12 +92,17 @@ class AlbumRemoteMediator internal constructor(
                 isRemoteKeyFresh(
                     lastUpdatedEpochMs = it.lastUpdatedEpochMs,
                     nowMs = clockMs(),
-                    cacheTimeoutMs = cacheTimeoutMs,
+                    cacheTimeoutMs = effectiveCacheTimeoutMs(),
                 )
             }
 
     internal suspend fun refreshFirstPageIfStale() {
         val result = loadLock.withLock { loadPage(LoadType.REFRESH, reuseFreshHead = true) }
+        if (result is MediatorResult.Error) throw result.throwable
+    }
+
+    internal suspend fun forceRefreshFirstPage() {
+        val result = loadLock.withLock { loadPage(LoadType.REFRESH, reuseFreshHead = false) }
         if (result is MediatorResult.Error) throw result.throwable
     }
 
@@ -138,6 +154,7 @@ class AlbumRemoteMediator internal constructor(
             }
         }
 
+        val startGen = currentGeneration()
         return try {
             val remoteAlbums = apiClient.getAlbumList2(
                 serverId = serverId,
@@ -176,6 +193,7 @@ class AlbumRemoteMediator internal constructor(
             }
 
             runInTransaction {
+                if (currentGeneration() != startGen) return@runInTransaction
                 if (loadType == LoadType.REFRESH) {
                     remoteKeyDao.deleteKey(
                         serverId = serverId.value,
@@ -213,6 +231,9 @@ class AlbumRemoteMediator internal constructor(
                         endOfPaginationReached = endOfPaginationReached,
                     ),
                 )
+                if (loadType == LoadType.REFRESH) {
+                    onRefreshCommitted?.invoke(startGen, normalizedAlbums.isEmpty())
+                }
             }
 
             MediatorResult.Success(endOfPaginationReached = endOfPaginationReached)
@@ -234,14 +255,14 @@ class AlbumRemoteMediator internal constructor(
 
 internal enum class PagingTtlMode {
     /**
-     * Dynamic head-freshness TTL: `APPEND` preserves the `lastUpdatedEpochMs` recorded by the
-     * head `REFRESH` so deep scrolling does not postpone refreshing offset 0 beyond the TTL.
+     * Head-validation TTL: `APPEND` preserves the `lastUpdatedEpochMs` recorded by page-0
+     * `REFRESH` so deep scrolling never postpones head revalidation beyond the configured TTL.
      */
     HEAD_REFRESH,
 
     /**
-     * Sliding activity TTL: `APPEND` updates `lastUpdatedEpochMs` to the current clock so deep
-     * browsing past the TTL preserves `nextOffset` when returning to the screen.
+     * Sliding activity TTL: retained for explicit opt-in callers only; standard album lists use
+     * [HEAD_REFRESH] backed by tiered long TTLs from [CacheRuntimePolicy].
      */
     SLIDING_ACTIVITY,
     ;
@@ -261,16 +282,19 @@ internal enum class PagingTtlMode {
     }
 }
 
-internal fun AlbumListType.pagingTtlMode(): PagingTtlMode = when (this) {
+internal fun AlbumListType.cacheResourceKind(): CacheResourceKind = when (this) {
     AlbumListType.NEWEST,
     AlbumListType.RECENT,
-    AlbumListType.FREQUENT -> PagingTtlMode.HEAD_REFRESH
+    AlbumListType.FREQUENT -> CacheResourceKind.HOME_DYNAMIC_FEED
+
+    AlbumListType.STARRED -> CacheResourceKind.FAVORITES_AND_PLAYLISTS
 
     AlbumListType.ALPHABETICAL_BY_NAME,
-    AlbumListType.STARRED,
     AlbumListType.BY_GENRE,
-    AlbumListType.RANDOM -> PagingTtlMode.SLIDING_ACTIVITY
+    AlbumListType.RANDOM -> CacheResourceKind.CATALOG_PAGED_LIST
 }
+
+internal fun AlbumListType.pagingTtlMode(): PagingTtlMode = PagingTtlMode.HEAD_REFRESH
 
 internal fun isRemoteKeyFresh(
     lastUpdatedEpochMs: Long,

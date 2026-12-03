@@ -9,6 +9,7 @@ import androidx.datastore.preferences.preferencesDataStoreFile
 import com.amplayer.navidrome.core.database.DownloadStatus
 import com.amplayer.navidrome.core.database.LyricsCacheRepository
 import com.amplayer.navidrome.core.database.OfflineDownloadStore
+import com.amplayer.navidrome.core.database.OtherCacheRepository
 import com.amplayer.navidrome.core.lyrics.data.DataStoreLyricsPreferencesRepository
 import com.amplayer.navidrome.core.lyrics.data.DefaultLyricsRepository
 import com.amplayer.navidrome.core.lyrics.data.LyricsPreferencesRepository
@@ -184,9 +185,11 @@ internal object LyricsModule {
         cacheRepository: LyricsCacheRepository,
         preferencesRepository: LyricsPreferencesRepository,
         providers: Set<@JvmSuppressWildcards LyricsProvider>,
+        otherCacheRepository: OtherCacheRepository,
     ): LyricsRepository = DefaultLyricsRepository(
         cacheRepository = cacheRepository,
         preferencesRepository = preferencesRepository,
         providers = providers,
+        otherCacheRepository = otherCacheRepository,
     )
 }

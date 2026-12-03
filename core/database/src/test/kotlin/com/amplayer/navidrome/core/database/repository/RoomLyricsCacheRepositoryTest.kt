@@ -3,7 +3,9 @@ package com.amplayer.navidrome.core.database.repository
 import com.amplayer.navidrome.core.database.CachedLyricsRecord
 import com.amplayer.navidrome.core.database.dao.LyricsCacheDao
 import com.amplayer.navidrome.core.database.dao.SongLyricsOffsetProjection
+import com.amplayer.navidrome.core.database.dao.SongLyricsUserOffsetDao
 import com.amplayer.navidrome.core.database.entity.SongLyricsCacheEntity
+import com.amplayer.navidrome.core.database.entity.SongLyricsUserOffsetEntity
 import com.amplayer.navidrome.core.model.LyricsSource
 import com.amplayer.navidrome.core.model.ServerId
 import kotlinx.coroutines.flow.Flow
@@ -12,6 +14,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -22,9 +25,10 @@ class RoomLyricsCacheRepositoryTest {
     private val serverB = ServerId("srv-b")
 
     @Test
-    fun `save, observe, updateUserOffsetMs with clamping, and delete work with server isolation`() = runTest {
-        val dao = InMemoryLyricsCacheDao()
-        val repository = RoomLyricsCacheRepository(dao)
+    fun `save, observe, updateUserOffsetMs with clamping, and cache delete preserve user offset`() = runTest {
+        val cacheDao = InMemoryLyricsCacheDao()
+        val offsetDao = InMemorySongLyricsUserOffsetDao()
+        val repository = RoomLyricsCacheRepository(cacheDao, offsetDao)
 
         assertNull(repository.getCachedLyrics(serverA, "song-1"))
         assertNull(repository.observeCachedLyrics(serverA, "song-1").first())
@@ -39,7 +43,7 @@ class RoomLyricsCacheRepositoryTest {
             offsetMs = -100L,
             userOffsetMs = 3_500L, // Should clamp to +2000ms
             isSynced = true,
-            formatVersion = 1,
+            formatVersion = CachedLyricsRecord.CURRENT_FORMAT_VERSION,
             payloadJson = """{"lines":[{"startTimeMs":12000,"text":"Hello"}]}""",
             cachedAtEpochMs = 1_700_000_000_000L,
         )
@@ -60,8 +64,18 @@ class RoomLyricsCacheRepositoryTest {
         repository.updateUserOffsetMs(serverA, "song-1", 400L)
         assertEquals(400L, repository.getCachedLyrics(serverA, "song-1")?.userOffsetMs)
 
+        // Clearing cached lyrics payload must retain userOffsetMs in song_lyrics_user_offsets.
         repository.deleteCachedLyrics(serverA, "song-1")
-        assertNull(repository.getCachedLyrics(serverA, "song-1"))
+        assertNull(cacheDao.getBySongId(serverA.value, "song-1"))
+        val afterClear = repository.getCachedLyrics(serverA, "song-1")
+        assertNotNull(afterClear)
+        assertEquals(400L, afterClear?.userOffsetMs)
+        assertEquals(0, afterClear?.formatVersion)
+        assertEquals("", afterClear?.payloadJson)
+
+        // Next re-fetch saving lyrics with default offset 0 still merges preserved +400ms.
+        repository.saveCachedLyrics(initial.copy(userOffsetMs = 0L))
+        assertEquals(400L, repository.observeCachedLyrics(serverA, "song-1").first()?.userOffsetMs)
     }
 
     @Test
@@ -85,8 +99,9 @@ class RoomLyricsCacheRepositoryTest {
 
     @Test
     fun `adjustUserOffsetMs accumulates deltas with clamping and overflow protection`() = runTest {
-        val dao = InMemoryLyricsCacheDao()
-        val repository = RoomLyricsCacheRepository(dao, clockMs = { 5_000L })
+        val cacheDao = InMemoryLyricsCacheDao()
+        val offsetDao = InMemorySongLyricsUserOffsetDao()
+        val repository = RoomLyricsCacheRepository(cacheDao, offsetDao, clockMs = { 5_000L })
 
         repository.saveCachedLyrics(
             CachedLyricsRecord(
@@ -116,37 +131,44 @@ class RoomLyricsCacheRepositoryTest {
     }
 
     @Test
-    fun `adjustUserOffsetMs and updateUserOffsetMs handle missing rows with placeholder semantics`() = runTest {
-        val dao = InMemoryLyricsCacheDao()
-        val repository = RoomLyricsCacheRepository(dao, clockMs = { 9_000L })
+    fun `adjustUserOffsetMs and updateUserOffsetMs persist to offset table without inserting placeholder cache rows`() = runTest {
+        val cacheDao = InMemoryLyricsCacheDao()
+        val offsetDao = InMemorySongLyricsUserOffsetDao()
+        val repository = RoomLyricsCacheRepository(cacheDao, offsetDao, clockMs = { 9_000L })
 
-        // Reset or zero delta on a missing row must not insert an empty placeholder row.
+        // Reset or zero delta on a missing row leaves both tables empty.
         repository.updateUserOffsetMs(serverA, "song-missing", 0L)
         assertNull(repository.getCachedLyrics(serverA, "song-missing"))
         assertEquals(0L, repository.adjustUserOffsetMs(serverA, "song-missing", 0L))
         assertNull(repository.getCachedLyrics(serverA, "song-missing"))
+        assertNull(cacheDao.getBySongId(serverA.value, "song-missing"))
 
-        // Non-zero adjustment on a missing row creates a formatVersion=0 placeholder.
+        // Non-zero adjustment writes to song_lyrics_user_offsets only, never inserting formatVersion=0 into song_lyrics_cache.
         assertEquals(100L, repository.adjustUserOffsetMs(serverA, "song-missing", 100L))
-        val placeholder = repository.getCachedLyrics(serverA, "song-missing")
-        assertEquals(100L, placeholder?.userOffsetMs)
-        assertEquals(0, placeholder?.formatVersion)
-        assertEquals("", placeholder?.payloadJson)
-        assertEquals(LyricsSource.LOCAL_CACHE, placeholder?.source)
-        assertEquals(9_000L, placeholder?.cachedAtEpochMs)
+        assertNull(cacheDao.getBySongId(serverA.value, "song-missing"))
+        assertEquals(100L, offsetDao.getBySongId(serverA.value, "song-missing")?.userOffsetMs)
+
+        val merged = repository.getCachedLyrics(serverA, "song-missing")
+        assertEquals(100L, merged?.userOffsetMs)
+        assertEquals(0, merged?.formatVersion)
+        assertEquals("", merged?.payloadJson)
+        assertEquals(LyricsSource.LOCAL_CACHE, merged?.source)
+        assertEquals(9_000L, merged?.cachedAtEpochMs)
         assertNull(repository.getCachedLyrics(serverB, "song-missing"))
 
-        // Subsequent adjustments and resets mutate the existing placeholder row cleanly.
+        // Resetting back to 0 deletes the offset row so uncached songs return null cleanly.
         assertEquals(200L, repository.adjustUserOffsetMs(serverA, "song-missing", 100L))
         repository.updateUserOffsetMs(serverA, "song-missing", 0L)
-        assertEquals(0L, repository.getCachedLyrics(serverA, "song-missing")?.userOffsetMs)
+        assertNull(offsetDao.getBySongId(serverA.value, "song-missing"))
+        assertNull(repository.getCachedLyrics(serverA, "song-missing"))
 
-        // Direct non-zero update on a missing row also creates a formatVersion=0 placeholder.
+        // Direct non-zero update on server B stays isolated and never inserts a cache placeholder.
         repository.updateUserOffsetMs(serverB, "song-missing", -300L)
-        val serverBPlaceholder = repository.getCachedLyrics(serverB, "song-missing")
-        assertEquals(-300L, serverBPlaceholder?.userOffsetMs)
-        assertEquals(0, serverBPlaceholder?.formatVersion)
-        assertEquals("", serverBPlaceholder?.payloadJson)
+        assertNull(cacheDao.getBySongId(serverB.value, "song-missing"))
+        val serverBMerged = repository.getCachedLyrics(serverB, "song-missing")
+        assertEquals(-300L, serverBMerged?.userOffsetMs)
+        assertEquals(0, serverBMerged?.formatVersion)
+        assertEquals("", serverBMerged?.payloadJson)
     }
 
     private class InMemoryLyricsCacheDao : LyricsCacheDao {
@@ -162,19 +184,41 @@ class RoomLyricsCacheRepositoryTest {
         override fun observeBySongId(serverId: String, songId: String): Flow<SongLyricsCacheEntity?> =
             store.map { it[serverId to songId] }
 
-        override fun observeNonZeroUserOffsets(serverId: String): Flow<List<SongLyricsOffsetProjection>> =
-            store.map { map ->
-                map.values
-                    .filter { it.serverId == serverId && it.userOffsetMs != 0L }
-                    .map { SongLyricsOffsetProjection(songId = it.songId, userOffsetMs = it.userOffsetMs) }
-            }
-
         override suspend fun updateUserOffsetMs(serverId: String, songId: String, userOffsetMs: Long): Int {
             val key = serverId to songId
             val current = store.value[key] ?: return 0
             store.value = store.value + (key to current.copy(userOffsetMs = userOffsetMs))
             return 1
         }
+
+        override suspend fun deleteBySongId(serverId: String, songId: String) {
+            store.value = store.value - (serverId to songId)
+        }
+
+        override suspend fun deleteByServer(serverId: String) {
+            store.value = store.value.filterKeys { it.first != serverId }
+        }
+    }
+
+    private class InMemorySongLyricsUserOffsetDao : SongLyricsUserOffsetDao {
+        private val store = MutableStateFlow<Map<Pair<String, String>, SongLyricsUserOffsetEntity>>(emptyMap())
+
+        override suspend fun upsert(entry: SongLyricsUserOffsetEntity) {
+            store.value = store.value + ((entry.serverId to entry.songId) to entry)
+        }
+
+        override suspend fun getBySongId(serverId: String, songId: String): SongLyricsUserOffsetEntity? =
+            store.value[serverId to songId]
+
+        override fun observeBySongId(serverId: String, songId: String): Flow<SongLyricsUserOffsetEntity?> =
+            store.map { it[serverId to songId] }
+
+        override fun observeNonZeroUserOffsets(serverId: String): Flow<List<SongLyricsOffsetProjection>> =
+            store.map { map ->
+                map.values
+                    .filter { it.serverId == serverId && it.userOffsetMs != 0L }
+                    .map { SongLyricsOffsetProjection(songId = it.songId, userOffsetMs = it.userOffsetMs) }
+            }
 
         override suspend fun deleteBySongId(serverId: String, songId: String) {
             store.value = store.value - (serverId to songId)

@@ -23,6 +23,51 @@ class SettingsValueControlsTest {
         assertEquals("1 B", cacheUsageLabel(1))
         assertEquals("1.0 KB", cacheUsageLabel(1024))
         assertEquals("1.5 MB", cacheUsageLabel(1_572_864))
+        assertEquals("1.50 GB", cacheUsageLabel(1_610_612_736L))
+    }
+
+    @Test
+    fun otherCachePresetsAndStatusFormattingMatchExactCompletionSemantics() {
+        assertEquals(listOf(128, 256, 512, 1024, 2048), otherCachePresets)
+        assertEquals(
+            "清理中…",
+            formatCacheQuotaStatusText(
+                usedBytes = 42_000_000L,
+                isClearing = true,
+                lastFreedBytes = null,
+                usageSummarySuffix = "含封面、目录、歌词与探测",
+            ),
+        )
+        assertEquals(
+            "已用 10.0 MB · 含封面、目录、歌词与探测",
+            formatCacheQuotaStatusText(
+                usedBytes = 10L * 1024L * 1024L,
+                isClearing = false,
+                lastFreedBytes = null,
+                usageSummarySuffix = "含封面、目录、歌词与探测",
+            ),
+        )
+        assertEquals(
+            "已释放 38.0 MB",
+            formatCacheQuotaStatusText(
+                usedBytes = 0L,
+                isClearing = false,
+                lastFreedBytes = 38L * 1024L * 1024L,
+                usageSummarySuffix = "含封面、目录、歌词与探测",
+            ),
+        )
+        assertEquals(
+            "已释放 30.0 MB · 剩余 2.0 MB",
+            formatCacheQuotaStatusText(
+                usedBytes = 2L * 1024L * 1024L,
+                isClearing = false,
+                lastFreedBytes = 30L * 1024L * 1024L,
+            ),
+        )
+        assertEquals(
+            "永久离线下载（已用 42.0 MB）、本地曲库、设备歌单与歌词手调偏移不受清理影响",
+            formatProtectedStorageNote(42L * 1024L * 1024L),
+        )
     }
 
     @Test

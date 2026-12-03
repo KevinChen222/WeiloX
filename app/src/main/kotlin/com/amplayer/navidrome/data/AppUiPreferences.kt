@@ -10,6 +10,9 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.amplayer.navidrome.core.designsystem.cover.AmImageLoaderFactory
+import com.amplayer.navidrome.core.model.CacheRefreshPreset
+import com.amplayer.navidrome.core.model.CacheRuntimePolicy
+import com.amplayer.navidrome.core.model.OtherCacheQuotaAllocation
 import com.amplayer.navidrome.core.model.ServerId
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.io.IOException
@@ -51,11 +54,16 @@ data class AppUiPrefsSnapshot(
     val recentSearches: ImmutableList<String> = persistentListOf(),
     val customFontPath: String? = null,
     val customFontName: String? = null,
-    val imageCacheLimitMb: Int = DEFAULT_IMAGE_CACHE_LIMIT_MB,
+    val otherCacheLimitMb: Int = DEFAULT_OTHER_CACHE_LIMIT_MB,
+    val cacheRefreshPreset: CacheRefreshPreset = CacheRefreshPreset.STANDARD,
     val customAvatarPath: String? = null,
     val customPlaylistCovers: ImmutableMap<String, String> = persistentMapOf(),
     val customArtistImages: ImmutableMap<String, String> = persistentMapOf(),
 ) {
+    /** Backward-compatible alias pointing to [otherCacheLimitMb]. */
+    val imageCacheLimitMb: Int
+        get() = otherCacheLimitMb
+
     val customArtworkState: CustomArtworkState
         get() = CustomArtworkState(
             playlistCovers = customPlaylistCovers,
@@ -69,12 +77,18 @@ data class AppUiPrefsSnapshot(
     companion object {
         const val DEFAULT_THEME_MODE_NAME = "SYSTEM"
         const val DEFAULT_GLASS_TIER_NAME = "ULTRA_LIQUID_GLASS"
-        const val DEFAULT_IMAGE_CACHE_LIMIT_MB = AmImageLoaderFactory.DEFAULT_DISK_CACHE_QUOTA_MB
-        const val MIN_IMAGE_CACHE_LIMIT_MB = AmImageLoaderFactory.MIN_DISK_CACHE_QUOTA_MB
-        const val MAX_IMAGE_CACHE_LIMIT_MB = AmImageLoaderFactory.MAX_DISK_CACHE_QUOTA_MB
+        const val DEFAULT_OTHER_CACHE_LIMIT_MB = OtherCacheQuotaAllocation.DEFAULT_LIMIT_MB
+        const val MIN_OTHER_CACHE_LIMIT_MB = OtherCacheQuotaAllocation.MIN_LIMIT_MB
+        const val MAX_OTHER_CACHE_LIMIT_MB = OtherCacheQuotaAllocation.MAX_LIMIT_MB
+        const val DEFAULT_IMAGE_CACHE_LIMIT_MB = DEFAULT_OTHER_CACHE_LIMIT_MB
+        const val MIN_IMAGE_CACHE_LIMIT_MB = MIN_OTHER_CACHE_LIMIT_MB
+        const val MAX_IMAGE_CACHE_LIMIT_MB = MAX_OTHER_CACHE_LIMIT_MB
+
+        fun clampOtherCacheLimitMb(limitMb: Int): Int =
+            OtherCacheQuotaAllocation.clampLimitMb(limitMb)
 
         fun clampImageCacheLimitMb(limitMb: Int): Int =
-            AmImageLoaderFactory.clampQuotaMb(limitMb)
+            clampOtherCacheLimitMb(limitMb)
     }
 }
 
@@ -110,11 +124,18 @@ class AppUiPreferencesRepository internal constructor(
                 .toImmutableList()
             val customFontPath = prefs[KEY_CUSTOM_FONT_PATH]?.takeIf { it.isNotBlank() }
             val customFontName = prefs[KEY_CUSTOM_FONT_NAME]?.takeIf { it.isNotBlank() }
-            val imageCacheLimitMb = AppUiPrefsSnapshot.clampImageCacheLimitMb(
-                prefs[KEY_IMAGE_CACHE_LIMIT_MB]
+            val otherCacheLimitMb = AppUiPrefsSnapshot.clampOtherCacheLimitMb(
+                prefs[KEY_OTHER_CACHE_LIMIT_MB]
+                    ?: prefs[KEY_IMAGE_CACHE_LIMIT_MB]
                     ?: context?.let { AmImageLoaderFactory.readPersistedQuotaMb(it) }
-                    ?: AppUiPrefsSnapshot.DEFAULT_IMAGE_CACHE_LIMIT_MB,
+                    ?: AppUiPrefsSnapshot.DEFAULT_OTHER_CACHE_LIMIT_MB,
             )
+            val cacheRefreshPreset = CacheRefreshPreset.fromNameOrDefault(
+                prefs[KEY_CACHE_REFRESH_PRESET]
+                    ?: context?.let(::readPersistedCacheRefreshPresetName),
+            )
+            CacheRuntimePolicy.otherCacheLimitMb = otherCacheLimitMb
+            CacheRuntimePolicy.refreshPreset = cacheRefreshPreset
 
             AppUiPrefsSnapshot(
                 themeModeName = themeName,
@@ -123,10 +144,11 @@ class AppUiPreferencesRepository internal constructor(
                 recentSearches = searches,
                 customFontPath = customFontPath,
                 customFontName = customFontName,
+                otherCacheLimitMb = otherCacheLimitMb,
+                cacheRefreshPreset = cacheRefreshPreset,
                 customAvatarPath = prefs[KEY_CUSTOM_AVATAR_PATH]?.takeIf { it.isNotBlank() },
                 customPlaylistCovers = CustomArtworkMapCodec.decode(prefs[KEY_CUSTOM_PLAYLIST_COVERS]),
                 customArtistImages = CustomArtworkMapCodec.decode(prefs[KEY_CUSTOM_ARTIST_IMAGES]),
-                imageCacheLimitMb = imageCacheLimitMb,
             )
         }
 
@@ -225,15 +247,30 @@ class AppUiPreferencesRepository internal constructor(
         }
     }
 
-    suspend fun setImageCacheLimitMb(limitMb: Int) {
-        val clamped = AppUiPrefsSnapshot.clampImageCacheLimitMb(limitMb)
+    suspend fun setOtherCacheLimitMb(limitMb: Int) {
+        val clamped = AppUiPrefsSnapshot.clampOtherCacheLimitMb(limitMb)
+        CacheRuntimePolicy.otherCacheLimitMb = clamped
         dataStore.edit { prefs ->
+            prefs[KEY_OTHER_CACHE_LIMIT_MB] = clamped
             prefs[KEY_IMAGE_CACHE_LIMIT_MB] = clamped
         }
         val appContext = context ?: return
         withContext(Dispatchers.IO) {
             AmImageLoaderFactory.persistQuotaMb(appContext, clamped)
             AmImageLoaderFactory.trimDiskCacheToQuota(appContext, clamped)
+        }
+    }
+
+    suspend fun setImageCacheLimitMb(limitMb: Int) = setOtherCacheLimitMb(limitMb)
+
+    suspend fun setCacheRefreshPreset(preset: CacheRefreshPreset) {
+        CacheRuntimePolicy.refreshPreset = preset
+        dataStore.edit { prefs ->
+            prefs[KEY_CACHE_REFRESH_PRESET] = preset.name
+        }
+        val appContext = context ?: return
+        withContext(Dispatchers.IO) {
+            persistCacheRefreshPreset(appContext, preset)
         }
     }
 
@@ -269,18 +306,39 @@ class AppUiPreferencesRepository internal constructor(
         }
     }
 
-    private companion object {
-        val KEY_THEME_MODE = stringPreferencesKey("theme_mode")
-        val KEY_GLASS_TIER = stringPreferencesKey("glass_tier")
-        val KEY_HIDDEN_LIBRARY_CATEGORIES = stringSetPreferencesKey("hidden_library_categories")
-        val KEY_RECENT_SEARCHES = stringPreferencesKey("recent_searches")
-        val KEY_CUSTOM_FONT_PATH = stringPreferencesKey("custom_font_path")
-        val KEY_CUSTOM_AVATAR_PATH = stringPreferencesKey("custom_avatar_path")
-        val KEY_CUSTOM_PLAYLIST_COVERS = stringPreferencesKey("custom_playlist_covers_json")
-        val KEY_CUSTOM_ARTIST_IMAGES = stringPreferencesKey("custom_artist_images_json")
-        val KEY_CUSTOM_FONT_NAME = stringPreferencesKey("custom_font_name")
-        val KEY_IMAGE_CACHE_LIMIT_MB = intPreferencesKey("image_cache_limit_mb")
-        const val SEARCH_SEPARATOR = "\u001F"
-        const val MAX_RECENT_SEARCHES = 10
+    companion object {
+        private val KEY_THEME_MODE = stringPreferencesKey("theme_mode")
+        private val KEY_GLASS_TIER = stringPreferencesKey("glass_tier")
+        private val KEY_HIDDEN_LIBRARY_CATEGORIES = stringSetPreferencesKey("hidden_library_categories")
+        private val KEY_RECENT_SEARCHES = stringPreferencesKey("recent_searches")
+        private val KEY_CUSTOM_FONT_PATH = stringPreferencesKey("custom_font_path")
+        private val KEY_CUSTOM_AVATAR_PATH = stringPreferencesKey("custom_avatar_path")
+        private val KEY_CUSTOM_PLAYLIST_COVERS = stringPreferencesKey("custom_playlist_covers_json")
+        private val KEY_CUSTOM_ARTIST_IMAGES = stringPreferencesKey("custom_artist_images_json")
+        private val KEY_CUSTOM_FONT_NAME = stringPreferencesKey("custom_font_name")
+        internal val KEY_IMAGE_CACHE_LIMIT_MB = intPreferencesKey("image_cache_limit_mb")
+        internal val KEY_OTHER_CACHE_LIMIT_MB = intPreferencesKey("other_cache_limit_mb")
+        internal val KEY_CACHE_REFRESH_PRESET = stringPreferencesKey("cache_refresh_preset")
+        internal const val SHARED_PREFS_KEY_CACHE_REFRESH_PRESET = "cache_refresh_preset"
+        private const val SEARCH_SEPARATOR = "\u001F"
+        private const val MAX_RECENT_SEARCHES = 10
+
+        fun syncRuntimePolicyFromSharedPrefs(context: Context) {
+            CacheRuntimePolicy.otherCacheLimitMb = AmImageLoaderFactory.readPersistedQuotaMb(context)
+            CacheRuntimePolicy.refreshPreset = CacheRefreshPreset.fromNameOrDefault(
+                readPersistedCacheRefreshPresetName(context),
+            )
+        }
+
+        internal fun readPersistedCacheRefreshPresetName(context: Context): String? =
+            context.getSharedPreferences(AmImageLoaderFactory.IMAGE_CACHE_PREFS_NAME, Context.MODE_PRIVATE)
+                .getString(SHARED_PREFS_KEY_CACHE_REFRESH_PRESET, null)
+
+        internal fun persistCacheRefreshPreset(context: Context, preset: CacheRefreshPreset) {
+            context.getSharedPreferences(AmImageLoaderFactory.IMAGE_CACHE_PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putString(SHARED_PREFS_KEY_CACHE_REFRESH_PRESET, preset.name)
+                .apply()
+        }
     }
 }

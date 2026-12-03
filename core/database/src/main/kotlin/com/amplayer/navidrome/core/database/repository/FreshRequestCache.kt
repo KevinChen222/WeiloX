@@ -7,10 +7,20 @@ import kotlinx.coroutines.ensureActive
 
 /** Bounded success cache. A cancelled owner keeps its slot until it has unwound. */
 internal class FreshRequestCache<K, V>(
-    private val ttlMs: Long,
+    private val ttlMsProvider: () -> Long,
     private val maxEntries: Int = 64,
     private val clockMs: () -> Long = { System.nanoTime() / 1_000_000L },
 ) {
+    constructor(
+        ttlMs: Long,
+        maxEntries: Int = 64,
+        clockMs: () -> Long = { System.nanoTime() / 1_000_000L },
+    ) : this(
+        ttlMsProvider = { ttlMs },
+        maxEntries = maxEntries,
+        clockMs = clockMs,
+    )
+
     private data class Cached<V>(val value: V, val atMs: Long)
     private class Flight<V> {
         val result = CompletableDeferred<Result<V>?>()
@@ -22,7 +32,9 @@ internal class FreshRequestCache<K, V>(
     private val flights = mutableMapOf<K, Flight<V>>()
 
     fun peek(key: K): V? = synchronized(lock) {
-        successes[key]?.takeIf { clockMs() - it.atMs in 0 until ttlMs }?.value
+        val ttl = ttlMsProvider()
+        if (ttl <= 0L) return@synchronized null
+        successes[key]?.takeIf { clockMs() - it.atMs in 0 until ttl }?.value
     }
 
     suspend fun load(key: K, force: Boolean = false, request: suspend () -> V): V =
@@ -33,9 +45,10 @@ internal class FreshRequestCache<K, V>(
             currentCoroutineContext().ensureActive()
             val (flight, owner) = synchronized(lock) {
                 flights[key]?.let { return@synchronized it to false }
-                if (!force) {
+                val ttl = ttlMsProvider()
+                if (!force && ttl > 0L) {
                     successes[key]?.let { cached ->
-                        if (clockMs() - cached.atMs in 0 until ttlMs) return cached.value
+                        if (clockMs() - cached.atMs in 0 until ttl) return cached.value
                     }
                 }
                 Flight<V>().also { flights[key] = it } to true
@@ -60,8 +73,10 @@ internal class FreshRequestCache<K, V>(
             } finally {
                 synchronized(lock) {
                     result?.takeIf { it.isSuccess && !flight.invalidated }?.let {
-                        successes[key] = Cached(it.getOrThrow(), clockMs())
-                        if (successes.size > maxEntries) successes.remove(successes.keys.first())
+                        if (ttlMsProvider() > 0L) {
+                            successes[key] = Cached(it.getOrThrow(), clockMs())
+                            if (successes.size > maxEntries) successes.remove(successes.keys.first())
+                        }
                     }
                     flights.remove(key)
                     flight.result.complete(if (flight.invalidated) null else result)
@@ -81,5 +96,10 @@ internal class FreshRequestCache<K, V>(
     fun invalidate(matches: (K) -> Boolean) = synchronized(lock) {
         successes.keys.removeAll(matches)
         flights.forEach { (key, flight) -> if (matches(key)) flight.invalidated = true }
+    }
+
+    fun invalidateAll() = synchronized(lock) {
+        successes.clear()
+        flights.values.forEach { it.invalidated = true }
     }
 }

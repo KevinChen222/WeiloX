@@ -7,6 +7,7 @@ import coil3.PlatformContext
 import coil3.SingletonImageLoader
 import com.amplayer.navidrome.core.designsystem.cover.AmImageLoaderFactory
 import com.amplayer.navidrome.core.playback.sync.OfflineSyncScheduler
+import com.amplayer.navidrome.data.AppUiPreferencesRepository
 import com.amplayer.navidrome.debug.DebugEventRecorder
 import com.amplayer.navidrome.ui.settings.LauncherIconSwitcher
 import dagger.hilt.android.HiltAndroidApp
@@ -23,6 +24,7 @@ class AmPlayerApp : Application(), SingletonImageLoader.Factory {
 
     override fun onCreate() {
         super.onCreate()
+        AppUiPreferencesRepository.syncRuntimePolicyFromSharedPrefs(this)
         DebugEventRecorder.install(this)
         LauncherIconSwitcher.reconcileAliasesIfNeeded(this)
         offlineSyncScheduler.startRecovery()

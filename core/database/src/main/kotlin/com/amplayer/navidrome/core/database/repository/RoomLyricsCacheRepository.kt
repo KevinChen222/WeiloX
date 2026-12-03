@@ -3,44 +3,77 @@ package com.amplayer.navidrome.core.database.repository
 import com.amplayer.navidrome.core.database.CachedLyricsRecord
 import com.amplayer.navidrome.core.database.LyricsCacheRepository
 import com.amplayer.navidrome.core.database.dao.LyricsCacheDao
+import com.amplayer.navidrome.core.database.dao.SongLyricsUserOffsetDao
 import com.amplayer.navidrome.core.database.entity.SongLyricsCacheEntity
+import com.amplayer.navidrome.core.database.entity.SongLyricsUserOffsetEntity
 import com.amplayer.navidrome.core.model.LyricsSource
 import com.amplayer.navidrome.core.model.ServerId
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.combine
 import javax.inject.Inject
 import javax.inject.Singleton
 
 @Singleton
 class RoomLyricsCacheRepository internal constructor(
     private val lyricsCacheDao: LyricsCacheDao,
+    private val userOffsetDao: SongLyricsUserOffsetDao,
     private val clockMs: () -> Long = System::currentTimeMillis,
 ) : LyricsCacheRepository {
 
     @Inject
     constructor(
         lyricsCacheDao: LyricsCacheDao,
+        userOffsetDao: SongLyricsUserOffsetDao,
     ) : this(
         lyricsCacheDao = lyricsCacheDao,
+        userOffsetDao = userOffsetDao,
         clockMs = System::currentTimeMillis,
     )
 
     override fun observeCachedLyrics(
         serverId: ServerId,
         songId: String,
-    ): Flow<CachedLyricsRecord?> = lyricsCacheDao
-        .observeBySongId(serverId = serverId.value, songId = songId)
-        .map { entity -> entity?.toCachedLyricsRecord() }
+    ): Flow<CachedLyricsRecord?> = combine(
+        lyricsCacheDao.observeBySongId(serverId = serverId.value, songId = songId),
+        userOffsetDao.observeBySongId(serverId = serverId.value, songId = songId),
+    ) { cacheEntity, offsetEntity ->
+        mergeLyricsAndOffset(
+            serverId = serverId,
+            songId = songId,
+            cacheEntity = cacheEntity,
+            offsetEntity = offsetEntity,
+        )
+    }
 
     override suspend fun getCachedLyrics(
         serverId: ServerId,
         songId: String,
-    ): CachedLyricsRecord? = lyricsCacheDao
-        .getBySongId(serverId = serverId.value, songId = songId)
-        ?.toCachedLyricsRecord()
+    ): CachedLyricsRecord? = mergeLyricsAndOffset(
+        serverId = serverId,
+        songId = songId,
+        cacheEntity = lyricsCacheDao.getBySongId(serverId = serverId.value, songId = songId),
+        offsetEntity = userOffsetDao.getBySongId(serverId = serverId.value, songId = songId),
+    )
 
     override suspend fun saveCachedLyrics(record: CachedLyricsRecord) {
-        lyricsCacheDao.upsert(record.toEntity())
+        val clampedInputOffset = CachedLyricsRecord.clampUserOffsetMs(record.userOffsetMs)
+        val existingOffset = userOffsetDao.getBySongId(
+            serverId = record.serverId.value,
+            songId = record.songId,
+        )
+        if (existingOffset == null && clampedInputOffset != 0L) {
+            userOffsetDao.upsert(
+                SongLyricsUserOffsetEntity(
+                    serverId = record.serverId.value,
+                    songId = record.songId,
+                    userOffsetMs = clampedInputOffset,
+                    updatedAtEpochMs = clockMs(),
+                ),
+            )
+        }
+        val effectiveOffset = existingOffset?.let { CachedLyricsRecord.clampUserOffsetMs(it.userOffsetMs) }
+            ?: clampedInputOffset
+        lyricsCacheDao.upsert(record.copy(userOffsetMs = effectiveOffset).toEntity())
     }
 
     override suspend fun updateUserOffsetMs(
@@ -48,11 +81,17 @@ class RoomLyricsCacheRepository internal constructor(
         songId: String,
         userOffsetMs: Long,
     ) {
-        lyricsCacheDao.setUserOffsetMs(
+        val clamped = userOffsetDao.setUserOffsetMs(
             serverId = serverId.value,
             songId = songId,
             userOffsetMs = userOffsetMs,
             nowEpochMs = clockMs(),
+        )
+        // Mirror onto an existing cache row when present without ever inserting a placeholder row.
+        lyricsCacheDao.updateUserOffsetMs(
+            serverId = serverId.value,
+            songId = songId,
+            userOffsetMs = clamped,
         )
     }
 
@@ -60,19 +99,52 @@ class RoomLyricsCacheRepository internal constructor(
         serverId: ServerId,
         songId: String,
         deltaMs: Long,
-    ): Long = lyricsCacheDao.adjustUserOffsetMs(
-        serverId = serverId.value,
-        songId = songId,
-        deltaMs = deltaMs,
-        nowEpochMs = clockMs(),
-    )
+    ): Long {
+        val clamped = userOffsetDao.adjustUserOffsetMs(
+            serverId = serverId.value,
+            songId = songId,
+            deltaMs = deltaMs,
+            nowEpochMs = clockMs(),
+        )
+        lyricsCacheDao.updateUserOffsetMs(
+            serverId = serverId.value,
+            songId = songId,
+            userOffsetMs = clamped,
+        )
+        return clamped
+    }
 
     override suspend fun deleteCachedLyrics(
         serverId: ServerId,
         songId: String,
     ) {
+        // Only removes volatile cached lyrics payload; user offsets survive in song_lyrics_user_offsets.
         lyricsCacheDao.deleteBySongId(serverId = serverId.value, songId = songId)
     }
+}
+
+internal fun mergeLyricsAndOffset(
+    serverId: ServerId,
+    songId: String,
+    cacheEntity: SongLyricsCacheEntity?,
+    offsetEntity: SongLyricsUserOffsetEntity?,
+): CachedLyricsRecord? {
+    val effectiveOffset = CachedLyricsRecord.clampUserOffsetMs(offsetEntity?.userOffsetMs ?: 0L)
+    if (cacheEntity != null) {
+        return cacheEntity.toCachedLyricsRecord().copy(userOffsetMs = effectiveOffset)
+    }
+    if (offsetEntity != null && effectiveOffset != 0L) {
+        return CachedLyricsRecord(
+            serverId = serverId,
+            songId = songId,
+            source = LyricsSource.LOCAL_CACHE,
+            userOffsetMs = effectiveOffset,
+            formatVersion = 0,
+            payloadJson = "",
+            cachedAtEpochMs = offsetEntity.updatedAtEpochMs,
+        )
+    }
+    return null
 }
 
 internal fun SongLyricsCacheEntity.toCachedLyricsRecord(): CachedLyricsRecord = CachedLyricsRecord(

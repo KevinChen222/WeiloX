@@ -650,7 +650,10 @@ private fun SettingsModalHost(
     val lyricsPreferences by lyricsViewModel.preferences.collectAsStateWithLifecycle()
     val storageStats by downloadsViewModel.storageStats.collectAsStateWithLifecycle()
 
-    LaunchedEffect(downloadsViewModel) { downloadsViewModel.refreshStorageStats() }
+    LaunchedEffect(downloadsViewModel) {
+        downloadsViewModel.clearStorageFeedback()
+        downloadsViewModel.refreshStorageStats()
+    }
     SettingsCenterScreen(
         onRefreshStorageStats = downloadsViewModel::refreshStorageStats,
         activeServer = activeServer,
@@ -662,8 +665,12 @@ private fun SettingsModalHost(
         playbackSettings = playbackSettings,
         lyricsPreferences = lyricsPreferences,
         storageStats = storageStats,
-        imageCacheLimitMb = uiPrefs.imageCacheLimitMb,
-        onBack = { navState.closeModal() },
+        otherCacheLimitMb = uiPrefs.otherCacheLimitMb,
+        cacheRefreshPreset = uiPrefs.cacheRefreshPreset,
+        onBack = {
+            navState.closeModal()
+            libraryBrowseViewModel.ensureListenNowLoaded()
+        },
         onSelectThemeMode = uiSettingsViewModel::setThemeMode,
         onSelectGlassTier = uiSettingsViewModel::setGlassTier,
         onUpdateWifiProfile = uiSettingsViewModel::updateWifiProfile,
@@ -679,8 +686,9 @@ private fun SettingsModalHost(
         onSetStatusBarLyricsEnabled = downloadsViewModel::setStatusBarLyricsEnabled,
         onUpdateStreamCacheQuotaMb = downloadsViewModel::updateStreamCacheQuotaMb,
         onClearStreamCache = downloadsViewModel::clearStreamCache,
-        onUpdateImageCacheQuotaMb = downloadsViewModel::updateImageCacheQuotaMb,
-        onClearImageCache = downloadsViewModel::clearImageCache,
+        onUpdateOtherCacheQuotaMb = downloadsViewModel::updateOtherCacheQuotaMb,
+        onClearOtherCache = downloadsViewModel::clearOtherCache,
+        onSelectCacheRefreshPreset = uiSettingsViewModel::setCacheRefreshPreset,
         onOpenDownloads = {
             navState.openDownloadsFrom(
                 returnTarget = AppShellModalOverlay.SETTINGS,

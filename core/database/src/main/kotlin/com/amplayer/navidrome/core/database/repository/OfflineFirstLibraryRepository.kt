@@ -9,9 +9,10 @@ import androidx.room.withTransaction
 import com.amplayer.navidrome.core.database.AmPlayerDatabase
 import com.amplayer.navidrome.core.database.LibraryDirectorySection
 import com.amplayer.navidrome.core.database.LibraryRepository
+import com.amplayer.navidrome.core.database.OtherCacheRepository
 import com.amplayer.navidrome.core.database.PlaylistAddResult
-import com.amplayer.navidrome.core.database.SearchUiResult
 import com.amplayer.navidrome.core.database.SCANNED_PLAYLIST_PREFIX
+import com.amplayer.navidrome.core.database.SearchUiResult
 import com.amplayer.navidrome.core.database.entity.AlbumListEntryEntity
 import com.amplayer.navidrome.core.database.entity.PlaylistSongCrossRef
 import com.amplayer.navidrome.core.database.isDevicePlaylistId
@@ -20,10 +21,13 @@ import com.amplayer.navidrome.core.database.mapper.toDomain
 import com.amplayer.navidrome.core.database.mapper.toEntity
 import com.amplayer.navidrome.core.database.paging.AlbumReleaseYearRemoteMediator
 import com.amplayer.navidrome.core.database.paging.AlbumRemoteMediator
+import com.amplayer.navidrome.core.database.paging.cacheResourceKind
 import com.amplayer.navidrome.core.database.search.FtsQuerySanitizer
 import com.amplayer.navidrome.core.database.search.SearchCoordinator
 import com.amplayer.navidrome.core.model.Album
 import com.amplayer.navidrome.core.model.Artist
+import com.amplayer.navidrome.core.model.CacheCompleteness
+import com.amplayer.navidrome.core.model.CacheResourceKind
 import com.amplayer.navidrome.core.model.Genre
 import com.amplayer.navidrome.core.model.MusicFolder
 import com.amplayer.navidrome.core.model.Playlist
@@ -49,19 +53,29 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import java.util.concurrent.ConcurrentHashMap
-import kotlin.random.Random
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlin.random.Random
 
 @Singleton
 class OfflineFirstLibraryRepository internal constructor(
     private val database: AmPlayerDatabase,
     private val apiClient: SubsonicApiClient,
     private val servers: Flow<ImmutableList<ServerConfig>>,
+    private val otherCacheRepository: OtherCacheRepository = RoomOtherCacheRepository(database),
 ) : LibraryRepository {
     @Inject
-    constructor(database: AmPlayerDatabase, apiClient: SubsonicApiClient, serverRepository: ServerRepository) :
-        this(database, apiClient, serverRepository.servers)
+    constructor(
+        database: AmPlayerDatabase,
+        apiClient: SubsonicApiClient,
+        serverRepository: ServerRepository,
+        otherCacheRepository: OtherCacheRepository,
+    ) : this(
+        database = database,
+        apiClient = apiClient,
+        servers = serverRepository.servers,
+        otherCacheRepository = otherCacheRepository,
+    )
 
     private val albumDao = database.albumDao()
     private val songDao = database.songDao()
@@ -75,15 +89,23 @@ class OfflineFirstLibraryRepository internal constructor(
     private val playbackPersistenceDao = database.playbackPersistenceDao()
     private val offlineDownloadDao = database.offlineDownloadDao()
     private val syncMutationDao = database.syncMutationDao()
+    private val ledgerDao = database.cacheFreshnessLedgerDao()
+    private val userOffsetDao = database.songLyricsUserOffsetDao()
+    private val remoteTrackProbeDao = database.remoteTrackProbeDao()
 
     private data class BrowseScope(val serverId: ServerId, val musicFolderId: String?)
     private data class DirectoryKey(val scope: BrowseScope, val section: LibraryDirectorySection)
+    private data class HomeListKey(val serverId: ServerId, val type: AlbumListType, val musicFolderId: String?)
     private class StarReconciliationDeferred : Exception()
 
-    private val directoryRefreshes = FreshRequestCache<DirectoryKey, Unit>(ttlMs = 5 * 60_000L)
-    private val starredRefreshes = FreshRequestCache<BrowseScope, Unit>(ttlMs = 5 * 60_000L)
+    // Pure in-flight coalescers; authoritative TTL persistence lives in OtherCacheRepository.
+    private val directoryRefreshes = FreshRequestCache<DirectoryKey, Unit>(ttlMs = 0L)
+    private val starredRefreshes = FreshRequestCache<BrowseScope, Unit>(ttlMs = 0L)
+    private val homeListRefreshes = FreshRequestCache<HomeListKey, Unit>(ttlMs = 0L)
     private val newestMediators = ConcurrentHashMap<BrowseScope, AlbumRemoteMediator>()
-    private val searchCoordinator = SearchCoordinator()
+    private val searchCoordinator = SearchCoordinator(
+        generationProvider = otherCacheRepository::currentGeneration,
+    )
     private val playlistStore = RoomPlaylistStore(database)
     private val playlistAuthorization = PlaylistAuthorization(servers, apiClient::getPlaylistUsername)
     private val onlinePlaylistSync = OnlinePlaylistSync(
@@ -91,33 +113,213 @@ class OfflineFirstLibraryRepository internal constructor(
         loadPlaylist = apiClient::getPlaylist,
         createPlaylist = apiClient::createPlaylist,
         appendMissingSongs = apiClient::appendMissingPlaylistSongs,
-        replaceList = playlistStore::replaceRemoteList,
-        replaceDetail = playlistStore::replaceRemoteDetail,
+        replaceList = { serverId, playlists ->
+            commitRemotePlaylistList(serverId, playlists, expectedGeneration = null)
+        },
+        replaceDetail = { detail ->
+            commitRemotePlaylistDetail(detail, expectedGeneration = null)
+        },
+        currentGeneration = otherCacheRepository::currentGeneration,
+        commitListWithGeneration = { serverId, playlists, startGen ->
+            commitRemotePlaylistList(serverId, playlists, expectedGeneration = startGen)
+        },
+        commitDetailWithGeneration = { detail, startGen ->
+            commitRemotePlaylistDetail(detail, expectedGeneration = startGen)
+        },
     )
 
-    @OptIn(ExperimentalPagingApi::class)
-    private fun newestMediator(scope: BrowseScope): AlbumRemoteMediator = newestMediators.computeIfAbsent(scope) {
-        AlbumRemoteMediator(scope.serverId, AlbumListType.NEWEST, null, scope.musicFolderId, database, apiClient)
+    private suspend fun commitRemotePlaylistList(
+        serverId: ServerId,
+        playlists: List<Playlist>,
+        expectedGeneration: Long?,
+    ) {
+        database.withTransaction {
+            if (expectedGeneration != null && otherCacheRepository.currentGeneration() != expectedGeneration) {
+                return@withTransaction
+            }
+            playlistDao.replaceRemotePlaylistList(serverId, playlists)
+            otherCacheRepository.markValidated(
+                serverId = serverId,
+                kind = CacheResourceKind.FAVORITES_AND_PLAYLISTS,
+                resourceId = DIRECTORY_PLAYLISTS_RESOURCE_ID,
+                completeness = if (playlists.isEmpty()) CacheCompleteness.EMPTY_CONFIRMED else CacheCompleteness.FULL,
+                expectedGeneration = expectedGeneration,
+            )
+        }
+    }
+
+    private suspend fun commitRemotePlaylistDetail(
+        detail: PlaylistWithSongs,
+        expectedGeneration: Long?,
+    ) {
+        database.withTransaction {
+            if (expectedGeneration != null && otherCacheRepository.currentGeneration() != expectedGeneration) {
+                return@withTransaction
+            }
+            playlistStore.replaceRemoteDetailInTx(detail)
+            otherCacheRepository.markValidated(
+                serverId = detail.playlist.serverId,
+                kind = CacheResourceKind.FAVORITES_AND_PLAYLISTS,
+                resourceId = detail.playlist.id,
+                completeness = if (detail.songs.isEmpty()) CacheCompleteness.EMPTY_CONFIRMED else CacheCompleteness.FULL,
+                expectedGeneration = expectedGeneration,
+            )
+        }
     }
 
     @OptIn(ExperimentalPagingApi::class)
+    private fun newestMediator(scope: BrowseScope): AlbumRemoteMediator = newestMediators.computeIfAbsent(scope) {
+        AlbumRemoteMediator(
+            serverId = scope.serverId,
+            listType = AlbumListType.NEWEST,
+            genre = null,
+            musicFolderId = scope.musicFolderId,
+            database = database,
+            apiClient = apiClient,
+            currentGeneration = otherCacheRepository::currentGeneration,
+            onRefreshCommitted = { startGen, isEmpty ->
+                otherCacheRepository.markValidated(
+                    serverId = scope.serverId,
+                    kind = CacheResourceKind.HOME_DYNAMIC_FEED,
+                    resourceId = homeListResourceId(AlbumListType.NEWEST),
+                    folderScope = scope.musicFolderId.orEmpty(),
+                    completeness = if (isEmpty) CacheCompleteness.EMPTY_CONFIRMED else CacheCompleteness.FULL,
+                    expectedGeneration = startGen,
+                )
+            },
+        )
+    }
+
     override suspend fun loadNewestAlbumsForHome(
         serverId: ServerId,
         musicFolderId: String?,
         limit: Int,
-    ): Result<ImmutableList<Album>> = runSuspendCatching {
-        val folder = if (serverId.isLocalFolderId) null else musicFolderId
-        val refreshed = runSuspendCatching {
-            if (!serverId.isLocalFolderId) newestMediator(BrowseScope(serverId, folder)).refreshFirstPageIfStale()
-        }
-        val cached = albumDao.getAlbumsForList(
+    ): Result<ImmutableList<Album>> = loadHomeAlbumsIfStale(
+        serverId = serverId,
+        type = AlbumListType.NEWEST,
+        musicFolderId = musicFolderId,
+        limit = limit,
+        force = false,
+    )
+
+    override suspend fun loadCachedHomeAlbums(
+        serverId: ServerId,
+        type: AlbumListType,
+        musicFolderId: String?,
+        limit: Int,
+    ): ImmutableList<Album> {
+        if (limit <= 0) return persistentListOf()
+        val folder = if (serverId.isLocalFolderId) null else musicFolderId?.takeIf { it.isNotBlank() }
+        return albumDao.getAlbumsForList(
             serverId = serverId.value,
-            listType = AlbumListType.NEWEST.name,
+            listType = type.name,
             filterKey = AlbumRemoteMediator.buildFilterKey(genre = null, musicFolderId = folder),
             limit = limit,
-        )
-        if (cached.isEmpty()) refreshed.getOrThrow()
-        cached.map { it.toDomain() }.toImmutableList()
+        ).map { it.toDomain() }.toImmutableList()
+    }
+
+    @OptIn(ExperimentalPagingApi::class)
+    override suspend fun loadHomeAlbumsIfStale(
+        serverId: ServerId,
+        type: AlbumListType,
+        musicFolderId: String?,
+        limit: Int,
+        force: Boolean,
+    ): Result<ImmutableList<Album>> = runSuspendCatching {
+        if (limit <= 0) return@runSuspendCatching persistentListOf()
+        val folder = if (serverId.isLocalFolderId) null else musicFolderId?.takeIf { it.isNotBlank() }
+        val cachedBefore = loadCachedHomeAlbums(serverId, type, folder, limit)
+        if (serverId.isLocalFolderId) return@runSuspendCatching cachedBefore
+
+        val kind = type.cacheResourceKind()
+        val resourceId = homeListResourceId(type)
+        val folderScope = folder.orEmpty()
+
+        if (!force &&
+            cachedBefore.isNotEmpty() &&
+            otherCacheRepository.isFresh(
+                serverId = serverId,
+                kind = kind,
+                resourceId = resourceId,
+                folderScope = folderScope,
+            )
+        ) {
+            otherCacheRepository.touchAccessed(
+                serverId = serverId,
+                kind = kind,
+                resourceId = resourceId,
+                folderScope = folderScope,
+            )
+            return@runSuspendCatching cachedBefore
+        }
+
+        val refreshed = runSuspendCatching {
+            if (type == AlbumListType.NEWEST) {
+                val mediator = newestMediator(BrowseScope(serverId, folder))
+                if (force) mediator.forceRefreshFirstPage() else mediator.refreshFirstPageIfStale()
+            } else {
+                homeListRefreshes.load(HomeListKey(serverId, type, folder), force = true) {
+                    val startGen = otherCacheRepository.currentGeneration()
+                    val remoteAlbums = apiClient.getAlbumList2(
+                        serverId = serverId,
+                        type = type,
+                        size = maxOf(limit, HOME_SECTION_FETCH_MIN_SIZE),
+                        offset = 0,
+                        musicFolderId = folder,
+                    )
+                    currentCoroutineContext().ensureActive()
+                    check(remoteAlbums.all { it.serverId == serverId }) {
+                        "Album list belongs to a different server"
+                    }
+                    val uniqueAlbums = remoteAlbums.distinctBy { it.id }
+                    val normalized = if (folder != null) {
+                        uniqueAlbums.map { album ->
+                            if (album.musicFolderId == null) album.copy(musicFolderId = folder) else album
+                        }
+                    } else {
+                        uniqueAlbums
+                    }
+                    val filterKey = AlbumRemoteMediator.buildFilterKey(genre = null, musicFolderId = folder)
+                    val entries = normalized.mapIndexed { index, album ->
+                        AlbumListEntryEntity(
+                            serverId = serverId.value,
+                            listType = type.name,
+                            filterKey = filterKey,
+                            albumId = album.id,
+                            sortOrder = index,
+                        )
+                    }
+                    database.withTransaction {
+                        if (otherCacheRepository.currentGeneration() != startGen) return@withTransaction
+                        albumDao.clearListEntries(serverId.value, type.name, filterKey)
+                        if (normalized.isNotEmpty()) {
+                            persistAlbums(serverId = serverId, albums = normalized, preserveMissingCopyright = true)
+                            albumDao.upsertListEntries(entries)
+                        }
+                        otherCacheRepository.markValidated(
+                            serverId = serverId,
+                            kind = kind,
+                            resourceId = resourceId,
+                            folderScope = folderScope,
+                            completeness = if (normalized.isEmpty()) CacheCompleteness.EMPTY_CONFIRMED else CacheCompleteness.FULL,
+                            expectedGeneration = startGen,
+                        )
+                    }
+                }
+            }
+        }
+        if (refreshed.isFailure) {
+            otherCacheRepository.markAttemptFailed(
+                serverId = serverId,
+                kind = kind,
+                resourceId = resourceId,
+                folderScope = folderScope,
+            )
+        }
+        val cachedAfter = loadCachedHomeAlbums(serverId, type, folder, limit)
+        if (force && refreshed.isFailure) refreshed.getOrThrow()
+        if (cachedAfter.isEmpty()) refreshed.getOrThrow()
+        cachedAfter
     }
 
     override suspend fun refreshDirectoryIfStale(
@@ -126,9 +328,49 @@ class OfflineFirstLibraryRepository internal constructor(
         musicFolderId: String?,
     ): Result<Unit> = runSuspendCatching {
         if (serverId.isLocalFolderId) return@runSuspendCatching
-        val folder = effectiveFolder(serverId, musicFolderId)
-        directoryRefreshes.load(DirectoryKey(BrowseScope(serverId, folder), section)) {
-            super<LibraryRepository>.refreshDirectoryIfStale(serverId, section, folder).getOrThrow()
+        val folder = if (section == LibraryDirectorySection.ARTISTS) {
+            effectiveFolder(serverId, musicFolderId)
+        } else {
+            null
+        }
+        val (kind, resourceId) = directoryLedgerTarget(section)
+        val folderScope = folder.orEmpty()
+        if (otherCacheRepository.isFresh(
+                serverId = serverId,
+                kind = kind,
+                resourceId = resourceId,
+                folderScope = folderScope,
+            )
+        ) {
+            otherCacheRepository.touchAccessed(
+                serverId = serverId,
+                kind = kind,
+                resourceId = resourceId,
+                folderScope = folderScope,
+            )
+            return@runSuspendCatching
+        }
+        directoryRefreshes.load(DirectoryKey(BrowseScope(serverId, folder), section), force = true) {
+            // Re-check inside coalesced flight in case a previous caller just validated this section.
+            if (otherCacheRepository.isFresh(
+                    serverId = serverId,
+                    kind = kind,
+                    resourceId = resourceId,
+                    folderScope = folderScope,
+                )
+            ) {
+                return@load
+            }
+            val result = super<LibraryRepository>.refreshDirectoryIfStale(serverId, section, folder)
+            if (result.isFailure) {
+                otherCacheRepository.markAttemptFailed(
+                    serverId = serverId,
+                    kind = kind,
+                    resourceId = resourceId,
+                    folderScope = folderScope,
+                )
+            }
+            result.getOrThrow()
         }
     }
 
@@ -143,9 +385,10 @@ class OfflineFirstLibraryRepository internal constructor(
         musicFolderId: String?,
     ): Flow<PagingData<Album>> {
         val isLocal = serverId.isLocalFolderId
+        val normalizedFolder = if (isLocal) null else musicFolderId?.takeIf { it.isNotBlank() }
         val filterKey = AlbumRemoteMediator.buildFilterKey(
             genre = genre,
-            musicFolderId = if (isLocal) null else musicFolderId,
+            musicFolderId = normalizedFolder,
         )
         return Pager(
             config = PagingConfig(
@@ -157,15 +400,28 @@ class OfflineFirstLibraryRepository internal constructor(
             remoteMediator = if (isLocal) {
                 null
             } else if (type == AlbumListType.NEWEST && genre == null) {
-                newestMediator(BrowseScope(serverId, musicFolderId)).forNewestPager()
+                newestMediator(BrowseScope(serverId, normalizedFolder)).forNewestPager()
             } else {
                 AlbumRemoteMediator(
                     serverId = serverId,
                     listType = type,
                     genre = genre,
-                    musicFolderId = musicFolderId,
+                    musicFolderId = normalizedFolder,
                     database = database,
                     apiClient = apiClient,
+                    currentGeneration = otherCacheRepository::currentGeneration,
+                    onRefreshCommitted = { startGen, isEmpty ->
+                        val completeness = if (isEmpty) CacheCompleteness.EMPTY_CONFIRMED else CacheCompleteness.FULL
+                        val kind = type.cacheResourceKind()
+                        otherCacheRepository.markValidated(
+                            serverId = serverId,
+                            kind = kind,
+                            resourceId = if (genre == null) homeListResourceId(type) else "paged:${type.name}:$genre",
+                            folderScope = normalizedFolder.orEmpty(),
+                            completeness = completeness,
+                            expectedGeneration = startGen,
+                        )
+                    },
                 )
             },
             pagingSourceFactory = {
@@ -187,7 +443,7 @@ class OfflineFirstLibraryRepository internal constructor(
         musicFolderId: String?,
     ): Flow<PagingData<Album>> {
         val isLocal = serverId.isLocalFolderId
-        val effectiveFolderId = if (isLocal) null else musicFolderId
+        val effectiveFolderId = if (isLocal) null else musicFolderId?.takeIf { it.isNotBlank() }
         return Pager(
             config = PagingConfig(
                 pageSize = AlbumRemoteMediator.DEFAULT_PAGE_SIZE,
@@ -203,6 +459,17 @@ class OfflineFirstLibraryRepository internal constructor(
                     musicFolderId = effectiveFolderId,
                     database = database,
                     apiClient = apiClient,
+                    currentGeneration = otherCacheRepository::currentGeneration,
+                    onRefreshCommitted = { startGen, isEmpty ->
+                        otherCacheRepository.markValidated(
+                            serverId = serverId,
+                            kind = CacheResourceKind.CATALOG_PAGED_LIST,
+                            resourceId = "paged:${AlbumReleaseYearRemoteMediator.RELEASE_YEAR_SYNC_KEY}",
+                            folderScope = effectiveFolderId.orEmpty(),
+                            completeness = if (isEmpty) CacheCompleteness.EMPTY_CONFIRMED else CacheCompleteness.FULL,
+                            expectedGeneration = startGen,
+                        )
+                    },
                 )
             },
             pagingSourceFactory = {
@@ -238,6 +505,26 @@ class OfflineFirstLibraryRepository internal constructor(
         }
     }
 
+    override suspend fun isAlbumDetailFresh(
+        serverId: ServerId,
+        albumId: String,
+    ): Boolean {
+        if (serverId.isLocalFolderId) return true
+        val fresh = otherCacheRepository.isFresh(
+            serverId = serverId,
+            kind = CacheResourceKind.ALBUM_TRACKS,
+            resourceId = albumId,
+        )
+        if (fresh) {
+            otherCacheRepository.touchAccessed(
+                serverId = serverId,
+                kind = CacheResourceKind.ALBUM_TRACKS,
+                resourceId = albumId,
+            )
+        }
+        return fresh
+    }
+
     override suspend fun refreshAlbumDetail(
         serverId: ServerId,
         albumId: String,
@@ -250,14 +537,33 @@ class OfflineFirstLibraryRepository internal constructor(
                 .toImmutableList()
             return@runSuspendCatching AlbumWithSongs(album = album, songs = songs)
         }
+        val startGen = otherCacheRepository.currentGeneration()
         val detail = apiClient.getAlbum(serverId = serverId, albumId = albumId)
         currentCoroutineContext().ensureActive()
         check(detail.album.serverId == serverId && detail.album.id == albumId && detail.songs.all { it.serverId == serverId }) {
             "Album detail does not match the requested server and ID"
         }
+        val incomingSongIds = detail.songs.mapTo(HashSet(detail.songs.size)) { it.id }
         database.withTransaction {
+            if (otherCacheRepository.currentGeneration() != startGen) return@withTransaction
+            val previousSongIds = songDao.getSongsByAlbum(serverId = serverId.value, albumId = albumId)
+                .map { it.song.id }
             persistAlbums(serverId = serverId, albums = listOf(detail.album))
             persistSongs(serverId = serverId, songs = detail.songs)
+            // Safely prune unprotected songs that were removed from this album on the server.
+            val staleSongIds = previousSongIds.filterNot { it in incomingSongIds }
+            if (staleSongIds.isNotEmpty()) {
+                staleSongIds.chunked(SQLITE_SAFE_IN_CLAUSE_LIMIT).forEach { chunk ->
+                    ledgerDao.deleteUnprotectedSongsByIds(serverId.value, chunk)
+                }
+            }
+            otherCacheRepository.markValidated(
+                serverId = serverId,
+                kind = CacheResourceKind.ALBUM_TRACKS,
+                resourceId = albumId,
+                completeness = if (detail.songs.isEmpty()) CacheCompleteness.EMPTY_CONFIRMED else CacheCompleteness.FULL,
+                expectedGeneration = startGen,
+            )
         }
         detail
     }
@@ -272,16 +578,27 @@ class OfflineFirstLibraryRepository internal constructor(
         musicFolderId: String?,
     ): Result<Unit> = runSuspendCatching {
         if (serverId.isLocalFolderId) return@runSuspendCatching
-        val artists = apiClient.getArtists(serverId = serverId, musicFolderId = musicFolderId)
+        val normalizedFolder = musicFolderId?.takeIf { it.isNotBlank() }
+        val startGen = otherCacheRepository.currentGeneration()
+        val artists = apiClient.getArtists(serverId = serverId, musicFolderId = normalizedFolder)
         currentCoroutineContext().ensureActive()
         check(artists.all { it.serverId == serverId }) { "Artists belong to a different server" }
         database.withTransaction {
-            if (musicFolderId == null) {
+            if (otherCacheRepository.currentGeneration() != startGen) return@withTransaction
+            if (normalizedFolder == null) {
                 artistDao.deleteByServer(serverId.value)
             }
             if (artists.isNotEmpty()) {
                 artistDao.upsertArtists(artists.map { it.toEntity() })
             }
+            otherCacheRepository.markValidated(
+                serverId = serverId,
+                kind = CacheResourceKind.ARTIST_ALBUMS,
+                resourceId = DIRECTORY_ARTISTS_RESOURCE_ID,
+                folderScope = normalizedFolder.orEmpty(),
+                completeness = if (artists.isEmpty()) CacheCompleteness.EMPTY_CONFIRMED else CacheCompleteness.FULL,
+                expectedGeneration = startGen,
+            )
         }
     }
 
@@ -300,6 +617,26 @@ class OfflineFirstLibraryRepository internal constructor(
         }
     }
 
+    override suspend fun isArtistDetailFresh(
+        serverId: ServerId,
+        artistId: String,
+    ): Boolean {
+        if (serverId.isLocalFolderId) return true
+        val fresh = otherCacheRepository.isFresh(
+            serverId = serverId,
+            kind = CacheResourceKind.ARTIST_ALBUMS,
+            resourceId = artistId,
+        )
+        if (fresh) {
+            otherCacheRepository.touchAccessed(
+                serverId = serverId,
+                kind = CacheResourceKind.ARTIST_ALBUMS,
+                resourceId = artistId,
+            )
+        }
+        return fresh
+    }
+
     override suspend fun refreshArtistDetail(
         serverId: ServerId,
         artistId: String,
@@ -312,14 +649,23 @@ class OfflineFirstLibraryRepository internal constructor(
                 .toImmutableList()
             return@runSuspendCatching ArtistWithAlbums(artist = artist, albums = albums)
         }
+        val startGen = otherCacheRepository.currentGeneration()
         val detail = apiClient.getArtist(serverId = serverId, artistId = artistId)
         currentCoroutineContext().ensureActive()
         check(detail.artist.serverId == serverId && detail.artist.id == artistId && detail.albums.all { it.serverId == serverId }) {
             "Artist detail does not match the requested server and ID"
         }
         database.withTransaction {
+            if (otherCacheRepository.currentGeneration() != startGen) return@withTransaction
             artistDao.upsertArtist(detail.artist.toEntity())
             persistAlbums(serverId = serverId, albums = detail.albums, preserveMissingCopyright = true)
+            otherCacheRepository.markValidated(
+                serverId = serverId,
+                kind = CacheResourceKind.ARTIST_ALBUMS,
+                resourceId = artistId,
+                completeness = if (detail.albums.isEmpty()) CacheCompleteness.EMPTY_CONFIRMED else CacheCompleteness.FULL,
+                expectedGeneration = startGen,
+            )
         }
         detail
     }
@@ -341,6 +687,26 @@ class OfflineFirstLibraryRepository internal constructor(
         serverId: ServerId,
         playlistId: String,
     ): Flow<PlaylistWithSongs?> = playlistStore.observeDetail(serverId, playlistId)
+
+    override suspend fun isPlaylistDetailFresh(
+        serverId: ServerId,
+        playlistId: String,
+    ): Boolean {
+        if (serverId.isLocalFolderId || playlistId.isDevicePlaylistId()) return true
+        val fresh = otherCacheRepository.isFresh(
+            serverId = serverId,
+            kind = CacheResourceKind.FAVORITES_AND_PLAYLISTS,
+            resourceId = playlistId,
+        )
+        if (fresh) {
+            otherCacheRepository.touchAccessed(
+                serverId = serverId,
+                kind = CacheResourceKind.FAVORITES_AND_PLAYLISTS,
+                resourceId = playlistId,
+            )
+        }
+        return fresh
+    }
 
     override suspend fun refreshPlaylistDetail(
         serverId: ServerId,
@@ -385,14 +751,23 @@ class OfflineFirstLibraryRepository internal constructor(
 
     override suspend fun refreshGenres(serverId: ServerId): Result<Unit> = runSuspendCatching {
         if (serverId.isLocalFolderId) return@runSuspendCatching
+        val startGen = otherCacheRepository.currentGeneration()
         val genres = apiClient.getGenres(serverId = serverId)
         currentCoroutineContext().ensureActive()
         check(genres.all { it.serverId == serverId }) { "Genres belong to a different server" }
         database.withTransaction {
+            if (otherCacheRepository.currentGeneration() != startGen) return@withTransaction
             genreDao.deleteByServer(serverId.value)
             if (genres.isNotEmpty()) {
                 genreDao.upsertGenres(genres.map { it.toEntity() })
             }
+            otherCacheRepository.markValidated(
+                serverId = serverId,
+                kind = CacheResourceKind.STATIC_DETAILS,
+                resourceId = DIRECTORY_GENRES_RESOURCE_ID,
+                completeness = if (genres.isEmpty()) CacheCompleteness.EMPTY_CONFIRMED else CacheCompleteness.FULL,
+                expectedGeneration = startGen,
+            )
         }
     }
 
@@ -417,7 +792,12 @@ class OfflineFirstLibraryRepository internal constructor(
         serverId: ServerId,
         musicFolderId: String?,
         afterQueueDrain: Boolean,
-    ): Result<Unit> = runStarReconciliation(serverId, musicFolderId, force = false, afterQueueDrain = afterQueueDrain)
+    ): Result<Unit> = runStarReconciliation(
+        serverId = serverId,
+        musicFolderId = musicFolderId,
+        force = afterQueueDrain,
+        afterQueueDrain = afterQueueDrain,
+    )
 
     private suspend fun runStarReconciliation(
         serverId: ServerId,
@@ -427,10 +807,33 @@ class OfflineFirstLibraryRepository internal constructor(
     ): Result<Unit> = runSuspendCatching {
         if (serverId.isLocalFolderId) return@runSuspendCatching
         val folder = effectiveFolder(serverId, musicFolderId)
+        val folderScope = folder.orEmpty()
         val scope = BrowseScope(serverId, folder)
-        if (afterQueueDrain) starredRefreshes.invalidateInFlight(scope)
+        if (afterQueueDrain) {
+            starredRefreshes.invalidateInFlight(scope)
+            otherCacheRepository.invalidate(
+                serverId = serverId,
+                kind = CacheResourceKind.FAVORITES_AND_PLAYLISTS,
+                resourceId = STARRED_RESOURCE_ID,
+            )
+        } else if (!force &&
+            otherCacheRepository.isFresh(
+                serverId = serverId,
+                kind = CacheResourceKind.FAVORITES_AND_PLAYLISTS,
+                resourceId = STARRED_RESOURCE_ID,
+                folderScope = folderScope,
+            )
+        ) {
+            otherCacheRepository.touchAccessed(
+                serverId = serverId,
+                kind = CacheResourceKind.FAVORITES_AND_PLAYLISTS,
+                resourceId = STARRED_RESOURCE_ID,
+                folderScope = folderScope,
+            )
+            return@runSuspendCatching
+        }
         try {
-            starredRefreshes.loadChecked(scope, force = force) { isCurrent ->
+            starredRefreshes.loadChecked(scope, force = true) { isCurrent ->
                 reconcileStarredInRoom(serverId, folder, isCurrent)
             }
         } catch (_: StarReconciliationDeferred) {
@@ -446,16 +849,20 @@ class OfflineFirstLibraryRepository internal constructor(
         if (syncMutationDao.getPendingStarMutations(serverId.value, limit = 1).isNotEmpty()) {
             throw StarReconciliationDeferred()
         }
+        val startGen = otherCacheRepository.currentGeneration()
         // The HTTP client treats null as “use the configured folder”. Pin the already resolved scope.
         val starred = apiClient.getStarred2(serverId = serverId, musicFolderId = musicFolderId.orEmpty())
         currentCoroutineContext().ensureActive()
-        check(starred.artists.all { it.serverId == serverId } && starred.albums.all { it.serverId == serverId } &&
-            starred.songs.all { it.serverId == serverId }
+        check(
+            starred.artists.all { it.serverId == serverId } &&
+                starred.albums.all { it.serverId == serverId } &&
+                starred.songs.all { it.serverId == serverId },
         ) { "Favorites belong to a different server" }
         database.withTransaction {
             if (syncMutationDao.getPendingStarMutations(serverId.value, limit = 1).isNotEmpty() || !isCurrent()) {
                 throw StarReconciliationDeferred()
             }
+            if (otherCacheRepository.currentGeneration() != startGen) return@withTransaction
             if (musicFolderId == null) {
                 artistDao.clearStarredFlags(serverId.value)
                 albumDao.clearStarredFlags(serverId.value)
@@ -478,6 +885,14 @@ class OfflineFirstLibraryRepository internal constructor(
                 )
             }
             if (!isCurrent()) throw StarReconciliationDeferred()
+            otherCacheRepository.markValidated(
+                serverId = serverId,
+                kind = CacheResourceKind.FAVORITES_AND_PLAYLISTS,
+                resourceId = STARRED_RESOURCE_ID,
+                folderScope = musicFolderId.orEmpty(),
+                completeness = CacheCompleteness.FULL,
+                expectedGeneration = startGen,
+            )
         }
     }
 
@@ -488,14 +903,23 @@ class OfflineFirstLibraryRepository internal constructor(
 
     override suspend fun refreshMusicFolders(serverId: ServerId): Result<Unit> = runSuspendCatching {
         if (serverId.isLocalFolderId) return@runSuspendCatching
+        val startGen = otherCacheRepository.currentGeneration()
         val folders = apiClient.getMusicFolders(serverId = serverId)
         currentCoroutineContext().ensureActive()
         check(folders.all { it.serverId == serverId }) { "Music folders belong to a different server" }
         database.withTransaction {
+            if (otherCacheRepository.currentGeneration() != startGen) return@withTransaction
             musicFolderDao.deleteByServer(serverId.value)
             if (folders.isNotEmpty()) {
                 musicFolderDao.upsertMusicFolders(folders.map { it.toEntity() })
             }
+            otherCacheRepository.markValidated(
+                serverId = serverId,
+                kind = CacheResourceKind.STATIC_DETAILS,
+                resourceId = DIRECTORY_MUSIC_FOLDERS_RESOURCE_ID,
+                completeness = if (folders.isEmpty()) CacheCompleteness.EMPTY_CONFIRMED else CacheCompleteness.FULL,
+                expectedGeneration = startGen,
+            )
         }
     }
 
@@ -517,8 +941,10 @@ class OfflineFirstLibraryRepository internal constructor(
                 songCount = SEARCH_SONG_LIMIT,
                 musicFolderId = musicFolderId,
             ).also { results ->
-                check(results.artists.all { it.serverId == serverId } && results.albums.all { it.serverId == serverId } &&
-                    results.songs.all { it.serverId == serverId }
+                check(
+                    results.artists.all { it.serverId == serverId } &&
+                        results.albums.all { it.serverId == serverId } &&
+                        results.songs.all { it.serverId == serverId },
                 ) { "Search results belong to a different server" }
             }
         },
@@ -540,6 +966,7 @@ class OfflineFirstLibraryRepository internal constructor(
         searchCoordinator.invalidate(serverId)
         directoryRefreshes.invalidate { it.scope.serverId == serverId }
         starredRefreshes.invalidate { it.serverId == serverId }
+        homeListRefreshes.invalidate { it.serverId == serverId }
         if (serverId.isLocalFolderId) {
             clearServerDataInRoom(serverId)
         } else {
@@ -564,6 +991,9 @@ class OfflineFirstLibraryRepository internal constructor(
             musicFolderDao.deleteByServer(id)
             remoteKeyDao.deleteByServer(id)
             lyricsCacheDao.deleteByServer(id)
+            userOffsetDao.deleteByServer(id)
+            ledgerDao.deleteByServer(id)
+            remoteTrackProbeDao.deleteByServer(id)
         }
     }
 
@@ -856,7 +1286,9 @@ class OfflineFirstLibraryRepository internal constructor(
 
     private suspend fun persistSearchResults(serverId: ServerId, results: SearchResults) {
         if (results.isEmpty) return
+        val startGen = otherCacheRepository.currentGeneration()
         database.withTransaction {
+            if (otherCacheRepository.currentGeneration() != startGen) return@withTransaction
             if (results.artists.isNotEmpty()) {
                 artistDao.upsertArtists(results.artists.map { it.toEntity() })
             }
@@ -914,11 +1346,31 @@ class OfflineFirstLibraryRepository internal constructor(
         Result.failure(t)
     }
 
+    private fun directoryLedgerTarget(section: LibraryDirectorySection): Pair<CacheResourceKind, String> =
+        when (section) {
+            LibraryDirectorySection.MUSIC_FOLDERS ->
+                CacheResourceKind.STATIC_DETAILS to DIRECTORY_MUSIC_FOLDERS_RESOURCE_ID
+            LibraryDirectorySection.GENRES ->
+                CacheResourceKind.STATIC_DETAILS to DIRECTORY_GENRES_RESOURCE_ID
+            LibraryDirectorySection.PLAYLISTS ->
+                CacheResourceKind.FAVORITES_AND_PLAYLISTS to DIRECTORY_PLAYLISTS_RESOURCE_ID
+            LibraryDirectorySection.ARTISTS ->
+                CacheResourceKind.ARTIST_ALBUMS to DIRECTORY_ARTISTS_RESOURCE_ID
+        }
+
+    private fun homeListResourceId(type: AlbumListType): String = "home:${type.name}"
+
     private companion object {
         const val PREFETCH_DISTANCE = 15
+        const val HOME_SECTION_FETCH_MIN_SIZE = 12
         const val SEARCH_ARTIST_LIMIT = 20
         const val SEARCH_ALBUM_LIMIT = 20
         const val SEARCH_SONG_LIMIT = 50
         const val SQLITE_SAFE_IN_CLAUSE_LIMIT = 500
+        const val DIRECTORY_MUSIC_FOLDERS_RESOURCE_ID = "directory:MUSIC_FOLDERS"
+        const val DIRECTORY_GENRES_RESOURCE_ID = "directory:GENRES"
+        const val DIRECTORY_PLAYLISTS_RESOURCE_ID = "directory:PLAYLISTS"
+        const val DIRECTORY_ARTISTS_RESOURCE_ID = "directory:ARTISTS"
+        const val STARRED_RESOURCE_ID = "starred"
     }
 }

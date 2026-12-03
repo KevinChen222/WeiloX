@@ -7,9 +7,9 @@ import com.amplayer.navidrome.core.database.OfflineDownloadRecord
 import com.amplayer.navidrome.core.database.StarTargetType
 import com.amplayer.navidrome.core.database.dao.AlbumDao
 import com.amplayer.navidrome.core.database.dao.ArtistDao
-import com.amplayer.navidrome.core.database.dao.LyricsCacheDao
 import com.amplayer.navidrome.core.database.dao.OfflineDownloadDao
 import com.amplayer.navidrome.core.database.dao.SongLyricsOffsetProjection
+import com.amplayer.navidrome.core.database.dao.SongLyricsUserOffsetDao
 import com.amplayer.navidrome.core.database.dao.SyncMutationDao
 import com.amplayer.navidrome.core.database.entity.AlbumArtistCrossRef
 import com.amplayer.navidrome.core.database.entity.AlbumEntity
@@ -19,7 +19,7 @@ import com.amplayer.navidrome.core.database.entity.ArtistEntity
 import com.amplayer.navidrome.core.database.entity.OfflineDownloadEntity
 import com.amplayer.navidrome.core.database.entity.PendingScrobbleEntity
 import com.amplayer.navidrome.core.database.entity.PendingStarMutationEntity
-import com.amplayer.navidrome.core.database.entity.SongLyricsCacheEntity
+import com.amplayer.navidrome.core.database.entity.SongLyricsUserOffsetEntity
 import com.amplayer.navidrome.core.model.ServerId
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -183,12 +183,12 @@ class RoomOfflineDownloadAndSyncRepositoryTest {
         val syncDao = InMemorySyncMutationDao()
         val albumDao = FakeAlbumDao()
         val artistDao = FakeArtistDao()
-        val lyricsDao = InMemoryLyricsCacheDaoForSync()
+        val userOffsetDao = InMemorySongLyricsUserOffsetDaoForSync()
         val repo = RoomSyncMutationRepository(
             syncMutationDao = syncDao,
             albumDao = albumDao,
             artistDao = artistDao,
-            lyricsCacheDao = lyricsDao,
+            userOffsetDao = userOffsetDao,
         )
 
         // 1. Scrobbles ordered chronologically with retry and delete
@@ -260,16 +260,13 @@ class RoomOfflineDownloadAndSyncRepositoryTest {
         assertTrue(artistDao.get(serverA.value, "art-1")!!.isStarred)
         assertEquals(888L, artistDao.get(serverA.value, "art-1")!!.starredAtEpochMs)
 
-        // 5. Lyrics offsets export & restore (existing cached row + cold stub row + clamping)
-        lyricsDao.upsert(
-            SongLyricsCacheEntity(
+        // 5. Lyrics offsets export & restore via dedicated song_lyrics_user_offsets table with clamping
+        userOffsetDao.upsert(
+            SongLyricsUserOffsetEntity(
                 serverId = serverA.value,
                 songId = "song-cached",
-                source = "OPEN_SUBSONIC_STRUCTURED",
-                rawPayload = """{"lines":[]}""",
-                cachedAtEpochMs = 100L,
-                userOffsetMs = 0L,
-                formatVersion = 1,
+                userOffsetMs = 100L,
+                updatedAtEpochMs = 100L,
             ),
         )
         repo.restoreLyricsOffsets(
@@ -289,15 +286,9 @@ class RoomOfflineDownloadAndSyncRepositoryTest {
             ),
             observedOffsets,
         )
-        // Cached row payload and formatVersion preserved
-        val cachedRow = lyricsDao.getBySongId(serverA.value, "song-cached")!!
-        assertEquals("""{"lines":[]}""", cachedRow.rawPayload)
-        assertEquals(1, cachedRow.formatVersion)
-        // Cold stub row has formatVersion=0 so remote lyrics lookup still triggers
-        val coldStub = lyricsDao.getBySongId(serverA.value, "song-cold")!!
-        assertEquals(0, coldStub.formatVersion)
-        assertEquals(-350L, coldStub.userOffsetMs)
-        assertNull(lyricsDao.getBySongId(serverA.value, "song-zero"))
+        assertEquals(CachedLyricsRecord.MAX_USER_OFFSET_MS, userOffsetDao.getBySongId(serverA.value, "song-cached")?.userOffsetMs)
+        assertEquals(-350L, userOffsetDao.getBySongId(serverA.value, "song-cold")?.userOffsetMs)
+        assertNull(userOffsetDao.getBySongId(serverA.value, "song-zero"))
     }
 
     private class InMemoryOfflineDownloadDao : OfflineDownloadDao {
@@ -556,17 +547,17 @@ class RoomOfflineDownloadAndSyncRepositoryTest {
         override suspend fun deleteByServer(serverId: String) = Unit
     }
 
-    private class InMemoryLyricsCacheDaoForSync : LyricsCacheDao {
-        private val store = MutableStateFlow<Map<Pair<String, String>, SongLyricsCacheEntity>>(emptyMap())
+    private class InMemorySongLyricsUserOffsetDaoForSync : SongLyricsUserOffsetDao {
+        private val store = MutableStateFlow<Map<Pair<String, String>, SongLyricsUserOffsetEntity>>(emptyMap())
 
-        override suspend fun upsert(entry: SongLyricsCacheEntity) {
+        override suspend fun upsert(entry: SongLyricsUserOffsetEntity) {
             store.value = store.value + ((entry.serverId to entry.songId) to entry)
         }
 
-        override suspend fun getBySongId(serverId: String, songId: String): SongLyricsCacheEntity? =
+        override suspend fun getBySongId(serverId: String, songId: String): SongLyricsUserOffsetEntity? =
             store.value[serverId to songId]
 
-        override fun observeBySongId(serverId: String, songId: String): Flow<SongLyricsCacheEntity?> =
+        override fun observeBySongId(serverId: String, songId: String): Flow<SongLyricsUserOffsetEntity?> =
             store.map { it[serverId to songId] }
 
         override fun observeNonZeroUserOffsets(serverId: String): Flow<List<SongLyricsOffsetProjection>> =
@@ -575,13 +566,6 @@ class RoomOfflineDownloadAndSyncRepositoryTest {
                     .filter { it.serverId == serverId && it.userOffsetMs != 0L }
                     .map { SongLyricsOffsetProjection(songId = it.songId, userOffsetMs = it.userOffsetMs) }
             }
-
-        override suspend fun updateUserOffsetMs(serverId: String, songId: String, userOffsetMs: Long): Int {
-            val key = serverId to songId
-            val current = store.value[key] ?: return 0
-            store.value = store.value + (key to current.copy(userOffsetMs = userOffsetMs))
-            return 1
-        }
 
         override suspend fun deleteBySongId(serverId: String, songId: String) {
             store.value = store.value - (serverId to songId)

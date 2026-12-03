@@ -33,7 +33,7 @@ class RemoteTrackProbeCacheTest {
 
     @Test fun cancelsAbandonedRequestAndExpiresNegativeResult() = runTest {
         var now = 0L
-        val cache = RemoteTrackProbeCache(backgroundScope) { now }
+        val cache = RemoteTrackProbeCache(backgroundScope, clockMs = { now })
         val started = CompletableDeferred<Unit>()
         val stopped = CompletableDeferred<Unit>()
         val request = async {

@@ -11,6 +11,7 @@ import coil3.disk.DiskCache
 import coil3.fetch.FetchResult
 import coil3.fetch.Fetcher
 import coil3.fetch.SourceFetchResult
+import coil3.memory.MemoryCache
 import coil3.request.Options
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.subsonic.CoverArtUrlProvider
@@ -84,6 +85,9 @@ class SubsonicCoverFetcher(
                 writeDisk = options.diskCachePolicy.writeEnabled,
                 allowNetwork = options.networkCachePolicy.readEnabled,
                 readLegacy = diskCache?.let { cache -> { readLegacyCover(cache, cacheKey) } },
+                onRevalidatedUpdated = {
+                    imageLoader.memoryCache?.remove(MemoryCache.Key(cacheKey))
+                },
             ) ?: return null
             return SourceFetchResult(
                 source = ImageSource(source = Buffer().write(artwork.bytes), fileSystem = FileSystem.SYSTEM),
@@ -154,9 +158,18 @@ class SubsonicCoverFetcher(
         }
 
         if (options.diskCachePolicy.writeEnabled && diskCache != null) {
-            val snapshot = runCatching {
-                writeBytesToDiskCache(diskCache, cacheKey, encodedBytes)
-            }.getOrNull()
+            val canWrite = AmImageLoaderFactory.enforceDynamicLocalPreviewQuota(
+                context = options.context,
+                diskCache = diskCache,
+                incomingBytes = encodedBytes.size.toLong(),
+            )
+            val snapshot = if (canWrite) {
+                runCatching {
+                    writeBytesToDiskCache(diskCache, cacheKey, encodedBytes)
+                }.getOrNull()
+            } else {
+                null
+            }
             if (snapshot != null) {
                 return@withContext SourceFetchResult(
                     source = ImageSource(

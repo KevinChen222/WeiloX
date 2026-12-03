@@ -202,6 +202,99 @@ object DatabaseMigrations {
         }
     }
 
+    /**
+     * Adds persistent cache freshness ledger (`cache_freshness_ledger`), user-owned lyrics offset
+     * table (`song_lyrics_user_offsets`), and remote track probe cache (`remote_track_probe_cache`).
+     * Migrates non-zero user lyrics offsets out of `song_lyrics_cache` and removes legacy
+     * `formatVersion = 0` empty placeholder rows.
+     */
+    val MIGRATION_7_8: Migration = object : Migration(7, 8) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS `cache_freshness_ledger` (
+                    `serverId` TEXT NOT NULL,
+                    `folderScope` TEXT NOT NULL,
+                    `resourceKind` TEXT NOT NULL,
+                    `resourceId` TEXT NOT NULL,
+                    `variant` TEXT NOT NULL,
+                    `lastValidatedAtEpochMs` INTEGER NOT NULL,
+                    `lastAccessedAtEpochMs` INTEGER NOT NULL,
+                    `lastAttemptAtEpochMs` INTEGER NOT NULL,
+                    `retryNotBeforeEpochMs` INTEGER NOT NULL,
+                    `completeness` TEXT NOT NULL,
+                    `etag` TEXT,
+                    `approxBytes` INTEGER NOT NULL,
+                    `generation` INTEGER NOT NULL,
+                    PRIMARY KEY(`serverId`, `folderScope`, `resourceKind`, `resourceId`, `variant`)
+                )
+                """.trimIndent(),
+            )
+            db.execSQL(
+                """
+                CREATE INDEX IF NOT EXISTS `index_cache_freshness_ledger_serverId_resourceKind`
+                ON `cache_freshness_ledger` (`serverId`, `resourceKind`)
+                """.trimIndent(),
+            )
+            db.execSQL(
+                """
+                CREATE INDEX IF NOT EXISTS `index_cache_freshness_ledger_serverId_lastAccessedAtEpochMs`
+                ON `cache_freshness_ledger` (`serverId`, `lastAccessedAtEpochMs`)
+                """.trimIndent(),
+            )
+
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS `song_lyrics_user_offsets` (
+                    `serverId` TEXT NOT NULL,
+                    `songId` TEXT NOT NULL,
+                    `userOffsetMs` INTEGER NOT NULL,
+                    `updatedAtEpochMs` INTEGER NOT NULL,
+                    PRIMARY KEY(`serverId`, `songId`)
+                )
+                """.trimIndent(),
+            )
+            db.execSQL(
+                """
+                INSERT OR REPLACE INTO `song_lyrics_user_offsets` (
+                    `serverId`, `songId`, `userOffsetMs`, `updatedAtEpochMs`
+                )
+                SELECT `serverId`, `songId`, `userOffsetMs`, `cachedAtEpochMs`
+                FROM `song_lyrics_cache`
+                WHERE `userOffsetMs` != 0
+                """.trimIndent(),
+            )
+            db.execSQL(
+                """
+                DELETE FROM `song_lyrics_cache`
+                WHERE `formatVersion` = 0 AND `rawPayload` = ''
+                """.trimIndent(),
+            )
+
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS `remote_track_probe_cache` (
+                    `serverId` TEXT NOT NULL,
+                    `songId` TEXT NOT NULL,
+                    `sourceFingerprint` TEXT NOT NULL,
+                    `payloadJson` TEXT NOT NULL,
+                    `isSupported` INTEGER NOT NULL,
+                    `validatedAtEpochMs` INTEGER NOT NULL,
+                    `lastAccessedAtEpochMs` INTEGER NOT NULL,
+                    `approxBytes` INTEGER NOT NULL,
+                    PRIMARY KEY(`serverId`, `songId`)
+                )
+                """.trimIndent(),
+            )
+            db.execSQL(
+                """
+                CREATE INDEX IF NOT EXISTS `index_remote_track_probe_cache_serverId_lastAccessedAtEpochMs`
+                ON `remote_track_probe_cache` (`serverId`, `lastAccessedAtEpochMs`)
+                """.trimIndent(),
+            )
+        }
+    }
+
     val ALL: Array<Migration> = arrayOf(
         MIGRATION_1_2,
         MIGRATION_2_3,
@@ -209,5 +302,6 @@ object DatabaseMigrations {
         MIGRATION_4_5,
         MIGRATION_5_6,
         MIGRATION_6_7,
+        MIGRATION_7_8,
     )
 }

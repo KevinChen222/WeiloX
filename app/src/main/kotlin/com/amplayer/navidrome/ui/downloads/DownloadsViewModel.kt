@@ -5,10 +5,13 @@ import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.amplayer.navidrome.core.database.OfflineDownloadRecord
+import com.amplayer.navidrome.core.database.OtherCacheRepository
 import com.amplayer.navidrome.core.database.SyncMutationRepository
 import com.amplayer.navidrome.core.database.dao.SongDao
 import com.amplayer.navidrome.core.designsystem.cover.AmImageLoaderFactory
 import com.amplayer.navidrome.core.model.Album
+import com.amplayer.navidrome.core.model.OtherCacheQuotaAllocation
+import com.amplayer.navidrome.core.model.OtherCacheUsageBreakdown
 import com.amplayer.navidrome.core.model.Playlist
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
@@ -23,6 +26,7 @@ import com.amplayer.navidrome.core.subsonic.ServerRepository
 import com.amplayer.navidrome.data.AppUiPreferencesRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.ImmutableSet
@@ -30,8 +34,12 @@ import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.persistentSetOf
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.collections.immutable.toImmutableSet
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -42,6 +50,7 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.mapLatest
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -49,8 +58,19 @@ import kotlinx.coroutines.withContext
 data class StorageStatsSnapshot(
     val streamCacheBytes: Long = 0L,
     val offlineDownloadsBytes: Long = 0L,
-    val imageCacheBytes: Long = 0L,
-)
+    val otherCacheBreakdown: OtherCacheUsageBreakdown = OtherCacheUsageBreakdown(),
+    val isClearingStreamCache: Boolean = false,
+    val isClearingOtherCache: Boolean = false,
+    val lastStreamCacheFreedBytes: Long? = null,
+    val lastOtherCacheFreedBytes: Long? = null,
+    val statsGeneration: Long = 0L,
+) {
+    val otherCacheBytes: Long
+        get() = otherCacheBreakdown.totalOtherCacheBytes
+
+    val imageCacheBytes: Long
+        get() = otherCacheBytes
+}
 
 @Immutable
 data class DownloadItemUi(
@@ -68,19 +88,51 @@ data class DownloadItemUi(
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 @HiltViewModel
-class DownloadsViewModel @Inject constructor(
-    @param:ApplicationContext private val context: Context,
+class DownloadsViewModel internal constructor(
     private val serverRepository: ServerRepository,
     private val playbackController: PlaybackController,
     private val playbackSettingsRepository: PlaybackSettingsRepository,
     private val uiPreferencesRepository: AppUiPreferencesRepository,
-    private val syncMutationRepository: SyncMutationRepository,
+    private val otherCacheRepository: OtherCacheRepository,
     private val songDao: SongDao,
+    private val remoteCoverCacheBytesProvider: () -> Long,
+    private val localPreviewCacheBytesProvider: () -> Long,
+    private val clearRemoteCoverCacheAction: () -> Unit,
+    scopeOverride: CoroutineScope? = null,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val streamClearSettleDelaysMs: List<Long> = DEFAULT_STREAM_CLEAR_SETTLE_DELAYS_MS,
 ) : ViewModel() {
+
+    @Suppress("UNUSED_PARAMETER")
+    @Inject
+    constructor(
+        @ApplicationContext context: Context,
+        serverRepository: ServerRepository,
+        playbackController: PlaybackController,
+        playbackSettingsRepository: PlaybackSettingsRepository,
+        uiPreferencesRepository: AppUiPreferencesRepository,
+        syncMutationRepository: SyncMutationRepository,
+        otherCacheRepository: OtherCacheRepository,
+        songDao: SongDao,
+    ) : this(
+        serverRepository = serverRepository,
+        playbackController = playbackController,
+        playbackSettingsRepository = playbackSettingsRepository,
+        uiPreferencesRepository = uiPreferencesRepository,
+        otherCacheRepository = otherCacheRepository,
+        songDao = songDao,
+        remoteCoverCacheBytesProvider = { AmImageLoaderFactory.getRemoteCoverCacheUsedBytes(context) },
+        localPreviewCacheBytesProvider = { AmImageLoaderFactory.getLocalPreviewCacheUsedBytes(context) },
+        clearRemoteCoverCacheAction = { AmImageLoaderFactory.clearRemoteCoverCache(context) },
+    )
+
+    private val scope: CoroutineScope = scopeOverride ?: viewModelScope
+    private val streamCacheClearInFlight = AtomicBoolean(false)
+    private val otherCacheClearInFlight = AtomicBoolean(false)
 
     val playbackSettings: StateFlow<PlaybackSettings> = playbackSettingsRepository.settings
         .stateIn(
-            scope = viewModelScope,
+            scope = scope,
             started = SharingStarted.WhileSubscribed(5_000L),
             initialValue = PlaybackSettings(),
         )
@@ -90,7 +142,7 @@ class DownloadsViewModel @Inject constructor(
         .map { it.isActive }
         .distinctUntilChanged()
         .stateIn(
-            scope = viewModelScope,
+            scope = scope,
             started = SharingStarted.WhileSubscribed(5_000L),
             initialValue = sleepTimerState.value.isActive,
         )
@@ -109,7 +161,7 @@ class DownloadsViewModel @Inject constructor(
                     if (records.isEmpty()) {
                         persistentListOf()
                     } else {
-                        withContext(Dispatchers.IO) {
+                        withContext(ioDispatcher) {
                             val songMap = records
                                 .map { it.songId }
                                 .distinct()
@@ -133,7 +185,7 @@ class DownloadsViewModel @Inject constructor(
             }
         }
         .stateIn(
-            scope = viewModelScope,
+            scope = scope,
             started = SharingStarted.WhileSubscribed(5_000L),
             initialValue = persistentListOf(),
         )
@@ -144,7 +196,7 @@ class DownloadsViewModel @Inject constructor(
             else playbackController.observeDownloadedSongIds(serverId).map { it.toImmutableSet() }
         }
         .stateIn(
-            scope = viewModelScope,
+            scope = scope,
             started = SharingStarted.WhileSubscribed(5_000L),
             initialValue = persistentSetOf(),
         )
@@ -156,13 +208,26 @@ class DownloadsViewModel @Inject constructor(
         refreshStorageStats()
     }
 
-    fun refreshStorageStats() {
-        viewModelScope.launch(Dispatchers.IO) {
-            _storageStats.value = StorageStatsSnapshot(
-                streamCacheBytes = playbackController.getStreamCacheUsedBytes(),
-                offlineDownloadsBytes = playbackController.getOfflineDownloadsUsedBytes(),
-                imageCacheBytes = AmImageLoaderFactory.getDiskCacheUsedBytes(context),
+    fun clearStorageFeedback() {
+        _storageStats.update { current ->
+            current.copy(
+                lastStreamCacheFreedBytes = if (current.isClearingStreamCache) current.lastStreamCacheFreedBytes else null,
+                lastOtherCacheFreedBytes = if (current.isClearingOtherCache) current.lastOtherCacheFreedBytes else null,
             )
+        }
+    }
+
+    fun refreshStorageStats() {
+        scope.launch(ioDispatcher) {
+            val measured = measureStorageStats()
+            _storageStats.update { current ->
+                current.copy(
+                    streamCacheBytes = measured.streamCacheBytes,
+                    offlineDownloadsBytes = measured.offlineDownloadsBytes,
+                    otherCacheBreakdown = measured.otherCacheBreakdown,
+                    statsGeneration = current.statsGeneration + 1L,
+                )
+            }
         }
     }
 
@@ -170,42 +235,139 @@ class DownloadsViewModel @Inject constructor(
 
     fun setOfflineMode(enabled: Boolean) {
         playbackController.setOfflineMode(enabled)
-        viewModelScope.launch { playbackSettingsRepository.updateOfflineMode(enabled) }
+        scope.launch { playbackSettingsRepository.updateOfflineMode(enabled) }
     }
 
     fun setWifiOnlyDownloads(enabled: Boolean) {
-        viewModelScope.launch { playbackSettingsRepository.updateWifiOnlyDownloads(enabled) }
+        scope.launch { playbackSettingsRepository.updateWifiOnlyDownloads(enabled) }
     }
 
     fun setOfflineDownloadQuality(quality: OfflineDownloadQuality) {
-        viewModelScope.launch { playbackSettingsRepository.updateOfflineDownloadQuality(quality) }
+        scope.launch { playbackSettingsRepository.updateOfflineDownloadQuality(quality) }
     }
 
     fun updateStreamCacheQuotaMb(limitMb: Int) {
-        playbackController.updateStreamCacheQuotaMb(limitMb)
-        refreshStorageStats()
+        scope.launch(ioDispatcher) {
+            val beforeBytes = playbackController.getStreamCacheUsedBytes().coerceAtLeast(0L)
+            playbackController.updateStreamCacheQuotaMb(limitMb)
+            val targetBytes = limitMb.coerceAtLeast(0).toLong() * OtherCacheQuotaAllocation.BYTES_PER_MB
+            if (beforeBytes > targetBytes) {
+                awaitStreamCacheEviction(beforeBytes)
+            }
+            val measured = measureStorageStats()
+            _storageStats.update { current ->
+                current.copy(
+                    streamCacheBytes = measured.streamCacheBytes,
+                    offlineDownloadsBytes = measured.offlineDownloadsBytes,
+                    otherCacheBreakdown = measured.otherCacheBreakdown,
+                    lastStreamCacheFreedBytes = null,
+                    statsGeneration = current.statsGeneration + 1L,
+                )
+            }
+        }
     }
 
     fun clearStreamCache() {
-        viewModelScope.launch(Dispatchers.IO) {
-            playbackController.clearStreamCache()
-            refreshStorageStats()
+        if (!streamCacheClearInFlight.compareAndSet(false, true)) return
+        scope.launch(ioDispatcher) {
+            _storageStats.update {
+                it.copy(
+                    isClearingStreamCache = true,
+                    lastStreamCacheFreedBytes = null,
+                )
+            }
+            try {
+                val beforeBytes = playbackController.getStreamCacheUsedBytes().coerceAtLeast(0L)
+                playbackController.clearStreamCache()
+                awaitStreamCacheEviction(beforeBytes)
+                val after = measureStorageStats()
+                val freedBytes = (beforeBytes - after.streamCacheBytes).coerceAtLeast(0L)
+                _storageStats.update { current ->
+                    current.copy(
+                        streamCacheBytes = after.streamCacheBytes,
+                        offlineDownloadsBytes = after.offlineDownloadsBytes,
+                        otherCacheBreakdown = after.otherCacheBreakdown,
+                        isClearingStreamCache = false,
+                        lastStreamCacheFreedBytes = freedBytes,
+                        statsGeneration = current.statsGeneration + 1L,
+                    )
+                }
+            } finally {
+                streamCacheClearInFlight.set(false)
+                _storageStats.update { current ->
+                    if (current.isClearingStreamCache) current.copy(isClearingStreamCache = false) else current
+                }
+            }
         }
     }
 
-    fun updateImageCacheQuotaMb(limitMb: Int) {
-        viewModelScope.launch {
-            uiPreferencesRepository.setImageCacheLimitMb(limitMb)
-            refreshStorageStats()
+    fun updateOtherCacheQuotaMb(limitMb: Int) {
+        val clamped = OtherCacheQuotaAllocation.clampLimitMb(limitMb)
+        scope.launch(ioDispatcher) {
+            uiPreferencesRepository.setOtherCacheLimitMb(clamped)
+            otherCacheRepository.evictToQuota(OtherCacheQuotaAllocation.forLimitMb(clamped))
+            val measured = measureStorageStats()
+            _storageStats.update { current ->
+                current.copy(
+                    streamCacheBytes = measured.streamCacheBytes,
+                    offlineDownloadsBytes = measured.offlineDownloadsBytes,
+                    otherCacheBreakdown = measured.otherCacheBreakdown,
+                    lastOtherCacheFreedBytes = null,
+                    statsGeneration = current.statsGeneration + 1L,
+                )
+            }
         }
     }
 
-    fun clearImageCache() {
-        viewModelScope.launch(Dispatchers.IO) {
-            AmImageLoaderFactory.clearDiskCache(context)
-            refreshStorageStats()
+    fun clearOtherCache() {
+        if (!otherCacheClearInFlight.compareAndSet(false, true)) return
+        scope.launch(ioDispatcher) {
+            _storageStats.update {
+                it.copy(
+                    isClearingOtherCache = true,
+                    lastOtherCacheFreedBytes = null,
+                )
+            }
+            try {
+                val beforeTotal = measureOtherCacheBreakdown().totalOtherCacheBytes
+                try {
+                    clearRemoteCoverCacheAction()
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (_: Throwable) {
+                    // Best-effort cover cache cleanup; continue clearing DB cache and re-measure.
+                }
+                try {
+                    otherCacheRepository.clearRemoteOtherCache(null)
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (_: Throwable) {
+                    // Best-effort DB cleanup; report exact measured delta below.
+                }
+                val after = measureStorageStats()
+                val freedBytes = (beforeTotal - after.otherCacheBreakdown.totalOtherCacheBytes).coerceAtLeast(0L)
+                _storageStats.update { current ->
+                    current.copy(
+                        streamCacheBytes = after.streamCacheBytes,
+                        offlineDownloadsBytes = after.offlineDownloadsBytes,
+                        otherCacheBreakdown = after.otherCacheBreakdown,
+                        isClearingOtherCache = false,
+                        lastOtherCacheFreedBytes = freedBytes,
+                        statsGeneration = current.statsGeneration + 1L,
+                    )
+                }
+            } finally {
+                otherCacheClearInFlight.set(false)
+                _storageStats.update { current ->
+                    if (current.isClearingOtherCache) current.copy(isClearingOtherCache = false) else current
+                }
+            }
         }
     }
+
+    fun updateImageCacheQuotaMb(limitMb: Int) = updateOtherCacheQuotaMb(limitMb)
+
+    fun clearImageCache() = clearOtherCache()
 
     fun downloadSong(song: Song) {
         playbackController.downloadSong(song)
@@ -253,12 +415,12 @@ class DownloadsViewModel @Inject constructor(
 
     fun setPlaybackSpeed(speed: Float) {
         playbackController.setPlaybackSpeed(speed)
-        viewModelScope.launch { playbackSettingsRepository.updatePlaybackSpeed(speed) }
+        scope.launch { playbackSettingsRepository.updatePlaybackSpeed(speed) }
     }
 
     fun setLockPitch(lockPitch: Boolean) {
         playbackController.setLockPitch(lockPitch)
-        viewModelScope.launch { playbackSettingsRepository.updateLockPitch(lockPitch) }
+        scope.launch { playbackSettingsRepository.updateLockPitch(lockPitch) }
     }
 
     fun setEqEnabled(enabled: Boolean) = playbackController.setEqEnabled(enabled)
@@ -274,8 +436,54 @@ class DownloadsViewModel @Inject constructor(
 
     fun setStatusBarLyricsEnabled(enabled: Boolean) {
         playbackController.setStatusBarLyricsEnabled(enabled)
-        viewModelScope.launch { playbackSettingsRepository.updateStatusBarLyricsEnabled(enabled) }
+        scope.launch { playbackSettingsRepository.updateStatusBarLyricsEnabled(enabled) }
     }
 
+    private data class MeasuredStorageStats(
+        val streamCacheBytes: Long,
+        val offlineDownloadsBytes: Long,
+        val otherCacheBreakdown: OtherCacheUsageBreakdown,
+    )
 
+    private suspend fun measureStorageStats(): MeasuredStorageStats = MeasuredStorageStats(
+        streamCacheBytes = playbackController.getStreamCacheUsedBytes().coerceAtLeast(0L),
+        offlineDownloadsBytes = playbackController.getOfflineDownloadsUsedBytes().coerceAtLeast(0L),
+        otherCacheBreakdown = measureOtherCacheBreakdown(),
+    )
+
+    private suspend fun measureOtherCacheBreakdown(): OtherCacheUsageBreakdown {
+        val remoteArtwork = remoteCoverCacheBytesProvider().coerceAtLeast(0L)
+        val localPreview = localPreviewCacheBytesProvider().coerceAtLeast(0L)
+        val dbBytes = otherCacheRepository.estimateDatabaseOtherCacheBytes(serverId = null)
+        return OtherCacheUsageBreakdown(
+            remoteArtworkBytes = remoteArtwork,
+            metadataBytes = dbBytes.metadataBytes.coerceAtLeast(0L),
+            lyricsBytes = dbBytes.lyricsBytes.coerceAtLeast(0L),
+            probeBytes = dbBytes.probeBytes.coerceAtLeast(0L),
+            localPreviewBytes = localPreview,
+        )
+    }
+
+    private suspend fun awaitStreamCacheEviction(beforeBytes: Long) {
+        if (beforeBytes <= 0L) return
+        var lastSeen = playbackController.getStreamCacheUsedBytes().coerceAtLeast(0L)
+        if (lastSeen == 0L) return
+        var decreased = lastSeen < beforeBytes
+        for (delayMs in streamClearSettleDelaysMs) {
+            delay(delayMs)
+            val current = playbackController.getStreamCacheUsedBytes().coerceAtLeast(0L)
+            if (current == 0L) return
+            if (decreased && current >= lastSeen) {
+                return
+            }
+            if (current < lastSeen) {
+                decreased = true
+            }
+            lastSeen = current
+        }
+    }
+
+    private companion object {
+        val DEFAULT_STREAM_CLEAR_SETTLE_DELAYS_MS: List<Long> = listOf(50L, 100L, 150L, 250L, 400L, 600L)
+    }
 }

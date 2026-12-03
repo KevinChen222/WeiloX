@@ -12,6 +12,8 @@ import com.amplayer.navidrome.core.database.entity.AlbumWithRelations
 import com.amplayer.navidrome.core.database.entity.RemoteKeyEntity
 import com.amplayer.navidrome.core.database.mapper.toArtistCrossRefs
 import com.amplayer.navidrome.core.database.mapper.toEntity
+import com.amplayer.navidrome.core.model.CacheResourceKind
+import com.amplayer.navidrome.core.model.CacheRuntimePolicy
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.subsonic.SubsonicApiClient
 import com.amplayer.navidrome.core.subsonic.model.AlbumListType
@@ -38,8 +40,10 @@ class AlbumReleaseYearRemoteMediator internal constructor(
     private val runInTransaction: suspend (suspend () -> Unit) -> Unit,
     private val apiClient: SubsonicApiClient,
     private val pageSize: Int = DEFAULT_SYNC_PAGE_SIZE,
-    private val cacheTimeoutMs: Long = AlbumRemoteMediator.DEFAULT_CACHE_TIMEOUT_MS,
+    private val cacheTimeoutMs: Long? = null,
     private val clockMs: () -> Long = System::currentTimeMillis,
+    private val currentGeneration: () -> Long = { 0L },
+    private val onRefreshCommitted: (suspend (startGen: Long, isEmpty: Boolean) -> Unit)? = null,
 ) : RemoteMediator<Int, AlbumWithRelations>() {
 
     constructor(
@@ -48,8 +52,10 @@ class AlbumReleaseYearRemoteMediator internal constructor(
         database: AmPlayerDatabase,
         apiClient: SubsonicApiClient,
         pageSize: Int = DEFAULT_SYNC_PAGE_SIZE,
-        cacheTimeoutMs: Long = AlbumRemoteMediator.DEFAULT_CACHE_TIMEOUT_MS,
+        cacheTimeoutMs: Long? = null,
         clockMs: () -> Long = System::currentTimeMillis,
+        currentGeneration: () -> Long = { 0L },
+        onRefreshCommitted: (suspend (startGen: Long, isEmpty: Boolean) -> Unit)? = null,
     ) : this(
         serverId = serverId,
         musicFolderId = musicFolderId,
@@ -60,14 +66,19 @@ class AlbumReleaseYearRemoteMediator internal constructor(
         pageSize = pageSize,
         cacheTimeoutMs = cacheTimeoutMs,
         clockMs = clockMs,
+        currentGeneration = currentGeneration,
+        onRefreshCommitted = onRefreshCommitted,
     )
 
     private val filterKey: String = AlbumRemoteMediator.buildFilterKey(
         genre = null,
         musicFolderId = musicFolderId,
     )
-    private val ttlMode: PagingTtlMode = PagingTtlMode.SLIDING_ACTIVITY
+    private val ttlMode: PagingTtlMode = PagingTtlMode.HEAD_REFRESH
     private val loadLock = Mutex()
+
+    private fun effectiveCacheTimeoutMs(): Long =
+        cacheTimeoutMs ?: CacheRuntimePolicy.ttlMs(CacheResourceKind.CATALOG_PAGED_LIST)
 
     override suspend fun initialize(): InitializeAction {
         val remoteKey = remoteKeyDao.getKey(
@@ -80,7 +91,7 @@ class AlbumReleaseYearRemoteMediator internal constructor(
             isRemoteKeyFresh(
                 lastUpdatedEpochMs = remoteKey.lastUpdatedEpochMs,
                 nowMs = clockMs(),
-                cacheTimeoutMs = cacheTimeoutMs,
+                cacheTimeoutMs = effectiveCacheTimeoutMs(),
             )
         ) {
             InitializeAction.SKIP_INITIAL_REFRESH
@@ -116,6 +127,7 @@ class AlbumReleaseYearRemoteMediator internal constructor(
             }
         }
 
+        val startGen = currentGeneration()
         val requestedSize = releaseYearRequestSize(offset, pageSize)
         return try {
             val remoteAlbums = apiClient.getAlbumList2(
@@ -147,6 +159,7 @@ class AlbumReleaseYearRemoteMediator internal constructor(
             val artistRefs = normalizedAlbums.flatMap { it.toArtistCrossRefs() }
 
             runInTransaction {
+                if (currentGeneration() != startGen) return@runInTransaction
                 if (albumEntities.isNotEmpty()) {
                     albumDao.upsertAlbumsWithRefs(
                         serverId = serverId.value,
@@ -170,6 +183,9 @@ class AlbumReleaseYearRemoteMediator internal constructor(
                         endOfPaginationReached = endOfPaginationReached,
                     ),
                 )
+                if (loadType == LoadType.REFRESH) {
+                    onRefreshCommitted?.invoke(startGen, normalizedAlbums.isEmpty())
+                }
             }
 
             MediatorResult.Success(endOfPaginationReached = endOfPaginationReached)

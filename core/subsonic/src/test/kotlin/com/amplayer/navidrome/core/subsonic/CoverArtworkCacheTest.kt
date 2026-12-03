@@ -433,7 +433,11 @@ class CoverArtworkCacheTest {
             server.enqueue(MockResponse().setResponseCode(503).setHeader("Retry-After", "5"))
             server.enqueue(image())
             var now = 0L
-            val cache = CoverArtworkCache(CoverArtworkDiskStore(folder.newFolder()) { 1_000_000L }, { now }) { 100 }
+            val cache = CoverArtworkCache(
+                disk = CoverArtworkDiskStore(folder.newFolder()) { 1_000_000L },
+                nowMs = { now },
+                jitterMs = { 100L },
+            )
             val client = OkHttpClient()
             val urls = TestUrls(server)
             assertNull(cache.load(detail, client, urls))
@@ -473,16 +477,18 @@ class CoverArtworkCacheTest {
     fun `disk storage evicts old entries and discards truncated files`() {
         val directory = folder.newFolder()
         val other = detail.copy(coverArtId = "other")
-        val disk = CoverArtworkDiskStore(directory) { png.size.toLong() }
+        val disk = CoverArtworkDiskStore(directory) { png.size.toLong() + 48L }
         disk.write(detail, png)
-        val first = directory.listFiles()!!.single()
+        val first = directory.listFiles()!!.single { it.extension.isEmpty() }
         Files.setLastModifiedTime(first.toPath(), java.nio.file.attribute.FileTime.fromMillis(1_000L))
         disk.write(other, png)
         assertNull(disk.read(detail))
         assertArrayEquals(png, disk.read(other))
-        directory.listFiles()!!.single().writeBytes(byteArrayOf())
+        assertEquals(1, directory.listFiles()!!.count { it.extension == "meta" })
+        directory.listFiles()!!.single { it.extension.isEmpty() }.writeBytes(byteArrayOf())
         assertNull(disk.read(other))
         assertEquals(0L, disk.usedBytes())
+        assertTrue(directory.listFiles()!!.isEmpty())
     }
 
     @Test
@@ -522,7 +528,11 @@ class CoverArtworkCacheTest {
     }
 
     private fun newCache(nowMs: () -> Long = { 0L }) =
-        CoverArtworkCache(CoverArtworkDiskStore(folder.newFolder()) { 1_000_000L }, nowMs) { 0L }
+        CoverArtworkCache(
+            disk = CoverArtworkDiskStore(folder.newFolder()) { 1_000_000L },
+            nowMs = nowMs,
+            jitterMs = { 0L },
+        )
 
     private fun image() = MockResponse().setHeader("Content-Type", "image/png").setBody(Buffer().write(png))
 

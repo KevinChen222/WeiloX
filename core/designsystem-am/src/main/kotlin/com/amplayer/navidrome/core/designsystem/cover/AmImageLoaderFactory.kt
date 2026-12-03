@@ -20,7 +20,8 @@ import okio.Path.Companion.toOkioPath
 /**
  * Application-wide Coil 3 [ImageLoader] factory enforcing memory & disk guardrails:
  * - Memory cache capped at 12% of available app memory
- * - Disk cache capped by user-configurable quota (`64..2048 MB`, default `256 MB`) under `cacheDir/am_cover_cache`
+ * - Local preview disk cache under `cacheDir/am_cover_cache` bounded dynamically by the active
+ *   quota allocation while remote server covers live in `CoverArtworkCache` (70% allocation)
  * - Single shared [OkHttpClient] connection pool for both Subsonic covers and generic URLs
  */
 @Singleton
@@ -61,56 +62,117 @@ class AmImageLoaderFactory @Inject constructor(
         const val DISK_CACHE_DIR_NAME: String = CoverArtworkStorage.DIRECTORY_NAME
         const val IMAGE_CACHE_PREFS_NAME: String = CoverArtworkStorage.PREFS_NAME
         const val KEY_IMAGE_CACHE_QUOTA_MB: String = CoverArtworkStorage.QUOTA_KEY
+        const val KEY_OTHER_CACHE_QUOTA_MB: String = CoverArtworkStorage.OTHER_CACHE_QUOTA_KEY
+
+        private val localPreviewTrimLock = Any()
 
         fun clampQuotaMb(limitMb: Int): Int = CoverArtworkStorage.clampQuotaMb(limitMb)
 
         fun readPersistedQuotaMb(context: Context): Int = CoverArtworkStorage.readQuotaMb(context)
 
-        fun persistQuotaMb(context: Context, limitMb: Int): Int {
-            val clamped = clampQuotaMb(limitMb)
-            context.getSharedPreferences(IMAGE_CACHE_PREFS_NAME, Context.MODE_PRIVATE)
-                .edit()
-                .putInt(KEY_IMAGE_CACHE_QUOTA_MB, clamped)
-                .apply()
-            return clamped
-        }
-
-        fun getDiskCacheUsedBytes(context: Context): Long =
-            computeDirectoryBytes(context.cacheDir.resolve(DISK_CACHE_DIR_NAME)) +
-                CoverArtworkCache.diskUsedBytes(context)
+        fun persistQuotaMb(context: Context, limitMb: Int): Int =
+            CoverArtworkStorage.persistQuotaMb(context, limitMb)
 
         /**
-         * Ensures the on-disk cover cache stays within [limitMb]. If current usage exceeds the new
-         * limit, clears via Coil's [DiskCache] (preserving journal integrity) and falls back to
-         * trimming oldest non-journal files when the singleton cache is unavailable.
+         * Returns bytes used strictly by remote server cover artwork (`CoverArtworkCache`),
+         * excluding local preview thumbnails stored in `cacheDir/am_cover_cache`.
+         */
+        fun getRemoteCoverCacheUsedBytes(context: Context): Long =
+            CoverArtworkCache.diskUsedBytes(context)
+
+        /**
+         * Returns bytes used by local preview thumbnails and generic URLs in `cacheDir/am_cover_cache`.
+         */
+        fun getLocalPreviewCacheUsedBytes(context: Context): Long =
+            computeDirectoryBytes(context.cacheDir.resolve(DISK_CACHE_DIR_NAME))
+
+        fun getDiskCacheUsedBytes(context: Context): Long =
+            getLocalPreviewCacheUsedBytes(context) + getRemoteCoverCacheUsedBytes(context)
+
+        /**
+         * Clears remote server artwork caches (disk + hot memory) and Coil's in-memory decoded
+         * cache while preserving `cacheDir/am_cover_cache` local preview thumbnails.
+         */
+        fun clearRemoteCoverCache(context: Context) {
+            CoverArtworkCache.clearDisk(context)
+            runCatching { SingletonImageLoader.get(context).memoryCache?.clear() }
+        }
+
+        /**
+         * Ensures both the remote cover cache and local preview cache stay within [limitMb].
+         * Trims `CoverArtworkCache` to its 70% remote allocation and enforces the active local
+         * preview quota on `cacheDir/am_cover_cache`.
          */
         fun trimDiskCacheToQuota(context: Context, limitMb: Int) {
-            CoverArtworkCache.trimDisk(context, limitMb)
-            val maxBytes = CoverArtworkStorage.coilQuotaBytes(limitMb)
-            val cacheDir = context.cacheDir.resolve(DISK_CACHE_DIR_NAME)
-            if (computeDirectoryBytes(cacheDir) <= maxBytes) return
+            val clamped = clampQuotaMb(limitMb)
+            CoverArtworkCache.trimDisk(context, clamped)
+            val maxBytes = CoverArtworkStorage.coilQuotaBytes(clamped)
+            val diskCache = runCatching { SingletonImageLoader.get(context).diskCache }.getOrNull()
+            trimLocalPreviewCacheToQuota(
+                cacheDir = context.cacheDir.resolve(DISK_CACHE_DIR_NAME),
+                maxBytes = maxBytes,
+                diskCache = diskCache,
+            )
+        }
 
-            val clearedViaCoil = runCatching {
-                val diskCache = SingletonImageLoader.get(context).diskCache
-                if (diskCache != null) {
-                    diskCache.clear()
-                    true
+        /**
+         * Enforces the currently persisted local-preview quota on `cacheDir/am_cover_cache` before
+         * writing [incomingBytes] into Coil's [diskCache]. Returns `false` if [incomingBytes]
+         * alone cannot fit inside the active quota.
+         */
+        internal fun enforceDynamicLocalPreviewQuota(
+            context: Context,
+            diskCache: DiskCache,
+            incomingBytes: Long,
+        ): Boolean {
+            val dynamicMaxBytes = CoverArtworkStorage.coilQuotaBytes(readPersistedQuotaMb(context))
+            if (incomingBytes <= 0L || incomingBytes > dynamicMaxBytes) return false
+            val reportedBytes = runCatching { diskCache.size }.getOrDefault(0L)
+            if (dynamicMaxBytes >= diskCache.maxSize && reportedBytes + incomingBytes <= dynamicMaxBytes) {
+                return true
+            }
+            trimLocalPreviewCacheToQuota(
+                cacheDir = context.cacheDir.resolve(DISK_CACHE_DIR_NAME),
+                maxBytes = dynamicMaxBytes,
+                diskCache = diskCache,
+                incomingBytes = incomingBytes,
+            )
+            return true
+        }
+
+        internal fun trimLocalPreviewCacheToQuota(
+            cacheDir: File,
+            maxBytes: Long,
+            diskCache: DiskCache? = null,
+            incomingBytes: Long = 0L,
+        ) {
+            val safeMaxBytes = maxBytes.coerceAtLeast(0L)
+            val targetMaxBytes = (safeMaxBytes - incomingBytes.coerceAtLeast(0L)).coerceAtLeast(0L)
+            synchronized(localPreviewTrimLock) {
+                val currentBytes = computeDirectoryBytes(cacheDir)
+                val reportedBytes = runCatching { diskCache?.size ?: 0L }.getOrDefault(0L)
+                if (currentBytes <= targetMaxBytes && reportedBytes <= targetMaxBytes) return
+
+                val clearedViaCoil = if (diskCache != null) {
+                    runCatching {
+                        diskCache.clear()
+                        true
+                    }.getOrDefault(false)
                 } else {
                     false
                 }
-            }.getOrDefault(false)
 
-            if (!clearedViaCoil || computeDirectoryBytes(cacheDir) > maxBytes) {
-                trimDirectoryToMaxBytes(cacheDir, maxBytes)
+                if (!clearedViaCoil || computeDirectoryBytes(cacheDir) > targetMaxBytes) {
+                    trimDirectoryToMaxBytes(cacheDir, targetMaxBytes)
+                }
             }
         }
 
         /**
-         * Clears both Coil memory cache and on-disk cover cache.
+         * Clears Coil memory cache and all on-disk cover caches (remote + local previews).
          */
         fun clearDiskCache(context: Context) {
-            CoverArtworkCache.clearDisk(context)
-            runCatching { SingletonImageLoader.get(context).memoryCache?.clear() }
+            clearRemoteCoverCache(context)
             val clearedViaCoil = runCatching {
                 val diskCache = SingletonImageLoader.get(context).diskCache
                 if (diskCache != null) {

@@ -42,6 +42,10 @@ internal class RoomPlaylistStore(private val database: AmPlayerDatabase) {
     }
 
     suspend fun replaceRemoteDetail(detail: PlaylistWithSongs) = database.withTransaction {
+        replaceRemoteDetailInTx(detail)
+    }
+
+    internal suspend fun replaceRemoteDetailInTx(detail: PlaylistWithSongs) {
         songDao.persistSongs(detail.playlist.serverId, detail.songs)
         details.replaceDetail(detail)
     }

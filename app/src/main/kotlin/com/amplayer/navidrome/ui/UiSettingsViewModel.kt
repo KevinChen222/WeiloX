@@ -5,6 +5,8 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.amplayer.navidrome.core.designsystem.theme.AmThemeMode
 import com.amplayer.navidrome.core.liquidglass.tokens.LiquidGlassTier
+import com.amplayer.navidrome.core.model.CacheRefreshPreset
+import com.amplayer.navidrome.core.model.CacheRuntimePolicy
 import com.amplayer.navidrome.core.model.ReplayGainMode
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.TranscodeProfile
@@ -153,6 +155,24 @@ class UiSettingsViewModel internal constructor(
             initialValue = persistentListOf(),
         )
 
+    val otherCacheLimitMb: StateFlow<Int> = uiPrefs
+        .map { it.otherCacheLimitMb }
+        .distinctUntilChanged()
+        .stateIn(
+            scope = scope,
+            started = SharingStarted.WhileSubscribed(5_000L),
+            initialValue = CacheRuntimePolicy.otherCacheLimitMb,
+        )
+
+    val cacheRefreshPreset: StateFlow<CacheRefreshPreset> = uiPrefs
+        .map { it.cacheRefreshPreset }
+        .distinctUntilChanged()
+        .stateIn(
+            scope = scope,
+            started = SharingStarted.WhileSubscribed(5_000L),
+            initialValue = CacheRuntimePolicy.refreshPreset,
+        )
+
     val playbackSettings: StateFlow<PlaybackSettings> = playbackSettingsRepository.settings
         .stateIn(
             scope = scope,
@@ -258,9 +278,17 @@ class UiSettingsViewModel internal constructor(
         }
     }
 
-    fun setImageCacheLimitMb(limitMb: Int) {
+    fun setOtherCacheLimitMb(limitMb: Int) {
         scope.launch {
-            uiPreferencesRepository.setImageCacheLimitMb(limitMb)
+            uiPreferencesRepository.setOtherCacheLimitMb(limitMb)
+        }
+    }
+
+    fun setImageCacheLimitMb(limitMb: Int) = setOtherCacheLimitMb(limitMb)
+
+    fun setCacheRefreshPreset(preset: CacheRefreshPreset) {
+        scope.launch {
+            uiPreferencesRepository.setCacheRefreshPreset(preset)
         }
     }
 

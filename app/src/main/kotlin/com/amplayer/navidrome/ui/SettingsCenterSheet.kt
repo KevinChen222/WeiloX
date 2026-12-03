@@ -52,6 +52,7 @@ import com.amplayer.navidrome.core.designsystem.theme.AmThemeMode
 import com.amplayer.navidrome.core.designsystem.theme.tabularNumbers
 import com.amplayer.navidrome.core.liquidglass.tokens.LiquidGlassTier
 import com.amplayer.navidrome.core.lyrics.data.LyricsPreferences
+import com.amplayer.navidrome.core.model.CacheRefreshPreset
 import com.amplayer.navidrome.core.model.ReplayGainMode
 import com.amplayer.navidrome.core.model.ServerConfig
 import com.amplayer.navidrome.core.model.TranscodeProfile
@@ -66,10 +67,13 @@ import com.amplayer.navidrome.ui.local.LocalFolderManagerCard
 import com.amplayer.navidrome.ui.local.LocalScannerSettingsSection
 import android.widget.Toast
 import com.amplayer.navidrome.ui.settings.NetworkQualitySection
+import com.amplayer.navidrome.ui.settings.OtherCacheBreakdownExpandable
 import com.amplayer.navidrome.ui.settings.PlaybackSettingsSection
 import com.amplayer.navidrome.ui.settings.SettingsCacheQuotaBlock
+import com.amplayer.navidrome.ui.settings.SettingsCacheRefreshPolicyBlock
 import com.amplayer.navidrome.ui.settings.audioCachePresets
-import com.amplayer.navidrome.ui.settings.imageCachePresets
+import com.amplayer.navidrome.ui.settings.cacheUsageLabel
+import com.amplayer.navidrome.ui.settings.otherCachePresets
 import com.amplayer.navidrome.ui.settings.rememberSettingsBackupSection
 import com.amplayer.navidrome.ui.settings.AppLauncherIconSelector
 import com.amplayer.navidrome.ui.settings.ColorOsKeepAliveHelper
@@ -111,11 +115,13 @@ fun SettingsCenterScreen(
     onSetStatusBarLyricsEnabled: (Boolean) -> Unit = {},
     onOpenDownloads: () -> Unit = {},
     storageStats: StorageStatsSnapshot = StorageStatsSnapshot(),
-    imageCacheLimitMb: Int = AppUiPrefsSnapshot.DEFAULT_IMAGE_CACHE_LIMIT_MB,
+    otherCacheLimitMb: Int = AppUiPrefsSnapshot.DEFAULT_OTHER_CACHE_LIMIT_MB,
+    cacheRefreshPreset: CacheRefreshPreset = CacheRefreshPreset.STANDARD,
     onUpdateStreamCacheQuotaMb: (Int) -> Unit = {},
     onClearStreamCache: () -> Unit = {},
-    onUpdateImageCacheQuotaMb: (Int) -> Unit = {},
-    onClearImageCache: () -> Unit = {},
+    onUpdateOtherCacheQuotaMb: (Int) -> Unit = {},
+    onClearOtherCache: () -> Unit = {},
+    onSelectCacheRefreshPreset: (CacheRefreshPreset) -> Unit = {},
     localFolders: ImmutableList<LocalFolderStats> = persistentListOf(),
     isLocalScanning: Boolean = false,
     onAddLocalFolder: (folderUri: String) -> Unit = {},
@@ -361,9 +367,10 @@ fun SettingsCenterScreen(
                                 usedBytes = storageStats.streamCacheBytes,
                                 selectedQuotaMb = playbackSettings.cacheSizeLimitMb,
                                 presets = audioCachePresets,
-                                onRefresh = onRefreshStorageStats,
                                 blockTestTag = "setting_audio_cache_quota",
                                 clearTestTag = "setting_audio_cache_clear",
+                                isClearing = storageStats.isClearingStreamCache,
+                                lastFreedBytes = storageStats.lastStreamCacheFreedBytes,
                                 onSelectQuotaMb = { quotaMb ->
                                     DebugEventRecorder.log("SETTINGS", "AudioCacheQuotaMb -> $quotaMb")
                                     onUpdateStreamCacheQuotaMb(quotaMb)
@@ -375,26 +382,43 @@ fun SettingsCenterScreen(
                             )
                             AmHairlineDivider()
                             SettingsCacheQuotaBlock(
-                                title = "图片缓存上限",
-                                usedBytes = storageStats.imageCacheBytes,
-                                selectedQuotaMb = imageCacheLimitMb,
-                                presets = imageCachePresets,
-                                onRefresh = onRefreshStorageStats,
-                                blockTestTag = "setting_image_cache_quota",
-                                clearTestTag = "setting_image_cache_clear",
+                                title = "其他缓存上限",
+                                usedBytes = storageStats.otherCacheBytes,
+                                selectedQuotaMb = otherCacheLimitMb,
+                                presets = otherCachePresets,
+                                blockTestTag = "setting_other_cache_quota",
+                                clearTestTag = "setting_other_cache_clear",
+                                isClearing = storageStats.isClearingOtherCache,
+                                lastFreedBytes = storageStats.lastOtherCacheFreedBytes,
+                                usageSummarySuffix = "含封面、目录、歌词与探测",
                                 onSelectQuotaMb = { quotaMb ->
-                                    DebugEventRecorder.log("SETTINGS", "ImageCacheQuotaMb -> $quotaMb")
-                                    onUpdateImageCacheQuotaMb(quotaMb)
+                                    DebugEventRecorder.log("SETTINGS", "OtherCacheQuotaMb -> $quotaMb")
+                                    onUpdateOtherCacheQuotaMb(quotaMb)
                                 },
                                 onClear = {
-                                    DebugEventRecorder.log("SETTINGS", "ClearImageCache")
-                                    onClearImageCache()
+                                    DebugEventRecorder.log("SETTINGS", "ClearOtherCache")
+                                    onClearOtherCache()
+                                },
+                                extraContent = {
+                                    OtherCacheBreakdownExpandable(
+                                        breakdown = storageStats.otherCacheBreakdown,
+                                        offlineDownloadsBytes = storageStats.offlineDownloadsBytes,
+                                    )
+                                },
+                            )
+                            AmHairlineDivider()
+                            SettingsCacheRefreshPolicyBlock(
+                                selectedPreset = cacheRefreshPreset,
+                                onSelectPreset = { preset ->
+                                    DebugEventRecorder.log("SETTINGS", "CacheRefreshPreset -> ${preset.name}")
+                                    onSelectCacheRefreshPreset(preset)
                                 },
                             )
                             AmHairlineDivider()
                             SettingsNavigationRow(
                                 title = "管理下载的音乐",
                                 titleColor = colors.brandText,
+                                trailingText = "已用 ${cacheUsageLabel(storageStats.offlineDownloadsBytes)}",
                                 testTag = "settings_open_downloads",
                                 onClick = onOpenDownloads,
                             )
@@ -577,6 +601,7 @@ internal fun SettingsNavigationRow(
     titleColor: Color,
     testTag: String,
     enabled: Boolean = true,
+    trailingText: String? = null,
     onClick: () -> Unit,
 ) {
     Row(
@@ -593,12 +618,25 @@ internal fun SettingsNavigationRow(
             text = title,
             style = AmTheme.typography.body,
             color = if (enabled) titleColor else AmTheme.colors.labelTertiary,
+            modifier = Modifier.weight(1f, fill = false),
         )
-        Text(
-            text = "›",
-            style = AmTheme.typography.headline,
-            color = AmTheme.colors.labelTertiary,
-        )
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (!trailingText.isNullOrBlank()) {
+                Text(
+                    text = trailingText,
+                    style = AmTheme.typography.subhead.tabularNumbers,
+                    color = AmTheme.colors.labelSecondary,
+                )
+            }
+            Text(
+                text = "›",
+                style = AmTheme.typography.headline,
+                color = AmTheme.colors.labelTertiary,
+            )
+        }
     }
 }
 

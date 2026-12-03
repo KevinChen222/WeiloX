@@ -1,7 +1,10 @@
 package com.amplayer.navidrome.core.subsonic
 
 import android.content.Context
+import com.amplayer.navidrome.core.model.CacheResourceKind
+import com.amplayer.navidrome.core.model.CacheRuntimePolicy
 import com.amplayer.navidrome.core.model.ServerId
+import com.amplayer.navidrome.core.model.isCacheTimestampFresh
 import com.amplayer.navidrome.core.subsonic.network.newSubsonicCall
 import java.io.IOException
 import kotlin.coroutines.resume
@@ -11,10 +14,12 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import okhttp3.Call
@@ -42,20 +47,27 @@ class CoverArtworkCache internal constructor(
     private val disk: CoverArtworkDiskStore?,
     private val nowMs: () -> Long = { System.nanoTime() / 1_000_000L },
     private val jitterMs: (Long) -> Long = { delayMs -> Random.nextLong(delayMs / 4 + 1) },
+    private val wallClockMs: () -> Long = { System.currentTimeMillis() },
+    private val ttlMsProvider: () -> Long = { CacheRuntimePolicy.ttlMs(CacheResourceKind.REMOTE_ARTWORK) },
 ) {
     private val lock = Any()
     private val storageLock = Any()
     private val memory = CoverArtworkMemoryStore()
+    private val exactMeta = LinkedHashMap<CoverArtworkKey, ArtworkValidationMeta>(32, 0.75f, true)
+    private val albumMeta = LinkedHashMap<CoverArtworkAlbumKey, AlbumValidationMeta>(32, 0.75f, true)
     @Volatile private var storageGeneration = 0L
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val flights = mutableMapOf<FlightKey, Flight>()
     private val albumFlights = mutableMapOf<AlbumFlightKey, MutableSet<Flight>>()
+    private val revalidations = mutableMapOf<CoverArtworkKey, Job>()
     private val failures = LinkedHashMap<CoverArtworkKey, FailureWindow>(16, 0.75f, true)
 
     /**
      * [album] enables reuse across cover IDs when the cached or in-flight tier is large enough.
      * [cachedSizes] also allows the caller to look up its own cover ID at specific alternate sizes.
      * Memory policy defaults to the corresponding disk policy for callers with one cache policy.
+     * Stale cache hits return existing bytes immediately and trigger deduplicated conditional
+     * background revalidation when [allowNetwork] is true.
      */
     suspend fun load(
         key: CoverArtworkKey,
@@ -69,6 +81,7 @@ class CoverArtworkCache internal constructor(
         album: CoverArtworkAlbum? = null,
         readMemory: Boolean = readDisk,
         writeMemory: Boolean = writeDisk,
+        onRevalidatedUpdated: (() -> Unit)? = null,
     ): EncodedCoverArtwork? {
         if (key.serverId.isLocalFolderId || key.coverArtId.isBlank() ||
             key.coverArtId.startsWith("local-art:") || key.sizePx <= 0
@@ -94,13 +107,34 @@ class CoverArtworkCache internal constructor(
                 }
                 null
             }
-            if (cached != null) return cached
+            if (cached != null) {
+                maybeLaunchRevalidation(cached, policy, client, urlProvider, onRevalidatedUpdated)
+                return cached.artwork
+            }
         }
-        val flight = acquireFlight(request, client, urlProvider, readLegacy, explicitTags, joinAlbum = true)
+        val flight = acquireFlight(
+            request = request,
+            client = client,
+            urlProvider = urlProvider,
+            readLegacy = readLegacy,
+            explicitTags = explicitTags,
+            joinAlbum = true,
+            onRevalidatedUpdated = onRevalidatedUpdated,
+        )
         val result = awaitFlight(flight)
         if (result != null || flight.request == request) return result
         // A missing or unavailable cover ID must not suppress a different ID's own request.
-        return awaitFlight(acquireFlight(request, client, urlProvider, readLegacy, explicitTags, joinAlbum = false))
+        return awaitFlight(
+            acquireFlight(
+                request = request,
+                client = client,
+                urlProvider = urlProvider,
+                readLegacy = readLegacy,
+                explicitTags = explicitTags,
+                joinAlbum = false,
+                onRevalidatedUpdated = onRevalidatedUpdated,
+            ),
+        )
     }
 
     private suspend fun resolveAlias(tags: CoverArtworkAlbumKey, policy: LoadPolicy): CoverArtworkAlbumAlias? {
@@ -124,6 +158,7 @@ class CoverArtworkCache internal constructor(
         readLegacy: (() -> ByteArray?)?,
         explicitTags: CoverArtworkAlbumKey?,
         joinAlbum: Boolean,
+        onRevalidatedUpdated: (() -> Unit)?,
     ): Flight = synchronized(lock) {
         val group = request.group
         val existing = flights[request] ?: if (joinAlbum && group != null) {
@@ -137,7 +172,7 @@ class CoverArtworkCache internal constructor(
         val created = Flight(request)
         created.result = scope.async(start = CoroutineStart.LAZY) {
             try {
-                loadOnce(request, client, urlProvider, readLegacy, explicitTags)
+                loadOnce(request, client, urlProvider, readLegacy, explicitTags, onRevalidatedUpdated)
             } finally {
                 synchronized(lock) { removeFlight(created) }
             }
@@ -173,16 +208,21 @@ class CoverArtworkCache internal constructor(
         urlProvider: CoverArtUrlProvider,
         readLegacy: (() -> ByteArray?)?,
         explicitTags: CoverArtworkAlbumKey?,
+        onRevalidatedUpdated: (() -> Unit)?,
     ): EncodedCoverArtwork? {
         val key = request.key
         val policy = request.policy
         val album = request.group?.album
-        readCached(request, explicitTags)?.let { return it }
+        readCached(request, explicitTags)?.let { hit ->
+            maybeLaunchRevalidation(hit, policy, client, urlProvider, onRevalidatedUpdated)
+            return hit.artwork
+        }
         if (policy.readDisk) {
             val legacy = readLegacy?.invoke()?.takeIf { it.size in 1..MAX_RESPONSE_BYTES }
             if (legacy != null) {
                 val artwork = EncodedCoverArtwork(legacy, null, fromDisk = true)
-                rememberExact(key, album, explicitTags, policy, artwork, writePayload = true)
+                val meta = ArtworkValidationMeta(validatedAtEpochMs = wallClockMs())
+                rememberExact(key, album, explicitTags, policy, artwork, meta, writePayload = true)
                 return artwork
             }
         }
@@ -201,10 +241,16 @@ class CoverArtworkCache internal constructor(
         currentCoroutineContext().ensureActive()
         return when (result) {
             is Download.Success -> {
-                rememberExact(key, album, explicitTags, policy, result.artwork, writePayload = true)
+                val meta = ArtworkValidationMeta(
+                    validatedAtEpochMs = wallClockMs(),
+                    etag = result.etag,
+                    lastModified = result.lastModified,
+                )
+                rememberExact(key, album, explicitTags, policy, result.artwork, meta, writePayload = true)
                 synchronized(lock) { failures.remove(key) }
                 result.artwork
             }
+            is Download.NotModified -> null
             is Download.Failure -> {
                 recordFailure(key, result)
                 null
@@ -212,23 +258,216 @@ class CoverArtworkCache internal constructor(
         }
     }
 
-    private fun readCached(request: FlightKey, explicitTags: CoverArtworkAlbumKey?): EncodedCoverArtwork? {
+    private fun maybeLaunchRevalidation(
+        hit: CachedHit,
+        policy: LoadPolicy,
+        client: OkHttpClient,
+        urlProvider: CoverArtUrlProvider,
+        onRevalidatedUpdated: (() -> Unit)?,
+    ) {
+        if (!policy.allowNetwork || (!policy.writeDisk && !policy.writeMemory)) return
+        if (isCacheTimestampFresh(hit.meta.validatedAtEpochMs, wallClockMs(), ttlMsProvider())) return
+        val key = hit.targetKey
+        if (isCoolingDown(key)) return
+        val job = synchronized(lock) {
+            if (revalidations.containsKey(key)) return
+            var selfRef: Job? = null
+            val created = scope.launch(start = CoroutineStart.LAZY) {
+                try {
+                    revalidateOnce(hit, policy, client, urlProvider, onRevalidatedUpdated)
+                } finally {
+                    synchronized(lock) {
+                        if (revalidations[key] === selfRef) {
+                            revalidations.remove(key)
+                        }
+                    }
+                }
+            }
+            selfRef = created
+            revalidations[key] = created
+            created
+        }
+        job.start()
+    }
+
+    private suspend fun revalidateOnce(
+        hit: CachedHit,
+        policy: LoadPolicy,
+        client: OkHttpClient,
+        urlProvider: CoverArtUrlProvider,
+        onRevalidatedUpdated: (() -> Unit)?,
+    ) {
+        if (policy.generation != storageGeneration) return
+        val key = hit.targetKey
+        val result = try {
+            val url = urlProvider.buildCoverArtUrl(key.serverId, key.coverArtId, key.sizePx) ?: return
+            val requestBuilder = Request.Builder().url(url)
+            hit.meta.etag?.takeIf { it.isNotBlank() }?.let { requestBuilder.header("If-None-Match", it) }
+            hit.meta.lastModified?.takeIf { it.isNotBlank() }?.let { requestBuilder.header("If-Modified-Since", it) }
+            client.newSubsonicCall(requestBuilder.build()).awaitArtwork()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: IOException) {
+            Download.Failure(permanent = false)
+        } catch (_: IllegalArgumentException) {
+            Download.Failure(permanent = true)
+        }
+        currentCoroutineContext().ensureActive()
+        when (result) {
+            is Download.NotModified -> {
+                val updatedMeta = ArtworkValidationMeta(
+                    validatedAtEpochMs = wallClockMs(),
+                    etag = result.etag ?: hit.meta.etag,
+                    lastModified = result.lastModified ?: hit.meta.lastModified,
+                )
+                synchronized(storageLock) {
+                    if (policy.generation != storageGeneration) return
+                    if (policy.writeMemory) {
+                        putExactMetaLocked(key, updatedMeta)
+                        hit.refreshAlbum?.let { albumKey ->
+                            refreshAlbumMetaLocked(albumKey, key.sizePx, updatedMeta, hit.backingFileName)
+                        }
+                    }
+                    if (policy.writeDisk) {
+                        try {
+                            val refreshedExact = disk?.refreshValidation(
+                                key = key,
+                                validatedAt = updatedMeta.validatedAtEpochMs,
+                                etag = updatedMeta.etag,
+                                lastModified = updatedMeta.lastModified,
+                            ) ?: false
+                            if (!refreshedExact && hit.backingFileName != null) {
+                                disk?.refreshValidationByFileName(
+                                    artworkFileName = hit.backingFileName,
+                                    validatedAt = updatedMeta.validatedAtEpochMs,
+                                    etag = updatedMeta.etag,
+                                    lastModified = updatedMeta.lastModified,
+                                )
+                            }
+                        } catch (_: IOException) {
+                            // Metadata refresh failure leaves existing cached bytes intact.
+                        }
+                    }
+                }
+                synchronized(lock) { failures.remove(key) }
+            }
+
+            is Download.Success -> {
+                val updatedMeta = ArtworkValidationMeta(
+                    validatedAtEpochMs = wallClockMs(),
+                    etag = result.etag,
+                    lastModified = result.lastModified,
+                )
+                var applied = false
+                synchronized(storageLock) {
+                    if (policy.generation != storageGeneration) return
+                    if (policy.writeMemory) {
+                        memory.put(key, hit.writeAlbum, result.artwork)
+                        putExactMetaLocked(key, updatedMeta)
+                        if (hit.writeAlbum != null) {
+                            memory.putAlbum(hit.writeAlbum, key.sizePx, result.artwork)
+                            putAlbumMetaLocked(
+                                album = hit.writeAlbum,
+                                sizePx = key.sizePx,
+                                meta = updatedMeta,
+                                backingFileName = disk?.fileNameFor(key),
+                                replaceSameSize = true,
+                            )
+                        }
+                    }
+                    if (policy.writeDisk) {
+                        try {
+                            disk?.write(
+                                key = key,
+                                bytes = result.artwork.bytes,
+                                album = hit.writeAlbum,
+                                validatedAtEpochMs = updatedMeta.validatedAtEpochMs,
+                                etag = updatedMeta.etag,
+                                lastModified = updatedMeta.lastModified,
+                                replaceSameSizeAlbum = true,
+                            )
+                        } catch (_: IOException) {
+                            // Keep existing cached bytes if disk volume cannot accept the replacement.
+                        }
+                    }
+                    if (hit.writeAlbum != null) rememberAlias(hit.writeAlbum, hit.explicitTags, policy)
+                    applied = true
+                }
+                synchronized(lock) { failures.remove(key) }
+                if (applied) {
+                    runCatching { onRevalidatedUpdated?.invoke() }
+                }
+            }
+
+            is Download.Failure -> {
+                // Keep existing cached artwork untouched when offline or server fails.
+                recordFailure(key, result)
+            }
+        }
+    }
+
+    internal suspend fun awaitIdleRevalidations() {
+        while (true) {
+            val active = synchronized(lock) { revalidations.values.toList() }
+            if (active.isEmpty()) return
+            active.forEach { it.join() }
+        }
+    }
+
+    private fun readCached(request: FlightKey, explicitTags: CoverArtworkAlbumKey?): CachedHit? {
         val key = request.key
         val policy = request.policy
         val primary = request.group?.album
         val album = request.inferredAlbum ?: primary
         readExactMemory(key, primary, explicitTags, policy)?.let { return it }
-        if (policy.readMemory && album != null) memory.readAlbum(album, key.sizePx)?.let {
-            if (explicitTags != null) rememberAlbum(album, explicitTags, policy.copy(writeDisk = false))
-            return it
+        if (policy.readMemory && album != null) {
+            val hit = synchronized(storageLock) {
+                val artwork = memory.readAlbum(album, key.sizePx) ?: return@synchronized null
+                val metaEntry = albumMeta[album]?.takeIf { it.sizePx >= key.sizePx }
+                val meta = metaEntry?.meta ?: ArtworkValidationMeta(0L)
+                CachedHit(
+                    artwork = artwork,
+                    targetKey = key,
+                    writeAlbum = primary,
+                    refreshAlbum = album,
+                    explicitTags = explicitTags,
+                    meta = meta,
+                    backingFileName = metaEntry?.backingFileName,
+                )
+            }
+            if (hit != null) {
+                if (explicitTags != null) rememberAlbum(album, explicitTags, policy.copy(writeDisk = false))
+                return hit
+            }
         }
         if (!policy.readDisk) return null
         readExactDisk(key, primary, explicitTags, policy)?.let { return it }
         if (album == null) return null
-        val hit = disk?.readAlbum(album, key.sizePx) ?: return null
-        val artwork = EncodedCoverArtwork(hit.bytes, null, fromDisk = true)
-        rememberAlbum(album, explicitTags, policy, hit.sizePx, artwork)
-        return artwork
+        val diskHit = disk?.readAlbumEntry(album, key.sizePx) ?: return null
+        val artwork = EncodedCoverArtwork(diskHit.bytes, null, fromDisk = true)
+        val meta = ArtworkValidationMeta(
+            validatedAtEpochMs = diskHit.validatedAtEpochMs,
+            etag = diskHit.etag,
+            lastModified = diskHit.lastModified,
+        )
+        rememberAlbum(
+            album = album,
+            explicitTags = explicitTags,
+            policy = policy,
+            sizePx = diskHit.sizePx,
+            artwork = artwork,
+            meta = meta,
+            backingFileName = diskHit.artworkFileName,
+        )
+        return CachedHit(
+            artwork = artwork,
+            targetKey = key,
+            writeAlbum = primary,
+            refreshAlbum = album,
+            explicitTags = explicitTags,
+            meta = meta,
+            backingFileName = diskHit.artworkFileName,
+        )
     }
 
     private fun readExactMemory(
@@ -236,11 +475,36 @@ class CoverArtworkCache internal constructor(
         album: CoverArtworkAlbumKey?,
         explicitTags: CoverArtworkAlbumKey?,
         policy: LoadPolicy,
-    ): EncodedCoverArtwork? {
+    ): CachedHit? {
         if (!policy.readMemory) return null
-        val artwork = memory.read(key) ?: return null
-        if (album != null) rememberExact(key, album, explicitTags, policy.copy(writeDisk = false), artwork, writePayload = false)
-        return artwork
+        val pair = synchronized(storageLock) {
+            val artwork = memory.read(key) ?: return@synchronized null
+            val meta = exactMeta[key]
+                ?: (if (policy.readDisk) disk?.readMeta(key) else null)
+                ?: ArtworkValidationMeta(0L)
+            artwork to meta
+        } ?: return null
+        val (artwork, meta) = pair
+        if (album != null) {
+            rememberExact(
+                key = key,
+                album = album,
+                explicitTags = explicitTags,
+                policy = policy.copy(writeDisk = false),
+                artwork = artwork,
+                meta = meta,
+                writePayload = false,
+            )
+        }
+        return CachedHit(
+            artwork = artwork,
+            targetKey = key,
+            writeAlbum = album,
+            refreshAlbum = album,
+            explicitTags = explicitTags,
+            meta = meta,
+            backingFileName = disk?.fileNameFor(key),
+        )
     }
 
     private fun readExactDisk(
@@ -248,12 +512,33 @@ class CoverArtworkCache internal constructor(
         album: CoverArtworkAlbumKey?,
         explicitTags: CoverArtworkAlbumKey?,
         policy: LoadPolicy,
-    ): EncodedCoverArtwork? {
+    ): CachedHit? {
         if (!policy.readDisk) return null
-        val bytes = disk?.read(key) ?: return null
-        val artwork = EncodedCoverArtwork(bytes, null, fromDisk = true)
-        rememberExact(key, album, explicitTags, policy, artwork, writePayload = false)
-        return artwork
+        val stored = disk?.readEntry(key) ?: return null
+        val artwork = EncodedCoverArtwork(stored.bytes, null, fromDisk = true)
+        val meta = ArtworkValidationMeta(
+            validatedAtEpochMs = stored.validatedAtEpochMs,
+            etag = stored.etag,
+            lastModified = stored.lastModified,
+        )
+        rememberExact(
+            key = key,
+            album = album,
+            explicitTags = explicitTags,
+            policy = policy,
+            artwork = artwork,
+            meta = meta,
+            writePayload = false,
+        )
+        return CachedHit(
+            artwork = artwork,
+            targetKey = key,
+            writeAlbum = album,
+            refreshAlbum = album,
+            explicitTags = explicitTags,
+            meta = meta,
+            backingFileName = disk?.fileNameFor(key),
+        )
     }
 
     private fun rememberExact(
@@ -262,16 +547,40 @@ class CoverArtworkCache internal constructor(
         explicitTags: CoverArtworkAlbumKey?,
         policy: LoadPolicy,
         artwork: EncodedCoverArtwork,
+        meta: ArtworkValidationMeta,
         writePayload: Boolean,
     ) {
         if (!policy.writeMemory && !policy.writeDisk) return
         synchronized(storageLock) {
             if (policy.generation != storageGeneration) return
-            if (policy.writeMemory) memory.put(key, album, artwork)
+            if (policy.writeMemory) {
+                memory.put(key, album, artwork)
+                putExactMetaLocked(key, meta)
+                if (album != null) {
+                    putAlbumMetaLocked(
+                        album = album,
+                        sizePx = key.sizePx,
+                        meta = meta,
+                        backingFileName = disk?.fileNameFor(key),
+                        replaceSameSize = writePayload,
+                    )
+                }
+            }
             if (policy.writeDisk) {
                 try {
-                    if (writePayload) disk?.write(key, artwork.bytes, album)
-                    else if (album != null) disk?.remember(key, album)
+                    if (writePayload) {
+                        disk?.write(
+                            key = key,
+                            bytes = artwork.bytes,
+                            album = album,
+                            validatedAtEpochMs = meta.validatedAtEpochMs,
+                            etag = meta.etag,
+                            lastModified = meta.lastModified,
+                            replaceSameSizeAlbum = true,
+                        )
+                    } else if (album != null) {
+                        disk?.remember(key, album)
+                    }
                 } catch (_: IOException) {
                     // A full or unavailable cache volume does not invalidate a successful download.
                 }
@@ -286,11 +595,24 @@ class CoverArtworkCache internal constructor(
         policy: LoadPolicy,
         sizePx: Int = 0,
         artwork: EncodedCoverArtwork? = null,
+        meta: ArtworkValidationMeta? = null,
+        backingFileName: String? = null,
     ) {
         if (!policy.writeMemory && !policy.writeDisk) return
         synchronized(storageLock) {
             if (policy.generation != storageGeneration) return
-            if (policy.writeMemory && artwork != null) memory.putAlbum(album, sizePx, artwork)
+            if (policy.writeMemory && artwork != null) {
+                memory.putAlbum(album, sizePx, artwork)
+                if (meta != null) {
+                    putAlbumMetaLocked(
+                        album = album,
+                        sizePx = sizePx,
+                        meta = meta,
+                        backingFileName = backingFileName,
+                        replaceSameSize = false,
+                    )
+                }
+            }
             rememberAlias(album, explicitTags, policy)
         }
     }
@@ -301,9 +623,48 @@ class CoverArtworkCache internal constructor(
         if (policy.writeDisk) disk?.rememberAlias(explicitTags, album)
     }
 
+    private fun putExactMetaLocked(key: CoverArtworkKey, meta: ArtworkValidationMeta) {
+        exactMeta[key] = meta
+        if (exactMeta.size > MAX_META_ENTRIES) exactMeta.remove(exactMeta.keys.first())
+    }
+
+    private fun putAlbumMetaLocked(
+        album: CoverArtworkAlbumKey,
+        sizePx: Int,
+        meta: ArtworkValidationMeta,
+        backingFileName: String?,
+        replaceSameSize: Boolean,
+    ) {
+        val previous = albumMeta[album]
+        if (previous != null) {
+            if (previous.sizePx > sizePx) return
+            if (!replaceSameSize && previous.sizePx == sizePx && previous.meta.validatedAtEpochMs > 0L) return
+        }
+        albumMeta[album] = AlbumValidationMeta(sizePx, meta, backingFileName)
+        if (albumMeta.size > MAX_META_ENTRIES) albumMeta.remove(albumMeta.keys.first())
+    }
+
+    private fun refreshAlbumMetaLocked(
+        album: CoverArtworkAlbumKey,
+        minSizePx: Int,
+        meta: ArtworkValidationMeta,
+        backingFileName: String?,
+    ) {
+        val previous = albumMeta[album]
+        val effectiveSize = maxOf(previous?.sizePx ?: 0, minSizePx)
+        albumMeta[album] = AlbumValidationMeta(
+            sizePx = effectiveSize,
+            meta = meta,
+            backingFileName = backingFileName ?: previous?.backingFileName,
+        )
+        if (albumMeta.size > MAX_META_ENTRIES) albumMeta.remove(albumMeta.keys.first())
+    }
+
     internal fun clearDisk() = synchronized(storageLock) {
         storageGeneration++
         memory.clear()
+        exactMeta.clear()
+        albumMeta.clear()
         disk?.trim(0L)
     }
 
@@ -335,6 +696,22 @@ class CoverArtworkCache internal constructor(
         val generation: Long,
     )
 
+    private data class CachedHit(
+        val artwork: EncodedCoverArtwork,
+        val targetKey: CoverArtworkKey,
+        val writeAlbum: CoverArtworkAlbumKey?,
+        val refreshAlbum: CoverArtworkAlbumKey?,
+        val explicitTags: CoverArtworkAlbumKey?,
+        val meta: ArtworkValidationMeta,
+        val backingFileName: String? = null,
+    )
+
+    private data class AlbumValidationMeta(
+        val sizePx: Int,
+        val meta: ArtworkValidationMeta,
+        val backingFileName: String? = null,
+    )
+
     private data class FlightKey(
         val key: CoverArtworkKey,
         val policy: LoadPolicy,
@@ -357,6 +734,7 @@ class CoverArtworkCache internal constructor(
         internal const val PERMANENT_COOLDOWN_MS = 5 * 60 * 1_000L
         private const val TRANSIENT_MAX_MS = 30_000L
         private const val MAX_FAILURE_ENTRIES = 1024
+        private const val MAX_META_ENTRIES = 256
         private val caches = mutableMapOf<java.io.File, CoverArtworkCache>()
 
         private val withoutDisk = CoverArtworkCache(disk = null)
@@ -386,7 +764,17 @@ class CoverArtworkCache internal constructor(
 }
 
 private sealed interface Download {
-    class Success(val artwork: EncodedCoverArtwork) : Download
+    class Success(
+        val artwork: EncodedCoverArtwork,
+        val etag: String? = null,
+        val lastModified: String? = null,
+    ) : Download
+
+    class NotModified(
+        val etag: String? = null,
+        val lastModified: String? = null,
+    ) : Download
+
     class Failure(val permanent: Boolean, val retryAfterMs: Long = 0) : Download
 }
 
@@ -412,6 +800,11 @@ private suspend fun Call.awaitArtwork(): Download = suspendCancellableCoroutine 
 
 private fun Response.readArtwork(): Download {
     val max = CoverArtworkCache.MAX_RESPONSE_BYTES.toLong()
+    val etag = header("ETag")?.trim()?.takeIf { it.isNotEmpty() }
+    val lastModified = header("Last-Modified")?.trim()?.takeIf { it.isNotEmpty() }
+    if (code == 304) {
+        return Download.NotModified(etag = etag, lastModified = lastModified)
+    }
     if (!isSuccessful) {
         val permanent = code in 400..499 && code !in setOf(408, 425, 429)
         val retryAfterMs = header("Retry-After")?.trim()?.toLongOrNull()?.coerceIn(0, 300)?.times(1_000) ?: 0L
@@ -434,5 +827,9 @@ private fun Response.readArtwork(): Download {
     if (prefix.startsWith('<') || prefix.startsWith('{') || prefix.startsWith('[')) {
         return Download.Failure(permanent = true)
     }
-    return Download.Success(EncodedCoverArtwork(payload, mime, fromDisk = false))
+    return Download.Success(
+        artwork = EncodedCoverArtwork(payload, mime, fromDisk = false),
+        etag = etag,
+        lastModified = lastModified,
+    )
 }

@@ -17,6 +17,9 @@ import com.amplayer.navidrome.core.database.entity.RemoteKeyEntity
 import com.amplayer.navidrome.core.model.Album
 import com.amplayer.navidrome.core.model.Artist
 import com.amplayer.navidrome.core.model.ArtistRef
+import com.amplayer.navidrome.core.model.CacheRefreshPreset
+import com.amplayer.navidrome.core.model.CacheResourceKind
+import com.amplayer.navidrome.core.model.CacheRuntimePolicy
 import com.amplayer.navidrome.core.model.Genre
 import com.amplayer.navidrome.core.model.MusicFolder
 import com.amplayer.navidrome.core.model.OpenSubsonicCapabilities
@@ -60,16 +63,59 @@ class AlbumPagingMediatorTtlTest {
     private val filterKey = AlbumRemoteMediator.buildFilterKey(genre = null, musicFolderId = null)
 
     @Test
-    fun `pagingTtlMode classifies every AlbumListType explicitly`() {
-        assertEquals(PagingTtlMode.HEAD_REFRESH, AlbumListType.NEWEST.pagingTtlMode())
-        assertEquals(PagingTtlMode.HEAD_REFRESH, AlbumListType.RECENT.pagingTtlMode())
-        assertEquals(PagingTtlMode.HEAD_REFRESH, AlbumListType.FREQUENT.pagingTtlMode())
+    fun `pagingTtlMode and cacheResourceKind classify every AlbumListType explicitly`() {
+        assertEquals(CacheResourceKind.HOME_DYNAMIC_FEED, AlbumListType.NEWEST.cacheResourceKind())
+        assertEquals(CacheResourceKind.HOME_DYNAMIC_FEED, AlbumListType.RECENT.cacheResourceKind())
+        assertEquals(CacheResourceKind.HOME_DYNAMIC_FEED, AlbumListType.FREQUENT.cacheResourceKind())
+        assertEquals(CacheResourceKind.FAVORITES_AND_PLAYLISTS, AlbumListType.STARRED.cacheResourceKind())
+        assertEquals(CacheResourceKind.CATALOG_PAGED_LIST, AlbumListType.ALPHABETICAL_BY_NAME.cacheResourceKind())
+        assertEquals(CacheResourceKind.CATALOG_PAGED_LIST, AlbumListType.BY_GENRE.cacheResourceKind())
+        assertEquals(CacheResourceKind.CATALOG_PAGED_LIST, AlbumListType.RANDOM.cacheResourceKind())
 
-        assertEquals(PagingTtlMode.SLIDING_ACTIVITY, AlbumListType.ALPHABETICAL_BY_NAME.pagingTtlMode())
-        assertEquals(PagingTtlMode.SLIDING_ACTIVITY, AlbumListType.STARRED.pagingTtlMode())
-        assertEquals(PagingTtlMode.SLIDING_ACTIVITY, AlbumListType.BY_GENRE.pagingTtlMode())
-        assertEquals(PagingTtlMode.SLIDING_ACTIVITY, AlbumListType.RANDOM.pagingTtlMode())
+        for (type in AlbumListType.entries) {
+            assertEquals(PagingTtlMode.HEAD_REFRESH, type.pagingTtlMode())
+        }
         assertEquals(7, AlbumListType.entries.size)
+    }
+
+    @Test
+    fun `mediators read dynamic tiered TTL from CacheRuntimePolicy and react immediately to preset changes`() = runTest {
+        val originalPreset = CacheRuntimePolicy.refreshPreset
+        try {
+            var nowMs = 1_000L
+            val albumDao = InMemoryAlbumDao()
+            val remoteKeyDao = InMemoryRemoteKeyDao()
+            val api = FakeSubsonicApiClient().apply {
+                catalog = makeAlbums(serverA, count = 10, prefix = "policy")
+            }
+            val mediator = AlbumRemoteMediator(
+                serverId = serverA,
+                listType = AlbumListType.NEWEST,
+                genre = null,
+                musicFolderId = null,
+                albumDao = albumDao,
+                remoteKeyDao = remoteKeyDao,
+                runInTransaction = { it() },
+                apiClient = api,
+                pageSize = 2,
+                clockMs = { nowMs },
+            )
+            val state = emptyPagingState(pageSize = 2)
+            assertTrue(mediator.load(LoadType.REFRESH, state) is RemoteMediator.MediatorResult.Success)
+
+            // 20 minutes after refresh: fresh under STANDARD (30m) and DATA_SAVER (2h), stale under FAST (15m).
+            nowMs = 1_000L + 20 * 60_000L
+            CacheRuntimePolicy.refreshPreset = CacheRefreshPreset.STANDARD
+            assertEquals(RemoteMediator.InitializeAction.SKIP_INITIAL_REFRESH, mediator.initialize())
+
+            CacheRuntimePolicy.refreshPreset = CacheRefreshPreset.FAST
+            assertEquals(RemoteMediator.InitializeAction.LAUNCH_INITIAL_REFRESH, mediator.initialize())
+
+            CacheRuntimePolicy.refreshPreset = CacheRefreshPreset.DATA_SAVER
+            assertEquals(RemoteMediator.InitializeAction.SKIP_INITIAL_REFRESH, mediator.initialize())
+        } finally {
+            CacheRuntimePolicy.refreshPreset = originalPreset
+        }
     }
 
     @Test
@@ -141,7 +187,7 @@ class AlbumPagingMediatorTtlTest {
     }
 
     @Test
-    fun `alphabetical list uses sliding activity ttl and preserves nextOffset past 5 minutes after append`() = runTest {
+    fun `alphabetical list preserves page zero validation timestamp on append instead of sliding indefinitely`() = runTest {
         var nowMs = 0L
         val albumDao = InMemoryAlbumDao()
         val remoteKeyDao = InMemoryRemoteKeyDao()
@@ -175,23 +221,19 @@ class AlbumPagingMediatorTtlTest {
         val keyAfterAppend = requireNotNull(
             remoteKeyDao.getKey(serverA.value, AlbumListType.ALPHABETICAL_BY_NAME.name, filterKey),
         )
-        assertEquals(FOUR_MINUTES_MS, keyAfterAppend.lastUpdatedEpochMs)
+        assertEquals(0L, keyAfterAppend.lastUpdatedEpochMs)
         assertEquals(6, keyAfterAppend.nextOffset)
-
-        nowMs = SIX_MINUTES_MS
         assertEquals(RemoteMediator.InitializeAction.SKIP_INITIAL_REFRESH, mediator.initialize())
-        assertEquals(
-            6,
-            remoteKeyDao.getKey(serverA.value, AlbumListType.ALPHABETICAL_BY_NAME.name, filterKey)?.nextOffset,
-        )
 
-        nowMs = NINE_MINUTES_MS + 1L
+        // Past page-0 TTL, even after deep APPENDs, reopening must launch initial refresh.
+        nowMs = FIVE_MINUTES_MS + 1L
         assertEquals(RemoteMediator.InitializeAction.LAUNCH_INITIAL_REFRESH, mediator.initialize())
     }
 
     @Test
-    fun `release year mediator uses sliding activity ttl and preserves nextOffset across reopen`() = runTest {
+    fun `release year mediator preserves page zero validation timestamp on append and honors clearGeneration`() = runTest {
         var nowMs = 0L
+        var generation = 0L
         val albumDao = InMemoryAlbumDao()
         val remoteKeyDao = InMemoryRemoteKeyDao()
         val api = FakeSubsonicApiClient().apply {
@@ -207,6 +249,7 @@ class AlbumPagingMediatorTtlTest {
             pageSize = 60,
             cacheTimeoutMs = FIVE_MINUTES_MS,
             clockMs = { nowMs },
+            currentGeneration = { generation },
         )
         val state = emptyPagingState(pageSize = 50)
 
@@ -222,22 +265,36 @@ class AlbumPagingMediatorTtlTest {
         val keyAfterAppend = requireNotNull(
             remoteKeyDao.getKey(serverA.value, AlbumReleaseYearRemoteMediator.RELEASE_YEAR_SYNC_KEY, filterKey),
         )
-        assertEquals(FOUR_MINUTES_MS, keyAfterAppend.lastUpdatedEpochMs)
+        assertEquals(0L, keyAfterAppend.lastUpdatedEpochMs)
         assertEquals(110, keyAfterAppend.nextOffset)
-
-        nowMs = SIX_MINUTES_MS
         assertEquals(RemoteMediator.InitializeAction.SKIP_INITIAL_REFRESH, mediator.initialize())
-        assertEquals(
-            110,
-            remoteKeyDao.getKey(
-                serverA.value,
-                AlbumReleaseYearRemoteMediator.RELEASE_YEAR_SYNC_KEY,
-                filterKey,
-            )?.nextOffset,
-        )
 
-        nowMs = NINE_MINUTES_MS + 1L
+        nowMs = FIVE_MINUTES_MS + 1L
         assertEquals(RemoteMediator.InitializeAction.LAUNCH_INITIAL_REFRESH, mediator.initialize())
+
+        // If clearGeneration advances while fetch is in flight, stale page must not commit to Room.
+        val blockedApi = FakeSubsonicApiClient(
+            onGetAlbumList2 = { _, _, _, _ ->
+                generation++
+                makeAlbums(serverA, count = 2, prefix = "stale-year").toImmutableList()
+            },
+        )
+        albumDao.deleteByServer(serverA.value)
+        remoteKeyDao.deleteByServer(serverA.value)
+        val guardedMediator = AlbumReleaseYearRemoteMediator(
+            serverId = serverA,
+            musicFolderId = null,
+            albumDao = albumDao,
+            remoteKeyDao = remoteKeyDao,
+            runInTransaction = { it() },
+            apiClient = blockedApi,
+            pageSize = 2,
+            clockMs = { nowMs },
+            currentGeneration = { generation },
+        )
+        assertTrue(guardedMediator.load(LoadType.REFRESH, state) is RemoteMediator.MediatorResult.Success)
+        assertEquals(0, albumDao.countByServer(serverA.value))
+        assertEquals(null, remoteKeyDao.getKey(serverA.value, AlbumReleaseYearRemoteMediator.RELEASE_YEAR_SYNC_KEY, filterKey))
     }
 
     @Test
@@ -814,7 +871,5 @@ class AlbumPagingMediatorTtlTest {
     private companion object {
         const val FOUR_MINUTES_MS: Long = 4 * 60 * 1_000L
         const val FIVE_MINUTES_MS: Long = AlbumRemoteMediator.DEFAULT_CACHE_TIMEOUT_MS
-        const val SIX_MINUTES_MS: Long = 6 * 60 * 1_000L
-        const val NINE_MINUTES_MS: Long = 9 * 60 * 1_000L
     }
 }

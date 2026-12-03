@@ -2,13 +2,16 @@ package com.amplayer.navidrome.core.database.migration
 
 import androidx.sqlite.db.SupportSQLiteDatabase
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
 import java.lang.reflect.Proxy
 import java.sql.Connection
 import java.sql.DriverManager
@@ -65,43 +68,109 @@ class DatabaseMigrationsTest {
                 }
             }
 
-            val actualColumns = LinkedHashMap<String, Pair<String, Boolean>>()
-            connection.createStatement().use { stmt ->
-                stmt.executeQuery("PRAGMA table_info('albums')").use { rs ->
-                    while (rs.next()) {
-                        val name = rs.getString("name")
-                        val type = rs.getString("type")
-                        val notNull = rs.getInt("notnull") == 1
-                        actualColumns[name] = type to notNull
-                    }
-                }
-            }
-            val expectedColumns = v7Albums.getValue("fields").jsonArray.associate { elem ->
-                val obj = elem.jsonObject
-                val colName = obj.getValue("columnName").jsonPrimitive.content
-                val affinity = obj.getValue("affinity").jsonPrimitive.content
-                val notNull = obj["notNull"]?.jsonPrimitive?.content?.toBoolean() ?: false
-                colName to (affinity to notNull)
-            }
+            val actualColumns = connection.tableColumns("albums")
+            val expectedColumns = expectedColumnsFor(v7Albums)
             assertEquals(expectedColumns, actualColumns)
             assertEquals("TEXT" to false, actualColumns["copyright"])
         }
     }
 
     @Test
-    fun `DatabaseMigrations ALL includes contiguous chain from v1 through v7`() {
+    fun `DatabaseMigrations ALL includes contiguous chain from v1 through v8`() {
         val pairs = DatabaseMigrations.ALL.map { it.startVersion to it.endVersion }
         assertEquals(
-            listOf(1 to 2, 2 to 3, 3 to 4, 4 to 5, 5 to 6, 6 to 7),
+            listOf(1 to 2, 2 to 3, 3 to 4, 4 to 5, 5 to 6, 6 to 7, 7 to 8),
             pairs,
         )
     }
 
     @Test
-    fun `full schema v1 to v7 migration chain preserves v1 songs and matches every v7 table schema`() {
+    fun `migration 7 to 8 creates v8 tables, migrates non-zero lyrics offsets, and removes empty placeholder rows`() {
+        DriverManager.getConnection("jdbc:sqlite::memory:").use { connection ->
+            val v7Schema = loadSchemaJson(7)
+            val v8Schema = loadSchemaJson(8)
+            connection.installSchema(v7Schema)
+
+            // Seed song_lyrics_cache with:
+            // 1. Real remote lyrics with non-zero user offset (+450ms)
+            // 2. Legacy placeholder row (formatVersion=0, rawPayload='', userOffsetMs=-300ms)
+            // 3. Real remote lyrics with zero user offset (0ms)
+            // 4. Local library lyrics with non-zero user offset (+150ms)
+            connection.execute(
+                """
+                INSERT INTO song_lyrics_cache (
+                    serverId, songId, source, offsetMs, isSynced, rawPayload, cachedAtEpochMs, userOffsetMs, formatVersion
+                ) VALUES
+                    ('srv-a', 'song-real-offset', 'OPEN_SUBSONIC_STRUCTURED', 0, 1, '{"lines":[{"text":"Hi"}]}', 1000, 450, 2),
+                    ('srv-a', 'song-placeholder', 'LOCAL_CACHE', 0, 0, '', 2000, -300, 0),
+                    ('srv-a', 'song-zero-offset', 'LRCLIB', 0, 1, '{"lines":[{"text":"Zero"}]}', 3000, 0, 2),
+                    ('local:music', 'song-local', 'EMBEDDED_TAG', 0, 1, '{"lines":[{"text":"Local"}]}', 4000, 150, 2)
+                """.trimIndent(),
+            )
+
+            DatabaseMigrations.MIGRATION_7_8.migrate(connection.asSupportSqliteDatabase())
+
+            // Verify all non-zero offsets were migrated into song_lyrics_user_offsets.
+            val migratedOffsets = LinkedHashMap<Pair<String, String>, Pair<Long, Long>>()
+            connection.createStatement().use { stmt ->
+                stmt.executeQuery(
+                    "SELECT serverId, songId, userOffsetMs, updatedAtEpochMs FROM song_lyrics_user_offsets ORDER BY serverId, songId",
+                ).use { rs ->
+                    while (rs.next()) {
+                        migratedOffsets[rs.getString(1) to rs.getString(2)] = rs.getLong(3) to rs.getLong(4)
+                    }
+                }
+            }
+            assertEquals(
+                mapOf(
+                    ("local:music" to "song-local") to (150L to 4000L),
+                    ("srv-a" to "song-placeholder") to (-300L to 2000L),
+                    ("srv-a" to "song-real-offset") to (450L to 1000L),
+                ),
+                migratedOffsets,
+            )
+
+            // Verify legacy placeholder row was deleted from song_lyrics_cache while real lyrics remain intact.
+            val remainingLyricsKeys = mutableSetOf<Pair<String, String>>()
+            connection.createStatement().use { stmt ->
+                stmt.executeQuery("SELECT serverId, songId FROM song_lyrics_cache").use { rs ->
+                    while (rs.next()) {
+                        remainingLyricsKeys += rs.getString(1) to rs.getString(2)
+                    }
+                }
+            }
+            assertEquals(
+                setOf(
+                    "srv-a" to "song-real-offset",
+                    "srv-a" to "song-zero-offset",
+                    "local:music" to "song-local",
+                ),
+                remainingLyricsKeys,
+            )
+            assertFalse(("srv-a" to "song-placeholder") in remainingLyricsKeys)
+
+            // Verify new v8 tables and their indices match exported 8.json schema exactly.
+            for (tableName in listOf("cache_freshness_ledger", "song_lyrics_user_offsets", "remote_track_probe_cache")) {
+                val expectedEntity = tableEntity(v8Schema, tableName)
+                assertEquals(
+                    "Column mismatch on $tableName after v7->v8 migration",
+                    expectedColumnsFor(expectedEntity),
+                    connection.tableColumns(tableName),
+                )
+                assertEquals(
+                    "Index mismatch on $tableName after v7->v8 migration",
+                    expectedIndexNamesFor(expectedEntity),
+                    connection.tableIndexNames(tableName),
+                )
+            }
+        }
+    }
+
+    @Test
+    fun `full schema v1 to v8 migration chain preserves v1 songs and matches every v8 table schema`() {
         DriverManager.getConnection("jdbc:sqlite::memory:").use { connection ->
             val v1Schema = loadSchemaJson(1)
-            val v7Schema = loadSchemaJson(7)
+            val v8Schema = loadSchemaJson(8)
             connection.installSchema(v1Schema)
 
             connection.execute(
@@ -140,27 +209,28 @@ class DatabaseMigrationsTest {
                 }
             }
 
-            // Every non-FTS table in v7.json must exist with exact column names, types, and nullability.
-            val v7Entities = v7Schema.getValue("database").jsonObject.getValue("entities").jsonArray
-            for (entityElem in v7Entities) {
+            // Every non-FTS table in v8.json must exist with exact column names, types, nullability, and indices.
+            val v8Entities = v8Schema.getValue("database").jsonObject.getValue("entities").jsonArray
+            for (entityElem in v8Entities) {
                 val obj = entityElem.jsonObject
                 if (obj.containsKey("ftsVersion")) continue
                 val tableName = obj.getValue("tableName").jsonPrimitive.content
-                val actualColumns = connection.tableColumns(tableName)
-                val expectedColumns = obj.getValue("fields").jsonArray.associate { elem ->
-                    val field = elem.jsonObject
-                    val colName = field.getValue("columnName").jsonPrimitive.content
-                    val affinity = field.getValue("affinity").jsonPrimitive.content
-                    val notNull = field["notNull"]?.jsonPrimitive?.content?.toBoolean() ?: false
-                    colName to (affinity to notNull)
-                }
-                assertEquals("Schema mismatch on table $tableName after v1->v7 migration", expectedColumns, actualColumns)
+                assertEquals(
+                    "Schema mismatch on table $tableName after v1->v8 migration",
+                    expectedColumnsFor(obj),
+                    connection.tableColumns(tableName),
+                )
+                assertEquals(
+                    "Index mismatch on table $tableName after v1->v8 migration",
+                    expectedIndexNamesFor(obj),
+                    connection.tableIndexNames(tableName),
+                )
             }
         }
     }
 
     @Test
-    fun `full schema v6 to v7 migration preserves ordered device playlist and album metadata`() {
+    fun `full schema v6 to v8 migration preserves ordered device playlist and album metadata`() {
         DriverManager.getConnection("jdbc:sqlite::memory:").use { connection ->
             val v6Schema = loadSchemaJson(6)
             connection.installSchema(v6Schema)
@@ -205,7 +275,9 @@ class DatabaseMigrationsTest {
                 "INSERT INTO playlist_song_cross_ref (serverId, playlistId, songId, position) VALUES ('server-a', 'device-playlist:keep-order', 'song-b', 2)",
             )
 
-            DatabaseMigrations.MIGRATION_6_7.migrate(connection.asSupportSqliteDatabase())
+            val supportDb = connection.asSupportSqliteDatabase()
+            DatabaseMigrations.MIGRATION_6_7.migrate(supportDb)
+            DatabaseMigrations.MIGRATION_7_8.migrate(supportDb)
 
             connection.createStatement().use { stmt ->
                 stmt.executeQuery(
@@ -233,7 +305,7 @@ class DatabaseMigrationsTest {
         }
     }
 
-    private fun Connection.installSchema(schema: kotlinx.serialization.json.JsonObject) {
+    private fun Connection.installSchema(schema: JsonObject) {
         val db = schema.getValue("database").jsonObject
         for (item in db.getValue("entities").jsonArray) {
             val entity = item.jsonObject
@@ -266,15 +338,47 @@ class DatabaseMigrationsTest {
         return columns
     }
 
-    private fun loadSchemaJson(version: Int) = Json.parseToJsonElement(
-        checkNotNull(
-            DatabaseMigrationsTest::class.java.getResource(
-                "/com.amplayer.navidrome.core.database.AmPlayerDatabase/$version.json",
-            ),
-        ).readText(),
-    ).jsonObject
+    private fun Connection.tableIndexNames(tableName: String): Set<String> {
+        val names = LinkedHashSet<String>()
+        createStatement().use { stmt ->
+            stmt.executeQuery("PRAGMA index_list('$tableName')").use { rs ->
+                while (rs.next()) {
+                    val name = rs.getString("name")
+                    if (!name.startsWith("sqlite_autoindex_")) {
+                        names += name
+                    }
+                }
+            }
+        }
+        return names
+    }
 
-    private fun tableEntity(schema: kotlinx.serialization.json.JsonObject, tableName: String) =
+    private fun expectedColumnsFor(entityObj: JsonObject): Map<String, Pair<String, Boolean>> =
+        entityObj.getValue("fields").jsonArray.associate { elem ->
+            val field = elem.jsonObject
+            val colName = field.getValue("columnName").jsonPrimitive.content
+            val affinity = field.getValue("affinity").jsonPrimitive.content
+            val notNull = field["notNull"]?.jsonPrimitive?.content?.toBoolean() ?: false
+            colName to (affinity to notNull)
+        }
+
+    private fun expectedIndexNamesFor(entityObj: JsonObject): Set<String> =
+        entityObj["indices"]?.jsonArray.orEmpty()
+            .map { it.jsonObject.getValue("name").jsonPrimitive.content }
+            .toSet()
+
+    private fun loadSchemaJson(version: Int): JsonObject {
+        val relativePath = "com.amplayer.navidrome.core.database.AmPlayerDatabase/$version.json"
+        val fromResource = DatabaseMigrationsTest::class.java.getResource("/$relativePath")?.readText()
+        val raw = fromResource ?: listOf(
+            File("schemas/$relativePath"),
+            File("core/database/schemas/$relativePath"),
+        ).firstOrNull { it.isFile }?.readText()
+            ?: error("Room schema $relativePath not found on classpath or under schemas/")
+        return Json.parseToJsonElement(raw).jsonObject
+    }
+
+    private fun tableEntity(schema: JsonObject, tableName: String) =
         schema.getValue("database").jsonObject
             .getValue("entities").jsonArray
             .first { it.jsonObject.getValue("tableName").jsonPrimitive.content == tableName }

@@ -3,6 +3,8 @@ package com.amplayer.navidrome.core.database.search
 import com.amplayer.navidrome.core.database.SearchSource
 import com.amplayer.navidrome.core.database.SearchUiResult
 import com.amplayer.navidrome.core.database.repository.FreshRequestCache
+import com.amplayer.navidrome.core.model.CacheResourceKind
+import com.amplayer.navidrome.core.model.CacheRuntimePolicy
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.subsonic.model.SearchResults
 import kotlinx.coroutines.CancellationException
@@ -23,15 +25,38 @@ import kotlinx.coroutines.withTimeoutOrNull
 internal class SearchCoordinator(
     private val debounceMs: Long = DEFAULT_DEBOUNCE_MS,
     private val onlineTimeoutMs: Long = DEFAULT_ONLINE_TIMEOUT_MS,
-    ttlMs: Long = 60_000L,
+    ttlMs: Long? = null,
     clockMs: () -> Long = { System.nanoTime() / 1_000_000L },
+    private val generationProvider: () -> Long = { 0L },
 ) {
     data class Scope(val serverId: ServerId, val musicFolderId: String?)
     private data class Key(val scope: Scope?, val query: String)
     private class PersistFailure(val results: SearchResults, cause: Exception) : Exception(cause)
-    private val onlineResultsCache = FreshRequestCache<Key, SearchResults>(ttlMs, clockMs = clockMs)
+
+    private val generationLock = Any()
+    private var lastObservedGeneration: Long = generationProvider()
+    private val onlineResultsCache = FreshRequestCache<Key, SearchResults>(
+        ttlMsProvider = { ttlMs ?: CacheRuntimePolicy.ttlMs(CacheResourceKind.SEARCH_SNAPSHOT) },
+        clockMs = clockMs,
+    )
 
     fun invalidate(serverId: ServerId) = onlineResultsCache.invalidate { it.scope?.serverId == serverId }
+
+    private fun syncGeneration(): Long {
+        val current = generationProvider()
+        val changed = synchronized(generationLock) {
+            if (current != lastObservedGeneration) {
+                lastObservedGeneration = current
+                true
+            } else {
+                false
+            }
+        }
+        if (changed) {
+            onlineResultsCache.invalidateAll()
+        }
+        return current
+    }
 
     @OptIn(FlowPreview::class, ExperimentalCoroutinesApi::class)
     fun search(
@@ -81,6 +106,7 @@ internal class SearchCoordinator(
                     return@flow
                 }
 
+                val startGen = syncGeneration()
                 val key = Key(scope, normalizedQuery)
                 fun onlineResult(results: SearchResults) = SearchUiResult(
                     query = normalizedQuery,
@@ -104,12 +130,16 @@ internal class SearchCoordinator(
                     Result.success(onlineResultsCache.load(key) {
                         val results = withTimeoutOrNull(onlineTimeoutMs) { onlineSearch(normalizedQuery) }
                             ?: error("Online search timed out")
-                        try {
-                            onOnlineResultsPersisted(results)
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (e: Exception) {
-                            throw PersistFailure(results, e)
+                        if (generationProvider() == startGen) {
+                            try {
+                                onOnlineResultsPersisted(results)
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                throw PersistFailure(results, e)
+                            }
+                        } else {
+                            onlineResultsCache.invalidateAll()
                         }
                         results
                     })

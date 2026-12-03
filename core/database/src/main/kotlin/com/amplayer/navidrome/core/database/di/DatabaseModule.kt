@@ -9,10 +9,12 @@ import com.amplayer.navidrome.core.database.DatabaseModuleContract
 import com.amplayer.navidrome.core.database.LibraryRepository
 import com.amplayer.navidrome.core.database.LyricsCacheRepository
 import com.amplayer.navidrome.core.database.OfflineDownloadStore
+import com.amplayer.navidrome.core.database.OtherCacheRepository
 import com.amplayer.navidrome.core.database.PlaybackPersistenceRepository
 import com.amplayer.navidrome.core.database.SyncMutationRepository
 import com.amplayer.navidrome.core.database.dao.AlbumDao
 import com.amplayer.navidrome.core.database.dao.ArtistDao
+import com.amplayer.navidrome.core.database.dao.CacheFreshnessLedgerDao
 import com.amplayer.navidrome.core.database.dao.GenreDao
 import com.amplayer.navidrome.core.database.dao.LyricsCacheDao
 import com.amplayer.navidrome.core.database.dao.MusicFolderDao
@@ -20,13 +22,16 @@ import com.amplayer.navidrome.core.database.dao.OfflineDownloadDao
 import com.amplayer.navidrome.core.database.dao.PlaybackPersistenceDao
 import com.amplayer.navidrome.core.database.dao.PlaylistDao
 import com.amplayer.navidrome.core.database.dao.RemoteKeyDao
+import com.amplayer.navidrome.core.database.dao.RemoteTrackProbeDao
 import com.amplayer.navidrome.core.database.dao.SearchDao
 import com.amplayer.navidrome.core.database.dao.SongDao
+import com.amplayer.navidrome.core.database.dao.SongLyricsUserOffsetDao
 import com.amplayer.navidrome.core.database.dao.SyncMutationDao
 import com.amplayer.navidrome.core.database.migration.DatabaseMigrations
 import com.amplayer.navidrome.core.database.repository.OfflineFirstLibraryRepository
 import com.amplayer.navidrome.core.database.repository.RoomLyricsCacheRepository
 import com.amplayer.navidrome.core.database.repository.RoomOfflineDownloadStore
+import com.amplayer.navidrome.core.database.repository.RoomOtherCacheRepository
 import com.amplayer.navidrome.core.database.repository.RoomPlaybackPersistenceRepository
 import com.amplayer.navidrome.core.database.repository.RoomSyncMutationRepository
 import dagger.Binds
@@ -95,6 +100,18 @@ object DatabaseModule {
     @Provides
     fun provideSyncMutationDao(database: AmPlayerDatabase): SyncMutationDao =
         database.syncMutationDao()
+
+    @Provides
+    fun provideCacheFreshnessLedgerDao(database: AmPlayerDatabase): CacheFreshnessLedgerDao =
+        database.cacheFreshnessLedgerDao()
+
+    @Provides
+    fun provideSongLyricsUserOffsetDao(database: AmPlayerDatabase): SongLyricsUserOffsetDao =
+        database.songLyricsUserOffsetDao()
+
+    @Provides
+    fun provideRemoteTrackProbeDao(database: AmPlayerDatabase): RemoteTrackProbeDao =
+        database.remoteTrackProbeDao()
 }
 
 @Module
@@ -130,4 +147,10 @@ abstract class LibraryRepositoryModule {
     abstract fun bindSyncMutationRepository(
         impl: RoomSyncMutationRepository,
     ): SyncMutationRepository
+
+    @Binds
+    @Singleton
+    abstract fun bindOtherCacheRepository(
+        impl: RoomOtherCacheRepository,
+    ): OtherCacheRepository
 }

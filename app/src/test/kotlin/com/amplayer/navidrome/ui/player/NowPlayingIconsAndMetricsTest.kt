@@ -584,11 +584,27 @@ class NowPlayingIconsAndMetricsTest {
         assertEquals(alacTrack, reopen)
         assertEquals(1, fetchCount)
 
-        // LRU eviction honors maxEntries
-        resolveOnDemandProbedTracks(songB, false, true, cache) { _, _ -> fetchCount += 1; emptyList() }
-        resolveOnDemandProbedTracks(songC, false, true, cache) { _, _ -> fetchCount += 1; emptyList() }
-        assertEquals(2, cache.size())
+        // Empty results (e.g. transient network error) are never cached so future retries succeed
+        val emptySong = songA.copy(id = "m4a-empty", title = "Track Empty", path = "/music/empty.m4a")
+        assertTrue(
+            resolveOnDemandProbedTracks(emptySong, false, true, cache) { _, _ ->
+                fetchCount += 1
+                emptyList()
+            }.isEmpty(),
+        )
+        assertEquals(2, fetchCount)
+        val retried = resolveOnDemandProbedTracks(emptySong, false, true, cache) { _, _ ->
+            fetchCount += 1
+            alacTrack
+        }
+        assertEquals(alacTrack, retried)
         assertEquals(3, fetchCount)
+
+        // LRU eviction honors maxEntries for valid non-empty results
+        resolveOnDemandProbedTracks(songB, false, true, cache) { _, _ -> fetchCount += 1; alacTrack }
+        resolveOnDemandProbedTracks(songC, false, true, cache) { _, _ -> fetchCount += 1; alacTrack }
+        assertEquals(2, cache.size())
+        assertEquals(5, fetchCount)
     }
 
     @Test

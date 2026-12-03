@@ -1,0 +1,987 @@
+package com.amplayer.navidrome.core.database.repository
+
+import androidx.sqlite.db.SupportSQLiteDatabase
+import com.amplayer.navidrome.core.database.dao.CacheFreshnessLedgerDao
+import com.amplayer.navidrome.core.database.dao.EvictableLyricsRow
+import com.amplayer.navidrome.core.database.dao.EvictableServerEntityId
+import com.amplayer.navidrome.core.database.dao.LyricsCacheDao
+import com.amplayer.navidrome.core.database.dao.OtherCacheSql
+import com.amplayer.navidrome.core.database.dao.RemoteTrackProbeDao
+import com.amplayer.navidrome.core.database.entity.CacheFreshnessLedgerEntity
+import com.amplayer.navidrome.core.database.entity.RemoteTrackProbeEntity
+import com.amplayer.navidrome.core.database.entity.SongLyricsCacheEntity
+import com.amplayer.navidrome.core.database.migration.DatabaseMigrations
+import com.amplayer.navidrome.core.model.CacheCompleteness
+import com.amplayer.navidrome.core.model.CacheResourceKind
+import com.amplayer.navidrome.core.model.OtherCacheQuotaAllocation
+import com.amplayer.navidrome.core.model.ServerId
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.File
+import java.lang.reflect.Proxy
+import java.sql.Connection
+import java.sql.DriverManager
+import java.sql.Types
+
+class OtherCacheProtectionTest {
+
+    private val serverA = ServerId("srv-a")
+    private val serverB = ServerId("srv-b")
+    private val localServer = ServerId("local:music")
+
+    @Test
+    fun `clearRemoteOtherCache clears remote caches while 100 percent preserving all protected data`() = runTest {
+        openV8Sqlite().use { conn ->
+            var now = 100_000L
+            val harness = SqliteOtherCacheHarness(conn, clockMs = { now })
+
+            // 1. Local library (local:music): artist, album, song, scanned playlist, local lyrics
+            conn.seedArtist("local:music", "loc-art-1", "Local Artist")
+            conn.seedAlbum("local:music", "loc-alb-1", "Local Album", "loc-art-1")
+            conn.seedSong("local:music", "loc-song-1", "Local Track", "loc-alb-1", "loc-art-1")
+            conn.seedPlaylist("local:music", "local-m3u:1", "Local M3U")
+            conn.seedPlaylistEntry("local:music", "local-m3u:1", "loc-song-1", 0)
+            conn.seedLyricsCache("local:music", "loc-song-1", """{"lines":[{"text":"local lyrics"}]}""", 10_000L)
+
+            // 2. Remote server A — PROTECTED rows across all 5 protected categories:
+            // (a) Offline downloads + referenced song/album/artist + featured artist cross-ref
+            conn.seedArtist("srv-a", "art-dl", "Download Artist")
+            conn.seedArtist("srv-a", "art-dl-feat", "Featured Artist")
+            conn.seedAlbum("srv-a", "alb-dl", "Download Album", "art-dl")
+            conn.seedAlbumArtistRef("srv-a", "alb-dl", "art-dl-feat")
+            conn.seedSong("srv-a", "song-dl", "Download Track", "alb-dl", "art-dl")
+            conn.seedSongArtistRef("srv-a", "song-dl", "art-dl-feat")
+            conn.execute(
+                """
+                INSERT INTO offline_downloads (
+                    serverId, songId, localFilePath, format, maxBitRateKbps, status,
+                    bytesDownloaded, totalBytes, albumId, createdAtEpochMs
+                ) VALUES ('srv-a', 'song-dl', '/files/song-dl.flac', 'raw', 0, 'COMPLETED', 1000, 1000, 'alb-dl', 100)
+                """.trimIndent(),
+            )
+
+            // (b) Device playlist + ordered entries + referenced songs/albums/artists
+            conn.seedArtist("srv-a", "art-dp", "Device Playlist Artist")
+            conn.seedAlbum("srv-a", "alb-dp", "Device Playlist Album", "art-dp")
+            conn.seedSong("srv-a", "song-dp-1", "Device Track 1", "alb-dp", "art-dp")
+            conn.seedSong("srv-a", "song-dp-2", "Device Track 2", "alb-dp", "art-dp")
+            conn.seedPlaylist("srv-a", "device-playlist:roadtrip", "Road Trip")
+            conn.seedPlaylistEntry("srv-a", "device-playlist:roadtrip", "song-dp-2", 0)
+            conn.seedPlaylistEntry("srv-a", "device-playlist:roadtrip", "song-dp-1", 1)
+
+            // (c) Playback queue state & items + referenced song/album/artist
+            conn.seedArtist("srv-a", "art-q", "Queue Artist")
+            conn.seedAlbum("srv-a", "alb-q", "Queue Album", "art-q")
+            conn.seedSong("srv-a", "song-q", "Queue Track", "alb-q", "art-q")
+            conn.execute(
+                """
+                INSERT INTO playback_queue_state (
+                    serverId, currentIndex, positionMs, repeatMode, isShuffleEnabled, isAutoplayEnabled, updatedAtEpochMs
+                ) VALUES ('srv-a', 0, 12000, 'OFF', 0, 0, 500)
+                """.trimIndent(),
+            )
+            conn.execute(
+                """
+                INSERT INTO playback_queue_items (
+                    serverId, orderIndex, queueItemId, originalIndex, section, songId, addedAtEpochMs
+                ) VALUES ('srv-a', 0, 'q-item-1', 0, 'PRIMARY', 'song-q', 500)
+                """.trimIndent(),
+            )
+
+            // (d) Listening history, pending scrobbles, pending star mutations + referenced rows
+            conn.seedArtist("srv-a", "art-hist", "History Artist")
+            conn.seedAlbum("srv-a", "alb-hist", "History Album", "art-hist")
+            conn.seedSong("srv-a", "song-hist", "History Track", "alb-hist", "art-hist")
+            conn.execute(
+                "INSERT INTO listening_history (serverId, songId, playedAtEpochMs, durationPlayedMs) VALUES ('srv-a', 'song-hist', 600, 120000)",
+            )
+
+            conn.seedArtist("srv-a", "art-scrob", "Scrobble Artist")
+            conn.seedAlbum("srv-a", "alb-scrob", "Scrobble Album", "art-scrob")
+            conn.seedSong("srv-a", "song-scrob", "Scrobble Track", "alb-scrob", "art-scrob")
+            conn.execute(
+                "INSERT INTO pending_scrobbles (serverId, songId, playedAtEpochMs, retryCount) VALUES ('srv-a', 'song-scrob', 700, 0)",
+            )
+
+            conn.seedArtist("srv-a", "art-star", "Starred Artist")
+            conn.seedAlbum("srv-a", "alb-star", "Starred Album", "art-star")
+            conn.seedSong("srv-a", "song-star", "Starred Track", "alb-star", "art-star")
+            conn.execute(
+                "INSERT INTO pending_star_mutations (serverId, targetType, targetId, isStarred, createdAtEpochMs) VALUES ('srv-a', 'SONG', 'song-star', 1, 800)",
+            )
+            conn.execute(
+                "INSERT INTO pending_star_mutations (serverId, targetType, targetId, isStarred, createdAtEpochMs) VALUES ('srv-a', 'ALBUM', 'alb-star', 1, 801)",
+            )
+            conn.execute(
+                "INSERT INTO pending_star_mutations (serverId, targetType, targetId, isStarred, createdAtEpochMs) VALUES ('srv-a', 'ARTIST', 'art-star', 1, 802)",
+            )
+
+            // (e) User lyrics offsets (even for a song whose lyrics cache gets cleared!)
+            conn.execute(
+                "INSERT INTO song_lyrics_user_offsets (serverId, songId, userOffsetMs, updatedAtEpochMs) VALUES ('srv-a', 'song-cache-only', 400, 900)",
+            )
+            conn.execute(
+                "INSERT INTO song_lyrics_user_offsets (serverId, songId, userOffsetMs, updatedAtEpochMs) VALUES ('srv-a', 'song-dl', -250, 901)",
+            )
+
+            // 3. Remote server A — CLEARABLE cache rows:
+            conn.seedArtist("srv-a", "art-cache", "Cached Artist")
+            conn.seedAlbum("srv-a", "alb-cache", "Cached Album", "art-cache")
+            conn.seedSong("srv-a", "song-cache-only", "Cached Track", "alb-cache", "art-cache")
+            conn.seedPlaylist("srv-a", "remote-pl-1", "Server Playlist")
+            conn.seedPlaylistEntry("srv-a", "remote-pl-1", "song-cache-only", 0)
+            conn.execute(
+                "INSERT INTO album_list_entries (serverId, listType, filterKey, albumId, sortOrder) VALUES ('srv-a', 'NEWEST', 'genre=|folder=', 'alb-cache', 0)",
+            )
+            conn.execute(
+                "INSERT INTO remote_keys (serverId, listType, filterKey, nextOffset, lastUpdatedEpochMs, endOfPaginationReached) VALUES ('srv-a', 'NEWEST', 'genre=|folder=', 50, 1000, 0)",
+            )
+            conn.execute("INSERT INTO genres (serverId, name, songCount, albumCount) VALUES ('srv-a', 'Jazz', 10, 2)")
+            conn.execute("INSERT INTO music_folders (serverId, id, name) VALUES ('srv-a', 'f-1', 'Main')")
+            conn.seedLyricsCache("srv-a", "song-cache-only", """{"lines":[{"text":"remote cached lyrics"}]}""", 10_000L)
+            conn.seedProbe("srv-a", "song-cache-only", "fp-1", """[{"codec":"ALAC"}]""", true, 10_000L, 10_000L, 512L)
+            harness.repo.markValidated(serverA, CacheResourceKind.ALBUM_TRACKS, resourceId = "alb-cache")
+
+            // Estimate before clear should count ONLY clearable remote data (not local/protected).
+            val before = harness.repo.estimateDatabaseOtherCacheBytes()
+            assertTrue("Expected positive metadata bytes", before.metadataBytes > 0L)
+            assertTrue("Expected positive lyrics bytes", before.lyricsBytes > 0L)
+            assertTrue("Expected positive probe bytes", before.probeBytes > 0L)
+
+            val genBefore = harness.repo.currentGeneration()
+            val freed = harness.repo.clearRemoteOtherCache(null)
+
+            assertEquals(genBefore + 1L, harness.repo.currentGeneration())
+            assertEquals(before.totalBytes, freed)
+            val after = harness.repo.estimateDatabaseOtherCacheBytes()
+            assertEquals(0L, after.metadataBytes)
+            assertEquals(0L, after.lyricsBytes)
+            assertEquals(0L, after.probeBytes)
+
+            // Verify clearable remote rows are gone:
+            assertEquals(emptyList<String>(), conn.strings("SELECT id FROM songs WHERE serverId = 'srv-a' AND id = 'song-cache-only'"))
+            assertEquals(emptyList<String>(), conn.strings("SELECT id FROM albums WHERE serverId = 'srv-a' AND id = 'alb-cache'"))
+            assertEquals(emptyList<String>(), conn.strings("SELECT id FROM artists WHERE serverId = 'srv-a' AND id = 'art-cache'"))
+            assertEquals(emptyList<String>(), conn.strings("SELECT id FROM playlists WHERE serverId = 'srv-a' AND id = 'remote-pl-1'"))
+            assertEquals(0, conn.count("SELECT COUNT(*) FROM album_list_entries WHERE serverId = 'srv-a'"))
+            assertEquals(0, conn.count("SELECT COUNT(*) FROM remote_keys WHERE serverId = 'srv-a'"))
+            assertEquals(0, conn.count("SELECT COUNT(*) FROM genres WHERE serverId = 'srv-a'"))
+            assertEquals(0, conn.count("SELECT COUNT(*) FROM music_folders WHERE serverId = 'srv-a'"))
+            assertEquals(0, conn.count("SELECT COUNT(*) FROM song_lyrics_cache WHERE serverId = 'srv-a'"))
+            assertEquals(0, conn.count("SELECT COUNT(*) FROM remote_track_probe_cache WHERE serverId = 'srv-a'"))
+            assertEquals(0, conn.count("SELECT COUNT(*) FROM cache_freshness_ledger WHERE serverId = 'srv-a'"))
+
+            // Verify 100% of local library & local lyrics survived:
+            assertEquals(listOf("loc-song-1"), conn.strings("SELECT id FROM songs WHERE serverId = 'local:music'"))
+            assertEquals(listOf("loc-alb-1"), conn.strings("SELECT id FROM albums WHERE serverId = 'local:music'"))
+            assertEquals(listOf("loc-art-1"), conn.strings("SELECT id FROM artists WHERE serverId = 'local:music'"))
+            assertEquals(listOf("local-m3u:1"), conn.strings("SELECT id FROM playlists WHERE serverId = 'local:music'"))
+            assertEquals(listOf("loc-song-1"), conn.strings("SELECT songId FROM song_lyrics_cache WHERE serverId = 'local:music'"))
+
+            // Verify 100% of protected remote songs, albums, artists, ordered device playlist, queue, history, pending sync, and offsets survived:
+            assertEquals(
+                setOf("song-dl", "song-dp-1", "song-dp-2", "song-q", "song-hist", "song-scrob", "song-star"),
+                conn.strings("SELECT id FROM songs WHERE serverId = 'srv-a'").toSet(),
+            )
+            assertEquals(
+                setOf("alb-dl", "alb-dp", "alb-q", "alb-hist", "alb-scrob", "alb-star"),
+                conn.strings("SELECT id FROM albums WHERE serverId = 'srv-a'").toSet(),
+            )
+            assertEquals(
+                setOf("art-dl", "art-dl-feat", "art-dp", "art-q", "art-hist", "art-scrob", "art-star"),
+                conn.strings("SELECT id FROM artists WHERE serverId = 'srv-a'").toSet(),
+            )
+            assertEquals(
+                listOf("device-playlist:roadtrip"),
+                conn.strings("SELECT id FROM playlists WHERE serverId = 'srv-a'"),
+            )
+            assertEquals(
+                listOf("song-dp-2", "song-dp-1"),
+                conn.strings("SELECT songId FROM playlist_song_cross_ref WHERE serverId = 'srv-a' AND playlistId = 'device-playlist:roadtrip' ORDER BY position ASC"),
+            )
+            assertEquals(1, conn.count("SELECT COUNT(*) FROM offline_downloads WHERE serverId = 'srv-a'"))
+            assertEquals(1, conn.count("SELECT COUNT(*) FROM playback_queue_state WHERE serverId = 'srv-a'"))
+            assertEquals(1, conn.count("SELECT COUNT(*) FROM playback_queue_items WHERE serverId = 'srv-a'"))
+            assertEquals(1, conn.count("SELECT COUNT(*) FROM listening_history WHERE serverId = 'srv-a'"))
+            assertEquals(1, conn.count("SELECT COUNT(*) FROM pending_scrobbles WHERE serverId = 'srv-a'"))
+            assertEquals(3, conn.count("SELECT COUNT(*) FROM pending_star_mutations WHERE serverId = 'srv-a'"))
+            assertEquals(
+                listOf("song-cache-only:400", "song-dl:-250"),
+                conn.strings("SELECT songId || ':' || userOffsetMs FROM song_lyrics_user_offsets WHERE serverId = 'srv-a' ORDER BY songId ASC"),
+            )
+        }
+    }
+
+    @Test
+    fun `clearGeneration blocks stale in-flight markValidated writes and scopes server clear safely`() = runTest {
+        openV8Sqlite().use { conn ->
+            val now = 50_000L
+            val harness = SqliteOtherCacheHarness(conn, clockMs = { now })
+
+            conn.seedLyricsCache("srv-a", "s1", """{"lines":[]}""", 10_000L)
+            conn.seedLyricsCache("srv-b", "s2", """{"lines":[]}""", 10_000L)
+            conn.seedLyricsCache("local:music", "s3", """{"lines":[]}""", 10_000L)
+
+            val inFlightGen = harness.repo.currentGeneration()
+
+            // Clearing a local server is a strict no-op.
+            assertEquals(0L, harness.repo.clearRemoteOtherCache(localServer))
+            assertEquals(inFlightGen, harness.repo.currentGeneration())
+            assertEquals(1, conn.count("SELECT COUNT(*) FROM song_lyrics_cache WHERE serverId = 'local:music'"))
+
+            // Clearing srv-a leaves srv-b untouched and bumps generation.
+            assertTrue(harness.repo.clearRemoteOtherCache(serverA) > 0L)
+            assertEquals(inFlightGen + 1L, harness.repo.currentGeneration())
+            assertEquals(0, conn.count("SELECT COUNT(*) FROM song_lyrics_cache WHERE serverId = 'srv-a'"))
+            assertEquals(1, conn.count("SELECT COUNT(*) FROM song_lyrics_cache WHERE serverId = 'srv-b'"))
+
+            // An in-flight write captured before clear must be rejected by expectedGeneration guard.
+            harness.repo.markValidated(
+                serverId = serverA,
+                kind = CacheResourceKind.ALBUM_TRACKS,
+                resourceId = "alb-stale",
+                expectedGeneration = inFlightGen,
+            )
+            assertFalse(harness.repo.isFresh(serverA, CacheResourceKind.ALBUM_TRACKS, resourceId = "alb-stale"))
+            assertNull(harness.ledgerDao.getEntry("srv-a", "", CacheResourceKind.ALBUM_TRACKS.name, "alb-stale", ""))
+
+            // A fresh write after clear succeeds cleanly.
+            harness.repo.markValidated(
+                serverId = serverA,
+                kind = CacheResourceKind.ALBUM_TRACKS,
+                resourceId = "alb-fresh",
+                expectedGeneration = harness.repo.currentGeneration(),
+            )
+            assertTrue(harness.repo.isFresh(serverA, CacheResourceKind.ALBUM_TRACKS, resourceId = "alb-fresh"))
+        }
+    }
+
+    @Test
+    fun `ledger enforces completeness, clock rollback, and keeps touchAccessed separate from TTL`() = runTest {
+        openV8Sqlite().use { conn ->
+            var now = 1_000_000L
+            val ttl = 60_000L
+            val harness = SqliteOtherCacheHarness(conn, clockMs = { now }, ttlProvider = { ttl })
+
+            // PARTIAL is never authoritative.
+            harness.repo.markValidated(
+                serverId = serverA,
+                kind = CacheResourceKind.ALBUM_TRACKS,
+                resourceId = "alb-partial",
+                completeness = CacheCompleteness.PARTIAL,
+            )
+            assertFalse(harness.repo.isFresh(serverA, CacheResourceKind.ALBUM_TRACKS, resourceId = "alb-partial"))
+
+            // FULL is authoritative within TTL.
+            harness.repo.markValidated(
+                serverId = serverA,
+                kind = CacheResourceKind.ALBUM_TRACKS,
+                resourceId = "alb-full",
+                completeness = CacheCompleteness.FULL,
+            )
+            assertTrue(harness.repo.isFresh(serverA, CacheResourceKind.ALBUM_TRACKS, resourceId = "alb-full"))
+
+            // Frequent LRU touches advance lastAccessedAtEpochMs without extending lastValidatedAtEpochMs.
+            now = 1_050_000L
+            harness.repo.touchAccessed(serverA, CacheResourceKind.ALBUM_TRACKS, resourceId = "alb-full")
+            val touched = harness.ledgerDao.getEntry("srv-a", "", CacheResourceKind.ALBUM_TRACKS.name, "alb-full", "")
+            assertNotNull(touched)
+            assertEquals(1_000_000L, touched!!.lastValidatedAtEpochMs)
+            assertEquals(1_050_000L, touched.lastAccessedAtEpochMs)
+            assertTrue(harness.repo.isFresh(serverA, CacheResourceKind.ALBUM_TRACKS, resourceId = "alb-full"))
+
+            // Reaching validatedAt + ttl expires even though lastAccessed was only 10s ago.
+            now = 1_060_000L
+            assertFalse(harness.repo.isFresh(serverA, CacheResourceKind.ALBUM_TRACKS, resourceId = "alb-full"))
+
+            // Clock rollback below lastValidatedAtEpochMs also treats entry as stale.
+            now = 999_999L
+            assertFalse(harness.repo.isFresh(serverA, CacheResourceKind.ALBUM_TRACKS, resourceId = "alb-full"))
+        }
+    }
+
+    @Test
+    fun `evictToQuota evicts oldest accessed entries to 90 percent while protecting user data`() = runTest {
+        openV8Sqlite().use { conn ->
+            var now = 10_000L
+            val harness = SqliteOtherCacheHarness(conn, clockMs = { now })
+
+            // Seed protected offline download + user offset + local lyrics.
+            conn.seedArtist("srv-a", "art-dl", "DL Artist")
+            conn.seedAlbum("srv-a", "alb-dl", "DL Album", "art-dl")
+            conn.seedSong("srv-a", "song-dl", "DL Song", "alb-dl", "art-dl")
+            conn.execute(
+                """
+                INSERT INTO offline_downloads (
+                    serverId, songId, localFilePath, format, maxBitRateKbps, status,
+                    bytesDownloaded, totalBytes, albumId, createdAtEpochMs
+                ) VALUES ('srv-a', 'song-dl', '/dl/a.flac', 'raw', 0, 'COMPLETED', 100, 100, 'alb-dl', 1)
+                """.trimIndent(),
+            )
+            conn.execute(
+                "INSERT INTO song_lyrics_user_offsets (serverId, songId, userOffsetMs, updatedAtEpochMs) VALUES ('srv-a', 'lyr-old', 350, 100)",
+            )
+            conn.seedLyricsCache("local:music", "loc-1", "L".repeat(2_000), 100L)
+
+            // Seed 3 remote lyrics with distinct LRU access timestamps (old < mid < new).
+            conn.seedLyricsCache("srv-a", "lyr-old", "A".repeat(1_000), 1_000L)
+            conn.seedLyricsCache("srv-a", "lyr-mid", "B".repeat(1_000), 2_000L)
+            conn.seedLyricsCache("srv-a", "lyr-new", "C".repeat(1_000), 3_000L)
+
+            // Seed 3 remote probes with distinct LRU access timestamps.
+            conn.seedProbe("srv-a", "prb-old", "fp1", """[{"codec":"ALAC"}]""", true, 1_000L, 1_000L, 1_000L)
+            conn.seedProbe("srv-a", "prb-mid", "fp2", """[{"codec":"ALAC"}]""", true, 2_000L, 2_000L, 1_000L)
+            conn.seedProbe("srv-a", "prb-new", "fp3", """[{"codec":"ALAC"}]""", true, 3_000L, 3_000L, 1_000L)
+
+            // Seed 2 unprotected remote albums with different access times via ledger.
+            conn.seedAlbum("srv-a", "alb-old", "Old Album ".repeat(40), null)
+            conn.seedSong("srv-a", "s-old", "Old Song ".repeat(40), "alb-old", null)
+            now = 1_000L
+            harness.repo.markValidated(serverA, CacheResourceKind.ALBUM_TRACKS, resourceId = "alb-old")
+
+            conn.seedAlbum("srv-a", "alb-new", "New Album ".repeat(40), null)
+            conn.seedSong("srv-a", "s-new", "New Song ".repeat(40), "alb-new", null)
+            now = 5_000L
+            harness.repo.markValidated(serverA, CacheResourceKind.ALBUM_TRACKS, resourceId = "alb-new")
+
+            val tightAllocation = OtherCacheQuotaAllocation(
+                totalLimitBytes = 10_000L,
+                remoteArtworkBytes = 5_000L,
+                metadataBytes = 1_800L, // 90% = 1_620 -> evicts alb-old, keeps alb-new
+                lyricsBytes = 1_400L, // 90% = 1_260 -> evicts lyr-old & lyr-mid, keeps lyr-new
+                probeBytes = 1_200L, // 90% = 1_080 -> evicts prb-old & prb-mid, keeps prb-new
+                localPreviewBytes = 1_000L,
+            )
+
+            val freed = harness.repo.evictToQuota(tightAllocation)
+            assertTrue("Expected quota eviction to free bytes", freed > 0L)
+
+            val after = harness.repo.estimateDatabaseOtherCacheBytes()
+            assertTrue("Lyrics bytes (${after.lyricsBytes}) should be <= 90% target", after.lyricsBytes <= 1_260L)
+            assertTrue("Probe bytes (${after.probeBytes}) should be <= 90% target", after.probeBytes <= 1_080L)
+            assertTrue("Metadata bytes (${after.metadataBytes}) should be <= 90% target", after.metadataBytes <= 1_620L)
+
+            // Most recently accessed remote entries survived while oldest were evicted.
+            assertEquals(listOf("lyr-new"), conn.strings("SELECT songId FROM song_lyrics_cache WHERE serverId = 'srv-a'"))
+            assertEquals(listOf("prb-new"), conn.strings("SELECT songId FROM remote_track_probe_cache WHERE serverId = 'srv-a'"))
+            assertTrue("alb-new should survive LRU metadata eviction", "alb-new" in conn.strings("SELECT id FROM albums WHERE serverId = 'srv-a'"))
+            assertFalse("alb-old should be evicted first", "alb-old" in conn.strings("SELECT id FROM albums WHERE serverId = 'srv-a'"))
+
+            // All protected rows remained untouched.
+            assertTrue("song-dl must be protected", "song-dl" in conn.strings("SELECT id FROM songs WHERE serverId = 'srv-a'"))
+            assertTrue("alb-dl must be protected", "alb-dl" in conn.strings("SELECT id FROM albums WHERE serverId = 'srv-a'"))
+            assertEquals(listOf("loc-1"), conn.strings("SELECT songId FROM song_lyrics_cache WHERE serverId = 'local:music'"))
+            assertEquals(listOf("lyr-old:350"), conn.strings("SELECT songId || ':' || userOffsetMs FROM song_lyrics_user_offsets WHERE serverId = 'srv-a'"))
+        }
+    }
+
+    private fun openV8Sqlite(): Connection {
+        val conn = DriverManager.getConnection("jdbc:sqlite::memory:")
+        val v7Path = "com.amplayer.navidrome.core.database.AmPlayerDatabase/7.json"
+        val raw = OtherCacheProtectionTest::class.java.getResource("/$v7Path")?.readText()
+            ?: listOf(File("schemas/$v7Path"), File("core/database/schemas/$v7Path")).first { it.isFile }.readText()
+        val v7 = Json.parseToJsonElement(raw).jsonObject
+        val db = v7.getValue("database").jsonObject
+        for (item in db.getValue("entities").jsonArray) {
+            val entity = item.jsonObject
+            val table = entity.getValue("tableName").jsonPrimitive.content
+            conn.execute(entity.getValue("createSql").jsonPrimitive.content.replace("\${TABLE_NAME}", table))
+            for (index in entity["indices"]?.jsonArray.orEmpty()) {
+                conn.execute(index.jsonObject.getValue("createSql").jsonPrimitive.content.replace("\${TABLE_NAME}", table))
+            }
+            for (trigger in entity["contentSyncTriggers"]?.jsonArray.orEmpty()) {
+                conn.execute(trigger.jsonPrimitive.content)
+            }
+        }
+        val supportDb = Proxy.newProxyInstance(
+            SupportSQLiteDatabase::class.java.classLoader,
+            arrayOf(SupportSQLiteDatabase::class.java),
+        ) { _, method, args ->
+            if (method.name == "execSQL") {
+                conn.execute(args[0] as String)
+                Unit
+            } else {
+                error("Unexpected call: ${method.name}")
+            }
+        } as SupportSQLiteDatabase
+        DatabaseMigrations.MIGRATION_7_8.migrate(supportDb)
+        conn.execute("PRAGMA foreign_keys = ON")
+        return conn
+    }
+
+    private class SqliteOtherCacheHarness(
+        private val conn: Connection,
+        clockMs: () -> Long,
+        ttlProvider: (CacheResourceKind) -> Long = { 60_000L },
+    ) {
+        val ledgerDao = JdbcCacheFreshnessLedgerDao(conn)
+        val lyricsDao = JdbcLyricsCacheDao(conn)
+        val probeDao = JdbcRemoteTrackProbeDao(conn)
+        val repo = RoomOtherCacheRepository(
+            ledgerDao = ledgerDao,
+            lyricsCacheDao = lyricsDao,
+            probeDao = probeDao,
+            runInTransaction = { block -> block() },
+            clockMs = clockMs,
+            ttlProvider = ttlProvider,
+        )
+    }
+
+    private class JdbcCacheFreshnessLedgerDao(private val conn: Connection) : CacheFreshnessLedgerDao {
+        override suspend fun upsert(entry: CacheFreshnessLedgerEntity) {
+            conn.prepareStatement(
+                """
+                INSERT OR REPLACE INTO cache_freshness_ledger (
+                    serverId, folderScope, resourceKind, resourceId, variant,
+                    lastValidatedAtEpochMs, lastAccessedAtEpochMs, lastAttemptAtEpochMs,
+                    retryNotBeforeEpochMs, completeness, etag, approxBytes, generation
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """.trimIndent(),
+            ).use { st ->
+                st.setString(1, entry.serverId)
+                st.setString(2, entry.folderScope)
+                st.setString(3, entry.resourceKind)
+                st.setString(4, entry.resourceId)
+                st.setString(5, entry.variant)
+                st.setLong(6, entry.lastValidatedAtEpochMs)
+                st.setLong(7, entry.lastAccessedAtEpochMs)
+                st.setLong(8, entry.lastAttemptAtEpochMs)
+                st.setLong(9, entry.retryNotBeforeEpochMs)
+                st.setString(10, entry.completeness)
+                if (entry.etag == null) st.setNull(11, Types.VARCHAR) else st.setString(11, entry.etag)
+                st.setLong(12, entry.approxBytes)
+                st.setLong(13, entry.generation)
+                st.executeUpdate()
+            }
+        }
+
+        override suspend fun getEntry(
+            serverId: String,
+            folderScope: String,
+            resourceKind: String,
+            resourceId: String,
+            variant: String,
+        ): CacheFreshnessLedgerEntity? = conn.prepareStatement(
+            """
+            SELECT serverId, folderScope, resourceKind, resourceId, variant,
+                   lastValidatedAtEpochMs, lastAccessedAtEpochMs, lastAttemptAtEpochMs,
+                   retryNotBeforeEpochMs, completeness, etag, approxBytes, generation
+            FROM cache_freshness_ledger
+            WHERE serverId = ? AND folderScope = ? AND resourceKind = ? AND resourceId = ? AND variant = ?
+            LIMIT 1
+            """.trimIndent(),
+        ).use { st ->
+            st.setString(1, serverId)
+            st.setString(2, folderScope)
+            st.setString(3, resourceKind)
+            st.setString(4, resourceId)
+            st.setString(5, variant)
+            st.executeQuery().use { rs ->
+                if (!rs.next()) return null
+                CacheFreshnessLedgerEntity(
+                    serverId = rs.getString(1),
+                    folderScope = rs.getString(2),
+                    resourceKind = rs.getString(3),
+                    resourceId = rs.getString(4),
+                    variant = rs.getString(5),
+                    lastValidatedAtEpochMs = rs.getLong(6),
+                    lastAccessedAtEpochMs = rs.getLong(7),
+                    lastAttemptAtEpochMs = rs.getLong(8),
+                    retryNotBeforeEpochMs = rs.getLong(9),
+                    completeness = rs.getString(10),
+                    etag = rs.getString(11),
+                    approxBytes = rs.getLong(12),
+                    generation = rs.getLong(13),
+                )
+            }
+        }
+
+        override suspend fun touchAccessed(
+            serverId: String,
+            folderScope: String,
+            resourceKind: String,
+            resourceId: String,
+            variant: String,
+            accessedAtEpochMs: Long,
+        ) {
+            conn.prepareStatement(
+                """
+                UPDATE cache_freshness_ledger SET lastAccessedAtEpochMs = ?
+                WHERE serverId = ? AND folderScope = ? AND resourceKind = ? AND resourceId = ? AND variant = ?
+                """.trimIndent(),
+            ).use { st ->
+                st.setLong(1, accessedAtEpochMs)
+                st.setString(2, serverId)
+                st.setString(3, folderScope)
+                st.setString(4, resourceKind)
+                st.setString(5, resourceId)
+                st.setString(6, variant)
+                st.executeUpdate()
+            }
+        }
+
+        override suspend fun deleteEntry(
+            serverId: String,
+            folderScope: String,
+            resourceKind: String,
+            resourceId: String,
+            variant: String,
+        ) {
+            conn.prepareStatement(
+                """
+                DELETE FROM cache_freshness_ledger
+                WHERE serverId = ? AND folderScope = ? AND resourceKind = ? AND resourceId = ? AND variant = ?
+                """.trimIndent(),
+            ).use { st ->
+                st.setString(1, serverId)
+                st.setString(2, folderScope)
+                st.setString(3, resourceKind)
+                st.setString(4, resourceId)
+                st.setString(5, variant)
+                st.executeUpdate()
+            }
+        }
+
+        override suspend fun deleteByServer(serverId: String) {
+            conn.execNamed("DELETE FROM cache_freshness_ledger WHERE serverId = :serverId", mapOf("serverId" to serverId))
+        }
+
+        override suspend fun deleteByServerAndKind(serverId: String, resourceKind: String) {
+            conn.execNamed(
+                "DELETE FROM cache_freshness_ledger WHERE serverId = :serverId AND resourceKind = :resourceKind",
+                mapOf("serverId" to serverId, "resourceKind" to resourceKind),
+            )
+        }
+
+        override suspend fun deleteByServerKindAndResource(serverId: String, resourceKind: String, resourceId: String) {
+            conn.execNamed(
+                "DELETE FROM cache_freshness_ledger WHERE serverId = :serverId AND resourceKind = :resourceKind AND resourceId = :resourceId",
+                mapOf("serverId" to serverId, "resourceKind" to resourceKind, "resourceId" to resourceId),
+            )
+        }
+
+        override suspend fun deleteByServerAndResource(serverId: String, resourceId: String) {
+            conn.execNamed(
+                "DELETE FROM cache_freshness_ledger WHERE serverId = :serverId AND resourceId = :resourceId",
+                mapOf("serverId" to serverId, "resourceId" to resourceId),
+            )
+        }
+
+        override suspend fun deleteRemote(serverId: String?) {
+            conn.execNamed(
+                "DELETE FROM cache_freshness_ledger WHERE serverId NOT GLOB 'local:*' AND (:serverId IS NULL OR serverId = :serverId)",
+                mapOf("serverId" to serverId),
+            )
+        }
+
+        override suspend fun getOldestRemoteEntries(resourceKinds: List<String>, limit: Int): List<CacheFreshnessLedgerEntity> {
+            val sql = """
+                SELECT serverId, folderScope, resourceKind, resourceId, variant,
+                       lastValidatedAtEpochMs, lastAccessedAtEpochMs, lastAttemptAtEpochMs,
+                       retryNotBeforeEpochMs, completeness, etag, approxBytes, generation
+                FROM cache_freshness_ledger
+                WHERE serverId NOT GLOB 'local:*' AND resourceKind IN (:resourceKinds)
+                ORDER BY lastAccessedAtEpochMs ASC, lastValidatedAtEpochMs ASC
+                LIMIT :limit
+            """.trimIndent()
+            return conn.queryListNamed(sql, mapOf("resourceKinds" to resourceKinds, "limit" to limit)) { rs ->
+                CacheFreshnessLedgerEntity(
+                    serverId = rs.getString(1),
+                    folderScope = rs.getString(2),
+                    resourceKind = rs.getString(3),
+                    resourceId = rs.getString(4),
+                    variant = rs.getString(5),
+                    lastValidatedAtEpochMs = rs.getLong(6),
+                    lastAccessedAtEpochMs = rs.getLong(7),
+                    lastAttemptAtEpochMs = rs.getLong(8),
+                    retryNotBeforeEpochMs = rs.getLong(9),
+                    completeness = rs.getString(10),
+                    etag = rs.getString(11),
+                    approxBytes = rs.getLong(12),
+                    generation = rs.getLong(13),
+                )
+            }
+        }
+
+        override suspend fun deleteRemoteLyricsCache(serverId: String?) =
+            conn.execNamed(OtherCacheSql.DELETE_REMOTE_LYRICS_CACHE_SQL, mapOf("serverId" to serverId))
+
+        override suspend fun deleteRemoteKeys(serverId: String?) =
+            conn.execNamed(OtherCacheSql.DELETE_REMOTE_KEYS_SQL, mapOf("serverId" to serverId))
+
+        override suspend fun deleteRemoteAlbumListEntries(serverId: String?) =
+            conn.execNamed(OtherCacheSql.DELETE_REMOTE_ALBUM_LIST_ENTRIES_SQL, mapOf("serverId" to serverId))
+
+        override suspend fun deleteRemoteGenres(serverId: String?) =
+            conn.execNamed(OtherCacheSql.DELETE_REMOTE_GENRES_SQL, mapOf("serverId" to serverId))
+
+        override suspend fun deleteRemoteMusicFolders(serverId: String?) =
+            conn.execNamed(OtherCacheSql.DELETE_REMOTE_MUSIC_FOLDERS_SQL, mapOf("serverId" to serverId))
+
+        override suspend fun deleteRemoteNonDevicePlaylists(serverId: String?) =
+            conn.execNamed(OtherCacheSql.DELETE_REMOTE_NON_DEVICE_PLAYLISTS_SQL, mapOf("serverId" to serverId))
+
+        override suspend fun deleteUnprotectedRemoteSongs(serverId: String?) =
+            conn.execNamed(OtherCacheSql.DELETE_UNPROTECTED_REMOTE_SONGS_SQL, mapOf("serverId" to serverId))
+
+        override suspend fun deleteUnprotectedRemoteAlbums(serverId: String?) =
+            conn.execNamed(OtherCacheSql.DELETE_UNPROTECTED_REMOTE_ALBUMS_SQL, mapOf("serverId" to serverId))
+
+        override suspend fun deleteUnprotectedRemoteArtists(serverId: String?) =
+            conn.execNamed(OtherCacheSql.DELETE_UNPROTECTED_REMOTE_ARTISTS_SQL, mapOf("serverId" to serverId))
+
+        override suspend fun deleteUnprotectedSongsByIds(serverId: String, songIds: List<String>) =
+            conn.execNamed(OtherCacheSql.DELETE_UNPROTECTED_SONGS_BY_IDS_SQL, mapOf("serverId" to serverId, "songIds" to songIds))
+
+        override suspend fun deleteUnprotectedSongsForAlbum(serverId: String, albumId: String) =
+            conn.execNamed(OtherCacheSql.DELETE_UNPROTECTED_SONGS_FOR_ALBUM_SQL, mapOf("serverId" to serverId, "albumId" to albumId))
+
+        override suspend fun deleteUnprotectedAlbumById(serverId: String, albumId: String) =
+            conn.execNamed(OtherCacheSql.DELETE_UNPROTECTED_ALBUM_BY_ID_SQL, mapOf("serverId" to serverId, "albumId" to albumId))
+
+        override suspend fun deleteRemoteNonDevicePlaylistById(serverId: String, playlistId: String) =
+            conn.execNamed(OtherCacheSql.DELETE_REMOTE_NON_DEVICE_PLAYLIST_BY_ID_SQL, mapOf("serverId" to serverId, "playlistId" to playlistId))
+
+        override suspend fun estimateRemoteLyricsBytes(serverId: String?): Long =
+            conn.queryLongNamed(OtherCacheSql.ESTIMATE_REMOTE_LYRICS_BYTES_SQL, mapOf("serverId" to serverId))
+
+        override suspend fun estimateClearableSongsBytes(serverId: String?): Long =
+            conn.queryLongNamed(OtherCacheSql.ESTIMATE_CLEARABLE_SONGS_BYTES_SQL, mapOf("serverId" to serverId))
+
+        override suspend fun estimateClearableAlbumsBytes(serverId: String?): Long =
+            conn.queryLongNamed(OtherCacheSql.ESTIMATE_CLEARABLE_ALBUMS_BYTES_SQL, mapOf("serverId" to serverId))
+
+        override suspend fun estimateClearableArtistsBytes(serverId: String?): Long =
+            conn.queryLongNamed(OtherCacheSql.ESTIMATE_CLEARABLE_ARTISTS_BYTES_SQL, mapOf("serverId" to serverId))
+
+        override suspend fun estimateClearablePlaylistsBytes(serverId: String?): Long =
+            conn.queryLongNamed(OtherCacheSql.ESTIMATE_CLEARABLE_PLAYLISTS_BYTES_SQL, mapOf("serverId" to serverId))
+
+        override suspend fun estimateClearablePlaylistRefsBytes(serverId: String?): Long =
+            conn.queryLongNamed(OtherCacheSql.ESTIMATE_CLEARABLE_PLAYLIST_REFS_BYTES_SQL, mapOf("serverId" to serverId))
+
+        override suspend fun estimateRemoteListEntriesBytes(serverId: String?): Long =
+            conn.queryLongNamed(OtherCacheSql.ESTIMATE_REMOTE_LIST_ENTRIES_BYTES_SQL, mapOf("serverId" to serverId))
+
+        override suspend fun estimateRemoteKeysBytes(serverId: String?): Long =
+            conn.queryLongNamed(OtherCacheSql.ESTIMATE_REMOTE_KEYS_BYTES_SQL, mapOf("serverId" to serverId))
+
+        override suspend fun estimateRemoteGenresBytes(serverId: String?): Long =
+            conn.queryLongNamed(OtherCacheSql.ESTIMATE_REMOTE_GENRES_BYTES_SQL, mapOf("serverId" to serverId))
+
+        override suspend fun estimateRemoteMusicFoldersBytes(serverId: String?): Long =
+            conn.queryLongNamed(OtherCacheSql.ESTIMATE_REMOTE_MUSIC_FOLDERS_BYTES_SQL, mapOf("serverId" to serverId))
+
+        override suspend fun estimateRemoteMetadataLedgerBytes(serverId: String?): Long =
+            conn.queryLongNamed(OtherCacheSql.ESTIMATE_REMOTE_METADATA_LEDGER_BYTES_SQL, mapOf("serverId" to serverId))
+
+        override suspend fun getOldestRemoteLyricsForEviction(limit: Int): List<EvictableLyricsRow> =
+            conn.queryListNamed(OtherCacheSql.SELECT_OLDEST_REMOTE_LYRICS_FOR_EVICTION_SQL, mapOf("limit" to limit)) { rs ->
+                EvictableLyricsRow(rs.getString(1), rs.getString(2), rs.getLong(3))
+            }
+
+        override suspend fun getOldestUnprotectedRemoteSongs(limit: Int): List<EvictableServerEntityId> =
+            conn.queryListNamed(OtherCacheSql.SELECT_OLDEST_UNPROTECTED_REMOTE_SONGS_SQL, mapOf("limit" to limit)) { rs ->
+                EvictableServerEntityId(rs.getString(1), rs.getString(2))
+            }
+
+        override suspend fun getOldestUnprotectedRemoteAlbums(limit: Int): List<EvictableServerEntityId> =
+            conn.queryListNamed(OtherCacheSql.SELECT_OLDEST_UNPROTECTED_REMOTE_ALBUMS_SQL, mapOf("limit" to limit)) { rs ->
+                EvictableServerEntityId(rs.getString(1), rs.getString(2))
+            }
+
+        override suspend fun getOldestRemoteNonDevicePlaylists(limit: Int): List<EvictableServerEntityId> =
+            conn.queryListNamed(OtherCacheSql.SELECT_OLDEST_REMOTE_NON_DEVICE_PLAYLISTS_SQL, mapOf("limit" to limit)) { rs ->
+                EvictableServerEntityId(rs.getString(1), rs.getString(2))
+            }
+    }
+
+    private class JdbcLyricsCacheDao(private val conn: Connection) : LyricsCacheDao {
+        override suspend fun upsert(entry: SongLyricsCacheEntity) = error("Unused")
+        override suspend fun getBySongId(serverId: String, songId: String): SongLyricsCacheEntity? = error("Unused")
+        override fun observeBySongId(serverId: String, songId: String): Flow<SongLyricsCacheEntity?> = error("Unused")
+        override suspend fun updateUserOffsetMs(serverId: String, songId: String, userOffsetMs: Long): Int = error("Unused")
+        override suspend fun deleteBySongId(serverId: String, songId: String) {
+            conn.execNamed(
+                "DELETE FROM song_lyrics_cache WHERE serverId = :serverId AND songId = :songId",
+                mapOf("serverId" to serverId, "songId" to songId),
+            )
+        }
+        override suspend fun deleteByServer(serverId: String) {
+            conn.execNamed("DELETE FROM song_lyrics_cache WHERE serverId = :serverId", mapOf("serverId" to serverId))
+        }
+    }
+
+    private class JdbcRemoteTrackProbeDao(private val conn: Connection) : RemoteTrackProbeDao {
+        override suspend fun upsert(entry: RemoteTrackProbeEntity) = error("Unused")
+        override suspend fun getBySongId(serverId: String, songId: String): RemoteTrackProbeEntity? = error("Unused")
+        override suspend fun touchAccessed(serverId: String, songId: String, accessedAtEpochMs: Long) = error("Unused")
+        override suspend fun deleteBySongId(serverId: String, songId: String) {
+            conn.execNamed(
+                "DELETE FROM remote_track_probe_cache WHERE serverId = :serverId AND songId = :songId",
+                mapOf("serverId" to serverId, "songId" to songId),
+            )
+        }
+        override suspend fun deleteByServer(serverId: String) {
+            conn.execNamed("DELETE FROM remote_track_probe_cache WHERE serverId = :serverId", mapOf("serverId" to serverId))
+        }
+        override suspend fun deleteRemote(serverId: String?) {
+            conn.execNamed(
+                "DELETE FROM remote_track_probe_cache WHERE serverId NOT GLOB 'local:*' AND (:serverId IS NULL OR serverId = :serverId)",
+                mapOf("serverId" to serverId),
+            )
+        }
+        override suspend fun getOldestRemoteProbes(limit: Int): List<RemoteTrackProbeEntity> = conn.queryListNamed(
+            """
+            SELECT serverId, songId, sourceFingerprint, payloadJson, isSupported,
+                   validatedAtEpochMs, lastAccessedAtEpochMs, approxBytes
+            FROM remote_track_probe_cache
+            WHERE serverId NOT GLOB 'local:*'
+            ORDER BY lastAccessedAtEpochMs ASC, validatedAtEpochMs ASC
+            LIMIT :limit
+            """.trimIndent(),
+            mapOf("limit" to limit),
+        ) { rs ->
+            RemoteTrackProbeEntity(
+                serverId = rs.getString(1),
+                songId = rs.getString(2),
+                sourceFingerprint = rs.getString(3),
+                payloadJson = rs.getString(4),
+                isSupported = rs.getInt(5) != 0,
+                validatedAtEpochMs = rs.getLong(6),
+                lastAccessedAtEpochMs = rs.getLong(7),
+                approxBytes = rs.getLong(8),
+            )
+        }
+
+        override suspend fun estimateRemoteBytes(serverId: String?): Long = conn.queryLongNamed(
+            """
+            SELECT COALESCE(
+                SUM(
+                    CASE WHEN approxBytes > 0 THEN approxBytes
+                    ELSE LENGTH(CAST(payloadJson AS BLOB)) + LENGTH(CAST(sourceFingerprint AS BLOB)) + 128
+                    END
+                ),
+                0
+            )
+            FROM remote_track_probe_cache
+            WHERE serverId NOT GLOB 'local:*'
+              AND (:serverId IS NULL OR serverId = :serverId)
+            """.trimIndent(),
+            mapOf("serverId" to serverId),
+        )
+    }
+
+    private fun Connection.seedArtist(serverId: String, id: String, name: String) {
+        prepareStatement(
+            "INSERT INTO artists (serverId, id, name, albumCount, isStarred, roles) VALUES (?, ?, ?, 1, 0, '[]')",
+        ).use { st ->
+            st.setString(1, serverId)
+            st.setString(2, id)
+            st.setString(3, name)
+            st.executeUpdate()
+        }
+    }
+
+    private fun Connection.seedAlbum(serverId: String, id: String, title: String, artistId: String?) {
+        prepareStatement(
+            """
+            INSERT INTO albums (
+                serverId, id, title, displayArtist, artistId, genres, songCount, durationSec,
+                playCount, isStarred, isCompilation, discTitles
+            ) VALUES (?, ?, ?, 'Artist', ?, '[]', 1, 180, 0, 0, 0, '{}')
+            """.trimIndent(),
+        ).use { st ->
+            st.setString(1, serverId)
+            st.setString(2, id)
+            st.setString(3, title)
+            if (artistId == null) st.setNull(4, Types.VARCHAR) else st.setString(4, artistId)
+            st.executeUpdate()
+        }
+    }
+
+    private fun Connection.seedAlbumArtistRef(serverId: String, albumId: String, artistId: String) {
+        prepareStatement(
+            "INSERT INTO album_artist_cross_ref (serverId, albumId, artistId, artistName, role, position) VALUES (?, ?, ?, 'Art', 'ARTIST', 0)",
+        ).use { st ->
+            st.setString(1, serverId)
+            st.setString(2, albumId)
+            st.setString(3, artistId)
+            st.executeUpdate()
+        }
+    }
+
+    private fun Connection.seedSong(serverId: String, id: String, title: String, albumId: String?, artistId: String?) {
+        prepareStatement(
+            """
+            INSERT INTO songs (
+                serverId, id, title, albumId, displayArtist, artistId, discNumber, durationMs,
+                sizeBytes, playCount, isStarred, isExplicit, composers
+            ) VALUES (?, ?, ?, ?, 'Artist', ?, 1, 180000, 1024, 0, 0, 0, '[]')
+            """.trimIndent(),
+        ).use { st ->
+            st.setString(1, serverId)
+            st.setString(2, id)
+            st.setString(3, title)
+            if (albumId == null) st.setNull(4, Types.VARCHAR) else st.setString(4, albumId)
+            if (artistId == null) st.setNull(5, Types.VARCHAR) else st.setString(5, artistId)
+            st.executeUpdate()
+        }
+    }
+
+    private fun Connection.seedSongArtistRef(serverId: String, songId: String, artistId: String) {
+        prepareStatement(
+            "INSERT INTO song_artist_cross_ref (serverId, songId, artistId, artistName, role, position) VALUES (?, ?, ?, 'Art', 'ARTIST', 0)",
+        ).use { st ->
+            st.setString(1, serverId)
+            st.setString(2, songId)
+            st.setString(3, artistId)
+            st.executeUpdate()
+        }
+    }
+
+    private fun Connection.seedPlaylist(serverId: String, id: String, name: String) {
+        prepareStatement(
+            "INSERT INTO playlists (serverId, id, name, isPublic, songCount, durationSec, isSmart, isReadOnly) VALUES (?, ?, ?, 0, 1, 180, 0, 0)",
+        ).use { st ->
+            st.setString(1, serverId)
+            st.setString(2, id)
+            st.setString(3, name)
+            st.executeUpdate()
+        }
+    }
+
+    private fun Connection.seedPlaylistEntry(serverId: String, playlistId: String, songId: String, position: Int) {
+        prepareStatement(
+            "INSERT INTO playlist_song_cross_ref (serverId, playlistId, songId, position) VALUES (?, ?, ?, ?)",
+        ).use { st ->
+            st.setString(1, serverId)
+            st.setString(2, playlistId)
+            st.setString(3, songId)
+            st.setInt(4, position)
+            st.executeUpdate()
+        }
+    }
+
+    private fun Connection.seedLyricsCache(serverId: String, songId: String, payload: String, cachedAt: Long) {
+        prepareStatement(
+            """
+            INSERT INTO song_lyrics_cache (
+                serverId, songId, source, offsetMs, isSynced, rawPayload, cachedAtEpochMs, userOffsetMs, formatVersion
+            ) VALUES (?, ?, 'OPEN_SUBSONIC_STRUCTURED', 0, 1, ?, ?, 0, 2)
+            """.trimIndent(),
+        ).use { st ->
+            st.setString(1, serverId)
+            st.setString(2, songId)
+            st.setString(3, payload)
+            st.setLong(4, cachedAt)
+            st.executeUpdate()
+        }
+    }
+
+    private fun Connection.seedProbe(
+        serverId: String,
+        songId: String,
+        fingerprint: String,
+        payloadJson: String,
+        isSupported: Boolean,
+        validatedAt: Long,
+        lastAccessedAt: Long,
+        approxBytes: Long,
+    ) {
+        prepareStatement(
+            """
+            INSERT INTO remote_track_probe_cache (
+                serverId, songId, sourceFingerprint, payloadJson, isSupported,
+                validatedAtEpochMs, lastAccessedAtEpochMs, approxBytes
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """.trimIndent(),
+        ).use { st ->
+            st.setString(1, serverId)
+            st.setString(2, songId)
+            st.setString(3, fingerprint)
+            st.setString(4, payloadJson)
+            st.setInt(5, if (isSupported) 1 else 0)
+            st.setLong(6, validatedAt)
+            st.setLong(7, lastAccessedAt)
+            st.setLong(8, approxBytes)
+            st.executeUpdate()
+        }
+    }
+}
+
+private val NAMED_PARAM_REGEX = Regex(":([A-Za-z_][A-Za-z0-9_]*)")
+
+private fun compileNamedSql(sql: String, params: Map<String, Any?>): Pair<String, List<Any?>> {
+    val bound = ArrayList<Any?>()
+    val compiled = NAMED_PARAM_REGEX.replace(sql) { match ->
+        val name = match.groupValues[1]
+        val value = params[name]
+        if (value is List<*>) {
+            value.forEach { bound += it }
+            value.joinToString(",") { "?" }
+        } else {
+            bound += value
+            "?"
+        }
+    }
+    return compiled to bound
+}
+
+private fun Connection.bindAndPrepare(sql: String, params: Map<String, Any?>) =
+    compileNamedSql(sql, params).let { (compiled, values) ->
+        prepareStatement(compiled).apply {
+            values.forEachIndexed { idx, value ->
+                val pos = idx + 1
+                when (value) {
+                    null -> setNull(pos, Types.VARCHAR)
+                    is String -> setString(pos, value)
+                    is Int -> setInt(pos, value)
+                    is Long -> setLong(pos, value)
+                    is Boolean -> setInt(pos, if (value) 1 else 0)
+                    else -> setObject(pos, value)
+                }
+            }
+        }
+    }
+
+private fun Connection.execNamed(sql: String, params: Map<String, Any?>) {
+    bindAndPrepare(sql, params).use { it.executeUpdate() }
+}
+
+private fun Connection.queryLongNamed(sql: String, params: Map<String, Any?>): Long =
+    bindAndPrepare(sql, params).use { st ->
+        st.executeQuery().use { rs -> if (rs.next()) rs.getLong(1) else 0L }
+    }
+
+private fun <T> Connection.queryListNamed(
+    sql: String,
+    params: Map<String, Any?>,
+    mapper: (java.sql.ResultSet) -> T,
+): List<T> = bindAndPrepare(sql, params).use { st ->
+    st.executeQuery().use { rs ->
+        buildList {
+            while (rs.next()) add(mapper(rs))
+        }
+    }
+}
+
+private fun Connection.execute(sql: String) = createStatement().use { it.execute(sql) }
+
+private fun Connection.strings(sql: String): List<String> = createStatement().use { st ->
+    st.executeQuery(sql).use { rs -> buildList { while (rs.next()) add(rs.getString(1)) } }
+}
+
+private fun Connection.count(sql: String): Int = createStatement().use { st ->
+    st.executeQuery(sql).use { rs -> if (rs.next()) rs.getInt(1) else 0 }
+}
