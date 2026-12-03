@@ -1,10 +1,18 @@
 package com.amplayer.navidrome.core.database.dao
 
+import androidx.paging.PagingData
+import com.amplayer.navidrome.core.database.LibraryRepository
 import com.amplayer.navidrome.core.model.Album
 import com.amplayer.navidrome.core.model.AlbumSortComparators
+import com.amplayer.navidrome.core.model.LibraryAlbumSortOrder
 import com.amplayer.navidrome.core.model.ServerId
+import com.amplayer.navidrome.core.subsonic.model.AlbumListType
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emptyFlow
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
 import org.junit.Test
+import java.lang.reflect.Proxy
 import java.sql.Connection
 import java.sql.DriverManager
 import java.sql.Types
@@ -119,6 +127,113 @@ class AlbumReleaseYearSortSqlTest {
                 listOf("ar-2025", "ar-cross", "ar-2018", "ar-null", "ar-zero"),
                 actualIds,
             )
+        }
+    }
+
+    @Test
+    fun `three albums distinguish recently added, release year asc, and release year desc`() {
+        DriverManager.getConnection("jdbc:sqlite::memory:").use { connection ->
+            connection.createAlbumSchema()
+            connection.createStatement().use { stmt ->
+                stmt.execute(
+                    """
+                    CREATE TABLE album_list_entries (
+                        serverId TEXT NOT NULL,
+                        listType TEXT NOT NULL,
+                        filterKey TEXT NOT NULL,
+                        albumId TEXT NOT NULL,
+                        sortOrder INTEGER NOT NULL,
+                        PRIMARY KEY(serverId, listType, filterKey, sortOrder)
+                    )
+                    """.trimIndent(),
+                )
+            }
+
+            val serverA = ServerId("server-a")
+            // Imported in order A (2000), B (2020), C (1990) -> NEWEST is C, B, A
+            val albumA = Album(id = "A", serverId = serverA, title = "Album A", displayArtist = "Artist", year = 2000)
+            val albumB = Album(id = "B", serverId = serverA, title = "Album B", displayArtist = "Artist", year = 2020)
+            val albumC = Album(id = "C", serverId = serverA, title = "Album C", displayArtist = "Artist", year = 1990)
+            connection.insertAlbums(listOf(albumA, albumB, albumC))
+
+            listOf("C" to 0, "B" to 1, "A" to 2).forEach { (albumId, order) ->
+                connection.prepareStatement(
+                    """
+                    INSERT INTO album_list_entries(serverId, listType, filterKey, albumId, sortOrder)
+                    VALUES (?, 'NEWEST', '', ?, ?)
+                    """.trimIndent(),
+                ).use { stmt ->
+                    stmt.setString(1, serverA.value)
+                    stmt.setString(2, albumId)
+                    stmt.setInt(3, order)
+                    stmt.executeUpdate()
+                }
+            }
+
+            val recentlyAdded = buildList {
+                connection.prepareStatement(
+                    """
+                    SELECT albums.id FROM albums
+                    INNER JOIN album_list_entries AS e
+                        ON albums.serverId = e.serverId AND albums.id = e.albumId
+                    WHERE e.serverId = ? AND e.listType = 'NEWEST' AND e.filterKey = ''
+                    ORDER BY e.sortOrder ASC
+                    """.trimIndent(),
+                ).use { stmt ->
+                    stmt.setString(1, serverA.value)
+                    stmt.executeQuery().use { rs -> while (rs.next()) add(rs.getString(1)) }
+                }
+            }
+            val yearAsc = connection.queryIdsByReleaseYear(SELECT_ALBUMS_BY_RELEASE_YEAR_ASC_SQL, serverA.value, null)
+            val yearDesc = connection.queryIdsByReleaseYear(SELECT_ALBUMS_BY_RELEASE_YEAR_DESC_SQL, serverA.value, null)
+
+            assertEquals(listOf("C", "B", "A"), recentlyAdded)
+            assertEquals(listOf("C", "A", "B"), yearAsc)
+            assertEquals(listOf("B", "A", "C"), yearDesc)
+            assertNotEquals(recentlyAdded, yearAsc)
+            assertNotEquals(recentlyAdded, yearDesc)
+            assertNotEquals(yearAsc, yearDesc)
+
+            // Verify LibraryRepository.pagedAlbums(sortOrder) routes to the explicit abstract release-year method.
+            val recorded = mutableListOf<String>()
+            val delegate = Proxy.newProxyInstance(
+                LibraryRepository::class.java.classLoader,
+                arrayOf(LibraryRepository::class.java),
+            ) { _, method, _ -> error("Unexpected call: ${method.name}") } as LibraryRepository
+            val repo = object : LibraryRepository by delegate {
+                override fun pagedAlbums(
+                    serverId: ServerId,
+                    type: AlbumListType,
+                    genre: String?,
+                    musicFolderId: String?,
+                ): Flow<PagingData<Album>> {
+                    recorded += "list:${type.name}"
+                    return emptyFlow()
+                }
+
+                override fun pagedAlbumsByReleaseYear(
+                    serverId: ServerId,
+                    descending: Boolean,
+                    musicFolderId: String?,
+                ): Flow<PagingData<Album>> {
+                    recorded += if (descending) "year:desc" else "year:asc"
+                    return emptyFlow()
+                }
+
+                override fun pagedAlbums(
+                    serverId: ServerId,
+                    sortOrder: LibraryAlbumSortOrder,
+                    musicFolderId: String?,
+                ): Flow<PagingData<Album>> = super<LibraryRepository>.pagedAlbums(
+                    serverId = serverId,
+                    sortOrder = sortOrder,
+                    musicFolderId = musicFolderId,
+                )
+            }
+            repo.pagedAlbums(serverA, LibraryAlbumSortOrder.RECENTLY_ADDED)
+            repo.pagedAlbums(serverA, LibraryAlbumSortOrder.RELEASE_YEAR_ASC)
+            repo.pagedAlbums(serverA, LibraryAlbumSortOrder.RELEASE_YEAR_DESC)
+            assertEquals(listOf("list:NEWEST", "year:asc", "year:desc"), recorded)
         }
     }
 

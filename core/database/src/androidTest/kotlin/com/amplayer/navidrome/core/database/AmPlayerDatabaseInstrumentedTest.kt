@@ -6,11 +6,13 @@ import androidx.paging.LoadType
 import androidx.paging.PagingConfig
 import androidx.paging.PagingState
 import androidx.paging.RemoteMediator
+import androidx.paging.testing.asSnapshot
 import androidx.room.Room
 import androidx.room.testing.MigrationTestHelper
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import com.amplayer.navidrome.core.database.di.DatabaseModule
 import com.amplayer.navidrome.core.database.entity.AlbumWithRelations
 import com.amplayer.navidrome.core.database.entity.SongLyricsCacheEntity
 import com.amplayer.navidrome.core.database.mapper.toArtistCrossRefs
@@ -28,6 +30,7 @@ import com.amplayer.navidrome.core.model.Album
 import com.amplayer.navidrome.core.model.Artist
 import com.amplayer.navidrome.core.model.ArtistRef
 import com.amplayer.navidrome.core.model.Genre
+import com.amplayer.navidrome.core.model.LibraryAlbumSortOrder
 import com.amplayer.navidrome.core.model.LyricsSource
 import com.amplayer.navidrome.core.model.MusicFolder
 import com.amplayer.navidrome.core.model.OpenSubsonicCapabilities
@@ -61,9 +64,11 @@ import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -352,6 +357,24 @@ class AmPlayerDatabaseInstrumentedTest {
         )
         assertEquals(setOf("dl-1"), offlineDownloadStore.observeCompletedSongIds(serverA).first())
         assertEquals(10_240L, offlineDownloadStore.getDownload(serverA, "dl-1")?.totalBytes)
+
+        // Transitional PUBLISHING / DELETING statuses round-trip cleanly and stay excluded from completed IDs.
+        offlineDownloadStore.upsert(
+            downloadA.copy(
+                songId = "dl-pub",
+                localFilePath = "/files/offline_downloads/server-a/dl-pub.flac",
+                status = DownloadStatus.PUBLISHING,
+                bytesDownloaded = 10_000L,
+            ),
+        )
+        assertEquals(DownloadStatus.PUBLISHING, offlineDownloadStore.getDownload(serverA, "dl-pub")?.status)
+        assertEquals(setOf("dl-1"), offlineDownloadStore.observeCompletedSongIds(serverA).first())
+
+        offlineDownloadStore.markStatus(serverA, "dl-1", DownloadStatus.DELETING, errorMessage = "Delete pending")
+        val deleting = offlineDownloadStore.getDownload(serverA, "dl-1")
+        assertEquals(DownloadStatus.DELETING, deleting?.status)
+        assertEquals("Delete pending", deleting?.errorMessage)
+        assertTrue(offlineDownloadStore.observeCompletedSongIds(serverA).first().isEmpty())
 
         repository.clearServerData(serverA)
         assertTrue(offlineDownloadStore.observeAll(serverA).first().isEmpty())
@@ -703,6 +726,247 @@ class AmPlayerDatabaseInstrumentedTest {
                 assertEquals("℗ 2001 Daft Life Ltd.", cursor.getString(0))
             }
         }
+    }
+
+    @Test
+    fun productionOpenPathMigratesV1DatabaseToV7AndPreservesSongs() = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val testDbName = "production-open-v1-to-v7.db"
+        context.deleteDatabase(testDbName)
+        try {
+            migrationHelper.createDatabase(testDbName, 1).use { db ->
+                db.execSQL(
+                    """
+                    INSERT INTO songs (
+                        serverId, id, title, displayArtist, discNumber, durationMs, sizeBytes,
+                        playCount, isStarred, isExplicit
+                    ) VALUES (
+                        'server-a', 'v1-song-prod', 'Echoes', 'Pink Floyd', 1, 1411000, 88888,
+                        15, 1, 0
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL(
+                    """
+                    INSERT INTO song_artist_cross_ref (serverId, songId, artistId, artistName, role, position)
+                    VALUES ('server-a', 'v1-song-prod', 'art-pf', 'Pink Floyd', 'ARTIST', 0)
+                    """.trimIndent(),
+                )
+            }
+
+            val migratedDb = DatabaseModule.createAmPlayerDatabaseBuilder(context, testDbName)
+                .allowMainThreadQueries()
+                .build()
+            try {
+                val restored = migratedDb.songDao().getSong("server-a", "v1-song-prod")?.toDomain()
+                assertNotNull(restored)
+                assertEquals("Echoes", restored!!.title)
+                assertEquals("Pink Floyd", restored.displayArtist)
+                assertEquals(15L, restored.playCount)
+                assertTrue(restored.isStarred)
+                assertEquals(listOf("Pink Floyd"), restored.artists.map { it.name })
+                assertTrue(restored.composers.isEmpty())
+            } finally {
+                migratedDb.close()
+            }
+        } finally {
+            context.deleteDatabase(testDbName)
+        }
+    }
+
+    @Test
+    fun productionOpenPathMigratesV6DatabaseToV7AndPreservesOrderedDevicePlaylist() = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val testDbName = "production-open-v6-to-v7-playlist.db"
+        context.deleteDatabase(testDbName)
+        try {
+            migrationHelper.createDatabase(testDbName, 6).use { db ->
+                db.execSQL(
+                    """
+                    INSERT INTO albums (
+                        serverId, id, title, displayArtist, genres, songCount, durationSec,
+                        playCount, isStarred, isCompilation, discTitles
+                    ) VALUES (
+                        'server-a', 'alb-v6-prod', 'Homework', 'Daft Punk', '["House"]',
+                        16, 4433, 4, 1, 0, '{}'
+                    )
+                    """.trimIndent(),
+                )
+                listOf("song-c" to "Track C", "song-a" to "Track A", "song-b" to "Track B").forEach { (id, title) ->
+                    db.execSQL(
+                        """
+                        INSERT INTO songs (
+                            serverId, id, title, displayArtist, discNumber, durationMs, sizeBytes,
+                            playCount, isStarred, isExplicit, composers
+                        ) VALUES ('server-a', '$id', '$title', 'Daft Punk', 1, 200000, 4096, 0, 0, 0, '[]')
+                        """.trimIndent(),
+                    )
+                }
+                db.execSQL(
+                    """
+                    INSERT INTO playlists (
+                        serverId, id, name, owner, isPublic, songCount, durationSec, isSmart, isReadOnly
+                    ) VALUES (
+                        'server-a', 'device-playlist:ordered', 'Night Drive', NULL, 0, 3, 600, 0, 0
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL(
+                    "INSERT INTO playlist_song_cross_ref (serverId, playlistId, songId, position) VALUES ('server-a', 'device-playlist:ordered', 'song-c', 0)",
+                )
+                db.execSQL(
+                    "INSERT INTO playlist_song_cross_ref (serverId, playlistId, songId, position) VALUES ('server-a', 'device-playlist:ordered', 'song-a', 1)",
+                )
+                db.execSQL(
+                    "INSERT INTO playlist_song_cross_ref (serverId, playlistId, songId, position) VALUES ('server-a', 'device-playlist:ordered', 'song-b', 2)",
+                )
+            }
+
+            val migratedDb = DatabaseModule.createAmPlayerDatabaseBuilder(context, testDbName)
+                .allowMainThreadQueries()
+                .build()
+            try {
+                val migratedRepo = OfflineFirstLibraryRepository(
+                    database = migratedDb,
+                    apiClient = fakeApi,
+                    servers = flowOf(persistentListOf()),
+                )
+                val album = migratedDb.albumDao().getAlbum("server-a", "alb-v6-prod")?.toDomain()
+                assertNotNull(album)
+                assertEquals("Homework", album!!.title)
+                assertNull(album.copyright)
+
+                val playlistDetail = migratedRepo.observePlaylistDetail(serverA, "device-playlist:ordered").first()
+                assertNotNull(playlistDetail)
+                assertEquals("Night Drive", playlistDetail!!.playlist.name)
+                assertEquals(listOf("song-c", "song-a", "song-b"), playlistDetail.songs.map { it.id })
+            } finally {
+                migratedDb.close()
+            }
+        } finally {
+            context.deleteDatabase(testDbName)
+        }
+    }
+
+    @Test
+    fun productionOpenPathWithMissingMigrationFailsAndPreservesExistingV6Data() = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val testDbName = "production-open-missing-migration.db"
+        context.deleteDatabase(testDbName)
+        try {
+            migrationHelper.createDatabase(testDbName, 6).use { db ->
+                db.execSQL(
+                    """
+                    INSERT INTO albums (
+                        serverId, id, title, displayArtist, genres, songCount, durationSec,
+                        playCount, isStarred, isCompilation, discTitles
+                    ) VALUES (
+                        'server-a', 'alb-must-survive', 'Alive 2007', 'Daft Punk', '["Electronic"]',
+                        13, 5040, 11, 1, 0, '{}'
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL(
+                    """
+                    INSERT INTO playlists (
+                        serverId, id, name, owner, isPublic, songCount, durationSec, isSmart, isReadOnly
+                    ) VALUES (
+                        'server-a', 'device-playlist:survives', 'Keep Me', NULL, 0, 0, 0, 0, 0
+                    )
+                    """.trimIndent(),
+                )
+            }
+
+            val incompleteMigrations = DatabaseMigrations.ALL
+                .filterNot { it.startVersion == 6 && it.endVersion == 7 }
+                .toTypedArray()
+            val brokenDb = DatabaseModule.createAmPlayerDatabaseBuilder(
+                context = context,
+                name = testDbName,
+                migrations = incompleteMigrations,
+            )
+                .allowMainThreadQueries()
+                .build()
+            try {
+                brokenDb.openHelper.writableDatabase
+                fail("Expected IllegalStateException when MIGRATION_6_7 is omitted without destructive fallback")
+            } catch (_: IllegalStateException) {
+                // Expected: Room refuses to drop user data on a missing migration path.
+            } finally {
+                brokenDb.close()
+            }
+
+            // Re-opening through the complete production path proves the v6 data was preserved intact.
+            val recoveredDb = DatabaseModule.createAmPlayerDatabaseBuilder(context, testDbName)
+                .allowMainThreadQueries()
+                .build()
+            try {
+                val album = recoveredDb.albumDao().getAlbum("server-a", "alb-must-survive")?.toDomain()
+                assertNotNull(album)
+                assertEquals("Alive 2007", album!!.title)
+                assertEquals(11L, album.playCount)
+                assertTrue(album.isStarred)
+                assertNotNull(recoveredDb.playlistDao().getPlaylist("server-a", "device-playlist:survives"))
+            } finally {
+                recoveredDb.close()
+            }
+        } finally {
+            context.deleteDatabase(testDbName)
+        }
+    }
+
+    @Test
+    fun libraryRepositoryPagedAlbumsDistinguishesRecentlyAddedAndReleaseYearDirections() = runBlocking {
+        val localServer = ServerId("local:sort-order-test")
+        // Imported sequentially: A (2000), B (2020), C (1990) -> RECENTLY_ADDED is C, B, A
+        val albumA = Album(
+            id = "alb-a",
+            serverId = localServer,
+            title = "Album A",
+            displayArtist = "Artist",
+            year = 2000,
+            createdAtEpochMs = 1_000L,
+        )
+        val albumB = Album(
+            id = "alb-b",
+            serverId = localServer,
+            title = "Album B",
+            displayArtist = "Artist",
+            year = 2020,
+            createdAtEpochMs = 2_000L,
+        )
+        val albumC = Album(
+            id = "alb-c",
+            serverId = localServer,
+            title = "Album C",
+            displayArtist = "Artist",
+            year = 1990,
+            createdAtEpochMs = 3_000L,
+        )
+        repository.replaceLocalFolderLibrary(
+            serverId = localServer,
+            songs = emptyList(),
+            albums = listOf(albumA, albumB, albumC),
+            artists = emptyList(),
+            genres = emptyList(),
+        )
+
+        val recentlyAdded = repository.pagedAlbums(localServer, LibraryAlbumSortOrder.RECENTLY_ADDED)
+            .asSnapshot()
+            .map { it.id }
+        val yearAsc = repository.pagedAlbums(localServer, LibraryAlbumSortOrder.RELEASE_YEAR_ASC)
+            .asSnapshot()
+            .map { it.id }
+        val yearDesc = repository.pagedAlbums(localServer, LibraryAlbumSortOrder.RELEASE_YEAR_DESC)
+            .asSnapshot()
+            .map { it.id }
+
+        assertEquals(listOf("alb-c", "alb-b", "alb-a"), recentlyAdded)
+        assertEquals(listOf("alb-c", "alb-a", "alb-b"), yearAsc)
+        assertEquals(listOf("alb-b", "alb-a", "alb-c"), yearDesc)
+        assertNotEquals(recentlyAdded, yearAsc)
+        assertNotEquals(recentlyAdded, yearDesc)
+        assertNotEquals(yearAsc, yearDesc)
     }
 
     @Test

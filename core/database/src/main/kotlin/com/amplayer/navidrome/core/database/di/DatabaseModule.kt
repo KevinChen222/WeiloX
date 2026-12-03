@@ -2,6 +2,8 @@ package com.amplayer.navidrome.core.database.di
 
 import android.content.Context
 import androidx.room.Room
+import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
 import com.amplayer.navidrome.core.database.AmPlayerDatabase
 import com.amplayer.navidrome.core.database.DatabaseModuleContract
 import com.amplayer.navidrome.core.database.LibraryRepository
@@ -39,18 +41,21 @@ import javax.inject.Singleton
 @InstallIn(SingletonComponent::class)
 object DatabaseModule {
 
+    internal fun createAmPlayerDatabaseBuilder(
+        context: Context,
+        name: String = DatabaseModuleContract.DATABASE_NAME,
+        migrations: Array<Migration> = DatabaseMigrations.ALL,
+    ): RoomDatabase.Builder<AmPlayerDatabase> = Room.databaseBuilder(
+        context,
+        AmPlayerDatabase::class.java,
+        name,
+    ).addMigrations(*migrations)
+
     @Provides
     @Singleton
     fun provideAmPlayerDatabase(
         @ApplicationContext context: Context,
-    ): AmPlayerDatabase = Room.databaseBuilder(
-        context,
-        AmPlayerDatabase::class.java,
-        DatabaseModuleContract.DATABASE_NAME,
-    )
-        .addMigrations(*DatabaseMigrations.ALL)
-        .fallbackToDestructiveMigration(dropAllTables = true)
-        .build()
+    ): AmPlayerDatabase = createAmPlayerDatabaseBuilder(context).build()
 
     @Provides
     fun provideAlbumDao(database: AmPlayerDatabase): AlbumDao = database.albumDao()

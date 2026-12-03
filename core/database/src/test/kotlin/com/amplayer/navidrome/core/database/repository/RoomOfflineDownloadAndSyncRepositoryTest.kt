@@ -116,6 +116,53 @@ class RoomOfflineDownloadAndSyncRepositoryTest {
     }
 
     @Test
+    fun `transitional PUBLISHING and DELETING statuses round trip and stay excluded from completed song ids`() = runTest {
+        val dao = InMemoryOfflineDownloadDao()
+        val store = RoomOfflineDownloadStore(dao)
+
+        val publishing = OfflineDownloadRecord(
+            serverId = serverA,
+            songId = "song-pub",
+            localFilePath = "/files/offline_downloads/srv-a/song-pub.flac",
+            status = DownloadStatus.PUBLISHING,
+            bytesDownloaded = 5_000L,
+            totalBytes = 5_000L,
+            createdAtEpochMs = 1_000L,
+        )
+        val completed = OfflineDownloadRecord(
+            serverId = serverA,
+            songId = "song-done",
+            localFilePath = "/files/offline_downloads/srv-a/song-done.flac",
+            status = DownloadStatus.COMPLETED,
+            bytesDownloaded = 6_000L,
+            totalBytes = 6_000L,
+            createdAtEpochMs = 2_000L,
+            completedAtEpochMs = 2_500L,
+        )
+
+        store.upsert(publishing)
+        store.upsert(completed)
+
+        assertEquals(DownloadStatus.PUBLISHING, store.getDownload(serverA, "song-pub")?.status)
+        assertEquals(setOf("song-done"), store.observeCompletedSongIds(serverA).first())
+
+        store.markStatus(serverA, "song-done", DownloadStatus.DELETING, errorMessage = "Delete failed")
+        val deleting = store.getDownload(serverA, "song-done")
+        assertEquals(DownloadStatus.DELETING, deleting?.status)
+        assertEquals("Delete failed", deleting?.errorMessage)
+        assertTrue(store.observeCompletedSongIds(serverA).first().isEmpty())
+
+        store.markCompleted(
+            serverId = serverA,
+            songId = "song-pub",
+            localFilePath = publishing.localFilePath,
+            totalBytes = 5_000L,
+            completedAtEpochMs = 3_000L,
+        )
+        assertEquals(setOf("song-pub"), store.observeCompletedSongIds(serverA).first())
+    }
+
+    @Test
     fun `unknown download status safely falls back to FAILED`() {
         val entity = OfflineDownloadEntity(
             serverId = "srv-a",

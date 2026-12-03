@@ -7,8 +7,10 @@ import kotlinx.coroutines.flow.Flow
 enum class DownloadStatus {
     QUEUED,
     DOWNLOADING,
+    PUBLISHING,
     PAUSED,
     COMPLETED,
+    DELETING,
     FAILED,
 }
 

@@ -50,7 +50,7 @@ class RoomPlaybackPersistenceRepository @Inject constructor(
 
         database.withTransaction {
             if (uniqueSongs.isNotEmpty()) {
-                songDao.upsertSongsWithRefs(
+                songDao.insertMissingSongsWithRefs(
                     serverId = serverId.value,
                     songs = uniqueSongs.map { it.toEntity() },
                     artistRefs = uniqueSongs.flatMap { it.toArtistCrossRefs() },
@@ -117,7 +117,7 @@ class RoomPlaybackPersistenceRepository @Inject constructor(
         durationPlayedMs: Long,
     ) {
         database.withTransaction {
-            songDao.upsertSongsWithRefs(
+            songDao.insertMissingSongsWithRefs(
                 serverId = song.serverId.value,
                 songs = listOf(song.toEntity()),
                 artistRefs = song.toArtistCrossRefs(),

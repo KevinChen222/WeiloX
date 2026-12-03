@@ -36,11 +36,7 @@ interface LibraryRepository {
         serverId: ServerId,
         descending: Boolean = true,
         musicFolderId: String? = null,
-    ): Flow<PagingData<Album>> = pagedAlbums(
-        serverId = serverId,
-        type = AlbumListType.NEWEST,
-        musicFolderId = musicFolderId,
-    )
+    ): Flow<PagingData<Album>>
 
     fun pagedAlbums(
         serverId: ServerId,

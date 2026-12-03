@@ -1,6 +1,8 @@
 package com.amplayer.navidrome.core.database.dao
 
 import androidx.room.Dao
+import androidx.room.Insert
+import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import androidx.room.Transaction
 import androidx.room.Upsert
@@ -41,6 +43,15 @@ interface SongDao {
     @Upsert
     suspend fun upsertGenreCrossRefs(refs: List<SongGenreCrossRef>)
 
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertSongsIgnore(songs: List<SongEntity>): List<Long>
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertArtistCrossRefsIgnore(refs: List<SongArtistCrossRef>)
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertGenreCrossRefsIgnore(refs: List<SongGenreCrossRef>)
+
     @Transaction
     suspend fun upsertSongsWithRefs(
         serverId: String,
@@ -59,6 +70,46 @@ interface SongDao {
         }
         if (genreRefs.isNotEmpty()) {
             upsertGenreCrossRefs(genreRefs)
+        }
+    }
+
+    /**
+     * Inserts only songs whose `(serverId, id)` row does not yet exist in `songs`, along with
+     * their artist and genre cross-refs. Existing catalog rows and cross-refs remain untouched so
+     * non-catalog writers (such as playback queue/history persistence) cannot overwrite newer
+     * metadata or favorite flags.
+     */
+    @Transaction
+    suspend fun insertMissingSongsWithRefs(
+        serverId: String,
+        songs: List<SongEntity>,
+        artistRefs: List<SongArtistCrossRef>,
+        genreRefs: List<SongGenreCrossRef>,
+    ) {
+        if (songs.isEmpty()) return
+        require(songs.all { it.serverId == serverId }) {
+            "All songs must belong to serverId=$serverId"
+        }
+        val uniqueSongs = songs.distinctBy { it.id }
+        val rowIds = insertSongsIgnore(uniqueSongs)
+        val insertedSongIds = HashSet<String>(uniqueSongs.size)
+        uniqueSongs.forEachIndexed { index, song ->
+            if (rowIds.getOrNull(index)?.let { it != -1L } == true) {
+                insertedSongIds.add(song.id)
+            }
+        }
+        if (insertedSongIds.isEmpty()) return
+        val missingArtistRefs = artistRefs.filter {
+            it.serverId == serverId && it.songId in insertedSongIds
+        }
+        if (missingArtistRefs.isNotEmpty()) {
+            insertArtistCrossRefsIgnore(missingArtistRefs)
+        }
+        val missingGenreRefs = genreRefs.filter {
+            it.serverId == serverId && it.songId in insertedSongIds
+        }
+        if (missingGenreRefs.isNotEmpty()) {
+            insertGenreCrossRefsIgnore(missingGenreRefs)
         }
     }
 
