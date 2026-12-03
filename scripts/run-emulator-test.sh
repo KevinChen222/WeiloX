@@ -3,7 +3,8 @@ set -euo pipefail
 
 # One-click local Android Emulator & full JVM unit-test verification script for AmPlayer.
 # Invoked via: bash scripts/run-emulator-test.sh
-# Strictly targets local emulators (ADB_SERIAL, default emulator-5554) and never touches physical devices.
+# Strictly targets the requested local emulator (ADB_SERIAL / --serial, default emulator-5554),
+# never falls back to another online emulator, and never touches physical devices.
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
@@ -12,6 +13,15 @@ export ANDROID_HOME="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/Android/Sdk}}"
 export ANDROID_SDK_ROOT="${ANDROID_HOME}"
 export JAVA_HOME="${JAVA_HOME:-/usr/lib/jvm/java-17-openjdk-amd64}"
 export PATH="${JAVA_HOME}/bin:${ANDROID_HOME}/cmdline-tools/latest/bin:${ANDROID_HOME}/platform-tools:${ANDROID_HOME}/emulator:${PATH}"
+
+EXPLICIT_SERIAL=0
+EXPLICIT_AVD=0
+if [[ -n "${ADB_SERIAL:-}" ]]; then
+    EXPLICIT_SERIAL=1
+fi
+if [[ -n "${AVD_NAME:-}" ]]; then
+    EXPLICIT_AVD=1
+fi
 
 AVD_NAME="${AVD_NAME:-amplayer_api35}"
 ADB_SERIAL="${ADB_SERIAL:-emulator-5554}"
@@ -22,18 +32,33 @@ OUTPUT_DIR="${OUTPUT_DIR:-${PROJECT_ROOT}/build/emulator-test-artifacts}"
 SKIP_UNIT_TESTS="${SKIP_UNIT_TESTS:-0}"
 SKIP_BUILD="${SKIP_BUILD:-0}"
 KEEP_EMULATOR="${KEEP_EMULATOR:-0}"
+NO_BOOT="${NO_BOOT:-0}"
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --avd)
+            if [[ $# -lt 2 ]]; then
+                echo "ERROR: --avd requires a value" >&2
+                exit 1
+            fi
             AVD_NAME="$2"
+            EXPLICIT_AVD=1
             shift 2
             ;;
         --serial)
+            if [[ $# -lt 2 ]]; then
+                echo "ERROR: --serial requires a value" >&2
+                exit 1
+            fi
             ADB_SERIAL="$2"
+            EXPLICIT_SERIAL=1
             shift 2
             ;;
         --output-dir)
+            if [[ $# -lt 2 ]]; then
+                echo "ERROR: --output-dir requires a value" >&2
+                exit 1
+            fi
             OUTPUT_DIR="$2"
             shift 2
             ;;
@@ -49,15 +74,20 @@ while [[ $# -gt 0 ]]; do
             KEEP_EMULATOR=1
             shift
             ;;
+        --no-boot)
+            NO_BOOT=1
+            shift
+            ;;
         -h|--help)
             cat <<'EOF'
 Usage: bash scripts/run-emulator-test.sh [options]
-  --avd <name>         AVD name to boot if emulator is not online (default: amplayer_api35)
-  --serial <id>        Target emulator serial, must start with emulator- (default: emulator-5554)
+  --avd <name>         AVD name to boot if the target emulator is not online (default: amplayer_api35)
+  --serial <id>        Exact target emulator serial matching ^emulator-[0-9]+$ (default: emulator-5554)
   --output-dir <path>  Directory for screenshots, logcat, and dumpsys outputs
   --skip-unit-tests    Skip all-module JVM unit tests before emulator verification
   --skip-build         Skip assembling Release/Debug APKs before installing
   --keep-emulator      Do not shut down an emulator started by this script
+  --no-boot            Fail instead of booting an AVD when the target emulator is offline
 EOF
             exit 0
             ;;
@@ -68,8 +98,8 @@ EOF
     esac
 done
 
-if [[ "${ADB_SERIAL}" != emulator-* ]]; then
-    echo "ERROR: ADB_SERIAL ('${ADB_SERIAL}') must start with 'emulator-' to prevent touching physical devices." >&2
+if [[ ! "${ADB_SERIAL}" =~ ^emulator-[0-9]+$ ]]; then
+    echo "ERROR: ADB_SERIAL ('${ADB_SERIAL}') must match '^emulator-[0-9]+$' to prevent touching physical devices." >&2
     exit 1
 fi
 
@@ -77,18 +107,24 @@ mkdir -p "${OUTPUT_DIR}"
 
 EMULATOR_PID=""
 STARTED_BY_SCRIPT=0
+STARTED_SERIAL=""
 SERIAL="${ADB_SERIAL}"
 
 log() {
     echo "[emulator-test] $(date '+%H:%M:%S') $*"
 }
 
+is_emulator_online() {
+    local target="$1"
+    adb devices | awk -v s="${target}" 'NR>1 && $1==s && $2=="device" {found=1} END {exit !found}'
+}
+
 cleanup() {
     local exit_code=$?
     if [[ "${STARTED_BY_SCRIPT}" -eq 1 && "${KEEP_EMULATOR}" -ne 1 ]]; then
-        log "Shutting down emulator (${SERIAL:-pid=${EMULATOR_PID}})..."
-        if [[ -n "${SERIAL}" ]]; then
-            adb -s "${SERIAL}" emu kill >/dev/null 2>&1 || true
+        log "Shutting down script-started emulator (${STARTED_SERIAL:-pid=${EMULATOR_PID}})..."
+        if [[ -n "${STARTED_SERIAL}" ]] && is_emulator_online "${STARTED_SERIAL}"; then
+            adb -s "${STARTED_SERIAL}" emu kill >/dev/null 2>&1 || true
         fi
         if [[ -n "${EMULATOR_PID}" ]] && kill -0 "${EMULATOR_PID}" 2>/dev/null; then
             for _ in $(seq 1 20); do
@@ -107,15 +143,6 @@ cleanup() {
     exit "${exit_code}"
 }
 trap cleanup EXIT INT TERM
-
-is_emulator_online() {
-    local target="$1"
-    adb devices | awk -v s="${target}" 'NR>1 && $1==s && $2=="device" {found=1} END {exit !found}'
-}
-
-find_online_emulator() {
-    adb devices | awk 'NR>1 && $1 ~ /^emulator-/ && $2=="device" {print $1; exit}'
-}
 
 wait_for_boot() {
     local serial="$1"
@@ -215,74 +242,74 @@ if [[ "${SKIP_UNIT_TESTS}" -ne 1 ]]; then
     bash ./gradlew verifyJvm --no-daemon
 fi
 
-# 1. Start or reuse local emulator (never target attached physical phones)
+# 1. Reuse the exact requested emulator or boot strictly onto its port (never fall back to other devices)
 adb start-server >/dev/null
 if is_emulator_online "${ADB_SERIAL}"; then
     SERIAL="${ADB_SERIAL}"
     log "Reusing online emulator: ${SERIAL}"
 else
-    EXISTING_EMU="$(find_online_emulator || true)"
-    if [[ -n "${EXISTING_EMU}" ]]; then
-        SERIAL="${EXISTING_EMU}"
-        log "Reusing online emulator: ${SERIAL}"
-    else
-        if ! command -v emulator >/dev/null 2>&1; then
-            echo "ERROR: 'emulator' binary not found under ${ANDROID_HOME}/emulator" >&2
-            exit 1
-        fi
-        if ! emulator -list-avds | grep -qx "${AVD_NAME}"; then
-            echo "ERROR: AVD '${AVD_NAME}' not found. Available AVDs:" >&2
-            emulator -list-avds >&2
-            exit 1
-        fi
-
-        EMU_PORT="${ADB_SERIAL#emulator-}"
-        EMULATOR_LOG="${OUTPUT_DIR}/emulator.log"
-        log "Starting headless AVD '${AVD_NAME}' on port ${EMU_PORT} (log: ${EMULATOR_LOG})..."
-        emulator \
-            -avd "${AVD_NAME}" \
-            -port "${EMU_PORT}" \
-            -no-window \
-            -no-audio \
-            -no-boot-anim \
-            -gpu swiftshader_indirect \
-            -no-snapshot \
-            > "${EMULATOR_LOG}" 2>&1 &
-        EMULATOR_PID=$!
-        STARTED_BY_SCRIPT=1
-
-        elapsed=0
-        while [[ "${elapsed}" -lt 60 ]]; do
-            if ! kill -0 "${EMULATOR_PID}" 2>/dev/null; then
-                echo "ERROR: Emulator exited prematurely. Tail of ${EMULATOR_LOG}:" >&2
-                tail -n 40 "${EMULATOR_LOG}" >&2 || true
-                exit 1
-            fi
-            if is_emulator_online "${ADB_SERIAL}"; then
-                SERIAL="${ADB_SERIAL}"
-                break
-            fi
-            sleep 2
-            elapsed=$((elapsed + 2))
-        done
-
-        if ! is_emulator_online "${SERIAL}"; then
-            FALLBACK_EMU="$(find_online_emulator || true)"
-            if [[ -n "${FALLBACK_EMU}" ]]; then
-                SERIAL="${FALLBACK_EMU}"
-            else
-                echo "ERROR: Emulator started (PID ${EMULATOR_PID}) but '${SERIAL}' did not come online." >&2
-                exit 1
-            fi
-        fi
+    if [[ "${NO_BOOT}" -eq 1 ]]; then
+        echo "ERROR: Target emulator '${ADB_SERIAL}' is not online (--no-boot enabled). Refusing to target any other emulator." >&2
+        exit 1
     fi
+    if [[ "${EXPLICIT_SERIAL}" -eq 1 && "${EXPLICIT_AVD}" -ne 1 ]]; then
+        echo "ERROR: Specified emulator '${ADB_SERIAL}' is not online. Refusing to fall back to another online emulator (pass --avd <name> to explicitly boot an AVD on '${ADB_SERIAL}')." >&2
+        exit 1
+    fi
+
+    if ! command -v emulator >/dev/null 2>&1; then
+        echo "ERROR: 'emulator' binary not found under ${ANDROID_HOME}/emulator" >&2
+        exit 1
+    fi
+    if ! emulator -list-avds | grep -qx "${AVD_NAME}"; then
+        echo "ERROR: AVD '${AVD_NAME}' not found. Available AVDs:" >&2
+        emulator -list-avds >&2
+        exit 1
+    fi
+
+    EMU_PORT="${ADB_SERIAL#emulator-}"
+    EMULATOR_LOG="${OUTPUT_DIR}/emulator.log"
+    log "Starting headless AVD '${AVD_NAME}' on port ${EMU_PORT} (log: ${EMULATOR_LOG})..."
+    emulator \
+        -avd "${AVD_NAME}" \
+        -port "${EMU_PORT}" \
+        -no-window \
+        -no-audio \
+        -no-boot-anim \
+        -gpu swiftshader_indirect \
+        -no-snapshot \
+        > "${EMULATOR_LOG}" 2>&1 &
+    EMULATOR_PID=$!
+    STARTED_BY_SCRIPT=1
+    STARTED_SERIAL="${ADB_SERIAL}"
+
+    elapsed=0
+    while [[ "${elapsed}" -lt 60 ]]; do
+        if ! kill -0 "${EMULATOR_PID}" 2>/dev/null; then
+            echo "ERROR: Emulator exited prematurely. Tail of ${EMULATOR_LOG}:" >&2
+            tail -n 40 "${EMULATOR_LOG}" >&2 || true
+            exit 1
+        fi
+        if is_emulator_online "${ADB_SERIAL}"; then
+            SERIAL="${ADB_SERIAL}"
+            break
+        fi
+        sleep 2
+        elapsed=$((elapsed + 2))
+    done
+
+    if ! is_emulator_online "${ADB_SERIAL}"; then
+        echo "ERROR: Emulator started (PID ${EMULATOR_PID}) but '${ADB_SERIAL}' did not come online. Refusing to target any other emulator." >&2
+        exit 1
+    fi
+    SERIAL="${ADB_SERIAL}"
 fi
 
 export ANDROID_SERIAL="${SERIAL}"
 wait_for_boot "${SERIAL}"
 configure_device_for_tests "${SERIAL}"
 
-# 2. Run full Android instrumentation suites (:core:database Room v1->v4 + :app M0~M6)
+# 2. Run full Android instrumentation suites (:core:database Room v1->v7 + :app M0~M6)
 log "Running :core:database:connectedDebugAndroidTest :app:connectedDebugAndroidTest on ${SERIAL}..."
 ANDROID_SERIAL="${SERIAL}" bash ./gradlew \
     :core:database:connectedDebugAndroidTest \

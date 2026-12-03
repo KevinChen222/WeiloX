@@ -10,7 +10,6 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -31,17 +30,14 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicText
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -82,7 +78,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.paging.LoadState
 import androidx.paging.compose.LazyPagingItems
 import com.amplayer.navidrome.R
 import com.amplayer.navidrome.core.designsystem.components.AmHairlineDivider
@@ -128,13 +123,11 @@ import com.amplayer.navidrome.ui.common.PlaylistCustomCoverPolicy
 import com.amplayer.navidrome.ui.common.rememberCustomImagePicker
 import com.amplayer.navidrome.ui.common.rememberWritablePlaylistIds
 import com.amplayer.navidrome.ui.local.LocalFolderManagerCard
-import com.amplayer.navidrome.ui.navigation.AlbumTileBoundsRef
 import com.amplayer.navidrome.ui.navigation.AlbumZoomAnchor
 import com.amplayer.navidrome.ui.navigation.BindDockScrollMinimization
 import com.amplayer.navidrome.ui.navigation.LocalAlbumZoomController
 import com.amplayer.navidrome.ui.navigation.LocalAlbumZoomTopOcclusionPx
 import com.amplayer.navidrome.ui.navigation.LocalIsNavTransitioning
-import com.amplayer.navidrome.ui.navigation.albumZoomSourceArtwork
 import com.amplayer.navidrome.ui.playlists.LocalPlaylistActions
 import com.amplayer.navidrome.ui.playlists.storageLabel
 import kotlinx.collections.immutable.ImmutableList
@@ -202,47 +195,7 @@ fun rememberLibrarySubPageScrollStates(): LibrarySubPageScrollStates {
     }
 }
 
-private const val LIBRARY_ALBUM_CARD_CORNER_DP = 10f
-
 private val AzLetters: List<Char> = ('A'..'Z').toList() + '#'
-
-internal sealed interface LibraryAlbumSortPill {
-    val testTagSuffix: String
-
-    data class ServerList(
-        val type: AlbumListType,
-        val sortOrder: LibraryAlbumSortOrder,
-    ) : LibraryAlbumSortPill {
-        override val testTagSuffix: String = type.name.lowercase()
-    }
-
-    data object ReleaseYear : LibraryAlbumSortPill {
-        override val testTagSuffix: String = "release_year"
-    }
-}
-
-internal val LibraryAlbumSortPills: ImmutableList<LibraryAlbumSortPill> = persistentListOf(
-    LibraryAlbumSortPill.ServerList(AlbumListType.NEWEST, LibraryAlbumSortOrder.RECENTLY_ADDED),
-    LibraryAlbumSortPill.ReleaseYear,
-    LibraryAlbumSortPill.ServerList(
-        AlbumListType.ALPHABETICAL_BY_NAME,
-        LibraryAlbumSortOrder.ALPHABETICAL_BY_NAME,
-    ),
-    LibraryAlbumSortPill.ServerList(AlbumListType.FREQUENT, LibraryAlbumSortOrder.FREQUENT),
-    LibraryAlbumSortPill.ServerList(AlbumListType.RECENT, LibraryAlbumSortOrder.RECENT),
-    LibraryAlbumSortPill.ServerList(AlbumListType.STARRED, LibraryAlbumSortOrder.STARRED),
-    LibraryAlbumSortPill.ServerList(AlbumListType.RANDOM, LibraryAlbumSortOrder.RANDOM),
-)
-
-internal fun AlbumListType.toLibraryAlbumSortOrder(): LibraryAlbumSortOrder = when (this) {
-    AlbumListType.NEWEST -> LibraryAlbumSortOrder.RECENTLY_ADDED
-    AlbumListType.ALPHABETICAL_BY_NAME -> LibraryAlbumSortOrder.ALPHABETICAL_BY_NAME
-    AlbumListType.FREQUENT -> LibraryAlbumSortOrder.FREQUENT
-    AlbumListType.RECENT -> LibraryAlbumSortOrder.RECENT
-    AlbumListType.STARRED -> LibraryAlbumSortOrder.STARRED
-    AlbumListType.RANDOM -> LibraryAlbumSortOrder.RANDOM
-    AlbumListType.BY_GENRE -> LibraryAlbumSortOrder.RECENTLY_ADDED
-}
 
 @Composable
 fun LibraryRootScreen(
@@ -742,32 +695,12 @@ fun LibrarySubPageScreen(
     ) {
         if (subPage != LibrarySubPage.ALL_ALBUMS) {
             emptyMap()
-        } else if (useLocalReleaseYearFallback) {
-            if (fallbackReleaseYearAlbums.isEmpty()) {
-                emptyMap()
-            } else {
-                val map = mutableMapOf<Char, Int>()
-                fallbackReleaseYearAlbums.forEachIndexed { idx, album ->
-                    val letter = indexLetterFor(album.title)
-                    if (letter !in map) {
-                        map[letter] = 1 + idx
-                    }
-                }
-                map
-            }
-        } else if (albumSnapshot == null || albumSnapshot.isEmpty()) {
-            emptyMap()
         } else {
-            // Index 0 is the full-span sort header item; album items start at index 1.
-            val map = mutableMapOf<Char, Int>()
-            albumSnapshot.forEachIndexed { idx, album ->
-                val title = album?.title ?: return@forEachIndexed
-                val letter = indexLetterFor(title)
-                if (letter !in map) {
-                    map[letter] = 1 + idx
-                }
-            }
-            map
+            buildLibraryAlbumLetterIndexMap(
+                useLocalReleaseYearFallback = useLocalReleaseYearFallback,
+                fallbackReleaseYearAlbums = fallbackReleaseYearAlbums,
+                albumSnapshot = albumSnapshot,
+            )
         }
     }
 
@@ -829,222 +762,41 @@ fun LibrarySubPageScreen(
             ) {
                 when (subPage) {
                     LibrarySubPage.ALL_ALBUMS -> {
-                        item(
-                            key = "album_sort_bar",
-                            span = { GridItemSpan(maxLineSpan) },
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .horizontalScroll(rememberScrollState()),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                LibraryAlbumSortPills.forEach { pill ->
-                                    val selected = when (pill) {
-                                        is LibraryAlbumSortPill.ServerList ->
-                                            effectiveAlbumSortOrder == pill.sortOrder
-                                        LibraryAlbumSortPill.ReleaseYear ->
-                                            effectiveAlbumSortOrder.isReleaseYearSort
-                                    }
-                                    val label = when (pill) {
-                                        is LibraryAlbumSortPill.ServerList ->
-                                            pill.sortOrder.pillLabel(selected)
-                                        LibraryAlbumSortPill.ReleaseYear ->
-                                            if (selected) {
-                                                effectiveAlbumSortOrder.pillLabel(selected = true)
-                                            } else {
-                                                LibraryAlbumSortOrder.RELEASE_YEAR_DESC.pillLabel(selected = false)
-                                            }
-                                    }
-                                    Text(
-                                        text = label,
-                                        style = AmTheme.typography.caption1.copy(
-                                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                                        ),
-                                        color = if (selected) Color.White else colors.labelPrimary,
-                                        modifier = Modifier
-                                            .testTag("album_sort_${pill.testTagSuffix}")
-                                            .clip(AmShapes.Pill)
-                                            .background(
-                                                if (selected) colors.brandPrimary else colors.surfaceElevated,
-                                                AmShapes.Pill,
-                                            )
-                                            .clickable {
-                                                when (pill) {
-                                                    LibraryAlbumSortPill.ReleaseYear -> {
-                                                        val nextOrder = effectiveAlbumSortOrder.toggledReleaseYearOrder()
-                                                        if (usesExternalAlbumSort) {
-                                                            onSelectAlbumSortOrder?.invoke(nextOrder)
-                                                        } else {
-                                                            scrollStates.localReleaseYearSort = nextOrder
-                                                        }
-                                                    }
-                                                    is LibraryAlbumSortPill.ServerList -> {
-                                                        if (usesExternalAlbumSort) {
-                                                            onSelectAlbumSortOrder?.invoke(pill.sortOrder)
-                                                        } else {
-                                                            scrollStates.localReleaseYearSort = null
-                                                            onSelectAlbumListType(pill.type)
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                            .padding(horizontal = 15.dp, vertical = 7.dp),
-                                    )
-                                }
-                            }
-                        }
-
-                        if (albumCount == 0) {
-                            val isRefreshing = pagedAlbums.loadState.refresh is LoadState.Loading
-                            item(
-                                key = "all_albums_empty_${effectiveAlbumSortOrder.name}",
-                                span = { GridItemSpan(maxLineSpan) },
-                            ) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(vertical = 28.dp),
-                                    horizontalArrangement = Arrangement.Center,
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    if (isRefreshing) {
-                                        CircularProgressIndicator(
-                                            modifier = Modifier.size(18.dp),
-                                            strokeWidth = 2.dp,
-                                            color = colors.brandPrimary,
-                                        )
-                                        Spacer(modifier = Modifier.width(10.dp))
-                                        Text(
-                                            text = "正在加载专辑…",
-                                            style = AmTheme.typography.subhead,
-                                            color = colors.labelSecondary,
-                                        )
-                                    } else {
-                                        Text(
-                                            text = "暂无此类专辑",
-                                            style = AmTheme.typography.subhead,
-                                            color = colors.labelSecondary,
-                                        )
-                                    }
-                                }
-                            }
-                        } else {
-                            items(
-                                count = albumCount,
-                                key = { index ->
-                                    if (useLocalReleaseYearFallback) {
-                                        "all_al_${effectiveAlbumSortOrder.name}_${fallbackReleaseYearAlbums[index].id}"
-                                    } else {
-                                        "all_al_${effectiveAlbumSortOrder.name}_$index"
-                                    }
-                                },
-                            ) { index ->
-                                val album = if (useLocalReleaseYearFallback) {
-                                    if (index == fallbackReleaseYearAlbums.lastIndex &&
-                                        pagedAlbums.itemCount > 0
-                                    ) {
-                                        pagedAlbums.safeGet(pagedAlbums.itemCount - 1)
-                                    }
-                                    fallbackReleaseYearAlbums.getOrNull(index)
-                                } else {
-                                    pagedAlbums.safeGet(index)
-                                }
-                                if (album != null) {
-                                    LibraryGridAlbumCard(
-                                        album = album,
-                                        sourceKey = "library_all_albums_${effectiveAlbumSortOrder.name}_${album.id}",
-                                        onOpenAlbum = onOpenAlbum,
-                                        onOpenAlbumWithAnchor = onOpenAlbumWithAnchor,
-                                        deferColdLoad = isNavTransitioning,
-                                        onLongPress = { anchorY, openDetail ->
-                                            contextMenu?.showAlbumMenu(
-                                                album = album,
-                                                anchorYFraction = anchorY,
-                                                onAddToPlaylist = playlistActions::addAlbum,
-                                                onPlayNext = { onPlayAlbumQuick(it, AlbumQuickPlayMode.PLAY_NEXT) },
-                                                onPlayLater = { onPlayAlbumQuick(it, AlbumQuickPlayMode.PLAY_LATER) },
-                                                onOpenDetail = openDetail,
-                                                onGoToArtists = onGoToArtists,
-                                            )
-                                        },
-                                        modifier = Modifier.fillMaxWidth(),
-                                    )
-                                } else {
-                                    Spacer(modifier = Modifier.fillMaxWidth())
-                                }
-                            }
-                        }
+                        libraryAllAlbumsGridItems(
+                            colors = colors,
+                            effectiveAlbumSortOrder = effectiveAlbumSortOrder,
+                            usesExternalAlbumSort = usesExternalAlbumSort,
+                            useLocalReleaseYearFallback = useLocalReleaseYearFallback,
+                            albumCount = albumCount,
+                            pagedAlbums = pagedAlbums,
+                            fallbackReleaseYearAlbums = fallbackReleaseYearAlbums,
+                            scrollStates = scrollStates,
+                            isNavTransitioning = isNavTransitioning,
+                            contextMenu = contextMenu,
+                            playlistActions = playlistActions,
+                            onSelectAlbumListType = onSelectAlbumListType,
+                            onSelectAlbumSortOrder = onSelectAlbumSortOrder,
+                            onOpenAlbum = onOpenAlbum,
+                            onOpenAlbumWithAnchor = onOpenAlbumWithAnchor,
+                            onPlayAlbumQuick = onPlayAlbumQuick,
+                            onGoToArtists = onGoToArtists,
+                        )
                     }
 
                     LibrarySubPage.GENRE_ALBUMS -> {
-                        val genreItems = pagedGenreAlbums
-                        val count = genreItems?.itemCount ?: 0
-                        if (count == 0) {
-                            val isRefreshing = genreItems?.loadState?.refresh is LoadState.Loading
-                            item(
-                                key = "genre_empty_${selectedGenreName.orEmpty()}",
-                                span = { GridItemSpan(maxLineSpan) },
-                            ) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(vertical = 24.dp),
-                                    horizontalArrangement = Arrangement.Center,
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    if (isRefreshing) {
-                                        CircularProgressIndicator(
-                                            modifier = Modifier.size(18.dp),
-                                            strokeWidth = 2.dp,
-                                            color = colors.brandPrimary,
-                                        )
-                                        Spacer(modifier = Modifier.width(10.dp))
-                                        Text(
-                                            text = "正在加载「$pageTitle」专辑…",
-                                            style = AmTheme.typography.subhead,
-                                            color = colors.labelSecondary,
-                                        )
-                                    } else {
-                                        Text(
-                                            text = "暂无「$pageTitle」专辑",
-                                            style = AmTheme.typography.subhead,
-                                            color = colors.labelSecondary,
-                                        )
-                                    }
-                                }
-                            }
-                        } else {
-                            items(
-                                count = count,
-                                key = { index -> "genre_al_${selectedGenreName.orEmpty()}_$index" },
-                            ) { index ->
-                                val album = genreItems?.safeGet(index)
-                                if (album != null) {
-                                    LibraryGridAlbumCard(
-                                        album = album,
-                                        sourceKey = "library_genre_${selectedGenreName.orEmpty()}_album_${album.id}",
-                                        onOpenAlbum = onOpenAlbum,
-                                        onOpenAlbumWithAnchor = onOpenAlbumWithAnchor,
-                                        deferColdLoad = isNavTransitioning,
-                                        onLongPress = { anchorY, openDetail ->
-                                            contextMenu?.showAlbumMenu(
-                                                album = album,
-                                                anchorYFraction = anchorY,
-                                                onAddToPlaylist = playlistActions::addAlbum,
-                                                onPlayNext = { onPlayAlbumQuick(it, AlbumQuickPlayMode.PLAY_NEXT) },
-                                                onPlayLater = { onPlayAlbumQuick(it, AlbumQuickPlayMode.PLAY_LATER) },
-                                                onOpenDetail = openDetail,
-                                                onGoToArtists = onGoToArtists,
-                                            )
-                                        },
-                                        modifier = Modifier.fillMaxWidth(),
-                                    )
-                                } else {
-                                    Spacer(modifier = Modifier.fillMaxWidth())
-                                }
-                            }
-                        }
+                        libraryGenreAlbumsGridItems(
+                            colors = colors,
+                            pageTitle = pageTitle,
+                            selectedGenreName = selectedGenreName,
+                            pagedGenreAlbums = pagedGenreAlbums,
+                            isNavTransitioning = isNavTransitioning,
+                            contextMenu = contextMenu,
+                            playlistActions = playlistActions,
+                            onOpenAlbum = onOpenAlbum,
+                            onOpenAlbumWithAnchor = onOpenAlbumWithAnchor,
+                            onPlayAlbumQuick = onPlayAlbumQuick,
+                            onGoToArtists = onGoToArtists,
+                        )
                     }
 
                     else -> Unit
@@ -1549,79 +1301,7 @@ private fun AlphabetFastIndexBar(
     }
 }
 
-@Composable
-private fun LibraryGridAlbumCard(
-    album: Album,
-    sourceKey: String,
-    onOpenAlbum: (Album) -> Unit,
-    onOpenAlbumWithAnchor: ((Album, AlbumZoomAnchor) -> Unit)?,
-    onLongPress: (Float, (Album) -> Unit) -> Unit,
-    modifier: Modifier = Modifier,
-    deferColdLoad: Boolean = false,
-) {
-    val colors = AmTheme.colors
-    val boundsRef = remember(sourceKey) { AlbumTileBoundsRef() }
-    val openAlbumTile: (Album) -> Unit = { target ->
-        val anchor = boundsRef.toAnchor(
-            sourceKey = sourceKey,
-            cornerRadiusDp = LIBRARY_ALBUM_CARD_CORNER_DP,
-        )
-        if (onOpenAlbumWithAnchor != null && anchor != null) {
-            onOpenAlbumWithAnchor(target, anchor)
-        } else {
-            onOpenAlbum(target)
-        }
-    }
-    Column(
-        modifier = modifier
-            .testTag("library_album_card_${album.id}")
-            .amContextMenuTrigger(
-                onTap = { openAlbumTile(album) },
-                onOpenMenu = { anchorY -> onLongPress(anchorY, openAlbumTile) },
-            ),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        AmCoverArtwork(
-            request = SubsonicCoverRequest.from(album, CoverArtTier.GRID_400),
-            contentDescription = album.title,
-            shape = AmShapes.ArtworkCard,
-            deferColdLoad = deferColdLoad,
-            modifier = Modifier
-                .fillMaxWidth()
-                .albumZoomSourceArtwork(
-                    sourceKey = sourceKey,
-                    boundsRef = boundsRef,
-                ),
-            placeholderContent = {
-                Image(
-                    painter = rememberVectorPainter(AmIcons.MusicNote),
-                    contentDescription = null,
-                    colorFilter = ColorFilter.tint(colors.labelTertiary),
-                    modifier = Modifier.size(28.dp),
-                )
-            },
-        )
-        Text(
-            text = album.title,
-            style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.SemiBold),
-            color = colors.labelPrimary,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-        Text(
-            text = buildString {
-                append(album.displayArtist)
-                album.year?.takeIf { it > 0 }?.let { append(" · $it") }
-            },
-            style = AmTheme.typography.caption1,
-            color = colors.labelSecondary,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-    }
-}
-
-private fun indexLetterFor(raw: String): Char {
+internal fun indexLetterFor(raw: String): Char {
     val ch = raw.trim().firstOrNull()?.uppercaseChar() ?: return '#'
     return if (ch in 'A'..'Z') ch else '#'
 }
@@ -1649,10 +1329,7 @@ private fun resolveClosestIndex(map: Map<Char, Int>, letter: Char): Int? {
     return null
 }
 
-private fun <T : Any> LazyPagingItems<T>.safePeek(index: Int): T? =
-    if (index in 0 until itemCount) peek(index) else null
-
-private fun <T : Any> LazyPagingItems<T>.safeGet(index: Int): T? =
+internal fun <T : Any> LazyPagingItems<T>.safeGet(index: Int): T? =
     if (index in 0 until itemCount) this[index] else null
 
 @Composable

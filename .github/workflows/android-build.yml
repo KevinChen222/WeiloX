@@ -18,12 +18,12 @@ on:
         default: true
         type: boolean
       run_lint_vital:
-        description: 'Run :app:lintVitalRelease when building release APKs'
+        description: 'Run :app:lintVitalRelease when building release APKs (always enforced when publish_release=true)'
         required: false
         default: false
         type: boolean
       publish_release:
-        description: 'Create/update GitHub Release with versioned release APKs only'
+        description: 'Create/update GitHub Release with release-signed APKs only'
         required: false
         default: true
         type: boolean
@@ -76,25 +76,32 @@ jobs:
         run: ./gradlew :app:assembleRelease --no-daemon --stacktrace
 
       - name: Run lintVitalRelease
-        if: ${{ inputs.run_lint_vital && (inputs.build_variant == 'release' || inputs.build_variant == 'both') }}
+        if: ${{ (inputs.run_lint_vital || inputs.publish_release) && (inputs.build_variant == 'release' || inputs.build_variant == 'both') }}
         run: ./gradlew :app:lintVitalRelease --no-daemon --stacktrace
 
-      - name: Re-sign Release APKs with repository keystore (optional)
+      - name: Re-sign and verify Release APKs with repository keystore
         id: sign_release
         if: ${{ inputs.build_variant == 'release' || inputs.build_variant == 'both' }}
         env:
+          PUBLISH_RELEASE: ${{ inputs.publish_release }}
           SIGNING_KEYSTORE_BASE64: ${{ secrets.SIGNING_KEYSTORE_BASE64 }}
           SIGNING_KEYSTORE_PASSWORD: ${{ secrets.SIGNING_KEYSTORE_PASSWORD }}
           SIGNING_KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS }}
           SIGNING_KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
+          EXPECTED_RELEASE_CERT_SHA256: ${{ secrets.EXPECTED_RELEASE_CERT_SHA256 || vars.EXPECTED_RELEASE_CERT_SHA256 }}
         run: |
           set -euo pipefail
+          normalize_sha256() {
+            printf '%s' "$1" | tr -d '[:space:]:' | tr '[:upper:]' '[:lower:]'
+          }
+
           if [ -n "${SIGNING_KEYSTORE_BASE64}" ] && \
              [ -n "${SIGNING_KEYSTORE_PASSWORD}" ] && \
              [ -n "${SIGNING_KEY_ALIAS}" ] && \
              [ -n "${SIGNING_KEY_PASSWORD}" ]; then
             KEYSTORE_FILE="${RUNNER_TEMP}/release.keystore"
             trap 'rm -f "${KEYSTORE_FILE}"' EXIT
+            umask 077
             printf '%s' "${SIGNING_KEYSTORE_BASE64}" | base64 --decode > "${KEYSTORE_FILE}"
 
             APKSIGNER="$(find "${ANDROID_HOME}/build-tools" -maxdepth 2 -type f -name apksigner | sort -V | tail -n 1)"
@@ -103,8 +110,44 @@ jobs:
               exit 1
             fi
 
+            KEYSTORE_SHA256_RAW="$(keytool -list -v \
+              -keystore "${KEYSTORE_FILE}" \
+              -alias "${SIGNING_KEY_ALIAS}" \
+              -storepass:env SIGNING_KEYSTORE_PASSWORD \
+              | sed -nE 's/^[[:space:]]*SHA256:[[:space:]]*([0-9A-Fa-f:]+).*/\1/p' | head -n 1)"
+            KEYSTORE_SHA256="$(normalize_sha256 "${KEYSTORE_SHA256_RAW}")"
+            if [[ ! "${KEYSTORE_SHA256}" =~ ^[0-9a-f]{64}$ ]]; then
+              echo "ERROR: Failed to extract a valid SHA-256 certificate digest from keystore alias '${SIGNING_KEY_ALIAS}'." >&2
+              exit 1
+            fi
+
+            if [ -n "${EXPECTED_RELEASE_CERT_SHA256}" ]; then
+              EXPECTED_NORM="$(normalize_sha256 "${EXPECTED_RELEASE_CERT_SHA256}")"
+              if [ "${KEYSTORE_SHA256}" != "${EXPECTED_NORM}" ]; then
+                echo "ERROR: Keystore certificate SHA-256 (${KEYSTORE_SHA256}) does not match EXPECTED_RELEASE_CERT_SHA256 (${EXPECTED_NORM})." >&2
+                exit 1
+              fi
+            fi
+
+            REQUIRED_RELEASE_APKS=(
+              "app/build/outputs/apk/release/app-arm64-v8a-release.apk"
+              "app/build/outputs/apk/release/app-x86_64-release.apk"
+            )
+            for req_apk in "${REQUIRED_RELEASE_APKS[@]}"; do
+              if [ ! -f "${req_apk}" ]; then
+                echo "ERROR: Expected release APK missing: ${req_apk}" >&2
+                exit 1
+              fi
+            done
+
             shopt -s nullglob
-            for apk in app/build/outputs/apk/release/*.apk; do
+            RELEASE_APKS=(app/build/outputs/apk/release/*.apk)
+            if [ "${#RELEASE_APKS[@]}" -eq 0 ]; then
+              echo "ERROR: No release APKs found under app/build/outputs/apk/release/" >&2
+              exit 1
+            fi
+
+            for apk in "${RELEASE_APKS[@]}"; do
               "${APKSIGNER}" sign \
                 --ks "${KEYSTORE_FILE}" \
                 --ks-key-alias "${SIGNING_KEY_ALIAS}" \
@@ -113,13 +156,32 @@ jobs:
                 --out "${apk}.signed" \
                 "${apk}"
               mv -f "${apk}.signed" "${apk}"
-              "${APKSIGNER}" verify --verbose "${apk}"
+
+              VERIFY_OUT="$("${APKSIGNER}" verify --verbose --print-certs "${apk}")"
+              if printf '%s\n' "${VERIFY_OUT}" | grep -qi "CN=Android Debug"; then
+                echo "ERROR: ${apk} is still signed with Android Debug certificate!" >&2
+                exit 1
+              fi
+              APK_SHA256_RAW="$(printf '%s\n' "${VERIFY_OUT}" | sed -nE 's/^Signer #1 certificate SHA-256 digest:[[:space:]]*([0-9A-Fa-f:]+).*/\1/p' | head -n 1)"
+              APK_SHA256="$(normalize_sha256 "${APK_SHA256_RAW}")"
+              if [ "${APK_SHA256}" != "${KEYSTORE_SHA256}" ]; then
+                echo "ERROR: ${apk} SHA-256 cert digest (${APK_SHA256}) does not match keystore (${KEYSTORE_SHA256})." >&2
+                exit 1
+              fi
+              echo "Verified ${apk} signing cert SHA-256: ${APK_SHA256}"
             done
+
             echo "signed_with_release_key=true" >> "${GITHUB_OUTPUT}"
-            echo "Release APKs signed with configured repository keystore."
+            echo "release_cert_sha256=${KEYSTORE_SHA256}" >> "${GITHUB_OUTPUT}"
+            echo "Release APKs signed and fingerprint-verified with configured repository keystore."
           else
+            if [ "${PUBLISH_RELEASE}" = "true" ]; then
+              echo "ERROR: publish_release=true requires SIGNING_KEYSTORE_BASE64, SIGNING_KEYSTORE_PASSWORD, SIGNING_KEY_ALIAS, and SIGNING_KEY_PASSWORD secrets; refusing to publish debug-signed Release APKs." >&2
+              exit 1
+            fi
             echo "signed_with_release_key=false" >> "${GITHUB_OUTPUT}"
-            echo "Signing secrets not configured; keeping default assembleRelease debug-signed APKs."
+            echo "release_cert_sha256=" >> "${GITHUB_OUTPUT}"
+            echo "Signing secrets not configured (publish_release=false); keeping default assembleRelease debug-signed APKs for artifact download only."
           fi
 
       - name: Extract app versionName
@@ -137,6 +199,8 @@ jobs:
       - name: Collect APKs and generate SHA-256 checksums
         env:
           VERSION_NAME: ${{ steps.version.outputs.version_name }}
+          SIGNED_WITH_RELEASE_KEY: ${{ steps.sign_release.outputs.signed_with_release_key }}
+          RELEASE_CERT_SHA256: ${{ steps.sign_release.outputs.release_cert_sha256 }}
         run: |
           set -euo pipefail
           mkdir -p dist/apk dist/release
@@ -166,11 +230,12 @@ jobs:
             echo "- **Version**: \`v${VERSION_NAME}\`"
             echo "- **Variant**: \`${{ inputs.build_variant }}\`"
             echo "- **Unit Tests**: \`${{ inputs.run_unit_tests }}\`"
+            echo "- **lintVitalRelease**: \`${{ inputs.run_lint_vital || inputs.publish_release }}\`"
             if [ "${{ inputs.build_variant }}" = "release" ] || [ "${{ inputs.build_variant }}" = "both" ]; then
-              if [ "${{ steps.sign_release.outputs.signed_with_release_key }}" = "true" ]; then
-                echo "- **Release Signing**: Custom repository keystore (\`apksigner\` verified)"
+              if [ "${SIGNED_WITH_RELEASE_KEY}" = "true" ]; then
+                echo "- **Release Signing**: Custom repository keystore (\`apksigner\` verified, SHA-256 \`${RELEASE_CERT_SHA256}\`)"
               else
-                echo "- **Release Signing**: Fallback debug key (configure \`SIGNING_KEYSTORE_*\` secrets for custom release signing)"
+                echo "- **Release Signing**: Fallback debug key (artifact-only; blocked from GitHub Release publish)"
               fi
             fi
             echo ""
@@ -196,15 +261,67 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           VERSION_NAME: ${{ steps.version.outputs.version_name }}
           INPUT_RELEASE_NOTES: ${{ inputs.release_notes }}
+          SIGNED_WITH_RELEASE_KEY: ${{ steps.sign_release.outputs.signed_with_release_key }}
+          RELEASE_CERT_SHA256: ${{ steps.sign_release.outputs.release_cert_sha256 }}
+          EXPECTED_RELEASE_CERT_SHA256: ${{ secrets.EXPECTED_RELEASE_CERT_SHA256 || vars.EXPECTED_RELEASE_CERT_SHA256 }}
         run: |
           set -euo pipefail
-          shopt -s nullglob
-          RELEASE_APKS=(dist/release/*-release.apk)
-          if [ "${#RELEASE_APKS[@]}" -eq 0 ]; then
-            echo "ERROR: No release APKs found in dist/release/" >&2
+          normalize_sha256() {
+            printf '%s' "$1" | tr -d '[:space:]:' | tr '[:upper:]' '[:lower:]'
+          }
+
+          if [ "${SIGNED_WITH_RELEASE_KEY}" != "true" ] || [ -z "${RELEASE_CERT_SHA256}" ]; then
+            echo "ERROR: Refusing to publish GitHub Release without verified release keystore signing." >&2
             exit 1
           fi
+
+          APKSIGNER="$(find "${ANDROID_HOME}/build-tools" -maxdepth 2 -type f -name apksigner | sort -V | tail -n 1)"
+          if [ -z "${APKSIGNER}" ]; then
+            echo "ERROR: apksigner not found under ${ANDROID_HOME}/build-tools" >&2
+            exit 1
+          fi
+
           TAG="v${VERSION_NAME}"
+          EXPECTED_APKS=(
+            "dist/release/WeiloX-${TAG}-arm64-v8a-release.apk"
+            "dist/release/WeiloX-${TAG}-x86_64-release.apk"
+          )
+          for apk in "${EXPECTED_APKS[@]}"; do
+            if [ ! -f "${apk}" ]; then
+              echo "ERROR: Expected staged release APK missing: ${apk}" >&2
+              exit 1
+            fi
+            VERIFY_OUT="$("${APKSIGNER}" verify --verbose --print-certs "${apk}")"
+            if printf '%s\n' "${VERIFY_OUT}" | grep -qi "CN=Android Debug"; then
+              echo "ERROR: Refusing to publish debug-signed APK: ${apk}" >&2
+              exit 1
+            fi
+            APK_SHA256_RAW="$(printf '%s\n' "${VERIFY_OUT}" | sed -nE 's/^Signer #1 certificate SHA-256 digest:[[:space:]]*([0-9A-Fa-f:]+).*/\1/p' | head -n 1)"
+            APK_SHA256="$(normalize_sha256 "${APK_SHA256_RAW}")"
+            if [ "${APK_SHA256}" != "${RELEASE_CERT_SHA256}" ]; then
+              echo "ERROR: Staged APK ${apk} cert SHA-256 (${APK_SHA256}) != verified release cert (${RELEASE_CERT_SHA256})." >&2
+              exit 1
+            fi
+            if [ -n "${EXPECTED_RELEASE_CERT_SHA256}" ]; then
+              EXPECTED_NORM="$(normalize_sha256 "${EXPECTED_RELEASE_CERT_SHA256}")"
+              if [ "${APK_SHA256}" != "${EXPECTED_NORM}" ]; then
+                echo "ERROR: Staged APK ${apk} cert SHA-256 (${APK_SHA256}) != EXPECTED_RELEASE_CERT_SHA256 (${EXPECTED_NORM})." >&2
+                exit 1
+              fi
+            fi
+          done
+
+          # Refuse to force-move an existing version tag to a different commit.
+          TAG_REFS="$(git ls-remote --tags origin "refs/tags/${TAG}" "refs/tags/${TAG}^{}")"
+          EXISTING_TAG_SHA="$(printf '%s\n' "${TAG_REFS}" | awk '$2 ~ /\^\{\}$/ {print $1}')"
+          if [ -z "${EXISTING_TAG_SHA}" ]; then
+            EXISTING_TAG_SHA="$(printf '%s\n' "${TAG_REFS}" | awk 'NR==1 {print $1}')"
+          fi
+          if [ -n "${EXISTING_TAG_SHA}" ] && [ "${EXISTING_TAG_SHA}" != "${GITHUB_SHA}" ]; then
+            echo "ERROR: Remote tag ${TAG} already points to ${EXISTING_TAG_SHA}, which differs from current commit ${GITHUB_SHA}. Bump versionName/versionCode instead of force-moving an existing release tag." >&2
+            exit 1
+          fi
+
           NOTES_FILE="${RUNNER_TEMP}/release-notes.md"
           SUMMARY="${INPUT_RELEASE_NOTES}"
           if [ -z "${SUMMARY}" ]; then
@@ -227,22 +344,53 @@ jobs:
             echo '```'
           } > "${NOTES_FILE}"
 
+          UPLOAD_FILES=("${EXPECTED_APKS[@]}" "dist/release/SHA256SUMS.txt")
+          EXPECTED_ASSET_NAMES=()
+          for file_path in "${UPLOAD_FILES[@]}"; do
+            EXPECTED_ASSET_NAMES+=("$(basename "${file_path}")")
+          done
+
+          verify_uploaded_assets() {
+            local uploaded
+            uploaded="$(gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" --json assets --jq '.assets[].name')"
+            for expected_name in "${EXPECTED_ASSET_NAMES[@]}"; do
+              if ! printf '%s\n' "${uploaded}" | grep -Fxq "${expected_name}"; then
+                echo "ERROR: Expected release asset '${expected_name}' not found on ${TAG} after upload." >&2
+                exit 1
+              fi
+            done
+          }
+
           if gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
-            # Sync git tag to the newly built commit and keep only release APKs + checksums
-            git tag -f "${TAG}" "${GITHUB_SHA}"
-            git push origin "refs/tags/${TAG}" --force
+            # Same-commit update (or resuming a prior draft): upload replacement assets BEFORE
+            # pruning obsolete assets so a mid-upload failure never leaves an empty release.
+            PRE_UPLOAD_ASSETS="$(gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" --json assets --jq '.assets[].name')"
+            gh release upload "${TAG}" "${UPLOAD_FILES[@]}" --repo "${GITHUB_REPOSITORY}" --clobber
+            verify_uploaded_assets
+            gh release edit "${TAG}" --repo "${GITHUB_REPOSITORY}" --title "WeiloX ${TAG}" --notes-file "${NOTES_FILE}" --draft=false
+
             while IFS= read -r existing; do
               [ -n "${existing}" ] || continue
-              gh release delete-asset "${TAG}" "${existing}" --repo "${GITHUB_REPOSITORY}" --yes || true
-            done < <(gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" --json assets --jq '.assets[].name')
-            gh release edit "${TAG}" --repo "${GITHUB_REPOSITORY}" --title "WeiloX ${TAG}" --notes-file "${NOTES_FILE}"
-            gh release upload "${TAG}" "${RELEASE_APKS[@]}" dist/release/SHA256SUMS.txt --repo "${GITHUB_REPOSITORY}" --clobber
+              keep=0
+              for expected_name in "${EXPECTED_ASSET_NAMES[@]}"; do
+                if [ "${existing}" = "${expected_name}" ]; then
+                  keep=1
+                  break
+                fi
+              done
+              if [ "${keep}" -eq 0 ]; then
+                gh release delete-asset "${TAG}" "${existing}" --repo "${GITHUB_REPOSITORY}" --yes
+              fi
+            done <<< "${PRE_UPLOAD_ASSETS}"
           else
+            # Stage a new release as a draft, upload and verify all assets, then publish atomically.
             gh release create "${TAG}" \
-              "${RELEASE_APKS[@]}" \
-              dist/release/SHA256SUMS.txt \
+              "${UPLOAD_FILES[@]}" \
+              --draft \
               --repo "${GITHUB_REPOSITORY}" \
               --title "WeiloX ${TAG}" \
               --notes-file "${NOTES_FILE}" \
               --target "${GITHUB_SHA}"
+            verify_uploaded_assets
+            gh release edit "${TAG}" --repo "${GITHUB_REPOSITORY}" --draft=false
           fi

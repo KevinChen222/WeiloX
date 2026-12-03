@@ -2,11 +2,16 @@ package com.amplayer.navidrome.backup
 
 import android.content.Context
 import android.net.Uri
+import com.amplayer.navidrome.core.designsystem.theme.AmThemeMode
+import com.amplayer.navidrome.core.model.AudioFormat
 import com.amplayer.navidrome.core.model.AuthMode
 import com.amplayer.navidrome.core.model.OpenSubsonicCapabilities
+import com.amplayer.navidrome.core.model.ReplayGainMode
 import com.amplayer.navidrome.core.model.ServerConfig
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.ServerKind
+import com.amplayer.navidrome.core.model.TranscodeProfile
+import com.amplayer.navidrome.core.playback.PlaybackSettings
 import com.amplayer.navidrome.core.subsonic.ServerBackupEntry
 import com.amplayer.navidrome.core.subsonic.ServerRepository
 import com.amplayer.navidrome.core.subsonic.normalizeAndValidateServerBackup
@@ -113,7 +118,7 @@ object BackupManager {
         }
         val payload = parseDocument { json.decodeFromJsonElement<AmPlayerBackupPayload>(document) }
             .copy(schemaVersion = version)
-        validateServers(payload)
+        prepareRestorePlan(payload)
         payload
     }
 
@@ -136,8 +141,51 @@ object BackupManager {
         validatedEntries(payload)
     }
 
+    internal fun prepareRestorePlan(payload: AmPlayerBackupPayload): ValidatedBackupRestorePlan {
+        requireSupportedVersion(payload.schemaVersion)
+        val themeMode = decodeBackupThemeMode(payload.themeModeName)
+        val wifiProfile = parseBackupTranscodeProfile(payload.wifiProfileKey)
+        val cellularProfile = parseBackupTranscodeProfile(payload.cellularProfileKey)
+        val replayGainMode = decodeBackupReplayGainMode(payload.replayGainModeName)
+        require(
+            payload.replayGainPreAmpDb.isFinite() &&
+                payload.replayGainPreAmpDb in PlaybackSettings.MIN_PRE_AMP_DB..PlaybackSettings.MAX_PRE_AMP_DB,
+        ) {
+            "Backup replayGainPreAmpDb is out of range"
+        }
+        require(
+            payload.crossfadeDurationSec in
+                PlaybackSettings.MIN_CROSSFADE_DURATION_SEC..PlaybackSettings.MAX_CROSSFADE_DURATION_SEC,
+        ) {
+            "Backup crossfadeDurationSec is out of range"
+        }
+        val serverEntries = validatedEntries(payload)
+        return ValidatedBackupRestorePlan(
+            schemaVersion = payload.schemaVersion,
+            themeMode = themeMode,
+            glassTierName = payload.glassTierName,
+            wifiProfile = wifiProfile,
+            cellularProfile = cellularProfile,
+            replayGainMode = replayGainMode,
+            replayGainPreAmpDb = payload.replayGainPreAmpDb,
+            crossfadeDurationSec = payload.crossfadeDurationSec,
+            lyricsShowTranslation = payload.lyricsShowTranslation,
+            lyricsShowRomanization = payload.lyricsShowRomanization,
+            lyricsEnableLrcLib = payload.lyricsEnableLrcLib,
+            lyricsEnableAmllTtmlDb = payload.lyricsEnableAmllTtmlDb,
+            serverEntries = serverEntries,
+        )
+    }
+
     suspend fun restoreServers(payload: AmPlayerBackupPayload, repository: ServerRepository) {
         val entries = validatedEntries(payload)
+        restoreValidatedServers(entries, repository)
+    }
+
+    internal suspend fun restoreValidatedServers(
+        entries: List<ServerBackupEntry>,
+        repository: ServerRepository,
+    ) {
         if (entries.isNotEmpty()) repository.restoreBackupServers(entries)
     }
 
@@ -252,4 +300,70 @@ private fun BackupServerProfile.toEntry(): ServerBackupEntry {
         ),
         credential = credential,
     )
+}
+
+internal data class ValidatedBackupRestorePlan(
+    val schemaVersion: Int,
+    val themeMode: AmThemeMode,
+    val glassTierName: String,
+    val wifiProfile: TranscodeProfile,
+    val cellularProfile: TranscodeProfile,
+    val replayGainMode: ReplayGainMode,
+    val replayGainPreAmpDb: Double,
+    val crossfadeDurationSec: Int,
+    val lyricsShowTranslation: Boolean,
+    val lyricsShowRomanization: Boolean,
+    val lyricsEnableLrcLib: Boolean,
+    val lyricsEnableAmllTtmlDb: Boolean,
+    val serverEntries: List<ServerBackupEntry>,
+) {
+    override fun toString(): String =
+        "ValidatedBackupRestorePlan(schemaVersion=$schemaVersion, serverCount=${serverEntries.size})"
+}
+
+/** Stable published wire codec for [ReplayGainMode] decoupled from Kotlin enum constant names. */
+internal fun encodeBackupReplayGainMode(mode: ReplayGainMode): String = when (mode) {
+    ReplayGainMode.OFF -> "OFF"
+    ReplayGainMode.TRACK -> "TRACK"
+    ReplayGainMode.ALBUM -> "ALBUM"
+    ReplayGainMode.AUTO -> "AUTO"
+}
+
+internal fun decodeBackupReplayGainMode(raw: String): ReplayGainMode = when (raw) {
+    "OFF" -> ReplayGainMode.OFF
+    "TRACK" -> ReplayGainMode.TRACK
+    "ALBUM" -> ReplayGainMode.ALBUM
+    "AUTO" -> ReplayGainMode.AUTO
+    else -> throw IllegalArgumentException("Unsupported backup replayGainModeName")
+}
+
+/** Stable published wire codec for [AmThemeMode] decoupled from Kotlin enum constant names. */
+internal fun encodeBackupThemeMode(mode: AmThemeMode): String = when (mode) {
+    AmThemeMode.SYSTEM -> "SYSTEM"
+    AmThemeMode.LIGHT -> "LIGHT"
+    AmThemeMode.DARK -> "DARK"
+    AmThemeMode.OLED_BLACK -> "OLED_BLACK"
+}
+
+internal fun decodeBackupThemeMode(raw: String): AmThemeMode = when (raw) {
+    "SYSTEM" -> AmThemeMode.SYSTEM
+    "LIGHT" -> AmThemeMode.LIGHT
+    "DARK" -> AmThemeMode.DARK
+    "OLED_BLACK" -> AmThemeMode.OLED_BLACK
+    else -> throw IllegalArgumentException("Unsupported backup themeModeName")
+}
+
+internal fun parseBackupTranscodeProfile(key: String): TranscodeProfile {
+    val separatorIdx = key.indexOf(':')
+    require(separatorIdx > 0 && separatorIdx == key.lastIndexOf(':')) {
+        "Invalid backup transcode profile key"
+    }
+    val formatToken = key.substring(0, separatorIdx)
+    val bitrateToken = key.substring(separatorIdx + 1)
+    val format = AudioFormat.entries.firstOrNull {
+        it.apiFormatParam == formatToken && it != AudioFormat.UNKNOWN
+    } ?: throw IllegalArgumentException("Unsupported backup audio format")
+    val bitrate = bitrateToken.toIntOrNull()
+        ?: throw IllegalArgumentException("Invalid backup bitrate")
+    return TranscodeProfile(format, bitrate)
 }

@@ -6,6 +6,8 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.amplayer.navidrome.backup.AmPlayerBackupPayload
 import com.amplayer.navidrome.backup.BackupManager
+import com.amplayer.navidrome.backup.BackupRestoreException
+import com.amplayer.navidrome.backup.BackupRestoreStage
 import com.amplayer.navidrome.backup.BackupTransfer
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -67,8 +69,12 @@ internal class BackupViewModel @Inject constructor(
     fun confirmRestore() {
         val pending = state.value as? BackupState.ConfirmImport ?: return
         runOperation("正在恢复备份…", "恢复未完成，部分偏好可能已更新。请检查备份后重试。") {
-            transfer.restore(pending.payload)
-            BackupState.Notice(if (pending.payload.schemaVersion == 1) "已恢复旧版备份中的偏好。" else "备份已恢复。")
+            try {
+                transfer.restore(pending.payload)
+                BackupState.Notice(if (pending.payload.schemaVersion == 1) "已恢复旧版备份中的偏好。" else "备份已恢复。")
+            } catch (error: BackupRestoreException) {
+                BackupState.Notice(formatBackupRestoreFailureMessage(error), isError = true)
+            }
         }
     }
 
@@ -86,4 +92,28 @@ internal class BackupViewModel @Inject constructor(
             }
         }
     }
+}
+
+internal fun formatBackupRestoreFailureMessage(error: BackupRestoreException): String {
+    if (error.appliedStages.isEmpty()) {
+        return "恢复失败，未修改现有设置。请检查备份文件后重试。"
+    }
+    val appliedLabels = listOf(
+        BackupRestoreStage.PLAYBACK,
+        BackupRestoreStage.APPEARANCE,
+        BackupRestoreStage.LYRICS,
+        BackupRestoreStage.SERVERS,
+    )
+        .filter { it in error.appliedStages }
+        .joinToString("、") { it.toDisplayLabel() }
+    val failedLabel = error.failedStage.toDisplayLabel()
+    return "${appliedLabels}已生效，但${failedLabel}恢复失败。可直接重新导入同一备份文件重试。"
+}
+
+private fun BackupRestoreStage.toDisplayLabel(): String = when (this) {
+    BackupRestoreStage.VALIDATION -> "备份校验"
+    BackupRestoreStage.PLAYBACK -> "播放设置"
+    BackupRestoreStage.APPEARANCE -> "外观主题"
+    BackupRestoreStage.LYRICS -> "歌词偏好"
+    BackupRestoreStage.SERVERS -> "服务器列表"
 }

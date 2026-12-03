@@ -1,0 +1,478 @@
+package com.amplayer.navidrome.backup
+
+import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import com.amplayer.navidrome.core.designsystem.theme.AmThemeMode
+import com.amplayer.navidrome.core.lyrics.data.LyricsPreferences
+import com.amplayer.navidrome.core.lyrics.data.LyricsPreferencesRepository
+import com.amplayer.navidrome.core.model.AudioFormat
+import com.amplayer.navidrome.core.model.AuthMode
+import com.amplayer.navidrome.core.model.ReplayGainMode
+import com.amplayer.navidrome.core.model.ServerConfig
+import com.amplayer.navidrome.core.model.ServerId
+import com.amplayer.navidrome.core.model.TranscodeProfile
+import com.amplayer.navidrome.core.playback.OfflineDownloadQuality
+import com.amplayer.navidrome.core.playback.PlaybackSettings
+import com.amplayer.navidrome.core.playback.PlaybackSettingsRepository
+import com.amplayer.navidrome.core.subsonic.ServerBackupEntry
+import com.amplayer.navidrome.core.subsonic.ServerDraft
+import com.amplayer.navidrome.core.subsonic.ServerRepository
+import com.amplayer.navidrome.core.subsonic.normalizeAndValidateServerBackup
+import com.amplayer.navidrome.data.AppUiPreferencesRepository
+import com.amplayer.navidrome.ui.settings.formatBackupRestoreFailureMessage
+import java.io.File
+import kotlinx.collections.immutable.ImmutableList
+import kotlinx.collections.immutable.toImmutableList
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
+import org.junit.Test
+
+/**
+ * End-to-end pure-JVM tests for [BackupTransfer], [BackupManager.decode], stable wire codecs,
+ * legacy v1/v2 restore writes, pre-mutation validation, structured partial-failure reporting,
+ * and same-file retry idempotency.
+ */
+class BackupTransferTest {
+
+    @Test
+    fun stableCodecsRoundTripAllPublishedReplayGainAndThemeModes() {
+        val expectedReplayGainTokens = mapOf(
+            ReplayGainMode.OFF to "OFF",
+            ReplayGainMode.TRACK to "TRACK",
+            ReplayGainMode.ALBUM to "ALBUM",
+            ReplayGainMode.AUTO to "AUTO",
+        )
+        assertEquals(ReplayGainMode.entries.toSet(), expectedReplayGainTokens.keys)
+        for ((mode, token) in expectedReplayGainTokens) {
+            assertEquals(token, encodeBackupReplayGainMode(mode))
+            assertEquals(mode, decodeBackupReplayGainMode(token))
+        }
+        assertTrue(runCatching { decodeBackupReplayGainMode("LOUDNESS") }.isFailure)
+
+        val expectedThemeTokens = mapOf(
+            AmThemeMode.SYSTEM to "SYSTEM",
+            AmThemeMode.LIGHT to "LIGHT",
+            AmThemeMode.DARK to "DARK",
+            AmThemeMode.OLED_BLACK to "OLED_BLACK",
+        )
+        assertEquals(AmThemeMode.entries.toSet(), expectedThemeTokens.keys)
+        for ((mode, token) in expectedThemeTokens) {
+            assertEquals(token, encodeBackupThemeMode(mode))
+            assertEquals(mode, decodeBackupThemeMode(token))
+        }
+        assertTrue(runCatching { decodeBackupThemeMode("SEPIA") }.isFailure)
+    }
+
+    @Test
+    fun legacyV1BackupRestoresPreferencesEndToEndWithoutTouchingExistingServers() = withTempUiPrefs { uiPrefs ->
+        val existingServer = ServerConfig(
+            id = ServerId("existing-1"),
+            name = "Existing Server",
+            primaryUrl = "https://existing.example.com",
+            username = "alice",
+            isActive = true,
+        )
+        val playbackRepo = InMemoryPlaybackSettingsRepository(
+            PlaybackSettings(offlineMode = true, cacheSizeLimitMb = 768),
+        )
+        val lyricsRepo = InMemoryLyricsPreferencesRepository()
+        val serverRepo = IdempotentServerRepository(
+            initial = listOf(ServerBackupEntry(existingServer, "existing-secret")),
+        )
+        val transfer = BackupTransfer(uiPrefs, playbackRepo, lyricsRepo, serverRepo)
+
+        val legacyV1Json = """
+            {
+              "schemaVersion": 1,
+              "exportedAtEpochMs": 1735000000000,
+              "themeModeName": "LIGHT",
+              "glassTierName": "ULTRA_LIQUID_GLASS",
+              "wifiProfileKey": "flac:0",
+              "cellularProfileKey": "opus:128",
+              "replayGainModeName": "ALBUM",
+              "replayGainPreAmpDb": -2.5,
+              "crossfadeDurationSec": 5,
+              "lyricsShowTranslation": false,
+              "lyricsShowRomanization": true,
+              "lyricsEnableLrcLib": true,
+              "lyricsEnableAmllTtmlDb": true,
+              "backdropStyleName": "COVER_BLUR",
+              "servers": [{
+                "name": "Legacy Ref Only",
+                "primaryUrl": "https://legacy.example.com",
+                "username": "listener",
+                "authModeName": "SUBSONIC_TOKEN_SALT"
+              }]
+            }
+        """.trimIndent()
+
+        for (raw in listOf(legacyV1Json, legacyV1Json.replace("\"schemaVersion\": 1,", ""))) {
+            val payload = BackupManager.decode(raw).getOrThrow()
+            assertEquals(1, payload.schemaVersion)
+            transfer.restore(payload)
+
+            assertEquals("LIGHT", uiPrefs.preferences.first().themeModeName)
+            val audio = playbackRepo.settings.first()
+            assertEquals(TranscodeProfile(AudioFormat.FLAC, 0), audio.wifiProfile)
+            assertEquals(TranscodeProfile(AudioFormat.OPUS, 128), audio.cellularProfile)
+            assertEquals(ReplayGainMode.ALBUM, audio.replayGainMode)
+            assertEquals(-2.5, audio.replayGainPreAmpDb, 1e-6)
+            assertEquals(5, audio.crossfadeDurationSec)
+            assertTrue("Non-backup playback fields must remain intact", audio.offlineMode)
+            assertEquals(768, audio.cacheSizeLimitMb)
+
+            val lyrics = lyricsRepo.currentPreferences()
+            assertFalse(lyrics.showTranslation)
+            assertTrue(lyrics.showRomanization)
+            assertTrue(lyrics.enableLrcLib)
+            assertTrue(lyrics.enableAmllTtmlDb)
+
+            assertEquals(0, serverRepo.restoreCalls)
+            assertEquals(listOf(existingServer.id), serverRepo.currentConfigs().map { it.id })
+            assertEquals(existingServer.id, serverRepo.activeServer.first()?.id)
+        }
+    }
+
+    @Test
+    fun legacyV2SingleFallbackBackupRestoresThemeAudioLyricsAndActiveServerEndToEnd() = withTempUiPrefs { uiPrefs ->
+        val playbackRepo = InMemoryPlaybackSettingsRepository()
+        val lyricsRepo = InMemoryLyricsPreferencesRepository()
+        val serverRepo = IdempotentServerRepository()
+        val transfer = BackupTransfer(uiPrefs, playbackRepo, lyricsRepo, serverRepo)
+
+        val legacyV2Json = """
+            {
+              "schemaVersion": 2,
+              "exportedAtEpochMs": 1735000000000,
+              "themeModeName": "DARK",
+              "wifiProfileKey": "raw:0",
+              "cellularProfileKey": "opus:96",
+              "replayGainModeName": "TRACK",
+              "replayGainPreAmpDb": 1.5,
+              "crossfadeDurationSec": 3,
+              "lyricsShowTranslation": true,
+              "lyricsShowRomanization": true,
+              "lyricsEnableLrcLib": false,
+              "lyricsEnableAmllTtmlDb": true,
+              "servers": [{
+                "id": "legacy-v2-server",
+                "name": "Legacy V2",
+                "primaryUrl": "https://primary.example.com/navidrome/",
+                "fallbackUrl": "https://legacy-fallback.example.com/navidrome",
+                "username": "listener",
+                "authModeName": "SUBSONIC_TOKEN_SALT",
+                "isActive": true,
+                "credential": "secret-pass"
+              }]
+            }
+        """.trimIndent()
+
+        val payload = BackupManager.decode(legacyV2Json).getOrThrow()
+        transfer.restore(payload)
+
+        assertEquals("DARK", uiPrefs.preferences.first().themeModeName)
+        val audio = playbackRepo.settings.first()
+        assertEquals(TranscodeProfile(AudioFormat.RAW, 0), audio.wifiProfile)
+        assertEquals(TranscodeProfile(AudioFormat.OPUS, 96), audio.cellularProfile)
+        assertEquals(ReplayGainMode.TRACK, audio.replayGainMode)
+        assertEquals(1.5, audio.replayGainPreAmpDb, 1e-6)
+        assertEquals(3, audio.crossfadeDurationSec)
+
+        val lyrics = lyricsRepo.currentPreferences()
+        assertTrue(lyrics.showTranslation)
+        assertTrue(lyrics.showRomanization)
+        assertFalse(lyrics.enableLrcLib)
+        assertTrue(lyrics.enableAmllTtmlDb)
+
+        val active = serverRepo.activeServer.first()
+        assertEquals(ServerId("legacy-v2-server"), active?.id)
+        assertEquals("https://primary.example.com/navidrome", active?.primaryUrl)
+        assertEquals("https://legacy-fallback.example.com/navidrome", active?.fallbackUrl)
+        assertEquals(listOf("https://legacy-fallback.example.com/navidrome"), active?.fallbackUrls)
+    }
+
+    @Test
+    fun invalidSettingsOrServersAreRejectedBeforeConfirmationAndBeforeAnyMutation() = withTempUiPrefs { uiPrefs ->
+        uiPrefs.setThemeModeName("LIGHT")
+        val initialAudio = PlaybackSettings(
+            wifiProfile = TranscodeProfile(AudioFormat.FLAC, 0),
+            replayGainMode = ReplayGainMode.TRACK,
+            crossfadeDurationSec = 4,
+        )
+        val playbackRepo = InMemoryPlaybackSettingsRepository(initialAudio)
+        val lyricsRepo = InMemoryLyricsPreferencesRepository(
+            LyricsPreferences(showTranslation = false, enableLrcLib = true),
+        )
+        val serverRepo = IdempotentServerRepository()
+        val transfer = BackupTransfer(uiPrefs, playbackRepo, lyricsRepo, serverRepo)
+
+        val invalidPayloads = listOf(
+            AmPlayerBackupPayload(themeModeName = "INVALID_THEME"),
+            AmPlayerBackupPayload(wifiProfileKey = "bogus:128"),
+            AmPlayerBackupPayload(cellularProfileKey = "opus:-1"),
+            AmPlayerBackupPayload(replayGainModeName = "INVALID_RG"),
+            AmPlayerBackupPayload(replayGainPreAmpDb = 24.0),
+            AmPlayerBackupPayload(crossfadeDurationSec = 99),
+            AmPlayerBackupPayload(
+                themeModeName = "DARK",
+                servers = listOf(
+                    BackupServerProfile(
+                        id = null,
+                        name = "Broken Server",
+                        primaryUrl = "https://broken.example.com",
+                        username = "u",
+                        authModeName = AuthMode.SUBSONIC_TOKEN_SALT.name,
+                        isActive = true,
+                        credential = "pw",
+                    ),
+                ),
+            ),
+        )
+
+        for (badPayload in invalidPayloads) {
+            val encoded = BackupManager.encode(badPayload)
+            assertTrue("decode must reject invalid backup before confirmation: $badPayload", BackupManager.decode(encoded).isFailure)
+
+            try {
+                transfer.restore(badPayload)
+                fail("restore must reject invalid backup before any write: $badPayload")
+            } catch (e: BackupRestoreException) {
+                assertEquals(BackupRestoreStage.VALIDATION, e.failedStage)
+                assertTrue("No stages may have been applied before validation failure", e.appliedStages.isEmpty())
+                val notice = formatBackupRestoreFailureMessage(e)
+                assertTrue(notice.contains("未修改现有设置"))
+            }
+        }
+
+        // Verify zero mutations occurred across all stores
+        assertEquals("LIGHT", uiPrefs.preferences.first().themeModeName)
+        assertEquals(initialAudio, playbackRepo.settings.first())
+        assertEquals(LyricsPreferences(showTranslation = false, enableLrcLib = true), lyricsRepo.currentPreferences())
+        assertEquals(0, serverRepo.restoreCalls)
+    }
+
+    @Test
+    fun finalStepServerRestoreFailureReportsAppliedStagesWithoutLeakingCredentialsAndRetryIsIdempotent() = withTempUiPrefs { uiPrefs ->
+        val secretCredential = "SUPER_SECRET_PASSWORD_987654"
+        val existingOther = ServerConfig(
+            id = ServerId("keep-me"),
+            name = "Keep Me",
+            primaryUrl = "https://keep.example.com",
+            username = "keeper",
+            isActive = true,
+        )
+        val playbackRepo = InMemoryPlaybackSettingsRepository()
+        val lyricsRepo = InMemoryLyricsPreferencesRepository()
+        val serverRepo = IdempotentServerRepository(
+            initial = listOf(ServerBackupEntry(existingOther, "keep-secret")),
+            failNextRestoreWith = IllegalStateException("Keystore error encrypting $secretCredential"),
+        )
+        val transfer = BackupTransfer(uiPrefs, playbackRepo, lyricsRepo, serverRepo)
+
+        val backupJson = """
+            {
+              "schemaVersion": 2,
+              "exportedAtEpochMs": 1735000000000,
+              "themeModeName": "OLED_BLACK",
+              "wifiProfileKey": "flac:0",
+              "cellularProfileKey": "opus:160",
+              "replayGainModeName": "ALBUM",
+              "replayGainPreAmpDb": -1.0,
+              "crossfadeDurationSec": 6,
+              "lyricsShowTranslation": false,
+              "lyricsShowRomanization": true,
+              "lyricsEnableLrcLib": true,
+              "lyricsEnableAmllTtmlDb": false,
+              "servers": [
+                {
+                  "id": "srv-imported-1",
+                  "name": "Primary NAS",
+                  "primaryUrl": "https://nas.example.com",
+                  "fallbackUrls": ["https://backup.example.com"],
+                  "username": "alice",
+                  "authModeName": "SUBSONIC_TOKEN_SALT",
+                  "isActive": true,
+                  "credential": "$secretCredential"
+                },
+                {
+                  "id": "srv-imported-2",
+                  "name": "Secondary NAS",
+                  "primaryUrl": "https://nas2.example.com",
+                  "username": "bob",
+                  "authModeName": "OPEN_SUBSONIC_API_KEY",
+                  "isActive": false,
+                  "credential": "api-key-2"
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val payload = BackupManager.decode(backupJson).getOrThrow()
+
+        // First attempt: preferences succeed, final server restore fails
+        val caught = try {
+            transfer.restore(payload)
+            fail("Expected BackupRestoreException when server restore fails")
+            error("unreachable")
+        } catch (e: BackupRestoreException) {
+            e
+        }
+
+        assertEquals(BackupRestoreStage.SERVERS, caught.failedStage)
+        assertEquals(
+            setOf(BackupRestoreStage.PLAYBACK, BackupRestoreStage.APPEARANCE, BackupRestoreStage.LYRICS),
+            caught.appliedStages,
+        )
+        assertFalse("Exception message must not leak credentials", caught.message.orEmpty().contains(secretCredential))
+
+        val userNotice = formatBackupRestoreFailureMessage(caught)
+        assertTrue(userNotice.contains("播放设置"))
+        assertTrue(userNotice.contains("外观主题"))
+        assertTrue(userNotice.contains("歌词偏好"))
+        assertTrue(userNotice.contains("服务器列表恢复失败"))
+        assertTrue(userNotice.contains("重试"))
+        assertFalse("User notice must not leak credentials", userNotice.contains(secretCredential))
+
+        // Preferences were already persisted, while servers remain untouched
+        assertEquals("OLED_BLACK", uiPrefs.preferences.first().themeModeName)
+        assertEquals(ReplayGainMode.ALBUM, playbackRepo.settings.first().replayGainMode)
+        assertEquals(6, playbackRepo.settings.first().crossfadeDurationSec)
+        assertEquals(listOf(ServerId("keep-me")), serverRepo.currentConfigs().map { it.id })
+
+        // Retry with the exact same backup file -> succeeds cleanly
+        val retryPayload = BackupManager.decode(backupJson).getOrThrow()
+        transfer.restore(retryPayload)
+        // Even a third full restore of the same file must be completely idempotent (no duplicates!)
+        transfer.restore(retryPayload)
+
+        assertEquals(3, serverRepo.currentConfigs().size)
+        assertEquals(
+            listOf(ServerId("srv-imported-1"), ServerId("srv-imported-2"), ServerId("keep-me")),
+            serverRepo.currentConfigs().map { it.id },
+        )
+        assertEquals(ServerId("srv-imported-1"), serverRepo.activeServer.first()?.id)
+        assertEquals("OLED_BLACK", uiPrefs.preferences.first().themeModeName)
+        assertEquals(ReplayGainMode.ALBUM, playbackRepo.settings.first().replayGainMode)
+        assertEquals(6, playbackRepo.settings.first().crossfadeDurationSec)
+        assertEquals(
+            LyricsPreferences(
+                enableLrcLib = true,
+                enableAmllTtmlDb = false,
+                showTranslation = false,
+                showRomanization = true,
+            ),
+            lyricsRepo.currentPreferences(),
+        )
+    }
+
+    private fun withTempUiPrefs(block: suspend (AppUiPreferencesRepository) -> Unit) = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val tempFile = File.createTempFile("backup_transfer_test", ".preferences_pb")
+        tempFile.delete()
+        try {
+            val dataStore = PreferenceDataStoreFactory.create(
+                scope = scope,
+                produceFile = { tempFile },
+            )
+            val uiPrefs = AppUiPreferencesRepository(dataStore = dataStore, context = null)
+            block(uiPrefs)
+        } finally {
+            scope.cancel()
+            tempFile.delete()
+        }
+    }
+
+    private class InMemoryPlaybackSettingsRepository(
+        initial: PlaybackSettings = PlaybackSettings(),
+    ) : PlaybackSettingsRepository {
+        private val state = MutableStateFlow(initial)
+        override val settings: Flow<PlaybackSettings> = state
+        override suspend fun updateWifiProfile(profile: TranscodeProfile) = state.update { it.copy(wifiProfile = profile) }
+        override suspend fun updateCellularProfile(profile: TranscodeProfile) = state.update { it.copy(cellularProfile = profile) }
+        override suspend fun updateReplayGainMode(mode: ReplayGainMode) = state.update { it.copy(replayGainMode = mode) }
+        override suspend fun updateReplayGainPreAmpDb(preAmpDb: Double) = state.update { it.copy(replayGainPreAmpDb = preAmpDb) }
+        override suspend fun updateCrossfadeDurationSec(seconds: Int) = state.update { it.copy(crossfadeDurationSec = seconds) }
+        override suspend fun updateCacheSizeLimitMb(limitMb: Int) = state.update { it.copy(cacheSizeLimitMb = limitMb) }
+        override suspend fun updateOfflineMode(enabled: Boolean) = state.update { it.copy(offlineMode = enabled) }
+        override suspend fun updateWifiOnlyDownloads(wifiOnly: Boolean) = state.update { it.copy(wifiOnlyDownloads = wifiOnly) }
+        override suspend fun updateOfflineDownloadQuality(quality: OfflineDownloadQuality) =
+            state.update { it.copy(offlineDownloadQuality = quality) }
+        override suspend fun updatePlaybackSpeed(speed: Float) = state.update { it.copy(playbackSpeed = speed) }
+        override suspend fun updateLockPitch(lockPitch: Boolean) = state.update { it.copy(lockPitch = lockPitch) }
+        override suspend fun updateStatusBarLyricsEnabled(enabled: Boolean) =
+            state.update { it.copy(statusBarLyricsEnabled = enabled) }
+        override suspend fun updateSettings(transform: (PlaybackSettings) -> PlaybackSettings) = state.update(transform)
+    }
+
+    private class InMemoryLyricsPreferencesRepository(
+        initial: LyricsPreferences = LyricsPreferences(),
+    ) : LyricsPreferencesRepository {
+        private val state = MutableStateFlow(initial)
+        override val preferences: Flow<LyricsPreferences> = state
+        override suspend fun currentPreferences(): LyricsPreferences = state.value
+        override suspend fun setEnableLrcLib(enabled: Boolean) = state.update { it.copy(enableLrcLib = enabled) }
+        override suspend fun setEnableAmllTtmlDb(enabled: Boolean) = state.update { it.copy(enableAmllTtmlDb = enabled) }
+        override suspend fun setShowTranslation(show: Boolean) = state.update { it.copy(showTranslation = show) }
+        override suspend fun setShowRomanization(show: Boolean) = state.update { it.copy(showRomanization = show) }
+    }
+
+    /** Mirrors [com.amplayer.navidrome.core.subsonic.storage.DataStoreServerRepository.restoreBackupServers] merge-by-ID semantics. */
+    private class IdempotentServerRepository(
+        initial: List<ServerBackupEntry> = emptyList(),
+        private var failNextRestoreWith: Throwable? = null,
+    ) : ServerRepository {
+        private val entriesById = LinkedHashMap<ServerId, ServerBackupEntry>().apply {
+            initial.forEach { put(it.config.id, it) }
+        }
+        private val serversFlow = MutableStateFlow(initial.map { it.config }.toImmutableList())
+        private val activeFlow = MutableStateFlow(initial.firstOrNull { it.config.isActive }?.config)
+
+        var restoreCalls: Int = 0
+            private set
+
+        fun currentConfigs(): List<ServerConfig> = serversFlow.value
+
+        override val servers: Flow<ImmutableList<ServerConfig>> = serversFlow
+        override val activeServer: Flow<ServerConfig?> = activeFlow
+
+        override suspend fun exportBackupServers(): List<ServerBackupEntry> = entriesById.values.toList()
+
+        override suspend fun restoreBackupServers(entries: List<ServerBackupEntry>) {
+            restoreCalls++
+            failNextRestoreWith?.let { failure ->
+                failNextRestoreWith = null
+                throw failure
+            }
+            if (entries.isEmpty()) return
+            val normalized = normalizeAndValidateServerBackup(entries)
+            val importedIds = normalized.map { it.config.id }.toSet()
+            val activeId = normalized.single { it.config.isActive }.config.id
+            val existingRemaining = entriesById.values.filterNot { it.config.id in importedIds }
+            entriesById.clear()
+            (normalized + existingRemaining).forEach { entry ->
+                val updated = entry.copy(config = entry.config.copy(isActive = entry.config.id == activeId))
+                entriesById[updated.config.id] = updated
+            }
+            val configs = entriesById.values.map { it.config }.toImmutableList()
+            serversFlow.value = configs
+            activeFlow.value = configs.firstOrNull { it.isActive }
+        }
+
+        override suspend fun testAndSaveServer(draft: ServerDraft): Result<ServerConfig> = error("unused")
+        override suspend fun saveLocalFolderServer(name: String, folderUri: String, existingId: ServerId?): Result<ServerConfig> = error("unused")
+        override suspend fun setActiveServer(serverId: ServerId) = error("unused")
+        override suspend fun deleteServer(serverId: ServerId) = error("unused")
+        override suspend fun updateMusicFolder(serverId: ServerId, folderId: String?) = error("unused")
+        override suspend fun getDecryptedSecret(serverId: ServerId): String? = entriesById[serverId]?.credential
+    }
+}

@@ -123,13 +123,17 @@ internal class RouteDetailStateCache<Summary, Detail>(
         scope: CoroutineScope,
         upstreamDetail: () -> Flow<Detail?>,
         extractSummary: (Detail) -> Summary,
+        reconcileUpstream: (Detail) -> Detail = { it },
+        commitUpstreamDetail: (Detail) -> Unit = { observed ->
+            putDetail(key, reconcileUpstream(observed), extractSummary)
+        },
     ): StateFlow<RouteScopedDetailState<Summary, Detail>> = synchronized(flowLock) {
         observedFlows[key]?.let { return it }
 
         val upstreamMirror = upstreamDetail()
             .onEach { observed ->
                 if (observed != null) {
-                    putDetail(key, observed, extractSummary)
+                    commitUpstreamDetail(observed)
                 }
             }
             .map { Unit }

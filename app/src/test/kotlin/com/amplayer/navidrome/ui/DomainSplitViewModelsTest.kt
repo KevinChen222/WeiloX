@@ -188,10 +188,12 @@ class DomainSplitViewModelsTest {
                 ),
             )
             val localBridge = FakeLocalFolderBridge()
+            val fetchEntered = CompletableDeferred<Unit>()
             val slowFetchGate = CompletableDeferred<Unit>()
             val libraryRepo = FakeLibraryRepository(
-                onRefreshAlbumDetail = { serverId, albumId ->
+                onRefreshAlbumDetail = { serverId, _ ->
                     if (serverId == srvA.id) {
+                        fetchEntered.complete(Unit)
                         slowFetchGate.await()
                         Result.success(AlbumWithSongs(albumA, persistentListOf(songA)))
                     } else {
@@ -231,9 +233,9 @@ class DomainSplitViewModelsTest {
             }
             assertEquals("Track A1", browseVm.glanceTrackSnapshot.value.title)
 
-            // Start a slow quick-play fetch on Server A
+            // Start a slow quick-play fetch on Server A and wait deterministically until it is in flight
             browseVm.playAlbumByFetch(albumA)
-            delay(30L)
+            withTimeout(3_000L) { fetchEntered.await() }
 
             // Switch to Server B BEFORE Server A's quick-play fetch completes
             sessionVm.selectServer(srvB.id)
@@ -244,9 +246,9 @@ class DomainSplitViewModelsTest {
                 }
             }
 
-            // Now release Server A's stale fetch -> MUST NOT hijack playback on Server B!
+            // Release Server A's stale fetch and await full coroutine completion past the commit check
             slowFetchGate.complete(Unit)
-            delay(50L)
+            withTimeout(3_000L) { browseVm.awaitPendingPlayFetches() }
 
             assertEquals("Stale Server A fetch must NOT play on Server B", 0, playbackController.playAlbumCalls.get())
             assertEquals("Cross-server switch must stop Server A playback once", 1, playbackController.stopAndClearCalls.get())

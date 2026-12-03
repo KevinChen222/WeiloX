@@ -391,6 +391,9 @@ class LibraryBrowseViewModel internal constructor(
     private val albumDetailCache = RouteDetailStateCache<Album, AlbumWithSongs>(maxEntries = DETAIL_CACHE_LIMIT)
     private val artistDetailCache = RouteDetailStateCache<Artist, ArtistWithAlbums>(maxEntries = DETAIL_CACHE_LIMIT)
     private val playlistDetailCache = RouteDetailStateCache<Playlist, PlaylistWithSongs>(maxEntries = DETAIL_CACHE_LIMIT)
+    private val albumStarOverlay = DetailRouteStarOverlay()
+    private val artistStarOverlay = DetailRouteStarOverlay()
+    private val playIntentCoordinator = LibraryPlayIntentCoordinator(scope)
     private enum class DetailType { ALBUM, ARTIST, PLAYLIST }
     private data class DetailRefreshKey(val type: DetailType, val route: DetailRouteKey)
     private data class DetailRefreshJob(val epoch: Long, val job: Job)
@@ -554,6 +557,7 @@ class LibraryBrowseViewModel internal constructor(
         localFolderLibraryManager.stopWatching()
         activeRefreshJob?.cancel()
         cancelDetailRefreshJobs()
+        playIntentCoordinator.cancelAll()
         super.onCleared()
     }
 
@@ -605,6 +609,17 @@ class LibraryBrowseViewModel internal constructor(
             scope = scope,
             upstreamDetail = { libraryRepository.observeAlbumDetail(serverId, albumId) },
             extractSummary = { it.album },
+            commitUpstreamDetail = { observed ->
+                synchronized(detailRefreshJobsLock) {
+                    val effectiveStarred = albumStarOverlay.resolveForUpstream(key, observed.album.isStarred)
+                    val reconciled = if (effectiveStarred == observed.album.isStarred) {
+                        observed
+                    } else {
+                        observed.copy(album = observed.album.copy(isStarred = effectiveStarred))
+                    }
+                    albumDetailCache.putDetail(key, reconciled, AlbumWithSongs::album)
+                }
+            },
         )
     }
 
@@ -618,6 +633,17 @@ class LibraryBrowseViewModel internal constructor(
             scope = scope,
             upstreamDetail = { libraryRepository.observeArtistDetail(serverId, artistId) },
             extractSummary = { it.artist },
+            commitUpstreamDetail = { observed ->
+                synchronized(detailRefreshJobsLock) {
+                    val effectiveStarred = artistStarOverlay.resolveForUpstream(key, observed.artist.isStarred)
+                    val reconciled = if (effectiveStarred == observed.artist.isStarred) {
+                        observed
+                    } else {
+                        observed.copy(artist = observed.artist.copy(isStarred = effectiveStarred))
+                    }
+                    artistDetailCache.putDetail(key, reconciled, ArtistWithAlbums::artist)
+                }
+            },
         )
     }
 
@@ -745,6 +771,156 @@ class LibraryBrowseViewModel internal constructor(
 
     // Playback Controller actions
     fun playAlbum(album: Album, songs: List<Song>, startIndex: Int = 0, shuffle: Boolean = false) {
+        if (songs.isEmpty()) return
+        playIntentCoordinator.commitDirectReplace {
+            commitPlayAlbum(
+                album = album,
+                songs = songs,
+                startIndex = startIndex,
+                shuffle = shuffle,
+            )
+        }
+    }
+
+    fun playAlbumByFetch(
+        album: Album,
+        mode: AlbumQuickPlayMode = AlbumQuickPlayMode.PLAY_NOW,
+    ) {
+        val epoch = sessionCoordinator.currentEpoch()
+        val isSessionCurrent = { sessionCoordinator.isSessionCurrent(epoch, album.serverId) }
+        val fetchResolution: suspend () -> AlbumQuickPlayResolution = {
+            val refreshed = libraryRepository.refreshAlbumDetail(album.serverId, album.id).getOrNull()
+            val cached = if (refreshed?.songs.isNullOrEmpty() && isSessionCurrent()) {
+                libraryRepository.observeAlbumDetail(album.serverId, album.id).firstOrNull()
+            } else {
+                null
+            }
+            resolveAlbumQuickPlay(
+                summaryAlbum = album,
+                refreshed = refreshed,
+                cached = cached,
+            )
+        }
+        when (mode) {
+            AlbumQuickPlayMode.PLAY_NOW,
+            AlbumQuickPlayMode.SHUFFLE,
+            -> playIntentCoordinator.launchReplaceFetch(
+                isSessionCurrent = isSessionCurrent,
+                fetch = fetchResolution,
+                onCommit = { resolution ->
+                    if (resolution.songs.isNotEmpty()) {
+                        commitPlayAlbum(
+                            album = album,
+                            songs = resolution.songs,
+                            startIndex = 0,
+                            shuffle = mode == AlbumQuickPlayMode.SHUFFLE,
+                        )
+                    }
+                    resolution.notice?.let { _albumPlaybackNotices.trySend(it) }
+                },
+            )
+            AlbumQuickPlayMode.PLAY_NEXT,
+            AlbumQuickPlayMode.PLAY_LATER,
+            -> playIntentCoordinator.launchAdditiveFetch(
+                isSessionCurrent = isSessionCurrent,
+                fetch = fetchResolution,
+                onCommit = { resolution ->
+                    if (resolution.songs.isNotEmpty()) {
+                        when (mode) {
+                            AlbumQuickPlayMode.PLAY_NEXT -> playbackController.playNext(resolution.songs)
+                            AlbumQuickPlayMode.PLAY_LATER -> playbackController.playLater(resolution.songs)
+                            AlbumQuickPlayMode.PLAY_NOW,
+                            AlbumQuickPlayMode.SHUFFLE,
+                            -> Unit
+                        }
+                    }
+                    resolution.notice?.let { _albumPlaybackNotices.trySend(it) }
+                },
+            )
+        }
+    }
+
+    fun playPlaylist(playlist: Playlist, songs: List<Song>, startIndex: Int = 0, shuffle: Boolean = false) {
+        if (songs.isEmpty()) return
+        playIntentCoordinator.commitDirectReplace {
+            commitPlayPlaylist(
+                playlist = playlist,
+                songs = songs,
+                startIndex = startIndex,
+                shuffle = shuffle,
+            )
+        }
+    }
+
+    fun playPlaylistByFetch(playlist: Playlist, shuffle: Boolean = false) {
+        val epoch = sessionCoordinator.currentEpoch()
+        val isSessionCurrent = { sessionCoordinator.isSessionCurrent(epoch, playlist.serverId) }
+        playIntentCoordinator.launchReplaceFetch(
+            isSessionCurrent = isSessionCurrent,
+            fetch = {
+                libraryRepository.refreshPlaylistDetail(playlist.serverId, playlist.id).getOrNull()
+                    ?: if (isSessionCurrent()) {
+                        libraryRepository.observePlaylistDetail(playlist.serverId, playlist.id).firstOrNull()
+                    } else {
+                        null
+                    }
+            },
+            onCommit = { detail ->
+                val songs = detail?.songs.orEmpty()
+                if (songs.isNotEmpty()) {
+                    commitPlayPlaylist(playlist = playlist, songs = songs, startIndex = 0, shuffle = shuffle)
+                }
+            },
+        )
+    }
+
+    /**
+     * Queries starred songs directly from Room for the active server (does not require
+     * [libraryOverview] to have an active UI collector on the current tab) and starts shuffled playback.
+     */
+    suspend fun shuffleFavoriteSongs(serverId: ServerId): Boolean {
+        val epoch = sessionCoordinator.currentEpoch()
+        return playIntentCoordinator.runSuspendReplace(
+            isSessionCurrent = { sessionCoordinator.isSessionCurrent(epoch, serverId) },
+            fetch = { libraryRepository.observeStarred(serverId).firstOrNull()?.songs.orEmpty() },
+            onCommit = { starredSongs ->
+                if (starredSongs.isEmpty()) {
+                    false
+                } else {
+                    commitPlaySongs(starredSongs, shuffle = true)
+                    true
+                }
+            },
+        )
+    }
+
+    fun playSongs(
+        songs: List<Song>,
+        startIndex: Int = 0,
+        sourceContext: QueueSourceContext? = null,
+        shuffle: Boolean = false,
+    ) {
+        if (songs.isEmpty()) return
+        playIntentCoordinator.commitDirectReplace {
+            commitPlaySongs(
+                songs = songs,
+                startIndex = startIndex,
+                sourceContext = sourceContext,
+                shuffle = shuffle,
+            )
+        }
+    }
+
+    internal suspend fun awaitPendingPlayFetches() {
+        playIntentCoordinator.awaitPendingFetches()
+    }
+
+    private fun commitPlayAlbum(
+        album: Album,
+        songs: List<Song>,
+        startIndex: Int,
+        shuffle: Boolean,
+    ) {
         playbackController.playAlbum(
             album = album,
             songs = songs,
@@ -753,48 +929,12 @@ class LibraryBrowseViewModel internal constructor(
         )
     }
 
-    fun playAlbumByFetch(
-        album: Album,
-        mode: AlbumQuickPlayMode = AlbumQuickPlayMode.PLAY_NOW,
+    private fun commitPlayPlaylist(
+        playlist: Playlist,
+        songs: List<Song>,
+        startIndex: Int,
+        shuffle: Boolean,
     ) {
-        val epoch = sessionCoordinator.currentEpoch()
-        scope.launch {
-            val refreshed = libraryRepository.refreshAlbumDetail(album.serverId, album.id).getOrNull()
-            val cached = if (refreshed?.songs.isNullOrEmpty()) {
-                libraryRepository.observeAlbumDetail(album.serverId, album.id).firstOrNull()
-            } else {
-                null
-            }
-            if (!sessionCoordinator.isSessionCurrent(epoch, album.serverId)) return@launch
-            val resolution = resolveAlbumQuickPlay(
-                summaryAlbum = album,
-                refreshed = refreshed,
-                cached = cached,
-            )
-            if (resolution.songs.isNotEmpty()) {
-                when (mode) {
-                    AlbumQuickPlayMode.PLAY_NOW -> playbackController.playAlbum(
-                        album = album,
-                        songs = resolution.songs,
-                        startIndex = 0,
-                        shuffle = false,
-                    )
-                    AlbumQuickPlayMode.SHUFFLE -> playbackController.playAlbum(
-                        album = album,
-                        songs = resolution.songs,
-                        startIndex = 0,
-                        shuffle = true,
-                    )
-                    AlbumQuickPlayMode.PLAY_NEXT -> playbackController.playNext(resolution.songs)
-                    AlbumQuickPlayMode.PLAY_LATER -> playbackController.playLater(resolution.songs)
-                }
-            }
-            resolution.notice?.let { _albumPlaybackNotices.trySend(it) }
-        }
-    }
-
-    fun playPlaylist(playlist: Playlist, songs: List<Song>, startIndex: Int = 0, shuffle: Boolean = false) {
-        if (songs.isEmpty()) return
         playbackController.playSongs(
             songs = songs,
             startIndex = startIndex,
@@ -807,40 +947,12 @@ class LibraryBrowseViewModel internal constructor(
         )
     }
 
-    fun playPlaylistByFetch(playlist: Playlist, shuffle: Boolean = false) {
-        val epoch = sessionCoordinator.currentEpoch()
-        scope.launch {
-            val detail = libraryRepository.refreshPlaylistDetail(playlist.serverId, playlist.id).getOrNull()
-                ?: libraryRepository.observePlaylistDetail(playlist.serverId, playlist.id).firstOrNull()
-            if (!sessionCoordinator.isSessionCurrent(epoch, playlist.serverId)) return@launch
-            val songs = detail?.songs.orEmpty()
-            if (songs.isNotEmpty()) {
-                playPlaylist(playlist, songs, startIndex = 0, shuffle = shuffle)
-            }
-        }
-    }
-
-    /**
-     * Queries starred songs directly from Room for the active server (does not require
-     * [libraryOverview] to have an active UI collector on the current tab) and starts shuffled playback.
-     */
-    suspend fun shuffleFavoriteSongs(serverId: ServerId): Boolean {
-        val epoch = sessionCoordinator.currentEpoch()
-        val starredSongs = libraryRepository.observeStarred(serverId).firstOrNull()?.songs.orEmpty()
-        if (starredSongs.isEmpty() || !sessionCoordinator.isSessionCurrent(epoch, serverId)) {
-            return false
-        }
-        playSongs(starredSongs, shuffle = true)
-        return true
-    }
-
-    fun playSongs(
+    private fun commitPlaySongs(
         songs: List<Song>,
         startIndex: Int = 0,
         sourceContext: QueueSourceContext? = null,
         shuffle: Boolean = false,
     ) {
-        if (songs.isEmpty()) return
         playbackController.playSongs(
             songs = songs,
             startIndex = startIndex,
@@ -884,11 +996,14 @@ class LibraryBrowseViewModel internal constructor(
     fun toggleFavoriteAlbum(album: Album) {
         val nextStarred = !album.isStarred
         val key = DetailRouteKey(serverId = album.serverId, entityId = album.id)
-        albumDetailCache.updateSummaryIfPresent(key) { current ->
-            current.copy(isStarred = nextStarred)
-        }
-        albumDetailCache.updateDetailIfPresent(key) { current ->
-            current.copy(album = current.album.copy(isStarred = nextStarred))
+        synchronized(detailRefreshJobsLock) {
+            albumStarOverlay.recordToggle(key, nextStarred)
+            albumDetailCache.updateSummaryIfPresent(key) { current ->
+                current.copy(isStarred = nextStarred)
+            }
+            albumDetailCache.updateDetailIfPresent(key) { current ->
+                current.copy(album = current.album.copy(isStarred = nextStarred))
+            }
         }
         playbackController.toggleFavoriteAlbum(album)
     }
@@ -896,11 +1011,14 @@ class LibraryBrowseViewModel internal constructor(
     fun toggleFavoriteArtist(artist: Artist) {
         val nextStarred = !artist.isStarred
         val key = DetailRouteKey(serverId = artist.serverId, entityId = artist.id)
-        artistDetailCache.updateSummaryIfPresent(key) { current ->
-            current.copy(isStarred = nextStarred)
-        }
-        artistDetailCache.updateDetailIfPresent(key) { current ->
-            current.copy(artist = current.artist.copy(isStarred = nextStarred))
+        synchronized(detailRefreshJobsLock) {
+            artistStarOverlay.recordToggle(key, nextStarred)
+            artistDetailCache.updateSummaryIfPresent(key) { current ->
+                current.copy(isStarred = nextStarred)
+            }
+            artistDetailCache.updateDetailIfPresent(key) { current ->
+                current.copy(artist = current.artist.copy(isStarred = nextStarred))
+            }
         }
         playbackController.toggleFavoriteArtist(artist)
     }
@@ -972,10 +1090,15 @@ class LibraryBrowseViewModel internal constructor(
     private fun clearSessionBrowseState() {
         activeRefreshJob?.cancel()
         cancelDetailRefreshJobs()
+        playIntentCoordinator.cancelAll()
 
         _isRefreshing.value = false
         _localScanStatus.value = null
         _listenNowSections.value = ListenNowSectionsState()
+        synchronized(detailRefreshJobsLock) {
+            albumStarOverlay.clear()
+            artistStarOverlay.clear()
+        }
         albumDetailCache.clear()
         artistDetailCache.clear()
         playlistDetailCache.clear()
@@ -991,6 +1114,9 @@ class LibraryBrowseViewModel internal constructor(
         refresh = libraryRepository::refreshAlbumDetail,
         summary = AlbumWithSongs::album,
         matchesRoute = { it.serverId == key.serverId && it.id == key.entityId },
+        starOverlay = albumStarOverlay,
+        extractStarred = { it.album.isStarred },
+        withStarred = { detail, starred -> detail.copy(album = detail.album.copy(isStarred = starred)) },
     )
 
     private fun launchArtistRefresh(key: DetailRouteKey, force: Boolean = false) = launchDetailRefresh(
@@ -999,6 +1125,9 @@ class LibraryBrowseViewModel internal constructor(
         refresh = libraryRepository::refreshArtistDetail,
         summary = ArtistWithAlbums::artist,
         matchesRoute = { it.serverId == key.serverId && it.id == key.entityId },
+        starOverlay = artistStarOverlay,
+        extractStarred = { it.artist.isStarred },
+        withStarred = { detail, starred -> detail.copy(artist = detail.artist.copy(isStarred = starred)) },
     )
 
     private fun launchPlaylistRefresh(key: DetailRouteKey, force: Boolean = false) = launchDetailRefresh(
@@ -1018,6 +1147,9 @@ class LibraryBrowseViewModel internal constructor(
         refresh: suspend (ServerId, String) -> Result<D>,
         summary: (D) -> S,
         matchesRoute: (S) -> Boolean,
+        starOverlay: DetailRouteStarOverlay? = null,
+        extractStarred: ((D) -> Boolean)? = null,
+        withStarred: ((D, Boolean) -> D)? = null,
     ) {
         val epoch = sessionCoordinator.currentEpoch()
         val refreshKey = DetailRefreshKey(type, key)
@@ -1036,22 +1168,45 @@ class LibraryBrowseViewModel internal constructor(
                 lane.mutex.withLock {
                     if (!sessionCoordinator.isSessionCurrent(epoch, key.serverId)) return@withLock
                     val generation = detailLoadGeneration.incrementAndGet()
+                    val starRefreshHandle = starOverlay?.beginRefresh(key)
                     cache.markLoading(key, generation)
                     try {
                         if (!cache.hasDetail(key)) {
                             val cached = observe(key.serverId, key.entityId).firstOrNull()
                             coroutineContext.ensureActive()
-                            if (cached != null && matchesRoute(summary(cached)) &&
-                                sessionCoordinator.isSessionCurrent(epoch, key.serverId)
-                            ) {
-                                cache.putDetail(key, cached, summary)
+                            if (cached != null) {
+                                synchronized(detailRefreshJobsLock) {
+                                    if (matchesRoute(summary(cached)) &&
+                                        sessionCoordinator.isSessionCurrent(epoch, key.serverId)
+                                    ) {
+                                        val reconciled = reconcileDetailStar(
+                                            key = key,
+                                            detail = cached,
+                                            starOverlay = starOverlay,
+                                            refreshHandle = starRefreshHandle,
+                                            extractStarred = extractStarred,
+                                            withStarred = withStarred,
+                                            isAuthoritativeServerRefresh = false,
+                                        )
+                                        cache.putDetail(key, reconciled, summary)
+                                    }
+                                }
                             }
                         }
                         val detail = refresh(key.serverId, key.entityId).getOrNull() ?: return@withLock
                         coroutineContext.ensureActive()
                         synchronized(detailRefreshJobsLock) {
                             if (matchesRoute(summary(detail)) && sessionCoordinator.isSessionCurrent(epoch, key.serverId)) {
-                                cache.putDetail(key, detail, summary)
+                                val reconciled = reconcileDetailStar(
+                                    key = key,
+                                    detail = detail,
+                                    starOverlay = starOverlay,
+                                    refreshHandle = starRefreshHandle,
+                                    extractStarred = extractStarred,
+                                    withStarred = withStarred,
+                                    isAuthoritativeServerRefresh = true,
+                                )
+                                cache.putDetail(key, reconciled, summary)
                                 freshDetails[refreshKey] = FreshDetail(epoch, detailClockMs())
                                 if (freshDetails.size > DETAIL_CACHE_LIMIT * DetailType.entries.size) {
                                     freshDetails.remove(freshDetails.keys.first())
@@ -1059,6 +1214,9 @@ class LibraryBrowseViewModel internal constructor(
                             }
                         }
                     } finally {
+                        if (starOverlay != null && starRefreshHandle != null) {
+                            starOverlay.endRefresh(key, starRefreshHandle)
+                        }
                         cache.clearLoading(key, generation)
                     }
                 }
@@ -1073,6 +1231,38 @@ class LibraryBrowseViewModel internal constructor(
             next
         }
         job.start()
+    }
+
+    private fun <D> reconcileDetailStar(
+        key: DetailRouteKey,
+        detail: D,
+        starOverlay: DetailRouteStarOverlay?,
+        refreshHandle: DetailRouteStarOverlay.RefreshHandle?,
+        extractStarred: ((D) -> Boolean)?,
+        withStarred: ((D, Boolean) -> D)?,
+        isAuthoritativeServerRefresh: Boolean,
+    ): D {
+        if (starOverlay == null || refreshHandle == null || extractStarred == null || withStarred == null) {
+            return detail
+        }
+        val incomingStarred = extractStarred(detail)
+        val effectiveStarred = starOverlay.resolveForRefresh(
+            key = key,
+            incomingStarred = incomingStarred,
+            handle = refreshHandle,
+            isAuthoritativeServerRefresh = isAuthoritativeServerRefresh,
+        )
+        return if (effectiveStarred == incomingStarred) detail else withStarred(detail, effectiveStarred)
+    }
+
+    internal suspend fun awaitPendingDetailRefreshes() {
+        while (true) {
+            val activeJobs = synchronized(detailRefreshJobsLock) {
+                detailRefreshLanes.values.mapNotNull { it.latest?.job }.filterNot { it.isCompleted }
+            }
+            if (activeJobs.isEmpty()) return
+            activeJobs.forEach { it.join() }
+        }
     }
 
     private fun detailClockMs(): Long = System.nanoTime() / 1_000_000L
