@@ -142,7 +142,7 @@ fun CustomFontSettingsSection(
                     Text(
                         text = activeFontLabel,
                         style = AmTheme.typography.subhead,
-                        color = if (previewFamily != null) colors.brandPrimary else colors.labelSecondary,
+                        color = if (previewFamily != null) colors.brandText else colors.labelSecondary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier
@@ -255,7 +255,7 @@ fun CustomFontSettingsSection(
                         Text(
                             text = status.text,
                             style = AmTheme.typography.caption1,
-                            color = if (status.isError) colors.destructive else colors.brandPrimary,
+                            color = if (status.isError) colors.destructive else colors.brandText,
                             modifier = Modifier
                                 .testTag("settings_custom_font_feedback")
                                 .semantics { liveRegion = LiveRegionMode.Polite },

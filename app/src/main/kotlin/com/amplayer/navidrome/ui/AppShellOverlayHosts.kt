@@ -26,6 +26,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -60,6 +61,9 @@ import com.amplayer.navidrome.core.designsystem.cover.SubsonicCoverRequest
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.jelly.JellyZoomPhase
 import com.amplayer.navidrome.core.liquidglass.optics.LiquidBackdrop
+import com.amplayer.navidrome.core.liquidglass.optics.LocalLiquidBackdrop
+import com.amplayer.navidrome.core.liquidglass.optics.liquidGlassSource
+import com.amplayer.navidrome.core.liquidglass.optics.rememberLiquidBackdrop
 import com.amplayer.navidrome.core.liquidglass.tokens.LiquidGlassTier
 import com.amplayer.navidrome.core.lyrics.ui.PositionProvider
 import com.amplayer.navidrome.core.miniplayer.MiniPlayerBar
@@ -70,6 +74,7 @@ import com.amplayer.navidrome.debug.DebugEventRecorder
 import com.amplayer.navidrome.shortcuts.AmAppShortcuts
 import com.amplayer.navidrome.ui.downloads.DownloadsScreen
 import com.amplayer.navidrome.ui.downloads.DownloadsViewModel
+import com.amplayer.navidrome.ui.local.ConfirmedLocalFolderRemoval
 import com.amplayer.navidrome.ui.lyrics.LyricsViewModel
 import com.amplayer.navidrome.ui.navigation.AlbumZoomController
 import com.amplayer.navidrome.ui.navigation.AppShellModalOverlay
@@ -459,113 +464,138 @@ internal fun AppShellModalOverlayHost(
         }
     }
 
-    if (navState.renderedModalOverlay == AppShellModalOverlay.NONE) {
-        ServerRemovalOverlayHost(serverSessionViewModel, navState)
-        return
-    }
+    var lastConfirmedFolderRemoval by remember { mutableStateOf<ConfirmedLocalFolderRemoval?>(null) }
+    var nextFolderRemovalId by remember { mutableLongStateOf(0L) }
+    val modalBackdrop = rememberLiquidBackdrop()
+    val hasRenderedModal = navState.renderedModalOverlay != AppShellModalOverlay.NONE
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .graphicsLayer {
-                alpha = (modalProgress.value.coerceIn(0f, 1f) * 0.24f)
+    ServerRemovalOverlayHost(
+        serverSessionViewModel = serverSessionViewModel,
+        navState = navState,
+        backdrop = if (hasRenderedModal) modalBackdrop else LocalLiquidBackdrop.current,
+        onFolderRemovalConfirmed = { folderUri ->
+            nextFolderRemovalId += 1L
+            lastConfirmedFolderRemoval = ConfirmedLocalFolderRemoval(
+                uri = folderUri,
+                requestId = nextFolderRemovalId,
+            )
+        },
+    ) { confirmationVisible ->
+        if (!hasRenderedModal) return@ServerRemovalOverlayHost
+
+        val activeModalToRender = if (navState.modalOverlay != AppShellModalOverlay.NONE) {
+            navState.modalOverlay
+        } else {
+            navState.renderedModalOverlay
+        }
+        val modalDismissPointerGuard = if (navState.modalOverlay == AppShellModalOverlay.NONE) {
+            Modifier.pointerInput(Unit) {
+                awaitPointerEventScope {
+                    while (true) {
+                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                        event.changes.forEach { it.consume() }
+                    }
+                }
             }
-            .background(Color.Black),
-    )
+        } else {
+            Modifier
+        }
 
-    val activeModalToRender = if (navState.modalOverlay != AppShellModalOverlay.NONE) {
-        navState.modalOverlay
-    } else {
-        navState.renderedModalOverlay
-    }
-    val modalDismissPointerGuard = if (navState.modalOverlay == AppShellModalOverlay.NONE) {
-        Modifier.pointerInput(Unit) {
-            awaitPointerEventScope {
-                while (true) {
-                    val event = awaitPointerEvent(PointerEventPass.Initial)
-                    event.changes.forEach { it.consume() }
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .liquidGlassSource(modalBackdrop, enabled = confirmationVisible),
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        alpha = (modalProgress.value.coerceIn(0f, 1f) * 0.24f)
+                    }
+                    .background(Color.Black),
+            )
+
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        val p = modalProgress.value.coerceIn(0f, 1f)
+                        translationY = lerp(size.height * 0.08f, 0f, p)
+                        alpha = (p * 1.6f).coerceIn(0f, 1f)
+                    }
+                    .then(modalDismissPointerGuard),
+            ) {
+                IosParallaxNavHost(
+                    targetState = activeModalToRender,
+                    isRootSwitch = false,
+                    isForward = navState.modalNavForward,
+                    contentKey = { it.name },
+                ) { modalScreen ->
+                    when (modalScreen) {
+                        AppShellModalOverlay.SETTINGS -> {
+                            SettingsModalHost(
+                                serverSessionViewModel = serverSessionViewModel,
+                                libraryBrowseViewModel = libraryBrowseViewModel,
+                                uiSettingsViewModel = uiSettingsViewModel,
+                                lyricsViewModel = lyricsViewModel,
+                                downloadsViewModel = downloadsViewModel,
+                                navState = navState,
+                                listState = settingsListState,
+                                confirmedLocalFolderRemoval = lastConfirmedFolderRemoval,
+                            )
+                        }
+
+                        AppShellModalOverlay.DOWNLOADS -> {
+                            DownloadsModalHost(
+                                serverSessionViewModel = serverSessionViewModel,
+                                uiSettingsViewModel = uiSettingsViewModel,
+                                downloadsViewModel = downloadsViewModel,
+                                navState = navState,
+                                listState = downloadsListState,
+                            )
+                        }
+
+                        AppShellModalOverlay.SERVERS -> {
+                            ServersModalHost(
+                                serverSessionViewModel = serverSessionViewModel,
+                                libraryBrowseViewModel = libraryBrowseViewModel,
+                                navState = navState,
+                                listState = serverListState,
+                            )
+                        }
+
+                        AppShellModalOverlay.LICENSES -> {
+                            OpenSourceLicensesScreen(
+                                onBack = {
+                                    val backTarget = if (isSignedIn) {
+                                        AppShellModalOverlay.SETTINGS
+                                    } else {
+                                        AppShellModalOverlay.NONE
+                                    }
+                                    navState.openModal(backTarget, forward = false)
+                                },
+                                listState = licensesListState,
+                            )
+                        }
+
+                        AppShellModalOverlay.NONE -> Unit
+                    }
                 }
             }
         }
-    } else {
-        Modifier
     }
-
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .graphicsLayer {
-                val p = modalProgress.value.coerceIn(0f, 1f)
-                translationY = lerp(size.height * 0.08f, 0f, p)
-                alpha = (p * 1.6f).coerceIn(0f, 1f)
-            }
-            .then(modalDismissPointerGuard),
-    ) {
-        IosParallaxNavHost(
-            targetState = activeModalToRender,
-            isRootSwitch = false,
-            isForward = navState.modalNavForward,
-            contentKey = { it.name },
-        ) { modalScreen ->
-            when (modalScreen) {
-                AppShellModalOverlay.SETTINGS -> {
-                    SettingsModalHost(
-                        serverSessionViewModel = serverSessionViewModel,
-                        libraryBrowseViewModel = libraryBrowseViewModel,
-                        uiSettingsViewModel = uiSettingsViewModel,
-                        lyricsViewModel = lyricsViewModel,
-                        downloadsViewModel = downloadsViewModel,
-                        navState = navState,
-                        listState = settingsListState,
-                    )
-                }
-
-                AppShellModalOverlay.DOWNLOADS -> {
-                    DownloadsModalHost(
-                        serverSessionViewModel = serverSessionViewModel,
-                        uiSettingsViewModel = uiSettingsViewModel,
-                        downloadsViewModel = downloadsViewModel,
-                        navState = navState,
-                        listState = downloadsListState,
-                    )
-                }
-
-                AppShellModalOverlay.SERVERS -> {
-                    ServersModalHost(
-                        serverSessionViewModel = serverSessionViewModel,
-                        libraryBrowseViewModel = libraryBrowseViewModel,
-                        navState = navState,
-                        listState = serverListState,
-                    )
-                }
-
-                AppShellModalOverlay.LICENSES -> {
-                    OpenSourceLicensesScreen(
-                        onBack = {
-                            val backTarget = if (isSignedIn) {
-                                AppShellModalOverlay.SETTINGS
-                            } else {
-                                AppShellModalOverlay.NONE
-                            }
-                            navState.openModal(backTarget, forward = false)
-                        },
-                        listState = licensesListState,
-                    )
-                }
-
-                AppShellModalOverlay.NONE -> Unit
-            }
-        }
-    }
-    ServerRemovalOverlayHost(serverSessionViewModel, navState)
 }
 
 @Composable
 private fun ServerRemovalOverlayHost(
     serverSessionViewModel: ServerSessionViewModel,
     navState: AppShellNavigationState,
+    backdrop: LiquidBackdrop?,
+    onFolderRemovalConfirmed: (String) -> Unit,
+    content: @Composable (confirmationVisible: Boolean) -> Unit,
 ) {
     val pending by serverSessionViewModel.pendingRemoval.collectAsStateWithLifecycle()
+    val formState by serverSessionViewModel.formState.collectAsStateWithLifecycle()
     val confirmation = pending?.let { request ->
         if (request.folderUri == null) {
             ServerConfirmation.deleteLibrary(request.name)
@@ -582,13 +612,20 @@ private fun ServerRemovalOverlayHost(
         onDismiss = serverSessionViewModel::dismissPendingRemoval,
         onConfirm = {
             pending?.let { request ->
+                val confirmedFolderUri = request.folderUri
                 serverSessionViewModel.confirmPendingRemoval(request)
-                if (request.folderUri == null && navState.modalOverlay == AppShellModalOverlay.SETTINGS) {
+                if (confirmedFolderUri != null) {
+                    onFolderRemovalConfirmed(confirmedFolderUri)
+                } else if (navState.modalOverlay == AppShellModalOverlay.SETTINGS) {
                     navState.closeModal()
                 }
             }
         },
-    ) {}
+        modifier = Modifier.fillMaxSize(),
+        backdrop = backdrop,
+        isSubmitting = formState.isSubmitting,
+        content = content,
+    )
 }
 
 @Composable
@@ -600,6 +637,7 @@ private fun SettingsModalHost(
     downloadsViewModel: DownloadsViewModel,
     navState: AppShellNavigationState,
     listState: LazyListState,
+    confirmedLocalFolderRemoval: ConfirmedLocalFolderRemoval?,
 ) {
     val activeServer by serverSessionViewModel.activeServer.collectAsStateWithLifecycle()
     val servers by serverSessionViewModel.servers.collectAsStateWithLifecycle()
@@ -659,6 +697,7 @@ private fun SettingsModalHost(
         onOpenLicenses = { navState.openModal(AppShellModalOverlay.LICENSES, forward = true) },
         onSignOut = serverSessionViewModel::signOutActiveServer,
         listState = listState,
+        confirmedLocalFolderRemoval = confirmedLocalFolderRemoval,
     )
 }
 

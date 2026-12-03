@@ -47,7 +47,7 @@ fun CustomAvatarSettingsSection(viewModel: UiSettingsViewModel, modifier: Modifi
             Column(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
                 SettingsNavigationRow(
                     title = if (operation.busy == AvatarOperation.IMPORT) "正在导入头像…" else "从图库选择头像",
-                    titleColor = colors.brandPrimary,
+                    titleColor = colors.brandText,
                     testTag = "settings_custom_avatar_import",
                     enabled = enabled,
                 ) {
@@ -81,7 +81,7 @@ fun CustomAvatarSettingsSection(viewModel: UiSettingsViewModel, modifier: Modifi
                     Text(
                         text = message,
                         style = AmTheme.typography.caption1,
-                        color = if (pickerError != null || operation.isError) colors.destructive else colors.brandPrimary,
+                        color = if (pickerError != null || operation.isError) colors.destructive else colors.brandText,
                         modifier = Modifier.padding(bottom = 8.dp).semantics { liveRegion = LiveRegionMode.Polite },
                     )
                 }

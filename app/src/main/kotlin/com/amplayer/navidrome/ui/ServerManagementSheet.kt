@@ -44,6 +44,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -78,6 +79,7 @@ import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.subsonic.ServerDraft
 import com.amplayer.navidrome.local.LocalFolderLibraryManager
 import com.kyant.capsule.ContinuousRoundedRectangle
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.collections.immutable.ImmutableList
 
 @Immutable
@@ -144,7 +146,7 @@ fun ServerManagementScreen(
             }
         }
     }
-    BackHandler(onBack = goBack)
+    BackHandler(enabled = deleting == null && resetting == null, onBack = goBack)
 
     val context = LocalContext.current
     var pickerTarget by rememberSaveable { mutableStateOf<String?>(null) }
@@ -191,6 +193,7 @@ fun ServerManagementScreen(
     }
 
     val colors = LocalAmM0Colors.current
+    val brandText = serverBrandTextColor()
     val backdrop = rememberLiquidBackdrop()
     ServerConfirmationHost(
         modifier = modifier.fillMaxSize(),
@@ -205,15 +208,19 @@ fun ServerManagementScreen(
             else -> null
         },
         backdrop = backdrop,
+        isSubmitting = formState.isSubmitting,
         onDismiss = { deleteId = null; resetId = null },
         onConfirm = {
+            if (formState.isSubmitting) return@ServerConfirmationHost
+            val targetDeleting = deleting
+            val targetResetting = resetting
             deleteId = null
             resetId = null
-            if (deleting != null) {
-                if (editId == deleting.id.value) editId = null
-                onDeleteServer(deleting.id)
-            } else if (resetting != null) {
-                pickFolder(resetting.id)
+            if (targetDeleting != null) {
+                if (editId == targetDeleting.id.value) editId = null
+                onDeleteServer(targetDeleting.id)
+            } else if (targetResetting != null) {
+                pickFolder(targetResetting.id)
             }
         },
     ) { confirmationVisible ->
@@ -296,7 +303,12 @@ fun ServerManagementScreen(
                                 onClick = { pickFolder() },
                                 enabled = !formState.isSubmitting,
                                 modifier = Modifier.testTag("add_local_folder_button"),
-                            ) { Text(stringResource(R.string.server_settings_local_new)) }
+                            ) {
+                                Text(
+                                    stringResource(R.string.server_settings_local_new),
+                                    color = if (!formState.isSubmitting) brandText else colors.labelTertiary,
+                                )
+                            }
                         }
                     }
                     formState.errorMessage?.let { message ->
@@ -321,6 +333,7 @@ private fun ServerLibraryCard(
     localActions: (@Composable () -> Unit)?,
 ) {
     val colors = LocalAmM0Colors.current
+    val brandText = serverBrandTextColor()
     Column(
         modifier = Modifier.fillMaxWidth().clip(ServerCardShape).background(colors.surfaceCard)
             .border(if (active) 1.dp else 0.5.dp, if (active) colors.brandPrimary else colors.cardBorder, ServerCardShape)
@@ -350,7 +363,7 @@ private fun ServerLibraryCard(
                     }
                     if (active) {
                         Text(stringResource(R.string.server_settings_active), style = MaterialTheme.typography.labelSmall,
-                            color = colors.brandPrimary)
+                            color = brandText)
                     }
                 }
                 Text(
@@ -371,7 +384,7 @@ private fun ServerLibraryCard(
                     if (server.hasPinnedCertificate) add("TOFU TLS")
                 }.joinToString(" · ")
                 if (capabilitySummary.isNotEmpty()) {
-                    Text(capabilitySummary, style = MaterialTheme.typography.labelMedium, color = colors.brandPrimary)
+                    Text(capabilitySummary, style = MaterialTheme.typography.labelMedium, color = brandText)
                 }
             }
             DeleteLibraryButton("server_delete_${server.id.value}", enabled, onDelete)
@@ -383,19 +396,66 @@ private fun ServerLibraryCard(
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun LocalLibraryActions(enabled: Boolean, onAppend: () -> Unit, onReset: () -> Unit, onRescan: () -> Unit) {
+    val colors = LocalAmM0Colors.current
+    val brandText = serverBrandTextColor()
+    val actionTextColor = if (enabled) brandText else colors.labelTertiary
+    val destructiveTextColor = if (enabled) serverDestructiveColor() else colors.labelTertiary
     FlowRow(Modifier.padding(horizontal = 8.dp)) {
-        TextButton(onClick = onAppend, enabled = enabled) { Text(stringResource(R.string.server_settings_local_append)) }
-        TextButton(onClick = onRescan, enabled = enabled) { Text(stringResource(R.string.server_settings_local_rescan)) }
+        TextButton(onClick = onAppend, enabled = enabled) {
+            Text(stringResource(R.string.server_settings_local_append), color = actionTextColor)
+        }
+        TextButton(onClick = onRescan, enabled = enabled) {
+            Text(stringResource(R.string.server_settings_local_rescan), color = actionTextColor)
+        }
         TextButton(onClick = onReset, enabled = enabled) {
-            Text(stringResource(R.string.server_settings_local_reset), color = AmTheme.colors.destructive)
+            Text(stringResource(R.string.server_settings_local_reset), color = destructiveTextColor)
         }
     }
 }
 
 @Composable
 private fun DeleteLibraryButton(tag: String, enabled: Boolean, onDelete: () -> Unit) {
+    val color = if (enabled) serverDestructiveColor() else LocalAmM0Colors.current.labelTertiary
     TextButton(onClick = onDelete, enabled = enabled, modifier = Modifier.testTag(tag)) {
-        Text(stringResource(R.string.server_settings_delete), color = AmTheme.colors.destructive)
+        Text(stringResource(R.string.server_settings_delete), color = color)
+    }
+}
+
+@Composable
+private fun serverBrandTextColor(): Color {
+    val m0 = LocalAmM0Colors.current
+    val am = AmTheme.colors
+    return if (m0.isDark == am.isDark) am.brandText else m0.brandPrimary
+}
+
+@Composable
+private fun serverDestructiveColor(): Color {
+    val m0 = LocalAmM0Colors.current
+    val am = AmTheme.colors
+    return if (m0.isDark == am.isDark) am.destructive else if (m0.isDark) Color(0xFFFF453A) else Color(0xFFD70015)
+}
+
+/**
+ * Thread-safe single-execution guard for dangerous confirmation overlays.
+ *
+ * Ensures at most one terminal action (confirm or cancel/dismiss) can execute per presentation
+ * even under rapid double-taps, while rejecting confirm attempts during [isSubmitting] without
+ * consuming the guard.
+ */
+internal class ConfirmationActionGuard {
+    private val committed = AtomicBoolean(false)
+
+    val isCommitted: Boolean
+        get() = committed.get()
+
+    fun tryConfirm(isVisible: Boolean, isSubmitting: Boolean): Boolean {
+        if (!isVisible || isSubmitting) return false
+        return committed.compareAndSet(false, true)
+    }
+
+    fun tryDismiss(isVisible: Boolean): Boolean {
+        if (!isVisible) return false
+        return committed.compareAndSet(false, true)
     }
 }
 
@@ -405,12 +465,32 @@ internal data class ServerConfirmation(
     val bodyRes: Int,
     val name: String,
     val actionRes: Int = R.string.server_settings_confirm_delete,
+    val titleText: String? = null,
+    val bodyText: String? = null,
+    val actionText: String? = null,
+    val cancelText: String? = null,
 ) {
     companion object {
         fun deleteLibrary(name: String) = ServerConfirmation(
             R.string.server_settings_delete_server_title,
             R.string.server_settings_delete_server_body,
             name,
+        )
+
+        fun text(
+            title: String,
+            body: String,
+            actionLabel: String,
+            cancelLabel: String? = null,
+        ) = ServerConfirmation(
+            titleRes = 0,
+            bodyRes = 0,
+            name = "",
+            actionRes = 0,
+            titleText = title,
+            bodyText = body,
+            actionText = actionLabel,
+            cancelText = cancelLabel,
         )
     }
 }
@@ -422,6 +502,7 @@ internal fun ServerConfirmationHost(
     onConfirm: () -> Unit,
     modifier: Modifier = Modifier,
     backdrop: LiquidBackdrop? = LocalLiquidBackdrop.current,
+    isSubmitting: Boolean = false,
     content: @Composable (confirmationVisible: Boolean) -> Unit,
 ) {
     var rendered by remember { mutableStateOf<ServerConfirmation?>(null) }
@@ -436,6 +517,7 @@ internal fun ServerConfirmationHost(
             ServerDestructiveMenu(
                 confirmation = menu,
                 visible = confirmation != null,
+                isSubmitting = isSubmitting,
                 onDismiss = onDismiss,
                 onConfirm = onConfirm,
                 onCollapseFinished = { if (confirmation == null) rendered = null },
@@ -452,24 +534,51 @@ private const val CancelDeleteTarget = "server_delete_cancel"
 private fun ServerDestructiveMenu(
     confirmation: ServerConfirmation,
     visible: Boolean,
+    isSubmitting: Boolean,
     onDismiss: () -> Unit,
     onConfirm: () -> Unit,
     onCollapseFinished: () -> Unit,
     backdrop: LiquidBackdrop?,
 ) {
-    val title = stringResource(confirmation.titleRes)
-    val isDarkSurface = LocalAmM0Colors.current.isDark
+    val title = confirmation.titleText ?: stringResource(confirmation.titleRes)
+    val body = confirmation.bodyText ?: stringResource(confirmation.bodyRes, confirmation.name)
+    val cancelLabel = confirmation.cancelText ?: stringResource(R.string.server_settings_cancel)
+    val actionLabel = confirmation.actionText ?: stringResource(confirmation.actionRes)
+    val amColors = AmTheme.colors
+    val isDarkSurface = amColors.isDark || LocalAmM0Colors.current.isDark
     val palette = LocalLiquidGlassPalette.current
     val tokens = remember(isDarkSurface, palette) {
         resolveAmContextMenuSurfaceTokens(isDarkSurface = isDarkSurface, glassPalette = palette)
     }
+    val destructiveColor = if (amColors.isDark == isDarkSurface) {
+        amColors.destructive
+    } else if (isDarkSurface) {
+        Color(0xFFFF453A)
+    } else {
+        Color(0xFFD70015)
+    }
+    val bodyColor = if (isDarkSurface) tokens.labelSecondary else amColors.labelSecondary
+    val actionGuard = remember(confirmation, visible) { ConfirmationActionGuard() }
     var actionCommitted by remember(confirmation, visible) { mutableStateOf(false) }
+    val currentVisible by rememberUpdatedState(visible)
+    val currentIsSubmitting by rememberUpdatedState(isSubmitting)
+    val currentOnConfirm by rememberUpdatedState(onConfirm)
+    val currentOnDismiss by rememberUpdatedState(onDismiss)
+    val confirmEnabled = visible && !isSubmitting && !actionCommitted
+    val cancelEnabled = visible && !actionCommitted
     val commit: (String) -> Unit = { target ->
-        if (visible && !actionCommitted) {
-            actionCommitted = true
-            when (target) {
-                ConfirmDeleteTarget -> onConfirm()
-                CancelDeleteTarget -> onDismiss()
+        when (target) {
+            ConfirmDeleteTarget -> {
+                if (actionGuard.tryConfirm(isVisible = currentVisible, isSubmitting = currentIsSubmitting)) {
+                    actionCommitted = true
+                    currentOnConfirm()
+                }
+            }
+            CancelDeleteTarget -> {
+                if (actionGuard.tryDismiss(isVisible = currentVisible)) {
+                    actionCommitted = true
+                    currentOnDismiss()
+                }
             }
         }
     }
@@ -498,24 +607,24 @@ private fun ServerDestructiveMenu(
                 modifier = Modifier.padding(horizontal = 18.dp, vertical = 8.dp).semantics { heading() },
             )
             Text(
-                stringResource(confirmation.bodyRes, confirmation.name),
+                body,
                 style = AmTheme.typography.subhead,
-                color = tokens.labelSecondary,
+                color = bodyColor,
                 modifier = Modifier.padding(start = 18.dp, end = 18.dp, bottom = 12.dp).testTag("server_delete_warning"),
             )
             HorizontalDivider(Modifier.padding(horizontal = 18.dp), thickness = 0.5.dp, color = tokens.dividerColor)
             ServerDeleteMenuItem(
                 target = CancelDeleteTarget,
-                label = stringResource(R.string.server_settings_cancel),
-                color = tokens.labelPrimary,
-                enabled = visible,
+                label = cancelLabel,
+                color = if (cancelEnabled) tokens.labelPrimary else tokens.labelPrimary.copy(alpha = 0.42f),
+                enabled = cancelEnabled,
                 onClick = commit,
             )
             ServerDeleteMenuItem(
                 target = ConfirmDeleteTarget,
-                label = stringResource(confirmation.actionRes),
-                color = tokens.destructive,
-                enabled = visible,
+                label = actionLabel,
+                color = if (confirmEnabled) destructiveColor else destructiveColor.copy(alpha = 0.42f),
+                enabled = confirmEnabled,
                 onClick = commit,
             )
         }
@@ -550,13 +659,18 @@ internal fun ServerPageTopBar(
     backEnabled: Boolean = true,
 ) {
     val colors = LocalAmM0Colors.current
+    val brandText = serverBrandTextColor()
     Box(Modifier.fillMaxWidth().height(48.dp).background(colors.surfaceCard).padding(horizontal = 16.dp)) {
         Box(
             modifier = Modifier.align(Alignment.CenterStart).height(48.dp).testTag(backTag)
                 .clickable(enabled = backEnabled, role = Role.Button, onClick = onBack).padding(horizontal = 4.dp),
             contentAlignment = Alignment.Center,
         ) {
-            Text(stringResource(R.string.server_settings_back), style = MaterialTheme.typography.titleMedium, color = colors.brandPrimary)
+            Text(
+                stringResource(R.string.server_settings_back),
+                style = MaterialTheme.typography.titleMedium,
+                color = if (backEnabled) brandText else colors.labelTertiary,
+            )
         }
         Text(title, style = MaterialTheme.typography.titleMedium, color = colors.labelPrimary, maxLines = 1,
             overflow = TextOverflow.Ellipsis, modifier = Modifier.align(Alignment.Center).padding(horizontal = 76.dp))

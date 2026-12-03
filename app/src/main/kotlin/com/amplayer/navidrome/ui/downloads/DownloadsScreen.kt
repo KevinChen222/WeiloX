@@ -28,6 +28,11 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -44,9 +49,13 @@ import com.amplayer.navidrome.core.designsystem.components.AmHairlineDivider
 import com.amplayer.navidrome.core.designsystem.theme.AmShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.designsystem.theme.tabularNumbers
+import com.amplayer.navidrome.core.liquidglass.optics.liquidGlassSource
+import com.amplayer.navidrome.core.liquidglass.optics.rememberLiquidBackdrop
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.playback.OfflineDownloadQuality
 import com.amplayer.navidrome.core.playback.PlaybackSettings
+import com.amplayer.navidrome.ui.ServerConfirmation
+import com.amplayer.navidrome.ui.ServerConfirmationHost
 import com.kyant.capsule.ContinuousRoundedRectangle
 import java.util.Locale
 import kotlinx.collections.immutable.ImmutableList
@@ -75,147 +84,119 @@ fun DownloadsScreen(
     onDeleteAllDownloads: (ServerId) -> Unit,
     listState: LazyListState = rememberLazyListState(),
     modifier: Modifier = Modifier,
+    isClearingAllDownloads: Boolean = false,
 ) {
-    BackHandler(onBack = onBack)
-
     val colors = AmTheme.colors
     val cardShape = ContinuousRoundedRectangle(16.dp)
-
-    Column(
-        modifier = modifier
-            .fillMaxSize()
-            .testTag("downloads_screen")
-            .background(colors.bgGroupedPrimary)
-            .statusBarsPadding()
-            .navigationBarsPadding(),
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(48.dp)
-                .background(colors.surfaceCard)
-                .padding(horizontal = 16.dp),
-        ) {
-            Text(
-                text = "‹ 返回",
-                style = AmTheme.typography.headline,
-                color = colors.brandPrimary,
-                modifier = Modifier
-                    .align(Alignment.CenterStart)
-                    .testTag("downloads_back")
-                    .clip(AmShapes.SearchField)
-                    .clickable(onClick = onBack)
-                    .padding(horizontal = 10.dp, vertical = 6.dp),
-            )
-            Text(
-                text = "离线下载与缓存",
-                style = AmTheme.typography.navInlineTitle,
-                color = colors.labelPrimary,
-                modifier = Modifier.align(Alignment.Center),
-            )
+    val backdrop = rememberLiquidBackdrop()
+    var pendingClearAllServerId by rememberSaveable { mutableStateOf<String?>(null) }
+    val pendingClearTarget = activeServerId?.takeIf {
+        pendingClearAllServerId == it.value && downloads.isNotEmpty()
+    }
+    LaunchedEffect(downloads.isEmpty(), activeServerId) {
+        if (downloads.isEmpty() || activeServerId?.value != pendingClearAllServerId) {
+            pendingClearAllServerId = null
         }
-        AmHairlineDivider()
+    }
 
-        LazyColumn(
-            state = listState,
+    BackHandler(enabled = pendingClearTarget == null, onBack = onBack)
+
+    ServerConfirmationHost(
+        modifier = modifier.fillMaxSize(),
+        confirmation = pendingClearTarget?.let {
+            ServerConfirmation.text(
+                title = "清空全部离线下载？",
+                body = "将从此设备删除全部 ${downloads.size} 首永久离线文件，此操作不可恢复。仅删除本机离线文件，不会影响服务器上的原始文件。",
+                actionLabel = "确认清空",
+                cancelLabel = "取消",
+            )
+        },
+        backdrop = backdrop,
+        isSubmitting = isClearingAllDownloads,
+        onDismiss = { pendingClearAllServerId = null },
+        onConfirm = {
+            val target = pendingClearTarget
+            if (target == null || isClearingAllDownloads) return@ServerConfirmationHost
+            pendingClearAllServerId = null
+            onDeleteAllDownloads(target)
+        },
+    ) { confirmationVisible ->
+        Column(
             modifier = Modifier
-                .fillMaxWidth()
-                .weight(1f)
-                .testTag("downloads_list"),
-            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 18.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
+                .fillMaxSize()
+                .liquidGlassSource(backdrop, enabled = confirmationVisible)
+                .testTag("downloads_screen")
+                .background(colors.bgGroupedPrimary)
+                .statusBarsPadding()
+                .navigationBarsPadding(),
         ) {
-            // Pure Offline Mode Card
-            item(key = "offline_mode_card") {
-                AmCard(shape = cardShape, modifier = Modifier.fillMaxWidth()) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("downloads_offline_mode_switch")
-                            .toggleable(
-                                value = playbackSettings.offlineMode,
-                                role = Role.Switch,
-                                onValueChange = onSetOfflineMode,
-                            )
-                            .heightIn(min = 48.dp)
-                            .padding(16.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-                            Text(
-                                text = "纯离线模式",
-                                style = AmTheme.typography.headline,
-                                color = colors.labelPrimary,
-                            )
-                            Text(
-                                text = "完全跳过网络探测，毫秒级秒开本地已下载/已缓存曲目",
-                                style = AmTheme.typography.caption1,
-                                color = colors.labelSecondary,
-                            )
-                        }
-                        Switch(
-                            checked = playbackSettings.offlineMode,
-                            onCheckedChange = null,
-                            colors = SwitchDefaults.colors(
-                                checkedThumbColor = Color.White,
-                                checkedTrackColor = colors.brandPrimary,
-                            ),
-                            modifier = Modifier.clearAndSetSemantics {},
-                        )
-                    }
-                }
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .background(colors.surfaceCard)
+                    .padding(horizontal = 16.dp),
+            ) {
+                Text(
+                    text = "‹ 返回",
+                    style = AmTheme.typography.headline,
+                    color = colors.brandText,
+                    modifier = Modifier
+                        .align(Alignment.CenterStart)
+                        .testTag("downloads_back")
+                        .clip(AmShapes.SearchField)
+                        .clickable(onClick = onBack)
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                )
+                Text(
+                    text = "离线下载与缓存",
+                    style = AmTheme.typography.navInlineTitle,
+                    color = colors.labelPrimary,
+                    modifier = Modifier.align(Alignment.Center),
+                )
             }
+            AmHairlineDivider()
 
-            // Offline Quality & Wi-Fi Only Card
-            item(key = "download_prefs_card") {
-                AmCard(shape = cardShape, modifier = Modifier.fillMaxWidth()) {
-                    Column(
-                        modifier = Modifier.padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        Text(
-                            text = "下载策略（filesDir/offline_downloads 独立隔离）",
-                            style = AmTheme.typography.headline,
-                            color = colors.labelPrimary,
-                        )
-                        Row(
-                            modifier = Modifier.horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            DownloadPill(
-                                label = "原画无损 (RAW)",
-                                selected = playbackSettings.offlineDownloadQuality == OfflineDownloadQuality.ORIGINAL_LOSSLESS,
-                                testTag = "offline_quality_raw",
-                                onClick = { onSetOfflineQuality(OfflineDownloadQuality.ORIGINAL_LOSSLESS) },
-                            )
-                            DownloadPill(
-                                label = "省流 Opus 160k",
-                                selected = playbackSettings.offlineDownloadQuality == OfflineDownloadQuality.OPUS_SPACE_SAVER,
-                                testTag = "offline_quality_opus",
-                                onClick = { onSetOfflineQuality(OfflineDownloadQuality.OPUS_SPACE_SAVER) },
-                            )
-                        }
-                        AmHairlineDivider()
+            LazyColumn(
+                state = listState,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+                    .testTag("downloads_list"),
+                contentPadding = PaddingValues(horizontal = 20.dp, vertical = 18.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
+                // Pure Offline Mode Card
+                item(key = "offline_mode_card") {
+                    AmCard(shape = cardShape, modifier = Modifier.fillMaxWidth()) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .testTag("downloads_wifi_only_switch")
+                                .testTag("downloads_offline_mode_switch")
                                 .toggleable(
-                                    value = playbackSettings.wifiOnlyDownloads,
+                                    value = playbackSettings.offlineMode,
                                     role = Role.Switch,
-                                    onValueChange = onSetWifiOnlyDownloads,
+                                    onValueChange = onSetOfflineMode,
                                 )
-                                .heightIn(min = 48.dp),
+                                .heightIn(min = 48.dp)
+                                .padding(16.dp),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-                                Text("仅在 Wi-Fi 下下载", style = AmTheme.typography.body, color = colors.labelPrimary)
-                                Text("切换移动网络时自动暂停离线任务", style = AmTheme.typography.caption1, color = colors.labelSecondary)
+                                Text(
+                                    text = "纯离线模式",
+                                    style = AmTheme.typography.headline,
+                                    color = colors.labelPrimary,
+                                )
+                                Text(
+                                    text = "完全跳过网络探测，毫秒级秒开本地已下载/已缓存曲目",
+                                    style = AmTheme.typography.caption1,
+                                    color = colors.labelSecondary,
+                                )
                             }
                             Switch(
-                                checked = playbackSettings.wifiOnlyDownloads,
+                                checked = playbackSettings.offlineMode,
                                 onCheckedChange = null,
                                 colors = SwitchDefaults.colors(
                                     checkedThumbColor = Color.White,
@@ -226,114 +207,186 @@ fun DownloadsScreen(
                         }
                     }
                 }
-            }
 
-            // Stream Cache Quota Card
-            item(key = "stream_cache_card") {
-                AmCard(shape = cardShape, modifier = Modifier.fillMaxWidth()) {
-                    Column(
-                        modifier = Modifier.padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Text(
-                            text = "边听边存缓存（SimpleCache LRU）",
-                            style = AmTheme.typography.headline,
-                            color = colors.labelPrimary,
-                        )
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                // Offline Quality & Wi-Fi Only Card
+                item(key = "download_prefs_card") {
+                    AmCard(shape = cardShape, modifier = Modifier.fillMaxWidth()) {
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
                             Text(
-                                text = "边听缓存：${formatMegabytes(storageStats.streamCacheBytes)}",
-                                style = AmTheme.typography.caption1.tabularNumbers,
-                                color = colors.labelSecondary,
+                                text = "下载策略（filesDir/offline_downloads 独立隔离）",
+                                style = AmTheme.typography.headline,
+                                color = colors.labelPrimary,
                             )
-                            Text(
-                                text = "永久离线：${formatMegabytes(storageStats.offlineDownloadsBytes)}",
-                                style = AmTheme.typography.caption1.tabularNumbers,
-                                color = colors.brandPrimary,
-                            )
-                        }
-                        Row(
-                            modifier = Modifier.horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            CacheQuotaPresetsMb.forEach { mb ->
-                                val label = when (mb) {
-                                    0 -> "关闭"
-                                    512 -> "512MB"
-                                    else -> "${mb / 1024}GB"
-                                }
+                            Row(
+                                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
                                 DownloadPill(
-                                    label = label,
-                                    selected = playbackSettings.cacheSizeLimitMb == mb,
-                                    testTag = "cache_quota_$mb",
-                                    onClick = { onUpdateCacheQuotaMb(mb) },
+                                    label = "原画无损 (RAW)",
+                                    selected = playbackSettings.offlineDownloadQuality == OfflineDownloadQuality.ORIGINAL_LOSSLESS,
+                                    testTag = "offline_quality_raw",
+                                    onClick = { onSetOfflineQuality(OfflineDownloadQuality.ORIGINAL_LOSSLESS) },
+                                )
+                                DownloadPill(
+                                    label = "省流 Opus 160k",
+                                    selected = playbackSettings.offlineDownloadQuality == OfflineDownloadQuality.OPUS_SPACE_SAVER,
+                                    testTag = "offline_quality_opus",
+                                    onClick = { onSetOfflineQuality(OfflineDownloadQuality.OPUS_SPACE_SAVER) },
+                                )
+                            }
+                            AmHairlineDivider()
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("downloads_wifi_only_switch")
+                                    .toggleable(
+                                        value = playbackSettings.wifiOnlyDownloads,
+                                        role = Role.Switch,
+                                        onValueChange = onSetWifiOnlyDownloads,
+                                    )
+                                    .heightIn(min = 48.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                                    Text("仅在 Wi-Fi 下下载", style = AmTheme.typography.body, color = colors.labelPrimary)
+                                    Text("切换移动网络时自动暂停离线任务", style = AmTheme.typography.caption1, color = colors.labelSecondary)
+                                }
+                                Switch(
+                                    checked = playbackSettings.wifiOnlyDownloads,
+                                    onCheckedChange = null,
+                                    colors = SwitchDefaults.colors(
+                                        checkedThumbColor = Color.White,
+                                        checkedTrackColor = colors.brandPrimary,
+                                    ),
+                                    modifier = Modifier.clearAndSetSemantics {},
                                 )
                             }
                         }
-                        AmHairlineDivider()
-                        Text(
-                            text = "一键清理边听缓存（不删除永久下载曲目）",
-                            style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.SemiBold),
-                            color = colors.brandPrimary,
-                            modifier = Modifier
-                                .testTag("clear_stream_cache_button")
-                                .clickable(onClick = onClearStreamCache)
-                                .padding(vertical = 4.dp),
-                        )
                     }
                 }
-            }
 
-            // Active & Completed Downloads Header
-            item(key = "downloads_queue_header") {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = "下载队列与已离线 (${downloads.size})",
-                        style = AmTheme.typography.title3,
-                        color = colors.labelPrimary,
-                    )
-                    if (downloads.isNotEmpty() && activeServerId != null) {
-                        Text(
-                            text = "清空全部",
-                            style = AmTheme.typography.caption1.copy(fontWeight = FontWeight.SemiBold),
-                            color = colors.destructive,
-                            modifier = Modifier
-                                .clickable { onDeleteAllDownloads(activeServerId) }
-                                .padding(horizontal = 6.dp, vertical = 4.dp),
-                        )
+                // Stream Cache Quota Card
+                item(key = "stream_cache_card") {
+                    AmCard(shape = cardShape, modifier = Modifier.fillMaxWidth()) {
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Text(
+                                text = "边听边存缓存（SimpleCache LRU）",
+                                style = AmTheme.typography.headline,
+                                color = colors.labelPrimary,
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(
+                                    text = "边听缓存：${formatMegabytes(storageStats.streamCacheBytes)}",
+                                    style = AmTheme.typography.caption1.tabularNumbers,
+                                    color = colors.labelSecondary,
+                                )
+                                Text(
+                                    text = "永久离线：${formatMegabytes(storageStats.offlineDownloadsBytes)}",
+                                    style = AmTheme.typography.caption1.tabularNumbers,
+                                    color = colors.brandText,
+                                )
+                            }
+                            Row(
+                                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                CacheQuotaPresetsMb.forEach { mb ->
+                                    val label = when (mb) {
+                                        0 -> "关闭"
+                                        512 -> "512MB"
+                                        else -> "${mb / 1024}GB"
+                                    }
+                                    DownloadPill(
+                                        label = label,
+                                        selected = playbackSettings.cacheSizeLimitMb == mb,
+                                        testTag = "cache_quota_$mb",
+                                        onClick = { onUpdateCacheQuotaMb(mb) },
+                                    )
+                                }
+                            }
+                            AmHairlineDivider()
+                            Text(
+                                text = "一键清理边听缓存（不删除永久下载曲目）",
+                                style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.SemiBold),
+                                color = colors.brandText,
+                                modifier = Modifier
+                                    .testTag("clear_stream_cache_button")
+                                    .clickable(onClick = onClearStreamCache)
+                                    .padding(vertical = 4.dp),
+                            )
+                        }
                     }
                 }
-            }
 
-            if (downloads.isEmpty()) {
-                item(key = "downloads_empty") {
-                    Text(
-                        text = "暂无离线下载记录。可在任意专辑详情页点击「+」或曲目菜单将整张专辑或单曲下载至本地。",
-                        style = AmTheme.typography.subhead,
-                        color = colors.labelSecondary,
-                        modifier = Modifier.padding(vertical = 8.dp),
-                    )
+                // Active & Completed Downloads Header
+                item(key = "downloads_queue_header") {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "下载队列与已离线 (${downloads.size})",
+                            style = AmTheme.typography.title3,
+                            color = colors.labelPrimary,
+                        )
+                        if (downloads.isNotEmpty() && activeServerId != null) {
+                            Box(
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("downloads_clear_all_button")
+                                    .clip(AmShapes.Pill)
+                                    .clickable(
+                                        enabled = !isClearingAllDownloads,
+                                        role = Role.Button,
+                                        onClick = { pendingClearAllServerId = activeServerId.value },
+                                    )
+                                    .padding(horizontal = 8.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = "清空全部",
+                                    style = AmTheme.typography.caption1.copy(fontWeight = FontWeight.SemiBold),
+                                    color = if (!isClearingAllDownloads) colors.destructive else colors.labelTertiary,
+                                )
+                            }
+                        }
+                    }
                 }
-            } else {
-                items(
-                    items = downloads,
-                    key = { "${it.record.serverId.value}_${it.record.songId}" },
-                ) { item ->
-                    val record = item.record
-                    DownloadRecordRow(
-                        item = item,
-                        onPause = { onPauseDownload(record.serverId, record.songId) },
-                        onResume = { onResumeDownload(record.serverId, record.songId) },
-                        onRetry = { onRetryDownload(record.serverId, record.songId) },
-                        onDelete = { onDeleteDownload(record.serverId, record.songId) },
-                    )
+
+                if (downloads.isEmpty()) {
+                    item(key = "downloads_empty") {
+                        Text(
+                            text = "暂无离线下载记录。可在任意专辑详情页点击「+」或曲目菜单将整张专辑或单曲下载至本地。",
+                            style = AmTheme.typography.subhead,
+                            color = colors.labelSecondary,
+                            modifier = Modifier.padding(vertical = 8.dp),
+                        )
+                    }
+                } else {
+                    items(
+                        items = downloads,
+                        key = { "${it.record.serverId.value}_${it.record.songId}" },
+                    ) { item ->
+                        val record = item.record
+                        DownloadRecordRow(
+                            item = item,
+                            onPause = { onPauseDownload(record.serverId, record.songId) },
+                            onResume = { onResumeDownload(record.serverId, record.songId) },
+                            onRetry = { onRetryDownload(record.serverId, record.songId) },
+                            onDelete = { onDeleteDownload(record.serverId, record.songId) },
+                        )
+                    }
                 }
             }
         }
@@ -394,7 +447,7 @@ private fun DownloadRecordRow(
                     Text(
                         text = "$statusText · ${record.format.uppercase()} · ${formatMegabytes(record.bytesDownloaded)}",
                         style = AmTheme.typography.caption1.tabularNumbers,
-                        color = if (record.status == DownloadStatus.COMPLETED) colors.brandPrimary else colors.labelSecondary,
+                        color = if (record.status == DownloadStatus.COMPLETED) colors.brandText else colors.labelSecondary,
                     )
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -403,10 +456,10 @@ private fun DownloadRecordRow(
                             ActionLink("暂停", colors.labelPrimary, onPause)
                         }
                         DownloadStatus.PAUSED -> {
-                            ActionLink("继续", colors.brandPrimary, onResume)
+                            ActionLink("继续", colors.brandText, onResume)
                         }
                         DownloadStatus.FAILED -> {
-                            ActionLink("重试", colors.brandPrimary, onRetry)
+                            ActionLink("重试", colors.brandText, onRetry)
                         }
                         DownloadStatus.COMPLETED -> Unit
                     }

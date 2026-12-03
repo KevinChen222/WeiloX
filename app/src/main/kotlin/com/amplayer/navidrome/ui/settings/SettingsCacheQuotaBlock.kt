@@ -84,7 +84,7 @@ internal fun SettingsCacheQuotaBlock(
                         onClear()
                     }
                 },
-            ) { Text("清理", color = if (usedBytes > 0 && !checking) colors.brandPrimary else colors.labelTertiary) }
+            ) { Text("清理", color = if (usedBytes > 0 && !checking) colors.brandText else colors.labelTertiary) }
         }
         SettingsChoices(includingCurrent(presets, selectedQuotaMb), selectedQuotaMb, ::quotaLabel, onSelectQuotaMb,
             tag = { "${blockTestTag}_$it" })

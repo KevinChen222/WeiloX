@@ -20,11 +20,17 @@ class M0LaunchAndLicensesUiTest {
 
     @Test
     fun freshLaunchDisplaysMinimalNavidromeOnboarding() {
+        val expectedWelcome = composeRule.activity.getString(
+            R.string.welcome_to_app,
+            composeRule.activity.getString(R.string.app_name),
+        )
         composeRule.onNodeWithTag("onboarding_server_screen").assertIsDisplayed()
-        composeRule.onNodeWithText("欢迎使用 WeiloX").assertIsDisplayed()
+        composeRule.onNodeWithText(expectedWelcome).assertIsDisplayed()
         composeRule.onNodeWithTag("onboarding_local_folder_button").assertIsDisplayed()
         composeRule.onNodeWithTag("onboarding_backup_import").assertIsDisplayed()
         composeRule.onNodeWithTag("server_url_input").assertIsDisplayed()
+        composeRule.onNodeWithTag("server_auth_password").assertIsDisplayed()
+        composeRule.onNodeWithTag("server_auth_api_key").assertIsDisplayed()
     }
 
     @Test

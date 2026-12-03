@@ -392,7 +392,7 @@ fun PlaylistDetailScreen(
                                     Text(
                                         text = "随机播放",
                                         style = AmTheme.typography.headline,
-                                        color = colors.brandPrimary,
+                                        color = colors.brandText,
                                     )
                                 }
                             }
@@ -496,7 +496,7 @@ fun PlaylistDetailScreen(
                                         style = AmTheme.typography.body.copy(
                                             fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal,
                                         ),
-                                        color = if (isCurrent) colors.brandPrimary else colors.labelPrimary,
+                                        color = if (isCurrent) colors.brandText else colors.labelPrimary,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                     )

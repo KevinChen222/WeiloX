@@ -67,7 +67,11 @@ internal fun LocalScannerSettingsSection(
             ) {
                 if (config == null) {
                     ScannerCaption(state.readError ?: "正在读取扫描规则…")
-                    if (state.readError != null) TextButton(onClick = stateHolder::loadConfig) { Text("重试") }
+                    if (state.readError != null) {
+                        TextButton(onClick = stateHolder::loadConfig) {
+                            Text("重试", color = AmTheme.colors.brandText)
+                        }
+                    }
                 } else {
                     ScannerRuleControls(config, state, stateHolder)
                     if (state.isSaving || state.saveError != null) {
@@ -77,7 +81,9 @@ internal fun LocalScannerSettingsSection(
                         )
                     }
                     if (!state.isSaving && state.saveError != null) {
-                        TextButton(onClick = stateHolder::dismissSaveError) { Text("继续使用已保存的规则") }
+                        TextButton(onClick = stateHolder::dismissSaveError) {
+                            Text("继续使用已保存的规则", color = AmTheme.colors.brandText)
+                        }
                     }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -110,10 +116,17 @@ internal fun LocalScannerSettingsSection(
                                 TextButton(
                                     enabled = !state.isSaving,
                                     onClick = { stateHolder.reset { resetOpen = false } },
-                                ) { Text(if (state.isSaving) "保存中…" else "恢复默认") }
+                                ) {
+                                    Text(
+                                        text = if (state.isSaving) "保存中…" else "恢复默认",
+                                        color = if (!state.isSaving) AmTheme.colors.destructive else AmTheme.colors.labelTertiary,
+                                    )
+                                }
                             },
                             dismissButton = {
-                                TextButton(enabled = !state.isSaving, onClick = dismiss) { Text("取消") }
+                                TextButton(enabled = !state.isSaving, onClick = dismiss) {
+                                    Text("取消", color = actionColor(!state.isSaving))
+                                }
                             },
                         )
                     }
@@ -281,15 +294,30 @@ private fun EditRuleDialog(
             }
         },
         confirmButton = {
+            val canSave = !saving && valid && input.trim() != original
             TextButton(
-                enabled = !saving && valid && input.trim() != original,
+                enabled = canSave,
                 onClick = { onSave(input) },
-            ) { Text(if (saving) "保存中…" else if (original == null) "添加" else "保存") }
+            ) {
+                Text(
+                    text = if (saving) "保存中…" else if (original == null) "添加" else "保存",
+                    color = actionColor(canSave),
+                )
+            }
         },
         dismissButton = {
             Row {
-                if (onRemove != null) TextButton(enabled = !saving, onClick = onRemove) { Text("移除条目") }
-                TextButton(enabled = !saving, onClick = onDismiss) { Text("取消") }
+                if (onRemove != null) {
+                    TextButton(enabled = !saving, onClick = onRemove) {
+                        Text(
+                            text = "移除条目",
+                            color = if (!saving) AmTheme.colors.destructive else AmTheme.colors.labelTertiary,
+                        )
+                    }
+                }
+                TextButton(enabled = !saving, onClick = onDismiss) {
+                    Text("取消", color = actionColor(!saving))
+                }
             }
         },
     )
@@ -302,7 +330,7 @@ private fun ScannerCaption(text: String) {
 
 @Composable
 private fun actionColor(enabled: Boolean) =
-    if (enabled) AmTheme.colors.brandPrimary else AmTheme.colors.labelTertiary
+    if (enabled) AmTheme.colors.brandText else AmTheme.colors.labelTertiary
 
 private val LocalScannerRuleList.title: String
     get() = when (this) {

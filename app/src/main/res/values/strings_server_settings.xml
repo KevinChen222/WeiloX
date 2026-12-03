@@ -20,7 +20,9 @@
     <string name="server_settings_remote">Navidrome / OpenSubsonic</string>
     <string name="server_settings_name">Server name</string>
     <string name="server_settings_primary">Primary URL (supports subpaths)</string>
+    <string name="server_settings_primary_placeholder">https://nas.example.com:4533</string>
     <string name="server_settings_fallback">Backup URL %1$d</string>
+    <string name="server_settings_fallback_optional">Backup URL (optional)</string>
     <string name="server_settings_fallback_help">If the primary URL is unavailable, backup URLs are tried in this order.</string>
     <string name="server_settings_fallback_required">Enter a backup URL or delete this row.</string>
     <string name="server_settings_fallback_add">Add Backup URL</string>
@@ -64,4 +66,10 @@
     <string name="server_settings_delete_folder_title">Remove Music Folder?</string>
     <string name="server_settings_delete_folder_body">Remove “%1$s” from the library? This cannot be undone. Original music files will be kept.</string>
     <string name="server_settings_reset_body">Replace folder settings for “%1$s”? After choosing a new folder, this cannot be undone. Original music files will be kept.</string>
+    <string name="server_onboarding_subtitle">Connect a music server, choose a local folder, or restore from a backup.</string>
+    <string name="server_onboarding_saved_header">Quick sign-in to saved servers</string>
+    <string name="server_onboarding_local_folder_subtitle">Local folder · %1$s</string>
+    <string name="server_onboarding_connect_action">Connect ›</string>
+    <string name="server_onboarding_connect_submit">Connect and Open Library</string>
+    <string name="server_onboarding_licenses_footer">Open-Source Licenses &amp; Credits · GPL-3.0-or-later</string>
 </resources>

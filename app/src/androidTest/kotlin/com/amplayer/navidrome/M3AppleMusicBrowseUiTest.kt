@@ -190,6 +190,13 @@ class M3AppleMusicBrowseUiTest {
         composeRule.onNodeWithText("跟随系统").performClick()
         composeRule.onNodeWithTag("settings_center_list").performScrollToKey("settings_sign_out")
         composeRule.onNodeWithTag("settings_logout_button").performClick()
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            composeRule
+                .onAllNodesWithTag("server_delete_confirm")
+                .fetchSemanticsNodes()
+                .isNotEmpty()
+        }
+        composeRule.onNodeWithTag("server_delete_confirm").performClick()
         composeRule.waitUntil(timeoutMillis = 8_000L) {
             composeRule
                 .onAllNodesWithTag("onboarding_server_screen")

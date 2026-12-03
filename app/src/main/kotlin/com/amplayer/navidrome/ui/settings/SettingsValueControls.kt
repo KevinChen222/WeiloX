@@ -106,10 +106,10 @@ internal fun SettingsSlider(
             Text(title, modifier = Modifier.weight(1f), style = AmTheme.typography.body, color = colors.labelPrimary)
             if (default != null && shown != default) {
                 TextButton(onClick = { finish(default) }, modifier = Modifier.testTag("${tag}_reset")) {
-                    Text("重置", color = colors.brandPrimary)
+                    Text("重置", color = colors.brandText)
                 }
             }
-            Text(format(shown), modifier = Modifier.testTag("${tag}_value"), style = AmTheme.typography.subhead.tabularNumbers, color = colors.brandPrimary)
+            Text(format(shown), modifier = Modifier.testTag("${tag}_value"), style = AmTheme.typography.subhead.tabularNumbers, color = colors.brandText)
         }
         Slider(
             value = shown,

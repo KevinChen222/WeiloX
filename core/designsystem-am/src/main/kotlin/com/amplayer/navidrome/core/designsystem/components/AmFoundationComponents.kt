@@ -6,6 +6,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -14,15 +15,19 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -36,6 +41,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -135,8 +141,8 @@ fun AmTintedPillButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     leadingIcon: ImageVector? = null,
-    accentColor: Color = AmTheme.colors.brandPrimary,
-    containerColor: Color = if (accentColor == AmTheme.colors.brandPrimary) {
+    accentColor: Color = AmTheme.colors.brandText,
+    containerColor: Color = if (accentColor == AmTheme.colors.brandText || accentColor == AmTheme.colors.brandPrimary) {
         AmTheme.colors.brandContainer
     } else {
         accentColor.copy(alpha = if (AmTheme.colors.isDark) 0.16f else 0.12f)
@@ -249,7 +255,20 @@ private val SegmentedTrackShape = ContinuousRoundedRectangle(10.dp)
 private val SegmentedThumbShape = ContinuousRoundedRectangle(8.dp)
 
 /**
- * iOS-style segmented control with spring-animated sliding capsule thumb and semantic haptic ticks.
+ * Shared geometry and visual constants for [AmSegmentedControl].
+ * Keeps a compact 38dp visual track while exposing a 44dp vertical touch target per segment.
+ */
+object AmSegmentedControlDefaults {
+    val VisualTrackHeight: Dp = 38.dp
+    val MinTouchHeight: Dp = 44.dp
+    val TrackInset: Dp = 3.dp
+    val FocusOutlineWidth: Dp = 1.5.dp
+    const val DisabledAlpha: Float = 0.55f
+}
+
+/**
+ * iOS-style segmented control with spring-animated sliding capsule thumb, selection group
+ * semantics, keyboard focus ring, and semantic haptic ticks.
  */
 @Composable
 fun AmSegmentedControl(
@@ -257,21 +276,29 @@ fun AmSegmentedControl(
     selectedIndex: Int,
     onSelectIndex: (Int) -> Unit,
     modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    optionTestTag: ((Int) -> String)? = null,
+    role: Role = Role.Tab,
 ) {
     if (options.isEmpty()) return
     val safeSelected = selectedIndex.coerceIn(0, options.lastIndex)
     val haptics = rememberAmHaptics()
     val colors = AmTheme.colors
+    val trackInset = AmSegmentedControlDefaults.TrackInset
+    val visualTrackHeight = AmSegmentedControlDefaults.VisualTrackHeight
+    val innerSegmentHeight = visualTrackHeight - trackInset * 2
 
     BoxWithConstraints(
         modifier = modifier
             .fillMaxWidth()
-            .height(38.dp)
-            .clip(SegmentedTrackShape)
-            .background(colors.surfaceElevated, SegmentedTrackShape)
-            .padding(3.dp),
+            .height(AmSegmentedControlDefaults.MinTouchHeight)
+            .graphicsLayer {
+                alpha = if (enabled) 1f else AmSegmentedControlDefaults.DisabledAlpha
+            },
+        contentAlignment = Alignment.Center,
     ) {
-        val segmentWidth = maxWidth / options.size
+        val innerWidth = (maxWidth - trackInset * 2).coerceAtLeast(0.dp)
+        val segmentWidth = innerWidth / options.size
         val thumbOffset by animateDpAsState(
             targetValue = segmentWidth * safeSelected,
             animationSpec = AmMotion.LayoutDpSpring,
@@ -280,9 +307,18 @@ fun AmSegmentedControl(
 
         Box(
             modifier = Modifier
-                .offset(x = thumbOffset)
+                .fillMaxWidth()
+                .height(visualTrackHeight)
+                .clip(SegmentedTrackShape)
+                .background(colors.surfaceElevated, SegmentedTrackShape),
+        )
+
+        Box(
+            modifier = Modifier
+                .align(Alignment.CenterStart)
+                .offset(x = trackInset + thumbOffset)
                 .width(segmentWidth)
-                .fillMaxHeight()
+                .height(innerSegmentHeight)
                 .clip(SegmentedThumbShape)
                 .background(colors.surfaceCard, SegmentedThumbShape)
                 .border(0.5.dp, colors.glassBorderHighlight, SegmentedThumbShape),
@@ -290,41 +326,68 @@ fun AmSegmentedControl(
 
         Row(
             modifier = Modifier
-                .fillMaxWidth()
-                .fillMaxHeight(),
+                .fillMaxSize()
+                .padding(horizontal = trackInset)
+                .selectableGroup(),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             options.forEachIndexed { index, label ->
-                val isSelected = index == safeSelected
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxHeight()
-                        .clip(SegmentedThumbShape)
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null,
-                            role = Role.Tab,
-                            onClick = {
-                                if (index != safeSelected) {
-                                    haptics.segmentTick()
-                                    onSelectIndex(index)
-                                }
-                            },
+                key(index) {
+                    val isSelected = index == safeSelected
+                    val interactionSource = remember { MutableInteractionSource() }
+                    val isFocused by interactionSource.collectIsFocusedAsState()
+                    val tagModifier = optionTestTag?.invoke(index)?.let { Modifier.testTag(it) } ?: Modifier
+                    val focusOutlineModifier = if (isFocused && enabled) {
+                        Modifier.border(
+                            width = AmSegmentedControlDefaults.FocusOutlineWidth,
+                            color = colors.brandText,
+                            shape = SegmentedThumbShape,
                         )
-                        .padding(horizontal = 12.dp, vertical = 2.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    BasicText(
-                        text = label,
-                        style = AmTheme.typography.subhead.copy(
-                            color = if (isSelected) colors.labelPrimary else colors.labelSecondary,
-                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
-                        ),
-                        maxLines = 1,
-                        softWrap = false,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    } else {
+                        Modifier
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                            .then(tagModifier)
+                            .selectable(
+                                selected = isSelected,
+                                enabled = enabled,
+                                role = role,
+                                interactionSource = interactionSource,
+                                indication = null,
+                                onClick = {
+                                    if (index != safeSelected) {
+                                        haptics.segmentTick()
+                                        onSelectIndex(index)
+                                    }
+                                },
+                            ),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(innerSegmentHeight)
+                                .clip(SegmentedThumbShape)
+                                .then(focusOutlineModifier)
+                                .padding(horizontal = 8.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            BasicText(
+                                text = label,
+                                style = AmTheme.typography.subhead.copy(
+                                    color = if (isSelected) colors.labelPrimary else colors.labelSecondary,
+                                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                                ),
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
                 }
             }
         }

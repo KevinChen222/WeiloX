@@ -333,7 +333,7 @@ fun LibraryRootScreen(
                             Text(
                                 text = if (editMode) "完成" else "编辑",
                                 style = AmTheme.typography.headline,
-                                color = colors.brandPrimary,
+                                color = colors.brandText,
                                 modifier = Modifier
                                     .testTag("library_edit_toggle")
                                     .clip(AmShapes.SearchField)
@@ -460,7 +460,7 @@ fun LibraryRootScreen(
                             Text(
                                 text = "查看全部",
                                 style = AmTheme.typography.subhead,
-                                color = colors.brandPrimary,
+                                color = colors.brandText,
                                 modifier = Modifier.clickable {
                                     onOpenCategory(LibraryCategoryKey.ALBUMS)
                                 },
@@ -1053,7 +1053,7 @@ fun LibrarySubPageScreen(
         } else if (activeListState != null) {
             val artistNameStyle = AmTheme.typography.body.copy(color = colors.labelPrimary)
             val artistCountStyle = AmTheme.typography.caption1.tabularNumbers.copy(color = colors.labelSecondary)
-            val monogramStyle = AmTheme.typography.headline.copy(color = colors.brandPrimary)
+            val monogramStyle = AmTheme.typography.headline.copy(color = colors.brandText)
             LazyColumn(
                 state = activeListState,
                 modifier = Modifier
@@ -1269,7 +1269,7 @@ fun LibrarySubPageScreen(
                                     style = AmTheme.typography.body.copy(
                                         fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal,
                                     ),
-                                    color = if (isCurrent) colors.brandPrimary else colors.labelPrimary,
+                                    color = if (isCurrent) colors.brandText else colors.labelPrimary,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
@@ -1333,10 +1333,10 @@ fun LibrarySubPageScreen(
                                     style = AmTheme.typography.body.copy(
                                         fontWeight = if (allSelected) FontWeight.SemiBold else FontWeight.Normal,
                                     ),
-                                    color = if (allSelected) colors.brandPrimary else colors.labelPrimary,
+                                    color = if (allSelected) colors.brandText else colors.labelPrimary,
                                 )
                                 if (allSelected) {
-                                    Text(text = "✓", color = colors.brandPrimary, fontWeight = FontWeight.Bold)
+                                    Text(text = "✓", color = colors.brandText, fontWeight = FontWeight.Bold)
                                 }
                             }
                             AmHairlineDivider()
@@ -1356,10 +1356,10 @@ fun LibrarySubPageScreen(
                                     style = AmTheme.typography.body.copy(
                                         fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
                                     ),
-                                    color = if (selected) colors.brandPrimary else colors.labelPrimary,
+                                    color = if (selected) colors.brandText else colors.labelPrimary,
                                 )
                                 if (selected) {
-                                    Text(text = "✓", color = colors.brandPrimary, fontWeight = FontWeight.Bold)
+                                    Text(text = "✓", color = colors.brandText, fontWeight = FontWeight.Bold)
                                 }
                             }
                             AmHairlineDivider()
@@ -1477,8 +1477,8 @@ private fun AlphabetFastIndexBar(
     }
 
     val textSizePx = with(density) { 10.sp.toPx() }
-    val activeColorArgb = colors.brandPrimary.toArgb()
-    val normalColorArgb = colors.brandPrimary.copy(alpha = 0.80f).toArgb()
+    val activeColorArgb = colors.brandText.toArgb()
+    val normalColorArgb = colors.brandText.copy(alpha = if (colors.isDark) 0.80f else 0.85f).toArgb()
     val normalPaint = remember(textSizePx, normalColorArgb) {
         AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
             textAlign = AndroidPaint.Align.CENTER

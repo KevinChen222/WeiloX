@@ -243,13 +243,6 @@ class M5LiveLyricsUiTest {
         composeRule.onNodeWithTag("settings_logout_button").performClick()
         composeRule.waitUntil(timeoutMillis = 5_000L) {
             composeRule
-                .onAllNodesWithText("移除")
-                .fetchSemanticsNodes()
-                .isNotEmpty()
-        }
-        composeRule.onNodeWithText("移除").performClick()
-        composeRule.waitUntil(timeoutMillis = 5_000L) {
-            composeRule
                 .onAllNodesWithTag("server_delete_confirm")
                 .fetchSemanticsNodes()
                 .isNotEmpty()

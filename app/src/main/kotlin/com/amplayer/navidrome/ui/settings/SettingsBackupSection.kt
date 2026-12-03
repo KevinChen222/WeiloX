@@ -60,7 +60,7 @@ internal fun rememberSettingsBackupSection(onboarding: Boolean = false): @Compos
                     color = colors.labelSecondary,
                 )
             },
-            confirmButton = { TextButton(onClick = model::confirmRestore) { Text("恢复", color = colors.brandPrimary) } },
+            confirmButton = { TextButton(onClick = model::confirmRestore) { Text("恢复", color = colors.brandText) } },
             dismissButton = { TextButton(onClick = model::dismiss) { Text("取消", color = colors.labelSecondary) } },
         )
     }
@@ -76,7 +76,7 @@ internal fun rememberSettingsBackupSection(onboarding: Boolean = false): @Compos
                     Text(
                         "导入备份",
                         style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.SemiBold),
-                        color = colors.brandPrimary,
+                        color = colors.brandText,
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 16.dp),
                     )
                 }
@@ -95,12 +95,12 @@ internal fun rememberSettingsBackupSection(onboarding: Boolean = false): @Compos
                                 onClick = { model.chooseFile { exportPicker.launch("WeiloX_backup.json") } },
                                 modifier = Modifier.testTag("settings_backup_export"),
                                 enabled = state.canChooseFile,
-                            ) { Text("导出备份", color = colors.brandPrimary) }
+                            ) { Text("导出备份", color = colors.brandText) }
                             TextButton(
                                 onClick = launchImport,
                                 modifier = Modifier.testTag("settings_backup_import"),
                                 enabled = state.canChooseFile,
-                            ) { Text("导入备份", color = colors.brandPrimary) }
+                            ) { Text("导入备份", color = colors.brandText) }
                         }
                         Text(
                             "备份含明文凭据，请勿分享",

@@ -1,7 +1,12 @@
 package com.amplayer.navidrome.ui
 
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.SemanticsActions
@@ -10,6 +15,8 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsNotDisplayed
+import androidx.compose.ui.test.assertIsNotSelected
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -215,7 +222,11 @@ class ServerManagementUiTest {
     @Test
     fun focusingCredentialBringsItIntoShortViewportAndSaveRemainsReachable() {
         composeRule.setContent {
-            Box(Modifier.height(300.dp)) {
+            Box(
+                Modifier
+                    .height(300.dp)
+                    .consumeWindowInsets(WindowInsets.systemBars.union(WindowInsets.ime)),
+            ) {
                 AddServerScreen(
                     formState = ServerFormUiState(),
                     onBack = {},
@@ -233,5 +244,52 @@ class ServerManagementUiTest {
         }
         credential.assertIsFocused().assertIsDisplayed()
         composeRule.onNodeWithTag("server_save_button").performScrollTo().assertIsDisplayed()
+    }
+
+    @Test
+    fun switchingAuthModeUpdatesSegmentedSelectionClearsSecretAndDismissesStaleError() {
+        composeRule.setContent {
+            AddServerScreen(
+                formState = ServerFormUiState(errorMessage = "Authentication failed"),
+                onBack = {},
+                onSubmitDraft = { _, _ -> },
+                onConfirmTofuCert = {},
+                onDismissTofuCert = {},
+            )
+        }
+
+        composeRule.onNodeWithTag("server_error_message").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("server_auth_password").performScrollTo().assertIsSelected()
+        composeRule.onNodeWithTag("server_auth_api_key").performScrollTo().assertIsNotSelected()
+        composeRule.onNodeWithTag("server_secret_input").performScrollTo().performTextReplacement("stale-password")
+        composeRule.onNodeWithTag("server_error_message").assertDoesNotExist()
+
+        composeRule.onNodeWithTag("server_auth_api_key").performScrollTo().performClick()
+        composeRule.onNodeWithTag("server_auth_api_key").assertIsSelected()
+        composeRule.onNodeWithTag("server_auth_password").assertIsNotSelected()
+        composeRule.onNodeWithTag("server_secret_input").performScrollTo().assertTextContains("")
+    }
+
+    @Test
+    fun submittingStateLocksAllAddServerFormControls() {
+        composeRule.setContent {
+            AddServerScreen(
+                formState = ServerFormUiState(isSubmitting = true),
+                onBack = {},
+                onSubmitDraft = { _, _ -> },
+                onConfirmTofuCert = {},
+                onDismissTofuCert = {},
+            )
+        }
+
+        composeRule.onNodeWithTag("server_name_input").performScrollTo().assertIsNotEnabled()
+        composeRule.onNodeWithTag("server_url_input").performScrollTo().assertIsNotEnabled()
+        composeRule.onNodeWithTag("server_username_input").performScrollTo().assertIsNotEnabled()
+        composeRule.onNodeWithTag("server_auth_password").performScrollTo().assertIsNotEnabled()
+        composeRule.onNodeWithTag("server_auth_api_key").performScrollTo().assertIsNotEnabled()
+        composeRule.onNodeWithTag("server_secret_input").performScrollTo().assertIsNotEnabled()
+        composeRule.onNodeWithTag("server_allow_http_toggle").performScrollTo().assertIsNotEnabled()
+        composeRule.onNodeWithTag("server_test_button").performScrollTo().assertIsNotEnabled()
+        composeRule.onNodeWithTag("server_save_button").performScrollTo().assertIsNotEnabled()
     }
 }

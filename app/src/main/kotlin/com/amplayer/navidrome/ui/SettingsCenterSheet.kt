@@ -2,9 +2,6 @@ package com.amplayer.navidrome.ui
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.selection.toggleable
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.TextButton
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -64,6 +61,7 @@ import com.amplayer.navidrome.debug.DebugEventRecorder
 import com.amplayer.navidrome.local.LocalFolderManifestCodec
 import com.amplayer.navidrome.local.LocalFolderStats
 import com.amplayer.navidrome.ui.downloads.StorageStatsSnapshot
+import com.amplayer.navidrome.ui.local.ConfirmedLocalFolderRemoval
 import com.amplayer.navidrome.ui.local.LocalFolderManagerCard
 import com.amplayer.navidrome.ui.local.LocalScannerSettingsSection
 import android.widget.Toast
@@ -131,25 +129,15 @@ fun SettingsCenterScreen(
     modifier: Modifier = Modifier,
     onRefreshStorageStats: () -> Unit = {},
     avatarSection: @Composable () -> Unit = {},
+    confirmedLocalFolderRemoval: ConfirmedLocalFolderRemoval? = null,
+    backupSection: (@Composable () -> Unit)? = null,
 ) {
     BackHandler(onBack = onBack)
 
     val context = LocalContext.current
     val colors = AmTheme.colors
     val cardShape = AmShapes.ContextMenu
-    val backup = rememberSettingsBackupSection()
-    var confirmRemoval by rememberSaveable(activeServer?.id?.value) { mutableStateOf(false) }
-    if (confirmRemoval && activeServer != null) {
-        AlertDialog(
-            onDismissRequest = { confirmRemoval = false },
-            title = { Text("移除当前音乐来源？") },
-            text = { Text("将从此设备移除「${activeServer.name}」的连接和曲库记录。原始音乐文件会保留。") },
-            dismissButton = { TextButton(onClick = { confirmRemoval = false }) { Text("取消") } },
-            confirmButton = {
-                TextButton(onClick = { confirmRemoval = false; onSignOut() }) { Text("移除", color = colors.destructive) }
-            },
-        )
-    }
+    val backup = backupSection ?: rememberSettingsBackupSection()
 
     Column(
         modifier = modifier
@@ -218,6 +206,7 @@ fun SettingsCenterScreen(
                                 onToggleFolderEnabled = onToggleLocalFolderEnabled,
                                 onRemoveFolder = onRemoveLocalFolder,
                                 onRescan = onRescanActiveLocalFolder,
+                                confirmedRemoval = confirmedLocalFolderRemoval,
                             )
                         }
                     }
@@ -405,7 +394,7 @@ fun SettingsCenterScreen(
                             AmHairlineDivider()
                             SettingsNavigationRow(
                                 title = "管理下载的音乐",
-                                titleColor = colors.brandPrimary,
+                                titleColor = colors.brandText,
                                 testTag = "settings_open_downloads",
                                 onClick = onOpenDownloads,
                             )
@@ -483,7 +472,7 @@ fun SettingsCenterScreen(
                             .clip(cardShape)
                             .background(colors.surfaceCard, cardShape)
                             .border(0.5.dp, colors.glassBorderHighlight, cardShape)
-                            .clickable { confirmRemoval = true }
+                            .clickable(role = Role.Button, onClick = onSignOut)
                             .padding(horizontal = 16.dp, vertical = 14.dp),
                         contentAlignment = Alignment.Center,
                     ) {

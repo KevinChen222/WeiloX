@@ -20,7 +20,9 @@
     <string name="server_settings_remote">Navidrome / OpenSubsonic</string>
     <string name="server_settings_name">服务器名称</string>
     <string name="server_settings_primary">主地址（支持子路径）</string>
+    <string name="server_settings_primary_placeholder">https://nas.example.com:4533</string>
     <string name="server_settings_fallback">备用地址 %1$d</string>
+    <string name="server_settings_fallback_optional">备用地址（可选）</string>
     <string name="server_settings_fallback_help">主地址不可用时，按下列顺序尝试备用地址。</string>
     <string name="server_settings_fallback_required">请输入备用地址，或删除此行。</string>
     <string name="server_settings_fallback_add">添加备用地址</string>
@@ -64,4 +66,10 @@
     <string name="server_settings_delete_folder_title">移除音乐文件夹？</string>
     <string name="server_settings_delete_folder_body">将从曲库移除「%1$s」。此操作不可恢复，原始音乐文件会保留。</string>
     <string name="server_settings_reset_body">将替换「%1$s」中现有的文件夹配置。确认新文件夹后无法恢复，原始音乐文件会保留。</string>
+    <string name="server_onboarding_subtitle">连接音乐服务器、选择本地文件夹，或从备份恢复。</string>
+    <string name="server_onboarding_saved_header">快速登录已保存服务器</string>
+    <string name="server_onboarding_local_folder_subtitle">本地文件夹 · %1$s</string>
+    <string name="server_onboarding_connect_action">连接 ›</string>
+    <string name="server_onboarding_connect_submit">连接并进入音乐库</string>
+    <string name="server_onboarding_licenses_footer">开源许可与致谢 · GPL-3.0-or-later</string>
 </resources>

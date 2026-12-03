@@ -4,17 +4,14 @@ import android.content.Intent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -22,14 +19,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -42,22 +33,21 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.stringResource
-import com.amplayer.navidrome.R
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.amplayer.navidrome.R
 import com.amplayer.navidrome.core.designsystem.components.AmCard
-import com.amplayer.navidrome.core.designsystem.components.AmSegmentedControl
 import com.amplayer.navidrome.core.designsystem.theme.AmShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
-import com.amplayer.navidrome.core.designsystem.theme.tabularNumbers
 import com.amplayer.navidrome.core.model.AuthMode
 import com.amplayer.navidrome.core.model.ServerConfig
 import com.amplayer.navidrome.core.model.ServerId
@@ -67,12 +57,6 @@ import com.amplayer.navidrome.local.LocalFolderLibraryManager
 import com.amplayer.navidrome.ui.settings.rememberSettingsBackupSection
 import com.kyant.capsule.ContinuousRoundedRectangle
 import kotlinx.collections.immutable.ImmutableList
-import kotlinx.collections.immutable.persistentListOf
-
-private val AuthModeLabels: ImmutableList<String> = persistentListOf(
-    "MD5 密码",
-    "API Key",
-)
 
 /**
  * Pure, distraction-free Apple Music first-launch onboarding screen for connecting a Navidrome /
@@ -89,13 +73,23 @@ fun OnboardingServerScreen(
     onOpenLicenses: () -> Unit,
     onSelectLocalFolder: (String) -> Unit = {},
     modifier: Modifier = Modifier,
+    onInputChanged: () -> Unit = {},
+    backupImportContent: (@Composable () -> Unit)? = null,
 ) {
     val context = LocalContext.current
+    val focusManager = LocalFocusManager.current
     val colors = AmTheme.colors
-    val cardShape = ContinuousRoundedRectangle(20.dp)
-    val buttonShape = ContinuousRoundedRectangle(14.dp)
+    val busy = formState.isSubmitting
+    val formEnabled = ServerFormContract.isFormEnabled(formState)
+    val errorVisibility = rememberServerFormErrorVisibility(formState.errorMessage, busy)
+    val displayedError = errorVisibility.displayedError(formState.errorMessage)
+    val notifyInputEdited = {
+        errorVisibility.dismiss()
+        onInputChanged()
+    }
 
-    val importBackup = rememberSettingsBackupSection(onboarding = true)
+    val importBackup: @Composable () -> Unit = backupImportContent
+        ?: rememberSettingsBackupSection(onboarding = true)
     val localFolderLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocumentTree(),
     ) { treeUri ->
@@ -118,63 +112,11 @@ fun OnboardingServerScreen(
     var authMode by rememberSaveable { mutableStateOf(AuthMode.SUBSONIC_TOKEN_SALT) }
     var allowInsecureHttp by rememberSaveable { mutableStateOf(false) }
 
-    formState.pendingTofuCert?.let { pending ->
-        AlertDialog(
-            onDismissRequest = onDismissTofuCert,
-            containerColor = colors.surfaceCard,
-            titleContentColor = colors.labelPrimary,
-            textContentColor = colors.labelSecondary,
-            title = {
-                Text(
-                    text = "信任自签 HTTPS 证书（TOFU）",
-                    style = AmTheme.typography.headline,
-                )
-            },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(
-                        text = "服务端返回了未受系统根证书信任的 TLS 证书。确认后将按服务器维度永久钉扎此 SHA-256 指纹：",
-                        style = AmTheme.typography.subhead,
-                    )
-                    Text(
-                        text = "主题：${pending.subject}",
-                        style = AmTheme.typography.caption1,
-                        color = colors.labelPrimary,
-                    )
-                    Text(
-                        text = "签发者：${pending.issuer}",
-                        style = AmTheme.typography.caption1,
-                        color = colors.labelPrimary,
-                    )
-                    Text(
-                        text = pending.sha256Fingerprint,
-                        style = AmTheme.typography.caption1.tabularNumbers.copy(
-                            fontFamily = FontFamily.Monospace,
-                        ),
-                        color = colors.brandPrimary,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(AmShapes.SearchField)
-                            .background(colors.surfaceElevated)
-                            .padding(8.dp),
-                    )
-                }
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = onConfirmTofuCert,
-                    modifier = Modifier.testTag("server_tofu_confirm_button"),
-                ) {
-                    Text("信任并重试", color = colors.brandPrimary, fontWeight = FontWeight.SemiBold)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = onDismissTofuCert) {
-                    Text("取消", color = colors.labelSecondary)
-                }
-            },
-        )
-    }
+    ServerTofuConfirmDialog(
+        pending = formState.pendingTofuCert,
+        onConfirm = onConfirmTofuCert,
+        onDismiss = onDismissTofuCert,
+    )
 
     LazyColumn(
         modifier = modifier
@@ -220,7 +162,7 @@ fun OnboardingServerScreen(
                     textAlign = TextAlign.Center,
                 )
                 Text(
-                    text = "连接音乐服务器、选择本地文件夹，或从备份恢复。",
+                    text = stringResource(R.string.server_onboarding_subtitle),
                     style = AmTheme.typography.subhead,
                     color = colors.labelSecondary,
                     textAlign = TextAlign.Center,
@@ -235,14 +177,20 @@ fun OnboardingServerScreen(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 AmCard(
-                    modifier = Modifier.weight(1f).testTag("onboarding_local_folder_button"),
-                    shape = cardShape,
-                    onClick = { localFolderLauncher.launch(null) },
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("onboarding_local_folder_button"),
+                    shape = ServerFormCardShape,
+                    onClick = if (formEnabled) {
+                        { localFolderLauncher.launch(null) }
+                    } else {
+                        null
+                    },
                 ) {
                     Text(
-                        "本地音乐模式",
+                        text = stringResource(R.string.server_settings_local_title),
                         style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.SemiBold),
-                        color = colors.brandPrimary,
+                        color = colors.brandText,
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 16.dp),
                     )
                 }
@@ -253,7 +201,7 @@ fun OnboardingServerScreen(
         if (savedServers.isNotEmpty()) {
             item(key = "onboarding_saved_header") {
                 Text(
-                    text = "快速登录已保存服务器",
+                    text = stringResource(R.string.server_onboarding_saved_header),
                     style = AmTheme.typography.headline,
                     color = colors.labelPrimary,
                 )
@@ -261,7 +209,11 @@ fun OnboardingServerScreen(
             items(items = savedServers, key = { "saved_${it.id.value}" }) { server ->
                 AmCard(
                     shape = ContinuousRoundedRectangle(14.dp),
-                    onClick = { onSelectSavedServer(server.id) },
+                    onClick = if (formEnabled) {
+                        { onSelectSavedServer(server.id) }
+                    } else {
+                        null
+                    },
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Row(
@@ -281,7 +233,10 @@ fun OnboardingServerScreen(
                             )
                             Text(
                                 text = if (server.isLocalFolder) {
-                                    "本地文件夹 · ${LocalFolderLibraryManager.formatFolderSubtitle(server.primaryUrl)}"
+                                    stringResource(
+                                        R.string.server_onboarding_local_folder_subtitle,
+                                        LocalFolderLibraryManager.formatFolderSubtitle(server.primaryUrl),
+                                    )
                                 } else {
                                     "${server.username} @ ${server.primaryUrl}"
                                 },
@@ -292,9 +247,9 @@ fun OnboardingServerScreen(
                             )
                         }
                         Text(
-                            text = "连接 ›",
+                            text = stringResource(R.string.server_onboarding_connect_action),
                             style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.SemiBold),
-                            color = colors.brandPrimary,
+                            color = colors.brandText,
                         )
                     }
                 }
@@ -302,158 +257,70 @@ fun OnboardingServerScreen(
         }
 
         item(key = "add_server_form") {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(cardShape)
-                    .background(colors.surfaceCard, cardShape)
-                    .border(0.5.dp, colors.glassBorderHighlight, cardShape)
-                    .padding(18.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                Text(
-                    text = "添加 Navidrome 服务器",
-                    style = AmTheme.typography.headline,
-                    color = colors.labelPrimary,
-                )
-
-                OutlinedTextField(
-                    value = name,
-                    onValueChange = { name = it },
-                    label = { Text("服务器名称") },
-                    singleLine = true,
-                    shape = AmShapes.SearchField,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("server_name_input"),
-                )
-
-                OutlinedTextField(
-                    value = primaryUrl,
-                    onValueChange = { primaryUrl = it },
-                    label = { Text("主地址（支持 /navidrome 子路径）") },
-                    placeholder = { Text("https://nas.example.com:4533") },
-                    singleLine = true,
-                    shape = AmShapes.SearchField,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("server_url_input"),
-                )
-
-                OutlinedTextField(
-                    value = fallbackUrl,
-                    onValueChange = { fallbackUrl = it },
-                    label = { Text("备用外网地址（可选）") },
-                    singleLine = true,
-                    shape = AmShapes.SearchField,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("server_fallback_url_input"),
-                )
-
-                OutlinedTextField(
-                    value = username,
-                    onValueChange = { username = it },
-                    label = { Text("用户名") },
-                    singleLine = true,
-                    shape = AmShapes.SearchField,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("server_username_input"),
-                )
-
-                AmSegmentedControl(
-                    options = AuthModeLabels,
-                    selectedIndex = if (authMode == AuthMode.SUBSONIC_TOKEN_SALT) 0 else 1,
-                    onSelectIndex = { idx ->
-                        authMode = if (idx == 0) AuthMode.SUBSONIC_TOKEN_SALT else AuthMode.OPEN_SUBSONIC_API_KEY
-                    },
-                )
-
-                OutlinedTextField(
-                    value = secret,
-                    onValueChange = { secret = it },
-                    label = {
-                        Text(
-                            if (authMode == AuthMode.SUBSONIC_TOKEN_SALT) "密码（Keystore 加密存储）"
-                            else "API Key（Keystore 加密存储）",
-                        )
-                    },
-                    singleLine = true,
-                    shape = AmShapes.SearchField,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-                    visualTransformation = PasswordVisualTransformation(),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("server_secret_input"),
-                )
-            }
+            ServerConnectionFormCard(
+                name = name,
+                onNameChange = { name = it },
+                primaryUrl = primaryUrl,
+                onPrimaryUrlChange = { primaryUrl = it },
+                username = username,
+                onUsernameChange = { username = it },
+                authMode = authMode,
+                onAuthModeChange = { authMode = it },
+                secret = secret,
+                onSecretChange = { secret = it },
+                enabled = formEnabled,
+                onAnyInputEdited = notifyInputEdited,
+                fallbackSection = {
+                    ServerFormTextField(
+                        value = fallbackUrl,
+                        onValueChange = {
+                            fallbackUrl = it
+                            notifyInputEdited()
+                        },
+                        label = stringResource(R.string.server_settings_fallback_optional),
+                        tag = ServerFormContract.TAG_SINGLE_FALLBACK_INPUT,
+                        enabled = formEnabled,
+                        keyboardType = KeyboardType.Uri,
+                        imeAction = ImeAction.Next,
+                    )
+                },
+            )
         }
 
         item(key = "add_server_actions") {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(cardShape)
-                    .background(colors.surfaceCard, cardShape)
-                    .border(0.5.dp, colors.glassBorderHighlight, cardShape)
-                    .padding(18.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "允许局域网 HTTP 明文连接",
-                            style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.Medium),
-                            color = colors.labelPrimary,
-                        )
-                        Text(
-                            text = "家庭内网或 Tailscale/WireGuard 隧道按需开启",
-                            style = AmTheme.typography.caption1,
-                            color = colors.labelSecondary,
-                        )
-                    }
-                    Switch(
-                        checked = allowInsecureHttp,
-                        onCheckedChange = { allowInsecureHttp = it },
-                        colors = SwitchDefaults.colors(
-                            checkedThumbColor = Color.White,
-                            checkedTrackColor = colors.brandPrimary,
-                        ),
-                        modifier = Modifier.testTag("server_allow_http_toggle"),
-                    )
-                }
+            ServerFormCard {
+                ServerHttpToggleRow(
+                    checked = allowInsecureHttp,
+                    onCheckedChange = {
+                        allowInsecureHttp = it
+                        notifyInputEdited()
+                    },
+                    enabled = formEnabled,
+                )
 
-                if (!formState.errorMessage.isNullOrBlank()) {
-                    Text(
-                        text = formState.errorMessage,
-                        style = AmTheme.typography.subhead,
-                        color = colors.brandPrimary,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("server_error_message")
-                            .clip(AmShapes.SearchField)
-                            .background(colors.brandContainer)
-                            .padding(10.dp),
-                    )
+                displayedError?.let { message ->
+                    ServerFormError(message)
                 }
 
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .testTag("server_save_button")
-                        .clip(buttonShape)
+                        .testTag(ServerFormContract.TAG_SAVE_BUTTON)
+                        .clip(ServerFormPrimaryButtonShape)
                         .background(
-                            if (formState.isSubmitting) colors.brandContainer else colors.brandPrimary,
-                            buttonShape,
+                            color = when {
+                                busy -> colors.brandContainer
+                                formEnabled -> colors.brandPrimary
+                                else -> colors.brandPrimary.copy(alpha = 0.45f)
+                            },
+                            shape = ServerFormPrimaryButtonShape,
                         )
-                        .clickable(enabled = !formState.isSubmitting) {
+                        .clickable(
+                            enabled = formEnabled,
+                            role = Role.Button,
+                        ) {
+                            focusManager.clearFocus()
+                            errorVisibility.resetForSubmission()
                             onSubmitDraft(
                                 ServerDraft(
                                     name = name.trim().ifBlank { "Navidrome" },
@@ -469,7 +336,7 @@ fun OnboardingServerScreen(
                         .padding(vertical = 14.dp),
                     contentAlignment = Alignment.Center,
                 ) {
-                    if (formState.isSubmitting) {
+                    if (busy) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -480,16 +347,16 @@ fun OnboardingServerScreen(
                                 color = colors.brandPrimary,
                             )
                             Text(
-                                text = "正在连接 Navidrome…",
+                                text = stringResource(R.string.server_settings_working),
                                 style = AmTheme.typography.subhead,
-                                color = colors.brandPrimary,
+                                color = colors.brandText,
                             )
                         }
                     } else {
                         Text(
-                            text = "连接并进入音乐库",
+                            text = stringResource(R.string.server_onboarding_connect_submit),
                             style = AmTheme.typography.headline,
-                            color = Color.White,
+                            color = colors.onBrandPrimary,
                         )
                     }
                 }
@@ -506,13 +373,13 @@ fun OnboardingServerScreen(
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 Text(
-                    text = "开源许可与致谢 · GPL-3.0-or-later",
+                    text = stringResource(R.string.server_onboarding_licenses_footer),
                     style = AmTheme.typography.caption1.copy(fontWeight = FontWeight.Medium),
-                    color = colors.brandPrimary,
+                    color = colors.brandText,
                     modifier = Modifier
                         .testTag("open_licenses_button")
                         .clip(AmShapes.Pill)
-                        .clickable {
+                        .clickable(role = Role.Button) {
                             DebugEventRecorder.log("ONBOARDING", "Open licenses")
                             onOpenLicenses()
                         }

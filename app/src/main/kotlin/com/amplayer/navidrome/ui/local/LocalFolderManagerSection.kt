@@ -17,15 +17,15 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -66,6 +66,27 @@ internal data class LocalFolderChange(val uri: String, val expectedEnabled: Bool
         folders.firstOrNull { it.uri == uri }?.enabled == expectedEnabled
 }
 
+/**
+ * Signal emitted only after the user genuinely confirms folder removal in the unified
+ * confirmation overlay, allowing [LocalFolderManagerCard] to enter busy/pending tracking without
+ * starting a premature timeout before confirmation.
+ */
+@Immutable
+data class ConfirmedLocalFolderRemoval(
+    val uri: String,
+    val requestId: Long,
+)
+
+internal fun pendingChangeForConfirmedRemoval(
+    removal: ConfirmedLocalFolderRemoval?,
+    lastHandledRequestId: Long,
+    folders: List<LocalFolderStats>,
+): LocalFolderChange? {
+    if (removal == null || removal.requestId <= lastHandledRequestId) return null
+    val change = LocalFolderChange(removal.uri, null)
+    return change.takeUnless { it.isAppliedTo(folders) }
+}
+
 internal enum class LocalFolderSelection {
     ADD,
     ENABLE,
@@ -98,6 +119,7 @@ fun LocalFolderManagerCard(
     onRemoveFolder: (folderUri: String) -> Unit,
     onRescan: () -> Unit,
     modifier: Modifier = Modifier,
+    confirmedRemoval: ConfirmedLocalFolderRemoval? = null,
 ) {
     val context = LocalContext.current
     val colors = AmTheme.colors
@@ -109,8 +131,8 @@ fun LocalFolderManagerCard(
     var pickerSnapshot by rememberSaveable { mutableStateOf<ArrayList<String>?>(null) }
     var pending by remember { mutableStateOf<LocalFolderChange?>(null) }
     var unconfirmed by remember { mutableStateOf<LocalFolderChange?>(null) }
-    var removeUri by remember(folderSnapshot) { mutableStateOf<String?>(null) }
     var notice by remember { mutableStateOf<String?>(null) }
+    var handledRemovalId by remember { mutableLongStateOf(confirmedRemoval?.requestId ?: 0L) }
     val busy = isScanning || pending != null || pickerSnapshot != null
     val enabledCount = folders.count { it.enabled }
     val readyCount = folders.count { it.enabled && it.status == LocalFolderScanStatus.READY }
@@ -124,6 +146,21 @@ fun LocalFolderManagerCard(
         unconfirmed = null
         pending = change
         request()
+    }
+
+    LaunchedEffect(confirmedRemoval?.requestId) {
+        val removal = confirmedRemoval ?: return@LaunchedEffect
+        val nextPending = pendingChangeForConfirmedRemoval(
+            removal = removal,
+            lastHandledRequestId = handledRemovalId,
+            folders = latestFolders,
+        )
+        handledRemovalId = maxOf(handledRemovalId, removal.requestId)
+        if (nextPending != null) {
+            notice = null
+            unconfirmed = null
+            pending = nextPending
+        }
     }
 
     LaunchedEffect(pending) {
@@ -223,7 +260,13 @@ fun LocalFolderManagerCard(
                                     onToggleFolderEnabled(folder.uri, checked)
                                 }
                             },
-                            onRemove = { if (!busy) removeUri = folder.uri },
+                            onRemove = {
+                                if (!busy) {
+                                    notice = null
+                                    unconfirmed = null
+                                    onRemoveFolder(folder.uri)
+                                }
+                            },
                             actionsEnabled = !busy,
                             isScanning = isScanning,
                         )
@@ -267,7 +310,7 @@ fun LocalFolderManagerCard(
                     Text(
                         text = if (folders.isEmpty()) "+ 添加音乐文件夹" else "+ 添加文件夹",
                         style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.SemiBold),
-                        color = if (busy) colors.labelTertiary else colors.brandPrimary,
+                        color = if (busy) colors.labelTertiary else colors.brandText,
                     )
                 }
 
@@ -328,28 +371,6 @@ fun LocalFolderManagerCard(
             }
         }
     }
-
-    val selectedFolder = folders.firstOrNull { it.uri == removeUri }
-    if (selectedFolder != null) {
-        AlertDialog(
-            onDismissRequest = { removeUri = null },
-            title = { Text("移除音乐文件夹？") },
-            text = {
-                Text("「${selectedFolder.displayName}」将从本地音乐库移除，设备上的原文件会保留。")
-            },
-            confirmButton = {
-                TextButton(
-                    enabled = !busy,
-                    onClick = {
-                        removeUri = null
-                        requestChange(LocalFolderChange(selectedFolder.uri, null)) { onRemoveFolder(selectedFolder.uri) }
-                    },
-                    modifier = Modifier.testTag("local_folder_confirm_remove"),
-                ) { Text("移除") }
-            },
-            dismissButton = { TextButton(onClick = { removeUri = null }) { Text("取消") } },
-        )
-    }
 }
 
 private fun persistFolderReadPermission(resolver: ContentResolver, treeUri: Uri): Boolean = try {
@@ -384,15 +405,13 @@ fun LocalFolderItemRow(
         LocalFolderScanStatus.IDLE -> "待扫描"
     }
     val statusBg = when (status) {
-        LocalFolderScanStatus.SCANNING -> colors.brandContainer
-        LocalFolderScanStatus.UNAVAILABLE -> colors.brandPrimary.copy(alpha = 0.14f)
+        LocalFolderScanStatus.SCANNING, LocalFolderScanStatus.UNAVAILABLE -> colors.brandContainer
         LocalFolderScanStatus.READY -> colors.surfaceElevated
         LocalFolderScanStatus.DISABLED, LocalFolderScanStatus.IDLE -> colors.surfaceElevated.copy(alpha = 0.7f)
     }
     val statusFg = when (status) {
-        LocalFolderScanStatus.SCANNING, LocalFolderScanStatus.UNAVAILABLE -> colors.brandPrimary
-        LocalFolderScanStatus.READY -> colors.labelSecondary
-        LocalFolderScanStatus.DISABLED, LocalFolderScanStatus.IDLE -> colors.labelTertiary
+        LocalFolderScanStatus.SCANNING, LocalFolderScanStatus.UNAVAILABLE -> colors.brandText
+        LocalFolderScanStatus.READY, LocalFolderScanStatus.DISABLED, LocalFolderScanStatus.IDLE -> colors.labelSecondary
     }
 
     Row(
@@ -434,13 +453,14 @@ fun LocalFolderItemRow(
             Text(
                 text = folder.subtitlePath,
                 style = AmTheme.typography.caption1,
-                color = colors.labelTertiary,
+                color = colors.labelSecondary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
             Box(
                 modifier = Modifier
                     .heightIn(min = 48.dp)
+                    .testTag("local_folder_remove_${folder.uri}")
                     .clip(ContinuousRoundedRectangle(6.dp))
                     .clickable(
                         enabled = actionsEnabled,
@@ -453,7 +473,7 @@ fun LocalFolderItemRow(
                 Text(
                     text = "移除此目录",
                     style = AmTheme.typography.caption1.copy(fontWeight = FontWeight.Medium),
-                    color = if (actionsEnabled) colors.brandPrimary.copy(alpha = 0.85f) else colors.labelTertiary,
+                    color = if (actionsEnabled) colors.destructive else colors.labelTertiary,
                 )
             }
         }

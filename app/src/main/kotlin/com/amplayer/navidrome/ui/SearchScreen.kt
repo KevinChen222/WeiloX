@@ -467,7 +467,7 @@ private fun SearchActiveContent(
                         Text(
                             text = "清除",
                             style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.Medium),
-                            color = colors.brandPrimary,
+                            color = colors.brandText,
                             modifier = Modifier
                                 .testTag("clear_recent_searches")
                                 .clickable(onClick = onClearRecentSearches)
@@ -583,7 +583,7 @@ private fun SearchActiveContent(
                     Text(
                         text = if (searchState.isLoading) "检索中…" else sourceLabel,
                         style = AmTheme.typography.badgeMicro,
-                        color = colors.brandPrimary,
+                        color = colors.brandText,
                         maxLines = 1,
                         softWrap = false,
                         modifier = Modifier
@@ -663,7 +663,7 @@ private fun SearchActiveContent(
                                     Text(
                                         text = artist.name.take(1).uppercase(),
                                         style = AmTheme.typography.headline,
-                                        color = colors.brandPrimary,
+                                        color = colors.brandText,
                                     )
                                 },
                             )
@@ -819,7 +819,7 @@ private fun SearchActiveContent(
                                     style = AmTheme.typography.body.copy(
                                         fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal,
                                     ),
-                                    color = if (isCurrent) colors.brandPrimary else colors.labelPrimary,
+                                    color = if (isCurrent) colors.brandText else colors.labelPrimary,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
