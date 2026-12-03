@@ -3,7 +3,11 @@ package com.amplayer.navidrome.core.playback.output
 import android.bluetooth.BluetoothCodecConfig
 import android.media.AudioDeviceInfo
 import android.media.AudioFormat
+import android.media.AudioTrack
 import androidx.media3.common.C
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.audio.AudioOutput
+import androidx.media3.exoplayer.audio.AudioOutputProvider
 import com.amplayer.navidrome.core.model.AudioDeviceCategory
 import com.amplayer.navidrome.core.model.AudioOutputBackendPreference
 import com.amplayer.navidrome.core.model.DspSettings
@@ -17,10 +21,14 @@ import com.amplayer.navidrome.core.playback.OutputDeviceDescriptor
 import com.amplayer.navidrome.core.playback.OutputDeviceSelector
 import com.amplayer.navidrome.core.playback.PlaybackSettings
 import com.amplayer.navidrome.core.playback.categorizeAudioDeviceType
+import java.lang.reflect.Proxy
+import java.nio.ByteBuffer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Test
 
 class AaudioAndMixerRoutingTest {
@@ -250,5 +258,318 @@ class AaudioAndMixerRoutingTest {
         assertEquals(0, AaudioOutputRoutingDecision.resolveRequestedDeviceId(null))
         assertEquals(0, AaudioOutputRoutingDecision.resolveRequestedDeviceId(0))
         assertEquals(18, AaudioOutputRoutingDecision.resolveRequestedDeviceId(18))
+    }
+
+    @Test
+    fun usbDacAndNegotiatedMixerAvoidAaudioMmap() {
+        // USB DACs under AUTO or ANDROID14_BIT_PERFECT must route via AudioTrack so hifi_playback /
+        // direct_pcm and Android 14+ AudioMixerAttributes take effect without hitting USB MMAP.
+        assertFalse(
+            AaudioOutputRoutingDecision.shouldUseAaudio(
+                preference = AudioOutputBackendPreference.AUTO,
+                isBackendAvailable = true,
+                isOffload = false,
+                isTunneling = false,
+                isPlaybackSpeedActive = false,
+                encoding = C.ENCODING_PCM_FLOAT,
+                deviceCategory = AudioDeviceCategory.USB_DAC,
+            ),
+        )
+        assertFalse(
+            AaudioOutputRoutingDecision.shouldUseAaudio(
+                preference = AudioOutputBackendPreference.ANDROID14_BIT_PERFECT,
+                isBackendAvailable = true,
+                isOffload = false,
+                isTunneling = false,
+                isPlaybackSpeedActive = false,
+                encoding = C.ENCODING_PCM_32BIT,
+                deviceCategory = AudioDeviceCategory.USB_DAC,
+            ),
+        )
+        // Any active Android 14+ mixer negotiation must use AudioTrack rather than AAudio.
+        assertFalse(
+            AaudioOutputRoutingDecision.shouldUseAaudio(
+                preference = AudioOutputBackendPreference.AAUDIO_LOW_LATENCY,
+                isBackendAvailable = true,
+                isOffload = false,
+                isTunneling = false,
+                isPlaybackSpeedActive = false,
+                encoding = C.ENCODING_PCM_FLOAT,
+                deviceCategory = AudioDeviceCategory.USB_DAC,
+                mixerStatus = MixerNegotiationStatus.NATIVE_RATE_MATCHED,
+            ),
+        )
+        assertFalse(
+            AaudioOutputRoutingDecision.shouldUseAaudio(
+                preference = AudioOutputBackendPreference.AUTO,
+                isBackendAvailable = true,
+                isOffload = false,
+                isTunneling = false,
+                isPlaybackSpeedActive = false,
+                encoding = C.ENCODING_PCM_24BIT,
+                deviceCategory = AudioDeviceCategory.WIRED,
+                mixerStatus = MixerNegotiationStatus.BIT_PERFECT_ACTIVE,
+            ),
+        )
+        // Explicit AAUDIO_LOW_LATENCY on USB DAC without mixer negotiation allows AAudio,
+        // but must disable EXCLUSIVE and LOW_LATENCY to avoid unstable mmap_no_irq_out endpoints.
+        assertTrue(
+            AaudioOutputRoutingDecision.shouldUseAaudio(
+                preference = AudioOutputBackendPreference.AAUDIO_LOW_LATENCY,
+                isBackendAvailable = true,
+                isOffload = false,
+                isTunneling = false,
+                isPlaybackSpeedActive = false,
+                encoding = C.ENCODING_PCM_FLOAT,
+                deviceCategory = AudioDeviceCategory.USB_DAC,
+                mixerStatus = MixerNegotiationStatus.DEFAULT_MIXER,
+            ),
+        )
+        assertFalse(
+            AaudioOutputRoutingDecision.shouldRequestExclusive(
+                preference = AudioOutputBackendPreference.AAUDIO_LOW_LATENCY,
+                directBypass = true,
+                deviceCategory = AudioDeviceCategory.USB_DAC,
+            ),
+        )
+        assertFalse(
+            AaudioOutputRoutingDecision.shouldRequestLowLatency(
+                preference = AudioOutputBackendPreference.AAUDIO_LOW_LATENCY,
+                deviceCategory = AudioDeviceCategory.USB_DAC,
+            ),
+        )
+        // Non-USB speaker keeps normal AAudio Exclusive/LowLatency behavior unless circuit breaker tripped.
+        assertTrue(
+            AaudioOutputRoutingDecision.shouldRequestExclusive(
+                preference = AudioOutputBackendPreference.AUTO,
+                directBypass = true,
+                deviceCategory = AudioDeviceCategory.SPEAKER,
+            ),
+        )
+        assertTrue(
+            AaudioOutputRoutingDecision.shouldRequestLowLatency(
+                preference = AudioOutputBackendPreference.AUTO,
+                deviceCategory = AudioDeviceCategory.SPEAKER,
+            ),
+        )
+        assertFalse(
+            AaudioOutputRoutingDecision.shouldUseAaudio(
+                preference = AudioOutputBackendPreference.AUTO,
+                isBackendAvailable = true,
+                isOffload = false,
+                isTunneling = false,
+                isPlaybackSpeedActive = false,
+                encoding = C.ENCODING_PCM_FLOAT,
+                deviceCategory = AudioDeviceCategory.SPEAKER,
+                aaudioFallbackActive = true,
+            ),
+        )
+    }
+
+    @Test
+    @UnstableApi
+    fun usbDacAutoPreferenceRoutesDirectlyToAudioTrackFallback() {
+        var openStreamCalls = 0
+        var fallbackCalls = 0
+        val fallbackOutput = proxyAudioOutput()
+        val fallbackProvider = proxyAudioOutputProvider { fallbackCalls++; fallbackOutput }
+        val nativeBackend = FakeAaudioNativeBackend(
+            onOpen = { _, _, _, _, _, _, _, _ ->
+                openStreamCalls++
+                101L
+            },
+        )
+        val provider = AaudioAudioOutputProvider(
+            fallback = fallbackProvider,
+            nativeBackend = nativeBackend,
+            routingStateProvider = {
+                AaudioRoutingKey(
+                    preference = AudioOutputBackendPreference.AUTO,
+                    directBypass = true,
+                    playbackSpeedActive = false,
+                )
+            },
+            routedDeviceProvider = { null },
+            onAaudioStreamInfo = {},
+            minAudioTrackBufferSize = { _, _, _ -> 4096 },
+            onFallbackBackendSelected = {},
+            deviceCategoryResolver = { AudioDeviceCategory.USB_DAC },
+            deviceIdResolver = { 525 },
+            mainThreadDispatcher = { it() },
+        )
+
+        val output = provider.getAudioOutput(stereoFloat44kConfig())
+        assertSame(fallbackOutput, output)
+        assertEquals(0, openStreamCalls)
+        assertEquals(1, fallbackCalls)
+    }
+
+    @Test
+    @UnstableApi
+    fun aaudioStartFailureTriggersRecoverableWriteExceptionAndFallsBackToAudioTrack() {
+        var openStreamCalls = 0
+        var lastPreferExclusive: Boolean? = null
+        var lastLowLatency: Boolean? = null
+        var fallbackCalls = 0
+        var rerouteNotifications = 0
+        val fallbackOutput = proxyAudioOutput()
+        val fallbackProvider = proxyAudioOutputProvider { fallbackCalls++; fallbackOutput }
+        val nativeBackend = FakeAaudioNativeBackend(
+            onOpen = { _, _, _, preferExclusive, lowLatency, _, _, _ ->
+                openStreamCalls++
+                lastPreferExclusive = preferExclusive
+                lastLowLatency = lowLatency
+                202L
+            },
+            playResult = -899, // AAUDIO_ERROR_DISCONNECTED (Samsung USB MMAP requestStart rejection)
+            streamDeviceId = 525,
+        )
+        val provider = AaudioAudioOutputProvider(
+            fallback = fallbackProvider,
+            nativeBackend = nativeBackend,
+            routingStateProvider = {
+                AaudioRoutingKey(
+                    preference = AudioOutputBackendPreference.AAUDIO_LOW_LATENCY,
+                    directBypass = false,
+                    playbackSpeedActive = false,
+                )
+            },
+            routedDeviceProvider = { null },
+            onAaudioStreamInfo = {},
+            minAudioTrackBufferSize = { _, _, _ -> 4096 },
+            onFallbackBackendSelected = {},
+            deviceCategoryResolver = { AudioDeviceCategory.USB_DAC },
+            deviceIdResolver = { 525 },
+            mainThreadDispatcher = { it() },
+        )
+        provider.addListener(
+            AudioOutputProvider.Listener {
+                rerouteNotifications++
+            },
+        )
+
+        val config = stereoFloat44kConfig()
+        val firstOutput = provider.getAudioOutput(config)
+        assertTrue(firstOutput is AaudioAudioOutput)
+        assertEquals(1, openStreamCalls)
+        assertEquals(false, lastPreferExclusive)
+        assertEquals(false, lastLowLatency)
+
+        firstOutput.play()
+        assertEquals(1, rerouteNotifications)
+        assertTrue(firstOutput.isStalled())
+
+        val pcm = ByteBuffer.allocateDirect(64)
+        try {
+            firstOutput.write(pcm, 1, 0L)
+            fail("Expected recoverable WriteException after AAudio requestStart failure")
+        } catch (expected: AudioOutput.WriteException) {
+            assertEquals(AudioTrack.ERROR_DEAD_OBJECT, expected.errorCode)
+            assertTrue(expected.isRecoverable)
+        }
+
+        // Subsequent stream creation for the same device must bypass AAudio via circuit breaker.
+        val recoveredOutput = provider.getAudioOutput(config)
+        assertSame(fallbackOutput, recoveredOutput)
+        assertEquals(1, openStreamCalls)
+        assertEquals(1, fallbackCalls)
+    }
+
+    @UnstableApi
+    private fun stereoFloat44kConfig(): AudioOutputProvider.OutputConfig =
+        AudioOutputProvider.OutputConfig.Builder()
+            .setEncoding(C.ENCODING_PCM_FLOAT)
+            .setSampleRate(44_100)
+            .setChannelMask(AudioFormat.CHANNEL_OUT_STEREO)
+            .setBufferSize(8192)
+            .build()
+
+    @UnstableApi
+    private fun proxyAudioOutput(): AudioOutput =
+        Proxy.newProxyInstance(
+            AudioOutput::class.java.classLoader,
+            arrayOf(AudioOutput::class.java),
+        ) { _, method, _ ->
+            when (method.returnType) {
+                Boolean::class.javaPrimitiveType -> false
+                Int::class.javaPrimitiveType -> 0
+                Long::class.javaPrimitiveType -> 0L
+                else -> null
+            }
+        } as AudioOutput
+
+    @UnstableApi
+    private fun proxyAudioOutputProvider(onGetAudioOutput: () -> AudioOutput): AudioOutputProvider =
+        Proxy.newProxyInstance(
+            AudioOutputProvider::class.java.classLoader,
+            arrayOf(AudioOutputProvider::class.java),
+        ) { _, method, _ ->
+            when (method.name) {
+                "getAudioOutput" -> onGetAudioOutput()
+                "hasPendingReleases" -> false
+                else -> null
+            }
+        } as AudioOutputProvider
+
+    private class FakeAaudioNativeBackend(
+        private val onOpen: (Int, Int, Int, Boolean, Boolean, Int, Int, Int) -> Long,
+        private val playResult: Int = AaudioNativeBridge.AAUDIO_OK,
+        private val streamDeviceId: Int = 0,
+    ) : AaudioNativeBackend {
+        override fun isAvailable(): Boolean = true
+
+        override fun openStream(
+            sampleRate: Int,
+            channelCount: Int,
+            pcmEncoding: Int,
+            preferExclusive: Boolean,
+            lowLatency: Boolean,
+            deviceId: Int,
+            sessionId: Int,
+            bufferCapacityFrames: Int,
+        ): Long = onOpen(
+            sampleRate,
+            channelCount,
+            pcmEncoding,
+            preferExclusive,
+            lowLatency,
+            deviceId,
+            sessionId,
+            bufferCapacityFrames,
+        )
+
+        override fun write(
+            handle: Long,
+            directBuffer: ByteBuffer?,
+            byteArray: ByteArray?,
+            offsetBytes: Int,
+            sizeBytes: Int,
+        ): Int = sizeBytes
+
+        override fun play(handle: Long): Int = playResult
+        override fun pause(handle: Long): Int = AaudioNativeBridge.AAUDIO_OK
+        override fun flush(handle: Long): Int = AaudioNativeBridge.AAUDIO_OK
+        override fun stop(handle: Long): Int = AaudioNativeBridge.AAUDIO_OK
+        override fun close(handle: Long) = Unit
+        override fun setVolume(handle: Long, volume: Float) = Unit
+        override fun getPositionUs(handle: Long): Long = 0L
+        override fun isStalled(handle: Long): Boolean = false
+        override fun getStreamInfo(handle: Long): AaudioStreamInfo = AaudioStreamInfo(
+            sampleRate = 44_100,
+            channelCount = 2,
+            pcmEncoding = C.ENCODING_PCM_FLOAT,
+            sharingMode = AaudioNativeBridge.SHARING_MODE_SHARED,
+            performanceMode = AaudioNativeBridge.PERFORMANCE_MODE_NONE,
+            framesPerBurst = 96,
+            bufferCapacityFrames = 4096,
+            bufferSizeFrames = 384,
+            xRunCount = 0,
+            isMmapUsed = false,
+            sessionId = 0,
+            deviceId = streamDeviceId,
+            hardwareSampleRate = 44_100,
+            hardwarePcmEncoding = C.ENCODING_PCM_32BIT,
+            isDisconnected = playResult != AaudioNativeBridge.AAUDIO_OK,
+        )
     }
 }

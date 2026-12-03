@@ -279,11 +279,11 @@ object PlaybackOutputRoutes {
                 manager.registerAudioDeviceCallback(
                     object : AudioDeviceCallback() {
                         override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>) {
-                            refreshFallbackSystemDevice()
+                            refreshFallbackSystemDevice(preferredDeviceId = null)
                         }
 
                         override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>) {
-                            refreshFallbackSystemDevice()
+                            refreshFallbackSystemDevice(preferredDeviceId = null)
                         }
                     },
                     handler,

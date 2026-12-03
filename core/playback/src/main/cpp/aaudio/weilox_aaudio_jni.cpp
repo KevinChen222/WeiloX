@@ -557,13 +557,39 @@ jint nativeWrite(
 jint nativePlay(JNIEnv* /* env */, jclass /* clazz */, jlong handle) {
   auto* ctx = reinterpret_cast<WeiloXAaudioStream*>(handle);
   if (!ctx || !ctx->stream) return -1;
+  if (ctx->disconnected.load(std::memory_order_acquire)) {
+    return AAUDIO_ERROR_DISCONNECTED;
+  }
+  const aaudio_stream_state_t state = AAudioStream_getState(ctx->stream);
+  if (state == AAUDIO_STREAM_STATE_DISCONNECTED ||
+      state == AAUDIO_STREAM_STATE_CLOSING ||
+      state == AAUDIO_STREAM_STATE_CLOSED) {
+    ctx->disconnected.store(true, std::memory_order_release);
+    ctx->paused.store(true, std::memory_order_release);
+    LOGE("AAudio stream already disconnected before play: state=%d", static_cast<int>(state));
+    return AAUDIO_ERROR_DISCONNECTED;
+  }
   ctx->shouldBePlaying.store(true, std::memory_order_release);
   ctx->paused.store(false, std::memory_order_release);
-  const aaudio_stream_state_t state = AAudioStream_getState(ctx->stream);
   if (state == AAUDIO_STREAM_STATE_STARTED || state == AAUDIO_STREAM_STATE_STARTING) {
     return AAUDIO_OK;
   }
-  return AAudioStream_requestStart(ctx->stream);
+  const aaudio_result_t res = AAudioStream_requestStart(ctx->stream);
+  if (res != AAUDIO_OK) {
+    LOGE(
+        "AAudioStream_requestStart failed: res=%d (%s) state=%d rate=%d fmt=%d sharing=%d perf=%d mmap=%d",
+        static_cast<int>(res),
+        AAudio_convertResultToText(res),
+        static_cast<int>(state),
+        ctx->sampleRate,
+        static_cast<int>(ctx->format),
+        static_cast<int>(ctx->sharingMode),
+        static_cast<int>(ctx->performanceMode),
+        ctx->isMmapUsed ? 1 : 0);
+    ctx->disconnected.store(true, std::memory_order_release);
+    ctx->paused.store(true, std::memory_order_release);
+  }
+  return res;
 }
 
 jint nativePause(JNIEnv* /* env */, jclass /* clazz */, jlong handle) {
@@ -613,7 +639,16 @@ jint nativeFlush(JNIEnv* /* env */, jclass /* clazz */, jlong handle) {
   ctx->flushing.store(false, std::memory_order_release);
 
   if (resume && !ctx->disconnected.load(std::memory_order_acquire)) {
-    AAudioStream_requestStart(ctx->stream);
+    const aaudio_result_t startRes = AAudioStream_requestStart(ctx->stream);
+    if (startRes != AAUDIO_OK) {
+      LOGE(
+          "AAudioStream_requestStart after flush failed: res=%d (%s)",
+          static_cast<int>(startRes),
+          AAudio_convertResultToText(startRes));
+      ctx->disconnected.store(true, std::memory_order_release);
+      ctx->paused.store(true, std::memory_order_release);
+      return startRes;
+    }
   }
   return AAUDIO_OK;
 }

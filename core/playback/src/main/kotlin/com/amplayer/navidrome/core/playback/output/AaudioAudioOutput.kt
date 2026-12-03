@@ -22,6 +22,7 @@ internal class AaudioAudioOutput(
     private val onInfoUpdated: (AaudioStreamInfo) -> Unit,
     private val onReleased: () -> Unit,
     private val onRerouteRequested: () -> Unit,
+    private val onStartFailed: () -> Unit = {},
 ) : AudioOutput {
 
     private val listeners = CopyOnWriteArraySet<AudioOutput.Listener>()
@@ -31,6 +32,12 @@ internal class AaudioAudioOutput(
 
     @Volatile
     private var released = false
+
+    @Volatile
+    private var startFailed = false
+
+    @Volatile
+    private var hasWrittenAudio = false
 
     @Volatile
     private var currentDeviceId = initialDeviceId
@@ -48,7 +55,10 @@ internal class AaudioAudioOutput(
 
     override fun play() {
         if (released) return
-        backend.play(streamHandle)
+        val result = backend.play(streamHandle)
+        if (result != AaudioNativeBridge.AAUDIO_OK) {
+            markStartFailed()
+        }
         refreshTelemetry()
     }
 
@@ -65,6 +75,9 @@ internal class AaudioAudioOutput(
     ): Boolean {
         if (released) {
             throw AudioOutput.WriteException(AudioTrack.ERROR_INVALID_OPERATION, false)
+        }
+        if (startFailed) {
+            throw AudioOutput.WriteException(AudioTrack.ERROR_DEAD_OBJECT, true)
         }
         val remaining = buffer.remaining()
         if (remaining == 0) return true
@@ -106,6 +119,9 @@ internal class AaudioAudioOutput(
         }
 
         if (written == AaudioNativeBridge.WRITE_ERROR_DISCONNECTED) {
+            if (!hasWrittenAudio) {
+                markStartFailed()
+            }
             refreshTelemetry()
             throw AudioOutput.WriteException(AudioTrack.ERROR_DEAD_OBJECT, true)
         }
@@ -113,6 +129,7 @@ internal class AaudioAudioOutput(
             throw AudioOutput.WriteException(AudioTrack.ERROR_INVALID_OPERATION, false)
         }
         if (written > 0) {
+            hasWrittenAudio = true
             buffer.position(buffer.position() + written)
         }
 
@@ -130,7 +147,10 @@ internal class AaudioAudioOutput(
 
     override fun flush() {
         if (released) return
-        backend.flush(streamHandle)
+        val result = backend.flush(streamHandle)
+        if (result != AaudioNativeBridge.AAUDIO_OK) {
+            markStartFailed()
+        }
         refreshTelemetry()
     }
 
@@ -174,7 +194,11 @@ internal class AaudioAudioOutput(
     override fun getPlaybackParameters(): PlaybackParameters = playbackParameters
 
     override fun isStalled(): Boolean =
-        if (released) false else backend.isStalled(streamHandle)
+        when {
+            released -> false
+            startFailed -> true
+            else -> backend.isStalled(streamHandle)
+        }
 
     override fun addListener(listener: AudioOutput.Listener) {
         listeners.add(listener)
@@ -213,7 +237,7 @@ internal class AaudioAudioOutput(
         nextFormatConfig: AudioOutputProvider.FormatConfig,
         nextOutputConfig: AudioOutputProvider.OutputConfig,
     ): Boolean {
-        if (released) return false
+        if (released || startFailed) return false
         if (previousOutputConfig != nextOutputConfig) return false
         val nextDeviceId = nextFormatConfig.preferredDevice?.id ?: 0
         return nextDeviceId == currentDeviceId && routingSnapshot == AaudioRoutingKey(
@@ -224,6 +248,21 @@ internal class AaudioAudioOutput(
     }
 
     fun matchesRouting(currentKey: AaudioRoutingKey): Boolean = routingSnapshot == currentKey
+
+    private fun markStartFailed() {
+        val firstFailure = synchronized(this) {
+            if (startFailed) {
+                false
+            } else {
+                startFailed = true
+                true
+            }
+        }
+        if (firstFailure) {
+            onStartFailed()
+            onRerouteRequested()
+        }
+    }
 
     private fun refreshTelemetry(): AaudioStreamInfo? {
         if (released) return lastInfo

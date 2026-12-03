@@ -70,6 +70,7 @@ internal object AaudioNativeBridge : AaudioNativeBackend {
     const val AAUDIO_FORMAT_PCM_I24_PACKED = 3
     const val AAUDIO_FORMAT_PCM_I32 = 4
 
+    const val AAUDIO_OK = 0
     const val WRITE_ERROR_DISCONNECTED = -2
 
     @Volatile
