@@ -87,7 +87,6 @@ class OfflineDownloadManager internal constructor(
     private val completedFilesCache = ConcurrentHashMap<DownloadKey, CompletedFile>()
     private val completedIndexLock = Any()
     private var boundIndexServerId: ServerId? = null
-    private var initializedIndexServerId: ServerId? = null
     private var completedIndexJob: Job? = null
     private val wifiPausedJobs = ConcurrentHashMap<DownloadKey, Job>()
 
@@ -134,13 +133,9 @@ class OfflineDownloadManager internal constructor(
                 return
             }
             previousJob = completedIndexJob
-            val previousServerId = boundIndexServerId
             completedIndexJob = null
             boundIndexServerId = serverId
-            initializedIndexServerId = null
-            if (previousServerId != null && previousServerId != serverId) {
-                pruneCompletedCacheForServer(previousServerId)
-            }
+            completedFilesCache.keys.removeIf { it.serverId != serverId }
             newJob = serverId?.let { targetServerId ->
                 lateinit var launched: Job
                 launched = scope.launch(start = CoroutineStart.LAZY) {
@@ -166,16 +161,20 @@ class OfflineDownloadManager internal constructor(
         reconcileSnapshot(serverId, records)
     }
 
-    private fun pruneCompletedCacheForServer(serverId: ServerId) {
-        completedFilesCache.keys.removeIf { it.serverId == serverId }
+    private fun putCompletedCacheIfBound(key: DownloadKey, completed: CompletedFile) {
+        synchronized(completedIndexLock) {
+            if (boundIndexServerId == key.serverId) {
+                completedFilesCache[key] = completed
+            }
+        }
     }
 
-    private fun isIndexInitializedFor(serverId: ServerId): Boolean = synchronized(completedIndexLock) {
-        boundIndexServerId == serverId && initializedIndexServerId == serverId
-    }
-
-    private fun shouldCachePointLookupFor(serverId: ServerId): Boolean = synchronized(completedIndexLock) {
-        boundIndexServerId == null || boundIndexServerId == serverId
+    private fun putCompletedCacheIfAbsentAndBound(key: DownloadKey, completed: CompletedFile) {
+        synchronized(completedIndexLock) {
+            if (boundIndexServerId == key.serverId) {
+                completedFilesCache.putIfAbsent(key, completed)
+            }
+        }
     }
 
     private fun reconcileCompletedCacheEmission(
@@ -194,7 +193,6 @@ class OfflineDownloadManager internal constructor(
         }
         synchronized(completedIndexLock) {
             if (boundIndexServerId != serverId || completedIndexJob !== ownerJob) return
-            initializedIndexServerId = serverId
             completedFilesCache.keys.removeIf { key ->
                 key.serverId == serverId && !activeCompleted.containsKey(key)
             }
@@ -212,16 +210,13 @@ class OfflineDownloadManager internal constructor(
         }
         // Only trust committed COMPLETED records from Room; never scan raw disk files, which could
         // resurrect uncommitted publishes or files whose deletion failed.
-        if (isIndexInitializedFor(serverId)) return null
         val record = runCatching {
             runBlocking { downloadStore.getDownload(serverId, songId) }
         }.getOrNull() ?: return null
         if (record.status != DownloadStatus.COMPLETED) return null
         val file = record.localFilePath.takeIf { it.isNotBlank() }?.let(::File) ?: return null
         if (!fileSystem.isNonEmptyFile(file)) return null
-        if (shouldCachePointLookupFor(serverId)) {
-            completedFilesCache.putIfAbsent(key, CompletedFile(file, record.isSourceOriginal()))
-        }
+        putCompletedCacheIfAbsentAndBound(key, CompletedFile(file, record.isSourceOriginal()))
         return file
     }
 
@@ -309,6 +304,7 @@ class OfflineDownloadManager internal constructor(
         completedFilesCache.remove(key)
         val existing = downloadStore.getDownload(key.serverId, key.songId) ?: return
         downloadStore.markStatus(key.serverId, key.songId, DownloadStatus.DELETING, errorMessage = null)
+        completedFilesCache.remove(key)
         if (deleteFilesForRecord(existing)) {
             downloadStore.delete(key.serverId, key.songId)
         } else {
@@ -385,7 +381,7 @@ class OfflineDownloadManager internal constructor(
                     deleteFileChecked(File(target.parentFile, "${target.name}.cache.part"))
                     val size = fileSystem.length(target)
                     downloadStore.markCompleted(record.serverId, record.songId, target.absolutePath, size)
-                    completedFilesCache[key] = CompletedFile(target, record.isSourceOriginal())
+                    putCompletedCacheIfBound(key, CompletedFile(target, record.isSourceOriginal()))
                 } else {
                     completedFilesCache.remove(key)
                     record.localFilePath.takeIf { it.isNotBlank() }?.let { path ->
@@ -525,8 +521,10 @@ class OfflineDownloadManager internal constructor(
             refreshed.localFilePath.isNotBlank() &&
             fileSystem.isNonEmptyFile(File(refreshed.localFilePath))
         ) {
-            completedFilesCache[key] =
-                CompletedFile(File(refreshed.localFilePath), refreshed.isSourceOriginal())
+            putCompletedCacheIfBound(
+                key,
+                CompletedFile(File(refreshed.localFilePath), refreshed.isSourceOriginal()),
+            )
             return
         }
         val (formatParam, maxBitRate, ext) = when (quality) {
@@ -636,8 +634,10 @@ class OfflineDownloadManager internal constructor(
             } catch (error: Throwable) {
                 throw PublishCommitFailedException(error)
             }
-            completedFilesCache[DownloadKey(record.serverId, record.songId)] =
-                CompletedFile(target, record.isSourceOriginal())
+            putCompletedCacheIfBound(
+                DownloadKey(record.serverId, record.songId),
+                CompletedFile(target, record.isSourceOriginal()),
+            )
         }
     }
 

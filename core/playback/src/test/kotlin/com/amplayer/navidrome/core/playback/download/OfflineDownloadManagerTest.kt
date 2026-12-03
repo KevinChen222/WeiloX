@@ -567,6 +567,9 @@ class OfflineDownloadManagerTest {
             assertEquals(0, store.activeSubscriptions(serverB))
             assertEquals(2, store.totalCancellations(serverA))
             assertNull("Server A's cached index entry must be pruned on unbind", manager.completedFileIsSourceOriginal(serverA, "song-a", fileA))
+            // While unbound, point lookup still resolves committed COMPLETED record from Room without polluting cache.
+            assertEquals(fileA, manager.resolveCompletedOfflineFile(serverA, "song-a"))
+            assertNull("Unbound point lookup must not populate completedFilesCache", manager.completedFileIsSourceOriginal(serverA, "song-a", fileA))
         } finally {
             scope.cancel()
             dispatcher.scheduler.runCurrent()
