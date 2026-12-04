@@ -902,10 +902,15 @@ private fun NowPlayingTimestampRow(
     }
 }
 
+internal val NOW_PLAYING_TRANSPORT_BUTTON_SIZE: Dp = 68.dp
+internal val NOW_PLAYING_TRANSPORT_SKIP_ICON_SIZE: Dp = 42.dp
+internal val NOW_PLAYING_TRANSPORT_PLAY_PAUSE_ICON_SIZE: Dp = 48.dp
+
 /**
  * Reusable transport bar with 3-triangle ribbon skip icons and reversible play/pause morph.
- * Uses calibrated icon geometry (`42.dp` skip / `39.dp` play-pause) matching the reference
- * double-triangle and compact pause proportions across Controls, Lyrics, and Queue.
+ * Uses calibrated icon geometry (`42.dp` skip / `48.dp` play-pause) so the center play/pause
+ * glyph stands out as the primary focal point (`~1.69×` skip height, `~0.76×` skip width) while
+ * staying inscribed inside the `68.dp` circular press container across Controls, Lyrics, and Queue.
  */
 @Composable
 internal fun NowPlayingTransportRow(
@@ -923,7 +928,7 @@ internal fun NowPlayingTransportRow(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .height(68.dp),
+            .height(NOW_PLAYING_TRANSPORT_BUTTON_SIZE),
         horizontalArrangement = Arrangement.SpaceEvenly,
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -939,7 +944,7 @@ internal fun NowPlayingTransportRow(
             AmSkipRibbonIcon(
                 forward = false,
                 triggerCount = prevClicks,
-                size = 42.dp,
+                size = NOW_PLAYING_TRANSPORT_SKIP_ICON_SIZE,
                 tint = Color.White,
                 contentDescription = null,
                 triangleIcon = NowPlayingIcons.SkipTriangle,
@@ -957,7 +962,7 @@ internal fun NowPlayingTransportRow(
         ) {
             AmPlayPauseMorphIcon(
                 isPlaying = isPlaying,
-                size = 39.dp,
+                size = NOW_PLAYING_TRANSPORT_PLAY_PAUSE_ICON_SIZE,
                 tint = Color.White,
                 contentDescription = null,
                 playIcon = NowPlayingIcons.Play,
@@ -977,7 +982,7 @@ internal fun NowPlayingTransportRow(
             AmSkipRibbonIcon(
                 forward = true,
                 triggerCount = nextClicks,
-                size = 42.dp,
+                size = NOW_PLAYING_TRANSPORT_SKIP_ICON_SIZE,
                 tint = Color.White,
                 contentDescription = null,
                 triangleIcon = NowPlayingIcons.SkipTriangle,
@@ -996,7 +1001,7 @@ private fun TransportSpringContainer(
 ) {
     Box(
         modifier = Modifier
-            .size(68.dp)
+            .size(NOW_PLAYING_TRANSPORT_BUTTON_SIZE)
             .testTag(testTag)
             .liquidInteractiveGlass(
                 onClick = onClick,

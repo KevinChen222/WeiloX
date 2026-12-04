@@ -91,12 +91,12 @@ fun AppleMusicAppShell(
     val albumZoomController = rememberAlbumZoomController()
     val morphAnchors = rememberPlayerMorphAnchorState()
     val dockBackdropScrollSignal = remember { AmDockBackdropScrollSignal() }
-    val dockBackdropDarkness = remember { mutableStateOf<Float?>(null) }
-    val onDockBackdropDarknessChanged: (Float) -> Unit = remember(dockBackdropDarkness) {
+    val dockBackdropDarkness = remember { mutableStateOf<(() -> Float)?>(null) }
+    val onDockBackdropProviderChanged: (() -> Float) -> Unit = remember {
         { dockBackdropDarkness.value = it }
     }
-    val dockBackdropDarknessProvider: () -> Float? = remember(dockBackdropDarkness) {
-        { dockBackdropDarkness.value }
+    val dockBackdropDarknessProvider: () -> Float? = remember {
+        { dockBackdropDarkness.value?.invoke() }
     }
     val isBrowseBackdropAllowed: () -> Boolean = remember(playerSheetState, navState) {
         { !playerSheetState.isSettledExpanded && !navState.isModalOpen }
@@ -251,7 +251,7 @@ fun AppleMusicAppShell(
                                 morphAnchors = morphAnchors,
                                 glassTier = glassTier,
                                 liquidBackdrop = liquidBackdrop,
-                                onBackdropDarknessChanged = onDockBackdropDarknessChanged,
+                                onBackdropDarknessProviderChanged = onDockBackdropProviderChanged,
                                 miniPlayerLongPressMenuCallbacks = miniPlayerLongPressCallbacks,
                             )
                         }
@@ -334,6 +334,12 @@ private fun AppShellDockBackdropSignalEffect(
     val entryId = navState.currentEntry.id
     val isModalOpen = navState.isModalOpen
     val isZoomActive = albumZoomController.isActive
+    val zoomInFlight = albumZoomController.isTransitioning
+    // Keep the pending route sample until Layer 0 contains the settled destination.
+    DisposableEffect(signal, albumZoomController, zoomInFlight) {
+        signal.setSourceScrolling(albumZoomController, zoomInFlight)
+        onDispose { signal.clearSource(albumZoomController) }
+    }
     var initialized by remember { mutableStateOf(false) }
 
     LaunchedEffect(selectedTab, entryId, isModalOpen, isZoomActive, signal) {

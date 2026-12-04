@@ -628,4 +628,34 @@ class LiquidMenuMorphEngineTest {
             collapsedAlpha in 0f..LiquidMenuMorphEngine.COLLAPSE_UNMOUNT_ALPHA_THRESHOLD + 1e-4f,
         )
     }
+
+    @Test
+    fun closeFadesContentRapidlyBeforeGlassShrinksPastHalfway() {
+        val (anchor, target) = buildTopRightAnchorAndTarget()
+        val engine = LiquidMenuMorphEngine(
+            targetCornerRadiusDp = 34f,
+            opensAbove = false,
+            anchorOriginXFraction = 0.85f,
+            density = density,
+            anchorBoundsInHost = anchor,
+            targetBoundsInHost = target,
+            startExpanded = true,
+        )
+
+        engine.retarget(expanded = false)
+
+        // At ~58ms (7 steps @ 120Hz), glass shell is still near/above half open while content has
+        // already faded rapidly below 0.25f to avoid squished text/icons.
+        var frame = engine.currentFrame()
+        repeat(7) { frame = engine.step(dt120Hz) }
+
+        assertTrue(
+            "Glass shell at ~58ms should still be >= 45% open (got ${frame.openProgress})",
+            frame.openProgress >= 0.45f,
+        )
+        assertTrue(
+            "Menu content at ~58ms must fade rapidly (< 0.25f) before glass shrinks further (got ${frame.contentAlpha})",
+            frame.contentAlpha < 0.25f,
+        )
+    }
 }

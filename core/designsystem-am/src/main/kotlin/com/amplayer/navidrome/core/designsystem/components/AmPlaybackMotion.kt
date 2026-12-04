@@ -5,7 +5,6 @@ import androidx.compose.animation.core.EaseOutQuad
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.size
@@ -20,7 +19,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.ColorProducer
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
@@ -190,11 +189,12 @@ private class PlayPauseLayer(val isPlaying: Boolean, initialAlpha: Float) {
 fun AmPlayPauseMorphIcon(
     isPlaying: Boolean,
     size: Dp,
-    tint: Color,
+    tint: Color = Color.Unspecified,
     contentDescription: String?,
     modifier: Modifier = Modifier,
     playIcon: ImageVector = AmIcons.Play,
     pauseIcon: ImageVector = AmIcons.Pause,
+    tintProvider: ColorProducer? = null,
 ) {
     var layers by remember { mutableStateOf(listOf(PlayPauseLayer(isPlaying, 1f))) }
     val scale = remember { Animatable(1f) }
@@ -238,10 +238,11 @@ fun AmPlayPauseMorphIcon(
     ) {
         layers.forEach { layer ->
             val icon = if (layer.isPlaying) pauseIcon else playIcon
-            Image(
+            AmTintedIcon(
                 painter = rememberVectorPainter(icon),
                 contentDescription = if (layer.isPlaying == isPlaying) contentDescription else null,
-                colorFilter = ColorFilter.tint(tint),
+                tint = tintProvider,
+                staticTint = tint,
                 modifier = Modifier
                     .size(size)
                     .offset(x = if (!layer.isPlaying) (size * PLAY_OPTICAL_OFFSET_FRACTION) else 0.dp)
@@ -265,11 +266,12 @@ fun AmSkipRibbonIcon(
     forward: Boolean,
     triggerCount: Int,
     size: Dp,
-    tint: Color,
+    tint: Color = Color.Unspecified,
     contentDescription: String?,
     modifier: Modifier = Modifier,
     triangleIcon: ImageVector = AmIcons.SkipTriangle,
     spacingFraction: Float = AmIcons.SKIP_RIBBON_SPACING_FRACTION,
+    tintProvider: ColorProducer? = null,
 ) {
     val travel = remember { Animatable(triggerCount.toFloat()) }
     val frame = remember { derivedStateOf { AmSkipRibbonMath.sample(travel.value % 1f) } }
@@ -297,10 +299,11 @@ fun AmSkipRibbonIcon(
         contentAlignment = Alignment.Center,
     ) {
         repeat(3) { idx ->
-            Image(
+            AmTintedIcon(
                 painter = trianglePainter,
                 contentDescription = if (idx == 1) contentDescription else null,
-                colorFilter = ColorFilter.tint(tint),
+                tint = tintProvider,
+                staticTint = tint,
                 modifier = Modifier
                     .size(size)
                     .graphicsLayer {

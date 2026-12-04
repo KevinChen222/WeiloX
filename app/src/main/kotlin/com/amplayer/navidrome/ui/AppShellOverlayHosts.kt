@@ -356,7 +356,7 @@ internal fun BoxScope.AppShellBottomDockHost(
     morphAnchors: PlayerMorphAnchorState,
     glassTier: LiquidGlassTier,
     liquidBackdrop: LiquidBackdrop,
-    onBackdropDarknessChanged: ((Float) -> Unit)? = null,
+    onBackdropDarknessProviderChanged: ((() -> Float) -> Unit)? = null,
     miniPlayerLongPressMenuCallbacks: MiniPlayerLongPressMenuCallbacks? = null,
 ) {
     val context = LocalContext.current
@@ -523,7 +523,7 @@ internal fun BoxScope.AppShellBottomDockHost(
         glassTier = glassTier,
         backdrop = liquidBackdrop,
         sheetExpandProgress = { playerSheetState.progress },
-        onBackdropDarknessChanged = onBackdropDarknessChanged,
+        onBackdropDarknessProviderChanged = onBackdropDarknessProviderChanged,
         modifier = Modifier
             .align(Alignment.BottomCenter)
             .fillMaxWidth()

@@ -97,6 +97,7 @@ import com.amplayer.navidrome.core.designsystem.components.AmHairlineDivider
 import com.amplayer.navidrome.core.designsystem.components.AmImmersiveColorBackdrop
 import com.amplayer.navidrome.core.designsystem.components.AmNowPlayingEqualizerBars
 import com.amplayer.navidrome.core.designsystem.components.LocalAmBottomChromePadding
+import com.amplayer.navidrome.core.designsystem.components.LocalAmDockBackdropScrollSignal
 import com.amplayer.navidrome.core.designsystem.components.amTrackRowPressIndication
 import com.amplayer.navidrome.core.designsystem.components.rememberLargeTitleCollapseState
 import com.amplayer.navidrome.core.designsystem.cover.CoverArtTier
@@ -205,6 +206,7 @@ fun AlbumDetailScreen(
     val isNavTransitioning = LocalIsNavTransitioning.current
     val appMenuBackdrop = LocalLiquidBackdrop.current
     val bottomClearance = LocalAmBottomChromePadding.current
+    val dockBackdropSignal = LocalAmDockBackdropScrollSignal.current
     val contextMenu = LocalAmContextMenuState.current
     val playlistActions = LocalPlaylistActions.current
     val listState = rememberLazyListState()
@@ -401,6 +403,7 @@ fun AlbumDetailScreen(
             AmImmersiveColorBackdrop(
                 palette = ambient.palette,
                 albumBackdrop = albumBackdrop,
+                onColorSettled = { dockBackdropSignal?.requestSettledSample() },
                 isDarkTheme = isDarkTheme,
                 isOledMode = colors.isOled,
                 modifier = Modifier.fillMaxSize(),

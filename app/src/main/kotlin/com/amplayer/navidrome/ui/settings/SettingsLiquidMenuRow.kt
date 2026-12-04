@@ -222,7 +222,6 @@ internal fun SettingsLiquidActionMenuRow(
                             anchorId = resolvedAnchorId,
                             backdrop = backdrop,
                             preferredWidthDp = preferredMenuWidthDp,
-                            anchorGapDp = 4f,
                             panelTestTag = menuPanelTestTag,
                             onAction = onAction,
                         )

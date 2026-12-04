@@ -60,7 +60,6 @@ import coil3.compose.AsyncImage
 import coil3.memory.MemoryCache
 import com.amplayer.navidrome.core.designsystem.components.AmGaussianShadowPainter
 import com.amplayer.navidrome.core.designsystem.components.AmIcons
-import com.amplayer.navidrome.core.designsystem.components.resolveDockAdaptiveForegroundTokens
 import com.amplayer.navidrome.core.designsystem.cover.CoverArtTier
 import com.amplayer.navidrome.core.designsystem.cover.SubsonicCoverRequest
 import com.amplayer.navidrome.core.designsystem.cover.toCoilImageRequest
@@ -888,12 +887,6 @@ fun UnifiedMiniPlayerHost(
                     .coerceIn(40.dp.toPx(), 64.dp.toPx())
                     .toDp()
             }
-            val adaptiveMiniFg = resolveDockAdaptiveForegroundTokens(
-                isDarkTheme = colors.isDark,
-                defaultPrimary = colors.labelPrimary,
-                defaultSecondary = colors.labelSecondary,
-                backdropDarkness = backdropDarknessProvider(),
-            )
             Row(
                 modifier = Modifier
                     .width(miniWidthDp)
@@ -921,8 +914,7 @@ fun UnifiedMiniPlayerHost(
                     state = resolvedMiniData,
                     compactMode = compactMode,
                     interactive = false,
-                    primaryInk = adaptiveMiniFg.primaryInk,
-                    secondaryInk = adaptiveMiniFg.secondaryInk,
+                    backdropDarknessProvider = currentBackdropDarknessProvider,
                     marqueeEnabled = false,
                     modifier = Modifier.fillMaxSize(),
                 )
@@ -946,9 +938,9 @@ fun UnifiedMiniPlayerHost(
                             val shadowT = AmJellyPhysics.smoothstep(((p - 0.08f) / 0.88f).coerceIn(0f, 1f))
                             if (shadowT <= 0.002f) return@drawBehind
                             val breathFraction = if (isPlaying) 1f else 0f
-                            val targetAlpha = if (breathFraction >= 0.5f) 0.42f else 0.30f
-                            val targetOffsetYDp = if (breathFraction >= 0.5f) 16f else 8f
-                            val targetBlurDp = if (breathFraction >= 0.5f) 28f else 14f
+                            val targetAlpha = if (breathFraction >= 0.5f) 0.22f else 0.14f
+                            val targetOffsetYDp = if (breathFraction >= 0.5f) 10f else 5f
+                            val targetBlurDp = if (breathFraction >= 0.5f) 22f else 12f
                             // Suppress drop shadow when flying into compact lyrics/queue thumbnail
                             val compactScaleGate = if (useCompactArtworkAnchor) 0.25f else 1f
                             val effAlpha = (targetAlpha * shadowT * compactScaleGate).coerceIn(0f, 1f)

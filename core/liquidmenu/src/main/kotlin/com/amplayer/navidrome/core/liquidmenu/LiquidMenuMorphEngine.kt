@@ -48,6 +48,12 @@ data class LiquidMenuSpringSpec(
             responseSeconds = 0.21f,
         )
 
+        /** Fast critically damped content exit spring (`zeta = 1.0, response = 0.11s`) so text/icons fade before glass shrinks past ~60%. */
+        val ContentCloseSpring: LiquidMenuSpringSpec = LiquidMenuSpringSpec(
+            dampingRatio = 1.0f,
+            responseSeconds = 0.11f,
+        )
+
         /** Rapid directional launch impulse spring (`zeta = 1.0, response = 0.11s`). */
         val KickSpring: LiquidMenuSpringSpec = LiquidMenuSpringSpec(
             dampingRatio = 1.0f,
@@ -548,7 +554,7 @@ class LiquidMenuMorphEngine(
             heightChannel.retarget(startRect.height, LiquidMenuSpringSpec.CollapseSpring)
             overroundChannel.retarget(if (usesCardScaleCollapse) 0f else 1f, LiquidMenuSpringSpec.CollapseSpring)
             kickChannel.retarget(0f, LiquidMenuSpringSpec.CollapseSpring)
-            contentProgressChannel.retarget(0f, LiquidMenuSpringSpec.CollapseSpring)
+            contentProgressChannel.retarget(0f, LiquidMenuSpringSpec.ContentCloseSpring)
             lensBoostChannel.retarget(0f, LiquidMenuSpringSpec.AbsorbLensOffSpring)
             portalZoomChannel.retarget(0f, LiquidMenuSpringSpec.BlurOutSpring)
         }

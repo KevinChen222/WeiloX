@@ -63,7 +63,7 @@ import kotlinx.coroutines.delay
  *   G2 frame, hairline border, and diffuse ambient shadow strictly to the original aspect ratio
  *   inside the available bounding box without stretching or forced cropping.
  * - **Playing**: expands to `scale = 1.0f` via a resonant spring (`ζ = 0.65, k = 150` by default,
- *   or live Motion Lab overrides) with a soft colored diffuse ambient shadow offset `+18dp` below.
+ *   or live Motion Lab overrides) with a soft colored diffuse ambient shadow offset `+12dp` below.
  * - **Paused**: retracts gracefully to `scale = 0.78f` via a `560ms` cubic-out curve while the
  *   ambient shadow softens and recedes.
  * - **Zero-flash track switch**: uses a dual-slot retained underlay with Coil `THUMBNAIL_240`
@@ -288,7 +288,7 @@ fun AmNowPlayingArtwork(
                     val s = lerp(0.74f, 1.12f, b.coerceAtMost(1f))
                     scaleX = s
                     scaleY = s * 0.94f
-                    translationY = lerp(5.dp.toPx(), 18.dp.toPx(), b.coerceAtMost(1f)) * strength
+                    translationY = lerp(4.dp.toPx(), 12.dp.toPx(), b.coerceAtMost(1f)) * strength
                     alpha = computeAmbientShadowAlpha(
                         breathFraction = b.coerceAtMost(1f),
                         expandProgress = expand,
@@ -653,7 +653,7 @@ internal fun computeFittedArtworkSize(
 
 /**
  * Smoothly ramps the ambient artwork shadow across sheet expansion (`0.45f -> 0.95f`) using C1
- * smoothstep and caps peak playing opacity at `0.42f` so the halo settles well before the
+ * smoothstep and caps peak playing opacity at `0.22f` so the halo settles well before the
  * `0.990f` hero artwork reveal with zero ring pop.
  */
 internal data class ArtworkDropShadowParams(
@@ -664,8 +664,8 @@ internal data class ArtworkDropShadowParams(
 
 /**
  * Computes the rounded-rect dark contact + diffuse outer drop shadow parameters for
- * [AmNowPlayingArtwork] across paused (`breathFraction = 0f`: `+8dp`, `0.30f` alpha) and playing
- * (`breathFraction = 1f`: `+16dp`, `0.42f` alpha) states, smoothly ramped over sheet expansion
+ * [AmNowPlayingArtwork] across paused (`breathFraction = 0f`: `+5dp`, `0.14f` alpha) and playing
+ * (`breathFraction = 1f`: `+10dp`, `0.22f` alpha) states, smoothly ramped over sheet expansion
  * `[0.45f, 0.95f]`.
  */
 internal fun computeArtworkDropShadowParams(
@@ -718,14 +718,14 @@ private const val MIN_ARTWORK_ASPECT_RATIO: Float = 0.25f
 private const val MAX_ARTWORK_ASPECT_RATIO: Float = 4.0f
 private const val PLAYING_SCALE: Float = 1.0f
 private const val PAUSED_SCALE: Float = 0.78f
-private const val AMBIENT_SHADOW_PAUSED_ALPHA: Float = 0.14f
-private const val AMBIENT_SHADOW_PLAYING_ALPHA: Float = 0.42f
-private const val DROP_SHADOW_PAUSED_ALPHA: Float = 0.30f
-private const val DROP_SHADOW_PLAYING_ALPHA: Float = 0.42f
-private const val DROP_SHADOW_PAUSED_OFFSET_Y_DP: Float = 8f
-private const val DROP_SHADOW_PLAYING_OFFSET_Y_DP: Float = 16f
-private const val DROP_SHADOW_PAUSED_SPREAD_DP: Float = 14f
-private const val DROP_SHADOW_PLAYING_SPREAD_DP: Float = 28f
+private const val AMBIENT_SHADOW_PAUSED_ALPHA: Float = 0.08f
+private const val AMBIENT_SHADOW_PLAYING_ALPHA: Float = 0.22f
+private const val DROP_SHADOW_PAUSED_ALPHA: Float = 0.14f
+private const val DROP_SHADOW_PLAYING_ALPHA: Float = 0.22f
+private const val DROP_SHADOW_PAUSED_OFFSET_Y_DP: Float = 5f
+private const val DROP_SHADOW_PLAYING_OFFSET_Y_DP: Float = 10f
+private const val DROP_SHADOW_PAUSED_SPREAD_DP: Float = 12f
+private const val DROP_SHADOW_PLAYING_SPREAD_DP: Float = 22f
 private const val MEILOX_PLAY_DAMPING: Float = 0.65f
 private const val MEILOX_PLAY_STIFFNESS: Float = 150f
 private const val MEILOX_PAUSE_DURATION_MS: Int = 560

@@ -53,6 +53,7 @@ import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.ColorProducer
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.StrokeCap
@@ -87,7 +88,7 @@ import com.amplayer.navidrome.core.designsystem.components.LocalDockBackdropDark
 import com.amplayer.navidrome.core.designsystem.components.LocalDockBackdropDarknessProvider
 import com.amplayer.navidrome.core.designsystem.components.LocalDockMorphSettledProvider
 import com.amplayer.navidrome.core.designsystem.components.rememberAmHaptics
-import com.amplayer.navidrome.core.designsystem.components.resolveDockAdaptiveForegroundTokens
+import com.amplayer.navidrome.core.designsystem.components.rememberDockAdaptiveForeground
 import com.amplayer.navidrome.core.designsystem.cover.SubsonicCoverRequest
 import com.amplayer.navidrome.core.designsystem.cover.toCoilImageRequest
 import com.amplayer.navidrome.core.designsystem.theme.AmShapes
@@ -499,14 +500,6 @@ fun MiniPlayerBar(
         { currentDockDarknessProvider?.invoke() ?: backdropDarkness }
     }
     val miniOptics = optics.miniPlayerCapsule
-    val adaptiveForeground = remember(colors.isDark, colors.labelPrimary, colors.labelSecondary, backdropDarkness) {
-        resolveDockAdaptiveForegroundTokens(
-            isDarkTheme = colors.isDark,
-            defaultPrimary = colors.labelPrimary,
-            defaultSecondary = colors.labelSecondary,
-            backdropDarkness = backdropDarkness,
-        )
-    }
 
     Row(
         modifier = modifier
@@ -665,8 +658,7 @@ fun MiniPlayerBar(
             state = state,
             compactMode = compactMode,
             interactive = true,
-            primaryInk = adaptiveForeground.primaryInk,
-            secondaryInk = adaptiveForeground.secondaryInk,
+            backdropDarknessProvider = readLiveBackdropDarkness,
             marqueeEnabled = !isRestingHidden && abs(horizontalSwipeOffset.value) < 0.5f,
             marqueeResetKey = marqueeResetKey,
             horizontalSwipeOffsetPx = { horizontalSwipeOffset.value },
@@ -715,8 +707,7 @@ internal fun MiniPlayerChromeContent(
     compactMode: Boolean,
     modifier: Modifier = Modifier,
     interactive: Boolean = true,
-    primaryInk: Color = AmTheme.colors.labelPrimary,
-    secondaryInk: Color = AmTheme.colors.labelSecondary,
+    backdropDarknessProvider: () -> Float?,
     marqueeEnabled: Boolean = true,
     marqueeResetKey: Any = Unit,
     horizontalSwipeOffsetPx: () -> Float = { 0f },
@@ -725,6 +716,9 @@ internal fun MiniPlayerChromeContent(
     onPlayPauseClick: (() -> Unit)? = null,
     onNextClick: (() -> Unit)? = null,
 ) {
+    val readForeground = rememberDockAdaptiveForeground(backdropDarknessProvider)
+    val primaryInk = ColorProducer { readForeground().primaryInk }
+    val secondaryInk = ColorProducer { readForeground().secondaryInk }
     val typography = AmTheme.typography
     val baseDensity = LocalDensity.current
     val textDensity = remember(baseDensity) {
@@ -794,7 +788,7 @@ internal fun MiniPlayerChromeContent(
                     AmFadingMarqueeText(
                         text = state.title,
                         style = titleStyle,
-                        color = primaryInk,
+                        colorProducer = primaryInk,
                         edgeFadeWidth = edgeFade,
                         enabled = marqueeEnabled,
                         resetKey = marqueeResetKey,
@@ -803,7 +797,7 @@ internal fun MiniPlayerChromeContent(
                         AmFadingMarqueeText(
                             text = state.artist,
                             style = artistStyle,
-                            color = secondaryInk,
+                            colorProducer = secondaryInk,
                             edgeFadeWidth = edgeFade,
                             enabled = marqueeEnabled,
                             resetKey = marqueeResetKey,
@@ -828,7 +822,7 @@ internal fun MiniPlayerChromeContent(
         ) {
             if (state.isBuffering) {
                 MiniPlayerBufferingSpinner(
-                    color = primaryInk,
+                    colorProvider = primaryInk,
                     modifier = Modifier.size(width = actionButtonWidth, height = actionButtonHeight),
                 )
             } else if (interactive && onPlayPauseClick != null) {
@@ -840,7 +834,7 @@ internal fun MiniPlayerChromeContent(
                     AmPlayPauseMorphIcon(
                         isPlaying = state.isPlaying,
                         size = playPauseIconSize,
-                        tint = primaryInk,
+                        tintProvider = primaryInk,
                         contentDescription = null,
                     )
                 }
@@ -852,7 +846,7 @@ internal fun MiniPlayerChromeContent(
                     AmPlayPauseMorphIcon(
                         isPlaying = state.isPlaying,
                         size = playPauseIconSize,
-                        tint = primaryInk,
+                        tintProvider = primaryInk,
                         contentDescription = null,
                     )
                 }
@@ -867,10 +861,12 @@ internal fun MiniPlayerChromeContent(
                         .fillMaxHeight()
                         .then(if (interactive) Modifier.swallowMiniPlayerControlsGapTaps() else Modifier),
                 )
-                val nextIconTint = MiniPlayerChromeSpec.resolveNextIconTint(
-                    labelPrimary = primaryInk,
-                    hasNext = state.hasNext,
-                )
+                val nextIconTint = ColorProducer {
+                    MiniPlayerChromeSpec.resolveNextIconTint(
+                        labelPrimary = primaryInk(),
+                        hasNext = state.hasNext,
+                    )
+                }
                 if (interactive && onNextClick != null) {
                     MiniPlayerActionButton(
                         contentDescription = "下一曲",
@@ -882,7 +878,7 @@ internal fun MiniPlayerChromeContent(
                             forward = true,
                             triggerCount = nextTriggerCount,
                             size = skipNextIconSize,
-                            tint = nextIconTint,
+                            tintProvider = nextIconTint,
                             contentDescription = null,
                         )
                     }
@@ -895,7 +891,7 @@ internal fun MiniPlayerChromeContent(
                             forward = true,
                             triggerCount = 0,
                             size = skipNextIconSize,
-                            tint = nextIconTint,
+                            tintProvider = nextIconTint,
                             contentDescription = null,
                         )
                     }
@@ -1017,7 +1013,7 @@ private fun Modifier.swallowMiniPlayerControlsGapTaps(): Modifier = pointerInput
 
 @Composable
 private fun MiniPlayerBufferingSpinner(
-    color: Color,
+    colorProvider: ColorProducer,
     modifier: Modifier = Modifier,
 ) {
     val transition = rememberInfiniteTransition(label = "mini_player_buffering")
@@ -1040,6 +1036,7 @@ private fun MiniPlayerBufferingSpinner(
                 .size(18.dp)
                 .graphicsLayer { rotationZ = angle },
         ) {
+            val color = colorProvider()
             drawArc(
                 color = color.copy(alpha = 0.25f),
                 startAngle = 0f,

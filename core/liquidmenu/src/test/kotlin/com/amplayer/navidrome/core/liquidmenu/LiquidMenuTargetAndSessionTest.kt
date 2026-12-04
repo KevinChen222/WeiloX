@@ -436,6 +436,91 @@ class LiquidMenuTargetAndSessionTest {
         assertEquals(listOf("go_to_album", "add_to_playlist"), commits)
     }
 
+    @Test
+    fun flushButtonOriginAntiMisclickSuppressesHoverAndCommitAtOriginalButtonWhilePreservingDragSelect() {
+        val registry = buildSampleRegistry()
+        val session = LiquidMenuDragSession()
+        session.targetRegistry = registry
+
+        // Original compact `...` button overlaps the top-right quick-action tile ("quick_share": x=772..984, y=224..398)
+        val buttonRect = Rect(left = 860f, top = 200f, right = 1008f, bottom = 332f)
+        val triggerToken = Any()
+        session.notifyTriggerOpening(
+            triggerToken = triggerToken,
+            anchorId = "detail_more",
+            anchorBoundsInRoot = buttonRect,
+            triggerButtonBoundsInRoot = buttonRect,
+        )
+        session.updateOverlayVisibility(
+            visible = true,
+            anchorId = "detail_more",
+            anchorBoundsInRoot = buttonRect,
+        )
+        session.updateMenuReadyForScrub(true)
+
+        val committed = mutableListOf<String>()
+        session.onCommitHovered = { committed += it }
+
+        val pointOnOverlappedButton = Offset(920f, 270f) // inside BOTH buttonRect AND quick_share!
+        assertEquals("quick_share", registry.hitTestInRoot(pointOnOverlappedButton)?.id)
+
+        // 1. Panel previewHover inside original button rect must suppress hover highlight
+        val previewToken = Any()
+        session.previewHover(previewToken, pointOnOverlappedButton)
+        assertNull("Preview hover must be suppressed inside original button rect", session.hoveredTargetId)
+
+        // Tap inside original button rect resolves strictly to DISMISS_AT_ANCHOR (never invokes quick_share)
+        assertEquals(
+            PanelQuickTapAction.DISMISS_AT_ANCHOR,
+            LiquidMenuTapPolicy.evaluatePanelQuickTap(
+                downInRoot = pointOnOverlappedButton,
+                upInRoot = pointOnOverlappedButton + Offset(3f, 2f),
+                anchorBoundsInRoot = session.resolveDismissZoneBoundsInRoot(buttonRect, "detail_more"),
+                isMenuReadyForScrub = true,
+                hitTargetId = "quick_share",
+                commitQuickTapViaSession = true,
+                anchorSlopPx = 24f,
+            ),
+        )
+
+        // 2. Trigger-initiated hold-open with finger resting on original button must NOT hover or commit
+        // the overlapped quick_share item when lifted without dragging.
+        val holdToken = Any()
+        session.beginDrag(
+            token = holdToken,
+            originInRoot = pointOnOverlappedButton,
+            initialPositionInRoot = pointOnOverlappedButton,
+            movedBeyondThreshold = false,
+            panelInitiated = false,
+        )
+        assertNull("Hold-open at original button must suppress hover on overlapped item", session.hoveredTargetId)
+        session.updateDrag(holdToken, pointOnOverlappedButton + Offset(4f, 4f), dragThresholdPx = 18f)
+        assertNull("Small jitter under threshold inside original button must stay unhovered", session.hoveredTargetId)
+        assertEquals(
+            LiquidMenuDragOutcome.StayOpenAtTrigger,
+            session.finishDrag(holdToken, pointOnOverlappedButton + Offset(4f, 4f)),
+        )
+        assertTrue("Lifting in place at original button must not commit any action", committed.isEmpty())
+
+        // 3. Trigger-initiated press-and-hold drag past threshold onto another row (or scrubbing back) commits cleanly
+        val dragToken = Any()
+        val albumRowPoint = Offset(300f + 320f, 200f + 460f)
+        session.beginDrag(
+            token = dragToken,
+            originInRoot = pointOnOverlappedButton,
+            initialPositionInRoot = pointOnOverlappedButton,
+            movedBeyondThreshold = false,
+            panelInitiated = false,
+        )
+        session.updateDrag(dragToken, albumRowPoint, dragThresholdPx = 18f)
+        assertEquals("go_to_album", session.hoveredTargetId)
+        assertEquals(
+            LiquidMenuDragOutcome.Committed("go_to_album"),
+            session.finishDrag(dragToken, albumRowPoint),
+        )
+        assertEquals(listOf("go_to_album"), committed)
+    }
+
     private class FakeLayoutCoordinates(
         override val size: IntSize,
         private val childBoxes: Map<LayoutCoordinates, Rect> = emptyMap(),

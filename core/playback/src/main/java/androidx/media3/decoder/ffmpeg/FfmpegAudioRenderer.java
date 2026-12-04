@@ -182,8 +182,11 @@ public final class FfmpegAudioRenderer extends DecoderAudioRenderer<FfmpegAudioD
   }
 
   static @C.PcmEncoding int selectOutputEncoding(Format format, IntUnaryOperator sinkSupport) {
-    // The lossless FLAC and ALAC decoders provide integer PCM at the source bit depth.
     int sourceBits = FfmpegLibrary.getSourceBitDepth(format);
+    if (sourceBits > 16 && sourceBits <= 24
+        && sinkSupport.applyAsInt(C.ENCODING_PCM_24BIT) == SINK_FORMAT_SUPPORTED_DIRECTLY) {
+      return C.ENCODING_PCM_24BIT;
+    }
     if (sourceBits > 16
         && sinkSupport.applyAsInt(C.ENCODING_PCM_32BIT) == SINK_FORMAT_SUPPORTED_DIRECTLY) {
       return C.ENCODING_PCM_32BIT;

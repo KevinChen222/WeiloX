@@ -58,20 +58,24 @@ internal class AmRenderersFactory(
         eventListener: AudioRendererEventListener,
         out: ArrayList<Renderer>,
     ) {
-        super.buildAudioRenderers(
-            context, EXTENSION_RENDERER_MODE_OFF, mediaCodecSelector, enableDecoderFallback,
-            audioSink, eventHandler, eventListener, out,
-        )
-        // Selection prefers the first renderer that fully handles a format. Both use the DSP sink.
-        try {
+        val ffmpeg = try {
             if (FfmpegLibrary.isAvailable()) {
-                out.add(FfmpegAudioRenderer(eventHandler, eventListener, audioSink))
+                FfmpegAudioRenderer(eventHandler, eventListener, audioSink)
             } else {
                 Log.w("AmRenderersFactory", "FFmpeg audio decoder unavailable on this device")
+                null
             }
         } catch (error: LinkageError) {
             Log.w("AmRenderersFactory", "Could not link FFmpeg audio decoder", error)
+            null
         }
+        out.add(
+            SourceDepthMediaCodecAudioRenderer(
+                context, codecAdapterFactory, mediaCodecSelector, enableDecoderFallback,
+                eventHandler, eventListener, audioSink, ffmpeg,
+            ),
+        )
+        ffmpeg?.let(out::add)
     }
 
     override fun buildAudioSink(

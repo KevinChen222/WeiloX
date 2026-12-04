@@ -26,6 +26,14 @@ object WavPackBlockReader {
         // False stereo uses one coded channel but still decodes to two channels.
         val channels: Int get() = if (flags and 4 != 0) 1 else 2
         val dsd: Boolean get() = flags < 0
+        val integerBitDepth: Int?
+            get() {
+                // Hybrid, IEEE float and native DSD do not describe a lossless integer PCM stream.
+                if (dsd || flags and (0x8 or 0x80) != 0) return null
+                val storedBits = ((flags and 3) + 1) * 8
+                val paddingBits = (flags ushr 13) and 31
+                return (storedBits - paddingBits).takeIf { it > 0 }
+            }
         val baseRate: Int get() = sampleRates[(flags ushr 23) and 15]
 
         fun continues(first: Header): Boolean = !initial && version == first.version &&

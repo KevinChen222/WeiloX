@@ -23,7 +23,7 @@ class LiquidMenuPlacementTest {
     }
 
     @Test
-    fun topRightTriggerOpensBelowTriggerWithoutOverlappingIt() {
+    fun topRightTriggerOpensFlushOverTriggerButton() {
         // Album detail top-right [Share | ...] capsule flush with < back button
         val triggerRect = Rect(
             left = 291f * density,
@@ -52,13 +52,13 @@ class LiquidMenuPlacementTest {
         assertEquals(0f, placement.anchorOriginYFraction, 1e-4f)
         assertEquals(triggerRect.right, placement.rightPx, 0.5f)
         assertEquals(
-            "Top-right menu must open cleanly below trigger button without overlapping it",
-            triggerRect.bottom + LiquidMenuPlacementMath.DEFAULT_DETACHED_ANCHOR_GAP_DP * density,
+            "Top-right menu must expand flush from trigger button top (0dp gap)",
+            triggerRect.top,
             placement.topPx,
             0.5f,
         )
-        assertFalse(
-            "Menu panel must not overlap original trigger button when room below exists",
+        assertTrue(
+            "Button-origin menu panel must cover its trigger button rect",
             placement.boundsInRoot.overlaps(triggerRect),
         )
         assertTrue(
@@ -68,7 +68,7 @@ class LiquidMenuPlacementTest {
     }
 
     @Test
-    fun lowerHalfTriggerFlipsAboveTriggerWithoutOverlappingIt() {
+    fun lowerHalfTriggerFlipsFlushAboveTriggerButton() {
         // Now Playing lower-right "..." trigger
         val triggerRect = Rect(
             left = 335f * density,
@@ -98,20 +98,20 @@ class LiquidMenuPlacementTest {
         assertEquals(1f, placement.anchorOriginYFraction, 1e-4f)
         assertEquals(triggerRect.right, placement.rightPx, 0.5f)
         assertEquals(
-            "Upward menu must open cleanly above trigger button without overlapping it",
-            triggerRect.top - LiquidMenuPlacementMath.DEFAULT_DETACHED_ANCHOR_GAP_DP * density,
+            "Upward button-origin menu must expand flush from trigger button bottom (0dp gap)",
+            triggerRect.bottom,
             placement.bottomPx,
             0.5f,
         )
-        assertFalse(
-            "Upward menu panel must not overlap original trigger button when room above exists",
+        assertTrue(
+            "Upward button-origin menu panel must cover its trigger button rect",
             placement.boundsInRoot.overlaps(triggerRect),
         )
         assertTrue(placement.topPx >= statusBarPx + anchor.verticalEdgeInsetDp * density)
     }
 
     @Test
-    fun topBarSortPillNeverGetsCoveredByMenuInBothHideTriggerModes() {
+    fun topBarSortPillExpandsFlushFromPillOriginInBothHideTriggerModes() {
         // Top-right "排序 · 名称 A-Z" pill (~128dp x 38dp) in Library Albums page
         val sortPill = Rect(
             left = 251f * density,
@@ -137,14 +137,11 @@ class LiquidMenuPlacementTest {
                 bottomInsetPx = navBarPx,
             )
 
-            assertFalse("Sort menu must open below top-bar pill (hideTriggerSource=$hideSource)", placement.opensAbove)
-            assertEquals(
-                sortPill.bottom + LiquidMenuPlacementMath.DEFAULT_DETACHED_ANCHOR_GAP_DP * density,
-                placement.topPx,
-                0.5f,
-            )
-            assertFalse(
-                "Sort menu must never cover original trigger pill so re-tap cleanly dismisses",
+            assertFalse("Sort menu must open downward from top-bar pill (hideTriggerSource=$hideSource)", placement.opensAbove)
+            assertEquals(sortPill.top, placement.topPx, 0.5f)
+            assertEquals(sortPill.right, placement.rightPx, 0.5f)
+            assertTrue(
+                "Compact sort pill menu must expand flush over its trigger pill",
                 placement.boundsInRoot.overlaps(sortPill),
             )
         }
@@ -206,12 +203,8 @@ class LiquidMenuPlacementTest {
 
         assertFalse(placement.opensAbove)
         assertEquals(triggerRect.left, placement.leftPx, 0.5f)
-        assertEquals(
-            triggerRect.bottom + LiquidMenuPlacementMath.DEFAULT_DETACHED_ANCHOR_GAP_DP * density,
-            placement.topPx,
-            0.5f,
-        )
-        assertFalse(placement.boundsInRoot.overlaps(triggerRect))
+        assertEquals(triggerRect.top, placement.topPx, 0.5f)
+        assertTrue(placement.boundsInRoot.overlaps(triggerRect))
         assertTrue(
             "Origin X should align toward left trigger (${placement.anchorOriginXFraction})",
             placement.anchorOriginXFraction in 0.05f..0.25f,
@@ -316,11 +309,7 @@ class LiquidMenuPlacementTest {
         val panelTopInRoot = hostOrigin.y + localPlacement.topPx
         assertFalse(localPlacement.opensAbove)
         assertEquals(triggerInRoot.right, panelRightInRoot, 0.5f)
-        assertEquals(
-            triggerInRoot.bottom + LiquidMenuPlacementMath.DEFAULT_DETACHED_ANCHOR_GAP_DP * density,
-            panelTopInRoot,
-            0.5f,
-        )
+        assertEquals(triggerInRoot.top, panelTopInRoot, 0.5f)
     }
 
     @Test

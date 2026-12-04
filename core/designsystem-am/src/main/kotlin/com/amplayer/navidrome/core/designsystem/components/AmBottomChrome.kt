@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.ProvidableCompositionLocal
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
@@ -57,8 +58,8 @@ import kotlin.math.roundToInt
 
 /**
  * Behind-dock luminance darkness factor (`0f` over bright light surfaces .. `1f` over dark
- * surfaces, or `null` outside a bottom dock) provided by [AmSplitGlassBottomDock] to its
- * `miniPlayerSlot` so the floating MiniPlayer matches the dock's real-time glass translucency.
+ * surfaces, or `null` outside a bottom dock) representing the settled tone. For visual
+ * interpolation in [AmSplitGlassBottomDock], read [LocalDockBackdropDarknessProvider].
  */
 val LocalDockBackdropDarkness: ProvidableCompositionLocal<Float?> = compositionLocalOf { null }
 
@@ -276,6 +277,7 @@ fun AmFloatingGlassTabBar(
             glassTier = glassTier,
             backdrop = backdrop,
             backdropDarkness = discreteTabBarDarkness,
+            backdropDarknessProvider = adaptiveBackdrop.darknessFactorProvider,
             iconSize = lerp(DOCK_SEARCH_ICON_COLLAPSED_SIZE_DP, DOCK_SEARCH_ICON_EXPANDED_SIZE_DP, expandFraction).dp,
             onClick = {
                 haptics.tick()
@@ -324,6 +326,9 @@ data class AmDockSearchConfig(
  *   into the Search Bar while the left Tab capsule shrinks to a `54dp` previous-tab circle; tapping
  *   the Search Bar opens the keyboard, hides MiniPlayer & left circle, and reveals the right `✕`
  *   circle while lifting cleanly above the IME at 120Hz with zero recomposition.
+ *
+ * [onBackdropDarknessProviderChanged] supplies a stable draw-phase provider for the sibling player
+ * morph host. The callback runs when the provider is installed, independently of animation frames.
  */
 @Composable
 fun AmSplitGlassBottomDock(
@@ -341,6 +346,7 @@ fun AmSplitGlassBottomDock(
     backdropSampleTriggerKey: Any = LocalAmDockBackdropScrollSignal.current?.sampleTriggerEpoch ?: 0,
     searchConfig: AmDockSearchConfig? = null,
     onBackdropDarknessChanged: ((Float) -> Unit)? = null,
+    onBackdropDarknessProviderChanged: ((() -> Float) -> Unit)? = null,
     miniPlayerSlot: (@Composable (compactMode: Boolean, modifier: Modifier) -> Unit)? = null,
 ) {
     val haptics = rememberAmHaptics()
@@ -526,8 +532,12 @@ fun AmSplitGlassBottomDock(
         isScrolling = isScrolling,
         sampleTriggerKey = backdropSampleTriggerKey,
     )
-    // Discrete tone darkness for composition-phase foreground ink & external morph overlay;
-    // animated glass tint / shadow / scrim read adaptiveBackdrop.darknessFactorProvider in draw phase.
+    val currentDarknessProvider by rememberUpdatedState(adaptiveBackdrop.darknessFactorProvider)
+    val readBackdropDarkness: () -> Float = remember { { currentDarknessProvider() } }
+    LaunchedEffect(onBackdropDarknessProviderChanged, readBackdropDarkness) {
+        onBackdropDarknessProviderChanged?.invoke(readBackdropDarkness)
+    }
+    // Keep the settled tone available to legacy callbacks and callers without a draw provider.
     val discreteBackdropDarkness = if (adaptiveBackdrop.tone == AdaptiveBackdropTone.DARK_BACKDROP) 1f else 0f
     val currentOnBackdropDarknessChanged by rememberUpdatedState(onBackdropDarknessChanged)
     val lastReportedBackdropDarkness = remember { FloatArray(1) { Float.NaN } }
@@ -566,7 +576,7 @@ fun AmSplitGlassBottomDock(
                     val gradientBrush = edgeScrimBrushCache.getOrCreate(
                         isDark = colors.isDark,
                         canvasColor = colors.bgCanvas,
-                        backdropDarkness = adaptiveBackdrop.darknessFactorProvider(),
+                        backdropDarkness = readBackdropDarkness(),
                         contentBrightness = adaptiveBackdrop.brightnessFactorProvider(),
                         scrimAlpha = scrimAlpha,
                         topY = bounds.topY,
@@ -631,7 +641,7 @@ fun AmSplitGlassBottomDock(
                 expandFractionProvider = { calmRowHeightExpandState.value.coerceIn(0f, 1f) },
                 onExpandFromMinimized = onExpandFromMinimized,
                 backdropDarkness = discreteBackdropDarkness,
-                backdropDarknessProvider = adaptiveBackdrop.darknessFactorProvider,
+                backdropDarknessProvider = readBackdropDarkness,
                 useFastRoundRectProvider = isScrollMorphingProvider,
                 collapsedTabOverride = null,
                 isSearchCollapsedMode = false,
@@ -682,7 +692,7 @@ fun AmSplitGlassBottomDock(
                     glassTier = glassTier,
                     backdrop = backdrop,
                     backdropDarkness = discreteBackdropDarkness,
-                    backdropDarknessProvider = adaptiveBackdrop.darknessFactorProvider,
+                    backdropDarknessProvider = readBackdropDarkness,
                     useFastRoundRectProvider = isScrollMorphingProvider,
                     canSampleBackdrop = dockBackdropVisible,
                     modifier = Modifier
@@ -710,6 +720,7 @@ fun AmSplitGlassBottomDock(
                     glassTier = glassTier,
                     backdrop = backdrop,
                     backdropDarkness = discreteBackdropDarkness,
+                    backdropDarknessProvider = readBackdropDarkness,
                     iconSize = if (targetCompactMode) {
                         DOCK_SEARCH_ICON_COLLAPSED_SIZE_DP.dp
                     } else {
@@ -775,7 +786,7 @@ fun AmSplitGlassBottomDock(
                     expandFraction = leftCapsuleExpandFraction,
                     onExpandFromMinimized = onExpandFromMinimized,
                     backdropDarkness = discreteBackdropDarkness,
-                    backdropDarknessProvider = adaptiveBackdrop.darknessFactorProvider,
+                    backdropDarknessProvider = readBackdropDarkness,
                     useFastRoundRectProvider = { searchExpandClamped > 0.005f && searchExpandClamped < 0.995f },
                     collapsedTabOverride = if (isSearchDockMode || searchExpandClamped > 0.01f) {
                         searchConfig?.previousPrimaryTab
@@ -823,7 +834,7 @@ fun AmSplitGlassBottomDock(
                     glassTier = glassTier,
                     backdrop = backdrop,
                     backdropDarkness = discreteBackdropDarkness,
-                    backdropDarknessProvider = adaptiveBackdrop.darknessFactorProvider,
+                    backdropDarknessProvider = readBackdropDarkness,
                     useFastRoundRectProvider = { searchExpandClamped > 0.005f && searchExpandClamped < 0.995f },
                     canSampleBackdrop = dockBackdropVisible,
                     modifier = Modifier
@@ -840,6 +851,7 @@ fun AmSplitGlassBottomDock(
                         glassTier = glassTier,
                         backdrop = backdrop,
                         backdropDarkness = discreteBackdropDarkness,
+                        backdropDarknessProvider = readBackdropDarkness,
                         canSampleBackdrop = dockBackdropVisible,
                         onClick = {
                             haptics.tick()
@@ -902,7 +914,7 @@ fun AmSplitGlassBottomDock(
 
             CompositionLocalProvider(
                 LocalDockBackdropDarkness provides discreteBackdropDarkness,
-                LocalDockBackdropDarknessProvider provides adaptiveBackdrop.darknessFactorProvider,
+                LocalDockBackdropDarknessProvider provides readBackdropDarkness,
                 LocalDockMorphSettledProvider provides isDockMorphSettledProvider,
             ) {
                 miniPlayerSlot(isMiniPlayerCompactMode, slotModifier)

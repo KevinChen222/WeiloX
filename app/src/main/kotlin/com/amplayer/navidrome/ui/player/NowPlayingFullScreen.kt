@@ -6,7 +6,9 @@ import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
@@ -1003,6 +1005,14 @@ fun NowPlayingFullScreen(
                 val p = detailProgress.value.coerceIn(0f, 1f)
                 val canMorphArtwork = controlsHeroRect != null && compactHeaderArtRect != null
                 val isMorphingArtwork = p in 0.005f..0.995f && canMorphArtwork
+                // The moving cover has no hero shadow. Start the reveal when the large cover
+                // takes over, keeping its first frame continuous with the moving cover.
+                val heroOwnsShadow = !canMorphArtwork || p < 0.005f
+                val heroShadowReveal by animateFloatAsState(
+                    targetValue = if (heroOwnsShadow) 1f else 0f,
+                    animationSpec = if (heroOwnsShadow) tween(240) else snap(),
+                    label = "hero_shadow_handoff",
+                )
                 val showControlsLayer = p < 0.998f || subView == NowPlayingSubView.CONTROLS
                 val showDetailLayer = p > 0.002f || subView != NowPlayingSubView.CONTROLS
 
@@ -1057,7 +1067,7 @@ fun NowPlayingFullScreen(
                                 }
                             },
                             artworkShadowStrengthProvider = {
-                                (1f - detailProgress.value).coerceIn(0f, 1f)
+                                heroShadowReveal * (1f - detailProgress.value).coerceIn(0f, 1f)
                             },
                             modifier = Modifier
                                 .fillMaxSize()

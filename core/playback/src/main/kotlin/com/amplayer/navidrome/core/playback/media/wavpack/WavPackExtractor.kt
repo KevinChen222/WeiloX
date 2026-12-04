@@ -101,7 +101,8 @@ internal class WavPackExtractor : Extractor {
                     .setSampleMimeType(AUDIO_WAVPACK_MIME)
                     .setSampleRate(sampleRate)
                     .setChannelCount(channels)
-                    .setInitializationData(listOf(version))
+                    // FFmpeg uses the version cookie. The first audio header describes the source PCM.
+                    .setInitializationData(listOf(version, packetBuffer.data.copyOf(WavPackBlockReader.HEADER_SIZE)))
                     .build(),
             )
             remember(timeUs(first.sampleIndex), framePosition)

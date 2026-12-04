@@ -152,6 +152,7 @@ fun LiquidGlassCircleButton(
     role: Role = Role.Button,
     state: LiquidButtonState = rememberLiquidButtonState(),
     canSampleBackdrop: (() -> Boolean)? = null,
+    tintColorProvider: (() -> Color)? = null,
     content: @Composable BoxScope.() -> Unit,
 ) {
     LiquidGlassButtonScaffold(
@@ -171,6 +172,7 @@ fun LiquidGlassCircleButton(
         contentDescription = contentDescription,
         state = state,
         canSampleBackdrop = canSampleBackdrop,
+        tintColorProvider = tintColorProvider,
     ) { foregroundModifier ->
         Box(
             modifier = foregroundModifier,
@@ -250,6 +252,7 @@ private fun LiquidGlassButtonScaffold(
     contentDescription: String?,
     state: LiquidButtonState,
     canSampleBackdrop: (() -> Boolean)? = null,
+    tintColorProvider: (() -> Color)? = null,
     foregroundSlot: @Composable (Modifier) -> Unit,
 ) {
     val density = LocalDensity.current
@@ -282,6 +285,7 @@ private fun LiquidGlassButtonScaffold(
                     enabled = enabled,
                     reducedMotion = reducedMotion,
                     canSampleBackdrop = canSampleBackdrop,
+                    tintColorProvider = tintColorProvider,
                 ),
         )
 
@@ -311,6 +315,7 @@ private fun Modifier.liquidGlassButtonVisualLayer(
     enabled: Boolean,
     reducedMotion: Boolean,
     canSampleBackdrop: (() -> Boolean)? = null,
+    tintColorProvider: (() -> Color)? = null,
 ): Modifier {
     val env = LocalLiquidGlassEnvironment.current
     val tuning = LocalLiquidGlassTuning.current
@@ -321,20 +326,22 @@ private fun Modifier.liquidGlassButtonVisualLayer(
     val isLightSurface = style == LiquidGlassStyle.PROMINENT_LIGHT
     val disabledFactor = if (enabled) 1f else 0.55f
 
-    val liveTints = resolveDynamicButtonTints(
+    fun resolveLiveTints(tint: Color) = resolveDynamicButtonTints(
         style = style,
-        tintColor = tintColor,
+        tintColor = tint,
         palette = dynamicPalette,
         isDark = env.isDark,
         disabledFactor = disabledFactor,
         defaultBrandAccent = env.defaultBrandAccent,
     )
-    val fallbackTints = resolveStaticFallbackButtonTints(
+    val liveTints = resolveLiveTints(tintColor)
+    fun resolveFallbackTints(tint: Color, live: LiquidButtonResolvedTints) = resolveStaticFallbackButtonTints(
         style = style,
-        tintColor = tintColor,
-        liveTints = liveTints,
+        tintColor = tint,
+        liveTints = live,
         isDark = env.isDark,
     )
+    val fallbackTints = resolveFallbackTints(tintColor, liveTints)
     val buttonOptics = when {
         style == LiquidGlassStyle.ON_ARTWORK -> optics.onArtworkButton
         shape == CircleShape -> optics.circleButtonDefault
@@ -426,16 +433,16 @@ private fun Modifier.liquidGlassButtonVisualLayer(
         },
         onDrawSurface = {
             if (canSampleBackdrop?.invoke() == false) return@liquidBackdropSurface
-            if (style == LiquidGlassStyle.PROMINENT_TINTED && tintColor.isSpecified) {
-                drawRect(tintColor, blendMode = BlendMode.Hue)
-                drawRect(liveTints.primaryFill)
-            } else if (style == LiquidGlassStyle.ON_ARTWORK) {
-                if (liveTints.secondaryScrim.alpha > 0.001f) {
-                    drawInsetFeatheredGlassVeil(tintColor = liveTints.secondaryScrim)
-                }
-                drawInsetFeatheredGlassVeil(tintColor = liveTints.primaryFill)
+            val tint = tintColorProvider?.invoke() ?: tintColor
+            val tints = if (tint == tintColor) liveTints else resolveLiveTints(tint)
+            if (style == LiquidGlassStyle.PROMINENT_TINTED && tint.isSpecified) {
+                drawRect(tint, blendMode = BlendMode.Hue)
+                drawRect(tints.primaryFill)
             } else {
-                drawInsetFeatheredGlassVeil(tintColor = liveTints.primaryFill)
+                if (style == LiquidGlassStyle.ON_ARTWORK && tints.secondaryScrim.alpha > 0.001f) {
+                    drawInsetFeatheredGlassVeil(tintColor = tints.secondaryScrim)
+                }
+                drawInsetFeatheredGlassVeil(tintColor = tints.primaryFill)
             }
         },
         onDrawFront = {
@@ -467,10 +474,12 @@ private fun Modifier.liquidGlassButtonVisualLayer(
                 .clip(shape)
                 .drawWithContent {
                     val def = state.currentDeformation(size, density, reducedMotion)
-                    if (fallbackTints.secondaryScrim.alpha > 0.001f) {
-                        drawRect(color = fallbackTints.secondaryScrim)
+                    val tint = tintColorProvider?.invoke() ?: tintColor
+                    val tints = if (tint == tintColor) fallbackTints else resolveFallbackTints(tint, resolveLiveTints(tint))
+                    if (tints.secondaryScrim.alpha > 0.001f) {
+                        drawRect(color = tints.secondaryScrim)
                     }
-                    drawRect(color = fallbackTints.primaryFill)
+                    drawRect(color = tints.primaryFill)
                     drawContent()
                     drawDualContrastGlassContour(
                         shape = shape,
@@ -522,12 +531,15 @@ fun resolveDynamicButtonTints(
         }
 
         LiquidGlassStyle.CLEAR -> {
-            val dynamic = DynamicGlassTint.resolve(
-                role = GlassSurfaceRole.CLEAR_CONTROL,
-                palette = palette,
-                isDarkSurface = isDark,
-            )
-            val primaryBase = if (tintColor.isSpecified) tintColor else dynamic.primaryFill
+            val primaryBase = if (tintColor.isSpecified) {
+                tintColor
+            } else {
+                DynamicGlassTint.resolve(
+                    role = GlassSurfaceRole.CLEAR_CONTROL,
+                    palette = palette,
+                    isDarkSurface = isDark,
+                ).primaryFill
+            }
             LiquidButtonResolvedTints(
                 primaryFill = primaryBase.copy(alpha = (primaryBase.alpha * scale).coerceIn(0f, 1f)),
                 secondaryScrim = Color.Transparent,

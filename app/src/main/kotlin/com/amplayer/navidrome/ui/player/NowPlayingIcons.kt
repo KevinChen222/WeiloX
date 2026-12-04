@@ -63,7 +63,7 @@ internal object NowPlayingIcons {
 
     /**
      * Compact, thick Pause glyph (`W:H ≈ 0.84`, `y = 3.6..20.4`, bar width `5.55`, gap `3.00`).
-     * Rendered at `39.dp` pairs cleanly with the flanking `42.dp` skip buttons.
+     * Rendered at `48.dp` as the primary focal point between the flanking `42.dp` skip buttons.
      */
     internal const val PAUSE_BAR_TOP: Float = 3.6f
     internal const val PAUSE_BAR_BOTTOM: Float = 20.4f

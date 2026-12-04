@@ -75,6 +75,23 @@ class NowPlayingIconsAndMetricsTest {
         assertEquals(20.4f, NowPlayingIcons.PAUSE_BAR_BOTTOM, 1e-4f)
         assertEquals(0.84f, pauseAspect, 0.01f)
 
+        // Transport play/pause focal hierarchy: 48dp center icon vs 42dp flanking skip icons,
+        // inscribed strictly inside the 68dp circular press container (48 * sqrt(2) <= 68).
+        assertEquals(68.dp, NOW_PLAYING_TRANSPORT_BUTTON_SIZE)
+        assertEquals(42.dp, NOW_PLAYING_TRANSPORT_SKIP_ICON_SIZE)
+        assertEquals(48.dp, NOW_PLAYING_TRANSPORT_PLAY_PAUSE_ICON_SIZE)
+        assertTrue(NOW_PLAYING_TRANSPORT_PLAY_PAUSE_ICON_SIZE > NOW_PLAYING_TRANSPORT_SKIP_ICON_SIZE)
+        val renderedPauseHeightDp = NOW_PLAYING_TRANSPORT_PLAY_PAUSE_ICON_SIZE.value * (pauseHeight / 24f)
+        val renderedSkipHeightDp = NOW_PLAYING_TRANSPORT_SKIP_ICON_SIZE.value * (NowPlayingIcons.SKIP_TRIANGLE_HEIGHT / 24f)
+        assertTrue(
+            "Center play/pause glyph should be clearly taller than flanking skip glyphs",
+            renderedPauseHeightDp / renderedSkipHeightDp >= 1.40f,
+        )
+        assertTrue(
+            "Play/pause icon viewport must stay inscribed inside circular press container",
+            NOW_PLAYING_TRANSPORT_PLAY_PAUSE_ICON_SIZE.value * 1.4142136f <= NOW_PLAYING_TRANSPORT_BUTTON_SIZE.value,
+        )
+
         // Lossless triple-wave emblem
         assertEquals(24f, NowPlayingIcons.Lossless.viewportWidth, 1e-4f)
         assertEquals(14f, NowPlayingIcons.Lossless.viewportHeight, 1e-4f)

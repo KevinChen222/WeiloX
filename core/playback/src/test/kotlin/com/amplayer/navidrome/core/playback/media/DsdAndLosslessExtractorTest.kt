@@ -192,6 +192,8 @@ class DsdAndLosslessExtractorTest {
         assertEquals(AUDIO_WAVPACK_MIME, fmt.sampleMimeType)
         assertEquals(44_100, fmt.sampleRate)
         assertEquals(2, fmt.channelCount)
+        assertArrayEquals(byteArrayOf(0x10, 0x04), fmt.initializationData.first())
+        assertArrayEquals(block.copyOf(32), fmt.initializationData[1])
         assertEquals(block.size, output.track.bytes.size())
     }
 

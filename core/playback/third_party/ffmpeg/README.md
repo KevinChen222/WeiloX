@@ -8,7 +8,7 @@ The audio allowlist enables AAC, AC-3, E-AC-3, TrueHD, DTS (DCA), MPEG audio via
 
 ## PCM output and metadata
 
-The renderer prefers packed S32 for FLAC and ALAC streams with a declared source depth above 16 bits when the sink reports direct support. The JNI bridge converts decoded integer PCM at the same rate and layout and preserves all 32 bits for S32 input. The existing S16 and float choices cover other streams and sinks. Use `FfmpegLibrary.getSourceBitDepth(Format)` to read the source depth independently of decoder availability. The method returns `Format.NO_VALUE` without a recognizable FLAC or ALAC depth field. Attribute the value to the FFmpeg playback path only after identifying the active decoder.
+The renderer selects an integer PCM container from the declared depth of FLAC, ALAC, integer lossless WavPack and APE. Packed 24-bit output uses three little-endian bytes per sample. The JNI bridge decodes to left-aligned S32 and the decoder packs its high three bytes in place. Full-width S32 retains all 32 bits. The renderer negotiates fallbacks with the sink. `FfmpegLibrary.getSourceBitDepth(Format)` returns `Format.NO_VALUE` for streams without a recognized integer depth.
 
 The original JNI entry points and signatures are retained. Package the updated Java code and `libffmpegJNI.so` together for each ABI so the S32 path can resolve the new native entry point.
 

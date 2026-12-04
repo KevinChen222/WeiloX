@@ -254,6 +254,30 @@ class BackdropLuminanceSamplerTest {
     }
 
     @Test
+    fun `zoom and late artwork events coalesce into one stationary sample after handoff`() {
+        val gate = BackdropSamplingGate()
+        fun evaluate(inFlight: Boolean, epoch: Int) = gate.evaluate(
+            isScrolling = inFlight,
+            sheetExpandProgress = 0f,
+            isDarkTheme = false,
+            sampleTriggerKey = epoch,
+            hasValidBounds = true,
+            hasOverride = false,
+        )
+
+        assertTrue(evaluate(false, 0).shouldSample)
+        gate.onSampleCompleted()
+        assertFalse(evaluate(true, 1).shouldSample)
+        assertFalse(evaluate(true, 2).shouldSample)
+        assertEquals(BackdropSampleTriggerReason.DISCRETE_CHANGE, evaluate(false, 2).reason)
+        gate.onSampleCompleted()
+        assertFalse(evaluate(false, 2).shouldSample)
+
+        // The artwork may also arrive after the album has settled, without any user scroll.
+        assertEquals(BackdropSampleTriggerReason.DISCRETE_CHANGE, evaluate(false, 3).reason)
+    }
+
+    @Test
     fun `BackdropSamplingGate handles discrete route, theme, sheet close, and override triggers cleanly`() {
         val gate = BackdropSamplingGate()
         val cfg = BackdropLuminanceConfig.Default

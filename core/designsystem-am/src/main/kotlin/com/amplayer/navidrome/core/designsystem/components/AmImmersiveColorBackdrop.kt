@@ -165,6 +165,7 @@ fun AmImmersiveColorBackdrop(
     @Suppress("UNUSED_PARAMETER") isDarkTheme: Boolean = AmTheme.colors.isDark,
     @Suppress("UNUSED_PARAMETER") isOledMode: Boolean = AmTheme.colors.isOled,
     albumBackdrop: AlbumBackdropPalette? = palette.albumBackdrop,
+    onColorSettled: ((Color) -> Unit)? = null,
     content: @Composable BoxScope.() -> Unit,
 ) {
     val targetColor = remember(palette, albumBackdrop) {
@@ -177,6 +178,7 @@ fun AmImmersiveColorBackdrop(
             easing = FastOutSlowInEasing,
         ),
         label = "album_solid_backdrop_color",
+        finishedListener = onColorSettled,
     )
 
     Box(

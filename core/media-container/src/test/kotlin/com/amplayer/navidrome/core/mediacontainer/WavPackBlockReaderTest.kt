@@ -27,6 +27,18 @@ class WavPackBlockReaderTest {
     }
 
     @Test
+    fun readsValidIntegerBitsOnlyForLosslessPcm() {
+        assertEquals(16, header(1).integerBitDepth)
+        assertEquals(24, header(2).integerBitDepth)
+        assertEquals(20, header(2 or (4 shl 13)).integerBitDepth)
+        assertEquals(32, header(3).integerBitDepth)
+        assertNull(header(3 or 0x80).integerBitDepth)
+        assertNull(header(2 or 0x08).integerBitDepth)
+        assertNull(header(Int.MIN_VALUE).integerBitDepth)
+        assertNull(header(31 shl 13).integerBitDepth)
+    }
+
+    @Test
     fun readsExtendedChannelCount() {
         val channelInfo = byteArrayOf(0x0d, 3, 3, 2, 1, 0, 0, 0)
         assertEquals(260, WavPackBlockReader.readMetadata(channelInfo).channels)

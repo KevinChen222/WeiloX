@@ -57,7 +57,7 @@ class AmNowPlayingArtworkTest {
         val mid = computeAmbientShadowAlpha(breathFraction = 1f, expandProgress = 0.70f)
         val full = computeAmbientShadowAlpha(breathFraction = 1f, expandProgress = 0.95f)
         assertTrue("Shadow alpha should ramp smoothly ($mid < $full)", mid > 0f && mid < full)
-        assertEquals(0.42f, full, 1e-5f)
+        assertEquals(0.22f, full, 1e-5f)
     }
 
     @Test
@@ -66,14 +66,14 @@ class AmNowPlayingArtworkTest {
         assertEquals(0f, hidden.alpha, 1e-5f)
 
         val paused = computeArtworkDropShadowParams(breathFraction = 0f, expandProgress = 1f)
-        assertEquals(0.30f, paused.alpha, 1e-5f)
-        assertEquals(8f, paused.offsetYDp, 1e-4f)
-        assertEquals(14f, paused.spreadDp, 1e-4f)
+        assertEquals(0.14f, paused.alpha, 1e-5f)
+        assertEquals(5f, paused.offsetYDp, 1e-4f)
+        assertEquals(12f, paused.spreadDp, 1e-4f)
 
         val playing = computeArtworkDropShadowParams(breathFraction = 1f, expandProgress = 1f)
-        assertEquals(0.42f, playing.alpha, 1e-5f)
-        assertEquals(16f, playing.offsetYDp, 1e-4f)
-        assertEquals(28f, playing.spreadDp, 1e-4f)
+        assertEquals(0.22f, playing.alpha, 1e-5f)
+        assertEquals(10f, playing.offsetYDp, 1e-4f)
+        assertEquals(22f, playing.spreadDp, 1e-4f)
 
         val gathered = computeArtworkDropShadowParams(breathFraction = 1f, expandProgress = 1f, shadowStrength = 0f)
         assertEquals(0f, gathered.alpha, 1e-5f)

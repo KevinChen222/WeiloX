@@ -92,9 +92,10 @@ public final class FfmpegLibrary {
   }
 
   /**
-   * Returns the encoded source bit depth from FLAC or ALAC initialization data, or {@link
-   * Format#NO_VALUE} if unknown. This reads metadata without loading FFmpeg and does not indicate
-   * which decoder is in use or the precision of its output.
+   * Returns the source integer bit depth from FLAC, ALAC, APE or WavPack initialization data,
+   * or {@link Format#NO_VALUE} if unknown or outside the supported integer modes. This reads
+   * metadata without loading FFmpeg and does not indicate which decoder is in use or the
+   * precision of its output.
    */
   public static int getSourceBitDepth(Format format) {
     return FfmpegAudioDecoder.getSourceBitDepth(format);

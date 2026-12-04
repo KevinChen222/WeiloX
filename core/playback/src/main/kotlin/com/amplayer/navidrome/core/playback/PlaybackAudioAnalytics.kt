@@ -13,6 +13,7 @@ import androidx.media3.common.util.Clock
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.common.util.Util
 import androidx.media3.decoder.ffmpeg.FfmpegLibrary
+import com.amplayer.navidrome.core.playback.dsp.CodecFloatRepackedTo24
 import androidx.media3.exoplayer.DecoderReuseEvaluation
 import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime
@@ -210,7 +211,7 @@ internal fun Format.toDecodedPcm(): PlaybackAudioOutput? {
     return PlaybackAudioOutput(
         sampleRateHz = sampleRate.takeIf { it > 0 },
         channelCount = channelCount.takeIf { it > 0 },
-        pcmEncoding = pcmEncoding(pcmEncoding),
+        pcmEncoding = pcmEncoding(if (customData === CodecFloatRepackedTo24) C.ENCODING_PCM_FLOAT else pcmEncoding),
     ).takeIf { it.sampleRateHz != null || it.channelCount != null || it.pcmEncoding != null }
 }
 

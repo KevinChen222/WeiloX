@@ -27,6 +27,7 @@ import androidx.media3.common.util.Util;
 import androidx.media3.decoder.DecoderInputBuffer;
 import androidx.media3.decoder.SimpleDecoder;
 import androidx.media3.decoder.SimpleDecoderOutputBuffer;
+import com.amplayer.navidrome.core.mediacontainer.WavPackBlockReader;
 import java.nio.ByteBuffer;
 import java.util.List;
 
@@ -95,8 +96,9 @@ public final class FfmpegAudioDecoder
           encoding == C.ENCODING_PCM_16BIT
               ? INITIAL_OUTPUT_BUFFER_SIZE_16BIT
               : INITIAL_OUTPUT_BUFFER_SIZE_32BIT;
+      boolean outputS32 = encoding == C.ENCODING_PCM_24BIT || encoding == C.ENCODING_PCM_32BIT;
       nativeContext =
-          encoding == C.ENCODING_PCM_32BIT
+          outputS32
               ? ffmpegInitializeS32(codecName, extraData, format.sampleRate, format.channelCount)
               : ffmpegInitialize(
                   codecName,
@@ -183,9 +185,28 @@ public final class FfmpegAudioDecoder
     // Get a new reference to the output ByteBuffer in case the native decode method reallocated the
     // buffer to grow its size.
     outputData = checkNotNull(outputBuffer.data);
+    if (encoding == C.ENCODING_PCM_24BIT) {
+      if (result > outputData.capacity() || result % Integer.BYTES != 0
+          || channelCount <= 0 || (result / Integer.BYTES) % channelCount != 0) {
+        return new FfmpegDecoderException("Invalid S32 output size for packed PCM24.");
+      }
+      outputData.limit(result);
+      result = packS32ToPcm24(outputData, result);
+    }
     outputData.position(0);
     outputData.limit(result);
     return null;
+  }
+
+  /** Compacts little-endian S32 from index zero, returning the packed PCM24 byte count. */
+  static int packS32ToPcm24(ByteBuffer data, int s32Bytes) {
+    int write = 0;
+    for (int read = 0; read < s32Bytes; read += Integer.BYTES, write += 3) {
+      // Drop the low byte of left-aligned S32. Each write ends before the next unread sample.
+      data.put(write, data.get(read + 1));
+      data.putShort(write + 1, data.getShort(read + 2));
+    }
+    return write;
   }
 
   // Called from native code
@@ -269,6 +290,31 @@ public final class FfmpegAudioDecoder
         int bits = cookie[ALAC_BIT_DEPTH_OFFSET] & 0xFF;
         if (bits == 16 || bits == 20 || bits == 24 || bits == 32) {
           return bits;
+        }
+      }
+    } else if ("audio/ape".equals(format.sampleMimeType)
+        || "audio/x-ape".equals(format.sampleMimeType)) {
+      byte[] cookie = getFirstNonEmptyEntry(format.initializationData);
+      if (cookie != null && cookie.length == 8) {
+        // The local extractor appends a little-endian depth to FFmpeg's six-byte APE config.
+        int bits = (cookie[6] & 0xFF) | ((cookie[7] & 0xFF) << 8);
+        if (bits == 8 || bits == 16 || bits == 24) {
+          return bits;
+        }
+      }
+    } else if (("audio/wavpack".equals(format.sampleMimeType)
+            || "audio/x-wavpack".equals(format.sampleMimeType))
+        && format.initializationData.size() >= 2
+        && format.initializationData.get(0).length == 2) {
+      // Only the version cookie (entry zero) is passed to JNI.
+      byte[] block = format.initializationData.get(1);
+      if (block.length == WavPackBlockReader.HEADER_SIZE) {
+        WavPackBlockReader.Header header = WavPackBlockReader.INSTANCE.readHeader(block);
+        if (header != null) {
+          Integer bits = header.getIntegerBitDepth();
+          if (bits != null) {
+            return bits;
+          }
         }
       }
     }

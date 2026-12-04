@@ -435,25 +435,25 @@ class FluidArtworkBackgroundTest {
         for (step in 45..95) {
             val expand = step / 100f
             val alpha = computeAmbientShadowAlpha(breathFraction = 1f, expandProgress = expand)
-            assertTrue("Alpha ($alpha) must be in [0, 0.42] at expand=$expand", alpha in 0f..0.4201f)
+            assertTrue("Alpha ($alpha) must be in [0, 0.22] at expand=$expand", alpha in 0f..0.2201f)
             assertTrue("Alpha must be non-decreasing at expand=$expand", alpha >= prev - 1e-6f)
             prev = alpha
         }
 
-        // Midpoint at expand = 0.70f -> t = 0.5 -> smoothstep = 0.5 -> alpha = 0.21f
-        assertEquals(0.21f, computeAmbientShadowAlpha(breathFraction = 1f, expandProgress = 0.70f), 1e-4f)
+        // Midpoint at expand = 0.70f -> t = 0.5 -> smoothstep = 0.5 -> alpha = 0.11f
+        assertEquals(0.11f, computeAmbientShadowAlpha(breathFraction = 1f, expandProgress = 0.70f), 1e-4f)
 
         // Fully settled at expand = 0.95f with ZERO jump across hero reveal handoff [0.990f..1.0f]
         val at95 = computeAmbientShadowAlpha(breathFraction = 1f, expandProgress = 0.95f)
         val at990 = computeAmbientShadowAlpha(breathFraction = 1f, expandProgress = 0.990f)
         val at996 = computeAmbientShadowAlpha(breathFraction = 1f, expandProgress = 0.996f)
         val at100 = computeAmbientShadowAlpha(breathFraction = 1f, expandProgress = 1.0f)
-        assertEquals(0.42f, at95, 1e-5f)
+        assertEquals(0.22f, at95, 1e-5f)
         assertEquals(at95, at990, 1e-5f)
         assertEquals(at95, at996, 1e-5f)
         assertEquals(at95, at100, 1e-5f)
 
-        // Paused shadow softens gracefully to 0.14f max
-        assertEquals(0.14f, computeAmbientShadowAlpha(breathFraction = 0f, expandProgress = 1.0f), 1e-5f)
+        // Paused shadow softens gracefully to 0.08f max
+        assertEquals(0.08f, computeAmbientShadowAlpha(breathFraction = 0f, expandProgress = 1.0f), 1e-5f)
     }
 }

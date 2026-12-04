@@ -153,24 +153,62 @@ object LiquidMenuPlacementMath {
         val bounds = anchor.anchorBoundsInRoot
         if (bounds != null && !bounds.isEmpty && bounds.left.isFinite() && bounds.top.isFinite()) {
             val wideCardAnchor = isWideCardAnchor(bounds, safeDensity)
+            val isDetachedAnchor = wideCardAnchor || anchorGapPx > 0f
             val effectiveAnchorGapPx = if (anchorGapPx > 0f) {
                 anchorGapPx
             } else {
-                DEFAULT_DETACHED_ANCHOR_GAP_DP * safeDensity
+                WIDE_CARD_DEFAULT_ANCHOR_GAP_DP * safeDensity
             }
-            val roomBelow = safeBottom - (bounds.bottom + effectiveAnchorGapPx)
-            val roomAbove = (bounds.top - effectiveAnchorGapPx) - safeTop
+
+            // Compact button triggers expand flush from the button's own bounds (0dp gap),
+            // covering the trigger rect so the button morphs directly into the menu panel.
+            // Wide cards (e.g. album/playlist grid cards) and callers with an explicit positive
+            // anchorGapDp detach outside the anchor so the underlying preview stays visible.
+            val roomBelow = if (isDetachedAnchor) {
+                safeBottom - (bounds.bottom + effectiveAnchorGapPx)
+            } else {
+                safeBottom - bounds.top
+            }
+            val roomAbove = if (isDetachedAnchor) {
+                (bounds.top - effectiveAnchorGapPx) - safeTop
+            } else {
+                bounds.bottom - safeTop
+            }
             val opensAbove = when (anchor.verticalPreference) {
                 LiquidMenuVerticalPreference.PREFER_BELOW -> roomBelow < heightPx && roomAbove > roomBelow
                 LiquidMenuVerticalPreference.PREFER_ABOVE -> roomAbove >= heightPx || roomAbove >= roomBelow
             }
 
-            val desiredTop = if (opensAbove) {
-                bounds.top - effectiveAnchorGapPx - heightPx
+            val desiredTop = if (isDetachedAnchor) {
+                if (opensAbove) {
+                    bounds.top - effectiveAnchorGapPx - heightPx
+                } else {
+                    bounds.bottom + effectiveAnchorGapPx
+                }
             } else {
-                bounds.bottom + effectiveAnchorGapPx
+                if (opensAbove) {
+                    bounds.bottom - heightPx
+                } else {
+                    bounds.top
+                }
             }
-            val topPx = desiredTop.coerceIn(safeTop, maxTop)
+            val flushSafeTop = if (!isDetachedAnchor && !opensAbove && bounds.top >= safeTopInset && bounds.top < safeTop) {
+                bounds.top
+            } else {
+                safeTop
+            }
+            val flushSafeBottom = if (
+                !isDetachedAnchor &&
+                opensAbove &&
+                bounds.bottom <= safeViewportH - safeBottomInset &&
+                bounds.bottom > safeBottom
+            ) {
+                bounds.bottom
+            } else {
+                safeBottom
+            }
+            val effectiveMaxTop = (flushSafeBottom - heightPx).coerceAtLeast(flushSafeTop)
+            val topPx = desiredTop.coerceIn(flushSafeTop, effectiveMaxTop)
 
             val desiredLeft = if (wideCardAnchor) {
                 val centerFraction = bounds.center.x / safeViewportW

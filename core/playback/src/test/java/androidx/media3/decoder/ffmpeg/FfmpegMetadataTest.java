@@ -11,6 +11,8 @@ import androidx.media3.common.C;
 import androidx.media3.common.Format;
 import androidx.media3.common.MimeTypes;
 import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import org.junit.Test;
@@ -67,7 +69,84 @@ public final class FfmpegMetadataTest {
   }
 
   @Test
-  public void highDepthIntegerOutputRequiresDirectSinkSupport() {
+  public void apeUsesLocalCookieDepth() {
+    for (String mime : List.of("audio/ape", "audio/x-ape")) {
+      for (int bits : new int[] {8, 16, 24}) {
+        byte[] cookie = ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN)
+            .putShort((short) 3990).putShort((short) 2000).putShort((short) 0)
+            .putShort((short) bits).array();
+        Format ape = format(mime, cookie);
+        assertEquals(bits, FfmpegLibrary.getSourceBitDepth(ape));
+        assertEquals(bits <= 16 ? C.ENCODING_PCM_16BIT : C.ENCODING_PCM_24BIT,
+            FfmpegAudioRenderer.selectOutputEncoding(ape, encoding -> SINK_FORMAT_SUPPORTED_DIRECTLY));
+        assertArrayEquals(cookie, FfmpegAudioDecoder.getExtraData(mime, ape.initializationData));
+        assertEquals(Format.NO_VALUE, FfmpegLibrary.getSourceBitDepth(
+            format(mime, Arrays.copyOf(cookie, 6))));
+        cookie[7] = 1;
+        assertEquals(Format.NO_VALUE, FfmpegLibrary.getSourceBitDepth(format(mime, cookie)));
+      }
+    }
+  }
+
+  @Test
+  public void wavPackUsesSecondHeaderForIntegerDepthButPassesOnlyVersionToNative() {
+    byte[] version = {0x10, 0x04};
+    for (String mime : List.of("audio/wavpack", "audio/x-wavpack")) {
+      int[] flags = {1, 2 | (4 << 13), 2, 3};
+      int[] expectedDepths = {16, 20, 24, 32};
+      int[] expectedEncodings = {
+        C.ENCODING_PCM_16BIT, C.ENCODING_PCM_24BIT, C.ENCODING_PCM_24BIT, C.ENCODING_PCM_32BIT
+      };
+      for (int i = 0; i < flags.length; i++) {
+        Format wavPack = format(mime, version, wavPackBlockHeader(flags[i]));
+        assertEquals(expectedDepths[i], FfmpegLibrary.getSourceBitDepth(wavPack));
+        assertEquals(expectedEncodings[i], FfmpegAudioRenderer.selectOutputEncoding(
+            wavPack, encoding -> SINK_FORMAT_SUPPORTED_DIRECTLY));
+        assertArrayEquals(version, FfmpegAudioDecoder.getExtraData(mime, wavPack.initializationData));
+      }
+    }
+  }
+
+  @Test
+  public void wavPackWithoutKnownIntegerDepthRetainsLegacyOutput() {
+    byte[] version = {0x10, 0x04};
+    String mime = "audio/x-wavpack";
+    for (Format wavPack : List.of(format(mime, version), format(mime, version, new byte[32]),
+        format(mime, version, Arrays.copyOf(wavPackBlockHeader(2), 31)),
+        format(mime, version, wavPackBlockHeader(3 | 0x80)), // float
+        format(mime, version, wavPackBlockHeader(2 | 0x08)), // hybrid
+        format(mime, version, wavPackBlockHeader(Integer.MIN_VALUE)))) { // DSD
+      assertEquals(Format.NO_VALUE, FfmpegLibrary.getSourceBitDepth(wavPack));
+      assertEquals(C.ENCODING_PCM_FLOAT, FfmpegAudioRenderer.selectOutputEncoding(
+          wavPack, encoding -> SINK_FORMAT_SUPPORTED_DIRECTLY));
+      assertEquals(C.ENCODING_PCM_16BIT, FfmpegAudioRenderer.selectOutputEncoding(wavPack, encoding ->
+          encoding == C.ENCODING_PCM_FLOAT ? SINK_FORMAT_UNSUPPORTED : SINK_FORMAT_SUPPORTED_DIRECTLY));
+    }
+  }
+
+  @Test
+  public void packed24RequiresDirectSupportAndFallsBackToS32ThenLegacy() {
+    for (int bits : new int[] {17, 20, 24}) {
+      Format flac = format(MimeTypes.AUDIO_FLAC, flacStreamInfo(bits));
+      assertEquals(C.ENCODING_PCM_24BIT, FfmpegAudioRenderer.selectOutputEncoding(flac, encoding -> {
+        assertEquals(C.ENCODING_PCM_24BIT, encoding);
+        return SINK_FORMAT_SUPPORTED_DIRECTLY;
+      }));
+      assertEquals(C.ENCODING_PCM_32BIT, FfmpegAudioRenderer.selectOutputEncoding(flac, encoding ->
+          encoding == C.ENCODING_PCM_24BIT
+              ? SINK_FORMAT_SUPPORTED_WITH_TRANSCODING : SINK_FORMAT_SUPPORTED_DIRECTLY));
+      assertEquals(C.ENCODING_PCM_FLOAT, FfmpegAudioRenderer.selectOutputEncoding(flac, encoding ->
+          encoding == C.ENCODING_PCM_FLOAT ? SINK_FORMAT_SUPPORTED_DIRECTLY : SINK_FORMAT_UNSUPPORTED));
+      assertEquals(C.ENCODING_PCM_16BIT, FfmpegAudioRenderer.selectOutputEncoding(flac, encoding ->
+          encoding == C.ENCODING_PCM_16BIT ? SINK_FORMAT_SUPPORTED_DIRECTLY : SINK_FORMAT_UNSUPPORTED));
+      assertEquals(C.ENCODING_INVALID, FfmpegAudioRenderer.selectOutputEncoding(flac, encoding ->
+          encoding == C.ENCODING_PCM_24BIT
+              ? SINK_FORMAT_SUPPORTED_WITH_TRANSCODING : SINK_FORMAT_UNSUPPORTED));
+    }
+  }
+
+  @Test
+  public void nativeS32OutputRequiresDirectSinkSupport() {
     Format flac = format(MimeTypes.AUDIO_FLAC, flacStreamInfo(32));
     assertEquals(C.ENCODING_PCM_32BIT,
         FfmpegAudioRenderer.selectOutputEncoding(flac, encoding ->
@@ -89,6 +168,30 @@ public final class FfmpegMetadataTest {
         encoding == C.ENCODING_PCM_FLOAT ? SINK_FORMAT_SUPPORTED_DIRECTLY : SINK_FORMAT_UNSUPPORTED));
     assertEquals(C.ENCODING_PCM_16BIT, FfmpegAudioRenderer.selectOutputEncoding(
         format(MimeTypes.AUDIO_AC3), encoding -> SINK_FORMAT_SUPPORTED_DIRECTLY));
+  }
+
+  @Test
+  public void packsS32InPlaceWithoutWritingPastThePackedSamples() {
+    byte[] input = {0x67, 0x45, 0x23, 0x01, (byte) 0x99, (byte) 0xba, (byte) 0xdc, (byte) 0xfe,
+        0x01, 0x00, 0x00, (byte) 0x80, 0x55};
+    for (ByteOrder order : List.of(ByteOrder.LITTLE_ENDIAN, ByteOrder.BIG_ENDIAN)) {
+      ByteBuffer direct = ByteBuffer.allocateDirect(input.length).order(order);
+      direct.put(input).flip();
+      int size = FfmpegAudioDecoder.packS32ToPcm24(direct, 12);
+      assertEquals(9, size);
+      assertEquals(0, direct.position());
+      byte[] output = new byte[input.length];
+      direct.get(output);
+      assertArrayEquals(new byte[] {0x45, 0x23, 0x01, (byte) 0xba, (byte) 0xdc, (byte) 0xfe,
+          0x00, 0x00, (byte) 0x80, 0x00, 0x00, (byte) 0x80, 0x55}, output);
+    }
+  }
+
+  private static byte[] wavPackBlockHeader(int flags) {
+    return ByteBuffer.allocate(32).order(ByteOrder.LITTLE_ENDIAN)
+        .putInt(0x6b707677).putInt(24).putShort((short) 0x410)
+        .putShort((short) 0).putInt(3).putInt(0).putInt(3)
+        .putInt(flags | 0x1800 | (10 << 23)).putInt(0).array();
   }
 
   private static Format format(String mime, byte[]... initializationData) {

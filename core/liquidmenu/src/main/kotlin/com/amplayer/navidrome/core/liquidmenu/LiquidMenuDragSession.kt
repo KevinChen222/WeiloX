@@ -449,15 +449,32 @@ class LiquidMenuDragSession(
         refreshHoveredTarget()
     }
 
+    private fun resolveActivePanelDismissZone(): Rect? {
+        val candidate = resolveDismissZoneBoundsInRoot(
+            fallbackAnchorBounds = activeAnchorBoundsInRoot ?: mountedAnchorBoundsInRoot,
+            anchorId = activeAnchorId ?: mountedAnchorId,
+        )
+        val panelWidth = targetRegistry?.panelWidthPx ?: 0f
+        return LiquidMenuTapPolicy.resolveEffectivePanelDismissZone(
+            dismissZoneInRoot = candidate,
+            panelWidthPx = panelWidth,
+        )
+    }
+
     /**
      * Provides zero-latency hover highlight on touch-down inside an already-open menu before the
      * drag hysteresis threshold is crossed (without activating rubberband container drag).
+     * Suppresses hover inside the reserved original trigger button rect for anti-misclick safety.
      */
     fun previewHover(token: Any, positionInRoot: Offset) {
         if (isDragging) return
         if (!positionInRoot.x.isFinite() || !positionInRoot.y.isFinite()) return
         previewToken = token
-        hoveredTargetId = if (isMenuReadyForScrub) {
+        val dismissZone = resolveActivePanelDismissZone()
+        hoveredTargetId = if (
+            isMenuReadyForScrub &&
+            !LiquidMenuTapPolicy.isPointInsideRect(positionInRoot, dismissZone)
+        ) {
             targetRegistry?.hitTestInRoot(positionInRoot)?.id
         } else {
             null
@@ -490,6 +507,11 @@ class LiquidMenuDragSession(
 
     /**
      * Re-evaluates [hoveredTargetId] against [targetRegistry] using the latest root pointer.
+     *
+     * For trigger-initiated hold/drag gestures where the menu expands flush over its source button,
+     * suppresses item hover/selection while `!hasMovedBeyondDragThreshold` and the pointer remains
+     * inside the original trigger button rect so lifting in place keeps the menu open without
+     * accidentally committing an overlapped item.
      */
     fun refreshHoveredTarget() {
         if (!isMenuReadyForScrub) {
@@ -502,6 +524,13 @@ class LiquidMenuDragSession(
                 hoveredTargetId = null
             }
             return
+        }
+        if (!isPanelInitiatedTouch && !hasMovedBeyondDragThreshold) {
+            val dismissZone = resolveActivePanelDismissZone()
+            if (LiquidMenuTapPolicy.isPointInsideRect(pos, dismissZone)) {
+                hoveredTargetId = null
+                return
+            }
         }
         val hit = targetRegistry?.hitTestForDragInRoot(pos)
         hoveredTargetId = hit?.id

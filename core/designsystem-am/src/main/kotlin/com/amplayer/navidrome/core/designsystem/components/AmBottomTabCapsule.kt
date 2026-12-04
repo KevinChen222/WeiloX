@@ -55,6 +55,7 @@ import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.ColorProducer
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -329,14 +330,7 @@ internal fun AmLiquidGlassPrimaryTabCapsule(
     val isCollapsedSemanticsActive by remember(readExpandFraction) {
         derivedStateOf { readExpandFraction() <= 0.55f }
     }
-    val adaptiveForeground = remember(colors.isDark, colors.labelPrimary, colors.labelSecondary, backdropDarkness) {
-        resolveDockAdaptiveForegroundTokens(
-            isDarkTheme = colors.isDark,
-            defaultPrimary = colors.labelPrimary,
-            defaultSecondary = colors.labelSecondary,
-            backdropDarkness = backdropDarkness,
-        )
-    }
+    val readForeground = rememberDockAdaptiveForeground(readBackdropDarkness)
 
     BoxWithConstraints(
         modifier = modifier
@@ -1068,11 +1062,13 @@ internal fun AmLiquidGlassPrimaryTabCapsule(
                     animationSpec = tween(durationMillis = 160),
                     label = "am_collapsed_tab_selection_weight",
                 )
-                val collapsedTint = resolveTabItemForegroundColor(
-                    unselectedInk = adaptiveForeground.primaryInk,
-                    selectedInk = colors.brandPrimary,
-                    selectionWeight = collapsedSelectionWeight,
-                )
+                val collapsedTint = ColorProducer {
+                    resolveTabItemForegroundColor(
+                        unselectedInk = readForeground().primaryInk,
+                        selectedInk = colors.brandPrimary,
+                        selectionWeight = collapsedSelectionWeight,
+                    )
+                }
                 val collapsedSemanticsModifier = if (isCollapsedSemanticsActive) {
                     Modifier
                         .testTag(collapsedTab.testTag)
@@ -1135,10 +1131,10 @@ internal fun AmLiquidGlassPrimaryTabCapsule(
                         .then(collapsedSemanticsModifier),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Image(
+                    AmTintedIcon(
                         painter = rememberVectorPainter(destinationIcon(collapsedTab)),
                         contentDescription = null,
-                        colorFilter = ColorFilter.tint(collapsedTint),
+                        tint = collapsedTint,
                         modifier = Modifier
                             .size(DOCK_COLLAPSED_ACTIVE_ICON_SIZE_DP.dp)
                             .graphicsLayer {
@@ -1165,7 +1161,7 @@ internal fun AmLiquidGlassPrimaryTabCapsule(
                         AmFloatingTabItem(
                             destination = destination,
                             selected = isVisualSelected,
-                            unselectedTint = adaptiveForeground.primaryInk,
+                            unselectedTint = ColorProducer { readForeground().primaryInk },
                             lensProximityProvider = {
                                 val currentProgress = if (isActivelyDragging) activeDragProgress else lensProgress.value
                                 val proximity = (1f - abs(currentProgress - index.toFloat())).coerceIn(0f, 1f)
@@ -1196,28 +1192,25 @@ internal fun AmCircularGlassTabButton(
     backdropDarkness: Float? = null,
     iconSize: Dp = DOCK_SEARCH_ICON_EXPANDED_SIZE_DP.dp,
     canSampleBackdrop: (() -> Boolean)? = null,
+    backdropDarknessProvider: (() -> Float)? = null,
 ) {
     val colors = AmTheme.colors
     val motion = LocalAmMotionConfig.current
     val icon = destinationIcon(destination)
-    val adaptiveForeground = remember(colors.isDark, colors.labelPrimary, colors.labelSecondary, backdropDarkness) {
-        resolveDockAdaptiveForegroundTokens(
-            isDarkTheme = colors.isDark,
-            defaultPrimary = colors.labelPrimary,
-            defaultSecondary = colors.labelSecondary,
-            backdropDarkness = backdropDarkness,
-        )
-    }
+    val readDarkness = { backdropDarknessProvider?.invoke() ?: backdropDarkness }
+    val readForeground = rememberDockAdaptiveForeground(readDarkness)
     val circleSelectionWeight by animateFloatAsState(
         targetValue = if (selected) 1f else 0f,
         animationSpec = tween(durationMillis = 220),
         label = "am_circle_tab_selection_weight",
     )
-    val animatedTint = resolveTabItemForegroundColor(
-        unselectedInk = adaptiveForeground.primaryInk,
-        selectedInk = colors.brandPrimary,
-        selectionWeight = circleSelectionWeight,
-    )
+    val animatedTint = ColorProducer {
+        resolveTabItemForegroundColor(
+            unselectedInk = readForeground().primaryInk,
+            selectedInk = colors.brandPrimary,
+            selectionWeight = circleSelectionWeight,
+        )
+    }
     val selectionProgress by animateFloatAsState(
         targetValue = if (selected) 1f else 0f,
         animationSpec = motion.tabLensSpring(),
@@ -1231,27 +1224,17 @@ internal fun AmCircularGlassTabButton(
         blurEnabled = blurEnabled,
         hasBackdrop = backdrop != null,
     )
-    val effectiveBackdropDarkness = backdropDarkness?.coerceIn(0f, 1f) ?: if (colors.isDark) 1f else 0f
-    // Derive directly from unified animated backdropDarkness for frame-exact lockstep with dock & scrim.
-    val circleTint = resolveDockGlassTint(
-        colors = colors,
-        engine = circleEngine,
-        isMiniPlayer = false,
-        palette = dynamicPalette,
-        backdropDarkness = backdropDarkness,
-    )
+    val resolveCircleTint: (Float?) -> Color = { darkness ->
+        resolveDockGlassTint(colors, circleEngine, false, dynamicPalette, darkness)
+    }
     val dockOptics = LocalLiquidGlassTuning.current.optics.dockCapsule
-    val activeCircleFill = resolveTabLensSurfaceTokens(
-        isDark = colors.isDark,
-        liquidIntensity = 0f,
-        backdropDarkness = effectiveBackdropDarkness,
-    )
 
     LiquidGlassCircleButton(
         onClick = onClick,
         contentDescription = destination.label,
         style = LiquidGlassStyle.CLEAR,
-        tintColor = circleTint,
+        tintColor = resolveCircleTint(backdropDarkness),
+        tintColorProvider = backdropDarknessProvider?.let { { resolveCircleTint(it()) } },
         backdrop = if (blurEnabled) backdrop else null,
         glassTier = effectiveTier,
         blurRadius = dockOptics.blurRadius,
@@ -1278,12 +1261,19 @@ internal fun AmCircularGlassTabButton(
                     alpha = p.coerceIn(0f, 1f)
                 }
                 .clip(AmShapes.Pill)
-                .background(activeCircleFill.fillColor.copy(alpha = activeCircleFill.liveFillAlpha)),
+                .drawBehind {
+                    val activeCircleFill = resolveTabLensSurfaceTokens(
+                        isDark = colors.isDark,
+                        liquidIntensity = 0f,
+                        backdropDarkness = readDarkness() ?: if (colors.isDark) 1f else 0f,
+                    )
+                    drawRect(activeCircleFill.fillColor.copy(alpha = activeCircleFill.liveFillAlpha))
+                },
         )
-        Image(
+        AmTintedIcon(
             painter = rememberVectorPainter(icon),
             contentDescription = null,
-            colorFilter = ColorFilter.tint(animatedTint),
+            tint = animatedTint,
             modifier = Modifier
                 .size(iconSize)
                 .graphicsLayer {
@@ -1301,7 +1291,7 @@ private fun AmFloatingTabItem(
     selected: Boolean,
     onSemanticClick: () -> Unit,
     modifier: Modifier = Modifier,
-    unselectedTint: Color = AmTheme.colors.labelPrimary,
+    unselectedTint: ColorProducer,
     lensProximityProvider: () -> Float = { 0f },
 ) {
     val colors = AmTheme.colors
@@ -1313,11 +1303,13 @@ private fun AmFloatingTabItem(
         animationSpec = tween(durationMillis = 160),
         label = "am_floating_tab_selection_weight",
     )
-    val animatedTint = resolveTabItemForegroundColor(
-        unselectedInk = unselectedTint,
-        selectedInk = colors.brandPrimary,
-        selectionWeight = selectionWeight,
-    )
+    val animatedTint = ColorProducer {
+        resolveTabItemForegroundColor(
+            unselectedInk = unselectedTint(),
+            selectedInk = colors.brandPrimary,
+            selectionWeight = selectionWeight,
+        )
+    }
 
     Column(
         modifier = modifier
@@ -1342,19 +1334,19 @@ private fun AmFloatingTabItem(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
-        Image(
+        AmTintedIcon(
             painter = rememberVectorPainter(icon),
             contentDescription = null,
-            colorFilter = ColorFilter.tint(animatedTint),
+            tint = animatedTint,
             modifier = Modifier.size(DOCK_TAB_ICON_SIZE_DP.dp),
         )
         Spacer(modifier = Modifier.height(DOCK_TAB_ICON_LABEL_GAP_DP.dp))
         BasicText(
             text = destination.label,
+            color = animatedTint,
             style = AmTheme.typography.caption1.copy(
                 fontSize = DOCK_TAB_LABEL_FONT_SIZE_SP.sp,
                 lineHeight = DOCK_TAB_LABEL_LINE_HEIGHT_SP.sp,
-                color = animatedTint,
                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                 platformStyle = PlatformTextStyle(includeFontPadding = false),
             ),
@@ -1460,16 +1452,11 @@ internal fun AmLiquidGlassSearchCapsule(
     val iconSizeDp = lerp(collapsedIconSize.value, 18f, safeExpand).dp
     val collapsedIconStartDp = ((barHeightDp.value - collapsedIconSize.value) * 0.5f).coerceAtLeast(8f)
     val iconStartDp = lerp(collapsedIconStartDp, 16f, safeExpand).dp
-    val adaptiveForeground = remember(colors.isDark, colors.labelPrimary, colors.labelSecondary, backdropDarkness) {
-        resolveDockAdaptiveForegroundTokens(
-            isDarkTheme = colors.isDark,
-            defaultPrimary = colors.labelPrimary,
-            defaultSecondary = colors.labelSecondary,
-            backdropDarkness = backdropDarkness,
-        )
+    val readForeground = rememberDockAdaptiveForeground(readSearchDarkness)
+    val iconTint = ColorProducer {
+        val inks = readForeground()
+        lerpColor(inks.primaryInk, inks.secondaryInk, safeExpand)
     }
-    val iconTint = lerpColor(adaptiveForeground.primaryInk, adaptiveForeground.secondaryInk, safeExpand)
-    val placeholderColor = adaptiveForeground.placeholderInk
 
     val useLiquidTapGesture = !isSearchMode || !isSearchActive
     val gestureModifier = if (useLiquidTapGesture) {
@@ -1587,10 +1574,10 @@ internal fun AmLiquidGlassSearchCapsule(
         )
 
         // Leading 🔍 icon smoothly glides from centered circle icon -> search bar leading slot
-        Image(
+        AmTintedIcon(
             painter = rememberVectorPainter(AmIcons.Search),
             contentDescription = null,
-            colorFilter = ColorFilter.tint(iconTint),
+            tint = iconTint,
             modifier = Modifier
                 .padding(start = iconStartDp)
                 .size(iconSizeDp)
@@ -1619,17 +1606,17 @@ internal fun AmLiquidGlassSearchCapsule(
                     if (searchQuery.isEmpty()) {
                         BasicText(
                             text = placeholderText,
-                            style = AmTheme.typography.body.copy(color = placeholderColor),
+                            color = ColorProducer { readForeground().placeholderInk },
+                            style = AmTheme.typography.body,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
                     if (isSearchMode && isSearchActive) {
-                        BasicTextField(
+                        AmDockSearchInput(
                             value = searchQuery,
                             onValueChange = onSearchQueryChange,
-                            singleLine = true,
-                            textStyle = AmTheme.typography.body.copy(color = adaptiveForeground.primaryInk),
+                            ink = ColorProducer { readForeground().primaryInk },
                             cursorBrush = SolidColor(colors.brandPrimary),
                             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                             keyboardActions = KeyboardActions(
@@ -1647,7 +1634,8 @@ internal fun AmLiquidGlassSearchCapsule(
                     } else if (searchQuery.isNotEmpty()) {
                         BasicText(
                             text = searchQuery,
-                            style = AmTheme.typography.body.copy(color = adaptiveForeground.primaryInk),
+                            color = ColorProducer { readForeground().primaryInk },
+                            style = AmTheme.typography.body,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
@@ -1685,6 +1673,29 @@ internal fun AmLiquidGlassSearchCapsule(
     }
 }
 
+// String BasicTextField takes a TextStyle, so confine color updates to this editable leaf.
+@Composable
+private fun AmDockSearchInput(
+    value: String,
+    onValueChange: (String) -> Unit,
+    ink: ColorProducer,
+    cursorBrush: Brush,
+    keyboardOptions: KeyboardOptions,
+    keyboardActions: KeyboardActions,
+    modifier: Modifier = Modifier,
+) {
+    BasicTextField(
+        value = value,
+        onValueChange = onValueChange,
+        singleLine = true,
+        textStyle = AmTheme.typography.body.copy(color = if (value.isEmpty()) Color.Unspecified else ink()),
+        cursorBrush = cursorBrush,
+        keyboardOptions = keyboardOptions,
+        keyboardActions = keyboardActions,
+        modifier = modifier,
+    )
+}
+
 /**
  * Right circular Liquid Glass `✕` cancel button shown beside the expanded Search Bar during
  * Active Search (both with keyboard open and keyboard dismissed).
@@ -1699,6 +1710,7 @@ internal fun AmCircularGlassCloseButton(
     backdropDarkness: Float? = null,
     iconSize: Dp = 19.dp,
     canSampleBackdrop: (() -> Boolean)? = null,
+    backdropDarknessProvider: (() -> Float)? = null,
 ) {
     val colors = AmTheme.colors
     val dynamicPalette = LocalLiquidGlassPalette.current
@@ -1709,28 +1721,18 @@ internal fun AmCircularGlassCloseButton(
         blurEnabled = blurEnabled,
         hasBackdrop = backdrop != null,
     )
-    val circleTint = resolveDockGlassTint(
-        colors = colors,
-        engine = circleEngine,
-        isMiniPlayer = false,
-        palette = dynamicPalette,
-        backdropDarkness = backdropDarkness,
-    )
-    val dockOptics = LocalLiquidGlassTuning.current.optics.dockCapsule
-    val adaptiveForeground = remember(colors.isDark, colors.labelPrimary, colors.labelSecondary, backdropDarkness) {
-        resolveDockAdaptiveForegroundTokens(
-            isDarkTheme = colors.isDark,
-            defaultPrimary = colors.labelPrimary,
-            defaultSecondary = colors.labelSecondary,
-            backdropDarkness = backdropDarkness,
-        )
+    val resolveCircleTint: (Float?) -> Color = { darkness ->
+        resolveDockGlassTint(colors, circleEngine, false, dynamicPalette, darkness)
     }
+    val dockOptics = LocalLiquidGlassTuning.current.optics.dockCapsule
+    val readForeground = rememberDockAdaptiveForeground { backdropDarknessProvider?.invoke() ?: backdropDarkness }
 
     LiquidGlassCircleButton(
         onClick = onClick,
         contentDescription = "退出搜索",
         style = LiquidGlassStyle.CLEAR,
-        tintColor = circleTint,
+        tintColor = resolveCircleTint(backdropDarkness),
+        tintColorProvider = backdropDarknessProvider?.let { { resolveCircleTint(it()) } },
         backdrop = if (blurEnabled) backdrop else null,
         glassTier = effectiveTier,
         blurRadius = dockOptics.blurRadius,
@@ -1741,10 +1743,10 @@ internal fun AmCircularGlassCloseButton(
         canSampleBackdrop = canSampleBackdrop,
         modifier = modifier.testTag("dock_search_close"),
     ) {
-        Image(
+        AmTintedIcon(
             painter = rememberVectorPainter(AmIcons.Close),
             contentDescription = null,
-            colorFilter = ColorFilter.tint(adaptiveForeground.primaryInk),
+            tint = ColorProducer { readForeground().primaryInk },
             modifier = Modifier.size(iconSize),
         )
     }

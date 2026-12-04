@@ -19,6 +19,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorProducer
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.onSizeChanged
@@ -40,13 +41,14 @@ import kotlinx.coroutines.delay
 fun AmFadingMarqueeText(
     text: String,
     style: TextStyle,
-    color: Color,
+    color: Color = Color.Unspecified,
     modifier: Modifier = Modifier,
     edgeFadeWidth: Dp = 14.dp,
     enabled: Boolean = true,
     delayMillis: Int = 2800,
     gapWidth: Dp = 30.dp,
     resetKey: Any = Unit,
+    colorProducer: ColorProducer? = null,
 ) {
     val density = LocalDensity.current
     val safeRightEdge = edgeFadeWidth.coerceAtLeast(0.dp)
@@ -77,6 +79,7 @@ fun AmFadingMarqueeText(
         BasicText(
             text = text,
             style = resolvedStyle,
+            color = colorProducer,
             maxLines = 1,
             softWrap = false,
             overflow = TextOverflow.Clip,
