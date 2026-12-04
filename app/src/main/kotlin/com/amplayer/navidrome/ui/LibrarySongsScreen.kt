@@ -23,6 +23,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
@@ -38,6 +39,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.boundsInRoot
@@ -50,12 +52,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.amplayer.navidrome.core.contextmenu.AmContextMenuAction
 import com.amplayer.navidrome.core.contextmenu.LocalAmContextMenuState
-import com.amplayer.navidrome.core.contextmenu.amContextMenuTrigger
+import com.amplayer.navidrome.core.contextmenu.amContextMenuAnchorTrigger
 import com.amplayer.navidrome.core.designsystem.components.AmHairlineDivider
 import com.amplayer.navidrome.core.designsystem.components.AmIcons
 import com.amplayer.navidrome.core.designsystem.components.AmNowPlayingEqualizerBars
 import com.amplayer.navidrome.core.designsystem.components.AmPillButton
-import com.amplayer.navidrome.core.designsystem.components.AmPinnedGlassTopBar
+import com.amplayer.navidrome.core.designsystem.components.AmTopChromeMetrics
+import com.amplayer.navidrome.core.designsystem.components.AmTopProgressiveScrim
 import com.amplayer.navidrome.core.designsystem.components.LocalAmBottomChromePadding
 import com.amplayer.navidrome.core.designsystem.components.LocalAmBrowseBackdropAllowed
 import com.amplayer.navidrome.core.designsystem.components.rememberAmHaptics
@@ -67,6 +70,7 @@ import com.amplayer.navidrome.core.designsystem.motion.amElasticPullStretch
 import com.amplayer.navidrome.core.designsystem.theme.AmShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.designsystem.theme.tabularNumbers
+import com.amplayer.navidrome.core.liquidglass.components.liquidGlassSurface
 import com.amplayer.navidrome.core.liquidglass.optics.LocalLiquidBackdrop
 import com.amplayer.navidrome.core.liquidglass.optics.liquidGlassSource
 import com.amplayer.navidrome.core.liquidglass.optics.rememberLiquidBackdrop
@@ -169,9 +173,10 @@ fun LibrarySongsScreen(
 
     val collapseState = rememberLargeTitleCollapseState(listState)
     val topBarBackdrop = rememberLiquidBackdrop()
-    var isTopBarGlassVisible by remember { mutableStateOf(true) }
-    val pinnedTopBarSamplingEnabled = isTopBarGlassVisible && !isNavTransitioning && browseBackdropAllowed()
-    var sortTriggerBounds by remember { mutableStateOf<Rect?>(null) }
+    val pinnedTopBarSamplingEnabled = !isNavTransitioning && browseBackdropAllowed()
+    val cornerGlassSpec = remember(colors.isDark) {
+        resolveDetailCornerGlassSpec(isLightSurface = !colors.isDark)
+    }
 
     var lastSortOrder by remember { mutableStateOf(selectedSortOrder) }
     LaunchedEffect(selectedSortOrder) {
@@ -184,11 +189,8 @@ fun LibrarySongsScreen(
     }
 
     val canRefreshOnline = activeServer != null && !activeServer.isLocalFolder
-    val openSortMenu: () -> Unit = {
+    val openSortMenu: (Float, Rect) -> Unit = { anchorY, bounds ->
         haptics.tick()
-        val bounds = sortTriggerBounds
-        val rootHeight = view.height.coerceAtLeast(1).toFloat()
-        val anchorY = bounds?.let { (it.center.y / rootHeight).coerceIn(0.08f, 0.92f) } ?: 0.14f
         contextMenu?.show(
             header = null,
             actions = buildLibrarySongsSortMenuActions(
@@ -212,10 +214,11 @@ fun LibrarySongsScreen(
     }
 
     val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    val topChromeClearance = statusBarTop + AmTopChromeMetrics.TopOffset + AmTopChromeMetrics.ControlRowHeight
     val contentPadding = PaddingValues(
         start = 20.dp,
         end = 20.dp,
-        top = statusBarTop + AmTheme.spacing.pinnedTopBarHeight + 12.dp,
+        top = topChromeClearance + 10.dp,
         bottom = bottomClearance + 16.dp,
     )
 
@@ -243,6 +246,16 @@ fun LibrarySongsScreen(
                         .padding(bottom = 14.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
+                    Text(
+                        text = "单曲",
+                        style = AmTheme.typography.largeTitle,
+                        color = colors.labelPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.graphicsLayer {
+                            alpha = collapseState.largeTitleAlpha().coerceIn(0f, 1f)
+                        },
+                    )
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
@@ -367,12 +380,12 @@ fun LibrarySongsScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("library_song_row_${song.id}")
-                            .amContextMenuTrigger(
+                            .amContextMenuAnchorTrigger(
                                 onTap = {
                                     haptics.tick()
                                     onPlaySongsAtIndex(songs, index, false)
                                 },
-                                onOpenMenu = { anchorY -> openSongMenu(anchorY, null) },
+                                onOpenMenu = { anchorY, anchorBounds -> openSongMenu(anchorY, anchorBounds) },
                             )
                             .padding(vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -412,22 +425,21 @@ fun LibrarySongsScreen(
                                 color = colors.labelTertiary,
                             )
                         }
-                        IconButton(
-                            onClick = {
-                                haptics.tick()
-                                val bounds = moreBounds
-                                val rootHeight = view.height.coerceAtLeast(1).toFloat()
-                                val anchorY = bounds?.let { (it.center.y / rootHeight).coerceIn(0.08f, 0.92f) } ?: 0.5f
-                                openSongMenu(anchorY, bounds)
-                            },
+                        Box(
                             modifier = Modifier
                                 .size(36.dp)
                                 .testTag("library_song_more_${song.id}")
-                                .onGloballyPositioned { coords ->
-                                    if (coords.isAttached) {
-                                        moreBounds = coords.boundsInRoot()
-                                    }
-                                },
+                                .amContextMenuAnchorTrigger(
+                                    onTap = null,
+                                    isInScrollableContainer = true,
+                                    bloomShape = CircleShape,
+                                    onOpenMenuLabel = "更多操作",
+                                    onOpenMenu = { anchorY, anchorBounds ->
+                                        haptics.tick()
+                                        openSongMenu(anchorY, anchorBounds)
+                                    },
+                                ),
+                            contentAlignment = Alignment.Center,
                         ) {
                             Image(
                                 painter = rememberVectorPainter(AmIcons.MoreHorizontal),
@@ -444,33 +456,70 @@ fun LibrarySongsScreen(
             }
         }
 
-        AmPinnedGlassTopBar(
-            title = "单曲",
-            visible = true,
+        AmTopProgressiveScrim(
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .fillMaxWidth()
+                .height(topChromeClearance + 18.dp),
+            baseColor = colors.bgCanvas,
             backdrop = topBarBackdrop,
-            canSampleBackdrop = { pinnedTopBarSamplingEnabled },
-            onGlassVisibleChanged = { isTopBarGlassVisible = it },
-            onBackClick = onBack,
-            backLabel = "资料库",
-            actions = {
+            enableProgressiveBlur = pinnedTopBarSamplingEnabled,
+        )
+
+        DetailCornerTopBar(
+            modifier = Modifier.align(Alignment.TopCenter),
+        ) {
+            DetailCornerBackButton(
+                onClick = onBack,
+                spec = cornerGlassSpec,
+                iconTint = colors.labelPrimary,
+                backdrop = topBarBackdrop,
+                canSampleBackdrop = { pinnedTopBarSamplingEnabled },
+                testTag = "library_songs_back",
+                modifier = Modifier.align(Alignment.CenterStart),
+            )
+            Text(
+                text = "单曲",
+                style = AmTheme.typography.navInlineTitle,
+                color = colors.labelPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .graphicsLayer {
+                        alpha = (1f - collapseState.largeTitleAlpha()).coerceIn(0f, 1f)
+                    },
+            )
+            Box(
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .height(36.dp)
+                    .testTag("library_songs_sort_button")
+                    .liquidGlassSurface(
+                        shape = AmShapes.Pill,
+                        backdrop = topBarBackdrop,
+                        canSampleBackdrop = { pinnedTopBarSamplingEnabled },
+                    )
+                    .amContextMenuAnchorTrigger(
+                        onTap = null,
+                        isInScrollableContainer = false,
+                        bloomShape = AmShapes.Pill,
+                        anchorId = LIBRARY_SONGS_SORT_ANCHOR_ID,
+                        onOpenMenuLabel = "排序：${selectedSortOrder.compactLabel}",
+                        onOpenMenu = openSortMenu,
+                    )
+                    .padding(horizontal = 13.dp, vertical = 6.dp),
+                contentAlignment = Alignment.Center,
+            ) {
                 Text(
                     text = "排序 · ${selectedSortOrder.compactLabel}",
                     style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.SemiBold),
-                    color = colors.brandText,
-                    modifier = Modifier
-                        .testTag("library_songs_sort_button")
-                        .onGloballyPositioned { coords ->
-                            if (coords.isAttached) {
-                                sortTriggerBounds = coords.boundsInRoot()
-                            }
-                        }
-                        .clip(AmShapes.Pill)
-                        .background(colors.brandContainer, AmShapes.Pill)
-                        .clickable(onClick = openSortMenu)
-                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    color = colors.brandPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
-            },
-        )
+            }
+        }
     }
 }
 
@@ -484,6 +533,7 @@ private fun LibrarySongsActionButton(
     modifier: Modifier = Modifier,
 ) {
     val colors = AmTheme.colors
+    val contentColor = if (enabled) colors.brandPrimary else colors.labelTertiary
     Row(
         modifier = modifier
             .height(44.dp)
@@ -498,16 +548,14 @@ private fun LibrarySongsActionButton(
         Image(
             painter = rememberVectorPainter(icon),
             contentDescription = null,
-            colorFilter = ColorFilter.tint(
-                if (enabled) colors.brandPrimary else colors.labelTertiary,
-            ),
+            colorFilter = ColorFilter.tint(contentColor),
             modifier = Modifier.size(16.dp),
         )
         Spacer(modifier = Modifier.width(8.dp))
         Text(
             text = label,
             style = AmTheme.typography.headline,
-            color = if (enabled) colors.brandText else colors.labelTertiary,
+            color = contentColor,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )

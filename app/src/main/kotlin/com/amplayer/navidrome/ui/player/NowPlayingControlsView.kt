@@ -41,6 +41,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInRoot
@@ -128,6 +129,20 @@ internal fun computeDisplayedTimeSeconds(
     )
 }
 
+internal const val NOW_PLAYING_ARTIST_BASE_ALPHA: Float = 0.54f
+internal const val NOW_PLAYING_ARTIST_BRIGHT_MAX_ALPHA: Float = 0.62f
+
+/**
+ * Resolves the artist subtitle alpha on the Now Playing screen: uses a softer `0.54f` over
+ * standard dark/saturated fluid backdrops to sharpen title/artist hierarchy while gently lifting
+ * up to `0.62f` on high-luminance backdrops to preserve minimum legibility.
+ */
+internal fun resolveNowPlayingArtistAlpha(backdropShadowLuminance: Float): Float {
+    if (!backdropShadowLuminance.isFinite()) return NOW_PLAYING_ARTIST_BASE_ALPHA
+    val liftT = ((backdropShadowLuminance - 0.35f) / 0.30f).coerceIn(0f, 1f)
+    return lerp(NOW_PLAYING_ARTIST_BASE_ALPHA, NOW_PLAYING_ARTIST_BRIGHT_MAX_ALPHA, liftT)
+}
+
 /**
  * Calibrated vertical spacing metrics for the persistent portrait playback console + bottom dock.
  * Shared across Controls, Lyrics, and Queue so sub-view switches exhibit zero vertical jump while
@@ -151,11 +166,11 @@ internal data class NowPlayingConsoleMetrics(
         val FIXED_DOCK_BOTTOM_PADDING: Dp = 44.dp
 
         val Standard = NowPlayingConsoleMetrics(
-            progressToTransportGap = 32.dp,
-            transportToVolumeGap = 44.dp,
+            progressToTransportGap = 26.dp,
+            transportToVolumeGap = 30.dp,
             volumeToDockGap = 10.dp,
             dockBottomPadding = FIXED_DOCK_BOTTOM_PADDING,
-            reservedHeight = 316.dp,
+            reservedHeight = 296.dp,
             trackInfoBottomGap = 30.dp,
         )
 
@@ -290,16 +305,21 @@ internal fun NowPlayingControlsView(
     artworkHorizontalPadding: Dp = 0.dp,
     controlsHorizontalPadding: Dp = 0.dp,
     onArtworkClick: (() -> Unit)? = null,
+    onQualityBadgeBoundsChanged: ((Rect) -> Unit)? = null,
+    artworkShadowStrengthProvider: () -> Float = { 1f },
     modifier: Modifier = Modifier,
 ) {
     val revealProvider = LocalMiniPlayerContentRevealProvider.current
     val heroArtworkVisibleProvider = LocalMiniPlayerHeroArtworkVisibleProvider.current
+    val artistAlpha = remember(shadowColor) {
+        resolveNowPlayingArtistAlpha(shadowColor.luminance())
+    }
 
     Column(
         modifier = modifier,
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Spacer(modifier = Modifier.height(if (compactSpacing) 4.dp else 4.dp))
+        Spacer(modifier = Modifier.height(if (compactSpacing) 4.dp else 16.dp))
 
         BoxWithConstraints(
             modifier = Modifier
@@ -329,6 +349,7 @@ internal fun NowPlayingControlsView(
                 isPlaying = playbackState.isPlaying,
                 shadowColor = shadowColor,
                 expandProgress = expandProgress,
+                shadowStrengthProvider = artworkShadowStrengthProvider,
                 artworkFrameAlpha = {
                     // Overlap handoff strictly on the clipped artwork frame (NOT on the outer ambient
                     // shadow container) so the diffuse shadow ramps smoothly across expand [0.45..0.95]
@@ -388,6 +409,7 @@ internal fun NowPlayingControlsView(
                     goToMenuAnchorId = goToMenuAnchorId,
                     onArtistClick = onArtistClick,
                     onGoToAnchorBoundsChanged = onGoToAnchorBoundsChanged,
+                    artistAlpha = artistAlpha,
                     marqueeEnabled = marqueeEnabled,
                     modifier = Modifier.graphicsLayer {
                         val t1 = computeRevealStage1(revealProvider())
@@ -406,6 +428,7 @@ internal fun NowPlayingControlsView(
                     onScrubInteraction = onScrubInteraction,
                     onVolumeChange = onVolumeChange,
                     onQualityBadgeClick = onQualityBadgeClick,
+                    onQualityBadgeBoundsChanged = onQualityBadgeBoundsChanged,
                     onTogglePlayPause = onTogglePlayPause,
                     onSkipPrevious = onSkipPrevious,
                     onSkipNext = onSkipNext,
@@ -429,6 +452,7 @@ internal fun NowPlayingControlsView(
                 goToMenuAnchorId = goToMenuAnchorId,
                 onArtistClick = onArtistClick,
                 onGoToAnchorBoundsChanged = onGoToAnchorBoundsChanged,
+                artistAlpha = artistAlpha,
                 marqueeEnabled = marqueeEnabled,
                 modifier = Modifier
                     .padding(horizontal = controlsHorizontalPadding)
@@ -454,6 +478,7 @@ private fun NowPlayingTrackInfoRow(
     goToMenuAnchorId: String,
     onArtistClick: () -> Unit,
     onGoToAnchorBoundsChanged: ((Rect) -> Unit)?,
+    artistAlpha: Float = NOW_PLAYING_ARTIST_BASE_ALPHA,
     marqueeEnabled: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
@@ -509,16 +534,19 @@ private fun NowPlayingTrackInfoRow(
                     fontWeight = FontWeight.Bold,
                 ),
                 color = Color.White,
-                edgeFadeWidth = 18.dp,
+                edgeFadeWidth = 12.dp,
                 enabled = marqueeEnabled,
                 modifier = Modifier.testTag("now_playing_title"),
             )
             Spacer(modifier = Modifier.height(2.dp))
             AmFadingMarqueeText(
                 text = currentSong?.displayArtist ?: "从资料库选择一首歌曲",
-                style = AmTheme.typography.body.copy(fontSize = 17.sp),
-                color = Color.White.copy(alpha = 0.68f),
-                edgeFadeWidth = 18.dp,
+                style = AmTheme.typography.body.copy(
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.Normal,
+                ),
+                color = Color.White.copy(alpha = artistAlpha),
+                edgeFadeWidth = 12.dp,
                 enabled = marqueeEnabled,
                 modifier = Modifier.testTag("now_playing_artist"),
             )
@@ -574,6 +602,7 @@ internal fun NowPlayingPlaybackConsole(
     modifier: Modifier = Modifier,
     metrics: NowPlayingConsoleMetrics = NowPlayingConsoleMetrics.Standard,
     testTagPrefix: String = "now_playing",
+    onQualityBadgeBoundsChanged: ((Rect) -> Unit)? = null,
 ) {
     Column(
         modifier = modifier.fillMaxWidth(),
@@ -586,6 +615,7 @@ internal fun NowPlayingPlaybackConsole(
             onSeekTo = onSeekTo,
             onScrubInteraction = onScrubInteraction,
             onQualityBadgeClick = onQualityBadgeClick,
+            onQualityBadgeBoundsChanged = onQualityBadgeBoundsChanged,
             testTagPrefix = testTagPrefix,
         )
 
@@ -673,6 +703,7 @@ internal fun NowPlayingProgressSection(
     onQualityBadgeClick: () -> Unit,
     testTagPrefix: String,
     modifier: Modifier = Modifier,
+    onQualityBadgeBoundsChanged: ((Rect) -> Unit)? = null,
 ) {
     val haptics = rememberAmHaptics()
     val durationMs = playbackState.durationMs
@@ -760,6 +791,11 @@ internal fun NowPlayingProgressSection(
                     .fillMaxWidth(0.64f)
                     .wrapContentWidth()
                     .height(20.dp)
+                    .onGloballyPositioned { coords ->
+                        if (coords.isAttached && coords.size.width > 0 && coords.size.height > 0) {
+                            onQualityBadgeBoundsChanged?.invoke(coords.boundsInRoot())
+                        }
+                    }
                     .testTag("${testTagPrefix}_quality_badge")
                     .liquidInteractiveGlass(
                         onClick = {
@@ -868,8 +904,8 @@ private fun NowPlayingTimestampRow(
 
 /**
  * Reusable transport bar with 3-triangle ribbon skip icons and reversible play/pause morph.
- * Uses calibrated icon geometry (`42.dp` skip / `46.dp` play-pause) matching the reference
- * double-triangle and bold pause proportions across Controls, Lyrics, and Queue.
+ * Uses calibrated icon geometry (`42.dp` skip / `39.dp` play-pause) matching the reference
+ * double-triangle and compact pause proportions across Controls, Lyrics, and Queue.
  */
 @Composable
 internal fun NowPlayingTransportRow(
@@ -921,7 +957,7 @@ internal fun NowPlayingTransportRow(
         ) {
             AmPlayPauseMorphIcon(
                 isPlaying = isPlaying,
-                size = 46.dp,
+                size = 39.dp,
                 tint = Color.White,
                 contentDescription = null,
                 playIcon = NowPlayingIcons.Play,

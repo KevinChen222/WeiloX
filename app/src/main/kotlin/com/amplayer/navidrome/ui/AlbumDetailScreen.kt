@@ -45,8 +45,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
@@ -91,6 +92,7 @@ import coil3.memory.MemoryCache
 import com.amplayer.navidrome.R
 import com.amplayer.navidrome.core.contextmenu.AmContextMenuAction
 import com.amplayer.navidrome.core.contextmenu.LocalAmContextMenuState
+import com.amplayer.navidrome.core.designsystem.components.AmGaussianShadowPainter
 import com.amplayer.navidrome.core.designsystem.components.AmHairlineDivider
 import com.amplayer.navidrome.core.designsystem.components.AmImmersiveColorBackdrop
 import com.amplayer.navidrome.core.designsystem.components.AmNowPlayingEqualizerBars
@@ -128,6 +130,7 @@ import com.amplayer.navidrome.ui.navigation.AlbumZoomController
 import com.amplayer.navidrome.ui.navigation.BindDockScrollMinimization
 import com.amplayer.navidrome.ui.navigation.LocalIsNavTransitioning
 import com.amplayer.navidrome.ui.navigation.albumCoverSwipeDismiss
+import com.amplayer.navidrome.ui.navigation.computeAlbumHeroShadowStrength
 import com.amplayer.navidrome.ui.player.NowPlayingIcons
 import com.amplayer.navidrome.ui.player.buildDolbyAtmosBadgeLabel
 import com.amplayer.navidrome.ui.playlists.LocalPlaylistActions
@@ -179,9 +182,13 @@ fun AlbumDetailScreen(
     albumQualityBadge: AudioQualityBadge? = null,
     isZoomTransitioning: Boolean = false,
     hideHeroArtworkProvider: (() -> Boolean)? = null,
+    hideHeroShadowProvider: (() -> Boolean)? = null,
     topChromeAlphaProvider: (() -> Float)? = null,
     onHeroArtworkLocalBoundsChanged: ((Rect) -> Unit)? = null,
     zoomController: AlbumZoomController? = null,
+    heroShadowStrengthProvider: () -> Float = {
+        zoomController?.let { computeAlbumHeroShadowStrength(it.progress) } ?: 1f
+    },
     modifier: Modifier = Modifier,
 ) {
     if (handleSystemBack) {
@@ -257,13 +264,32 @@ fun AlbumDetailScreen(
                 .build()
         }
     }
-    val albumBackdrop = remember(ambient.palette) {
-        ambient.palette.albumBackdrop ?: AlbumBackdropPalette.fromFallbackColor(
-            coverArtId = ambient.palette.coverArtId,
-            color = ambient.palette.fluidAnchors.firstOrNull()
-                ?: AlbumBackdropPalette.Default.backgroundColor,
-            accentColorLight = ambient.palette.detailAccentColorLight,
-            accentColorDark = ambient.palette.detailAccentColorDark,
+    val heroImageInitiallyCached = remember(context, heroCoverRequest) {
+        val req = heroCoverRequest ?: return@remember false
+        val memCache = SingletonImageLoader.get(context).memoryCache ?: return@remember false
+        val gridKey = SubsonicCoverRequest(
+            serverId = req.serverId,
+            coverArtId = req.coverArtId,
+            tier = CoverArtTier.GRID_400,
+        ).stableCacheKey
+        val thumbKey = SubsonicCoverRequest(
+            serverId = req.serverId,
+            coverArtId = req.coverArtId,
+            tier = CoverArtTier.THUMBNAIL_240,
+        ).stableCacheKey
+        memCache[MemoryCache.Key(req.stableCacheKey)] != null ||
+            memCache[MemoryCache.Key(gridKey)] != null ||
+            memCache[MemoryCache.Key(thumbKey)] != null
+    }
+    var isHeroArtworkLoaded by remember(heroImageRequest) {
+        mutableStateOf(heroImageInitiallyCached)
+    }
+    val heroShadowPainter = remember { AmGaussianShadowPainter() }
+    val albumBackdrop = remember(ambient.palette, isDarkTheme, colors.bgCanvas) {
+        resolveAlbumBackdropFallback(
+            palette = ambient.palette,
+            isDarkTheme = isDarkTheme,
+            lightFallbackColor = colors.bgCanvas,
         )
     }
     val isLightBackdrop = albumBackdrop.isLightBackdrop
@@ -429,7 +455,7 @@ fun AlbumDetailScreen(
                             } else {
                                 Color.White.copy(alpha = 0.10f)
                             }
-                            val heroShadowAlpha = if (isLightBackdrop) 0.16f else 0.28f
+                            val heroShadowBaseAlpha = if (isLightBackdrop) 0.34f else 0.42f
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -475,31 +501,64 @@ fun AlbumDetailScreen(
                                         .graphicsLayer {
                                             alpha = if (hideHeroArtworkProvider?.invoke() == true) 0f else 1f
                                         }
-                                        .shadow(
-                                            elevation = 16.dp,
-                                            shape = AmShapes.ArtworkHero,
-                                            ambientColor = Color.Black.copy(alpha = heroShadowAlpha),
-                                            spotColor = Color.Black.copy(alpha = heroShadowAlpha),
-                                        )
-                                        .clip(AmShapes.ArtworkHero)
-                                        .background(colors.artworkPlaceholder, AmShapes.ArtworkHero)
-                                        .drawWithContent {
-                                            drawContent()
-                                            val outline = AmShapes.ArtworkHero.createOutline(size, layoutDirection, this)
-                                            drawOutline(
-                                                outline = outline,
-                                                color = heroBorderColor,
-                                                style = Stroke(width = 0.5.dp.toPx()),
+                                        .drawBehind {
+                                            if (
+                                                hideHeroArtworkProvider?.invoke() == true ||
+                                                hideHeroShadowProvider?.invoke() == true
+                                            ) {
+                                                return@drawBehind
+                                            }
+                                            val strength = heroShadowStrengthProvider().let {
+                                                if (it.isFinite()) it.coerceIn(0f, 1f) else 1f
+                                            }
+                                            if (strength <= 0.002f) return@drawBehind
+                                            heroShadowPainter.draw(
+                                                drawScope = this,
+                                                rect = Rect(0f, 0f, size.width, size.height),
+                                                cornerRadiusPx = 12.dp.toPx(),
+                                                blurRadiusPx = 22.dp.toPx() * strength,
+                                                offsetYPx = 10.dp.toPx() * strength,
+                                                alpha = heroShadowBaseAlpha * strength,
                                             )
+                                        }
+                                        .clip(AmShapes.ArtworkHero)
+                                        .then(
+                                            if (!isHeroArtworkLoaded) {
+                                                Modifier.background(colors.artworkPlaceholder, AmShapes.ArtworkHero)
+                                            } else {
+                                                Modifier
+                                            },
+                                        )
+                                        .drawWithCache {
+                                            val outline = AmShapes.ArtworkHero.createOutline(size, layoutDirection, this)
+                                            val stroke = Stroke(width = 0.5.dp.toPx())
+                                            onDrawWithContent {
+                                                drawContent()
+                                                val strength = heroShadowStrengthProvider().let {
+                                                    if (it.isFinite()) it.coerceIn(0f, 1f) else 1f
+                                                }
+                                                val borderAlpha = heroBorderColor.alpha * strength
+                                                if (borderAlpha > 0.001f) {
+                                                    drawOutline(
+                                                        outline = outline,
+                                                        color = heroBorderColor.copy(alpha = borderAlpha),
+                                                        style = stroke,
+                                                    )
+                                                }
+                                            }
                                         },
                                     contentAlignment = Alignment.Center,
                                 ) {
-                                    Text(text = "♫", fontSize = 52.sp, color = secondaryInk)
+                                    if (!isHeroArtworkLoaded) {
+                                        Text(text = "♫", fontSize = 52.sp, color = secondaryInk)
+                                    }
                                     if (heroImageRequest != null) {
                                         AsyncImage(
                                             model = heroImageRequest,
                                             contentDescription = album.title,
                                             contentScale = ContentScale.Crop,
+                                            onSuccess = { isHeroArtworkLoaded = true },
+                                            onError = { isHeroArtworkLoaded = false },
                                             modifier = Modifier.fillMaxSize(),
                                         )
                                     }
@@ -548,18 +607,20 @@ fun AlbumDetailScreen(
                             val fallbackSongGenres = remember(songs) {
                                 songs.flatMap { it.genres }
                             }
-                            val metaPrefix = remember(album.genres, album.year, fallbackSongGenres) {
-                                AlbumMetadataFormatter.formatMetadataPrefix(
+                            val genreLabel = remember(album.genres, fallbackSongGenres) {
+                                AlbumMetadataFormatter.formatDisplayGenres(
                                     albumGenres = album.genres,
-                                    year = album.year,
                                     fallbackSongGenres = fallbackSongGenres,
                                 )
+                            }
+                            val yearLabel = remember(album.year) {
+                                album.year?.takeIf { it > 0 }?.let { "${it}年" }
                             }
                             val isDolbyAtmosQuality = albumQualityBadge is AudioQualityBadge.DolbyAtmos
                             val isLosslessQuality = albumQualityBadge?.isLossless == true
                             val qualityLabel = AlbumMetadataFormatter.resolveQualityLabel(albumQualityBadge)
                             val dolbyAtmosLabel = remember { buildDolbyAtmosBadgeLabel() }
-                            if (metaPrefix.isNotEmpty() || qualityLabel != null) {
+                            if (genreLabel != null || yearLabel != null || qualityLabel != null) {
                                 Spacer(modifier = Modifier.height(5.dp))
                                 val metaStyle = AmTheme.typography.caption1.copy(
                                     fontSize = 12.5.sp,
@@ -573,19 +634,37 @@ fun AlbumDetailScreen(
                                     horizontalArrangement = Arrangement.Center,
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
-                                    if (metaPrefix.isNotEmpty()) {
+                                    if (genreLabel != null) {
                                         Text(
-                                            text = if (qualityLabel != null) {
-                                                "$metaPrefix${AlbumMetadataFormatter.METADATA_DOT_SEPARATOR}"
-                                            } else {
-                                                metaPrefix
-                                            },
+                                            text = genreLabel,
                                             style = metaStyle,
                                             color = metaInk,
                                             maxLines = 1,
                                             softWrap = false,
                                             overflow = TextOverflow.Ellipsis,
                                             modifier = Modifier.weight(1f, fill = false),
+                                        )
+                                        if (yearLabel != null || qualityLabel != null) {
+                                            Text(
+                                                text = AlbumMetadataFormatter.METADATA_DOT_SEPARATOR,
+                                                style = metaStyle,
+                                                color = metaInk,
+                                                maxLines = 1,
+                                                softWrap = false,
+                                            )
+                                        }
+                                    }
+                                    if (yearLabel != null) {
+                                        Text(
+                                            text = if (qualityLabel != null) {
+                                                "$yearLabel${AlbumMetadataFormatter.METADATA_DOT_SEPARATOR}"
+                                            } else {
+                                                yearLabel
+                                            },
+                                            style = metaStyle,
+                                            color = metaInk,
+                                            maxLines = 1,
+                                            softWrap = false,
                                         )
                                     }
                                     if (qualityLabel != null) {
@@ -699,18 +778,32 @@ fun AlbumDetailScreen(
                                         ),
                                 ) {
                                     if (isLightBackdrop) {
+                                        val lightPlayFill = Color.Black.copy(
+                                            alpha = if (playEnabled) 0.10f else 0.06f,
+                                        )
+                                        val lightPlayInk = primaryInk.copy(
+                                            alpha = if (playEnabled) 1f else 0.45f,
+                                        )
                                         Box(
                                             modifier = Modifier
                                                 .fillMaxSize()
                                                 .clip(ContinuousCapsule)
                                                 .background(
-                                                    color = if (playEnabled) {
-                                                        Color(0xFF0A0A0C)
-                                                    } else {
-                                                        Color(0xFF0A0A0C).copy(alpha = 0.55f)
-                                                    },
+                                                    color = lightPlayFill,
                                                     shape = ContinuousCapsule,
-                                                ),
+                                                )
+                                                .drawWithCache {
+                                                    val outline = ContinuousCapsule.createOutline(size, layoutDirection, this)
+                                                    val stroke = Stroke(width = 0.6.dp.toPx())
+                                                    onDrawWithContent {
+                                                        drawContent()
+                                                        drawOutline(
+                                                            outline = outline,
+                                                            color = Color.Black.copy(alpha = 0.08f),
+                                                            style = stroke,
+                                                        )
+                                                    }
+                                                },
                                             contentAlignment = Alignment.Center,
                                         ) {
                                             Row(
@@ -720,7 +813,7 @@ fun AlbumDetailScreen(
                                                 Image(
                                                     painter = rememberVectorPainter(AlbumDetailIcons.Play),
                                                     contentDescription = null,
-                                                    colorFilter = ColorFilter.tint(Color.White),
+                                                    colorFilter = ColorFilter.tint(lightPlayInk),
                                                     modifier = Modifier.size(19.dp),
                                                 )
                                                 Spacer(modifier = Modifier.width(7.dp))
@@ -730,7 +823,7 @@ fun AlbumDetailScreen(
                                                         fontSize = 16.5.sp,
                                                         fontWeight = FontWeight.Bold,
                                                     ),
-                                                    color = Color.White,
+                                                    color = lightPlayInk,
                                                 )
                                             }
                                         }

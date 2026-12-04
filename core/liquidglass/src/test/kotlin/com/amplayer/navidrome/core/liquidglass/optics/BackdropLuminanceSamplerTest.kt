@@ -406,4 +406,39 @@ class BackdropLuminanceSamplerTest {
         assertEquals(2098f, compactProbe!!.bottom, 0.5f)
         assertEquals(2056f, compactProbe.top, 0.5f)
     }
+
+    @Test
+    fun `contentRichness distinguishes flat solid canvases from rich artwork and sanitizeProgressiveAlpha clamps safely`() {
+        val flatWhite = analyzeBackdropPixels(IntArray(64) { 0xFFFFFFFF.toInt() })!!
+        val flatBlack = analyzeBackdropPixels(IntArray(64) { 0xFF0A0A0E.toInt() })!!
+        val richCover = analyzeBackdropPixels(
+            IntArray(64) { idx ->
+                if (idx % 2 == 0) 0xFF281850.toInt() else 0xFFE86A42.toInt()
+            },
+        )!!
+        assertEquals(0f, flatWhite.contentRichness, 1e-4f)
+        assertTrue("Flat dark canvas has near-zero richness", flatBlack.contentRichness <= 0.05f)
+        assertTrue(
+            "High-contrast colorful artwork must produce high contentRichness (${richCover.contentRichness})",
+            richCover.contentRichness >= 0.65f,
+        )
+
+        assertEquals(0f, sanitizeProgressiveAlpha(Float.NaN), 1e-5f)
+        assertEquals(0f, sanitizeProgressiveAlpha(-0.4f), 1e-5f)
+        assertEquals(0.5f, sanitizeProgressiveAlpha(0.5f), 1e-5f)
+        assertEquals(1f, sanitizeProgressiveAlpha(1.8f), 1e-5f)
+
+        // Bug 0B: discrete route switch uses fast settle & transition while scroll settle stays 760ms
+        val cfg = BackdropLuminanceConfig.Default
+        assertTrue("Discrete settle delay (${cfg.discreteTriggerSettleDelayMs}ms) must be <= 40ms", cfg.discreteTriggerSettleDelayMs <= 40L)
+        assertTrue("Discrete transition (${cfg.discreteTransitionDurationMs}ms) must be in 140..200ms", cfg.discreteTransitionDurationMs in 140..200)
+
+        // Adaptive progressive top scrim smoothly shifts light mist <-> dark mist
+        val lightBase = androidx.compose.ui.graphics.Color(0xFFFFFFFF)
+        val topLight = resolveAdaptiveProgressiveTopScrimColor(lightBase, topBackdropDarkness = 0f)
+        val topDark = resolveAdaptiveProgressiveTopScrimColor(lightBase, topBackdropDarkness = 1f)
+        assertTrue("Top scrim over bright content must stay bright", topLight.red > 0.90f && topLight.green > 0.90f)
+        assertTrue("Top scrim over dark content must shift dark", topDark.red < 0.30f && topDark.green < 0.30f)
+        assertEquals(lightBase, resolveAdaptiveProgressiveTopScrimColor(lightBase, topBackdropDarkness = null))
+    }
 }

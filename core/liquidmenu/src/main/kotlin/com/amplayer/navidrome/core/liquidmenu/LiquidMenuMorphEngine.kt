@@ -36,16 +36,16 @@ data class LiquidMenuSpringSpec(
             responseSeconds = 0.26f,
         )
 
-        /** Smooth symmetric liquid absorption spring (`zeta = 0.80, response = 0.38s`). */
+        /** Critically damped zero-overshoot liquid absorption spring (`zeta = 1.0, response = 0.21s`). */
         val AbsorbSpring: LiquidMenuSpringSpec = LiquidMenuSpringSpec(
-            dampingRatio = 0.80f,
-            responseSeconds = 0.38f,
+            dampingRatio = 1.0f,
+            responseSeconds = 0.21f,
         )
 
-        /** Crisp non-overshooting liquid collapse spring (`zeta = 1.0, response = 0.17s`). */
+        /** Critically damped zero-overshoot liquid collapse spring (`zeta = 1.0, response = 0.21s`). */
         val CollapseSpring: LiquidMenuSpringSpec = LiquidMenuSpringSpec(
             dampingRatio = 1.0f,
-            responseSeconds = 0.17f,
+            responseSeconds = 0.21f,
         )
 
         /** Rapid directional launch impulse spring (`zeta = 1.0, response = 0.11s`). */
@@ -72,10 +72,10 @@ data class LiquidMenuSpringSpec(
             responseSeconds = 0.16f,
         )
 
-        /** Optical portal zoom release spring (`zeta = 0.80, response = 0.24s`). */
+        /** Optical portal zoom release spring (`zeta = 1.0, response = 0.21s`). */
         val BlurOutSpring: LiquidMenuSpringSpec = LiquidMenuSpringSpec(
-            dampingRatio = 0.80f,
-            responseSeconds = 0.24f,
+            dampingRatio = 1.0f,
+            responseSeconds = 0.21f,
         )
     }
 }
@@ -340,6 +340,8 @@ class LiquidMenuMorphEngine(
     private var anchorOriginXFraction: Float =
         if (anchorOriginXFraction.isFinite()) anchorOriginXFraction.coerceIn(0f, 1f) else 0.88f
 
+    private var usesCardScaleCollapse: Boolean = isCardOrDetachedAnchor(anchorBoundsInHost, this.density)
+
     private var targetRect: Rect = resolveTargetRect(
         explicit = targetBoundsInHost,
         panelWidthDp = panelWidthDp,
@@ -377,7 +379,7 @@ class LiquidMenuMorphEngine(
         velocityEpsilon = 2.5f,
     )
     private val overroundChannel = LiquidMenuSpringChannel(
-        initialValue = if (startExpanded) 0f else 1f,
+        initialValue = if (startExpanded || usesCardScaleCollapse) 0f else 1f,
         valueEpsilon = 0.002f,
         velocityEpsilon = 0.02f,
     )
@@ -441,6 +443,7 @@ class LiquidMenuMorphEngine(
         if (!targetBoundsInHost.isEmpty && targetBoundsInHost.left.isFinite() && targetBoundsInHost.top.isFinite()) {
             this.targetRect = targetBoundsInHost
         }
+        this.usesCardScaleCollapse = isCardOrDetachedAnchor(anchorBoundsInHost, this.density)
         this.startRect = computeStartDropletRect(
             anchorBoundsInHost = anchorBoundsInHost,
             targetRect = this.targetRect,
@@ -456,11 +459,12 @@ class LiquidMenuMorphEngine(
             heightChannel.retarget(targetRect.height, LiquidMenuSpringSpec.EjectSpring)
         } else if (wasCollapsedAtRest) {
             snapGeometryToStart()
+            overroundChannel.snapTo(if (usesCardScaleCollapse) 0f else 1f)
         } else {
-            centerXChannel.retarget(startRect.center.x, LiquidMenuSpringSpec.AbsorbSpring)
-            centerYChannel.retarget(startRect.center.y, LiquidMenuSpringSpec.AbsorbSpring)
-            widthChannel.retarget(startRect.width, LiquidMenuSpringSpec.AbsorbSpring)
-            heightChannel.retarget(startRect.height, LiquidMenuSpringSpec.AbsorbSpring)
+            centerXChannel.retarget(startRect.center.x, LiquidMenuSpringSpec.CollapseSpring)
+            centerYChannel.retarget(startRect.center.y, LiquidMenuSpringSpec.CollapseSpring)
+            widthChannel.retarget(startRect.width, LiquidMenuSpringSpec.CollapseSpring)
+            heightChannel.retarget(startRect.height, LiquidMenuSpringSpec.CollapseSpring)
         }
     }
 
@@ -499,13 +503,13 @@ class LiquidMenuMorphEngine(
     fun resetCollapsed() {
         targetExpanded = false
         phaseElapsedScaledSeconds = 0f
-        cornerCorrectionTriggered = false
+        cornerCorrectionTriggered = usesCardScaleCollapse
         opticalReleaseTriggered = false
         snapGeometryToStart()
-        overroundChannel.snapTo(1f)
+        overroundChannel.snapTo(if (usesCardScaleCollapse) 0f else 1f)
         kickChannel.snapTo(0f)
         contentProgressChannel.snapTo(0f)
-        lensBoostChannel.snapTo(1f)
+        lensBoostChannel.snapTo(if (usesCardScaleCollapse) 0f else 1f)
         portalZoomChannel.snapTo(0f)
     }
 
@@ -516,33 +520,37 @@ class LiquidMenuMorphEngine(
     fun retarget(expanded: Boolean) {
         targetExpanded = expanded
         phaseElapsedScaledSeconds = 0f
-        opticalReleaseTriggered = false
 
         if (expanded) {
-            cornerCorrectionTriggered = false
+            opticalReleaseTriggered = false
+            cornerCorrectionTriggered = usesCardScaleCollapse
             centerXChannel.retarget(targetRect.center.x, LiquidMenuSpringSpec.EjectSpring)
             centerYChannel.retarget(targetRect.center.y, LiquidMenuSpringSpec.EjectSpring)
             widthChannel.retarget(targetRect.width, LiquidMenuSpringSpec.EjectSpring)
             heightChannel.retarget(targetRect.height, LiquidMenuSpringSpec.EjectSpring)
-            // Keep droplet overrounded during the initial 0.07s launch phase before tightening.
-            overroundChannel.retarget(1f, LiquidMenuSpringSpec.KickSpring)
+            if (usesCardScaleCollapse) {
+                overroundChannel.retarget(0f, LiquidMenuSpringSpec.EjectSpring)
+            } else {
+                // Keep droplet overrounded during the initial 0.052s launch phase before tightening.
+                overroundChannel.retarget(1f, LiquidMenuSpringSpec.KickSpring)
+            }
             kickChannel.retarget(1f, LiquidMenuSpringSpec.KickSpring)
             contentProgressChannel.retarget(1f, LiquidMenuSpringSpec.EjectSpring)
             lensBoostChannel.retarget(1f, LiquidMenuSpringSpec.KickSpring)
             portalZoomChannel.retarget(1f, LiquidMenuSpringSpec.BlurInSpring)
         } else {
             cornerCorrectionTriggered = true
-            // Contract BOTH width & height AND center symmetrically on AbsorbSpring so the menu
-            // shrinks into a plump glass droplet instead of a tall skinny vertical strip.
-            centerXChannel.retarget(startRect.center.x, LiquidMenuSpringSpec.AbsorbSpring)
-            centerYChannel.retarget(startRect.center.y, LiquidMenuSpringSpec.AbsorbSpring)
-            widthChannel.retarget(startRect.width, LiquidMenuSpringSpec.AbsorbSpring)
-            heightChannel.retarget(startRect.height, LiquidMenuSpringSpec.AbsorbSpring)
-            overroundChannel.retarget(1f, LiquidMenuSpringSpec.CollapseSpring)
+            opticalReleaseTriggered = true
+            // Critically damped collapse guarantees monotonic contraction with zero overshoot/rebound.
+            centerXChannel.retarget(startRect.center.x, LiquidMenuSpringSpec.CollapseSpring)
+            centerYChannel.retarget(startRect.center.y, LiquidMenuSpringSpec.CollapseSpring)
+            widthChannel.retarget(startRect.width, LiquidMenuSpringSpec.CollapseSpring)
+            heightChannel.retarget(startRect.height, LiquidMenuSpringSpec.CollapseSpring)
+            overroundChannel.retarget(if (usesCardScaleCollapse) 0f else 1f, LiquidMenuSpringSpec.CollapseSpring)
             kickChannel.retarget(0f, LiquidMenuSpringSpec.CollapseSpring)
             contentProgressChannel.retarget(0f, LiquidMenuSpringSpec.CollapseSpring)
-            lensBoostChannel.retarget(1f, LiquidMenuSpringSpec.KickSpring)
-            portalZoomChannel.retarget(1f, LiquidMenuSpringSpec.BlurInSpring)
+            lensBoostChannel.retarget(0f, LiquidMenuSpringSpec.AbsorbLensOffSpring)
+            portalZoomChannel.retarget(0f, LiquidMenuSpringSpec.BlurOutSpring)
         }
     }
 
@@ -660,10 +668,11 @@ class LiquidMenuMorphEngine(
         val contentZoom = 1f + MAX_CONTENT_ZOOM_EXTRA * portalZoomChannel.value.coerceIn(0f, 1f)
         val edgeLensBoost = 1f + MAX_EDGE_LENS_BOOST_EXTRA * lensBoostChannel.value.coerceIn(0f, 1f)
 
-        // Full glass opacity throughout open and contraction; fade only in the final ~15%
-        // as the shrinking droplet absorbs seamlessly back into the live trigger button.
+        // Small circular button triggers stay full opacity until the final ~15% droplet merge;
+        // large card / detached menus scale proportionally (1.0 -> 0.82) while fading smoothly with openProgress.
         val panelAlpha = when {
             targetExpanded -> 1f
+            usesCardScaleCollapse -> openProgress.coerceIn(0f, 1f)
             else -> (openProgress / CLOSE_FADE_START_PROGRESS).coerceIn(0f, 1f)
         }
         val opticsWeight = panelAlpha
@@ -682,7 +691,7 @@ class LiquidMenuMorphEngine(
 
         val visuallyCollapsed = !targetExpanded && (
             allChannelsSettled ||
-                (openProgress <= COLLAPSED_PROGRESS_THRESHOLD && contentProgress <= COLLAPSED_PROGRESS_THRESHOLD)
+                (panelAlpha <= COLLAPSE_UNMOUNT_ALPHA_THRESHOLD && contentProgress <= COLLAPSED_PROGRESS_THRESHOLD)
             )
 
         val isTriggerHidden = !visuallyCollapsed && (
@@ -750,9 +759,25 @@ class LiquidMenuMorphEngine(
         const val VERTICAL_KICK_DP: Float = 7.5f
         const val HORIZONTAL_KICK_DP: Float = 2.5f
         const val CLOSE_FADE_START_PROGRESS: Float = 0.15f
+        const val CARD_COLLAPSE_SCALE: Float = 0.82f
+        const val COLLAPSE_UNMOUNT_ALPHA_THRESHOLD: Float = 0.01f
         private const val COLLAPSED_PROGRESS_THRESHOLD: Float = 0.02f
         private const val WIDE_ANCHOR_WIDTH_RATIO: Float = 0.65f
         private const val WIDE_ANCHOR_DROPLET_WIDTH_RATIO: Float = 0.52f
+
+        internal fun isCardOrDetachedAnchor(
+            anchorBoundsInHost: Rect?,
+            density: Float,
+        ): Boolean {
+            if (anchorBoundsInHost == null ||
+                anchorBoundsInHost.isEmpty ||
+                !anchorBoundsInHost.left.isFinite() ||
+                !anchorBoundsInHost.top.isFinite()
+            ) {
+                return true
+            }
+            return LiquidMenuPlacementMath.isWideCardAnchor(anchorBoundsInHost, density)
+        }
 
         private fun resolveTargetRect(
             explicit: Rect?,
@@ -775,51 +800,50 @@ class LiquidMenuMorphEngine(
             anchorOriginXFraction: Float,
             density: Float,
         ): Rect {
-            val minSizePx = MIN_DROPLET_SIZE_DP * density
-            if (anchorBoundsInHost != null &&
-                !anchorBoundsInHost.isEmpty &&
-                anchorBoundsInHost.left.isFinite() &&
-                anchorBoundsInHost.top.isFinite()
-            ) {
-                val isWideAnchor = anchorBoundsInHost.width > targetRect.width * WIDE_ANCHOR_WIDTH_RATIO
-                val startW = if (isWideAnchor) {
-                    maxOf(targetRect.width * WIDE_ANCHOR_DROPLET_WIDTH_RATIO, minSizePx)
-                        .coerceAtMost(targetRect.width)
+            if (isCardOrDetachedAnchor(anchorBoundsInHost, density)) {
+                val scaledW = (targetRect.width * CARD_COLLAPSE_SCALE).coerceAtLeast(1f)
+                val scaledH = (targetRect.height * CARD_COLLAPSE_SCALE).coerceAtLeast(1f)
+                val safeOriginX = anchorOriginXFraction.coerceIn(0.05f, 0.95f)
+                val pivotX = targetRect.left + targetRect.width * safeOriginX
+                val left = pivotX - scaledW * safeOriginX
+                val top = if (opensAbove) {
+                    targetRect.bottom - scaledH
                 } else {
-                    maxOf(anchorBoundsInHost.width, minSizePx).coerceAtMost(targetRect.width)
+                    targetRect.top
                 }
-                val startH = maxOf(anchorBoundsInHost.height, minSizePx).coerceAtMost(targetRect.height)
-                val cx = if (isWideAnchor) {
-                    if (anchorOriginXFraction > 0.55f) {
-                        targetRect.right - startW * 0.5f
-                    } else if (anchorOriginXFraction < 0.45f) {
-                        targetRect.left + startW * 0.5f
-                    } else {
-                        anchorBoundsInHost.center.x.coerceIn(
-                            targetRect.left + startW * 0.5f,
-                            targetRect.right - startW * 0.5f,
-                        )
-                    }
-                } else {
-                    anchorBoundsInHost.center.x
-                }
-                val cy = anchorBoundsInHost.center.y
                 return Rect(
-                    left = cx - startW * 0.5f,
-                    top = cy - startH * 0.5f,
-                    right = cx + startW * 0.5f,
-                    bottom = cy + startH * 0.5f,
+                    left = left,
+                    top = top,
+                    right = left + scaledW,
+                    bottom = top + scaledH,
                 )
             }
 
-            val startW = minOf(minSizePx, targetRect.width)
-            val startH = minOf(minSizePx, targetRect.height)
-            val cx = targetRect.left + targetRect.width * anchorOriginXFraction.coerceIn(0.05f, 0.95f)
-            val cy = if (opensAbove) {
-                targetRect.bottom - startH * 0.5f
+            val minSizePx = MIN_DROPLET_SIZE_DP * density
+            val validAnchor = anchorBoundsInHost!!
+            val isWideAnchor = validAnchor.width > targetRect.width * WIDE_ANCHOR_WIDTH_RATIO
+            val startW = if (isWideAnchor) {
+                maxOf(targetRect.width * WIDE_ANCHOR_DROPLET_WIDTH_RATIO, minSizePx)
+                    .coerceAtMost(targetRect.width)
             } else {
-                targetRect.top + startH * 0.5f
+                maxOf(validAnchor.width, minSizePx).coerceAtMost(targetRect.width)
             }
+            val startH = maxOf(validAnchor.height, minSizePx).coerceAtMost(targetRect.height)
+            val cx = if (isWideAnchor) {
+                if (anchorOriginXFraction > 0.55f) {
+                    targetRect.right - startW * 0.5f
+                } else if (anchorOriginXFraction < 0.45f) {
+                    targetRect.left + startW * 0.5f
+                } else {
+                    validAnchor.center.x.coerceIn(
+                        targetRect.left + startW * 0.5f,
+                        targetRect.right - startW * 0.5f,
+                    )
+                }
+            } else {
+                validAnchor.center.x
+            }
+            val cy = validAnchor.center.y
             return Rect(
                 left = cx - startW * 0.5f,
                 top = cy - startH * 0.5f,

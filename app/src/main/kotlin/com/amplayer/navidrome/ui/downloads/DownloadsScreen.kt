@@ -10,13 +10,15 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
@@ -31,12 +33,14 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -47,6 +51,9 @@ import com.amplayer.navidrome.core.database.DownloadStatus
 import com.amplayer.navidrome.core.database.OfflineDownloadRecord
 import com.amplayer.navidrome.core.designsystem.components.AmCard
 import com.amplayer.navidrome.core.designsystem.components.AmHairlineDivider
+import com.amplayer.navidrome.core.designsystem.components.AmTopChromeMetrics
+import com.amplayer.navidrome.core.designsystem.components.AmTopProgressiveScrim
+import com.amplayer.navidrome.core.designsystem.components.rememberLargeTitleCollapseState
 import com.amplayer.navidrome.core.designsystem.theme.AmShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.designsystem.theme.tabularNumbers
@@ -55,8 +62,11 @@ import com.amplayer.navidrome.core.liquidglass.optics.rememberLiquidBackdrop
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.playback.OfflineDownloadQuality
 import com.amplayer.navidrome.core.playback.PlaybackSettings
+import com.amplayer.navidrome.ui.DetailCornerBackButton
+import com.amplayer.navidrome.ui.DetailCornerTopBar
 import com.amplayer.navidrome.ui.ServerConfirmation
 import com.amplayer.navidrome.ui.ServerConfirmationHost
+import com.amplayer.navidrome.ui.resolveDetailCornerGlassSpec
 import com.kyant.capsule.ContinuousRoundedRectangle
 import java.util.Locale
 import kotlinx.collections.immutable.ImmutableList
@@ -90,6 +100,14 @@ fun DownloadsScreen(
     val colors = AmTheme.colors
     val cardShape = ContinuousRoundedRectangle(16.dp)
     val backdrop = rememberLiquidBackdrop()
+    val topBarBackdrop = rememberLiquidBackdrop()
+    val collapseState = rememberLargeTitleCollapseState(listState)
+    val cornerGlassSpec = remember(colors.isDark) {
+        resolveDetailCornerGlassSpec(isLightSurface = !colors.isDark)
+    }
+    val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val topChromeClearance = statusBarTop + AmTopChromeMetrics.TopOffset + AmTopChromeMetrics.ControlRowHeight
     var pendingClearAllServerId by rememberSaveable { mutableStateOf<String?>(null) }
     val pendingClearTarget = activeServerId?.takeIf {
         pendingClearAllServerId == it.value && downloads.isNotEmpty()
@@ -122,51 +140,40 @@ fun DownloadsScreen(
             onDeleteAllDownloads(target)
         },
     ) { confirmationVisible ->
-        Column(
+        Box(
             modifier = Modifier
                 .fillMaxSize()
                 .liquidGlassSource(backdrop, enabled = confirmationVisible)
                 .testTag("downloads_screen")
-                .background(colors.bgGroupedPrimary)
-                .statusBarsPadding()
-                .navigationBarsPadding(),
+                .background(colors.bgGroupedPrimary),
         ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(48.dp)
-                    .background(colors.surfaceCard)
-                    .padding(horizontal = 16.dp),
-            ) {
-                Text(
-                    text = "‹ 返回",
-                    style = AmTheme.typography.headline,
-                    color = colors.brandText,
-                    modifier = Modifier
-                        .align(Alignment.CenterStart)
-                        .testTag("downloads_back")
-                        .clip(AmShapes.SearchField)
-                        .clickable(onClick = onBack)
-                        .padding(horizontal = 10.dp, vertical = 6.dp),
-                )
-                Text(
-                    text = "离线下载与缓存",
-                    style = AmTheme.typography.navInlineTitle,
-                    color = colors.labelPrimary,
-                    modifier = Modifier.align(Alignment.Center),
-                )
-            }
-            AmHairlineDivider()
-
             LazyColumn(
                 state = listState,
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f)
+                    .fillMaxSize()
+                    .liquidGlassSource(topBarBackdrop, enabled = !confirmationVisible)
                     .testTag("downloads_list"),
-                contentPadding = PaddingValues(horizontal = 20.dp, vertical = 18.dp),
+                contentPadding = PaddingValues(
+                    start = 20.dp,
+                    end = 20.dp,
+                    top = topChromeClearance + 10.dp,
+                    bottom = navBottom + 24.dp,
+                ),
                 verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
+                item(key = "downloads_large_title") {
+                    Text(
+                        text = "离线下载与缓存",
+                        style = AmTheme.typography.largeTitle,
+                        color = colors.labelPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.graphicsLayer {
+                            alpha = collapseState.largeTitleAlpha().coerceIn(0f, 1f)
+                        },
+                    )
+                }
+
                 // Pure Offline Mode Card
                 item(key = "offline_mode_card") {
                     AmCard(shape = cardShape, modifier = Modifier.fillMaxWidth()) {
@@ -389,6 +396,42 @@ fun DownloadsScreen(
                         )
                     }
                 }
+            }
+
+            AmTopProgressiveScrim(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth()
+                    .height(topChromeClearance + 18.dp),
+                baseColor = colors.bgGroupedPrimary,
+                backdrop = topBarBackdrop,
+                enableProgressiveBlur = !confirmationVisible,
+            )
+
+            DetailCornerTopBar(
+                modifier = Modifier.align(Alignment.TopCenter),
+            ) {
+                DetailCornerBackButton(
+                    onClick = onBack,
+                    spec = cornerGlassSpec,
+                    iconTint = colors.labelPrimary,
+                    backdrop = topBarBackdrop,
+                    canSampleBackdrop = { !confirmationVisible },
+                    testTag = "downloads_back",
+                    modifier = Modifier.align(Alignment.CenterStart),
+                )
+                Text(
+                    text = "离线下载与缓存",
+                    style = AmTheme.typography.navInlineTitle,
+                    color = colors.labelPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .graphicsLayer {
+                            alpha = (1f - collapseState.largeTitleAlpha()).coerceIn(0f, 1f)
+                        },
+                )
             }
         }
     }

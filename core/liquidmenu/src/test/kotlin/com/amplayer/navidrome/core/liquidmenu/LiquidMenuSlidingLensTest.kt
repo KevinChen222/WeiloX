@@ -210,6 +210,25 @@ class LiquidMenuSlidingLensTest {
     }
 
     @Test
+    fun dockAlignedMenuStyleRemovesChromaticAberrationAndReducesRefractionDistortion() {
+        val dockAligned = LiquidMenuSlidingLensMath.DockAlignedMenuStyle
+        val legacyMenu = LiquidSlidingLensStyle.ContextMenuDefault
+
+        assertEquals(0f, dockAligned.chromaticPrimaryAlpha, 1e-4f)
+        assertEquals(0f, dockAligned.chromaticSecondaryAlpha, 1e-4f)
+        assertEquals(0f, dockAligned.chromaticMidAlpha, 1e-4f)
+        assertTrue(
+            "Dock-aligned menu style must reduce refraction amount vs legacy ContextMenuDefault",
+            dockAligned.activeRefractionAmountDp < legacyMenu.activeRefractionAmountDp,
+        )
+        assertTrue(
+            "Dock-aligned menu style must reduce refraction height vs legacy ContextMenuDefault",
+            dockAligned.activeRefractionHeightDp < legacyMenu.activeRefractionHeightDp,
+        )
+        assertEquals(androidx.compose.ui.graphics.Color.White, dockAligned.fingertipMidColor)
+    }
+
+    @Test
     fun continuousDragBoundsGlides1To1AcrossRowsDividersAndQuickStripWithSmoothMorphAndOverscroll() {
         val quickAdd = LiquidMenuTarget("quick_add", Rect(24f, 24f, 236f, 198f), cornerRadiusPx = 72f)
         val quickFav = LiquidMenuTarget("quick_fav", Rect(248f, 24f, 460f, 198f), cornerRadiusPx = 72f)

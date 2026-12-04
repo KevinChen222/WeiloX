@@ -3,7 +3,9 @@ package com.amplayer.navidrome.core.playback
 import androidx.media3.common.C
 import androidx.media3.common.Format
 import androidx.media3.common.util.UnstableApi
+import com.amplayer.navidrome.core.model.AudioFormat
 import com.amplayer.navidrome.core.model.DsdDeliveryMode
+import com.amplayer.navidrome.core.model.TranscodeProfile
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -136,6 +138,19 @@ class AudioTelemetryTest {
     }
 
     @Test
+    fun dsdSourceClockAndDepthAreIndependentOfPcmCarrier() {
+        val format = Format.Builder().setSampleMimeType("audio/raw").setChannelCount(2)
+            .setSampleRate(176_400).setPcmEncoding(C.ENCODING_PCM_FLOAT)
+            .setCustomData(DsdDeliveryObservation(DsdDeliveryMode.DSD_TO_PCM, 11_289_600)).build()
+        val input = format.toAudioInput()
+        assertEquals("audio/dsd", input.mimeType)
+        assertEquals(11_289_600, input.sampleRateHz)
+        assertEquals(1, input.bitDepth)
+        assertNull(input.pcmEncoding)
+        assertEquals(PlaybackAudioOutput(176_400, 2, PlaybackPcmEncoding.PCM_FLOAT), format.toDecodedPcm())
+    }
+
+    @Test
     fun decodedFormatRejectsCompressedInput() {
         val builder = Format.Builder().setSampleRate(48_000).setChannelCount(2).setPcmEncoding(C.ENCODING_PCM_FLOAT)
         assertNull(builder.setSampleMimeType("audio/flac").build().toDecodedPcm())
@@ -148,6 +163,18 @@ class AudioTelemetryTest {
         assertEquals(codec, ObservedAudioDecoder.fromRenderer(codec.name) { mediaCodecDecoderMode(false, true) })
         assertEquals(PlaybackAudioDecoderMode.MEDIA_CODEC_SOFTWARE, mediaCodecDecoderMode(true, false))
         assertEquals(PlaybackAudioDecoderMode.MEDIA_CODEC, mediaCodecDecoderMode(false, false))
+    }
+
+    @Test
+    fun originalAndTranscodedDownloadsOverrideNetworkPreference() {
+        val original = PlaybackAudioTelemetry("id", isSourceOriginal = true,
+            sourceKind = PlaybackAudioSourceKind.OFFLINE_DOWNLOAD)
+        assertTrue(effectiveSourceProfile(TranscodeProfile.DataSaver, false, original).isOriginalStream)
+        val downloaded = original.copy(input = PlaybackAudioInput(mimeType = "audio/mpeg", bitrateBps = 128_000),
+            isSourceOriginal = false)
+        assertEquals(TranscodeProfile(AudioFormat.MP3, 128),
+            effectiveSourceProfile(TranscodeProfile.WiFiDefault, false, downloaded))
+        assertEquals(TranscodeProfile.DataSaver, effectiveSourceProfile(TranscodeProfile.DataSaver, false, null))
     }
 
     @Test
@@ -186,5 +213,8 @@ class AudioTelemetryTest {
             dsdDelivery = DsdDeliveryObservation(DsdDeliveryMode.DSD_TO_PCM),
         )
         assertEquals(DsdDeliveryMode.DSD_TO_PCM, tracker.snapshot(first)?.dsdDeliveryMode)
+        tracker.onInput(first, flac, null, null)
+        assertEquals(DsdDeliveryMode.NONE, tracker.snapshot(first, selectedDsdDelivery =
+            DsdDeliveryObservation(DsdDeliveryMode.DOP))?.dsdDeliveryMode)
     }
 }

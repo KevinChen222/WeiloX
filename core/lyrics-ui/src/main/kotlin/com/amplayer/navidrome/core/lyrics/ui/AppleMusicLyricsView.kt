@@ -1,5 +1,6 @@
 package com.amplayer.navidrome.core.lyrics.ui
 
+import android.os.SystemClock
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
@@ -69,7 +70,9 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.currentStateAsState
 import com.amplayer.navidrome.core.designsystem.components.rememberAmHaptics
 import com.amplayer.navidrome.core.lyrics.physics.LyricsFocusState
+import com.amplayer.navidrome.core.lyrics.physics.LyricsOptimisticSeekGuard
 import com.amplayer.navidrome.core.lyrics.physics.LyricsPhysicsMath
+import com.amplayer.navidrome.core.lyrics.physics.LyricsSmoothPlaybackClock
 import com.amplayer.navidrome.core.lyrics.physics.LyricsSweepMath
 import com.amplayer.navidrome.core.lyrics.physics.rememberLyricsDepthBlurPool
 import com.amplayer.navidrome.core.model.LyricsTrack
@@ -204,6 +207,34 @@ fun AppleMusicLyricsView(
         }
 
         val trackKey = "${track.serverId.value}_${track.songId}"
+        val smoothClock = remember(trackKey) { LyricsSmoothPlaybackClock() }
+        val optimisticSeek = remember(trackKey) { LyricsOptimisticSeekGuard() }
+        val latestIsActivelyPlaying by rememberUpdatedState(isPlaying && isLyricsVisiblyActive)
+        val smoothedPositionProvider: PositionProvider = remember(trackKey, smoothClock, optimisticSeek) {
+            {
+                val now = SystemClock.uptimeMillis()
+                val wasPreviewActive = optimisticSeek.isPreviewActive
+                val raw = latestPositionProvider()
+                val effective = optimisticSeek.resolvePosition(raw, now)
+                when {
+                    optimisticSeek.isPreviewActive -> {
+                        smoothClock.rebase(effective, now)
+                        effective
+                    }
+                    wasPreviewActive -> smoothClock.sample(
+                        rawPositionMs = effective,
+                        isPlaying = latestIsActivelyPlaying,
+                        nowMs = now,
+                        isSeek = true,
+                    )
+                    else -> smoothClock.sample(
+                        rawPositionMs = effective,
+                        isPlaying = latestIsActivelyPlaying,
+                        nowMs = now,
+                    )
+                }
+            }
+        }
         val initialFocus = remember(trackKey, track.lines) {
             LyricsPhysicsMath.resolveFocusState(
                 lines = track.lines,
@@ -219,16 +250,25 @@ fun AppleMusicLyricsView(
         var placementGeneration by remember(trackKey) { mutableIntStateOf(0) }
 
         var focusState by remember(trackKey) { mutableStateOf(initialFocus) }
+        var scrollAnchorIndex by remember(trackKey) { mutableIntStateOf(initialFocus.firstIndex) }
         val redrawSignalState = remember(trackKey) { mutableLongStateOf(0L) }
         val redrawSignalProvider = remember(redrawSignalState) { { redrawSignalState.longValue } }
-        var previousActiveLineIndex by remember(trackKey) { mutableIntStateOf(initialFocus.firstIndex) }
+        var previousScrollAnchorIndex by remember(trackKey) { mutableIntStateOf(initialFocus.firstIndex) }
         var isForwardWaveCascade by remember(trackKey) { mutableStateOf(false) }
 
+        LaunchedEffect(trackKey, userOffsetMs) {
+            smoothClock.reset()
+            optimisticSeek.cancel()
+        }
+
         LaunchedEffect(trackKey, focusState.firstIndex) {
-            val nextIndex = focusState.firstIndex
-            latestOnActiveLineIndexChanged?.invoke(nextIndex)
-            val prevIndex = previousActiveLineIndex
-            previousActiveLineIndex = nextIndex
+            latestOnActiveLineIndexChanged?.invoke(focusState.firstIndex)
+        }
+
+        LaunchedEffect(trackKey, scrollAnchorIndex) {
+            val nextIndex = scrollAnchorIndex
+            val prevIndex = previousScrollAnchorIndex
+            previousScrollAnchorIndex = nextIndex
             val isUserManuallyScrolling = manualScroll.isBrowsing || manualScroll.isDragging
             isForwardWaveCascade = track.isSynced &&
                 latestIsActive &&
@@ -250,7 +290,10 @@ fun AppleMusicLyricsView(
                     launch {
                         listState.interactionSource.interactions.collect { interaction ->
                             when (interaction) {
-                                is DragInteraction.Start -> manualScroll.onDragStarted()
+                                is DragInteraction.Start -> {
+                                    optimisticSeek.cancel()
+                                    manualScroll.onDragStarted()
+                                }
                                 is DragInteraction.Stop,
                                 is DragInteraction.Cancel,
                                 -> manualScroll.onDragStopped()
@@ -278,12 +321,22 @@ fun AppleMusicLyricsView(
                 if (resolved != focusState) {
                     focusState = resolved
                 }
+                val resolvedAnchor = LyricsPhysicsMath.resolveScrollAnchorIndex(
+                    lines = track.lines,
+                    positionMs = posMs,
+                    offsetMs = track.offsetMs,
+                    isPlaying = isPlaying && !optimisticSeek.isPreviewActive,
+                    focusState = resolved,
+                )
+                if (resolvedAnchor != scrollAnchorIndex) {
+                    scrollAnchorIndex = resolvedAnchor
+                }
                 if (forceRedraw) {
                     redrawSignalState.longValue += 1L
                 }
             }
 
-            var lastSampledPosMs = latestPositionProvider()
+            var lastSampledPosMs = smoothedPositionProvider()
             syncFocus(posMs = lastSampledPosMs, forceRedraw = true)
             if (!track.isSynced || !isStarted || !isActive || animationsDisabled) return@LaunchedEffect
 
@@ -295,7 +348,7 @@ fun AppleMusicLyricsView(
                     isPlaying = isPlaying,
                 )
                 delay(intervalMs)
-                val posMs = latestPositionProvider()
+                val posMs = smoothedPositionProvider()
                 val positionChangedWhilePaused = !isPlaying && posMs != lastSampledPosMs
                 lastSampledPosMs = posMs
                 syncFocus(posMs = posMs, forceRedraw = positionChangedWhilePaused)
@@ -332,13 +385,14 @@ fun AppleMusicLyricsView(
 
             var jumpPillBounds by remember { mutableStateOf<Rect?>(null) }
 
-            // Auto-scroll to the active focus line using scrollBy (so Lookahead springPlacement
-            // animates each line independently) or a quick fade-snap for long jumps.
+            // Auto-scroll to the active scroll anchor (which may lead vocal start slightly during
+            // active playback) using scrollBy (so Lookahead springPlacement animates each line
+            // independently) or a quick fade-snap for long jumps.
             // Gated on isLyricsVisiblyActive so outgoing/collapsed/backgrounded panels never run
             // programmatic fade+scroll or prematurely clear returnToPlaybackPending.
             LaunchedEffect(
                 isLyricsVisiblyActive,
-                focusState.firstIndex,
+                scrollAnchorIndex,
                 manualScroll.isBrowsing,
                 manualScroll.returnToPlaybackPending,
                 trackKey,
@@ -346,7 +400,7 @@ fun AppleMusicLyricsView(
                 lyricTopOffsetPx,
                 animationsDisabled,
             ) {
-                val targetIndex = focusState.firstIndex
+                val targetIndex = scrollAnchorIndex
                 if (
                     !shouldRunLyricsAutoScroll(
                         isVisiblyActive = isLyricsVisiblyActive,
@@ -521,6 +575,15 @@ fun AppleMusicLyricsView(
                     val isSnapMode = animationsDisabled ||
                         manualScroll.isDragging ||
                         (manualScroll.isBrowsing && listState.isScrollInProgress)
+                    val adaptiveStiffness = remember(track, scrollAnchorIndex) {
+                        if (!track.isSynced) {
+                            LyricsPhysicsMath.SPRING_PLACEMENT_BASE_STIFFNESS
+                        } else {
+                            LyricsPhysicsMath.adaptiveSpringStiffness(
+                                LyricsPhysicsMath.lineIntervalBefore(track.lines, scrollAnchorIndex),
+                            )
+                        }
+                    }
 
                     LazyColumn(
                         state = listState,
@@ -696,9 +759,13 @@ fun AppleMusicLyricsView(
                             } else {
                                 0
                             }
-                            val dynamicStiffness = LyricsPhysicsMath.springStiffnessForDistance(distance)
+                            val waveSignedDistance = if (track.isSynced && scrollAnchorIndex >= 0) {
+                                index - scrollAnchorIndex
+                            } else {
+                                signedDistance
+                            }
                             val waveDelayMs = LyricsPhysicsMath.waveCascadeDelayMs(
-                                signedDistance = signedDistance,
+                                signedDistance = waveSignedDistance,
                                 isAutoAdvance = isForwardWaveCascade && !isSnapMode && !manualScroll.isBrowsing,
                             )
 
@@ -716,7 +783,7 @@ fun AppleMusicLyricsView(
                                 showTranslation = showTranslation,
                                 showRomanization = showRomanization,
                                 offsetMs = track.offsetMs,
-                                positionProvider = latestPositionProvider,
+                                positionProvider = smoothedPositionProvider,
                                 redrawSignal = 0L,
                                 redrawSignalProvider = redrawSignalProvider,
                                 blurPool = blurPool,
@@ -724,11 +791,16 @@ fun AppleMusicLyricsView(
                                 onLineClick = { clicked ->
                                     manualScroll.onLineSelected()
                                     isForwardWaveCascade = false
-                                    focusState = LyricsPhysicsMath.resolveFocusState(
+                                    val now = SystemClock.uptimeMillis()
+                                    optimisticSeek.beginPreview(clicked.startTimeMs, now)
+                                    smoothClock.rebase(clicked.startTimeMs, now)
+                                    val nextFocus = LyricsPhysicsMath.resolveFocusState(
                                         lines = track.lines,
                                         positionMs = clicked.startTimeMs,
                                         offsetMs = 0L,
                                     )
+                                    focusState = nextFocus
+                                    scrollAnchorIndex = nextFocus.firstIndex
                                     onSeekTo(clicked.startTimeMs)
                                     redrawSignalState.longValue += 1L
                                 },
@@ -737,7 +809,7 @@ fun AppleMusicLyricsView(
                                     lookaheadScope = this@LookaheadScope,
                                     itemKey = "${trackKey}_${index}_${line.startTimeMs}_$placementGeneration",
                                     isSnapMode = isSnapMode,
-                                    stiffness = dynamicStiffness,
+                                    stiffness = adaptiveStiffness,
                                     waveDelayMs = waveDelayMs,
                                 ),
                             )
@@ -776,11 +848,17 @@ fun AppleMusicLyricsView(
                             onJumpClick = {
                                 haptics.confirm()
                                 manualScroll.onLineSelected()
-                                focusState = LyricsPhysicsMath.resolveFocusState(
+                                isForwardWaveCascade = false
+                                val now = SystemClock.uptimeMillis()
+                                optimisticSeek.beginPreview(previewLine.startTimeMs, now)
+                                smoothClock.rebase(previewLine.startTimeMs, now)
+                                val nextFocus = LyricsPhysicsMath.resolveFocusState(
                                     lines = track.lines,
                                     positionMs = previewLine.startTimeMs,
                                     offsetMs = 0L,
                                 )
+                                focusState = nextFocus
+                                scrollAnchorIndex = nextFocus.firstIndex
                                 onSeekTo(previewLine.startTimeMs)
                                 redrawSignalState.longValue += 1L
                             },

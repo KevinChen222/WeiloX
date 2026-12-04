@@ -26,9 +26,12 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.drawOutline
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
@@ -50,6 +53,7 @@ import com.amplayer.navidrome.core.designsystem.theme.AmMotionConfig
 import com.amplayer.navidrome.core.designsystem.theme.AmShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.designsystem.theme.LocalAmMotionConfig
+import com.kyant.capsule.ContinuousRoundedRectangle
 import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 
@@ -78,6 +82,7 @@ fun AmNowPlayingArtwork(
     cornerRadius: Dp = 12.dp,
     expandProgress: () -> Float = { 1f },
     artworkFrameAlpha: (() -> Float)? = null,
+    shadowStrengthProvider: () -> Float = { 1f },
     onArtworkFramePositioned: ((LayoutCoordinates) -> Unit)? = null,
     placeholderContent: (@Composable () -> Unit)? = null,
 ) {
@@ -251,6 +256,7 @@ fun AmNowPlayingArtwork(
     }
 
     val borderColor = Color.White.copy(alpha = 0.10f)
+    val gaussianShadowPainter = remember { AmGaussianShadowPainter() }
 
     BoxWithConstraints(
         modifier = modifier,
@@ -265,9 +271,11 @@ fun AmNowPlayingArtwork(
         val fittedWidth = fitted.width.dp
         val fittedHeight = fitted.height.dp
 
-        // Zero-realtime-blur colored diffuse ambient shadow synchronized with breathScale;
-        // ramps smoothly across expand [0.45f..0.95f] so it is already settled before the
-        // p = 0.990f artwork handoff, preventing any expand-completion halo ring flash.
+        // Zero-realtime-blur colored diffuse ambient glow + single-pass analytical Gaussian
+        // rounded-rectangle drop shadow synchronized with breathScale, expandProgress, and
+        // shadowStrengthProvider. When hosted inside UnifiedMiniPlayerHost (`artworkFrameAlpha != null`),
+        // defers cleanly until the exact p = 0.990f atomic handoff frame so the flying cover owns
+        // the shadow during expand/collapse with zero premature gray halo or double-shadow pop.
         Box(
             modifier = Modifier
                 .size(width = fittedWidth, height = fittedHeight)
@@ -275,14 +283,16 @@ fun AmNowPlayingArtwork(
                     val b = ((breathScale.value - PAUSED_SCALE) / (PLAYING_SCALE - PAUSED_SCALE))
                         .coerceIn(0f, 1.15f)
                     val expand = expandProgress().coerceIn(0f, 1f)
+                    val handoffAlpha = artworkFrameAlpha?.invoke()?.coerceIn(0f, 1f) ?: 1f
+                    val strength = shadowStrengthProvider().let { if (it.isFinite()) it.coerceIn(0f, 1f) else 1f }
                     val s = lerp(0.74f, 1.12f, b.coerceAtMost(1f))
                     scaleX = s
                     scaleY = s * 0.94f
-                    translationY = lerp(5.dp.toPx(), 18.dp.toPx(), b.coerceAtMost(1f))
+                    translationY = lerp(5.dp.toPx(), 18.dp.toPx(), b.coerceAtMost(1f)) * strength
                     alpha = computeAmbientShadowAlpha(
                         breathFraction = b.coerceAtMost(1f),
                         expandProgress = expand,
-                    )
+                    ) * handoffAlpha * strength
                 }
                 .drawBehind {
                     val radius = size.maxDimension * 0.63f
@@ -294,6 +304,39 @@ fun AmNowPlayingArtwork(
                         ),
                         radius = radius,
                         center = Offset(size.width * 0.5f, size.height * 0.54f),
+                    )
+                },
+        )
+
+        Box(
+            modifier = Modifier
+                .size(width = fittedWidth, height = fittedHeight)
+                .graphicsLayer {
+                    val s = breathScale.value
+                    scaleX = s
+                    scaleY = s
+                }
+                .drawBehind {
+                    val handoffAlpha = artworkFrameAlpha?.invoke()?.coerceIn(0f, 1f) ?: 1f
+                    if (handoffAlpha <= 0.002f || size.width <= 2f || size.height <= 2f) {
+                        return@drawBehind
+                    }
+                    val b = ((breathScale.value - PAUSED_SCALE) / (PLAYING_SCALE - PAUSED_SCALE))
+                        .coerceIn(0f, 1f)
+                    val params = computeArtworkDropShadowParams(
+                        breathFraction = b,
+                        expandProgress = expandProgress(),
+                        shadowStrength = shadowStrengthProvider(),
+                    )
+                    val effectiveAlpha = (params.alpha * handoffAlpha).coerceIn(0f, 1f)
+                    if (effectiveAlpha <= 0.002f) return@drawBehind
+                    gaussianShadowPainter.draw(
+                        drawScope = this,
+                        rect = Rect(0f, 0f, size.width, size.height),
+                        cornerRadiusPx = cornerRadius.toPx().coerceIn(0f, size.minDimension * 0.5f),
+                        blurRadiusPx = params.spreadDp.dp.toPx(),
+                        offsetYPx = params.offsetYDp.dp.toPx(),
+                        alpha = effectiveAlpha,
                     )
                 },
         )
@@ -312,11 +355,15 @@ fun AmNowPlayingArtwork(
                 ),
             contentAlignment = Alignment.Center,
         ) {
-            // Hardware analytical Outline.Rounded clip + drawRoundRect hairline eliminates 3x
-            // 970x970 CPU SW Path Mask texture uploads per frame on Skia Vulkan while preserving
-            // identical 12dp hero corner geometry.
-            val analyticClipShape = remember(shape, cornerRadius) {
-                if (shape == AmShapes.ArtworkHero) RoundedCornerShape(cornerRadius) else shape
+            // Restore continuous G2 squircle corners for the settled hero artwork while caching
+            // the Outline inside drawWithCache (0 per-frame Path allocations; UnifiedMiniPlayerHost
+            // owns the flying hardware-rounded cover during expand/collapse transitions).
+            val heroShape = remember(shape, cornerRadius) {
+                if (shape == AmShapes.ArtworkHero && cornerRadius != 12.dp) {
+                    ContinuousRoundedRectangle(cornerRadius)
+                } else {
+                    shape
+                }
             }
             Box(
                 modifier = Modifier
@@ -327,19 +374,31 @@ fun AmNowPlayingArtwork(
                         scaleY = s
                         alpha = artworkFrameAlpha?.invoke()?.coerceIn(0f, 1f) ?: 1f
                     }
-                    .clip(analyticClipShape)
+                    .clip(heroShape)
                     .background(placeholderColor)
                     .drawWithCache {
-                        val crPx = cornerRadius.toPx().coerceAtMost(size.minDimension * 0.5f)
-                        val corner = CornerRadius(crPx, crPx)
                         val stroke = Stroke(width = 1.dp.toPx())
-                        onDrawWithContent {
-                            drawContent()
-                            drawRoundRect(
-                                color = borderColor,
-                                cornerRadius = corner,
-                                style = stroke,
-                            )
+                        if (heroShape is RoundedCornerShape) {
+                            val crPx = cornerRadius.toPx().coerceAtMost(size.minDimension * 0.5f)
+                            val corner = CornerRadius(crPx, crPx)
+                            onDrawWithContent {
+                                drawContent()
+                                drawRoundRect(
+                                    color = borderColor,
+                                    cornerRadius = corner,
+                                    style = stroke,
+                                )
+                            }
+                        } else {
+                            val outline = heroShape.createOutline(size, layoutDirection, this)
+                            onDrawWithContent {
+                                drawContent()
+                                drawOutline(
+                                    outline = outline,
+                                    color = borderColor,
+                                    style = stroke,
+                                )
+                            }
                         }
                     },
                 contentAlignment = Alignment.Center,
@@ -597,6 +656,35 @@ internal fun computeFittedArtworkSize(
  * smoothstep and caps peak playing opacity at `0.42f` so the halo settles well before the
  * `0.990f` hero artwork reveal with zero ring pop.
  */
+internal data class ArtworkDropShadowParams(
+    val alpha: Float,
+    val offsetYDp: Float,
+    val spreadDp: Float,
+)
+
+/**
+ * Computes the rounded-rect dark contact + diffuse outer drop shadow parameters for
+ * [AmNowPlayingArtwork] across paused (`breathFraction = 0f`: `+8dp`, `0.30f` alpha) and playing
+ * (`breathFraction = 1f`: `+16dp`, `0.42f` alpha) states, smoothly ramped over sheet expansion
+ * `[0.45f, 0.95f]`.
+ */
+internal fun computeArtworkDropShadowParams(
+    breathFraction: Float,
+    expandProgress: Float,
+    shadowStrength: Float = 1f,
+): ArtworkDropShadowParams {
+    val b = if (breathFraction.isFinite()) breathFraction.coerceIn(0f, 1f) else 0f
+    val safeExpand = if (expandProgress.isFinite()) expandProgress.coerceIn(0f, 1f) else 1f
+    val safeStrength = if (shadowStrength.isFinite()) shadowStrength.coerceIn(0f, 1f) else 1f
+    val t = ((safeExpand - 0.45f) / 0.50f).coerceIn(0f, 1f)
+    val smoothRamp = t * t * (3f - 2f * t)
+    return ArtworkDropShadowParams(
+        alpha = lerp(DROP_SHADOW_PAUSED_ALPHA, DROP_SHADOW_PLAYING_ALPHA, b) * smoothRamp * safeStrength,
+        offsetYDp = lerp(DROP_SHADOW_PAUSED_OFFSET_Y_DP, DROP_SHADOW_PLAYING_OFFSET_Y_DP, b) * safeStrength,
+        spreadDp = lerp(DROP_SHADOW_PAUSED_SPREAD_DP, DROP_SHADOW_PLAYING_SPREAD_DP, b) * safeStrength,
+    )
+}
+
 internal fun computeAmbientShadowAlpha(
     breathFraction: Float,
     expandProgress: Float,
@@ -632,6 +720,12 @@ private const val PLAYING_SCALE: Float = 1.0f
 private const val PAUSED_SCALE: Float = 0.78f
 private const val AMBIENT_SHADOW_PAUSED_ALPHA: Float = 0.14f
 private const val AMBIENT_SHADOW_PLAYING_ALPHA: Float = 0.42f
+private const val DROP_SHADOW_PAUSED_ALPHA: Float = 0.30f
+private const val DROP_SHADOW_PLAYING_ALPHA: Float = 0.42f
+private const val DROP_SHADOW_PAUSED_OFFSET_Y_DP: Float = 8f
+private const val DROP_SHADOW_PLAYING_OFFSET_Y_DP: Float = 16f
+private const val DROP_SHADOW_PAUSED_SPREAD_DP: Float = 14f
+private const val DROP_SHADOW_PLAYING_SPREAD_DP: Float = 28f
 private const val MEILOX_PLAY_DAMPING: Float = 0.65f
 private const val MEILOX_PLAY_STIFFNESS: Float = 150f
 private const val MEILOX_PAUSE_DURATION_MS: Int = 560

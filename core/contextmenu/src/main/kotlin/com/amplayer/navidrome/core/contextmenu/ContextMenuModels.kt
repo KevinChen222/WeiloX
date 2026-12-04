@@ -254,17 +254,9 @@ fun resolveAmContextMenuSurfaceTokens(
         borderTop = dynamic.borderTop,
         borderBottom = dynamic.borderBottom,
         labelPrimary = dynamic.labelPrimary,
-        labelSecondary = if (isDarkSurface) {
-            Color.White.copy(alpha = 0.58f)
-        } else {
-            Color.Black.copy(alpha = 0.56f)
-        },
+        labelSecondary = dynamic.labelSecondary,
         labelTertiary = dynamic.labelTertiary,
         destructive = dynamic.destructive,
-        dividerColor = if (isDarkSurface) {
-            Color.White.copy(alpha = 0.12f)
-        } else {
-            Color.Black.copy(alpha = 0.10f)
-        },
+        dividerColor = dynamic.dividerColor,
     )
 }

@@ -6,6 +6,8 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -63,6 +65,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -74,8 +77,10 @@ import coil3.request.crossfade
 import com.amplayer.navidrome.R
 import com.amplayer.navidrome.core.contextmenu.AmContextMenuAction
 import com.amplayer.navidrome.core.contextmenu.LocalAmContextMenuState
-import com.amplayer.navidrome.core.contextmenu.amContextMenuTrigger
+import com.amplayer.navidrome.core.contextmenu.amContextMenuAnchorTrigger
 import com.amplayer.navidrome.core.designsystem.components.AmIcons
+import com.amplayer.navidrome.core.designsystem.components.AmTopChromeMetrics
+import com.amplayer.navidrome.core.designsystem.components.AmTopProgressiveScrim
 import com.amplayer.navidrome.core.designsystem.components.LocalAmBottomChromePadding
 import com.amplayer.navidrome.core.designsystem.components.rememberLargeTitleCollapseState
 import com.amplayer.navidrome.core.designsystem.cover.AmCoverArtwork
@@ -83,6 +88,7 @@ import com.amplayer.navidrome.core.designsystem.cover.CoverArtTier
 import com.amplayer.navidrome.core.designsystem.cover.SubsonicCoverRequest
 import com.amplayer.navidrome.core.designsystem.cover.toCoilImageRequest
 import com.amplayer.navidrome.core.designsystem.motion.amElasticPullStretch
+import com.amplayer.navidrome.core.designsystem.theme.AmShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.liquidglass.optics.LocalLiquidBackdrop
 import com.amplayer.navidrome.core.liquidglass.optics.liquidGlassSource
@@ -264,13 +270,17 @@ fun ArtistDetailScreen(
             1.00f to Color.Transparent,
         )
     }
-    val bottomScrimBrush = remember {
+    val bottomBlendBrush = remember(colors.bgCanvas) {
         Brush.verticalGradient(
             0.00f to Color.Transparent,
-            0.40f to Color.Black.copy(alpha = 0.14f),
-            0.78f to Color.Black.copy(alpha = 0.38f),
-            1.00f to Color.Black.copy(alpha = 0.54f),
+            0.34f to colors.bgCanvas.copy(alpha = 0.14f),
+            0.62f to colors.bgCanvas.copy(alpha = 0.62f),
+            0.84f to colors.bgCanvas.copy(alpha = 0.92f),
+            1.00f to colors.bgCanvas,
         )
+    }
+    val latestRelease = remember(defaultSortedAlbums, sortedAlbums) {
+        defaultSortedAlbums.maxByOrNull { it.year ?: 0 } ?: sortedAlbums.firstOrNull()
     }
     val heroTitleShadow = remember {
         Shadow(
@@ -340,12 +350,22 @@ fun ArtistDetailScreen(
                 contentPadding = PaddingValues(bottom = bottomClearance + 28.dp),
             ) {
                 item(key = "artist_hero") {
+                    val isStarred = artist?.isStarred == true
+                    val secondaryCircleFill = if (colors.isDark) {
+                        Color.White.copy(alpha = 0.16f)
+                    } else {
+                        Color.Black.copy(alpha = 0.09f)
+                    }
+                    val secondaryCircleIconTint = if (colors.isDark) Color.White else colors.labelPrimary
+                    val primaryPlayFill = if (colors.isDark) Color.White else colors.labelPrimary
+                    val primaryPlayIconTint = if (colors.isDark) colors.bgCanvas else Color.White
+
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .aspectRatio(1f),
+                            .aspectRatio(0.92f),
                     ) {
-                        // Full-bleed 1:1 artist photo (crisp straight bottom edge into bgCanvas)
+                        // Full-bleed immersive artist photo blending smoothly into bgCanvas
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
@@ -385,27 +405,27 @@ fun ArtistDetailScreen(
                                 .background(topScrimBrush),
                         )
 
-                        // Subtle bottom scrim for white artist name legibility over light photos
+                        // Multi-stop bottom gradient blending artwork seamlessly into page bgCanvas
                         Box(
                             modifier = Modifier
                                 .align(Alignment.BottomCenter)
                                 .fillMaxWidth()
-                                .height(136.dp)
-                                .background(bottomScrimBrush),
+                                .height(220.dp)
+                                .background(bottomBlendBrush),
                         )
 
-                        // Hero bottom row: ExtraBold artist name (left) + 40dp red circular Play CTA (right)
-                        Row(
+                        // Centered ExtraBold artist title + circular [ Shuffle | Play | Favorite ] triad
+                        Column(
                             modifier = Modifier
-                                .align(Alignment.BottomStart)
+                                .align(Alignment.BottomCenter)
                                 .fillMaxWidth()
                                 .padding(
                                     start = ARTIST_CONTENT_HORIZONTAL_PADDING,
-                                    end = 19.dp,
-                                    bottom = 20.dp,
+                                    end = ARTIST_CONTENT_HORIZONTAL_PADDING,
+                                    bottom = 14.dp,
                                 ),
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(14.dp),
                         ) {
                             Text(
                                 text = artist?.name ?: "艺人",
@@ -414,21 +434,200 @@ fun ArtistDetailScreen(
                                     lineHeight = 38.sp,
                                     fontWeight = FontWeight.ExtraBold,
                                     letterSpacing = (-0.5).sp,
-                                    shadow = heroTitleShadow,
+                                    shadow = if (colors.isDark) heroTitleShadow else null,
                                 ),
-                                color = Color.White,
+                                color = colors.labelPrimary,
+                                textAlign = TextAlign.Center,
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f),
                             )
 
-                            ArtistHeroPlayButton(
-                                enabled = sortedAlbums.isNotEmpty(),
-                                accentColor = colors.brandPrimary,
-                                onClick = {
-                                    sortedAlbums.firstOrNull()?.let { onPlayAlbumQuick(it, AlbumQuickPlayMode.PLAY_NOW) }
-                                },
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(18.dp),
+                            ) {
+                                // Shuffle circle button
+                                Box(
+                                    modifier = Modifier
+                                        .size(44.dp)
+                                        .clip(CircleShape)
+                                        .background(secondaryCircleFill, CircleShape)
+                                        .clickable(enabled = sortedAlbums.isNotEmpty()) {
+                                            sortedAlbums.firstOrNull()?.let {
+                                                onPlayAlbumQuick(it, AlbumQuickPlayMode.SHUFFLE)
+                                            }
+                                        },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Image(
+                                        painter = rememberVectorPainter(AmIcons.Shuffle),
+                                        contentDescription = "随机播放",
+                                        colorFilter = ColorFilter.tint(
+                                            if (sortedAlbums.isNotEmpty()) secondaryCircleIconTint else colors.labelTertiary,
+                                        ),
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+
+                                // Primary 56dp circular Play CTA
+                                Box(
+                                    modifier = Modifier
+                                        .size(56.dp)
+                                        .testTag("artist_hero_play")
+                                        .clip(CircleShape)
+                                        .background(
+                                            if (sortedAlbums.isNotEmpty()) primaryPlayFill else primaryPlayFill.copy(alpha = 0.45f),
+                                            CircleShape,
+                                        )
+                                        .clickable(enabled = sortedAlbums.isNotEmpty()) {
+                                            sortedAlbums.firstOrNull()?.let {
+                                                onPlayAlbumQuick(it, AlbumQuickPlayMode.PLAY_NOW)
+                                            }
+                                        },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Image(
+                                        painter = rememberVectorPainter(AmIcons.Play),
+                                        contentDescription = "播放",
+                                        colorFilter = ColorFilter.tint(primaryPlayIconTint),
+                                        modifier = Modifier.size(22.dp),
+                                    )
+                                }
+
+                                // Favorite star circle button
+                                Box(
+                                    modifier = Modifier
+                                        .size(44.dp)
+                                        .clip(CircleShape)
+                                        .background(secondaryCircleFill, CircleShape)
+                                        .clickable(enabled = artist != null && onToggleFavoriteArtist != null) {
+                                            artist?.let { onToggleFavoriteArtist?.invoke(it) }
+                                        },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Image(
+                                        painter = rememberVectorPainter(
+                                            if (isStarred) AmIcons.StarFilled else AmIcons.StarOutline,
+                                        ),
+                                        contentDescription = if (isStarred) "取消收藏" else "收藏艺人",
+                                        colorFilter = ColorFilter.tint(
+                                            if (isStarred) colors.brandPrimary else secondaryCircleIconTint,
+                                        ),
+                                        modifier = Modifier.size(19.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (latestRelease != null) {
+                    item(key = "artist_latest_release") {
+                        val releaseShape = remember { ContinuousRoundedRectangle(18.dp) }
+                        val releaseSourceKey = "artist_latest_${latestRelease.id}"
+                        val releaseBoundsRef = remember(releaseSourceKey) { AlbumTileBoundsRef() }
+                        val releaseFill = if (colors.isDark) {
+                            Color.White.copy(alpha = 0.08f)
+                        } else {
+                            colors.surfaceElevated
+                        }
+                        val releaseBorder = if (colors.isDark) {
+                            Color.White.copy(alpha = 0.12f)
+                        } else {
+                            colors.separatorHairline.copy(alpha = 0.55f)
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(
+                                    start = ARTIST_CONTENT_HORIZONTAL_PADDING,
+                                    end = ARTIST_CONTENT_HORIZONTAL_PADDING,
+                                    top = 8.dp,
+                                    bottom = 4.dp,
+                                )
+                                .testTag("artist_latest_release_card")
+                                .clip(releaseShape)
+                                .background(releaseFill, releaseShape)
+                                .border(width = 0.6.dp, color = releaseBorder, shape = releaseShape)
+                                .clickable {
+                                    val anchor = releaseBoundsRef.toAnchor(
+                                        sourceKey = releaseSourceKey,
+                                        cornerRadiusDp = 12f,
+                                    )
+                                    if (onOpenAlbumWithAnchor != null && anchor != null) {
+                                        onOpenAlbumWithAnchor(latestRelease, anchor)
+                                    } else {
+                                        onOpenAlbum(latestRelease)
+                                    }
+                                }
+                                .padding(12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            AmCoverArtwork(
+                                request = SubsonicCoverRequest.from(latestRelease, CoverArtTier.GRID_400),
+                                contentDescription = latestRelease.title,
+                                shape = AmShapes.ArtworkCard,
+                                borderColor = colors.artworkBorder,
+                                modifier = Modifier
+                                    .size(72.dp)
+                                    .albumZoomSourceArtwork(
+                                        sourceKey = releaseSourceKey,
+                                        boundsRef = releaseBoundsRef,
+                                    ),
                             )
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(3.dp),
+                            ) {
+                                Text(
+                                    text = latestRelease.year?.takeIf { it > 0 }?.let { "最新发布 · $it" } ?: "最新发布",
+                                    style = AmTheme.typography.caption1.copy(fontWeight = FontWeight.SemiBold),
+                                    color = colors.labelSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = latestRelease.title,
+                                    style = AmTheme.typography.headline.copy(fontWeight = FontWeight.SemiBold),
+                                    color = colors.labelPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = buildString {
+                                        if (latestRelease.songCount > 0) {
+                                            append("${latestRelease.songCount} 首曲目")
+                                        } else {
+                                            append(latestRelease.displayArtist)
+                                        }
+                                    },
+                                    style = AmTheme.typography.caption1,
+                                    color = colors.labelSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(CircleShape)
+                                    .background(
+                                        if (colors.isDark) Color.White.copy(alpha = 0.14f) else colors.brandContainer,
+                                        CircleShape,
+                                    )
+                                    .clickable { onPlayAlbumQuick(latestRelease, AlbumQuickPlayMode.PLAY_NOW) },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Image(
+                                    painter = rememberVectorPainter(AmIcons.Play),
+                                    contentDescription = "播放最新发布",
+                                    colorFilter = ColorFilter.tint(
+                                        if (colors.isDark) Color.White else colors.brandPrimary,
+                                    ),
+                                    modifier = Modifier.size(14.dp),
+                                )
+                            }
                         }
                     }
                 }
@@ -525,12 +724,13 @@ fun ArtistDetailScreen(
                                     Column(
                                         modifier = Modifier
                                             .weight(1f)
-                                            .amContextMenuTrigger(
+                                            .amContextMenuAnchorTrigger(
                                                 onTap = { openAlbumTile(album) },
-                                                onOpenMenu = { anchorY ->
+                                                onOpenMenu = { anchorY, anchorBounds ->
                                                     contextMenu?.showAlbumMenu(
                                                         album = album,
                                                         anchorYFraction = anchorY,
+                                                        anchorBoundsInRoot = anchorBounds,
                                                         isDarkSurface = colors.isDark,
                                                         ambientPalette = null,
                                                         backdrop = appMenuBackdrop,
@@ -593,21 +793,16 @@ fun ArtistDetailScreen(
             }
         }
 
-        // Soft status-bar feather when scrolled past hero so scrolled covers dissolve cleanly behind clock
-        val topFeatherBrush = remember(colors.bgCanvas) {
-            Brush.verticalGradient(
-                0.00f to colors.bgCanvas.copy(alpha = 0.80f),
-                0.55f to colors.bgCanvas.copy(alpha = 0.34f),
-                1.00f to Color.Transparent,
-            )
-        }
-        Box(
+        // Edge-free progressive scrim when scrolled past hero
+        AmTopProgressiveScrim(
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .fillMaxWidth()
-                .height(statusBarTopDp + 22.dp)
-                .graphicsLayer { alpha = topFeatherAlpha }
-                .background(topFeatherBrush),
+                .height(statusBarTopDp + AmTopChromeMetrics.TopOffset + AmTopChromeMetrics.ControlRowHeight + 18.dp),
+            baseColor = colors.bgCanvas,
+            alphaProvider = { topFeatherAlpha },
+            backdrop = activeGlassBackdrop,
+            enableProgressiveBlur = backdropRecordingEnabled,
         )
 
         // Layer C: Floating adaptive Liquid Glass top controls (44dp `<` circle + 104×44dp `[ ☆ | ••• ]` pill)
@@ -883,7 +1078,7 @@ internal fun formatArtistAlbumCardDisplaySubtitle(
     }
 }
 
-private object ArtistPageIcons {
+internal object ArtistPageIcons {
     private val WhiteFill = SolidColor(Color.White)
 
     /** Crisp rounded chevron matching the 42dp floating back circle in the reference video. */

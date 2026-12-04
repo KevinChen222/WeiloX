@@ -35,13 +35,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -55,21 +54,19 @@ import androidx.compose.ui.unit.sp
 import androidx.paging.compose.LazyPagingItems
 import coil3.compose.AsyncImage
 import java.io.File
+import com.amplayer.navidrome.core.designsystem.components.AmLargeTitleCollapseState
 import com.amplayer.navidrome.core.designsystem.components.AmLargeTitleHeader
 import com.amplayer.navidrome.core.designsystem.components.AmPinnedGlassTopBar
 import com.amplayer.navidrome.core.designsystem.components.LocalAmBottomChromePadding
 import com.amplayer.navidrome.core.designsystem.components.LocalAmBrowseBackdropAllowed
 import com.amplayer.navidrome.core.contextmenu.LocalAmContextMenuState
-import com.amplayer.navidrome.core.contextmenu.amContextMenuTrigger
+import com.amplayer.navidrome.core.contextmenu.amContextMenuAnchorTrigger
 import com.amplayer.navidrome.core.designsystem.components.rememberLargeTitleCollapseState
 import com.amplayer.navidrome.core.designsystem.cover.AmCoverArtwork
 import com.amplayer.navidrome.core.designsystem.cover.CoverArtTier
 import com.amplayer.navidrome.core.designsystem.cover.SubsonicCoverRequest
 import com.amplayer.navidrome.core.designsystem.theme.AmShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
-import com.amplayer.navidrome.core.jelly.JellyZoomPhase
-import com.amplayer.navidrome.core.liquidglass.optics.liquidGlassSource
-import com.amplayer.navidrome.core.liquidglass.optics.rememberLiquidBackdrop
 import com.amplayer.navidrome.core.model.Album
 import com.amplayer.navidrome.core.model.ArtistRef
 import com.amplayer.navidrome.core.model.ServerConfig
@@ -80,13 +77,9 @@ import com.amplayer.navidrome.ui.navigation.AlbumTileBoundsRef
 import com.amplayer.navidrome.ui.navigation.AlbumZoomAnchor
 import com.amplayer.navidrome.ui.navigation.AlbumZoomEditorialOverlay
 import com.amplayer.navidrome.ui.navigation.BindDockScrollMinimization
-import com.amplayer.navidrome.ui.navigation.LocalAlbumZoomController
 import com.amplayer.navidrome.ui.navigation.LocalAlbumZoomTopOcclusionPx
-import com.amplayer.navidrome.ui.navigation.LocalIsNavTransitioning
 import com.amplayer.navidrome.ui.navigation.albumZoomSourceArtwork
 import com.amplayer.navidrome.ui.playlists.LocalPlaylistActions
-import com.amplayer.navidrome.ui.server.QuickSourceSwitcherOverlay
-import com.amplayer.navidrome.ui.server.SourceSwitcherTriggerPill
 import com.kyant.capsule.ContinuousRoundedRectangle
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
@@ -173,16 +166,49 @@ fun ListenNowScreen(
     val bottomClearance = LocalAmBottomChromePadding.current
     val contextMenu = LocalAmContextMenuState.current
     val playlistActions = LocalPlaylistActions.current
-    val openAlbumMenu: (Album, Float) -> Unit = { album, anchorY ->
-        contextMenu?.showAlbumMenu(
-            album = album,
-            anchorYFraction = anchorY,
-            onPlayNext = { onPlayAlbumQuick(it, AlbumQuickPlayMode.PLAY_NEXT) },
-            onPlayLater = { onPlayAlbumQuick(it, AlbumQuickPlayMode.PLAY_LATER) },
-            onOpenDetail = onOpenAlbum,
-            onAddToPlaylist = playlistActions::addAlbum,
-            onGoToArtists = onGoToArtists,
-        )
+    val openAlbumMenu: (Album, Float, Rect) -> Unit = remember(
+        contextMenu,
+        onPlayAlbumQuick,
+        onOpenAlbum,
+        playlistActions,
+        onGoToArtists,
+    ) {
+        { album, anchorY, anchorBounds ->
+            contextMenu?.showAlbumMenu(
+                album = album,
+                anchorYFraction = anchorY,
+                anchorBoundsInRoot = anchorBounds,
+                onPlayNext = { onPlayAlbumQuick(it, AlbumQuickPlayMode.PLAY_NEXT) },
+                onPlayLater = { onPlayAlbumQuick(it, AlbumQuickPlayMode.PLAY_LATER) },
+                onOpenDetail = onOpenAlbum,
+                onAddToPlaylist = playlistActions::addAlbum,
+                onGoToArtists = onGoToArtists,
+            )
+        }
+    }
+    val openSongMenu: (Song, Float, Rect) -> Unit = remember(
+        contextMenu,
+        onPlayNextSong,
+        onPlayLaterSong,
+        onToggleStarSong,
+        playlistActions,
+        onGoToArtists,
+        onShowMediaInfo,
+    ) {
+        { song, anchorY, anchorBounds ->
+            contextMenu?.showSongMenu(
+                song = song,
+                anchorYFraction = anchorY,
+                anchorBoundsInRoot = anchorBounds,
+                onPlayNext = onPlayNextSong,
+                onPlayLater = onPlayLaterSong,
+                showQueueActions = true,
+                onToggleStar = onToggleStarSong,
+                onAddToPlaylist = { playlistActions.add(listOf(it)) },
+                onGoToArtists = onGoToArtists,
+                onShowMediaInfo = onShowMediaInfo,
+            )
+        }
     }
     val collapseState = rememberLargeTitleCollapseState(listState)
     val pullRefreshState = rememberPullToRefreshState()
@@ -206,30 +232,14 @@ fun ListenNowScreen(
         }
     }
 
-    val avatarInitial = activeServer.username.trim().take(1).uppercase().ifEmpty { "A" }
     val pinnedTopBarBottomPx = remember { mutableFloatStateOf(0f) }
-    val isNavTransitioning = LocalIsNavTransitioning.current
     val browseBackdropAllowed = LocalAmBrowseBackdropAllowed.current
-    val albumZoomController = LocalAlbumZoomController.current
-    val isOccludedByAlbumZoom = albumZoomController != null &&
-        albumZoomController.isActive &&
-        albumZoomController.phase == JellyZoomPhase.SETTLED
-    val topBarBackdrop = rememberLiquidBackdrop()
-    val switcherBackdrop = rememberLiquidBackdrop()
-    var showSourceSwitcher by rememberSaveable { mutableStateOf(false) }
-    var isTopBarGlassVisible by remember { mutableStateOf(false) }
-    val pinnedTopBarSamplingEnabled = (collapseState.isPinned || isTopBarGlassVisible) &&
-        !isNavTransitioning &&
-        !isOccludedByAlbumZoom &&
-        browseBackdropAllowed()
-    val switcherServers = remember(servers, activeServer) {
-        if (servers.isNotEmpty()) servers else persistentListOf(activeServer)
+    val topOcclusionProvider = remember(collapseState, pinnedTopBarBottomPx) {
+        { if (collapseState.isPinned) pinnedTopBarBottomPx.floatValue else 0f }
     }
 
     CompositionLocalProvider(
-        LocalAlbumZoomTopOcclusionPx provides {
-            if (collapseState.isPinned) pinnedTopBarBottomPx.floatValue else 0f
-        },
+        LocalAlbumZoomTopOcclusionPx provides topOcclusionProvider,
     ) {
     Box(modifier = modifier.fillMaxSize()) {
     PullToRefreshBox(
@@ -249,39 +259,26 @@ fun ListenNowScreen(
         },
         modifier = Modifier
             .fillMaxSize()
-            .liquidGlassSource(switcherBackdrop, enabled = showSourceSwitcher)
             .background(colors.bgCanvas),
     ) {
         LazyColumn(
             state = listState,
             modifier = Modifier
                 .fillMaxSize()
-                .liquidGlassSource(topBarBackdrop, enabled = pinnedTopBarSamplingEnabled)
                 .background(colors.bgCanvas)
                 .testTag("m0_home_list"),
             contentPadding = PaddingValues(bottom = bottomClearance + 20.dp),
             verticalArrangement = Arrangement.spacedBy(24.dp),
         ) {
-            item(key = "large_header") {
+            item(key = "large_header", contentType = "large_header") {
                 AmLargeTitleHeader(
                     title = "主页",
                     collapseState = collapseState,
-                    trailingContent = {
-                        SourceSwitcherTriggerPill(
-                            activeServer = activeServer,
-                            runtimeState = routeRuntimeStates[activeServer.id],
-                            onClick = { showSourceSwitcher = true },
-                        )
-                        UserAvatarButton(
-                            initial = avatarInitial,
-                            onClick = onOpenSettings,
-                        )
-                    },
                 )
             }
 
             if (offlineMode) {
-                item(key = "home_offline_banner") {
+                item(key = "home_offline_banner", contentType = "offline_banner") {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -313,7 +310,7 @@ fun ListenNowScreen(
             }
 
             if (effectiveHero.isNotEmpty()) {
-                item(key = "hero_carousel") {
+                item(key = "hero_carousel", contentType = "hero_carousel") {
                     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         Text(
                             text = "为你精选",
@@ -327,7 +324,11 @@ fun ListenNowScreen(
                             horizontalArrangement = Arrangement.spacedBy(14.dp),
                             modifier = Modifier.testTag("listen_now_hero_carousel"),
                         ) {
-                            items(items = effectiveHero, key = { "hero_${it.id}" }) { album ->
+                            items(
+                                items = effectiveHero,
+                                key = { "hero_${it.id}" },
+                                contentType = { "hero_card" },
+                            ) { album ->
                                 val sourceKey = "listen_now_hero_${album.id}"
                                 val boundsRef = remember(sourceKey) { AlbumTileBoundsRef() }
                                 val editorialOverlay = remember(
@@ -363,7 +364,7 @@ fun ListenNowScreen(
                                         }
                                     },
                                     onPlayClick = { onPlayAlbumQuick(album, AlbumQuickPlayMode.PLAY_NOW) },
-                                    onLongPress = { anchorY -> openAlbumMenu(album, anchorY) },
+                                    onLongPress = { anchorY, anchorBounds -> openAlbumMenu(album, anchorY, anchorBounds) },
                                 )
                             }
                         }
@@ -372,7 +373,7 @@ fun ListenNowScreen(
             }
 
             if (effectiveNewest.isNotEmpty()) {
-                item(key = "section_newest") {
+                item(key = "section_newest", contentType = "album_carousel") {
                     AlbumHorizontalCarousel(
                         title = "最近添加",
                         albums = effectiveNewest,
@@ -386,7 +387,7 @@ fun ListenNowScreen(
             }
 
             if (listenNow.recentAlbums.isNotEmpty()) {
-                item(key = "section_recent") {
+                item(key = "section_recent", contentType = "album_carousel") {
                     AlbumHorizontalCarousel(
                         title = "最近播放",
                         albums = listenNow.recentAlbums,
@@ -398,30 +399,18 @@ fun ListenNowScreen(
                     )
                 }
             } else if (recentHistory.isNotEmpty()) {
-                item(key = "section_recent_history") {
+                item(key = "section_recent_history", contentType = "recent_songs_carousel") {
                     RecentSongsCarousel(
                         songs = recentHistory,
                         rowState = scrollStates.recentHistory,
                         onPlaySong = onPlaySong,
-                        onSongLongPress = { song, anchorY ->
-                            contextMenu?.showSongMenu(
-                                song = song,
-                                anchorYFraction = anchorY,
-                                onPlayNext = onPlayNextSong,
-                                onPlayLater = onPlayLaterSong,
-                                showQueueActions = true,
-                                onToggleStar = onToggleStarSong,
-                                onAddToPlaylist = { playlistActions.add(listOf(it)) },
-                                onGoToArtists = onGoToArtists,
-                                onShowMediaInfo = onShowMediaInfo,
-                            )
-                        },
+                        onSongLongPress = openSongMenu,
                     )
                 }
             }
 
             if (listenNow.frequentAlbums.isNotEmpty()) {
-                item(key = "section_frequent") {
+                item(key = "section_frequent", contentType = "album_carousel") {
                     AlbumHorizontalCarousel(
                         title = "常听精选",
                         albums = listenNow.frequentAlbums,
@@ -435,7 +424,7 @@ fun ListenNowScreen(
             }
 
             if (listenNow.starredAlbums.isNotEmpty()) {
-                item(key = "section_starred") {
+                item(key = "section_starred", contentType = "album_carousel") {
                     AlbumHorizontalCarousel(
                         title = "红心挚爱",
                         albums = listenNow.starredAlbums,
@@ -449,7 +438,7 @@ fun ListenNowScreen(
             }
 
             if (listenNow.randomAlbums.isNotEmpty()) {
-                item(key = "section_random") {
+                item(key = "section_random", contentType = "album_carousel") {
                     AlbumHorizontalCarousel(
                         title = "随机漫游",
                         albums = listenNow.randomAlbums,
@@ -463,48 +452,39 @@ fun ListenNowScreen(
             }
         }
 
-        AmPinnedGlassTopBar(
-            title = "主页",
-            visible = collapseState.isPinned,
-            backdrop = topBarBackdrop,
-            canSampleBackdrop = { pinnedTopBarSamplingEnabled },
-            onGlassVisibleChanged = { isTopBarGlassVisible = it },
-            modifier = Modifier.onGloballyPositioned { coords ->
-                if (coords.isAttached) {
-                    pinnedTopBarBottomPx.floatValue = coords.boundsInRoot().bottom
-                }
-            },
-            actions = {
-                if (collapseState.isPinned) {
-                    SourceSwitcherTriggerPill(
-                        activeServer = activeServer,
-                        runtimeState = routeRuntimeStates[activeServer.id],
-                        onClick = { showSourceSwitcher = true },
-                        isCompact = true,
-                    )
-                    UserAvatarButton(
-                        initial = avatarInitial,
-                        onClick = onOpenSettings,
-                        isCompact = true,
-                    )
-                }
-            },
+        ListenNowPinnedTopBar(
+            collapseState = collapseState,
+            canSampleBackdrop = { browseBackdropAllowed() },
+            onBottomPxChanged = { pinnedTopBarBottomPx.floatValue = it },
         )
     }
+    }
+    }
+}
 
-    QuickSourceSwitcherOverlay(
-        visible = showSourceSwitcher,
-        servers = switcherServers,
-        activeServerId = activeServer.id,
-        routeRuntimeStates = routeRuntimeStates,
-        backdrop = switcherBackdrop,
-        onSelectServer = onSelectServer,
-        onAddLocalFolder = onAddLocalFolder,
-        onManageSources = onOpenServerManager,
-        onDismiss = { showSourceSwitcher = false },
+/**
+ * Isolated wrapper so reading [AmLargeTitleCollapseState.isPinned] at the 38.dp scroll crossing
+ * only recomposes the pinned top bar and never recomposes [ListenNowScreen] or its [LazyColumn].
+ */
+@Composable
+private fun ListenNowPinnedTopBar(
+    collapseState: AmLargeTitleCollapseState,
+    canSampleBackdrop: () -> Boolean,
+    onBottomPxChanged: (Float) -> Unit,
+) {
+    AmPinnedGlassTopBar(
+        title = "主页",
+        visible = collapseState.isPinned,
+        backdrop = null,
+        canSampleBackdrop = canSampleBackdrop,
+        useProgressiveScrim = true,
+        showCollapsedTitle = false,
+        modifier = Modifier.onGloballyPositioned { coords ->
+            if (coords.isAttached) {
+                onBottomPxChanged(coords.boundsInRoot().bottom)
+            }
+        },
     )
-    }
-    }
 }
 
 internal val LocalCustomAvatarPath = compositionLocalOf<String?> { null }
@@ -557,6 +537,20 @@ internal fun UserAvatarButton(
     }
 }
 
+private val HeroCardShape = ContinuousRoundedRectangle(16.dp)
+private val HeroCoverInnerShape = RoundedCornerShape(16.dp)
+private val HeroEditorialScrimBrushWithBlur = Brush.verticalGradient(
+    0.0f to Color.Transparent,
+    0.45f to Color.Black.copy(alpha = 0.34f),
+    1.0f to Color.Black.copy(alpha = 0.68f),
+)
+private val HeroEditorialScrimBrushNoBlur = Brush.verticalGradient(
+    0.0f to Color.Transparent,
+    0.22f to Color.Black.copy(alpha = 0.22f),
+    0.58f to Color.Black.copy(alpha = 0.60f),
+    1.0f to Color.Black.copy(alpha = 0.86f),
+)
+
 @Composable
 private fun HeroAlbumCard(
     album: Album,
@@ -565,10 +559,9 @@ private fun HeroAlbumCard(
     boundsRef: AlbumTileBoundsRef,
     onClick: () -> Unit,
     onPlayClick: () -> Unit,
-    onLongPress: (Float) -> Unit,
+    onLongPress: (Float, Rect) -> Unit,
 ) {
     val colors = AmTheme.colors
-    val heroShape = remember { RoundedCornerShape(16.dp) }
     val coverRequest = remember(album) {
         SubsonicCoverRequest.from(album, CoverArtTier.DETAIL_640)
     }
@@ -578,9 +571,9 @@ private fun HeroAlbumCard(
             .width(272.dp)
             .height(320.dp)
             .albumZoomSourceArtwork(sourceKey = sourceKey, boundsRef = boundsRef)
-            .clip(heroShape)
-            .background(colors.artworkPlaceholder, heroShape)
-            .amContextMenuTrigger(
+            .clip(HeroCardShape)
+            .background(colors.artworkPlaceholder, HeroCardShape)
+            .amContextMenuAnchorTrigger(
                 onTap = onClick,
                 onOpenMenu = onLongPress,
             ),
@@ -588,7 +581,7 @@ private fun HeroAlbumCard(
         AmCoverArtwork(
             request = coverRequest,
             contentDescription = album.title,
-            shape = heroShape,
+            shape = HeroCoverInnerShape,
             enforceSquare = false,
             modifier = Modifier.fillMaxSize(),
             placeholderContent = {
@@ -599,6 +592,7 @@ private fun HeroAlbumCard(
         HeroAlbumCardEditorialOverlay(
             overlay = editorialOverlay,
             onPlayClick = onPlayClick,
+            hasBlurBackdrop = false,
             modifier = Modifier.align(Alignment.BottomCenter),
         )
     }
@@ -609,19 +603,17 @@ internal fun HeroAlbumCardEditorialOverlay(
     overlay: AlbumZoomEditorialOverlay,
     modifier: Modifier = Modifier,
     onPlayClick: (() -> Unit)? = null,
+    hasBlurBackdrop: Boolean = false,
 ) {
+    val scrimBrush = if (hasBlurBackdrop) {
+        HeroEditorialScrimBrushWithBlur
+    } else {
+        HeroEditorialScrimBrushNoBlur
+    }
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .background(
-                Brush.verticalGradient(
-                    colors = listOf(
-                        Color.Transparent,
-                        Color.Black.copy(alpha = 0.60f),
-                        Color.Black.copy(alpha = 0.88f),
-                    ),
-                ),
-            )
+            .background(scrimBrush)
             .padding(horizontal = 18.dp, vertical = 16.dp),
     ) {
         Row(
@@ -680,7 +672,7 @@ private fun AlbumHorizontalCarousel(
     rowState: LazyListState,
     onOpenAlbum: (Album) -> Unit,
     onOpenAlbumWithAnchor: ((Album, AlbumZoomAnchor) -> Unit)? = null,
-    onAlbumLongPress: (Album, Float) -> Unit,
+    onAlbumLongPress: (Album, Float, Rect) -> Unit,
 ) {
     val colors = AmTheme.colors
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -695,14 +687,18 @@ private fun AlbumHorizontalCarousel(
             contentPadding = PaddingValues(horizontal = 20.dp),
             horizontalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            items(items = albums, key = { "${testTagPrefix}${it.id}" }) { album ->
+            items(
+                items = albums,
+                key = { "${testTagPrefix}${it.id}" },
+                contentType = { "album_card" },
+            ) { album ->
                 val sourceKey = "${testTagPrefix}${album.id}"
                 val boundsRef = remember(sourceKey) { AlbumTileBoundsRef() }
                 Column(
                     modifier = Modifier
                         .width(156.dp)
                         .testTag(sourceKey)
-                        .amContextMenuTrigger(
+                        .amContextMenuAnchorTrigger(
                             onTap = {
                                 val anchor = boundsRef.toAnchor(
                                     sourceKey = sourceKey,
@@ -714,7 +710,7 @@ private fun AlbumHorizontalCarousel(
                                     onOpenAlbum(album)
                                 }
                             },
-                            onOpenMenu = { anchorY -> onAlbumLongPress(album, anchorY) },
+                            onOpenMenu = { anchorY, anchorBounds -> onAlbumLongPress(album, anchorY, anchorBounds) },
                         ),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
@@ -757,7 +753,7 @@ private fun RecentSongsCarousel(
     songs: ImmutableList<Song>,
     rowState: LazyListState,
     onPlaySong: (Song) -> Unit,
-    onSongLongPress: (Song, Float) -> Unit,
+    onSongLongPress: (Song, Float, Rect) -> Unit,
 ) {
     val colors = AmTheme.colors
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -773,13 +769,17 @@ private fun RecentSongsCarousel(
             contentPadding = PaddingValues(horizontal = 20.dp),
             horizontalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            items(items = uniqueRecentSongs, key = { "hist_${it.id}" }) { song ->
+            items(
+                items = uniqueRecentSongs,
+                key = { "hist_${it.id}" },
+                contentType = { "recent_song_card" },
+            ) { song ->
                 Column(
                     modifier = Modifier
                         .width(136.dp)
-                        .amContextMenuTrigger(
+                        .amContextMenuAnchorTrigger(
                             onTap = { onPlaySong(song) },
-                            onOpenMenu = { anchorY -> onSongLongPress(song, anchorY) },
+                            onOpenMenu = { anchorY, anchorBounds -> onSongLongPress(song, anchorY, anchorBounds) },
                         ),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {

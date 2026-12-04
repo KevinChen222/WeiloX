@@ -392,7 +392,7 @@ fun PlaylistDetailScreen(
                                     Text(
                                         text = "随机播放",
                                         style = AmTheme.typography.headline,
-                                        color = colors.brandText,
+                                        color = colors.brandPrimary,
                                     )
                                 }
                             }

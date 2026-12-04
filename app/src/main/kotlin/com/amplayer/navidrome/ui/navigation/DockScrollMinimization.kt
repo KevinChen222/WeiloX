@@ -397,8 +397,15 @@ fun BindDockScrollMinimization(
             firstScrollOffset = listState.firstVisibleItemScrollOffset,
             visibleItems = listState.layoutInfo.visibleItemsInfo,
         )
-        snapshotFlow { listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset }
-            .collect { (index, offset) ->
+        snapshotFlow {
+            packScrollPosition(
+                index = listState.firstVisibleItemIndex,
+                offset = listState.firstVisibleItemScrollOffset,
+            )
+        }
+            .collect { packed ->
+                val index = unpackScrollIndex(packed)
+                val offset = unpackScrollOffset(packed)
                 val exactDeltaPx = deltaAnchor.computeListDelta(
                     firstIndex = index,
                     firstScrollOffset = offset,
@@ -470,8 +477,15 @@ fun BindDockScrollMinimization(
             firstScrollOffset = gridState.firstVisibleItemScrollOffset,
             visibleItems = gridState.layoutInfo.visibleItemsInfo,
         )
-        snapshotFlow { gridState.firstVisibleItemIndex to gridState.firstVisibleItemScrollOffset }
-            .collect { (index, offset) ->
+        snapshotFlow {
+            packScrollPosition(
+                index = gridState.firstVisibleItemIndex,
+                offset = gridState.firstVisibleItemScrollOffset,
+            )
+        }
+            .collect { packed ->
+                val index = unpackScrollIndex(packed)
+                val offset = unpackScrollOffset(packed)
                 val exactDeltaPx = deltaAnchor.computeGridDelta(
                     firstIndex = index,
                     firstScrollOffset = offset,
@@ -485,3 +499,10 @@ fun BindDockScrollMinimization(
             }
     }
 }
+
+private fun packScrollPosition(index: Int, offset: Int): Long =
+    (index.toLong() shl 32) or (offset.toLong() and 0xFFFF_FFFFL)
+
+private fun unpackScrollIndex(packed: Long): Int = (packed ushr 32).toInt()
+
+private fun unpackScrollOffset(packed: Long): Int = packed.toInt()

@@ -64,7 +64,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.amplayer.navidrome.core.contextmenu.LocalAmContextMenuState
-import com.amplayer.navidrome.core.contextmenu.amContextMenuTrigger
+import com.amplayer.navidrome.core.contextmenu.amContextMenuAnchorTrigger
 import com.amplayer.navidrome.core.database.SearchSource
 import com.amplayer.navidrome.core.database.SearchUiResult
 import com.amplayer.navidrome.core.designsystem.components.AmHairlineDivider
@@ -300,15 +300,6 @@ private fun SearchBrowseContent(
                     )
                 }
             } else {
-                item(key = "browse_categories_header") {
-                    Text(
-                        text = "浏览类别",
-                        style = AmTheme.typography.title2,
-                        color = colors.labelPrimary,
-                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 2.dp),
-                    )
-                }
-
                 val displayGenres = genres.ifEmpty {
                     listOf("Electronic", "Pop", "Jazz", "Classical", "Rock", "Ambient").map {
                         Genre(name = it, serverId = activeServer.id)
@@ -706,16 +697,17 @@ private fun SearchActiveContent(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .amContextMenuTrigger(
+                                .amContextMenuAnchorTrigger(
                                     onTap = {
                                         dismissKeyboard()
                                         onCommitSearch(searchQuery)
                                         onOpenAlbum(album)
                                     },
-                                    onOpenMenu = { anchorY ->
+                                    onOpenMenu = { anchorY, anchorBounds ->
                                         contextMenu?.showAlbumMenu(
                                             album = album,
                                             anchorYFraction = anchorY,
+                                            anchorBoundsInRoot = anchorBounds,
                                             onPlayNext = { onPlayAlbumQuick(it, AlbumQuickPlayMode.PLAY_NEXT) },
                                             onPlayLater = { onPlayAlbumQuick(it, AlbumQuickPlayMode.PLAY_LATER) },
                                             onOpenDetail = onOpenAlbum,
@@ -779,16 +771,17 @@ private fun SearchActiveContent(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .amContextMenuTrigger(
+                                .amContextMenuAnchorTrigger(
                                     onTap = {
                                         dismissKeyboard()
                                         onCommitSearch(searchQuery)
                                         onPlaySong(song)
                                     },
-                                    onOpenMenu = { anchorY ->
+                                    onOpenMenu = { anchorY, anchorBounds ->
                                         contextMenu?.showSongMenu(
                                             song = song,
                                             anchorYFraction = anchorY,
+                                            anchorBoundsInRoot = anchorBounds,
                                             onPlayNext = onPlayNextSong,
                                             onPlayLater = onPlayLaterSong,
                                             showQueueActions = true,
@@ -855,7 +848,7 @@ private fun GenreBrowseCard(
     val palette = GenreGradientPalettes[abs(genre.name.hashCode()) % GenreGradientPalettes.size]
     Box(
         modifier = modifier
-            .height(104.dp)
+            .height(86.dp)
             .testTag("genre_card_${genre.name}")
             .clip(AmShapes.ArtworkCard)
             .background(

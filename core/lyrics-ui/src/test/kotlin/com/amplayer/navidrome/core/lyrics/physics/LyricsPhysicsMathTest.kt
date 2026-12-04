@@ -408,4 +408,78 @@ class LyricsPhysicsMathTest {
         assertEquals(102f, LyricsPhysicsMath.resolveBottomEdgeFadeDp(controlsVisibilityFraction = 0.5f), 0.001f)
         assertEquals(132f, LyricsPhysicsMath.resolveBottomEdgeFadeDp(controlsVisibilityFraction = 0f), 0.001f)
     }
+
+    @Test
+    fun adaptiveSpringStiffnessAndEarlyVisualScrollLeadRespectBoundsAndHollowInvariants() {
+        // Tempo-adaptive spring stiffness scales smoothly between 165f (relaxed) and 235f (rapid-fire)
+        assertEquals(165f, LyricsPhysicsMath.adaptiveSpringStiffness(null), 0.001f)
+        assertEquals(165f, LyricsPhysicsMath.adaptiveSpringStiffness(3_000L), 0.001f)
+        assertEquals(165f, LyricsPhysicsMath.adaptiveSpringStiffness(2_500L), 0.001f)
+        assertEquals(235f, LyricsPhysicsMath.adaptiveSpringStiffness(300L), 0.001f)
+        assertEquals(235f, LyricsPhysicsMath.adaptiveSpringStiffness(150L), 0.001f)
+        val mediumStiffness = LyricsPhysicsMath.adaptiveSpringStiffness(1_400L)
+        assertEquals(182.5f, mediumStiffness, 0.5f)
+        assertTrue(LyricsPhysicsMath.adaptiveSpringStiffness(600L) > mediumStiffness)
+        assertTrue(mediumStiffness > LyricsPhysicsMath.adaptiveSpringStiffness(2_000L))
+
+        val lines = listOf(
+            LyricLine(startTimeMs = 0L, endTimeMs = 2_000L, text = ""), // interlude
+            LyricLine(startTimeMs = 2_000L, endTimeMs = 5_000L, text = "First line"),
+            LyricLine(startTimeMs = 5_200L, endTimeMs = 6_000L, text = "Fast chorus", voiceAgent = VoiceAgent.PRIMARY),
+            LyricLine(startTimeMs = 5_800L, endTimeMs = 8_000L, text = "Overlapping duet", voiceAgent = VoiceAgent.SECONDARY),
+            LyricLine(startTimeMs = 6_050L, endTimeMs = 9_000L, text = "Next phrase", voiceAgent = VoiceAgent.PRIMARY),
+        )
+
+        // lineIntervalBefore skips interlude rows cleanly
+        assertEquals(null, LyricsPhysicsMath.lineIntervalBefore(lines, 0))
+        assertEquals(null, LyricsPhysicsMath.lineIntervalBefore(lines, 1))
+        assertEquals(3_200L, LyricsPhysicsMath.lineIntervalBefore(lines, 2))
+        assertEquals(600L, LyricsPhysicsMath.lineIntervalBefore(lines, 3))
+
+        // Early visual scroll lead (~260ms): at 4980ms (220ms before line 2 start 5200ms),
+        // focusState remains strictly on line 1 while scrollAnchorIndex leads to line 2 when playing.
+        val focusBeforeLine2 = LyricsPhysicsMath.resolveFocusState(lines, positionMs = 4_980L)
+        assertEquals(1, focusBeforeLine2.firstIndex)
+        assertEquals(listOf(1), focusBeforeLine2.allIndices)
+        assertEquals(
+            2,
+            LyricsPhysicsMath.resolveScrollAnchorIndex(
+                lines = lines,
+                positionMs = 4_980L,
+                isPlaying = true,
+                focusState = focusBeforeLine2,
+            ),
+        )
+        // Never leads when paused
+        assertEquals(
+            1,
+            LyricsPhysicsMath.resolveScrollAnchorIndex(
+                lines = lines,
+                positionMs = 4_980L,
+                isPlaying = false,
+                focusState = focusBeforeLine2,
+            ),
+        )
+        // Too early (4800ms -> 400ms before 5200ms > 260ms lead): stays on line 1
+        assertEquals(
+            1,
+            LyricsPhysicsMath.resolveScrollAnchorIndex(
+                lines = lines,
+                positionMs = 4_800L,
+                isPlaying = true,
+            ),
+        )
+        // During overlapping duet (5900ms: both lines 2 and 3 active): never skips past active duet
+        val duetFocus = LyricsPhysicsMath.resolveFocusState(lines, positionMs = 5_900L)
+        assertEquals(listOf(2, 3), duetFocus.allIndices)
+        assertEquals(
+            2,
+            LyricsPhysicsMath.resolveScrollAnchorIndex(
+                lines = lines,
+                positionMs = 5_900L,
+                isPlaying = true,
+                focusState = duetFocus,
+            ),
+        )
+    }
 }

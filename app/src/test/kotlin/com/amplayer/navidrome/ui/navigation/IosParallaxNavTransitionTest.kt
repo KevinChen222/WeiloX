@@ -622,10 +622,10 @@ class IosParallaxNavTransitionTest {
         assertEquals(320, rootFadeDurationMillis(0f))
         assertEquals(75, rootFadeDurationMillis(0.95f))
 
-        assertEquals(0.85f, POP_STIFFNESS_SCALE, 1e-4f)
-        val pushStiffness = 155f
-        assertEquals(pushStiffness * 0.85f, popTransitionStiffness(pushStiffness), 1e-4f)
-        assertEquals(155f * 0.85f, popTransitionStiffness(Float.NaN), 1e-4f)
+        assertEquals(0.98f, POP_STIFFNESS_SCALE, 1e-4f)
+        val pushStiffness = 310f
+        assertEquals(pushStiffness * 0.98f, popTransitionStiffness(pushStiffness), 1e-4f)
+        assertEquals(310f * 0.98f, popTransitionStiffness(Float.NaN), 1e-4f)
     }
 
     @Test

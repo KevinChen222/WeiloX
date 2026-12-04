@@ -30,9 +30,10 @@ class TtmlLyricsParser : LyricsParser {
         if (!root.localOrTagName().equals("tt", ignoreCase = true)) return null
 
         val rootLang = root.attrByLocalName("lang") ?: context.language
+        val preferredTag = parseBcp47Tag(context.preferredTranslationLanguage)
         val agentMap = extractAgents(root)
-        val metadataTranslations = extractMetadataTextMap(root, "translation")
-        val metadataRomans = extractMetadataTextMap(root, "transliteration")
+        val metadataTranslations = extractMetadataTextMap(root, "translation", preferredTag)
+        val metadataRomans = extractMetadataTextMap(root, "transliteration", preferredTag)
 
         val body = root.directChildElements().firstOrNull {
             it.localOrTagName().equals("body", ignoreCase = true)
@@ -42,7 +43,7 @@ class TtmlLyricsParser : LyricsParser {
         if (paragraphs.isEmpty()) return null
 
         val parsedLines = paragraphs.mapNotNull { p ->
-            parseParagraph(p, agentMap, metadataTranslations, metadataRomans)
+            parseParagraph(p, agentMap, metadataTranslations, metadataRomans, preferredTag)
         }
         if (parsedLines.isEmpty()) return null
 
@@ -67,8 +68,9 @@ class TtmlLyricsParser : LyricsParser {
     private fun parseParagraph(
         p: Element,
         agentMap: Map<String, VoiceAgent>,
-        metadataTranslations: Map<String, String>,
-        metadataRomans: Map<String, String>,
+        metadataTranslations: Map<String, ScoredText>,
+        metadataRomans: Map<String, ScoredText>,
+        preferredTag: Bcp47Tag,
     ): LyricLine? {
         val pBegin = LyricsTimestampUtil.parseTtmlTimeMs(p.attrByLocalName("begin"))
         val pEnd = LyricsTimestampUtil.parseTtmlTimeMs(p.attrByLocalName("end"))
@@ -77,8 +79,12 @@ class TtmlLyricsParser : LyricsParser {
 
         val words = ArrayList<LyricWord>()
         val bgLines = ArrayList<LyricLine>()
-        var translation: String? = key?.let { metadataTranslations[it] }
-        var romanization: String? = key?.let { metadataRomans[it] }
+        val metaTrans = key?.let { metadataTranslations[it] }
+        val metaRoman = key?.let { metadataRomans[it] }
+        var translation: String? = metaTrans?.text
+        var bestTranslationScore: Int = metaTrans?.score ?: Int.MIN_VALUE
+        var romanization: String? = metaRoman?.text
+        var bestRomanScore: Int = metaRoman?.score ?: Int.MIN_VALUE
         val plainText = StringBuilder()
 
         val children = p.childNodes
@@ -95,9 +101,21 @@ class TtmlLyricsParser : LyricsParser {
                     }
                     if (tag != "span") continue
                     when (el.attrByLocalName("role")?.lowercase().orEmpty()) {
-                        "x-bg" -> parseBackgroundSpan(el, pBegin, pEnd)?.let(bgLines::add)
-                        "x-translation" -> el.textContent?.trim()?.takeIf { it.isNotEmpty() }?.let { translation = it }
-                        "x-roman" -> el.textContent?.trim()?.takeIf { it.isNotEmpty() }?.let { romanization = it }
+                        "x-bg" -> parseBackgroundSpan(el, pBegin, pEnd, preferredTag)?.let(bgLines::add)
+                        "x-translation" -> el.textContent?.trim()?.takeIf { it.isNotEmpty() }?.let { candidateText ->
+                            val score = scoreBcp47Language(el.attrByLocalName("lang"), preferredTag)
+                            if (translation == null || score > bestTranslationScore) {
+                                translation = candidateText
+                                bestTranslationScore = score
+                            }
+                        }
+                        "x-roman" -> el.textContent?.trim()?.takeIf { it.isNotEmpty() }?.let { candidateText ->
+                            val score = scoreBcp47Language(el.attrByLocalName("lang"), preferredTag)
+                            if (romanization == null || score > bestRomanScore) {
+                                romanization = candidateText
+                                bestRomanScore = score
+                            }
+                        }
                         else -> extractSyllableSpan(el, pBegin, pEnd, words, plainText)
                     }
                 }
@@ -126,12 +144,19 @@ class TtmlLyricsParser : LyricsParser {
         )
     }
 
-    private fun parseBackgroundSpan(bgSpan: Element, parentBegin: Long?, parentEnd: Long?): LyricLine? {
+    private fun parseBackgroundSpan(
+        bgSpan: Element,
+        parentBegin: Long?,
+        parentEnd: Long?,
+        preferredTag: Bcp47Tag,
+    ): LyricLine? {
         val bgBegin = LyricsTimestampUtil.parseTtmlTimeMs(bgSpan.attrByLocalName("begin")) ?: parentBegin
         val bgEnd = LyricsTimestampUtil.parseTtmlTimeMs(bgSpan.attrByLocalName("end")) ?: parentEnd
         val bgWords = ArrayList<LyricWord>()
         var bgTranslation: String? = null
+        var bestBgTranslationScore = Int.MIN_VALUE
         var bgRoman: String? = null
+        var bestBgRomanScore = Int.MIN_VALUE
         val textBuilder = StringBuilder()
 
         val children = bgSpan.childNodes
@@ -143,8 +168,20 @@ class TtmlLyricsParser : LyricsParser {
                     val child = node as Element
                     if (!child.localOrTagName().equals("span", ignoreCase = true)) continue
                     when (child.attrByLocalName("role")?.lowercase().orEmpty()) {
-                        "x-translation" -> bgTranslation = child.textContent?.trim()?.takeIf { it.isNotEmpty() }
-                        "x-roman" -> bgRoman = child.textContent?.trim()?.takeIf { it.isNotEmpty() }
+                        "x-translation" -> child.textContent?.trim()?.takeIf { it.isNotEmpty() }?.let { candidateText ->
+                            val score = scoreBcp47Language(child.attrByLocalName("lang"), preferredTag)
+                            if (bgTranslation == null || score > bestBgTranslationScore) {
+                                bgTranslation = candidateText
+                                bestBgTranslationScore = score
+                            }
+                        }
+                        "x-roman" -> child.textContent?.trim()?.takeIf { it.isNotEmpty() }?.let { candidateText ->
+                            val score = scoreBcp47Language(child.attrByLocalName("lang"), preferredTag)
+                            if (bgRoman == null || score > bestBgRomanScore) {
+                                bgRoman = candidateText
+                                bestBgRomanScore = score
+                            }
+                        }
                         else -> extractSyllableSpan(child, bgBegin, bgEnd, bgWords, textBuilder)
                     }
                 }
@@ -232,16 +269,109 @@ class TtmlLyricsParser : LyricsParser {
         }
     }
 
-    private fun extractMetadataTextMap(root: Element, containerLocalName: String): Map<String, String> {
-        val result = LinkedHashMap<String, String>()
+    private fun extractMetadataTextMap(
+        root: Element,
+        containerLocalName: String,
+        preferredTag: Bcp47Tag,
+    ): Map<String, ScoredText> {
+        val result = LinkedHashMap<String, ScoredText>()
         for (container in root.findElementsByLocalName(containerLocalName)) {
+            if (containerLocalName == "translation" &&
+                container.attrByLocalName("type")?.equals("replacement", ignoreCase = true) == true
+            ) {
+                continue
+            }
+            val containerLang = container.attrByLocalName("lang")
+            val containerScore = scoreBcp47Language(containerLang, preferredTag)
             for (textEl in container.findElementsByLocalName("text")) {
                 val key = textEl.attrByLocalName("for") ?: continue
                 val value = textEl.textContent?.trim()?.takeIf { it.isNotEmpty() } ?: continue
-                result.putIfAbsent(key, value)
+                val entryLang = textEl.attrByLocalName("lang") ?: containerLang
+                val score = if (entryLang === containerLang) {
+                    containerScore
+                } else {
+                    scoreBcp47Language(entryLang, preferredTag)
+                }
+                val existing = result[key]
+                if (existing == null || score > existing.score) {
+                    result[key] = ScoredText(text = value, score = score)
+                }
             }
         }
         return result
+    }
+
+    private data class ScoredText(
+        val text: String,
+        val score: Int,
+    )
+
+    internal data class Bcp47Tag(
+        val rawNormalized: String,
+        val primary: String,
+        val script: String?,
+        val region: String?,
+    )
+
+    internal companion object {
+        internal fun parseBcp47Tag(raw: String?): Bcp47Tag {
+            val normalized = raw?.trim()?.replace('_', '-')?.lowercase().orEmpty()
+            if (normalized.isEmpty()) return Bcp47Tag("", "", null, null)
+            val tokens = normalized.split('-').filter { it.isNotEmpty() }
+            val primary = tokens.firstOrNull().orEmpty()
+            var explicitScript: String? = null
+            var region: String? = null
+            for (i in 1 until tokens.size) {
+                val token = tokens[i]
+                // Stop before BCP-47 singleton extensions (e.g. -u-, -x-)
+                if (token.length == 1) break
+                if (explicitScript == null && token.length == 4 && token.all { it in 'a'..'z' }) {
+                    explicitScript = token
+                } else if (region == null && ((token.length == 2 && token.all { it in 'a'..'z' }) ||
+                        (token.length == 3 && token.all { it in '0'..'9' }))
+                ) {
+                    region = token
+                }
+            }
+            val effectiveScript = explicitScript ?: if (primary == "zh") {
+                when (region) {
+                    "cn", "sg", "my" -> "hans"
+                    "tw", "hk", "mo" -> "hant"
+                    else -> null
+                }
+            } else {
+                null
+            }
+            return Bcp47Tag(
+                rawNormalized = normalized,
+                primary = primary,
+                script = effectiveScript,
+                region = region,
+            )
+        }
+
+        /**
+         * Scores how closely a TTML candidate `xml:lang` matches [preferred] using BCP-47
+         * primary language, inferred Chinese script (`zh-CN` -> `hans`, `zh-TW` -> `hant`), and region.
+         */
+        internal fun scoreBcp47Language(candidateLang: String?, preferred: Bcp47Tag): Int {
+            val candidate = parseBcp47Tag(candidateLang)
+            if (candidate.primary.isEmpty()) return 10
+            if (preferred.primary.isEmpty()) return 20
+            if (candidate.rawNormalized == preferred.rawNormalized) return 100
+            if (candidate.primary != preferred.primary) return 0
+
+            val sameRegion = candidate.region != null && candidate.region == preferred.region
+            val candScript = candidate.script
+            val prefScript = preferred.script
+            return when {
+                candScript != null && prefScript != null && candScript == prefScript && sameRegion -> 90
+                candScript != null && prefScript != null && candScript == prefScript -> 80
+                candScript != null && prefScript != null && candScript != prefScript -> 25
+                sameRegion -> 65
+                else -> 50
+            }
+        }
     }
 
     private fun normalizeTrailingSpaces(words: List<LyricWord>): List<LyricWord> =

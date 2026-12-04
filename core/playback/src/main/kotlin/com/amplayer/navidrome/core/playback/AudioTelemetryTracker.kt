@@ -4,7 +4,7 @@ import com.amplayer.navidrome.core.model.DsdDeliveryMode
 
 internal data class AudioPeriodKey<P : Any>(val queueItemId: String, val period: P)
 
-internal data class DsdDeliveryObservation(val mode: DsdDeliveryMode)
+internal data class DsdDeliveryObservation(val mode: DsdDeliveryMode, val sourceSampleRateHz: Int? = null)
 
 internal data class ObservedAudioDecoder(val name: String, val mode: PlaybackAudioDecoderMode) {
     companion object {
@@ -59,9 +59,7 @@ internal class AudioTelemetryTracker<P : Any> {
         }
         this.input = input
         this.upstreamDecoder = upstreamDecoder
-        if (dsdDelivery != null) {
-            this.dsdDeliveryMode = dsdDelivery.mode
-        }
+        dsdDeliveryMode = dsdDelivery?.mode ?: DsdDeliveryMode.NONE
         decoder = reusedDecoder ?: decoder.takeIf { decoderInitializedSinceInput }
         decoderInitializedSinceInput = false
     }
@@ -107,9 +105,8 @@ internal class AudioTelemetryTracker<P : Any> {
         val output = observed?.output
         val mode = observed?.outputMode ?: decoder?.mode
         val decodedPcm = observed?.decodedPcm
-        val dsdMode = observed?.dsdDeliveryMode?.takeUnless { it == DsdDeliveryMode.NONE }
-            ?: selectedDsdDelivery?.mode
-            ?: DsdDeliveryMode.NONE
+        val dsdMode = if (observed?.input != null) observed.dsdDeliveryMode
+            else selectedDsdDelivery?.mode ?: DsdDeliveryMode.NONE
         if (input == null && decoder == null && output == null && decodedPcm == null) return null
         return PlaybackAudioTelemetry(
             queueItemId = key.queueItemId,

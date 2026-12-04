@@ -12,6 +12,7 @@ import androidx.media3.common.Timeline
 import androidx.media3.common.util.Clock
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.common.util.Util
+import androidx.media3.decoder.ffmpeg.FfmpegLibrary
 import androidx.media3.exoplayer.DecoderReuseEvaluation
 import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime
@@ -163,6 +164,8 @@ internal class PlaybackAudioAnalytics : DefaultAnalyticsCollector(Clock.DEFAULT)
             isSourceOriginal = if (isLocal) true else tag?.isSourceOriginal,
             sourceKind = sourceKind,
             backendKind = routeSnapshot?.backendKind,
+            hardwareSampleRateHz = routeSnapshot?.hardwareSampleRateHz,
+            hardwarePcmEncoding = routeSnapshot?.hardwarePcmEncoding,
             mixerStatus = routeSnapshot?.mixerStatus,
             mixerDetail = routeSnapshot?.mixerDetail,
             bufferCapacityFrames = routeSnapshot?.bufferCapacityFrames,
@@ -185,16 +188,21 @@ internal class PlaybackAudioAnalytics : DefaultAnalyticsCollector(Clock.DEFAULT)
 }
 
 @UnstableApi
-internal fun Format.toAudioInput() = PlaybackAudioInput(
-    mimeType = sampleMimeType?.takeIf(String::isNotBlank),
-    codecs = codecs?.takeIf(String::isNotBlank),
-    bitrateBps = averageBitrate.takeIf { it > 0 },
-    sampleRateHz = sampleRate.takeIf { it > 0 },
-    channelCount = channelCount.takeIf { it > 0 },
-    formatId = id?.takeIf(String::isNotBlank),
-    containerMimeType = containerMimeType?.takeIf(String::isNotBlank),
-    pcmEncoding = pcmEncoding(pcmEncoding),
-)
+internal fun Format.toAudioInput(): PlaybackAudioInput {
+    val dsd = customData as? DsdDeliveryObservation
+    val encoding = if (dsd == null) pcmEncoding(pcmEncoding) else null
+    return PlaybackAudioInput(
+        mimeType = if (dsd != null) "audio/dsd" else sampleMimeType?.takeIf(String::isNotBlank),
+        codecs = codecs?.takeIf(String::isNotBlank),
+        bitrateBps = averageBitrate.takeIf { it > 0 },
+        sampleRateHz = if (dsd != null) dsd.sourceSampleRateHz else sampleRate.takeIf { it > 0 },
+        channelCount = channelCount.takeIf { it > 0 },
+        formatId = id?.takeIf(String::isNotBlank),
+        containerMimeType = containerMimeType?.takeIf(String::isNotBlank),
+        pcmEncoding = encoding,
+        bitDepth = if (dsd != null) 1 else FfmpegLibrary.getSourceBitDepth(this).takeIf { it > 0 } ?: encoding?.bitDepth,
+    )
+}
 
 @UnstableApi
 internal fun Format.toDecodedPcm(): PlaybackAudioOutput? {

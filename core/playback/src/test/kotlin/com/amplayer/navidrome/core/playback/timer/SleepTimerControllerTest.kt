@@ -87,6 +87,30 @@ class SleepTimerControllerTest {
     }
 
     @Test
+    fun countdownSleepsUntilMinuteBoundaryAndUnbindingStopsTheTimer() = runTest {
+        var clockReads = 0
+        var pauses = 0
+        val timer = SleepTimerController(backgroundScope, { clockReads++; testScheduler.currentTime })
+        timer.bindPlayerCallbacks({}, { pauses++ })
+        timer.startMinutes(60)
+        runCurrent()
+        val initialReads = clockReads
+        advanceTimeBy(59_999)
+        runCurrent()
+        assertEquals(initialReads, clockReads)
+        advanceTimeBy(1)
+        runCurrent()
+        assertEquals(59, timer.state.value.remainingMinutesRoundedUp)
+        timer.unbindPlayerCallbacks()
+        val finalReads = clockReads
+        advanceTimeBy(3_600_000)
+        runCurrent()
+        assertEquals(finalReads, clockReads)
+        assertFalse(timer.state.value.isActive)
+        assertEquals(0, pauses)
+    }
+
+    @Test
     fun endOfCurrentTrackMode_pausesOnTrackCompletionAndResets() = runTest {
         val controller = SleepTimerController(scope = backgroundScope)
         var paused = false

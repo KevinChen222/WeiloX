@@ -22,7 +22,7 @@ internal object DsdAudioTrack {
         val metadataOffset = header.long
         val fmt = asset.read(28, 52).order(ByteOrder.LITTLE_ENDIAN)
         if (fmt.fourCc() != "fmt " || fmt.long != 52L || fmt.int != 1 || fmt.int != 0) return null
-        fmt.int // channel type
+        val channelType = fmt.int
         val channels = fmt.int
         val rate = fmt.int
         val bitOrder = fmt.int // Both supported values describe one bit per channel sample.
@@ -35,7 +35,8 @@ internal object DsdAudioTrack {
         val requiredBytes = Math.multiplyExact((samples - 1) / 8 + 1, channels.toLong())
         if (dataSize !in 12..(asset.length - 80) || dataSize - 12 < requiredBytes) return null
         if (metadataOffset != 0L && metadataOffset !in (80 + dataSize)..asset.length) return null
-        return dsdInfo(AudioCodec.DSD, rate, channels)
+        val layout = dsfLayouts.getOrNull(channelType)?.takeIf { it.size == channels }?.joinToString(" / ")
+        return dsdInfo(AudioCodec.DSD, rate, channels, layout)
     }
 
     private fun readDff(asset: DsdAsset): AudioTrackInfo? {
@@ -52,24 +53,41 @@ internal object DsdAudioTrack {
         val rate = asset.read(rateChunk.start, 4).int
         val channels = asset.read(channelsChunk.start, 2).u16
         if (rate <= 0 || channels == 0 || channelsChunk.size != 2L + channels * 4L) return null
+        val layout = if (channels <= dffSpeakers.values.toSet().size) {
+            val ids = asset.read(channelsChunk.start + 2, channels * 4)
+            val speakers = List(channels) { dffSpeakers[ids.fourCc()] }
+            speakers.filterNotNull().takeIf { it.size == channels && it.distinct().size == channels }
+                ?.joinToString(" / ")
+        } else null
         return when (asset.read(compression.start, 4).fourCc()) {
             "DSD " -> {
                 val payload = chunks.singleOrNull { it.type == "DSD " } ?: return null
                 if (payload.size <= 0 || payload.size % channels != 0L) return null
-                dsdInfo(AudioCodec.DSD, rate, channels)
+                dsdInfo(AudioCodec.DSD, rate, channels, layout)
             }
             "DST " -> {
                 if (chunks.none { it.type == "DST " && it.size > 0 }) return null
-                dsdInfo(AudioCodec.DST, rate, channels)
+                dsdInfo(AudioCodec.DST, rate, channels, layout)
             }
             else -> null
         }
     }
 
-    private fun dsdInfo(codec: AudioCodec, rate: Int, channels: Int): AudioTrackInfo = AudioTrackInfo(
+    private val dsfLayouts = listOf(
+        emptyList(), listOf("FC"), listOf("FL", "FR"), listOf("FL", "FR", "FC"),
+        listOf("FL", "FR", "BL", "BR"), listOf("FL", "FR", "FC", "BC"),
+        listOf("FL", "FR", "FC", "BL", "BR"), listOf("FL", "FR", "FC", "LFE", "BL", "BR"),
+    )
+    private val dffSpeakers = mapOf(
+        "SLFT" to "FL", "SRGT" to "FR", "MLFT" to "FL", "MRGT" to "FR",
+        "C   " to "FC", "LFE " to "LFE", "LS  " to "SL", "RS  " to "SR",
+    )
+
+    private fun dsdInfo(codec: AudioCodec, rate: Int, channels: Int, layout: String?): AudioTrackInfo = AudioTrackInfo(
         codec = codec,
         sampleRateHz = rate,
         channelCount = channels,
+        channelLayout = layout,
         bitDepth = 1,
         averageBitrateBps = (rate.toLong() * channels).takeIf { codec == AudioCodec.DSD },
     )

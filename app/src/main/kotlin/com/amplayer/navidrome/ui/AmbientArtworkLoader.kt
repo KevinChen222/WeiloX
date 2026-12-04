@@ -9,6 +9,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import coil3.SingletonImageLoader
 import coil3.memory.MemoryCache
@@ -24,6 +25,7 @@ import com.amplayer.navidrome.core.designsystem.cover.SubsonicCoverRequest
 import com.amplayer.navidrome.core.designsystem.cover.toCoilImageRequest
 import com.amplayer.navidrome.core.designsystem.fluid.AmStableBitmap
 import com.amplayer.navidrome.core.designsystem.fluid.FluidArtworkProcessor
+import com.amplayer.navidrome.core.designsystem.theme.AlbumBackdropPalette
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.designsystem.theme.ArtworkPalette
 import com.amplayer.navidrome.core.designsystem.theme.ArtworkPaletteExtractor
@@ -165,6 +167,50 @@ internal fun resolveFrameZeroAmbientState(
     else -> AmbientArtworkState(palette = cachedPalette ?: fallbackPalette, bitmap = null)
 }
 
+internal fun resolveAlbumBackdropFallback(
+    palette: ArtworkPalette,
+    isDarkTheme: Boolean,
+    lightFallbackColor: Color,
+): AlbumBackdropPalette {
+    val extracted = palette.albumBackdrop?.takeIf { it != AlbumBackdropPalette.Default }
+    if (extracted != null) return extracted
+    return AlbumBackdropPalette.fromFallbackColor(
+        coverArtId = palette.coverArtId,
+        color = if (!isDarkTheme) {
+            lightFallbackColor
+        } else {
+            palette.fluidAnchors.firstOrNull() ?: AlbumBackdropPalette.Default.backgroundColor
+        },
+        accentColorLight = palette.detailAccentColorLight,
+        accentColorDark = palette.detailAccentColorDark,
+    )
+}
+
+private fun extractSyncAmbientFromCoilMemoryCache(
+    context: android.content.Context,
+    serverId: ServerId,
+    coverArtId: String,
+    cacheId: String,
+    isOledMode: Boolean,
+    isDarkTheme: Boolean,
+): AmbientArtworkState? = runCatching {
+    val memoryCache = SingletonImageLoader.get(context).memoryCache ?: return null
+    for (tier in CoverArtTier.entries) {
+        val key = SubsonicCoverRequest(serverId, coverArtId, tier).stableCacheKey
+        val cachedImage = memoryCache[MemoryCache.Key(key)]?.image ?: continue
+        val bmp64 = cachedImage.toBitmap().toAmbientBitmap64() ?: continue
+        SharedAmbientBitmapCache.put(cacheId, bmp64)
+        val palette = SharedPaletteExtractor.extractFromBitmap(
+            coverArtId = cacheId,
+            bitmap = bmp64,
+            isOledMode = isOledMode,
+            isDarkTheme = isDarkTheme,
+        )
+        return AmbientArtworkState(palette = palette, bitmap = AmStableBitmap(bmp64))
+    }
+    null
+}.getOrNull()
+
 /**
  * Loads the tiny `64x64` software cover thumbnail via Coil 3 (`CoverArtTier.AMBIENT_64`) on
  * background dispatchers and computes a Light/Dark/OLED-aware [ArtworkPalette] + [AmStableBitmap]
@@ -172,8 +218,8 @@ internal fun resolveFrameZeroAmbientState(
  * [com.amplayer.navidrome.core.designsystem.fluid.FluidArtworkBackground].
  *
  * Guarantees zero background flash on track or theme switches:
- * - Warm cache hits (`SharedAmbientBitmapCache` + `SharedPaletteExtractor`) switch synchronously
- *   on frame 0.
+ * - Warm cache hits (`SharedAmbientBitmapCache` + `SharedPaletteExtractor`, or synchronous 64x64
+ *   extraction from an already-rendered Coil memory-cache cover) resolve on frame 0.
  * - Cold misses retain the previous track's [AmbientArtworkState] until the new track's bitmap
  *   and palette finish decoding, then transition directly from old -> new in a single crossfade.
  */
@@ -195,7 +241,7 @@ fun rememberAmbientArtwork(
     }
 
     val warmHit = remember(cacheId, effectiveDark, isOledMode) {
-        if (cacheId == null) {
+        if (cacheId == null || serverId == null || coverArtId.isNullOrBlank()) {
             null
         } else {
             val bmp = SharedAmbientBitmapCache.get(cacheId)?.takeIf { !it.isRecycled }
@@ -207,7 +253,14 @@ fun rememberAmbientArtwork(
             if (bmp != null && pal != null) {
                 AmbientArtworkState(palette = pal, bitmap = AmStableBitmap(bmp))
             } else {
-                null
+                extractSyncAmbientFromCoilMemoryCache(
+                    context = context,
+                    serverId = serverId,
+                    coverArtId = coverArtId,
+                    cacheId = cacheId,
+                    isOledMode = isOledMode,
+                    isDarkTheme = effectiveDark,
+                )
             }
         }
     }

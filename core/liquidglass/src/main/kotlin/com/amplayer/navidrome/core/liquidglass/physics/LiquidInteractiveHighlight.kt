@@ -1,6 +1,11 @@
 package com.amplayer.navidrome.core.liquidglass.physics
 
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.runtime.Stable
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -13,9 +18,13 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.drawscope.inset
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.lerp
 import com.amplayer.navidrome.core.liquidglass.tuning.LiquidPressHighlightTuning
+import com.kyant.capsule.ContinuousCapsule
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
@@ -23,6 +32,88 @@ import kotlin.math.sin
 private val ReusableHighlightClipPath: ThreadLocal<Path> = object : ThreadLocal<Path>() {
     override fun initialValue(): Path = Path()
 }
+
+/**
+ * Per-node cache for [Shape.createOutline] outer and concentric-inset [Outline]s keyed by
+ * `(shape, size, layoutDirection, density, fontScale, insetPx)`. Eliminates per-frame G2
+ * [Path] allocations inside `onDrawFront` for static and settled Liquid Glass surfaces.
+ */
+@Stable
+class LiquidGlassOutlineCache {
+    private var cachedShape: Shape? = null
+    private var cachedSize: Size = Size.Unspecified
+    private var cachedLayoutDirection: LayoutDirection? = null
+    private var cachedDensity: Float = Float.NaN
+    private var cachedFontScale: Float = Float.NaN
+    private var cachedOuterOutline: Outline? = null
+
+    private var cachedInsetPx: Float = Float.NaN
+    private var cachedInsetSize: Size = Size.Unspecified
+    private var cachedInsetOutline: Outline? = null
+
+    fun getOuterOutline(
+        shape: Shape,
+        size: Size,
+        layoutDirection: LayoutDirection,
+        density: Density,
+    ): Outline {
+        val existing = cachedOuterOutline
+        if (
+            existing != null &&
+            cachedShape == shape &&
+            cachedSize == size &&
+            cachedLayoutDirection == layoutDirection &&
+            cachedDensity == density.density &&
+            cachedFontScale == density.fontScale
+        ) {
+            return existing
+        }
+        val created = shape.createOutline(size, layoutDirection, density)
+        cachedShape = shape
+        cachedSize = size
+        cachedLayoutDirection = layoutDirection
+        cachedDensity = density.density
+        cachedFontScale = density.fontScale
+        cachedOuterOutline = created
+        // Invalidate inset cache whenever outer geometry changes.
+        cachedInsetOutline = null
+        cachedInsetSize = Size.Unspecified
+        cachedInsetPx = Float.NaN
+        return created
+    }
+
+    fun getInsetOutline(
+        shape: Shape,
+        insetSize: Size,
+        insetPx: Float,
+        layoutDirection: LayoutDirection,
+        density: Density,
+    ): Outline {
+        val existing = cachedInsetOutline
+        if (
+            existing != null &&
+            cachedShape == shape &&
+            cachedInsetSize == insetSize &&
+            cachedInsetPx == insetPx &&
+            cachedLayoutDirection == layoutDirection &&
+            cachedDensity == density.density &&
+            cachedFontScale == density.fontScale
+        ) {
+            return existing
+        }
+        val created = shape.createOutline(insetSize, layoutDirection, density)
+        cachedInsetSize = insetSize
+        cachedInsetPx = insetPx
+        cachedInsetOutline = created
+        return created
+    }
+}
+
+internal fun isPillOrCircleShape(shape: Shape): Boolean =
+    shape == ContinuousCapsule || shape == CircleShape
+
+internal fun isHardwareRoundedShape(shape: Shape): Boolean =
+    shape is RoundedCornerShape || shape == CircleShape || shape == ContinuousCapsule
 
 /**
  * Draws the zero-lag fingertip radial specular glow + directional edge highlight inside [shape].
@@ -201,26 +292,51 @@ fun DrawScope.drawLiquidInteractiveHighlight(
 }
 
 /**
- * Draws a dual-contrast adaptive contour (subtle outer dark edge + luminous top-lit inner
- * specular rim) along [shape]'s true outline so glass buttons remain crisp over both bright white
- * and pitch-black backgrounds.
+ * Draws an inset feathered glass veil inside a clipped Liquid Glass surface: keeps the outermost
+ * `~3dp` rim band more translucent (`edgeRimFraction`) so underlying content reveals refractive
+ * edge contact first before smoothly transitioning into the full frosted interior body.
+ */
+fun DrawScope.drawInsetFeatheredGlassVeil(
+    tintColor: Color,
+    edgeRimFraction: Float = 0.64f,
+) {
+    if (size.width <= 1f || size.height <= 1f || tintColor.alpha <= 0.001f) return
+    val clampedRim = edgeRimFraction.coerceIn(0.35f, 1f)
+    val edgeAlpha = (tintColor.alpha * clampedRim).coerceIn(0f, 1f)
+    val deltaAlpha = (tintColor.alpha - edgeAlpha).coerceAtLeast(0f)
+    drawRect(color = tintColor.copy(alpha = edgeAlpha))
+    if (deltaAlpha <= 0.002f) return
+    val insetFrac = (3.dp.toPx() / size.height.coerceAtLeast(1f)).coerceIn(0.04f, 0.24f)
+    val bodyColor = tintColor.copy(alpha = deltaAlpha)
+    drawRect(
+        brush = Brush.verticalGradient(
+            0.0f to Color.Transparent,
+            insetFrac to bodyColor,
+            1f - insetFrac to bodyColor,
+            1.0f to Color.Transparent,
+        ),
+    )
+}
+
+/**
+ * Draws a dual-contrast adaptive contour with layered concentric 3D curved-lens rings (zero
+ * rainbow chromatic aberration):
+ * 1. Subtle outer dark contact hairline for legibility on pure-white backgrounds.
+ * 2. Outer diagonal Fresnel specular ring (top-left primary highlight + bottom-right reflection).
+ * 3. Inset concentric bevel refraction ring (`~2.2dp` inside the perimeter) creating rich curved
+ *    glass lens depth across circles, capsules, and continuous rounded cards.
  */
 fun DrawScope.drawDualContrastGlassContour(
     shape: Shape,
     isLightSurface: Boolean,
     edgeBoost: Float,
     tuning: LiquidPressHighlightTuning = LiquidPressHighlightTuning.Default,
+    outlineCache: LiquidGlassOutlineCache? = null,
+    useFastRoundRect: Boolean = false,
 ) {
     if (size.width <= 1f || size.height <= 1f) return
-    val outline = shape.createOutline(size, layoutDirection, this)
     val clampedBoost = edgeBoost.coerceIn(0f, 1f)
-
     val darkStrokeAlpha = if (isLightSurface) tuning.contourDarkAlphaLight else tuning.contourDarkAlphaDark
-    drawOutline(
-        outline = outline,
-        color = Color.Black.copy(alpha = darkStrokeAlpha.coerceIn(0f, 1f)),
-        style = Stroke(width = 0.75.dp.toPx()),
-    )
 
     val topWhiteAlpha = tuning.scaledAlpha(
         lerp(
@@ -236,16 +352,127 @@ fun DrawScope.drawDualContrastGlassContour(
             clampedBoost,
         ),
     )
+
+    // Hardware analytic drawRoundRect fast-path for pills/circles during active morphs (0 Path allocs).
+    if (useFastRoundRect && isPillOrCircleShape(shape)) {
+        val outerRadius = size.minDimension * 0.5f
+        val outerCorner = CornerRadius(outerRadius, outerRadius)
+        drawRoundRect(
+            color = Color.Black.copy(alpha = darkStrokeAlpha.coerceIn(0f, 1f)),
+            cornerRadius = outerCorner,
+            style = Stroke(width = 0.75.dp.toPx()),
+        )
+        if (topWhiteAlpha > 0.001f || bottomWhiteAlpha > 0.001f) {
+            val outerPeak = (topWhiteAlpha * 1.25f).coerceIn(0f, 0.72f)
+            val outerReflected = (bottomWhiteAlpha * 1.35f).coerceIn(0f, 0.50f)
+            val outerMid = (outerPeak * 0.16f).coerceIn(0f, 0.14f)
+            drawRoundRect(
+                brush = Brush.linearGradient(
+                    0.00f to Color.White.copy(alpha = outerPeak),
+                    0.38f to Color.White.copy(alpha = outerMid),
+                    0.62f to Color.White.copy(alpha = outerMid),
+                    1.00f to Color.White.copy(alpha = outerReflected),
+                    start = Offset.Zero,
+                    end = Offset(size.width, size.height),
+                ),
+                cornerRadius = outerCorner,
+                style = Stroke(width = lerp(0.85.dp.toPx(), 1.30.dp.toPx(), clampedBoost)),
+            )
+
+            val ringInsetPx = 2.2.dp.toPx()
+            if (size.minDimension > ringInsetPx * 4f) {
+                inset(ringInsetPx) {
+                    val innerRadius = size.minDimension * 0.5f
+                    val innerCorner = CornerRadius(innerRadius, innerRadius)
+                    val innerPeak = (topWhiteAlpha * 0.58f).coerceIn(0f, 0.34f)
+                    val innerReflect = (bottomWhiteAlpha * 0.65f).coerceIn(0f, 0.24f)
+                    if (innerPeak > 0.002f) {
+                        drawRoundRect(
+                            brush = Brush.linearGradient(
+                                0.00f to Color.White.copy(alpha = innerPeak),
+                                0.45f to Color.Transparent,
+                                0.68f to Color.Transparent,
+                                1.00f to Color.White.copy(alpha = innerReflect),
+                                start = Offset.Zero,
+                                end = Offset(size.width, size.height),
+                            ),
+                            cornerRadius = innerCorner,
+                            style = Stroke(width = 0.85.dp.toPx()),
+                        )
+                    }
+                    val innerDepthAlpha = if (isLightSurface) 0.045f else 0.085f
+                    drawRoundRect(
+                        color = Color.Black.copy(alpha = innerDepthAlpha),
+                        cornerRadius = innerCorner,
+                        style = Stroke(width = 0.5.dp.toPx()),
+                    )
+                }
+            }
+        }
+        return
+    }
+
+    val outline = outlineCache?.getOuterOutline(shape, size, layoutDirection, this)
+        ?: shape.createOutline(size, layoutDirection, this)
+
+    drawOutline(
+        outline = outline,
+        color = Color.Black.copy(alpha = darkStrokeAlpha.coerceIn(0f, 1f)),
+        style = Stroke(width = 0.75.dp.toPx()),
+    )
+
     if (topWhiteAlpha > 0.001f || bottomWhiteAlpha > 0.001f) {
+        // Outer diagonal Fresnel specular ring (top-left primary arc + bottom-right reflection)
+        val outerPeak = (topWhiteAlpha * 1.25f).coerceIn(0f, 0.72f)
+        val outerReflected = (bottomWhiteAlpha * 1.35f).coerceIn(0f, 0.50f)
+        val outerMid = (outerPeak * 0.16f).coerceIn(0f, 0.14f)
         drawOutline(
             outline = outline,
-            brush = Brush.verticalGradient(
-                colors = listOf(
-                    Color.White.copy(alpha = topWhiteAlpha),
-                    Color.White.copy(alpha = bottomWhiteAlpha),
-                ),
+            brush = Brush.linearGradient(
+                0.00f to Color.White.copy(alpha = outerPeak),
+                0.38f to Color.White.copy(alpha = outerMid),
+                0.62f to Color.White.copy(alpha = outerMid),
+                1.00f to Color.White.copy(alpha = outerReflected),
+                start = Offset.Zero,
+                end = Offset(size.width, size.height),
             ),
-            style = Stroke(width = lerp(0.55.dp.toPx(), 0.85.dp.toPx(), clampedBoost)),
+            style = Stroke(width = lerp(0.85.dp.toPx(), 1.30.dp.toPx(), clampedBoost)),
         )
+
+        // Concentric inset curved-lens refraction ring (~2.2dp inside the outer edge)
+        val ringInsetPx = 2.2.dp.toPx()
+        if (size.minDimension > ringInsetPx * 4f) {
+            inset(ringInsetPx) {
+                val insetOutline = outlineCache?.getInsetOutline(
+                    shape = shape,
+                    insetSize = size,
+                    insetPx = ringInsetPx,
+                    layoutDirection = layoutDirection,
+                    density = this,
+                ) ?: shape.createOutline(size, layoutDirection, this)
+                val innerPeak = (topWhiteAlpha * 0.58f).coerceIn(0f, 0.34f)
+                val innerReflect = (bottomWhiteAlpha * 0.65f).coerceIn(0f, 0.24f)
+                if (innerPeak > 0.002f) {
+                    drawOutline(
+                        outline = insetOutline,
+                        brush = Brush.linearGradient(
+                            0.00f to Color.White.copy(alpha = innerPeak),
+                            0.45f to Color.Transparent,
+                            0.68f to Color.Transparent,
+                            1.00f to Color.White.copy(alpha = innerReflect),
+                            start = Offset.Zero,
+                            end = Offset(size.width, size.height),
+                        ),
+                        style = Stroke(width = 0.85.dp.toPx()),
+                    )
+                }
+                val innerDepthAlpha = if (isLightSurface) 0.045f else 0.085f
+                drawOutline(
+                    outline = insetOutline,
+                    color = Color.Black.copy(alpha = innerDepthAlpha),
+                    style = Stroke(width = 0.5.dp.toPx()),
+                )
+            }
+        }
     }
 }

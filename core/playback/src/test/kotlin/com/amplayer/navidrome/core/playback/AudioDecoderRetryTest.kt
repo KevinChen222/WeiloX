@@ -83,6 +83,22 @@ class AudioDecoderRetryTest {
         assertSame(unavailable, ffmpegRetryCapabilities(unavailable, format))
     }
 
+    @Test
+    fun directPlaybackPrefersIntegerDecoderOnlyForKnownWideLosslessInput() {
+        val cookie = ByteArray(24).apply { this[5] = 32 }
+        val wide = Format.Builder().setSampleMimeType("audio/alac").setInitializationData(listOf(cookie)).build()
+        assertEquals(32, wide.toAudioInput().bitDepth)
+        val platform = caps(MEDIA_CODEC_AUDIO_RENDERER, C.FORMAT_HANDLED)
+        fun support(input: Format, softwareSupport: Int): Int {
+            val renderers = directLosslessCapabilities(arrayOf(platform, caps(FFMPEG_AUDIO_RENDERER, softwareSupport)))
+            return RendererCapabilities.getFormatSupport(renderers[0].supportsFormat(input))
+        }
+        assertEquals(C.FORMAT_UNSUPPORTED_TYPE, support(wide, C.FORMAT_HANDLED))
+        assertEquals(C.FORMAT_HANDLED, support(wide, C.FORMAT_UNSUPPORTED_SUBTYPE))
+        assertEquals(C.FORMAT_HANDLED, support(format, C.FORMAT_HANDLED))
+        assertEquals(C.FORMAT_HANDLED, support(wide.buildUpon().setCryptoType(C.CRYPTO_TYPE_FRAMEWORK).build(), C.FORMAT_HANDLED))
+    }
+
     private fun retryFormat(
         code: Int,
         name: String = MEDIA_CODEC_AUDIO_RENDERER,

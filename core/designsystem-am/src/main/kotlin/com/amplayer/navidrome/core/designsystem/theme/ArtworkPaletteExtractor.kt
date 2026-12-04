@@ -72,8 +72,10 @@ data class AlbumBackdropPalette(
             accentColorDark: Color = AmDarkColors.brandPrimary,
         ): AlbumBackdropPalette {
             val hct = HctColorMath.argbToHct(color.toArgb())
-            val isLight = HctColorMath.contrastRatio(Color.Black, color) >=
-                HctColorMath.contrastRatio(Color.White, color)
+            val isLight = ArtworkPaletteExtractor.isLightAlbumBackdrop(
+                backgroundColor = color,
+                tone = hct.tone,
+            )
             return AlbumBackdropPalette(
                 coverArtId = coverArtId,
                 backgroundColor = color,
@@ -716,13 +718,10 @@ class ArtworkPaletteExtractor(
                 .coerceAtMost(ALBUM_CHROMA_MAX)
         }
 
-        // Preserve pure white / pastel / deep dark grounds faithfully; only gently steer the
-        // narrow ambiguous twilight band (46..52 L*) so chosen foreground ink always meets WCAG >= 5.0:1.
+        // Preserve pure white / pastel / mid-tone chromatic / deep dark grounds faithfully.
         val refinedTone = when {
             isAchromatic && rawTone >= 94.0 -> (rawTone + 1.5).coerceAtMost(100.0)
             isAchromatic && rawTone <= 10.0 -> rawTone.coerceIn(3.5, 10.0)
-            rawTone > ALBUM_DARK_GUARD_CEILING && rawTone < ALBUM_TWILIGHT_MIDPOINT -> ALBUM_DARK_GUARD_CEILING
-            rawTone >= ALBUM_TWILIGHT_MIDPOINT && rawTone < ALBUM_LIGHT_GUARD_FLOOR -> ALBUM_LIGHT_GUARD_FLOOR
             else -> rawTone
         }
 
@@ -732,8 +731,10 @@ class ArtworkPaletteExtractor(
             tone = refinedTone,
         )
         val finalHct = HctColorMath.argbToHct(backgroundColor.toArgb())
-        val isLightBackdrop = HctColorMath.contrastRatio(Color.Black, backgroundColor) >=
-            HctColorMath.contrastRatio(Color.White, backgroundColor)
+        val isLightBackdrop = isLightAlbumBackdrop(
+            backgroundColor = backgroundColor,
+            tone = finalHct.tone,
+        )
 
         val accentLight = if (isAchromatic) {
             AmLightColors.brandPrimary
@@ -1209,6 +1210,20 @@ class ArtworkPaletteExtractor(
         const val ALBUM_DARK_GUARD_CEILING: Double = 45.5
         const val ALBUM_TWILIGHT_MIDPOINT: Double = 49.5
         const val ALBUM_LIGHT_GUARD_FLOOR: Double = 52.5
+        const val ALBUM_LIGHT_BACKDROP_TONE_THRESHOLD: Double = 72.0
+        const val ALBUM_WHITE_INK_MIN_CONTRAST: Double = 2.85
+
+        /**
+         * Determines whether an album detail backdrop is perceptually light enough to require dark
+         * ink (`#0A0A0C`) instead of white ink. Keeps medium-light saturated covers (such as
+         * violet/purple `L* ~ 55..62`) on crisp white typography while flipping genuinely light
+         * pastel, silver-gray, and pure-white backdrops to dark ink.
+         */
+        internal fun isLightAlbumBackdrop(
+            backgroundColor: Color,
+            tone: Double = HctColorMath.argbToHct(backgroundColor.toArgb()).tone,
+        ): Boolean = tone >= ALBUM_LIGHT_BACKDROP_TONE_THRESHOLD ||
+            HctColorMath.contrastRatio(Color.White, backgroundColor) < ALBUM_WHITE_INK_MIN_CONTRAST
         const val ALBUM_OUTERMOST_RIM_WEIGHT: Double = 2.2
         const val ALBUM_SURROUND_RING_WEIGHT: Double = 5.0
         const val ALBUM_MID_RING_WEIGHT: Double = 2.0

@@ -208,4 +208,97 @@ class MiniPlayerGestureArbitrationTest {
             ),
         )
     }
+
+    @Test
+    fun `stationary 320ms hold enters long-press menu while drags, short taps, and action buttons stay unaffected`() {
+        val slop = 24f
+        assertEquals(320L, MiniPlayerGestureArbitration.HOLD_LONG_PRESS_DELAY_MS)
+
+        // Short tap (< 320ms): does not trigger long-press (expands Now Playing normally)
+        assertFalse(
+            MiniPlayerGestureArbitration.shouldTriggerHoldLongPress(
+                currentAxis = MiniPlayerDragAxis.UNDECIDED,
+                hasLongPressCallbacks = true,
+                isConsumed = false,
+                inActionControlsArea = false,
+                maxDistFromDownPx = 2f,
+                touchSlopPx = slop,
+                elapsedMs = 180L,
+            ),
+        )
+
+        // Vertical or horizontal drag past touchSlop before 320ms: cancels long-press cleanly
+        assertFalse(
+            MiniPlayerGestureArbitration.shouldTriggerHoldLongPress(
+                currentAxis = MiniPlayerDragAxis.UNDECIDED,
+                hasLongPressCallbacks = true,
+                isConsumed = false,
+                inActionControlsArea = false,
+                maxDistFromDownPx = slop,
+                touchSlopPx = slop,
+                elapsedMs = 350L,
+            ),
+        )
+        assertFalse(
+            MiniPlayerGestureArbitration.shouldTriggerHoldLongPress(
+                currentAxis = MiniPlayerDragAxis.VERTICAL_SHEET_DRAG,
+                hasLongPressCallbacks = true,
+                isConsumed = false,
+                inActionControlsArea = false,
+                maxDistFromDownPx = 0f,
+                touchSlopPx = slop,
+                elapsedMs = 350L,
+            ),
+        )
+        assertFalse(
+            MiniPlayerGestureArbitration.shouldTriggerHoldLongPress(
+                currentAxis = MiniPlayerDragAxis.HORIZONTAL_TRACK_SWIPE,
+                hasLongPressCallbacks = true,
+                isConsumed = false,
+                inActionControlsArea = false,
+                maxDistFromDownPx = 0f,
+                touchSlopPx = slop,
+                elapsedMs = 350L,
+            ),
+        )
+
+        // Holding on Play/Pause or Next button zone never hijacks button press
+        assertFalse(
+            MiniPlayerGestureArbitration.shouldTriggerHoldLongPress(
+                currentAxis = MiniPlayerDragAxis.UNDECIDED,
+                hasLongPressCallbacks = true,
+                isConsumed = false,
+                inActionControlsArea = true,
+                maxDistFromDownPx = 0f,
+                touchSlopPx = slop,
+                elapsedMs = 400L,
+            ),
+        )
+
+        // Stationary hold >= 320ms inside bar body triggers long-press menu
+        assertTrue(
+            MiniPlayerGestureArbitration.shouldTriggerHoldLongPress(
+                currentAxis = MiniPlayerDragAxis.UNDECIDED,
+                hasLongPressCallbacks = true,
+                isConsumed = false,
+                inActionControlsArea = false,
+                maxDistFromDownPx = 6f,
+                touchSlopPx = slop,
+                elapsedMs = 320L,
+            ),
+        )
+
+        // Once locked into LONG_PRESS_MENU, resolveParentAxis preserves it across drags
+        assertEquals(
+            MiniPlayerDragAxis.LONG_PRESS_MENU,
+            MiniPlayerGestureArbitration.resolveParentAxis(
+                currentAxis = MiniPlayerDragAxis.LONG_PRESS_MENU,
+                isConsumed = false,
+                totalDxPx = 80f,
+                totalDyPx = -120f,
+                touchSlopPx = slop,
+                canDragVertically = true,
+            ),
+        )
+    }
 }

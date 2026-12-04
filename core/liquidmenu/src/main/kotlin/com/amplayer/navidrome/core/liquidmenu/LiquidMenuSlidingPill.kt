@@ -1,8 +1,6 @@
 package com.amplayer.navidrome.core.liquidmenu
 
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.shape.CornerSize
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
@@ -16,12 +14,13 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Outline
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.drawOutline
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -30,6 +29,7 @@ import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.lerp
 import com.amplayer.navidrome.core.jelly.JellyTimeScale
@@ -407,8 +407,63 @@ object LiquidMenuSlidingLensMath {
     }
 
     /**
-     * Resolves calibrated Light/Dark glass body and specular rim tokens ensuring crisp, immediate
-     * visual separation on pure white pages, pure OLED black canvases, and colorful album artwork.
+     * Dock-aligned sliding lens style for Liquid Menu selection pills:
+     * - Zero RGB chromatic aberration (matches iOS / bottom dock neutral optical finish).
+     * - Reduced refraction height & amount to avoid text distortion inside narrow menu rows.
+     * - Soft frosted fill & neutral white specular rim aligned with [LiquidSlidingLensStyle.TabBarDefault].
+     */
+    val DockAlignedMenuStyle: LiquidSlidingLensStyle = LiquidSlidingLensStyle.ContextMenuDefault.copy(
+        restBlurDp = 3.0f,
+        activeBlurDp = 1.6f,
+        restRefractionHeightDp = 8f,
+        activeRefractionHeightDp = 12f,
+        restRefractionAmountDp = 12f,
+        activeRefractionAmountDp = 22f,
+        highlightWidthRestDp = 0.80f,
+        highlightWidthActiveDp = 1.35f,
+        highlightAlphaRest = 0.34f,
+        highlightAlphaActive = 0.62f,
+        shadowRadiusRestDp = 5f,
+        shadowRadiusActiveDp = 14f,
+        shadowAlphaRest = 0.12f,
+        shadowAlphaActive = 0.26f,
+        innerShadowRadiusRestDp = 2.5f,
+        innerShadowRadiusActiveDp = 8f,
+        innerShadowAlphaRest = 0.10f,
+        innerShadowAlphaActive = 0.28f,
+        upperSheenDarkRest = 0.08f,
+        upperSheenDarkActive = 0.16f,
+        upperSheenLightRest = 0.10f,
+        upperSheenLightActive = 0.22f,
+        upperSheenHorizontalInsetFraction = 0.05f,
+        fingertipCoreDark = 0.12f,
+        fingertipCoreLight = 0.18f,
+        fingertipMidDark = 0.06f,
+        fingertipMidLight = 0.09f,
+        fingertipOuterDark = 0.02f,
+        fingertipOuterLight = 0.03f,
+        fingertipMidColor = Color.White,
+        chromaticPrimaryAlpha = 0f,
+        chromaticSecondaryAlpha = 0f,
+        chromaticMidAlpha = 0f,
+        chromaticColorMid = null,
+        rimDarkAlphaDark = 0.18f,
+        rimDarkAlphaLightRest = 0.08f,
+        rimDarkAlphaLightActive = 0.16f,
+        rimWhiteTopDarkRest = 0.34f,
+        rimWhiteTopDarkActive = 0.62f,
+        rimWhiteTopLightRest = 0.44f,
+        rimWhiteTopLightActive = 0.66f,
+        rimWhiteBottomDarkRest = 0.14f,
+        rimWhiteBottomDarkActive = 0.30f,
+        rimWhiteBottomLightRest = 0.16f,
+        rimWhiteBottomLightActive = 0.32f,
+    )
+
+    /**
+     * Resolves calibrated Light/Dark glass body and neutral specular rim tokens aligned with the
+     * Bottom Dock frosted capsule so menu selections stay legible and free of color cast on pure
+     * white pages, OLED black canvases, and colorful album artwork.
      */
     fun resolveTokens(
         isDarkSurface: Boolean,
@@ -417,27 +472,27 @@ object LiquidMenuSlidingLensMath {
         val p = if (pressIntensity.isFinite()) pressIntensity.coerceIn(0f, 1f) else 0f
         return if (isDarkSurface) {
             LiquidMenuSlidingLensTokens(
-                backdropVeilColor = Color(0xFF1A1C24).copy(alpha = lerp(0.38f, 0.34f, p)),
-                bodyTopColor = Color(0xFFF0F5FF).copy(alpha = lerp(0.17f, 0.22f, p)),
-                bodyBottomColor = Color(0xFFD0DCF5).copy(alpha = lerp(0.10f, 0.14f, p)),
-                fallbackTopColor = Color(0xFFF0F5FF).copy(alpha = lerp(0.22f, 0.28f, p)),
-                fallbackBottomColor = Color(0xFFC8D4EE).copy(alpha = lerp(0.13f, 0.18f, p)),
-                upperHighlightColor = Color.White.copy(alpha = lerp(0.09f, 0.14f, p)),
-                specularRimTopColor = Color.White.copy(alpha = lerp(0.24f, 0.36f, p)),
-                specularRimBottomColor = Color.White.copy(alpha = lerp(0.09f, 0.16f, p)),
-                outerContactRimColor = Color.Black.copy(alpha = lerp(0.18f, 0.28f, p)),
+                backdropVeilColor = Color(0xFF1C1D22).copy(alpha = lerp(0.38f, 0.34f, p)),
+                bodyTopColor = Color(0xFFF5F6FA).copy(alpha = lerp(0.16f, 0.20f, p)),
+                bodyBottomColor = Color(0xFFE4E7EE).copy(alpha = lerp(0.10f, 0.13f, p)),
+                fallbackTopColor = Color(0xFFF5F6FA).copy(alpha = lerp(0.22f, 0.27f, p)),
+                fallbackBottomColor = Color(0xFFDCDEE6).copy(alpha = lerp(0.13f, 0.17f, p)),
+                upperHighlightColor = Color.White.copy(alpha = lerp(0.08f, 0.13f, p)),
+                specularRimTopColor = Color.White.copy(alpha = lerp(0.22f, 0.34f, p)),
+                specularRimBottomColor = Color.White.copy(alpha = lerp(0.08f, 0.14f, p)),
+                outerContactRimColor = Color.Black.copy(alpha = lerp(0.16f, 0.24f, p)),
             )
         } else {
             LiquidMenuSlidingLensTokens(
-                backdropVeilColor = Color(0xFFE8ECF5).copy(alpha = lerp(0.46f, 0.42f, p)),
-                bodyTopColor = Color(0xFF1C1F28).copy(alpha = lerp(0.16f, 0.21f, p)),
-                bodyBottomColor = Color(0xFF161820).copy(alpha = lerp(0.21f, 0.27f, p)),
-                fallbackTopColor = Color(0xFF1C1F28).copy(alpha = lerp(0.18f, 0.24f, p)),
-                fallbackBottomColor = Color(0xFF161820).copy(alpha = lerp(0.24f, 0.30f, p)),
-                upperHighlightColor = Color.White.copy(alpha = lerp(0.18f, 0.26f, p)),
-                specularRimTopColor = Color.White.copy(alpha = lerp(0.40f, 0.54f, p)),
-                specularRimBottomColor = Color.White.copy(alpha = lerp(0.14f, 0.22f, p)),
-                outerContactRimColor = Color.Black.copy(alpha = lerp(0.16f, 0.24f, p)),
+                backdropVeilColor = Color(0xFFF2F3F7).copy(alpha = lerp(0.46f, 0.42f, p)),
+                bodyTopColor = Color(0xFF1C1D22).copy(alpha = lerp(0.15f, 0.20f, p)),
+                bodyBottomColor = Color(0xFF16171C).copy(alpha = lerp(0.20f, 0.26f, p)),
+                fallbackTopColor = Color(0xFF1C1D22).copy(alpha = lerp(0.18f, 0.24f, p)),
+                fallbackBottomColor = Color(0xFF16171C).copy(alpha = lerp(0.24f, 0.29f, p)),
+                upperHighlightColor = Color.White.copy(alpha = lerp(0.16f, 0.24f, p)),
+                specularRimTopColor = Color.White.copy(alpha = lerp(0.38f, 0.50f, p)),
+                specularRimBottomColor = Color.White.copy(alpha = lerp(0.14f, 0.20f, p)),
+                outerContactRimColor = Color.Black.copy(alpha = lerp(0.16f, 0.23f, p)),
             )
         }
     }
@@ -851,21 +906,30 @@ internal fun LiquidMenuSlidingLensOverlay(
 
     val densityPx = LocalDensity.current.density
     val glassTier = LocalLiquidGlassTier.current
-    val lensShape = remember(pillState) {
-        RoundedCornerShape(
-            object : CornerSize {
-                override fun toPx(shapeSize: Size, density: Density): Float {
-                    val maxRadius = shapeSize.minDimension * 0.5f
-                    val r = pillState.cornerRadiusPx
-                    return if (r.isFinite()) r.coerceIn(0f, maxRadius) else maxRadius
-                }
-            },
-        )
+    val outlineCache = remember { CachedPillSquircleOutlineHolder() }
+    val lensShape = remember(pillState, outlineCache) {
+        object : Shape {
+            override fun createOutline(
+                size: Size,
+                layoutDirection: LayoutDirection,
+                density: Density,
+            ): Outline {
+                val maxRadius = size.minDimension * 0.5f
+                val r = pillState.cornerRadiusPx
+                val safeR = if (r.isFinite()) r.coerceIn(0f, maxRadius) else maxRadius
+                return outlineCache.getOrCreate(
+                    size = size,
+                    cornerRadiusPx = safeR,
+                    layoutDirection = layoutDirection,
+                    density = density,
+                )
+            }
+        }
     }
 
     val lensModifier = Modifier.liquidSlidingLens(
         shape = lensShape,
-        style = LiquidSlidingLensStyle.ContextMenuDefault,
+        style = LiquidMenuSlidingLensMath.DockAlignedMenuStyle,
         isDarkSurface = isDarkSurface,
         backdrop = backdrop,
         glassTier = glassTier,
@@ -894,7 +958,7 @@ internal fun LiquidMenuSlidingLensOverlay(
             LiquidSlidingLensFrame(
                 liquidIntensity = (deformation.liquidIntensity * pillAlpha).coerceIn(0f, 1f),
                 highlightBoost = (deformation.highlightBoost * pillAlpha).coerceIn(0f, 1f),
-                chromaticBoost = (deformation.chromaticBoost * pillAlpha).coerceIn(0f, 1f),
+                chromaticBoost = 0f,
                 highlightAngleDeg = deformation.highlightAngleDeg,
                 localFingerX = finger.x,
                 localFingerY = finger.y,
@@ -927,9 +991,15 @@ internal fun LiquidMenuSlidingLensOverlay(
             val cornerPx = pillState.cornerRadiusPx.let {
                 if (it.isFinite()) it.coerceIn(0f, size.minDimension * 0.5f) else size.minDimension * 0.5f
             }
-            drawCalibratedGlassPillBody(
-                tokens = tokens,
+            val outline = outlineCache.getOrCreate(
+                size = size,
                 cornerRadiusPx = cornerPx,
+                layoutDirection = layoutDirection,
+                density = this,
+            )
+            drawCalibratedGlassPillBody(
+                outline = outline,
+                tokens = tokens,
                 isLiveBackdrop = true,
             )
         },
@@ -941,9 +1011,15 @@ internal fun LiquidMenuSlidingLensOverlay(
             val cornerPx = pillState.cornerRadiusPx.let {
                 if (it.isFinite()) it.coerceIn(0f, size.minDimension * 0.5f) else size.minDimension * 0.5f
             }
-            drawCalibratedGlassPillBody(
-                tokens = tokens,
+            val outline = outlineCache.getOrCreate(
+                size = size,
                 cornerRadiusPx = cornerPx,
+                layoutDirection = layoutDirection,
+                density = this,
+            )
+            drawCalibratedGlassPillBody(
+                outline = outline,
+                tokens = tokens,
                 isLiveBackdrop = false,
             )
         },
@@ -975,55 +1051,99 @@ internal fun LiquidMenuSlidingLensOverlay(
     }
 }
 
+private class CachedPillSquircleOutlineHolder {
+    private var lastWidthKey: Int = Int.MIN_VALUE
+    private var lastHeightKey: Int = Int.MIN_VALUE
+    private var lastRadiusKey: Int = Int.MIN_VALUE
+    private var lastLayoutDirection: LayoutDirection? = null
+    private var lastDensity: Float = Float.NaN
+    private var cachedOutline: Outline? = null
+
+    fun getOrCreate(
+        size: Size,
+        cornerRadiusPx: Float,
+        layoutDirection: LayoutDirection,
+        density: Density,
+    ): Outline {
+        val safeW = if (size.width.isFinite()) size.width.coerceAtLeast(1f) else 1f
+        val safeH = if (size.height.isFinite()) size.height.coerceAtLeast(1f) else 1f
+        val maxR = minOf(safeW, safeH) * 0.5f
+        val safeR = if (cornerRadiusPx.isFinite()) cornerRadiusPx.coerceIn(0f, maxR) else maxR
+        val wKey = safeW.roundToInt()
+        val hKey = safeH.roundToInt()
+        val rKey = (safeR * 2f).roundToInt()
+        val currentDensity = density.density
+        val existing = cachedOutline
+        if (existing != null &&
+            wKey == lastWidthKey &&
+            hKey == lastHeightKey &&
+            rKey == lastRadiusKey &&
+            layoutDirection == lastLayoutDirection &&
+            currentDensity == lastDensity
+        ) {
+            return existing
+        }
+        val snappedRadius = rKey * 0.5f
+        val created = ContinuousRoundedRectangle(snappedRadius)
+            .createOutline(Size(safeW, safeH), layoutDirection, density)
+        lastWidthKey = wKey
+        lastHeightKey = hKey
+        lastRadiusKey = rKey
+        lastLayoutDirection = layoutDirection
+        lastDensity = currentDensity
+        cachedOutline = created
+        return created
+    }
+}
+
 private fun DrawScope.drawCalibratedGlassPillBody(
+    outline: Outline,
     tokens: LiquidMenuSlidingLensTokens,
-    cornerRadiusPx: Float,
     isLiveBackdrop: Boolean,
 ) {
     if (size.width <= 1f || size.height <= 1f) return
-    val corner = CornerRadius(cornerRadiusPx, cornerRadiusPx)
 
     if (isLiveBackdrop) {
-        drawRoundRect(
+        drawOutline(
+            outline = outline,
             color = tokens.backdropVeilColor,
-            cornerRadius = corner,
         )
-        drawRoundRect(
+        drawOutline(
+            outline = outline,
             brush = Brush.verticalGradient(
                 colors = listOf(tokens.bodyTopColor, tokens.bodyBottomColor),
             ),
-            cornerRadius = corner,
         )
     } else {
-        drawRoundRect(
+        drawOutline(
+            outline = outline,
             brush = Brush.verticalGradient(
                 colors = listOf(tokens.fallbackTopColor, tokens.fallbackBottomColor),
             ),
-            cornerRadius = corner,
         )
     }
 
     // Upper convex glass specular reflection band
-    drawRoundRect(
+    drawOutline(
+        outline = outline,
         brush = Brush.verticalGradient(
             colors = listOf(tokens.upperHighlightColor, Color.Transparent),
             startY = 0f,
             endY = size.height * 0.48f,
         ),
-        cornerRadius = corner,
     )
 
-    // Crisp dual-contrast optical rim (outer contact hairline + top-lit caustic glass bevel)
-    drawRoundRect(
+    // Crisp dual-contrast optical rim (outer contact hairline + neutral top-lit glass bevel)
+    drawOutline(
+        outline = outline,
         color = tokens.outerContactRimColor,
-        cornerRadius = corner,
         style = Stroke(width = 0.85.dp.toPx()),
     )
-    drawRoundRect(
+    drawOutline(
+        outline = outline,
         brush = Brush.verticalGradient(
             colors = listOf(tokens.specularRimTopColor, tokens.specularRimBottomColor),
         ),
-        cornerRadius = corner,
         style = Stroke(width = 1.0.dp.toPx()),
     )
 }
@@ -1042,6 +1162,7 @@ fun Modifier.liquidMenuSlidingPill(
 ): Modifier = composed {
     val state = pillState ?: rememberLiquidMenuSlidingPillState()
     val resolvedDark = isDarkSurface ?: LocalLiquidGlassEnvironment.current.isDark
+    val outlineCache = remember { CachedPillSquircleOutlineHolder() }
 
     AnimateLiquidMenuSlidingPillState(
         state = state,
@@ -1050,44 +1171,51 @@ fun Modifier.liquidMenuSlidingPill(
         onHoveredTargetChanged = onHoveredTargetChanged,
     )
 
-    this.drawBehind {
-        val alpha = state.alpha
-        val w = state.widthPx
-        val h = state.heightPx
-        if (alpha <= 0.004f || w <= 1f || h <= 1f) return@drawBehind
+    this.drawWithCache {
+        onDrawBehind {
+            val alpha = state.alpha
+            val w = state.widthPx
+            val h = state.heightPx
+            if (alpha <= 0.004f || w <= 1f || h <= 1f) return@onDrawBehind
 
-        val pillSize = Size(w, h)
-        val radius = state.cornerRadiusPx.coerceIn(0f, minOf(w, h) * 0.5f)
-        val outline = ContinuousRoundedRectangle(radius).createOutline(pillSize, layoutDirection, this)
-        val tokens = LiquidMenuSlidingLensMath.resolveTokens(
-            isDarkSurface = resolvedDark,
-            pressIntensity = state.pressProgress.coerceIn(0f, 1f),
-        )
+            val pillSize = Size(w, h)
+            val radius = state.cornerRadiusPx.coerceIn(0f, minOf(w, h) * 0.5f)
+            val outline = outlineCache.getOrCreate(
+                size = pillSize,
+                cornerRadiusPx = radius,
+                layoutDirection = layoutDirection,
+                density = this,
+            )
+            val tokens = LiquidMenuSlidingLensMath.resolveTokens(
+                isDarkSurface = resolvedDark,
+                pressIntensity = state.pressProgress.coerceIn(0f, 1f),
+            )
 
-        translate(left = state.leftPx, top = state.topPx) {
-            drawOutline(
-                outline = outline,
-                brush = Brush.verticalGradient(
-                    colors = listOf(
-                        tokens.fallbackTopColor.copy(alpha = tokens.fallbackTopColor.alpha * alpha),
-                        tokens.fallbackBottomColor.copy(alpha = tokens.fallbackBottomColor.alpha * alpha),
+            translate(left = state.leftPx, top = state.topPx) {
+                drawOutline(
+                    outline = outline,
+                    brush = Brush.verticalGradient(
+                        colors = listOf(
+                            tokens.fallbackTopColor.copy(alpha = tokens.fallbackTopColor.alpha * alpha),
+                            tokens.fallbackBottomColor.copy(alpha = tokens.fallbackBottomColor.alpha * alpha),
+                        ),
+                        startY = 0f,
+                        endY = h,
                     ),
-                    startY = 0f,
-                    endY = h,
-                ),
-            )
-            drawOutline(
-                outline = outline,
-                brush = Brush.verticalGradient(
-                    colors = listOf(
-                        tokens.specularRimTopColor.copy(alpha = tokens.specularRimTopColor.alpha * alpha),
-                        tokens.specularRimBottomColor.copy(alpha = tokens.specularRimBottomColor.alpha * alpha),
+                )
+                drawOutline(
+                    outline = outline,
+                    brush = Brush.verticalGradient(
+                        colors = listOf(
+                            tokens.specularRimTopColor.copy(alpha = tokens.specularRimTopColor.alpha * alpha),
+                            tokens.specularRimBottomColor.copy(alpha = tokens.specularRimBottomColor.alpha * alpha),
+                        ),
+                        startY = 0f,
+                        endY = h,
                     ),
-                    startY = 0f,
-                    endY = h,
-                ),
-                style = Stroke(width = 1.dp.toPx()),
-            )
+                    style = Stroke(width = 1.dp.toPx()),
+                )
+            }
         }
     }
 }

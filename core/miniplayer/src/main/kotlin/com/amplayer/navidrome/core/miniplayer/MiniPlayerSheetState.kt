@@ -11,9 +11,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.util.lerp
 import com.amplayer.navidrome.core.designsystem.motion.AmJellyPhysics
+import com.amplayer.navidrome.core.designsystem.motion.AmJellySpringProfile
 import com.amplayer.navidrome.core.designsystem.theme.AmMotionConfig
 import com.amplayer.navidrome.core.designsystem.theme.LocalAmMotionConfig
+import kotlin.math.abs
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
@@ -118,7 +121,6 @@ class MiniPlayerSheetState(
         isDragging = false
         expandedHandoffLatched = false
         morphDirection = MiniPlayerMorphDirection.EXPANDING
-        marqueeResetEpoch += 1
         isMorphMounted = true
         hideRestingMiniPlayer = true
         activeTransitionJob = scope.launch {
@@ -168,7 +170,6 @@ class MiniPlayerSheetState(
             MiniPlayerMorphDirection.EXPANDING
         }
         isDragging = true
-        marqueeResetEpoch += 1
         isMorphMounted = true
         hideRestingMiniPlayer = true
         scope.launch(start = CoroutineStart.UNDISPATCHED) {
@@ -198,9 +199,12 @@ class MiniPlayerSheetState(
             velocityYPxPerSec = velocityYPxPerSec,
             velocityThresholdPxPerSec = velocityThresholdPxPerSec,
         )
-        val normalizedVelocity = AmJellyPhysics.clampVelocity(
-            -velocityYPxPerSec / lastTravelDistancePx.coerceAtLeast(1f),
-        )
+        val rawNormalizedVelocity = -velocityYPxPerSec / lastTravelDistancePx.coerceAtLeast(1f)
+        val normalizedVelocity = if (rawNormalizedVelocity.isFinite()) {
+            rawNormalizedVelocity.coerceIn(-6.5f, 6.5f)
+        } else {
+            0f
+        }
         morphDirection = if (shouldExpand) {
             MiniPlayerMorphDirection.EXPANDING
         } else {
@@ -231,9 +235,10 @@ class MiniPlayerSheetState(
         myEpoch: Long,
         initialVelocity: Float,
     ) {
+        val adaptiveProfile = resolveAdaptiveSheetExpandProfile(initialVelocity)
         animatable.animateTo(
             targetValue = 1f,
-            animationSpec = MiniPlayerMorphEngine.ExpandVerticalProfile.toSpringSpec(motionConfig),
+            animationSpec = adaptiveProfile.toSpringSpec(motionConfig),
             initialVelocity = initialVelocity,
         ) {
             if (
@@ -271,11 +276,19 @@ class MiniPlayerSheetState(
             return
         }
 
+        val adaptiveVerticalProfile = if (profiles.usesCushionRebound) {
+            resolveAdaptiveSheetCollapseProfile(
+                initialVelocity = initialVelocity,
+                baseProfile = profiles.vertical,
+            )
+        } else {
+            profiles.vertical
+        }
         coroutineScope {
             val springJob = launch {
                 animatable.animateTo(
                     targetValue = 0f,
-                    animationSpec = profiles.vertical.toSpringSpec(motionConfig),
+                    animationSpec = adaptiveVerticalProfile.toSpringSpec(motionConfig),
                     initialVelocity = initialVelocity,
                 )
             }
@@ -316,6 +329,39 @@ class MiniPlayerSheetState(
     suspend fun snapProgress(value: Float) {
         animatable.snapTo(value.coerceIn(0f, 1f))
     }
+}
+
+/**
+ * Computes a velocity-adaptive expand spring profile: calm, unhurried stiffness (`92f`, damping
+ * `0.88f`) on tap or slow release, scaling smoothly up to `148f` (damping `0.78f`) on brisk
+ * upward flings so the sheet tracks release momentum naturally.
+ */
+internal fun resolveAdaptiveSheetExpandProfile(initialVelocity: Float): AmJellySpringProfile {
+    val speed = if (initialVelocity.isFinite()) abs(initialVelocity) else 0f
+    val t = ((speed - 0.15f) / 3.85f).coerceIn(0f, 1f)
+    return AmJellySpringProfile(
+        dampingRatio = lerp(0.88f, 0.78f, t),
+        stiffness = lerp(92f, 148f, t),
+        visibilityThreshold = MiniPlayerMorphEngine.ExpandVerticalProfile.visibilityThreshold,
+    )
+}
+
+/**
+ * Computes a velocity-adaptive collapse spring profile: gentle unhurried settle (`92f`, damping
+ * `0.88f`) on tap or slow drag release, scaling smoothly into [baseProfile]'s higher stiffness
+ * and deeper cushion (`148f`, damping `0.64f`) on fast downward swipes.
+ */
+internal fun resolveAdaptiveSheetCollapseProfile(
+    initialVelocity: Float,
+    baseProfile: AmJellySpringProfile = MiniPlayerMorphEngine.CollapseVerticalProfile,
+): AmJellySpringProfile {
+    val speed = if (initialVelocity.isFinite()) abs(initialVelocity) else 0f
+    val t = ((speed - 0.15f) / 3.85f).coerceIn(0f, 1f)
+    return AmJellySpringProfile(
+        dampingRatio = lerp(0.88f, baseProfile.dampingRatio.coerceAtMost(0.88f), t),
+        stiffness = lerp(92f, baseProfile.stiffness.coerceAtLeast(124f), t),
+        visibilityThreshold = baseProfile.visibilityThreshold,
+    )
 }
 
 @Composable

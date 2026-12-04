@@ -113,7 +113,7 @@ data class LiquidOpticsSpec(
     val refractionHeight: Dp,
     val refractionAmount: Dp,
     val depthEffect: Boolean = true,
-    val chromaticAberration: Boolean = true,
+    val chromaticAberration: Boolean = false,
     val vibrancy: Boolean = true,
 )
 
@@ -157,7 +157,7 @@ data class LiquidOpticsPresets(
         refractionHeight = 18.dp,
         refractionAmount = 34.dp,
         depthEffect = true,
-        chromaticAberration = true,
+        chromaticAberration = false,
         vibrancy = true,
     ),
     val pinnedTopBar: LiquidOpticsSpec = LiquidOpticsSpec(

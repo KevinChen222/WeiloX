@@ -278,14 +278,14 @@ data class LiquidSlidingLensStyle(
             fingertipMinRadiusPx = 48f,
             fingertipRadiusScale = 0.86f,
             chromaticThreshold = 0.04f,
-            chromaticPrimaryAlpha = 0.48f,
-            chromaticSecondaryAlpha = 0.42f,
+            chromaticPrimaryAlpha = 0f,
+            chromaticSecondaryAlpha = 0f,
             chromaticMidAlpha = 0f,
-            chromaticColorStart = Color(0xFF96EAFF),
+            chromaticColorStart = Color.Transparent,
             chromaticColorMid = null,
-            chromaticColorEnd = Color(0xFFFF9BD6),
-            chromaticWidthRestDp = 0.95f,
-            chromaticWidthActiveDp = 1.65f,
+            chromaticColorEnd = Color.Transparent,
+            chromaticWidthRestDp = 0f,
+            chromaticWidthActiveDp = 0f,
             rimDarkAlphaDark = 0.20f,
             rimDarkAlphaLightRest = 0.08f,
             rimDarkAlphaLightActive = 0.16f,
@@ -336,18 +336,18 @@ data class LiquidSlidingLensStyle(
             fingertipMidLight = 0.14f,
             fingertipOuterDark = 0.04f,
             fingertipOuterLight = 0.05f,
-            fingertipMidColor = Color(0xFFD8F0FF),
+            fingertipMidColor = Color.White,
             fingertipMinRadiusPx = 64f,
             fingertipRadiusScale = 0.88f,
             chromaticThreshold = 0.04f,
-            chromaticPrimaryAlpha = 0.48f,
-            chromaticSecondaryAlpha = 0.42f,
-            chromaticMidAlpha = 0.24f,
-            chromaticColorStart = Color(0xFF8BE8FF),
-            chromaticColorMid = Color(0xFFA0FFD4),
-            chromaticColorEnd = Color(0xFFFF9BD6),
-            chromaticWidthRestDp = 0.95f,
-            chromaticWidthActiveDp = 1.65f,
+            chromaticPrimaryAlpha = 0f,
+            chromaticSecondaryAlpha = 0f,
+            chromaticMidAlpha = 0f,
+            chromaticColorStart = Color.Transparent,
+            chromaticColorMid = null,
+            chromaticColorEnd = Color.Transparent,
+            chromaticWidthRestDp = 0f,
+            chromaticWidthActiveDp = 0f,
             rimDarkAlphaDark = 0.26f,
             rimDarkAlphaLightRest = 0.16f,
             rimDarkAlphaLightActive = 0.28f,
@@ -386,7 +386,9 @@ fun Modifier.liquidSlidingLens(
     onDrawSurface: (DrawScope.(LiquidSlidingLensFrame) -> Unit)? = null,
     onDrawFallbackSurface: (DrawScope.(LiquidSlidingLensFrame) -> Unit)? = null,
 ): Modifier {
-    val highlightTuning = LocalLiquidGlassTuning.current.pressHighlight
+    val tuning = LocalLiquidGlassTuning.current
+    val highlightTuning = tuning.pressHighlight
+    val opticsTuning = tuning.optics
     val useAtomicLayerFade = style.gateRestingLens && style.externalRestingMask
     val effectiveLayerBlock: (GraphicsLayerScope.() -> Unit)? = if (useAtomicLayerFade) {
         {
@@ -446,8 +448,9 @@ fun Modifier.liquidSlidingLens(
                         style.activeRefractionAmountDp.dp.toPx(),
                         liquid,
                     ) * refractionScale,
-                    depthEffect = true,
-                    chromaticAberration = true,
+                    depthEffect = opticsTuning.dockCapsule.depthEffect,
+                    chromaticAberration = opticsTuning.dockCapsule.chromaticAberration,
+                    applyVibrancy = opticsTuning.dockCapsule.vibrancy,
                 )
             }
         },
@@ -732,8 +735,11 @@ fun DrawScope.drawLiquidSlidingLensOverlay(
         }
     }
 
-    // 3. Chromatic liquid meniscus iridescence along the glass rim during press/slide
-    if (clampedChromatic > style.chromaticThreshold) {
+    // 3. Optional chromatic liquid meniscus (disabled when style alphas are zeroed)
+    if (
+        clampedChromatic > style.chromaticThreshold &&
+        (style.chromaticPrimaryAlpha > 0.001f || style.chromaticSecondaryAlpha > 0.001f || style.chromaticMidAlpha > 0.001f)
+    ) {
         val c1 = tuning.scaledLensAlpha(style.chromaticPrimaryAlpha * clampedChromatic * weight)
         val c2 = tuning.scaledLensAlpha(style.chromaticSecondaryAlpha * clampedChromatic * weight)
         val colors = if (style.chromaticColorMid != null && style.chromaticMidAlpha > 0.001f) {

@@ -16,13 +16,14 @@ class LiquidMenuPlacementTest {
     private val navBarPx = 34f * density
 
     @Test
-    fun defaultAnchorGapIsZeroForFlushTriggerOverlap() {
+    fun defaultAnchorGapIsZeroAndDetachedGapPreventsTriggerOverlap() {
         assertEquals(0f, LiquidMenuAnchor.DEFAULT_ANCHOR_GAP_DP, 1e-4f)
         assertEquals(0f, LiquidMenuAnchor().anchorGapDp, 1e-4f)
+        assertEquals(8f, LiquidMenuPlacementMath.DEFAULT_DETACHED_ANCHOR_GAP_DP, 1e-4f)
     }
 
     @Test
-    fun topRightTriggerOpensFlushOverlappingTriggerTopAndRightEdges() {
+    fun topRightTriggerOpensBelowTriggerWithoutOverlappingIt() {
         // Album detail top-right [Share | ...] capsule flush with < back button
         val triggerRect = Rect(
             left = 291f * density,
@@ -51,10 +52,14 @@ class LiquidMenuPlacementTest {
         assertEquals(0f, placement.anchorOriginYFraction, 1e-4f)
         assertEquals(triggerRect.right, placement.rightPx, 0.5f)
         assertEquals(
-            "Zero-gap flush overlap must align panel top flush with trigger top (and < back button)",
-            triggerRect.top,
+            "Top-right menu must open cleanly below trigger button without overlapping it",
+            triggerRect.bottom + LiquidMenuPlacementMath.DEFAULT_DETACHED_ANCHOR_GAP_DP * density,
             placement.topPx,
             0.5f,
+        )
+        assertFalse(
+            "Menu panel must not overlap original trigger button when room below exists",
+            placement.boundsInRoot.overlaps(triggerRect),
         )
         assertTrue(
             "Origin X should be near the right side of the panel (${placement.anchorOriginXFraction})",
@@ -63,7 +68,7 @@ class LiquidMenuPlacementTest {
     }
 
     @Test
-    fun lowerHalfTriggerFlipsUpLeftFlushOverlappingTriggerBottomEdge() {
+    fun lowerHalfTriggerFlipsAboveTriggerWithoutOverlappingIt() {
         // Now Playing lower-right "..." trigger
         val triggerRect = Rect(
             left = 335f * density,
@@ -93,12 +98,56 @@ class LiquidMenuPlacementTest {
         assertEquals(1f, placement.anchorOriginYFraction, 1e-4f)
         assertEquals(triggerRect.right, placement.rightPx, 0.5f)
         assertEquals(
-            "Zero-gap flush overlap must align upward panel bottom flush with trigger bottom",
-            triggerRect.bottom,
+            "Upward menu must open cleanly above trigger button without overlapping it",
+            triggerRect.top - LiquidMenuPlacementMath.DEFAULT_DETACHED_ANCHOR_GAP_DP * density,
             placement.bottomPx,
             0.5f,
         )
+        assertFalse(
+            "Upward menu panel must not overlap original trigger button when room above exists",
+            placement.boundsInRoot.overlaps(triggerRect),
+        )
         assertTrue(placement.topPx >= statusBarPx + anchor.verticalEdgeInsetDp * density)
+    }
+
+    @Test
+    fun topBarSortPillNeverGetsCoveredByMenuInBothHideTriggerModes() {
+        // Top-right "排序 · 名称 A-Z" pill (~128dp x 38dp) in Library Albums page
+        val sortPill = Rect(
+            left = 251f * density,
+            top = 60f * density,
+            right = 379f * density,
+            bottom = 98f * density,
+        )
+        for (hideSource in listOf(true, false)) {
+            val placement = LiquidMenuPlacementMath.computePlacement(
+                viewportWidthPx = viewportW,
+                viewportHeightPx = viewportH,
+                panelHeightPx = 420f * density,
+                anchor = LiquidMenuAnchor(
+                    anchorBoundsInRoot = sortPill,
+                    preferredWidthDp = 244f,
+                    horizontalMarginDp = 14f,
+                    anchorGapDp = 0f,
+                    hideTriggerSource = hideSource,
+                    anchorId = "library_album_sort",
+                ),
+                density = density,
+                topInsetPx = statusBarPx,
+                bottomInsetPx = navBarPx,
+            )
+
+            assertFalse("Sort menu must open below top-bar pill (hideTriggerSource=$hideSource)", placement.opensAbove)
+            assertEquals(
+                sortPill.bottom + LiquidMenuPlacementMath.DEFAULT_DETACHED_ANCHOR_GAP_DP * density,
+                placement.topPx,
+                0.5f,
+            )
+            assertFalse(
+                "Sort menu must never cover original trigger pill so re-tap cleanly dismisses",
+                placement.boundsInRoot.overlaps(sortPill),
+            )
+        }
     }
 
     @Test
@@ -157,7 +206,12 @@ class LiquidMenuPlacementTest {
 
         assertFalse(placement.opensAbove)
         assertEquals(triggerRect.left, placement.leftPx, 0.5f)
-        assertEquals(triggerRect.top, placement.topPx, 0.5f)
+        assertEquals(
+            triggerRect.bottom + LiquidMenuPlacementMath.DEFAULT_DETACHED_ANCHOR_GAP_DP * density,
+            placement.topPx,
+            0.5f,
+        )
+        assertFalse(placement.boundsInRoot.overlaps(triggerRect))
         assertTrue(
             "Origin X should align toward left trigger (${placement.anchorOriginXFraction})",
             placement.anchorOriginXFraction in 0.05f..0.25f,
@@ -262,7 +316,11 @@ class LiquidMenuPlacementTest {
         val panelTopInRoot = hostOrigin.y + localPlacement.topPx
         assertFalse(localPlacement.opensAbove)
         assertEquals(triggerInRoot.right, panelRightInRoot, 0.5f)
-        assertEquals(triggerInRoot.top, panelTopInRoot, 0.5f)
+        assertEquals(
+            triggerInRoot.bottom + LiquidMenuPlacementMath.DEFAULT_DETACHED_ANCHOR_GAP_DP * density,
+            panelTopInRoot,
+            0.5f,
+        )
     }
 
     @Test
@@ -354,5 +412,94 @@ class LiquidMenuPlacementTest {
         assertFalse("PREFER_ABOVE must flip below compact header when room above is insufficient", compactPlacement.opensAbove)
         assertEquals(compactHeaderTitlePill.left, compactPlacement.leftPx, 0.5f)
         assertEquals(compactHeaderTitlePill.bottom + 8f * density, compactPlacement.topPx, 0.5f)
+    }
+
+    @Test
+    fun wideAlbumCardsFollowLeftCenterRightAlignmentWithDefaultGap() {
+        val panelWidthDp = 244f
+        val panelHeightPx = 300f * density
+
+        // 1. Left-column album card (174dp x 210dp) -> aligns left edge with card, opens below with 8dp gap
+        val leftCard = Rect(
+            left = 16f * density,
+            top = 140f * density,
+            right = 190f * density,
+            bottom = 350f * density,
+        )
+        val leftPlacement = LiquidMenuPlacementMath.computePlacement(
+            viewportWidthPx = viewportW,
+            viewportHeightPx = viewportH,
+            panelHeightPx = panelHeightPx,
+            anchor = LiquidMenuAnchor(
+                anchorBoundsInRoot = leftCard,
+                preferredWidthDp = panelWidthDp,
+                horizontalMarginDp = 14f,
+            ),
+            density = density,
+            topInsetPx = statusBarPx,
+            bottomInsetPx = navBarPx,
+        )
+        assertFalse("Upper-left card should open below", leftPlacement.opensAbove)
+        assertEquals("Left card menu must align flush to card left edge", leftCard.left, leftPlacement.leftPx, 0.5f)
+        assertEquals(
+            "Wide card menu must detach with 8dp gap below card",
+            leftCard.bottom + 8f * density,
+            leftPlacement.topPx,
+            0.5f,
+        )
+
+        // 2. Right-column album card (175dp x 210dp) -> aligns right edge with card
+        val rightCard = Rect(
+            left = 202f * density,
+            top = 140f * density,
+            right = 377f * density,
+            bottom = 350f * density,
+        )
+        val rightPlacement = LiquidMenuPlacementMath.computePlacement(
+            viewportWidthPx = viewportW,
+            viewportHeightPx = viewportH,
+            panelHeightPx = panelHeightPx,
+            anchor = LiquidMenuAnchor(
+                anchorBoundsInRoot = rightCard,
+                preferredWidthDp = panelWidthDp,
+                horizontalMarginDp = 14f,
+            ),
+            density = density,
+            topInsetPx = statusBarPx,
+            bottomInsetPx = navBarPx,
+        )
+        assertFalse("Upper-right card should open below", rightPlacement.opensAbove)
+        assertEquals("Right card menu must align flush to card right edge", rightCard.right, rightPlacement.rightPx, 0.5f)
+        assertEquals(rightCard.bottom + 8f * density, rightPlacement.topPx, 0.5f)
+
+        // 3. Centered card (160dp x 200dp) -> centers horizontally relative to card and flips above when lower
+        val centeredLowerCard = Rect(
+            left = 116.5f * density,
+            top = 560f * density,
+            right = 276.5f * density,
+            bottom = 760f * density,
+        )
+        val centerPlacement = LiquidMenuPlacementMath.computePlacement(
+            viewportWidthPx = viewportW,
+            viewportHeightPx = viewportH,
+            panelHeightPx = panelHeightPx,
+            anchor = LiquidMenuAnchor(
+                anchorBoundsInRoot = centeredLowerCard,
+                preferredWidthDp = panelWidthDp,
+                horizontalMarginDp = 14f,
+            ),
+            density = density,
+            topInsetPx = statusBarPx,
+            bottomInsetPx = navBarPx,
+        )
+        assertTrue("Lower centered card should flip above", centerPlacement.opensAbove)
+        val expectedCenteredLeft = centeredLowerCard.center.x - panelWidthDp * density * 0.5f
+        assertEquals("Centered card menu must center horizontally on card", expectedCenteredLeft, centerPlacement.leftPx, 0.5f)
+        assertEquals(
+            "Upward card menu must detach with 8dp gap above card",
+            centeredLowerCard.top - 8f * density,
+            centerPlacement.bottomPx,
+            0.5f,
+        )
     }
 }

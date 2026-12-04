@@ -61,6 +61,29 @@ class AmNowPlayingArtworkTest {
     }
 
     @Test
+    fun `computeArtworkDropShadowParams distinguishes paused and playing states and ramps with expandProgress`() {
+        val hidden = computeArtworkDropShadowParams(breathFraction = 1f, expandProgress = 0.45f)
+        assertEquals(0f, hidden.alpha, 1e-5f)
+
+        val paused = computeArtworkDropShadowParams(breathFraction = 0f, expandProgress = 1f)
+        assertEquals(0.30f, paused.alpha, 1e-5f)
+        assertEquals(8f, paused.offsetYDp, 1e-4f)
+        assertEquals(14f, paused.spreadDp, 1e-4f)
+
+        val playing = computeArtworkDropShadowParams(breathFraction = 1f, expandProgress = 1f)
+        assertEquals(0.42f, playing.alpha, 1e-5f)
+        assertEquals(16f, playing.offsetYDp, 1e-4f)
+        assertEquals(28f, playing.spreadDp, 1e-4f)
+
+        val gathered = computeArtworkDropShadowParams(breathFraction = 1f, expandProgress = 1f, shadowStrength = 0f)
+        assertEquals(0f, gathered.alpha, 1e-5f)
+        assertEquals(0f, gathered.offsetYDp, 1e-4f)
+        assertEquals(0f, gathered.spreadDp, 1e-4f)
+
+        assertTrue("Playing shadow must be deeper and wider than paused", playing.alpha > paused.alpha && playing.spreadDp > paused.spreadDp)
+    }
+
+    @Test
     fun `shouldSnapArtworkAspectRatio snaps cold initial or hidden decode and animates track crossfades`() {
         // Cold initial cover decode snaps immediately regardless of expandProgress
         assertTrue(

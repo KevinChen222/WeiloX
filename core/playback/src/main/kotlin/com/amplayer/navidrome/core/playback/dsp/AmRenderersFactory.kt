@@ -79,17 +79,19 @@ internal class AmRenderersFactory(
         enableFloatOutput: Boolean,
         enableAudioTrackPlaybackParams: Boolean,
     ): AudioSink {
+        val pcmChain = WideIntegerPcmChain()
         val outputProvider = PcmOutputProvider(
             delegate = createAudioOutputProvider(context),
             dspChain = dspChain,
             onOutputCreated = onOutputCreated,
+            processPcm16 = true,
         )
         val sink = DefaultAudioSink.Builder(context)
             .setEnableFloatOutput(enableFloatOutput)
             .setEnableAudioOutputPlaybackParameters(enableAudioTrackPlaybackParams)
-            .setAudioProcessors(dspChain.audioProcessors)
+            .setAudioProcessorChain(pcmChain)
             .setAudioOutputProvider(outputProvider)
             .build()
-        return PlaybackPcmSink(sink, outputProvider, onDecodedPcmConfigured)
+        return PlaybackPcmSink(sink, outputProvider, onDecodedPcmConfigured, pcmChain)
     }
 }

@@ -56,6 +56,7 @@ class PlayerMorphAnchorState {
     var compactArtworkBounds by mutableStateOf<Rect?>(null)
     var isNowPlayingSubViewActive by mutableStateOf(false)
     var isNowPlayingCompactArtworkActive by mutableStateOf(false)
+    var openQueueRequestEpoch by mutableIntStateOf(0)
 }
 
 /**

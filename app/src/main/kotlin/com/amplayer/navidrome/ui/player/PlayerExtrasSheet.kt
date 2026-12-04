@@ -14,13 +14,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
@@ -31,6 +29,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -43,6 +42,8 @@ import com.amplayer.navidrome.core.designsystem.components.AmHairlineDivider
 import com.amplayer.navidrome.core.designsystem.theme.AmShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.designsystem.theme.tabularNumbers
+import com.amplayer.navidrome.core.liquidglass.optics.LiquidBackdrop
+import com.amplayer.navidrome.core.liquidglass.optics.LocalLiquidBackdrop
 import com.amplayer.navidrome.core.playback.PlaybackSettings
 import com.amplayer.navidrome.core.playback.dsp.EqPreset
 import com.amplayer.navidrome.core.playback.dsp.EqualizerState
@@ -111,46 +112,57 @@ internal fun PlayerExtrasSheet(
     sleepTimerSource: SleepTimerSource? = null,
     directBypass: Boolean = false,
     onOpenHifiDsp: (() -> Unit)? = null,
+    visible: Boolean = true,
+    anchorBoundsInRoot: Rect? = null,
+    backdrop: LiquidBackdrop? = LocalLiquidBackdrop.current,
+    interceptBack: Boolean = true,
+    onMountedChanged: ((Boolean) -> Unit)? = null,
 ) {
-    val context = LocalContext.current
-    val accentRed = AmTheme.colors.brandPrimary
-    var customMinutes by remember { mutableIntStateOf(25) }
-    var lastEnabledCrossfadeSec by remember {
-        mutableIntStateOf(
-            if (crossfadeDurationSec > 0) {
-                crossfadeDurationSec.coerceIn(1, PlaybackSettings.MAX_CROSSFADE_DURATION_SEC)
-            } else {
-                DEFAULT_ENABLED_CROSSFADE_SEC
-            },
-        )
-    }
-    if (crossfadeDurationSec > 0) {
-        lastEnabledCrossfadeSec = crossfadeDurationSec.coerceIn(1, PlaybackSettings.MAX_CROSSFADE_DURATION_SEC)
-    }
-    val liveSleepTimerState = sleepTimerSource?.sleepTimerFlow?.collectAsStateWithLifecycle()?.value
-        ?: sleepTimerState
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = Color(0xF218181E),
-        titleContentColor = Color.White,
-        textContentColor = Color.White,
-        title = {
-            Text(
-                text = "播放工具箱",
-                style = AmTheme.typography.headline.copy(fontWeight = FontWeight.Bold),
-                color = Color.White,
-                modifier = Modifier.testTag("player_extras_sheet"),
+    NowPlayingAnchoredGlassOverlay(
+        visible = visible,
+        onDismiss = onDismiss,
+        anchorBoundsInRoot = anchorBoundsInRoot,
+        backdrop = backdrop,
+        interceptBack = interceptBack,
+        onMountedChanged = onMountedChanged,
+    ) {
+        val context = LocalContext.current
+        val accentRed = AmTheme.colors.brandPrimary
+        var customMinutes by remember { mutableIntStateOf(25) }
+        var lastEnabledCrossfadeSec by remember {
+            mutableIntStateOf(
+                if (crossfadeDurationSec > 0) {
+                    crossfadeDurationSec.coerceIn(1, PlaybackSettings.MAX_CROSSFADE_DURATION_SEC)
+                } else {
+                    DEFAULT_ENABLED_CROSSFADE_SEC
+                },
             )
-        },
-        text = {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = 460.dp)
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
-            ) {
+        }
+        if (crossfadeDurationSec > 0) {
+            lastEnabledCrossfadeSec = crossfadeDurationSec.coerceIn(1, PlaybackSettings.MAX_CROSSFADE_DURATION_SEC)
+        }
+        val liveSleepTimerState = sleepTimerSource?.sleepTimerFlow?.collectAsStateWithLifecycle()?.value
+            ?: sleepTimerState
+
+        NowPlayingGlassOverlayHeader(
+            title = "播放工具箱",
+            doneLabel = "完成",
+            onDismiss = onDismiss,
+            titleTestTag = "player_extras_sheet",
+            doneTestTag = "player_extras_close",
+        )
+
+        AmHairlineDivider(color = Color(0x22FFFFFF))
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f, fill = false)
+                .heightIn(max = 460.dp)
+                .verticalScroll(rememberScrollState())
+                .padding(top = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
                 // --- 1. Sleep Timer (M6.6) ---
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(
@@ -514,16 +526,7 @@ internal fun PlayerExtrasSheet(
                     )
                 }
             }
-        },
-        confirmButton = {
-            TextButton(
-                onClick = onDismiss,
-                modifier = Modifier.testTag("player_extras_close"),
-            ) {
-                Text("完成", color = accentRed, fontWeight = FontWeight.SemiBold)
-            }
-        },
-    )
+    }
 }
 
 @Composable

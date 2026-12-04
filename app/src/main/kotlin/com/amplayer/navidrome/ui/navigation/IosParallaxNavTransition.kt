@@ -197,7 +197,7 @@ internal class IosNavTransitionState<T>(
 internal const val ROOT_FADE_DURATION_MS: Int = 320
 internal const val ROOT_FADE_MIN_REVERSAL_DURATION_MS: Int = 75
 internal const val ROOT_FADE_INCOMING_START_SCALE: Float = 0.985f
-internal const val POP_STIFFNESS_SCALE: Float = 0.85f
+internal const val POP_STIFFNESS_SCALE: Float = 0.98f
 
 /**
  * Returns true on a fresh [NavTransitionMode.PUSH] or [NavTransitionMode.POP] starting at `0f` so
@@ -210,11 +210,11 @@ internal fun shouldDeferFirstFrameForPush(mode: NavTransitionMode, startProgress
         startProgress <= 0.001f
 
 /**
- * Calibrates [NavTransitionMode.POP] slide-back stiffness (`stiffness * 0.85`, ~132f for 155f push)
- * while leaving [NavTransitionMode.PUSH] at exact `pagePushSpring()` stiffness.
+ * Calibrates [NavTransitionMode.POP] slide-back stiffness (`stiffness * 0.98`) so popping a
+ * detail route feels nearly as crisp and responsive as pushing it.
  */
 internal fun popTransitionStiffness(pushStiffness: Float): Float {
-    val safePush = if (pushStiffness.isFinite()) pushStiffness.coerceAtLeast(1f) else 155f
+    val safePush = if (pushStiffness.isFinite()) pushStiffness.coerceAtLeast(1f) else 310f
     return (safePush * POP_STIFFNESS_SCALE).coerceAtLeast(0.5f)
 }
 

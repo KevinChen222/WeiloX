@@ -1,6 +1,7 @@
 package com.amplayer.navidrome.core.playback
 
 import androidx.media3.common.C
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
@@ -11,7 +12,9 @@ import androidx.media3.datasource.cache.CacheSpan
 import androidx.media3.datasource.cache.ContentMetadata
 import androidx.media3.datasource.cache.ContentMetadataMutations
 import androidx.media3.datasource.cache.DefaultContentMetadata
+import androidx.media3.exoplayer.ExoPlaybackException
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.MediaSource
 import com.amplayer.navidrome.core.database.DownloadStatus
 import com.amplayer.navidrome.core.database.LibraryRepository
 import com.amplayer.navidrome.core.database.OfflineDownloadRecord
@@ -40,6 +43,7 @@ import com.amplayer.navidrome.core.playback.dsp.ReplayGainAudioProcessor
 import com.amplayer.navidrome.core.playback.lyrics.StatusBarLyricsBridge
 import com.amplayer.navidrome.core.playback.media.MediaMetadataMapper
 import com.amplayer.navidrome.core.playback.network.NetworkStreamPolicy
+import com.amplayer.navidrome.core.playback.stream.playbackFailureDetails
 import com.amplayer.navidrome.core.playback.sync.BaseStubSubsonicApiClient
 import com.amplayer.navidrome.core.playback.sync.InMemorySyncMutationRepository
 import com.amplayer.navidrome.core.playback.sync.OfflineSyncScheduler
@@ -58,6 +62,9 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
+import kotlin.coroutines.Continuation
+import kotlin.coroutines.resume
+import kotlin.coroutines.suspendCoroutine
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -422,9 +429,223 @@ class PlaybackEngineTest {
         }
     }
 
+    @Test
+    fun transitionAndQueueEditsKeepTheMatchingEntryAndItsMediaItem() = runTest {
+        val harness = createHarness(testScheduler, serverA)
+        try {
+            harness.attachPlayer()
+            val duplicate = song(serverA.id, "duplicate")
+            harness.engine.playSongs(listOf(duplicate, duplicate, song(serverA.id, "tail")))
+            testScheduler.advanceUntilIdle()
+            val original = harness.player.mediaItems
+
+            // Simulate a controller moving the duplicate in the player before selecting it.
+            harness.player.proxy.moveMediaItem(1, 0)
+            harness.player.transitionTo(0)
+            val selected = harness.engine.uiState.value.queueSnapshot
+            assertEquals(original[1].mediaId, selected.currentItem?.queueItemId)
+            assertEquals(original.map { it.mediaId }, harness.player.currentMediaIds)
+            harness.engine.removeQueueItem(original[0].mediaId)
+            harness.engine.playNext(listOf(song(serverA.id, "priority")))
+            testScheduler.advanceUntilIdle()
+            assertTrue(harness.player.mediaItems.first() === original[1])
+            assertTrue(harness.player.mediaItems.last() === original[2])
+            assertEquals(1, harness.player.setMediaItemsCalls)
+        } finally {
+            harness.close()
+        }
+    }
+
+    @Test
+    fun autoplayAddsOnlyNewTailItemsAfterQueueEditAndIgnoresCancelledRequest() = runTest {
+        var result: Continuation<ImmutableList<Song>>? = null
+        val harness = createHarness(testScheduler, serverA, similarSongs = { suspendCoroutine { result = it } })
+        try {
+            harness.attachPlayer()
+            harness.engine.playSongs(listOf(song(serverA.id, "seed"), song(serverA.id, "already-queued")))
+            harness.engine.toggleAutoplay()
+            testScheduler.advanceUntilIdle()
+            val queuedByUser = song(serverA.id, "queued-while-waiting")
+            harness.engine.playLater(listOf(queuedByUser))
+            testScheduler.advanceUntilIdle()
+            val prefix = harness.player.mediaItems
+            val queuedIds = harness.engine.uiState.value.queueSnapshot.items.map { it.song.id }
+            result!!.resume(persistentListOf(queuedByUser, song(serverA.id, "radio")))
+            testScheduler.advanceUntilIdle()
+            assertEquals(queuedIds + "radio", harness.engine.uiState.value.queueSnapshot.items.map { it.song.id })
+            assertTrue(prefix.indices.all { harness.player.mediaItems[it] === prefix[it] })
+
+            harness.engine.playSongs(listOf(song(serverA.id, "new-seed")))
+            testScheduler.advanceUntilIdle()
+            val late = requireNotNull(result)
+            harness.engine.toggleAutoplay()
+            testScheduler.advanceUntilIdle()
+            late.resume(persistentListOf(song(serverA.id, "late-radio")))
+            testScheduler.advanceUntilIdle()
+            assertEquals(listOf("new-seed"), harness.engine.uiState.value.queueSnapshot.items.map { it.song.id })
+            assertEquals(1, harness.player.mediaItems.size)
+        } finally {
+            harness.close()
+        }
+    }
+
+    @Test
+    fun errorForNonCurrentPeriodIsDiagnosticOnlyAndMessagesAreRedacted() = runTest {
+        val harness = createHarness(testScheduler, serverA)
+        try {
+            harness.attachPlayer()
+            harness.engine.playSongs(listOf(song(serverA.id, "playing"), song(serverA.id, "preloading")))
+            testScheduler.advanceUntilIdle()
+            val cause = IOException("url=https://private.test/?token=secret")
+            harness.player.reportError(rendererPlaybackError(periodUid = 1, cause = cause))
+            assertEquals("playing", harness.engine.uiState.value.currentSong?.id)
+            assertNull(harness.engine.uiState.value.errorMessage)
+            assertTrue(harness.playbackFailures.single().startsWith("non-current playback"))
+            harness.player.reportError(rendererPlaybackError(periodUid = 0, cause = cause))
+            assertEquals("ERROR_CODE_DECODING_FAILED", harness.engine.uiState.value.errorMessage)
+            assertTrue(harness.playbackFailures.all { "IOException" in it && "secret" !in it })
+        } finally {
+            harness.close()
+        }
+    }
+
+    @Test
+    fun screenOffPersistsWithoutUiTicksAndExternalPauseCanResume() = runTest {
+        val h = createHarness(testScheduler, serverA, emitPlaybackEvents = true)
+        var interactive = false
+        try {
+            h.attachPlayer(isScreenInteractive = { interactive })
+            h.engine.onUiConnectedChanged(true)
+            testScheduler.runCurrent()
+            h.engine.playSongs(listOf(song(serverA.id, "playing")))
+            testScheduler.runCurrent()
+            assertTrue(h.engine.uiState.value.isPlaying)
+
+            h.player.setPosition(4_999L)
+            testScheduler.advanceTimeBy(4_999L)
+            testScheduler.runCurrent()
+            assertEquals(0L, h.engine.uiState.value.positionMs)
+            assertTrue(h.persistence.positions.isEmpty())
+            h.player.setPosition(5_000L)
+            testScheduler.advanceTimeBy(1L)
+            testScheduler.runCurrent()
+            assertEquals(listOf(5_000L), h.persistence.positions)
+            assertEquals(0L, h.engine.uiState.value.positionMs)
+
+            h.player.setPosition(5_150L)
+            h.player.proxy.pause() // MediaSession pauses the same primary player.
+            testScheduler.runCurrent()
+            assertEquals(5_150L, h.persistence.positions.last())
+            assertFalse(h.engine.uiState.value.isPlaying)
+            val pausedReads = h.player.positionReads
+            testScheduler.advanceTimeBy(10_000L)
+            testScheduler.runCurrent()
+            assertEquals(pausedReads, h.player.positionReads)
+            assertEquals(Player.STATE_READY, h.player.playbackState)
+            assertEquals(1, h.player.currentMediaIds.size)
+
+            h.player.proxy.play()
+            testScheduler.runCurrent()
+            interactive = true
+            h.engine.onScreenInteractiveChanged()
+            h.player.setPosition(5_400L)
+            testScheduler.runCurrent()
+            assertTrue(h.engine.uiState.value.isPlaying)
+            assertEquals(5_400L, h.engine.uiState.value.positionMs)
+            h.engine.detachServicePlayer()
+            testScheduler.runCurrent()
+            assertFalse(h.engine.uiState.value.isPlaying)
+            assertEquals(5_400L, h.persistence.positions.last())
+            val detachedReads = h.player.positionReads
+            testScheduler.advanceTimeBy(10_000L)
+            testScheduler.runCurrent()
+            assertEquals(detachedReads, h.player.positionReads)
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun screenOffStillSchedulesCrossfadeAndStopErrorAndDetachReleaseSecondary() = runTest {
+        val h = createHarness(
+            testScheduler, serverA, emitPlaybackEvents = true,
+            initialSettings = PlaybackSettings(crossfadeDurationSec = 4),
+        )
+        val secondaries = mutableListOf<RecordingExoPlayer>()
+        var providerReleases = 0
+        try {
+            h.player.periodDurationMs = 10_000L
+            h.attachPlayer(
+                createSecondary = { RecordingExoPlayer().also(secondaries::add) },
+                onSecondaryPlayerReleased = { providerReleases++ },
+            )
+            testScheduler.runCurrent()
+            h.engine.playSongs(listOf(song(serverA.id, "first"), song(serverA.id, "second")))
+            testScheduler.runCurrent()
+            h.player.setPosition(5_000L)
+            testScheduler.advanceTimeBy(5_000L)
+            testScheduler.runCurrent()
+            h.player.setPosition(6_000L)
+            testScheduler.advanceTimeBy(999L)
+            testScheduler.runCurrent()
+            assertTrue(secondaries.isEmpty())
+            testScheduler.advanceTimeBy(1L)
+            testScheduler.runCurrent()
+            assertEquals(1, secondaries.size)
+
+            h.player.proxy.stop()
+            testScheduler.runCurrent()
+            assertEquals(1, secondaries[0].releaseCount)
+            assertEquals(1, providerReleases)
+            val stoppedReads = h.player.positionReads
+            testScheduler.advanceTimeBy(5_000L)
+            testScheduler.runCurrent()
+            assertEquals(stoppedReads, h.player.positionReads)
+            assertEquals(2, h.player.currentMediaIds.size)
+
+            h.player.proxy.prepare()
+            h.player.proxy.play()
+            testScheduler.runCurrent()
+            assertEquals(2, secondaries.size)
+            h.player.reportError(rendererPlaybackError(periodUid = 0, cause = IOException("stream failed")))
+            testScheduler.runCurrent()
+            assertEquals(1, secondaries[1].releaseCount)
+            assertEquals(2, providerReleases)
+            val errorReads = h.player.positionReads
+            testScheduler.advanceTimeBy(5_000L)
+            testScheduler.runCurrent()
+            assertEquals(errorReads, h.player.positionReads)
+
+            h.player.proxy.stop()
+            h.player.proxy.prepare()
+            testScheduler.runCurrent()
+            assertEquals(3, secondaries.size)
+            h.engine.detachServicePlayer()
+            testScheduler.runCurrent()
+            assertEquals(listOf(1, 1, 1), secondaries.map { it.releaseCount })
+            assertEquals(3, providerReleases)
+        } finally {
+            h.close()
+        }
+    }
+
+    private fun rendererPlaybackError(periodUid: Any, cause: Throwable): PlaybackException {
+        // The public factory calls Android TextUtils and SystemClock on this JVM.
+        val constructor = ExoPlaybackException::class.java.declaredConstructors.single { it.parameterCount == 11 }
+        constructor.isAccessible = true
+        return constructor.newInstance(
+            "renderer failure", cause, PlaybackException.ERROR_CODE_DECODING_FAILED,
+            ExoPlaybackException.TYPE_RENDERER, "renderer", 0, null, C.FORMAT_HANDLED,
+            MediaSource.MediaPeriodId(periodUid), 0L, false,
+        ) as PlaybackException
+    }
+
     private fun createHarness(
         scheduler: TestCoroutineScheduler,
         initialServer: ServerConfig?,
+        similarSongs: suspend () -> ImmutableList<Song> = { persistentListOf() },
+        emitPlaybackEvents: Boolean = false,
+        initialSettings: PlaybackSettings = PlaybackSettings(),
         onLoad: suspend (callIndex: Int, serverId: ServerId) -> PlaybackQueueSnapshot? = { _, _ -> null },
     ): TestHarness {
         val dispatcher = StandardTestDispatcher(scheduler)
@@ -434,7 +655,7 @@ class PlaybackEngineTest {
             offlineDownloadsDir = tempFolder.newFolder("engine_dl_${System.nanoTime()}"),
             streamCacheDir = tempFolder.newFolder("engine_cache_${System.nanoTime()}"),
         )
-        val settingsRepo = FakePlaybackSettingsRepository()
+        val settingsRepo = FakePlaybackSettingsRepository(initialSettings)
         val networkPolicy = FakeNetworkStreamPolicy()
         val persistence = FakePersistenceRepository(onLoad = onLoad)
         val servers = FakeServerRepository(initialServer)
@@ -462,7 +683,10 @@ class PlaybackEngineTest {
             networkStreamPolicy = networkPolicy,
             scope = managerScope,
         )
-        val apiClient = object : BaseStubSubsonicApiClient() {}
+        val apiClient = object : BaseStubSubsonicApiClient() {
+            override suspend fun getSimilarSongs2(serverId: ServerId, songId: String, count: Int): ImmutableList<Song> =
+                similarSongs()
+        }
         val noOpLibrary = Proxy.newProxyInstance(
             LibraryRepository::class.java.classLoader,
             arrayOf(LibraryRepository::class.java),
@@ -475,6 +699,7 @@ class PlaybackEngineTest {
             }
         } as LibraryRepository
         val errors = mutableListOf<Pair<String, Throwable>>()
+        val playbackFailures = mutableListOf<String>()
         val engine = PlaybackEngine(
             settingsRepository = settingsRepo,
             networkStreamPolicy = networkPolicy,
@@ -507,20 +732,22 @@ class PlaybackEngineTest {
             syncScheduler = OfflineSyncScheduler {},
             mainDispatcher = dispatcher,
             ioDispatcher = dispatcher,
-            elapsedRealtimeNanosProvider = { 1_000_000_000L },
-            elapsedRealtimeMsProvider = { 1_000L },
+            elapsedRealtimeNanosProvider = { scheduler.currentTime * 1_000_000L },
+            elapsedRealtimeMsProvider = { scheduler.currentTime },
             mediaItemFactory = { item, _, _ ->
                 MediaItem.Builder().setMediaId(item.queueItemId).build()
             },
             queuePersistenceErrorLogger = { op, err -> errors += op to err },
+            reportPlaybackFailure = { stage, error, format -> playbackFailures += playbackFailureDetails(stage, error, format) },
         )
         return TestHarness(
             engine = engine,
             servers = servers,
             persistence = persistence,
             downloadStore = downloadStore,
-            player = RecordingExoPlayer(),
+            player = RecordingExoPlayer(emitPlaybackEvents),
             persistenceErrors = errors,
+            playbackFailures = playbackFailures,
             extraScopes = listOf(managerScope, scrobbleScope),
         )
     }
@@ -532,14 +759,21 @@ class PlaybackEngineTest {
         val downloadStore: TrackingOfflineDownloadStore,
         val player: RecordingExoPlayer,
         val persistenceErrors: List<Pair<String, Throwable>>,
+        val playbackFailures: List<String>,
         private val extraScopes: List<CoroutineScope>,
     ) {
-        fun attachPlayer() {
+        fun attachPlayer(
+            isScreenInteractive: () -> Boolean = { true },
+            createSecondary: () -> RecordingExoPlayer = { RecordingExoPlayer() },
+            onSecondaryPlayerReleased: () -> Unit = {},
+        ) {
             engine.attachServicePlayer(
                 primary = PlayerAudioChain(player.proxy, ReplayGainAudioProcessor()),
                 audioAnalytics = null,
                 decoderRetry = AudioDecoderRetryState(),
-                secondaryPlayerFactory = { PlayerAudioChain(RecordingExoPlayer().proxy, ReplayGainAudioProcessor()) },
+                secondaryPlayerFactory = { PlayerAudioChain(createSecondary().proxy, ReplayGainAudioProcessor()) },
+                onSecondaryPlayerReleased = onSecondaryPlayerReleased,
+                isScreenInteractive = isScreenInteractive,
                 onSessionLayoutChanged = { _, _ -> },
             )
         }
@@ -550,8 +784,58 @@ class PlaybackEngineTest {
         }
     }
 
-    private class RecordingExoPlayer {
+    private class RecordingExoPlayer(private val emitPlaybackEvents: Boolean = false) {
+        var periodDurationMs: Long = C.TIME_UNSET
+        var positionReads = 0
+            private set
+        var releaseCount = 0
+            private set
+        var volume = 1f
+            private set
         private val items = mutableListOf<MediaItem>()
+        private var listener: Player.Listener? = null
+        val mediaItems: List<MediaItem> get() = items.toList()
+
+        fun reportError(error: PlaybackException) {
+            listener?.onPlayerError(error)
+        }
+        private val timeline = object : Timeline() {
+            override fun getWindowCount() = items.size
+            override fun getPeriodCount() = items.size
+            override fun getUidOfPeriod(periodIndex: Int): Any = periodIndex
+            override fun getIndexOfPeriod(uid: Any): Int = (uid as? Int)?.takeIf { it in items.indices } ?: C.INDEX_UNSET
+            override fun getWindow(windowIndex: Int, window: Window, defaultPositionProjectionUs: Long): Window =
+                window.apply { mediaItem = items[windowIndex] }
+            override fun getPeriod(periodIndex: Int, period: Period, setIds: Boolean): Period =
+                period.set(null, if (setIds) periodIndex else null, periodIndex, androidx.media3.common.util.Util.msToUs(periodDurationMs), 0L)
+        }
+
+        fun setPosition(positionMs: Long) {
+            lastStartPositionMs = positionMs
+        }
+
+        private val playing: Boolean
+            get() = emitPlaybackEvents && playWhenReady && playbackState == Player.STATE_READY
+
+        private fun changePlayback(state: Int = playbackState, wantsPlayback: Boolean = playWhenReady) {
+            val wasPlaying = playing
+            val previousState = playbackState
+            val previouslyWantedPlayback = playWhenReady
+            playbackState = state
+            playWhenReady = wantsPlayback
+            if (!emitPlaybackEvents) return
+            if (previousState != state) listener?.onPlaybackStateChanged(state)
+            if (previouslyWantedPlayback != wantsPlayback) {
+                listener?.onPlayWhenReadyChanged(wantsPlayback, Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST)
+            }
+            if (wasPlaying != playing) listener?.onIsPlayingChanged(playing)
+        }
+
+        fun transitionTo(index: Int) {
+            lastStartIndex = index
+            lastStartPositionMs = 0L
+            listener?.onMediaItemTransition(items[index], Player.MEDIA_ITEM_TRANSITION_REASON_SEEK)
+        }
         val loadedHistory = mutableListOf<List<String>>()
         var setMediaItemsCalls: Int = 0
             private set
@@ -592,9 +876,26 @@ class PlaybackEngineTest {
                     items.clear()
                     Unit
                 }
+                "addListener" -> Unit.also { listener = args[0] as Player.Listener }
+                "removeListener" -> Unit.also { listener = null }
+                "moveMediaItem" -> {
+                    val active = items.getOrNull(lastStartIndex)
+                    items.add(args[1] as Int, items.removeAt(args[0] as Int))
+                    lastStartIndex = items.indexOf(active)
+                    Unit
+                }
+                "seekTo" -> {
+                    if (args.size == 2) lastStartIndex = args[0] as Int
+                    lastStartPositionMs = args.last() as Long
+                    Unit
+                }
                 "removeMediaItem" -> {
                     val idx = args[0] as Int
-                    if (idx in items.indices) items.removeAt(idx)
+                    if (idx in items.indices) {
+                        items.removeAt(idx)
+                        if (idx < lastStartIndex) lastStartIndex--
+                        if (idx == lastStartIndex && lastStartIndex > items.lastIndex) lastStartIndex = items.lastIndex
+                    }
                     Unit
                 }
                 "removeMediaItems" -> {
@@ -606,7 +907,10 @@ class PlaybackEngineTest {
                 "addMediaItems" -> {
                     @Suppress("UNCHECKED_CAST")
                     if (args.size == 2) {
-                        items.addAll(args[0] as Int, args[1] as List<MediaItem>)
+                        val index = args[0] as Int
+                        val list = args[1] as List<MediaItem>
+                        items.addAll(index, list)
+                        if (lastStartIndex >= index) lastStartIndex += list.size
                     } else {
                         items.addAll(args[0] as List<MediaItem>)
                     }
@@ -617,10 +921,7 @@ class PlaybackEngineTest {
                 "getCurrentMediaItem" -> items.getOrNull(lastStartIndex)
                 "getCurrentMediaItemIndex" -> lastStartIndex.coerceAtLeast(0)
                 "getPlayWhenReady" -> playWhenReady
-                "setPlayWhenReady" -> {
-                    playWhenReady = args[0] as Boolean
-                    Unit
-                }
+                "setPlayWhenReady" -> changePlayback(wantsPlayback = args[0] as Boolean)
                 "getRepeatMode" -> repeatMode
                 "setRepeatMode" -> {
                     repeatMode = args[0] as Int
@@ -632,30 +933,21 @@ class PlaybackEngineTest {
                     Unit
                 }
                 "getPlaybackState" -> playbackState
-                "prepare" -> {
-                    playbackState = Player.STATE_READY
-                    Unit
-                }
-                "stop" -> {
-                    playbackState = Player.STATE_IDLE
-                    Unit
-                }
-                "pause" -> {
-                    playWhenReady = false
-                    Unit
-                }
-                "play" -> {
-                    playWhenReady = true
-                    Unit
-                }
-                "isPlaying" -> false
-                "getCurrentPosition" -> lastStartPositionMs
+                "prepare" -> changePlayback(state = Player.STATE_READY)
+                "stop" -> changePlayback(state = Player.STATE_IDLE)
+                "pause" -> changePlayback(wantsPlayback = false)
+                "play" -> changePlayback(wantsPlayback = true)
+                "isPlaying" -> playing
+                "getCurrentPosition" -> lastStartPositionMs.also { positionReads++ }
+                "getVolume" -> volume
+                "setVolume" -> Unit.also { volume = args[0] as Float }
+                "release" -> Unit.also { releaseCount++ }
                 "getBufferedPosition" -> 0L
-                "getDuration" -> C.TIME_UNSET
+                "getDuration" -> periodDurationMs
                 "getAudioSessionId" -> C.AUDIO_SESSION_ID_UNSET
                 "getPlaybackSuppressionReason" -> Player.PLAYBACK_SUPPRESSION_REASON_NONE
-                "getCurrentTimeline" -> Timeline.EMPTY
-                "getCurrentPeriodIndex" -> 0
+                "getCurrentTimeline" -> timeline
+                "getCurrentPeriodIndex" -> lastStartIndex.coerceAtLeast(0)
                 "getPlayerError" -> null
                 "equals" -> proxy === args[0]
                 "hashCode" -> System.identityHashCode(this)
@@ -707,8 +999,12 @@ class PlaybackEngineTest {
 
         fun loadCalls(serverId: ServerId): Int = loadCounts[serverId]?.get() ?: 0
 
+        val positions = mutableListOf<Long>()
+
         override suspend fun saveQueueSnapshot(serverId: ServerId, snapshot: PlaybackQueueSnapshot) = Unit
-        override suspend fun updatePlaybackPosition(serverId: ServerId, currentIndex: Int, positionMs: Long) = Unit
+        override suspend fun updatePlaybackPosition(serverId: ServerId, currentIndex: Int, positionMs: Long) {
+            positions += positionMs
+        }
         override suspend fun loadQueueSnapshot(serverId: ServerId): PlaybackQueueSnapshot? {
             val callIndex = loadCounts.computeIfAbsent(serverId) { AtomicInteger(0) }.incrementAndGet()
             return onLoad(callIndex, serverId)
@@ -770,8 +1066,8 @@ class PlaybackEngineTest {
         override val isMetered: StateFlow<Boolean> = MutableStateFlow(false)
     }
 
-    private class FakePlaybackSettingsRepository : PlaybackSettingsRepository {
-        private val flow = MutableStateFlow(PlaybackSettings())
+    private class FakePlaybackSettingsRepository(initialSettings: PlaybackSettings) : PlaybackSettingsRepository {
+        private val flow = MutableStateFlow(initialSettings)
         override val settings: Flow<PlaybackSettings> = flow.asStateFlow()
         override suspend fun updateWifiProfile(profile: TranscodeProfile) = Unit
         override suspend fun updateCellularProfile(profile: TranscodeProfile) = Unit

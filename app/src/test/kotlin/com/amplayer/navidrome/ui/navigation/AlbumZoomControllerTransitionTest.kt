@@ -5,11 +5,15 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import com.amplayer.navidrome.core.jelly.JellyZoomPhase
+import com.amplayer.navidrome.core.jelly.JellyZoomTransitionMath
+import com.amplayer.navidrome.core.designsystem.theme.ArtworkPalette
 import com.amplayer.navidrome.core.model.Album
 import com.amplayer.navidrome.core.model.ArtistRef
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.ui.LibrarySubPage
 import com.amplayer.navidrome.ui.navigateToArtistPreservingZoom
+import com.amplayer.navidrome.ui.resolveAlbumBackdropFallback
+import androidx.compose.ui.graphics.Color
 import kotlinx.coroutines.CancellableContinuation
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -583,5 +587,293 @@ class AlbumZoomControllerTransitionTest {
         } finally {
             scope.cancel()
         }
+    }
+
+    @Test
+    fun `interrupting drag-dismiss CLOSING or canceling drag always resets offset, progress, and corner state to full SETTLED`() {
+        val clock = ManualFrameClock()
+        val (zoom, scope) = createController(clock)
+        try {
+            val album = testAlbum("alb-stevie")
+            val anchor = testAnchor("card_stevie", top = 640f)
+            zoom.open(album, anchor)
+            zoom.setHeroArtworkComposed(true)
+            zoom.heroArtworkBoundsInRoot = Rect(175f, 330f, 906f, 1061f)
+            clock.advanceFrames(120)
+            assertEquals(JellyZoomPhase.SETTLED, zoom.phase)
+
+            // 1. Short drag -> cancel return -> must settle cleanly at (1f, Offset.Zero)
+            zoom.beginCoverDrag()
+            zoom.updateCoverDrag(Offset(32f, 48f), 1080f, 2400f)
+            assertEquals(JellyZoomPhase.DRAGGING, zoom.phase)
+            assertTrue(zoom.progress < 1f)
+            zoom.endCoverDrag(Offset(32f, 48f), Offset.Zero, 3f)
+            assertEquals(JellyZoomPhase.CANCELING, zoom.phase)
+            // Stale drag update after release must be ignored
+            zoom.updateCoverDrag(Offset(140f, 220f), 1080f, 2400f)
+            clock.advanceFrames(120)
+            assertEquals(JellyZoomPhase.SETTLED, zoom.phase)
+            assertTrue(zoom.settledHandoffLatched)
+            assertEquals(1f, zoom.progress, 1e-4f)
+            assertEquals(Offset.Zero, zoom.offsetPx)
+            assertNull(zoom.closingOriginRect)
+
+            // 2. Drag-dismiss fling -> mid-CLOSING beginCoverDrag must be rejected; re-opening same album must fully reset
+            zoom.beginCoverDrag()
+            zoom.updateCoverDrag(Offset(-60f, 340f), 1080f, 2400f)
+            zoom.endCoverDrag(Offset(-60f, 340f), Offset(-180f, 2400f), 3f)
+            assertEquals(JellyZoomPhase.CLOSING, zoom.phase)
+            clock.advanceFrames(4)
+            zoom.beginCoverDrag()
+            assertEquals("CLOSING must never re-enter DRAGGING", JellyZoomPhase.CLOSING, zoom.phase)
+
+            // Re-tap same album mid-flight -> must open cleanly to full-screen SETTLED with zero residual offset
+            zoom.open(album, anchor)
+            assertEquals(JellyZoomPhase.OPENING, zoom.phase)
+            assertEquals(Offset.Zero, zoom.offsetPx)
+            assertNull(zoom.closingOriginRect)
+            clock.advanceFrames(120)
+            assertEquals(JellyZoomPhase.SETTLED, zoom.phase)
+            assertTrue(zoom.settledHandoffLatched)
+            assertEquals(1f, zoom.progress, 1e-4f)
+            assertEquals(Offset.Zero, zoom.offsetPx)
+            assertNull(zoom.closingOriginRect)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun `taking over cover drag mid-OPENING tracks live drag updates without freezing and settles cleanly on cancel or dismiss`() {
+        val clock = ManualFrameClock()
+        val (zoom, scope) = createController(clock)
+        try {
+            val album = testAlbum("alb-justice")
+            val anchor = testAnchor("card_justice", top = 920f, left = 540f, size = 460f)
+
+            // 1. Very early OPENING (< 0.35f) must reject accidental drag takeover so open() completes
+            zoom.open(album, anchor)
+            zoom.setHeroArtworkComposed(true)
+            zoom.heroArtworkBoundsInRoot = Rect(175f, 330f, 906f, 1061f)
+            assertEquals(JellyZoomPhase.OPENING, zoom.phase)
+            assertTrue(zoom.progress < AlbumZoomController.MIN_OPENING_DRAG_TAKEOVER_PROGRESS)
+            assertFalse(zoom.beginCoverDrag())
+            assertEquals(JellyZoomPhase.OPENING, zoom.phase)
+
+            // Advance into late OPENING (~0.75..0.95, still before SETTLED)
+            var guard = 0
+            while (zoom.phase == JellyZoomPhase.OPENING && zoom.progress < 0.80f && guard < 120) {
+                clock.advanceFrame(8L)
+                guard++
+            }
+            assertEquals(JellyZoomPhase.OPENING, zoom.phase)
+            assertTrue("Expected late OPENING progress >= 0.80f, was ${zoom.progress}", zoom.progress >= 0.80f)
+
+            // 2. Immediate drag takeover during OPENING -> updateCoverDrag must smoothly track live values
+            // and never freeze when dragSnapJob cancels beginCoverDrag's snap job
+            assertTrue(zoom.beginCoverDrag())
+            assertEquals(JellyZoomPhase.DRAGGING, zoom.phase)
+            zoom.updateCoverDrag(Offset(-24f, 60f), 1080f, 2400f)
+            val p1 = zoom.progress
+            val o1 = zoom.offsetPx
+            assertTrue(p1 < 1f)
+            assertTrue(o1.y > 0f)
+
+            zoom.updateCoverDrag(Offset(-48f, 280f), 1080f, 2400f)
+            val p2 = zoom.progress
+            val o2 = zoom.offsetPx
+            assertTrue("Drag progress must shrink further as finger moves down ($p2 < $p1)", p2 < p1)
+            assertTrue("Drag offsetY must follow finger downward ($o2 > $o1)", o2.y > o1.y)
+
+            // Abnormal gesture cancellation fallback (0, 0) must rebound cleanly to SETTLED(1f, 0f, 0f)
+            zoom.endCoverDrag(Offset.Zero, Offset.Zero, 3f)
+            assertEquals(JellyZoomPhase.CANCELING, zoom.phase)
+            clock.advanceFrames(120)
+            assertEquals(JellyZoomPhase.SETTLED, zoom.phase)
+            assertTrue(zoom.settledHandoffLatched)
+            assertEquals(1f, zoom.progress, 1e-4f)
+            assertEquals(Offset.Zero, zoom.offsetPx)
+
+            // 3. Mid-OPENING drag takeover followed by full dismiss must close cleanly
+            zoom.dismissImmediately()
+            zoom.open(album, anchor)
+            zoom.setHeroArtworkComposed(true)
+            zoom.heroArtworkBoundsInRoot = Rect(175f, 330f, 906f, 1061f)
+            guard = 0
+            while (zoom.phase == JellyZoomPhase.OPENING && zoom.progress < 0.80f && guard < 120) {
+                clock.advanceFrame(8L)
+                guard++
+            }
+            assertEquals(JellyZoomPhase.OPENING, zoom.phase)
+            assertTrue(zoom.beginCoverDrag())
+            zoom.updateCoverDrag(Offset(-40f, 360f), 1080f, 2400f)
+            zoom.endCoverDrag(Offset(-40f, 360f), Offset(-120f, 1800f), 3f)
+            assertEquals(JellyZoomPhase.CLOSING, zoom.phase)
+            clock.advanceFrames(150)
+            assertFalse("Mid-OPENING drag dismiss must complete cleanly", zoom.isActive)
+            assertNull(zoom.hiddenSourceKey)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun `computeAlbumHeroShadowStrength ramps monotonically from 0_18 to 1_0 and clamps invalid inputs`() {
+        assertEquals(0f, computeAlbumHeroShadowStrength(Float.NaN), 1e-6f)
+        assertEquals(0f, computeAlbumHeroShadowStrength(-0.2f), 1e-6f)
+        assertEquals(0f, computeAlbumHeroShadowStrength(0.18f), 1e-6f)
+        assertEquals(0.5f, computeAlbumHeroShadowStrength(0.59f), 1e-4f)
+        assertEquals(1f, computeAlbumHeroShadowStrength(1f), 1e-6f)
+        assertEquals(1f, computeAlbumHeroShadowStrength(1.25f), 1e-6f)
+
+        var prev = computeAlbumHeroShadowStrength(0.18f)
+        for (step in 1..20) {
+            val p = 0.18f + 0.82f * (step / 20f)
+            val cur = computeAlbumHeroShadowStrength(p)
+            assertTrue("Shadow strength must increase monotonically ($cur >= $prev at p=$p)", cur >= prev)
+            prev = cur
+        }
+    }
+
+    @Test
+    fun `refined top chrome, content fade, portrait drag-dismiss shell, and light backdrop fallback behave smoothly`() {
+        // 1. Light-mode cold backdrop fallback must never flash dark/black
+        val coldLight = resolveAlbumBackdropFallback(
+            palette = ArtworkPalette.defaultFor(isDarkTheme = false, isOledMode = false),
+            isDarkTheme = false,
+            lightFallbackColor = Color(0xFFF6F6F8),
+        )
+        assertTrue("Cold fallback in light mode must stay light", coldLight.isLightBackdrop)
+
+        // 2. Top chrome smoothly fades in on OPENING [0.55..0.92] and fades out on DRAGGING [0.96..0.72]
+        assertEquals(0f, computeAlbumTopChromeAlpha(JellyZoomPhase.OPENING, 0.50f, false, false), 1e-4f)
+        assertTrue(computeAlbumTopChromeAlpha(JellyZoomPhase.OPENING, 0.75f, false, false) in 0.4f..0.7f)
+        assertEquals(1f, computeAlbumTopChromeAlpha(JellyZoomPhase.OPENING, 0.95f, false, false), 1e-4f)
+        assertEquals(1f, computeAlbumTopChromeAlpha(JellyZoomPhase.DRAGGING, 0.96f, false, false), 1e-4f)
+        assertTrue(computeAlbumTopChromeAlpha(JellyZoomPhase.DRAGGING, 0.84f, false, false) in 0.4f..0.6f)
+        assertEquals(0f, computeAlbumTopChromeAlpha(JellyZoomPhase.DRAGGING, 0.72f, false, false), 1e-4f)
+
+        // 3. Detail content fades early during DRAGGING/CLOSING [0.94..0.58]
+        assertEquals(1f, computeAlbumDetailContentAlpha(JellyZoomPhase.DRAGGING, 0.95f, false, false, 1f), 1e-4f)
+        assertTrue(computeAlbumDetailContentAlpha(JellyZoomPhase.DRAGGING, 0.76f, false, false, 1f) in 0.4f..0.6f)
+        assertEquals(0f, computeAlbumDetailContentAlpha(JellyZoomPhase.CLOSING, 0.58f, false, false, 1f), 1e-4f)
+
+        // 4. Portrait HeroAlbumCard drag-dismiss closing hugs artwork tightly by p <= 0.30 and
+        // converges seamlessly onto portrait sourceRect aspect ratio with smooth overlay fade-in
+        val portraitSource = Rect(540f, 300f, 540f + 544f, 300f + 640f)
+        val fullRect = Rect(0f, 0f, 1080f, 2400f)
+        val heroRect = Rect(175f, 330f, 906f, 1061f)
+        val originRect = Rect(120f, 420f, 120f + 756f, 420f + 1680f)
+        val baseAt030 = JellyZoomTransitionMath.computeFrame(
+            rawProgress = 0.30f,
+            offsetPx = Offset(10f, 40f),
+            phase = JellyZoomPhase.CLOSING,
+            sourceArtworkRect = portraitSource,
+            fullViewportRect = fullRect,
+            targetHeroArtworkRect = heroRect,
+            sourceCornerDp = 16f,
+            screenCornerRadiusPx = 108f,
+            densityPxPerDp = 3f,
+            closingOriginRect = originRect,
+            closingOriginCornerPx = 96f,
+        )
+        val refinedAt030 = refineZoomFrameForHost(
+            baseFrame = baseAt030,
+            phase = JellyZoomPhase.CLOSING,
+            rawProgress = 0.30f,
+            offsetPx = Offset(10f, 40f),
+            sourceRect = portraitSource,
+            heroRect = heroRect,
+            fullRect = fullRect,
+            closingOriginRect = originRect,
+            closingOriginCornerPx = 96f,
+            sourceCornerDp = 16f,
+            targetHeroCornerDp = 12f,
+            densityPxPerDp = 3f,
+            settledHandoffLatched = false,
+            isHandingOffToNavPush = false,
+        )
+        assertEquals(refinedAt030.artworkRect.width, refinedAt030.containerRect.width, 0.5f)
+        assertEquals(refinedAt030.artworkRect.height, refinedAt030.containerRect.height, 0.5f)
+        assertEquals(0f, refinedAt030.sourceOverlayAlpha, 1e-4f)
+
+        val baseAt000 = JellyZoomTransitionMath.computeFrame(
+            rawProgress = 0f,
+            offsetPx = Offset.Zero,
+            phase = JellyZoomPhase.CLOSING,
+            sourceArtworkRect = portraitSource,
+            fullViewportRect = fullRect,
+            targetHeroArtworkRect = heroRect,
+            sourceCornerDp = 16f,
+            screenCornerRadiusPx = 108f,
+            densityPxPerDp = 3f,
+            closingOriginRect = originRect,
+            closingOriginCornerPx = 96f,
+        )
+        val refinedAt000 = refineZoomFrameForHost(
+            baseFrame = baseAt000,
+            phase = JellyZoomPhase.CLOSING,
+            rawProgress = 0f,
+            offsetPx = Offset.Zero,
+            sourceRect = portraitSource,
+            heroRect = heroRect,
+            fullRect = fullRect,
+            closingOriginRect = originRect,
+            closingOriginCornerPx = 96f,
+            sourceCornerDp = 16f,
+            targetHeroCornerDp = 12f,
+            densityPxPerDp = 3f,
+            settledHandoffLatched = false,
+            isHandingOffToNavPush = false,
+        )
+        assertEquals(portraitSource.width, refinedAt000.artworkRect.width, 0.5f)
+        assertEquals(portraitSource.height, refinedAt000.artworkRect.height, 0.5f)
+        assertEquals(1f, refinedAt000.sourceOverlayAlpha, 1e-4f)
+    }
+
+    @Test
+    fun `hero shadow and shared cover shadow are strictly mutually exclusive across OPENING handoff overlap window`() {
+        val source = Rect(60f, 800f, 480f, 1220f)
+        val full = Rect(0f, 0f, 1080f, 2400f)
+        val hero = Rect(175f, 330f, 906f, 1061f)
+
+        // Probe across late OPENING including the exact overlap window [0.993, 0.997) where both
+        // isHeroArtworkVisible and isSharedArtworkVisible are simultaneously true, plus SETTLED.
+        val probeProgresses = listOf(0.50f, 0.94f, 0.96f, 0.993f, 0.995f, 0.997f, 1.0f)
+        var verifiedOverlapFrame = false
+        for (p in probeProgresses) {
+            val latched = p >= 0.997f
+            val frame = JellyZoomTransitionMath.computeFrame(
+                rawProgress = p,
+                offsetPx = Offset.Zero,
+                phase = if (latched) JellyZoomPhase.SETTLED else JellyZoomPhase.OPENING,
+                sourceArtworkRect = source,
+                fullViewportRect = full,
+                targetHeroArtworkRect = hero,
+                sourceCornerDp = 12f,
+                screenCornerRadiusPx = 108f,
+                densityPxPerDp = 3f,
+                settledHandoffLatched = latched,
+            )
+            val sharedDrawsShadow = frame.isSharedArtworkVisible
+            val hideHeroShadow = shouldHideAlbumHeroShadow(
+                isSessionActive = true,
+                isHandingOffToNavPush = false,
+                isSharedArtworkVisible = frame.isSharedArtworkVisible,
+            )
+            val heroDrawsShadow = frame.isHeroArtworkVisible && !hideHeroShadow
+
+            if (frame.isHeroArtworkVisible && frame.isSharedArtworkVisible) {
+                verifiedOverlapFrame = true
+                assertTrue("Hero shadow must be hidden during overlap window at p=$p", hideHeroShadow)
+                assertTrue("Shared cover owns the sole 1x shadow during overlap at p=$p", sharedDrawsShadow)
+                assertFalse("Hero shadow must NOT double-draw during overlap at p=$p", heroDrawsShadow)
+            }
+            assertTrue(
+                "Exactly one shadow painter must be active at p=$p (shared=$sharedDrawsShadow, hero=$heroDrawsShadow)",
+                sharedDrawsShadow xor heroDrawsShadow,
+            )
+        }
+        assertTrue("Test must exercise at least one overlap frame where both artworks are visible", verifiedOverlapFrame)
     }
 }

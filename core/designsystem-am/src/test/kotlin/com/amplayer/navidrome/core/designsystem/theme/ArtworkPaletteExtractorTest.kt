@@ -169,6 +169,43 @@ class ArtworkPaletteExtractorTest {
     }
 
     @Test
+    fun `album backdrop polarity keeps white ink on SOUR violet and GUTS indigo while flipping Invincible light gray and pure white to dark ink`() {
+        val extractor = ArtworkPaletteExtractor()
+
+        // SOUR medium lavender-violet (tone ~55..60): MUST keep white ink (isLightBackdrop = false)
+        val sourPurple = 0xFF927BB4.toInt()
+        val sourExtracted = extractor.extractAlbumBackdropFromPixels("sour", solidPixels(sourPurple))
+        val sourFallback = AlbumBackdropPalette.fromFallbackColor("sour", Color(sourPurple))
+        assertFalse("SOUR violet cover must keep white ink (isLightBackdrop=false)", sourExtracted.isLightBackdrop)
+        assertFalse("SOUR fallback must match extracted polarity", sourFallback.isLightBackdrop)
+        assertTrue(
+            "White ink on SOUR violet must meet >= 2.85 contrast",
+            HctColorMath.contrastRatio(Color.White, sourExtracted.backgroundColor) >= 2.85,
+        )
+
+        // Invincible light silver-gray (tone ~81): MUST flip to dark ink (isLightBackdrop = true)
+        val invincibleGray = 0xFFC8C8CE.toInt()
+        val invincibleExtracted = extractor.extractAlbumBackdropFromPixels("invincible", solidPixels(invincibleGray))
+        val invincibleFallback = AlbumBackdropPalette.fromFallbackColor("invincible", Color(invincibleGray))
+        assertTrue("Invincible light gray cover must flip to dark ink", invincibleExtracted.isLightBackdrop)
+        assertTrue("Invincible fallback must match extracted polarity", invincibleFallback.isLightBackdrop)
+
+        // Pure white: MUST flip to dark ink (isLightBackdrop = true)
+        val pureWhite = 0xFFFFFFFF.toInt()
+        val whiteExtracted = extractor.extractAlbumBackdropFromPixels("pure-white", solidPixels(pureWhite))
+        val whiteFallback = AlbumBackdropPalette.fromFallbackColor("pure-white", Color(pureWhite))
+        assertTrue("Pure white cover must flip to dark ink", whiteExtracted.isLightBackdrop)
+        assertTrue("Pure white fallback must match extracted polarity", whiteFallback.isLightBackdrop)
+
+        // GUTS deep indigo-blue (tone ~18..22): MUST keep white ink (isLightBackdrop = false)
+        val gutsIndigo = 0xFF262458.toInt()
+        val gutsExtracted = extractor.extractAlbumBackdropFromPixels("guts", solidPixels(gutsIndigo))
+        val gutsFallback = AlbumBackdropPalette.fromFallbackColor("guts", Color(gutsIndigo))
+        assertFalse("GUTS deep indigo cover must keep white ink", gutsExtracted.isLightBackdrop)
+        assertFalse("GUTS fallback must match extracted polarity", gutsFallback.isLightBackdrop)
+    }
+
+    @Test
     fun `theme mode changes Now Playing fluid anchors while Album backdrop remains strictly invariant`() {
         val extractor = ArtworkPaletteExtractor()
         val covers = listOf(

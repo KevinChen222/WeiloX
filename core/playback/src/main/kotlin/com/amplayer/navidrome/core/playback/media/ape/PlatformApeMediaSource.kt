@@ -118,9 +118,11 @@ internal class PlatformApeProgressiveExtractor(
                     firstFrame, pcm.remaining() / bytesPerFrame, format.sampleRate, seekUs, clipEndUs,
                 )
                 val pcmStart = pcm.position()
+                // Batch up to 20 ms, bounded by the raw input buffer size for wide channel layouts.
+                val packetFrames = minOf((format.sampleRate / 50).coerceAtLeast(1), 8192 / bytesPerFrame)
                 var offsetFrames = window.first
                 while (offsetFrames < window.last + 1) {
-                    val frames = minOf(256, window.last + 1 - offsetFrames)
+                    val frames = minOf(packetFrames, window.last + 1 - offsetFrames)
                     val size = frames * bytesPerFrame
                     packet.reset(size)
                     pcm.position(pcmStart + offsetFrames * bytesPerFrame)

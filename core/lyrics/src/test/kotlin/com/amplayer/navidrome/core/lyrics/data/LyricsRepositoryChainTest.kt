@@ -256,7 +256,7 @@ class LyricsRepositoryChainTest {
             prefs.setEnableAmllTtmlDb(true)
             amllServer.enqueue(
                 MockResponse().setBody(
-                    """{"rawLyricFile":"midnight.ttml","metadata":[["musicName","Midnight City"],["artists","M83"]]}""",
+                    """{"rawLyricFile":"midnight.ttml","metadata":[["musicName",["Midnight City"]],["artists",["M83"]]]}""",
                 ),
             )
             amllServer.enqueue(

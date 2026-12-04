@@ -399,6 +399,7 @@ internal fun BottomDockIconButton(
     active: Boolean,
     testTag: String,
     onClick: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val iconTint by animateColorAsState(
         targetValue = if (active) Color.White.copy(alpha = 0.98f) else Color.White.copy(alpha = 0.60f),
@@ -407,7 +408,7 @@ internal fun BottomDockIconButton(
     )
 
     Box(
-        modifier = Modifier
+        modifier = modifier
             .size(44.dp)
             .testTag(testTag)
             .semantics { selected = active }

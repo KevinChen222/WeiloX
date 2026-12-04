@@ -1,7 +1,6 @@
 package com.amplayer.navidrome.core.designsystem.components
 
 import android.os.Build
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
@@ -33,6 +32,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -88,6 +88,8 @@ import com.amplayer.navidrome.core.designsystem.theme.LocalAmMotionConfig
 import com.amplayer.navidrome.core.liquidglass.components.LiquidGlassCircleButton
 import com.amplayer.navidrome.core.liquidglass.components.LiquidGlassStyle
 import com.amplayer.navidrome.core.liquidglass.components.liquidGlassSurface
+import com.amplayer.navidrome.core.liquidglass.components.resolveLiquidGlassElevationShadow
+import com.amplayer.navidrome.core.liquidglass.components.resolveLiquidGlassOuterContactStrokeColor
 import com.amplayer.navidrome.core.liquidglass.optics.LiquidBackdrop
 import com.amplayer.navidrome.core.liquidglass.optics.LiquidSlidingLensFrame
 import com.amplayer.navidrome.core.liquidglass.optics.LiquidSlidingLensStyle
@@ -193,6 +195,9 @@ internal fun AmLiquidGlassPrimaryTabCapsule(
     collapsedTabOverride: AmTabDestination? = null,
     isSearchCollapsedMode: Boolean = false,
     canSampleBackdrop: (() -> Boolean)? = null,
+    expandFractionProvider: (() -> Float)? = null,
+    backdropDarknessProvider: (() -> Float)? = null,
+    useFastRoundRectProvider: (() -> Boolean)? = null,
 ) {
     val colors = AmTheme.colors
     val haptics = rememberAmHaptics()
@@ -220,6 +225,9 @@ internal fun AmLiquidGlassPrimaryTabCapsule(
     val lensProgress = remember { Animatable(initialProgress) }
     val lensAlpha = remember { Animatable(if (selectedPrimaryIndex >= 0) 1f else 0f) }
     val pressProgress = remember { Animatable(0f) }
+    // Engaged exclusively during press-and-drag scrubbing (not pure tap switches) so tap
+    // transitions glide smoothly on the resting capsule mask without a mid-flight refractive flash.
+    val lensEngageProgress = remember { Animatable(0f) }
     val dragVelocityAnim = remember { Animatable(0f) }
     val containerDragOffsetPx = remember { Animatable(0f) }
     val containerDragOffsetYPx = remember { Animatable(0f) }
@@ -285,6 +293,20 @@ internal fun AmLiquidGlassPrimaryTabCapsule(
         hasBackdrop = backdrop != null,
     )
     val effectiveBackdropDarkness = backdropDarkness?.coerceIn(0f, 1f) ?: if (colors.isDark) 1f else 0f
+    val currentExpandFractionProvider by rememberUpdatedState(expandFractionProvider)
+    val currentBackdropDarknessProvider by rememberUpdatedState(backdropDarknessProvider)
+    val readExpandFraction: () -> Float = remember(expandFraction) {
+        { currentExpandFractionProvider?.invoke() ?: expandFraction }
+    }
+    val readBackdropDarkness: () -> Float? = remember(backdropDarkness) {
+        { currentBackdropDarknessProvider?.invoke() ?: backdropDarkness }
+    }
+    val readEffectiveBackdropDarkness: () -> Float = remember(colors.isDark, effectiveBackdropDarkness) {
+        {
+            val raw = currentBackdropDarknessProvider?.invoke() ?: backdropDarkness
+            raw?.coerceIn(0f, 1f) ?: if (colors.isDark) 1f else 0f
+        }
+    }
     // Interpolate directly from the single unified animated backdropDarkness so capsule fill,
     // resting mask/border, and bottom edge gradient scrim transition in 100% visual lockstep.
     val dockTint = resolveDockGlassTint(
@@ -295,7 +317,26 @@ internal fun AmLiquidGlassPrimaryTabCapsule(
         backdropDarkness = backdropDarkness,
     )
     val dockOptics = opticsTuning.dockCapsule
-    val morphAlphas = computeTabCapsuleMorphAlphas(expandFraction)
+    val showLensLayer by remember(readExpandFraction) {
+        derivedStateOf { computeTabCapsuleMorphAlphas(readExpandFraction()).lensVisibilityAlpha > 0.001f }
+    }
+    val showCollapsedIconLayer by remember(readExpandFraction) {
+        derivedStateOf { computeTabCapsuleMorphAlphas(readExpandFraction()).collapsedIconAlpha > 0.001f }
+    }
+    val showExpandedTabsLayer by remember(readExpandFraction) {
+        derivedStateOf { computeTabCapsuleMorphAlphas(readExpandFraction()).expandedTabsAlpha > 0.001f }
+    }
+    val isCollapsedSemanticsActive by remember(readExpandFraction) {
+        derivedStateOf { readExpandFraction() <= 0.55f }
+    }
+    val adaptiveForeground = remember(colors.isDark, colors.labelPrimary, colors.labelSecondary, backdropDarkness) {
+        resolveDockAdaptiveForegroundTokens(
+            isDarkTheme = colors.isDark,
+            defaultPrimary = colors.labelPrimary,
+            defaultSecondary = colors.labelSecondary,
+            backdropDarkness = backdropDarkness,
+        )
+    }
 
     BoxWithConstraints(
         modifier = modifier
@@ -376,8 +417,19 @@ internal fun AmLiquidGlassPrimaryTabCapsule(
                         dragPreviewIndex = previewIdx
                         lastPreviewIndex = previewIdx
                         scope.launch {
-                            lensProgress.snapTo(liveProgress)
-                            lensAlpha.animateTo(1f, currentMotion.softFadeSpring())
+                            launch {
+                                lensProgress.snapTo(liveProgress)
+                                lensAlpha.animateTo(1f, currentMotion.softFadeSpring())
+                            }
+                            launch {
+                                lensEngageProgress.animateTo(
+                                    targetValue = 1f,
+                                    animationSpec = spring(
+                                        dampingRatio = 0.60f,
+                                        stiffness = currentMotion.effectiveStiffness(340f),
+                                    ),
+                                )
+                            }
                         }
                     }
 
@@ -515,6 +567,15 @@ internal fun AmLiquidGlassPrimaryTabCapsule(
                             if (!hasDragged && dxFromDown >= dragSlopPx) {
                                 hasDragged = true
                                 isActivelyDragging = true
+                                scope.launch {
+                                    lensEngageProgress.animateTo(
+                                        targetValue = 1f,
+                                        animationSpec = spring(
+                                            dampingRatio = 0.60f,
+                                            stiffness = currentMotion.effectiveStiffness(340f),
+                                        ),
+                                    )
+                                }
                             }
 
                             if (hasPulledContainer) {
@@ -587,13 +648,13 @@ internal fun AmLiquidGlassPrimaryTabCapsule(
                     )
                     scope.launch {
                         launch {
-                            if (releasedCleanly && !hasDragged && pressProgress.value < 0.55f) {
-                                pressProgress.animateTo(
-                                    targetValue = 0.68f,
-                                    animationSpec = tween(durationMillis = 45),
-                                )
-                            }
                             pressProgress.animateTo(
+                                targetValue = 0f,
+                                animationSpec = pressReleaseSpring,
+                            )
+                        }
+                        launch {
+                            lensEngageProgress.animateTo(
                                 targetValue = 0f,
                                 animationSpec = pressReleaseSpring,
                             )
@@ -740,6 +801,40 @@ internal fun AmLiquidGlassPrimaryTabCapsule(
                     refractionHeight = dockOptics.refractionHeight,
                     refractionAmount = dockOptics.refractionAmount,
                     canSampleBackdrop = canSampleBackdrop,
+                    elevationShadow = {
+                        resolveLiquidGlassElevationShadow(
+                            isDarkSurface = colors.isDark,
+                            backdropDarkness = readBackdropDarkness(),
+                        )
+                    },
+                    outerContactStrokeColor = resolveLiquidGlassOuterContactStrokeColor(
+                        isDarkSurface = colors.isDark,
+                        backdropDarkness = backdropDarkness,
+                    ),
+                    tintColorProvider = if (backdropDarknessProvider != null) {
+                        {
+                            resolveDockGlassTint(
+                                colors = colors,
+                                engine = liveLensEngine,
+                                isMiniPlayer = false,
+                                palette = dynamicPalette,
+                                backdropDarkness = readBackdropDarkness(),
+                            )
+                        }
+                    } else {
+                        null
+                    },
+                    outerContactStrokeColorProvider = if (backdropDarknessProvider != null) {
+                        {
+                            resolveLiquidGlassOuterContactStrokeColor(
+                                isDarkSurface = colors.isDark,
+                                backdropDarkness = readBackdropDarkness(),
+                            )
+                        }
+                    } else {
+                        null
+                    },
+                    useFastRoundRect = useFastRoundRectProvider,
                 )
                 .clip(AmShapes.Pill)
                 .drawWithContent {
@@ -777,16 +872,20 @@ internal fun AmLiquidGlassPrimaryTabCapsule(
                 velocityTabsPerSec: Float,
                 currentProgress: Float,
             ): Float {
+                val engage = lensEngageProgress.value.coerceIn(0f, 1f)
+                if (!isActivelyDragging && engage <= 0.001f) {
+                    return 0f
+                }
                 val targetIndex = if (dragPreviewIndex >= 0) {
                     dragPreviewIndex
                 } else {
                     selectedPrimaryIndex.coerceAtLeast(0)
                 }
                 return computeDockLensOpticalIntensity(
-                    pressProgress = pressProgress.value,
-                    velocityTabsPerSec = velocityTabsPerSec,
+                    pressProgress = engage,
+                    velocityTabsPerSec = if (isActivelyDragging) velocityTabsPerSec else 0f,
                     distanceToTarget = abs(currentProgress - targetIndex.toFloat()),
-                    isPointerActive = isPointerActive,
+                    isPointerActive = isActivelyDragging,
                 )
             }
 
@@ -823,8 +922,8 @@ internal fun AmLiquidGlassPrimaryTabCapsule(
                         val liquid = activeLiquidIntensity(activeVel, currentProgress)
                         val deformation = AmTabLensMath.computeLiquidDeformation(
                             velocityTabsPerSec = activeVel,
-                            pressFraction = max(pressProgress.value.coerceIn(0f, 1.18f), liquid * 0.78f),
-                            maxStretch = 0.18f,
+                            pressFraction = max(lensEngageProgress.value.coerceIn(0f, 1.18f), liquid * 0.78f),
+                            maxStretch = if (isActivelyDragging) 0.18f else 0.09f,
                             pressScale = 1.16f,
                             pressScaleY = 1.34f,
                         )
@@ -845,17 +944,18 @@ internal fun AmLiquidGlassPrimaryTabCapsule(
                         val activeVel = if (isActivelyDragging) dragVelocityAnim.value else lensProgress.velocity
                         val currentProgress = if (isActivelyDragging) activeDragProgress else lensProgress.value
                         val liquidPress = max(
-                            pressProgress.value.coerceIn(0f, 1.18f),
+                            lensEngageProgress.value.coerceIn(0f, 1.18f),
                             activeLiquidIntensity(activeVel, currentProgress) * 0.78f,
                         )
                         val deformation = AmTabLensMath.computeLiquidDeformation(
                             velocityTabsPerSec = activeVel,
                             pressFraction = liquidPress,
-                            maxStretch = 0.18f,
+                            maxStretch = if (isActivelyDragging) 0.18f else 0.09f,
                             pressScale = 1.16f,
                             pressScaleY = 1.34f,
                         )
-                        val currentAlpha = (lensAlpha.value.coerceIn(0f, 1f) * morphAlphas.lensVisibilityAlpha).coerceIn(0f, 1f)
+                        val lensMorphAlpha = computeTabCapsuleMorphAlphas(readExpandFraction()).lensVisibilityAlpha
+                        val currentAlpha = (lensAlpha.value.coerceIn(0f, 1f) * lensMorphAlpha).coerceIn(0f, 1f)
                         val presenceScale = lerp(0.92f, 1f, currentAlpha)
                         translationX = currentProgress * slotWidthPx
                         scaleX = deformation.scaleX * presenceScale
@@ -866,7 +966,7 @@ internal fun AmLiquidGlassPrimaryTabCapsule(
                         val lensTokens = resolveTabLensSurfaceTokens(
                             isDark = colors.isDark,
                             liquidIntensity = frame.liquidIntensity,
-                            backdropDarkness = effectiveBackdropDarkness,
+                            backdropDarkness = readEffectiveBackdropDarkness(),
                         )
                         drawRect(lensTokens.fillColor.copy(alpha = lensTokens.liveFillAlpha))
                         if (lensTokens.brandTintAlpha > 0.001f) {
@@ -877,7 +977,7 @@ internal fun AmLiquidGlassPrimaryTabCapsule(
                         val lensTokens = resolveTabLensSurfaceTokens(
                             isDark = colors.isDark,
                             liquidIntensity = frame.highlightBoost,
-                            backdropDarkness = effectiveBackdropDarkness,
+                            backdropDarkness = readEffectiveBackdropDarkness(),
                         )
                         val corner = CornerRadius(size.height * 0.5f, size.height * 0.5f)
                         drawRoundRect(
@@ -898,7 +998,7 @@ internal fun AmLiquidGlassPrimaryTabCapsule(
                     },
                 )
 
-            if (morphAlphas.lensVisibilityAlpha > 0.001f) {
+            if (showLensLayer) {
                 if (useExternalRestingMask) {
                     val hasOpaqueBackdrop = liveLensEngine == ResolvedGlassEngine.LIQUID_GLASS_BACKDROP
                     // Quiet resting capsule mask underneath the active refractive glass layer:
@@ -921,15 +1021,16 @@ internal fun AmLiquidGlassPrimaryTabCapsule(
                                     activeWeight = activeWeight,
                                     hasOpaqueBackdrop = hasOpaqueBackdrop,
                                 )
-                                val liquidPress = max(pressProgress.value.coerceIn(0f, 1.18f), liquid * 0.78f)
+                                val liquidPress = max(lensEngageProgress.value.coerceIn(0f, 1.18f), liquid * 0.78f)
                                 val deformation = AmTabLensMath.computeLiquidDeformation(
                                     velocityTabsPerSec = activeVel,
                                     pressFraction = liquidPress,
-                                    maxStretch = 0.18f,
+                                    maxStretch = if (isActivelyDragging) 0.18f else 0.09f,
                                     pressScale = 1.16f,
                                     pressScaleY = 1.34f,
                                 )
-                                val currentAlpha = (lensAlpha.value.coerceIn(0f, 1f) * morphAlphas.lensVisibilityAlpha)
+                                val lensMorphAlpha = computeTabCapsuleMorphAlphas(readExpandFraction()).lensVisibilityAlpha
+                                val currentAlpha = (lensAlpha.value.coerceIn(0f, 1f) * lensMorphAlpha)
                                     .coerceIn(0f, 1f)
                                 val presenceScale = lerp(0.92f, 1f, currentAlpha)
                                 translationX = currentProgress * slotWidthPx
@@ -939,11 +1040,16 @@ internal fun AmLiquidGlassPrimaryTabCapsule(
                             }
                             .clip(AmShapes.Pill)
                             .drawBehind {
-                                drawRect(restingTabFill.fillColor.copy(alpha = restingTabFill.liveFillAlpha))
-                                if (restingTabFill.restingBorderColor.alpha > 0.001f) {
+                                val liveRestingFill = resolveTabLensSurfaceTokens(
+                                    isDark = colors.isDark,
+                                    liquidIntensity = 0f,
+                                    backdropDarkness = readEffectiveBackdropDarkness(),
+                                )
+                                drawRect(liveRestingFill.fillColor.copy(alpha = liveRestingFill.liveFillAlpha))
+                                if (liveRestingFill.restingBorderColor.alpha > 0.001f) {
                                     val corner = CornerRadius(size.height * 0.5f, size.height * 0.5f)
                                     drawRoundRect(
-                                        color = restingTabFill.restingBorderColor,
+                                        color = liveRestingFill.restingBorderColor,
                                         cornerRadius = corner,
                                         style = Stroke(width = 0.5.dp.toPx()),
                                     )
@@ -955,14 +1061,19 @@ internal fun AmLiquidGlassPrimaryTabCapsule(
             }
 
             // Collapsed single-icon circle visual (smoothly crossfades out as capsule expands past 55%)
-            if (morphAlphas.collapsedIconAlpha > 0.001f) {
+            if (showCollapsedIconLayer) {
                 val showCollapsedBrandAccent = collapsedSelected || (isSearchCollapsedMode && isPointerActive)
-                val collapsedTint by animateColorAsState(
-                    targetValue = if (showCollapsedBrandAccent) colors.brandPrimary else colors.labelPrimary,
+                val collapsedSelectionWeight by animateFloatAsState(
+                    targetValue = if (showCollapsedBrandAccent) 1f else 0f,
                     animationSpec = tween(durationMillis = 160),
-                    label = "am_collapsed_tab_tint",
+                    label = "am_collapsed_tab_selection_weight",
                 )
-                val collapsedSemanticsModifier = if (expandFraction <= 0.55f) {
+                val collapsedTint = resolveTabItemForegroundColor(
+                    unselectedInk = adaptiveForeground.primaryInk,
+                    selectedInk = colors.brandPrimary,
+                    selectionWeight = collapsedSelectionWeight,
+                )
+                val collapsedSemanticsModifier = if (isCollapsedSemanticsActive) {
                     Modifier
                         .testTag(collapsedTab.testTag)
                         .semantics(mergeDescendants = true) {
@@ -985,7 +1096,9 @@ internal fun AmLiquidGlassPrimaryTabCapsule(
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .graphicsLayer { alpha = morphAlphas.collapsedIconAlpha }
+                        .graphicsLayer {
+                            alpha = computeTabCapsuleMorphAlphas(readExpandFraction()).collapsedIconAlpha
+                        }
                         .drawBehind {
                             val p = pressProgress.value.coerceIn(0f, 1f)
                             if (p > 0.01f) {
@@ -1038,11 +1151,13 @@ internal fun AmLiquidGlassPrimaryTabCapsule(
             }
 
             // Foreground tab icons + labels (fade in cleanly past 55% width expansion)
-            if (morphAlphas.expandedTabsAlpha > 0.001f) {
+            if (showExpandedTabsLayer) {
                 Row(
                     modifier = Modifier
                         .fillMaxSize()
-                        .graphicsLayer { alpha = morphAlphas.expandedTabsAlpha },
+                        .graphicsLayer {
+                            alpha = computeTabCapsuleMorphAlphas(readExpandFraction()).expandedTabsAlpha
+                        },
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     primaryTabs.forEachIndexed { index, destination ->
@@ -1050,6 +1165,7 @@ internal fun AmLiquidGlassPrimaryTabCapsule(
                         AmFloatingTabItem(
                             destination = destination,
                             selected = isVisualSelected,
+                            unselectedTint = adaptiveForeground.primaryInk,
                             lensProximityProvider = {
                                 val currentProgress = if (isActivelyDragging) activeDragProgress else lensProgress.value
                                 val proximity = (1f - abs(currentProgress - index.toFloat())).coerceIn(0f, 1f)
@@ -1084,10 +1200,23 @@ internal fun AmCircularGlassTabButton(
     val colors = AmTheme.colors
     val motion = LocalAmMotionConfig.current
     val icon = destinationIcon(destination)
-    val animatedTint by animateColorAsState(
-        targetValue = if (selected) colors.brandPrimary else colors.labelPrimary,
+    val adaptiveForeground = remember(colors.isDark, colors.labelPrimary, colors.labelSecondary, backdropDarkness) {
+        resolveDockAdaptiveForegroundTokens(
+            isDarkTheme = colors.isDark,
+            defaultPrimary = colors.labelPrimary,
+            defaultSecondary = colors.labelSecondary,
+            backdropDarkness = backdropDarkness,
+        )
+    }
+    val circleSelectionWeight by animateFloatAsState(
+        targetValue = if (selected) 1f else 0f,
         animationSpec = tween(durationMillis = 220),
-        label = "am_circle_tab_tint",
+        label = "am_circle_tab_selection_weight",
+    )
+    val animatedTint = resolveTabItemForegroundColor(
+        unselectedInk = adaptiveForeground.primaryInk,
+        selectedInk = colors.brandPrimary,
+        selectionWeight = circleSelectionWeight,
     )
     val selectionProgress by animateFloatAsState(
         targetValue = if (selected) 1f else 0f,
@@ -1172,16 +1301,22 @@ private fun AmFloatingTabItem(
     selected: Boolean,
     onSemanticClick: () -> Unit,
     modifier: Modifier = Modifier,
+    unselectedTint: Color = AmTheme.colors.labelPrimary,
     lensProximityProvider: () -> Float = { 0f },
 ) {
     val colors = AmTheme.colors
     val icon = destinationIcon(destination)
-    // Match reference video: crisp high-contrast primary white/black for inactive tabs,
-    // brand red for the active tab (never dimmed to muddy 60% gray).
-    val animatedTint by animateColorAsState(
-        targetValue = if (selected) colors.brandPrimary else colors.labelPrimary,
+    // Animate only selection weight (0f <-> 1f) so unselectedTint follows backdropDarkness
+    // frame-for-frame in lockstep with MiniPlayer and Search controls without restarting a tween.
+    val selectionWeight by animateFloatAsState(
+        targetValue = if (selected) 1f else 0f,
         animationSpec = tween(durationMillis = 160),
-        label = "am_floating_tab_tint",
+        label = "am_floating_tab_selection_weight",
+    )
+    val animatedTint = resolveTabItemForegroundColor(
+        unselectedInk = unselectedTint,
+        selectedInk = colors.brandPrimary,
+        selectionWeight = selectionWeight,
     )
 
     Column(
@@ -1267,6 +1402,8 @@ internal fun AmLiquidGlassSearchCapsule(
     placeholderText: String = "艺人、歌曲、专辑或流派",
     canSampleBackdrop: (() -> Boolean)? = null,
     modifier: Modifier = Modifier,
+    backdropDarknessProvider: (() -> Float)? = null,
+    useFastRoundRectProvider: (() -> Boolean)? = null,
 ) {
     val colors = AmTheme.colors
     val haptics = rememberAmHaptics()
@@ -1286,6 +1423,10 @@ internal fun AmLiquidGlassSearchCapsule(
         blurEnabled = blurEnabled,
         hasBackdrop = backdrop != null,
     )
+    val currentSearchDarknessProvider by rememberUpdatedState(backdropDarknessProvider)
+    val readSearchDarkness: () -> Float? = remember(backdropDarkness) {
+        { currentSearchDarknessProvider?.invoke() ?: backdropDarkness }
+    }
     val capsuleTint = resolveDockGlassTint(
         colors = colors,
         engine = resolvedEngine,
@@ -1319,8 +1460,16 @@ internal fun AmLiquidGlassSearchCapsule(
     val iconSizeDp = lerp(collapsedIconSize.value, 18f, safeExpand).dp
     val collapsedIconStartDp = ((barHeightDp.value - collapsedIconSize.value) * 0.5f).coerceAtLeast(8f)
     val iconStartDp = lerp(collapsedIconStartDp, 16f, safeExpand).dp
-    val iconTint = lerpColor(colors.labelPrimary, colors.labelSecondary, safeExpand)
-    val placeholderColor = if (colors.isDark) colors.labelTertiary else Color(0xFF7A7A84)
+    val adaptiveForeground = remember(colors.isDark, colors.labelPrimary, colors.labelSecondary, backdropDarkness) {
+        resolveDockAdaptiveForegroundTokens(
+            isDarkTheme = colors.isDark,
+            defaultPrimary = colors.labelPrimary,
+            defaultSecondary = colors.labelSecondary,
+            backdropDarkness = backdropDarkness,
+        )
+    }
+    val iconTint = lerpColor(adaptiveForeground.primaryInk, adaptiveForeground.secondaryInk, safeExpand)
+    val placeholderColor = adaptiveForeground.placeholderInk
 
     val useLiquidTapGesture = !isSearchMode || !isSearchActive
     val gestureModifier = if (useLiquidTapGesture) {
@@ -1386,6 +1535,40 @@ internal fun AmLiquidGlassSearchCapsule(
                     refractionHeight = dockOptics.refractionHeight,
                     refractionAmount = dockOptics.refractionAmount,
                     canSampleBackdrop = canSampleBackdrop,
+                    elevationShadow = {
+                        resolveLiquidGlassElevationShadow(
+                            isDarkSurface = colors.isDark,
+                            backdropDarkness = readSearchDarkness(),
+                        )
+                    },
+                    outerContactStrokeColor = resolveLiquidGlassOuterContactStrokeColor(
+                        isDarkSurface = colors.isDark,
+                        backdropDarkness = backdropDarkness,
+                    ),
+                    tintColorProvider = if (backdropDarknessProvider != null) {
+                        {
+                            resolveDockGlassTint(
+                                colors = colors,
+                                engine = resolvedEngine,
+                                isMiniPlayer = false,
+                                palette = dynamicPalette,
+                                backdropDarkness = readSearchDarkness(),
+                            )
+                        }
+                    } else {
+                        null
+                    },
+                    outerContactStrokeColorProvider = if (backdropDarknessProvider != null) {
+                        {
+                            resolveLiquidGlassOuterContactStrokeColor(
+                                isDarkSurface = colors.isDark,
+                                backdropDarkness = readSearchDarkness(),
+                            )
+                        }
+                    } else {
+                        null
+                    },
+                    useFastRoundRect = useFastRoundRectProvider,
                 )
                 .clip(AmShapes.Pill)
                 .drawWithContent {
@@ -1446,7 +1629,7 @@ internal fun AmLiquidGlassSearchCapsule(
                             value = searchQuery,
                             onValueChange = onSearchQueryChange,
                             singleLine = true,
-                            textStyle = AmTheme.typography.body.copy(color = colors.labelPrimary),
+                            textStyle = AmTheme.typography.body.copy(color = adaptiveForeground.primaryInk),
                             cursorBrush = SolidColor(colors.brandPrimary),
                             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                             keyboardActions = KeyboardActions(
@@ -1464,7 +1647,7 @@ internal fun AmLiquidGlassSearchCapsule(
                     } else if (searchQuery.isNotEmpty()) {
                         BasicText(
                             text = searchQuery,
-                            style = AmTheme.typography.body.copy(color = colors.labelPrimary),
+                            style = AmTheme.typography.body.copy(color = adaptiveForeground.primaryInk),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
@@ -1534,6 +1717,14 @@ internal fun AmCircularGlassCloseButton(
         backdropDarkness = backdropDarkness,
     )
     val dockOptics = LocalLiquidGlassTuning.current.optics.dockCapsule
+    val adaptiveForeground = remember(colors.isDark, colors.labelPrimary, colors.labelSecondary, backdropDarkness) {
+        resolveDockAdaptiveForegroundTokens(
+            isDarkTheme = colors.isDark,
+            defaultPrimary = colors.labelPrimary,
+            defaultSecondary = colors.labelSecondary,
+            backdropDarkness = backdropDarkness,
+        )
+    }
 
     LiquidGlassCircleButton(
         onClick = onClick,
@@ -1553,7 +1744,7 @@ internal fun AmCircularGlassCloseButton(
         Image(
             painter = rememberVectorPainter(AmIcons.Close),
             contentDescription = null,
-            colorFilter = ColorFilter.tint(colors.labelPrimary),
+            colorFilter = ColorFilter.tint(adaptiveForeground.primaryInk),
             modifier = Modifier.size(iconSize),
         )
     }

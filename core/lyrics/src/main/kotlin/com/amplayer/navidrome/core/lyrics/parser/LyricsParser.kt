@@ -3,6 +3,7 @@ package com.amplayer.navidrome.core.lyrics.parser
 import com.amplayer.navidrome.core.model.LyricsSource
 import com.amplayer.navidrome.core.model.LyricsTrack
 import com.amplayer.navidrome.core.model.ServerId
+import java.util.Locale
 
 /**
  * Recognized lyric payload format handled by a [LyricsParser] strategy.
@@ -27,6 +28,7 @@ data class LyricsParseContext(
     val displayArtist: String? = null,
     val baseOffsetMs: Long = 0L,
     val injectInterludes: Boolean = true,
+    val preferredTranslationLanguage: String = Locale.getDefault().toLanguageTag().ifBlank { "zh-Hans" },
 )
 
 /**

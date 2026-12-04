@@ -24,6 +24,9 @@ data class PlaybackAudioTelemetry(
     val xRunCount: Int? = null,
     val bluetoothCodecLabel: String? = null,
     val dsdDeliveryMode: DsdDeliveryMode = DsdDeliveryMode.NONE,
+    /** Hardware values reported by the active AAudio endpoint, when available. */
+    val hardwareSampleRateHz: Int? = null,
+    val hardwarePcmEncoding: PlaybackPcmEncoding? = null,
 )
 
 enum class PlaybackAudioSourceKind { LOCAL_FILE, OFFLINE_DOWNLOAD, STREAM_OR_CACHE }

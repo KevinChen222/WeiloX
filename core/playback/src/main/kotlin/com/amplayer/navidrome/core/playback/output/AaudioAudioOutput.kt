@@ -23,6 +23,7 @@ internal class AaudioAudioOutput(
     private val onReleased: () -> Unit,
     private val onRerouteRequested: () -> Unit,
     private val onStartFailed: () -> Unit = {},
+    private val nanoTime: () -> Long = System::nanoTime,
 ) : AudioOutput {
 
     private val listeners = CopyOnWriteArraySet<AudioOutput.Listener>()
@@ -45,10 +46,10 @@ internal class AaudioAudioOutput(
     @Volatile
     private var playbackParameters = PlaybackParameters.DEFAULT
 
+    private var lastTelemetrySampleNanos = nanoTime()
+
     @Volatile
     private var lastInfo: AaudioStreamInfo? = backend.getStreamInfo(streamHandle)?.also(onInfoUpdated)
-
-    private var writeCountSinceTelemetry = 0
 
     val currentStreamInfo: AaudioStreamInfo?
         get() = lastInfo
@@ -81,8 +82,11 @@ internal class AaudioAudioOutput(
         }
         val remaining = buffer.remaining()
         if (remaining == 0) return true
-        val alignedBytes = remaining - (remaining % frameBytes)
-        if (alignedBytes <= 0) return true
+        // AudioOutput requires complete PCM frames. Leaving a residue makes Media3 retry the
+        // same bytes indefinitely, while consuming it would count a frame we never queued.
+        if (remaining % frameBytes != 0) {
+            throw AudioOutput.WriteException(AudioTrack.ERROR_BAD_VALUE, false)
+        }
 
         val written = when {
             buffer.isDirect -> backend.write(
@@ -90,17 +94,17 @@ internal class AaudioAudioOutput(
                 directBuffer = buffer,
                 byteArray = null,
                 offsetBytes = buffer.position(),
-                sizeBytes = alignedBytes,
+                sizeBytes = remaining,
             )
             buffer.hasArray() -> backend.write(
                 handle = streamHandle,
                 directBuffer = null,
                 byteArray = buffer.array(),
                 offsetBytes = buffer.arrayOffset() + buffer.position(),
-                sizeBytes = alignedBytes,
+                sizeBytes = remaining,
             )
             else -> {
-                val chunk = min(alignedBytes, scratchArray.size - (scratchArray.size % frameBytes))
+                val chunk = min(remaining, scratchArray.size - (scratchArray.size % frameBytes))
                 if (chunk <= 0) {
                     0
                 } else {
@@ -125,20 +129,17 @@ internal class AaudioAudioOutput(
             refreshTelemetry()
             throw AudioOutput.WriteException(AudioTrack.ERROR_DEAD_OBJECT, true)
         }
-        if (written < 0) {
+        if (written < 0 || written > remaining || written % frameBytes != 0) {
             throw AudioOutput.WriteException(AudioTrack.ERROR_INVALID_OPERATION, false)
         }
         if (written > 0) {
             hasWrittenAudio = true
             buffer.position(buffer.position() + written)
-        }
-
-        if (++writeCountSinceTelemetry >= TELEMETRY_WRITE_STRIDE) {
-            writeCountSinceTelemetry = 0
-            val prevXRuns = lastInfo?.xRunCount ?: 0
-            val info = refreshTelemetry()
-            if (info != null && info.xRunCount > prevXRuns) {
-                listeners.forEach { it.onUnderrun() }
+            // Use the existing playback work to sample. Backpressure retries and idle time do
+            // not trigger a stats JNI call or schedule any extra work.
+            val now = nanoTime()
+            if (now - lastTelemetrySampleNanos >= TELEMETRY_INTERVAL_NANOS) {
+                refreshTelemetry(now)
             }
         }
 
@@ -156,6 +157,7 @@ internal class AaudioAudioOutput(
 
     override fun stop() {
         if (released) return
+        // The native stream keeps consuming PCM until getPositionUs observes playout of the tail.
         backend.stop(streamHandle)
         refreshTelemetry()
     }
@@ -264,15 +266,20 @@ internal class AaudioAudioOutput(
         }
     }
 
-    private fun refreshTelemetry(): AaudioStreamInfo? {
-        if (released) return lastInfo
-        val updated = backend.getStreamInfo(streamHandle) ?: return lastInfo
+    private fun refreshTelemetry(now: Long = nanoTime()) {
+        if (released) return
+        lastTelemetrySampleNanos = now
+        val updated = backend.getStreamInfo(streamHandle) ?: return
+        val previous = lastInfo
+        if (updated == previous) return
         lastInfo = updated
         onInfoUpdated(updated)
-        return updated
+        if (updated.xRunCount > (previous?.xRunCount ?: 0)) {
+            listeners.forEach { it.onUnderrun() }
+        }
     }
 
     private companion object {
-        const val TELEMETRY_WRITE_STRIDE = 24
+        const val TELEMETRY_INTERVAL_NANOS = 1_000_000_000L
     }
 }

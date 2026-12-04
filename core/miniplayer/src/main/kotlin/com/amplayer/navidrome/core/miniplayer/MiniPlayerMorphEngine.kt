@@ -263,11 +263,12 @@ object MiniPlayerMorphEngine {
                 rawCorner.coerceIn(0f, maxLegalCorner)
             }
 
-            // Cover glides horizontally-first (`c1 = 0.72`) while lifting gently (`c1 = 0.14`),
-            // and ALL 3 channels (`X`, `Y`, `Size`) share `c2 = 1.0f` zero-slope landing so at
-            // `p = 0.990f` handoff, the cover sits within < 1px of HeroArtwork (ZERO rightward jerk!).
+            // Cover glides horizontally-first (`c1 = 0.72`) while lifting smoothly ahead of the
+            // revealing Now Playing title/star row (`c1 = 0.56`), and ALL 3 channels (`X`, `Y`,
+            // `Size`) share `c2 = 1.0f` zero-slope landing so at `p = 0.990f` handoff, the cover
+            // sits within < 1px of HeroArtwork (ZERO rightward jerk and ZERO title overlap!).
             val coverXT = AmJellyPhysics.cubicBezier1D(p, 0.72f, 1.0f)
-            val coverYT = AmJellyPhysics.cubicBezier1D(p, 0.14f, 1.0f)
+            val coverYT = AmJellyPhysics.cubicBezier1D(p, 0.56f, 1.0f)
             sizeT = AmJellyPhysics.cubicBezier1D(p, 0.22f, 1.0f)
 
             val cx = lerp(miniArtworkRect.center.x, effTargetRect.center.x, coverXT)
@@ -276,7 +277,9 @@ object MiniPlayerMorphEngine {
             val h = lerp(miniArtworkRect.height, effTargetRect.height, sizeT)
             rawArtworkRect = Rect(cx - w * 0.5f, cy - h * 0.5f, cx + w * 0.5f, cy + h * 0.5f)
 
-            miniChromeAlpha = (1f - AmJellyPhysics.smoothstep((p / 0.24f).coerceIn(0f, 1f))).coerceIn(0f, 1f)
+            // Fade resting MiniPlayer chrome swiftly over [0.00, 0.12] so the expanding thumbnail
+            // never cuts across the title text.
+            miniChromeAlpha = (1f - AmJellyPhysics.smoothstep((p / 0.12f).coerceIn(0f, 1f))).coerceIn(0f, 1f)
             fullBackgroundAlpha = computeFullBackgroundAlpha(
                 progress = p,
                 expandedHandoffLatched = expandedHandoffLatched,
@@ -336,9 +339,10 @@ object MiniPlayerMorphEngine {
             containerCornerPx = rawCorner.coerceIn(0f, maxLegalCorner)
 
             // Cover glides directly & cleanly into resting MiniPlayer thumbnail slot (zero sideways
-            // J-hook detour), matching containerRect's downward momentum and cushion center identically.
+            // J-hook detour), staying above the fading title row early (`c1 = 0.10`) before
+            // matching containerRect's downward momentum (`c2 = 0.84`) into the landing cushion.
             val coverXCollapseT = AmJellyPhysics.smootherstep(u)
-            val coverYCollapseT = AmJellyPhysics.cubicBezier1D(u, 0.38f, 0.84f)
+            val coverYCollapseT = AmJellyPhysics.cubicBezier1D(u, 0.10f, 0.84f)
             sizeT = AmJellyPhysics.smootherstep(p)
 
             val coverDipYPx = smoothLowerBreach * 80f * dp
@@ -634,8 +638,9 @@ object MiniPlayerMorphEngine {
             // Mid-expand progressive reveal: p in [0.42f, 0.88f] -> 0f..1f
             AmJellyPhysics.smootherstep(((p - 0.42f) / 0.46f).coerceIn(0f, 1f))
         } else {
-            // First-half clean exit on collapse: p in [0.94f, 0.52f] -> 1f..0f
-            AmJellyPhysics.smootherstep(((p - 0.52f) / 0.42f).coerceIn(0f, 1f))
+            // Swift early exit on collapse (p in [0.96f, 0.72f] -> 1f..0f) so the descending cover
+            // never brushes across the Now Playing title row.
+            AmJellyPhysics.smootherstep(((p - 0.72f) / 0.24f).coerceIn(0f, 1f))
         }
     }
 

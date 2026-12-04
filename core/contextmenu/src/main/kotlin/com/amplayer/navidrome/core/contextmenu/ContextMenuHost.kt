@@ -5,7 +5,6 @@ import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -25,7 +24,6 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -33,24 +31,14 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.composed
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.boundsInRoot
-import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.layout.positionInRoot
-import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.disabled
-import androidx.compose.ui.semantics.onClick
-import androidx.compose.ui.semantics.onLongClick
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -70,8 +58,9 @@ import com.amplayer.navidrome.core.liquidmenu.LiquidMenuAnchor
 import com.amplayer.navidrome.core.liquidmenu.LiquidMenuDragSession
 import com.amplayer.navidrome.core.liquidmenu.LiquidMenuOverlayHost
 import com.amplayer.navidrome.core.liquidmenu.LocalLiquidMenuDragSession
+import com.amplayer.navidrome.core.liquidmenu.liquidMenuLongPressTriggerWithRootHeight
 import com.amplayer.navidrome.core.liquidmenu.liquidMenuTarget
-import com.amplayer.navidrome.core.liquidmenu.liquidMenuTrigger
+import com.amplayer.navidrome.core.liquidmenu.liquidMenuTriggerWithRootHeight
 import com.amplayer.navidrome.core.liquidmenu.rememberLiquidMenuDragSession
 import kotlinx.collections.immutable.ImmutableList
 
@@ -640,7 +629,8 @@ internal fun resolveActionIconTint(
 
 /**
  * Convenience modifier adding iOS-style long-press gesture that automatically captures the item's
- * vertical screen fraction so [AmContextMenuHost] flips intelligently near the bottom edge.
+ * vertical screen fraction so [AmContextMenuHost] flips intelligently near the bottom edge and
+ * hands off continuous hold-drag selection into [LocalLiquidMenuDragSession].
  */
 fun Modifier.amContextMenuTrigger(
     onTap: (() -> Unit)? = null,
@@ -648,51 +638,34 @@ fun Modifier.amContextMenuTrigger(
     enabled: Boolean = true,
     onTapLabel: String? = null,
     onOpenMenuLabel: String? = null,
-): Modifier = composed {
-    val view = LocalView.current
-    var centerYFraction by remember { mutableFloatStateOf(0.45f) }
-    val currentEnabled by rememberUpdatedState(enabled)
-    val currentOnTap by rememberUpdatedState(onTap)
-    val currentOnOpenMenu by rememberUpdatedState(onOpenMenu)
-
-    this
-        .onGloballyPositioned { coords ->
-            val rootHeight = view.height.coerceAtLeast(1).toFloat()
-            val centerY = coords.positionInRoot().y + coords.size.height * 0.5f
-            centerYFraction = (centerY / rootHeight).coerceIn(0.05f, 0.95f)
+): Modifier = this.liquidMenuLongPressTriggerWithRootHeight(
+    onTap = onTap,
+    enabled = enabled,
+    isInScrollableContainer = true,
+    onTapLabel = onTapLabel,
+    onOpenMenuLabel = onOpenMenuLabel,
+    onOpenMenu = { boundsInRoot, rootHeightPx ->
+        val rootHeight = rootHeightPx.coerceAtLeast(1).toFloat()
+        val centerYFraction = if (boundsInRoot.isEmpty || !boundsInRoot.center.y.isFinite()) {
+            0.45f
+        } else {
+            (boundsInRoot.center.y / rootHeight).coerceIn(0.05f, 0.95f)
         }
-        .semantics {
-            if (currentEnabled) {
-                if (currentOnTap != null) {
-                    onClick(label = onTapLabel) {
-                        currentOnTap?.invoke()
-                        true
-                    }
-                }
-                onLongClick(label = onOpenMenuLabel) {
-                    currentOnOpenMenu(centerYFraction)
-                    true
-                }
-            } else {
-                disabled()
-            }
-        }
-        .pointerInput(enabled, onTap, onOpenMenu) {
-            if (!enabled) return@pointerInput
-            detectTapGestures(
-                onTap = onTap?.let { tap -> { tap() } },
-                onLongPress = { onOpenMenu(centerYFraction) },
-            )
-        }
-}
+        onOpenMenu(centerYFraction)
+    },
+)
 
 /**
  * Anchored Liquid Menu trigger modifier capturing both vertical screen fraction and root-space
  * bounding [Rect] so [AmContextMenuHost] expands directly from the trigger button.
  *
  * When [onTap] is `null` (dedicated `...` menu buttons), delegates directly to
- * [Modifier.liquidMenuTrigger] for press-hold radial glass bloom, lift scaling, vertical drag
- * auto-open, single-tap open, and zero-lift continuous drag selection.
+ * [Modifier.liquidMenuTriggerWithRootHeight] for press-hold radial glass bloom, lift scaling,
+ * vertical drag auto-open, single-tap open, and zero-lift continuous drag selection.
+ *
+ * When [onTap] is non-null (song rows, album/playlist cards), delegates directly to
+ * [Modifier.liquidMenuLongPressTriggerWithRootHeight] so quick tap executes [onTap] while holding
+ * still opens the menu and supports both lift-in-place and continuous hold-drag selection.
  */
 fun Modifier.amContextMenuAnchorTrigger(
     onTap: (() -> Unit)? = null,
@@ -704,56 +677,36 @@ fun Modifier.amContextMenuAnchorTrigger(
     onTapLabel: String? = null,
     onOpenMenuLabel: String? = null,
     onOpenMenu: (anchorYFraction: Float, anchorBoundsInRoot: Rect) -> Unit,
-): Modifier = composed {
-    val view = LocalView.current
-    if (onTap == null) {
-        this.liquidMenuTrigger(
-            enabled = enabled,
-            isInScrollableContainer = isInScrollableContainer,
-            bloomShape = bloomShape,
-            bloomLiftScale = bloomLiftScale,
-            anchorId = anchorId,
-            accessibilityActionLabel = onOpenMenuLabel,
-            onOpen = { boundsInRoot ->
-                val rootHeight = view.height.coerceAtLeast(1).toFloat()
-                val centerYFraction = (boundsInRoot.center.y / rootHeight).coerceIn(0.05f, 0.95f)
-                onOpenMenu(centerYFraction, boundsInRoot)
-            },
-        )
-    } else {
-        var centerYFraction by remember { mutableFloatStateOf(0.45f) }
-        var boundsInRoot by remember { mutableStateOf(Rect.Zero) }
-        val currentEnabled by rememberUpdatedState(enabled)
-        val currentOnTap by rememberUpdatedState(onTap)
-        val currentOnOpenMenu by rememberUpdatedState(onOpenMenu)
-
-        this
-            .onGloballyPositioned { coords ->
-                val rootHeight = view.height.coerceAtLeast(1).toFloat()
-                val rect = coords.boundsInRoot()
-                boundsInRoot = rect
-                centerYFraction = (rect.center.y / rootHeight).coerceIn(0.05f, 0.95f)
+): Modifier = if (onTap == null) {
+    this.liquidMenuTriggerWithRootHeight(
+        enabled = enabled,
+        isInScrollableContainer = isInScrollableContainer,
+        bloomShape = bloomShape,
+        bloomLiftScale = bloomLiftScale,
+        anchorId = anchorId,
+        accessibilityActionLabel = onOpenMenuLabel,
+        onOpen = { boundsInRoot, rootHeightPx ->
+            val rootHeight = rootHeightPx.coerceAtLeast(1).toFloat()
+            val centerYFraction = (boundsInRoot.center.y / rootHeight).coerceIn(0.05f, 0.95f)
+            onOpenMenu(centerYFraction, boundsInRoot)
+        },
+    )
+} else {
+    this.liquidMenuLongPressTriggerWithRootHeight(
+        onTap = onTap,
+        enabled = enabled,
+        isInScrollableContainer = true,
+        anchorId = anchorId,
+        onTapLabel = onTapLabel,
+        onOpenMenuLabel = onOpenMenuLabel,
+        onOpenMenu = { boundsInRoot, rootHeightPx ->
+            val rootHeight = rootHeightPx.coerceAtLeast(1).toFloat()
+            val centerYFraction = if (boundsInRoot.isEmpty || !boundsInRoot.center.y.isFinite()) {
+                0.45f
+            } else {
+                (boundsInRoot.center.y / rootHeight).coerceIn(0.05f, 0.95f)
             }
-            .semantics {
-                if (currentEnabled) {
-                    onClick(label = onTapLabel) {
-                        currentOnTap()
-                        true
-                    }
-                    onLongClick(label = onOpenMenuLabel) {
-                        currentOnOpenMenu(centerYFraction, boundsInRoot)
-                        true
-                    }
-                } else {
-                    disabled()
-                }
-            }
-            .pointerInput(enabled, onTap, onOpenMenu) {
-                if (!enabled) return@pointerInput
-                detectTapGestures(
-                    onTap = { onTap() },
-                    onLongPress = { onOpenMenu(centerYFraction, boundsInRoot) },
-                )
-            }
-    }
+            onOpenMenu(centerYFraction, boundsInRoot)
+        },
+    )
 }

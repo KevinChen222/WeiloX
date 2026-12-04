@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -36,6 +37,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -59,7 +61,9 @@ import com.amplayer.navidrome.core.designsystem.theme.AmMotion
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.liquidglass.optics.LiquidBackdrop
 import com.amplayer.navidrome.core.liquidglass.optics.LiquidBackdropEffects
+import com.amplayer.navidrome.core.liquidglass.optics.LocalLiquidBackdrop
 import com.amplayer.navidrome.core.liquidglass.optics.liquidBackdropSurface
+import com.amplayer.navidrome.core.liquidglass.optics.resolveAdaptiveProgressiveTopScrimColor
 import com.amplayer.navidrome.core.liquidglass.tokens.LocalLiquidGlassTier
 import com.amplayer.navidrome.core.liquidglass.tuning.LocalLiquidGlassTuning
 import kotlin.math.abs
@@ -226,6 +230,16 @@ fun rememberLargeTitleCollapseState(
 }
 
 /**
+ * Single source of truth for top chrome vertical geometry shared between top-level tab headers
+ * ([AmLargeTitleHeader]) and detail corner top bars so navigating across pages never jumps.
+ */
+@Immutable
+object AmTopChromeMetrics {
+    val TopOffset: Dp = 6.dp
+    val ControlRowHeight: Dp = 44.dp
+}
+
+/**
  * First-item `LazyColumn` header rendering Apple Music's `34sp Bold` Large Title with
  * bottom-left anchored (`TransformOrigin(0f, 1f)`) rubber-band overscroll magnification and
  * zero-recomposition scroll fade out.
@@ -248,19 +262,19 @@ fun AmLargeTitleHeader(
             .fillMaxWidth()
             .then(
                 if (includeTopBarSpacer) {
-                    Modifier
-                        .statusBarsPadding()
-                        .padding(top = spacing.pinnedTopBarHeight)
+                    Modifier.statusBarsPadding()
                 } else {
                     Modifier
                 },
             )
             .padding(horizontal = spacing.screenHorizontal)
-            .padding(top = 6.dp, bottom = 10.dp),
+            .padding(top = AmTopChromeMetrics.TopOffset, bottom = 10.dp),
     ) {
         Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.Bottom,
+            modifier = Modifier
+                .fillMaxWidth()
+                .defaultMinSize(minHeight = AmTopChromeMetrics.ControlRowHeight),
+            verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             Column(
@@ -364,15 +378,70 @@ internal fun resolvePinnedTopBarGlassPalette(colors: AmColors): PinnedTopBarGlas
 }
 
 /**
+ * Soft edge-free vertical protective gradient scrim for top-level browse tabs and floating headers.
+ *
+ * Uses a cached 4-stop vertical gradient (`y = 0` protective mist -> `y = height` exact `0f`)
+ * with zero offscreen `DstIn` blur pass and zero `ImageReader` readback so 120Hz scrolling stays
+ * locked within the 8.33ms frame budget. Visibility is gated strictly via [alphaProvider] in the
+ * layer/draw phase.
+ */
+@Composable
+fun AmTopProgressiveScrim(
+    modifier: Modifier = Modifier,
+    baseColor: Color = AmTheme.colors.bgCanvas,
+    alphaProvider: () -> Float = { 1f },
+    backdrop: LiquidBackdrop? = LocalLiquidBackdrop.current,
+    enableProgressiveBlur: Boolean = LocalAmBrowseBackdropAllowed.current(),
+    topBackdropDarkness: Float? = null,
+) {
+    @Suppress("UNUSED_VARIABLE")
+    val keepCompatBackdropParam = backdrop
+    @Suppress("UNUSED_VARIABLE")
+    val keepCompatBlurParam = enableProgressiveBlur
+    val effectiveScrimColor = remember(baseColor, topBackdropDarkness) {
+        resolveAdaptiveProgressiveTopScrimColor(
+            baseScrimColor = baseColor,
+            topBackdropDarkness = topBackdropDarkness,
+        )
+    }
+
+    Box(
+        modifier = modifier
+            .graphicsLayer {
+                val raw = alphaProvider()
+                alpha = if (raw.isFinite()) raw.coerceIn(0f, 1f) else 0f
+            }
+            .drawWithCache {
+                val gradientBrush = if (effectiveScrimColor.alpha > 0.001f) {
+                    Brush.verticalGradient(
+                        0.00f to effectiveScrimColor.copy(alpha = 0.94f),
+                        0.42f to effectiveScrimColor.copy(alpha = 0.72f),
+                        0.78f to effectiveScrimColor.copy(alpha = 0.30f),
+                        1.00f to Color.Transparent,
+                    )
+                } else {
+                    null
+                }
+                onDrawBehind {
+                    val raw = alphaProvider()
+                    val a = if (raw.isFinite()) raw.coerceIn(0f, 1f) else 0f
+                    if (gradientBrush != null && a > 0.001f && size.width > 0f && size.height > 0f) {
+                        drawRect(brush = gradientBrush)
+                    }
+                }
+            },
+    )
+}
+
+/**
  * Fixed pinned top navigation bar (`statusBarsPadding` + `44.dp`) whose centered `17sp SemiBold`
  * inline title, live `4.dp` refraction-free frosted glass backdrop, and bottom `0.5dp` hairline
  * divider spring-fade in cleanly once [visible] becomes true (`APPLE_MUSIC_UI_SPEC.md` §1.3).
  *
- * When [backdrop] is attached and live hardware glass is active (API 33+), samples the sibling
- * scrolling list with `LocalLiquidGlassTuning.current.optics.pinnedTopBar` (`4.dp` blur, `0.dp`
- * refraction, vibrancy enabled). When [backdrop] is `null`, sampling is paused via
- * [canSampleBackdrop], or on API 29–32 static fallback, renders a high-opacity static gradient
- * (`0.94 -> 0.88`) so the inline title never collides with unblurred scrolling text.
+ * When [useProgressiveScrim] is `true`, replaces the rectangular frosted bar and bottom hairline
+ * with [AmTopProgressiveScrim] (`bgCanvas@0.94 -> 0.72 -> 0.30 -> Transparent`, zero blur cost).
+ * Set [showCollapsedTitle] to `false` on primary tab screens where the bottom dock already
+ * highlights the active tab, preventing the inline title from colliding with trailing capsules.
  */
 @Composable
 fun AmPinnedGlassTopBar(
@@ -385,6 +454,8 @@ fun AmPinnedGlassTopBar(
     backdrop: LiquidBackdrop? = null,
     canSampleBackdrop: (() -> Boolean)? = null,
     onGlassVisibleChanged: ((Boolean) -> Unit)? = null,
+    useProgressiveScrim: Boolean = false,
+    showCollapsedTitle: Boolean = true,
     actions: (@Composable RowScope.() -> Unit)? = null,
 ) {
     val colors = AmTheme.colors
@@ -402,8 +473,8 @@ fun AmPinnedGlassTopBar(
     val currentOnGlassVisibleChanged by rememberUpdatedState(onGlassVisibleChanged)
     val currentCanSampleBackdrop by rememberUpdatedState(canSampleBackdrop)
 
-    LaunchedEffect(isGlassVisible) {
-        currentOnGlassVisibleChanged?.invoke(isGlassVisible)
+    LaunchedEffect(isGlassVisible, useProgressiveScrim) {
+        currentOnGlassVisibleChanged?.invoke(isGlassVisible && !useProgressiveScrim)
     }
     DisposableEffect(Unit) {
         onDispose { currentOnGlassVisibleChanged?.invoke(false) }
@@ -412,8 +483,19 @@ fun AmPinnedGlassTopBar(
     Box(
         modifier = modifier.fillMaxWidth(),
     ) {
-        // Live 4dp refraction-free glass backdrop + 0.5dp bottom hairline mounted only while visible
-        if (isGlassVisible) {
+        // Background layer:
+        // - useProgressiveScrim: permanently mounted zero-blur cached gradient scrim gated strictly
+        //   via alphaProvider in layer/draw phase (never unmounted/recreated at 38dp crossings).
+        // - non-progressive: live 4dp refraction-free frosted glass bar.
+        if (useProgressiveScrim) {
+            AmTopProgressiveScrim(
+                modifier = Modifier.matchParentSize(),
+                baseColor = colors.bgCanvas,
+                alphaProvider = { barAlphaState.value },
+                backdrop = backdrop,
+                enableProgressiveBlur = blurEnabled,
+            )
+        } else if (isGlassVisible) {
             val palette = remember(colors) { resolvePinnedTopBarGlassPalette(colors) }
             val liveTopBarBrush = remember(palette.liveTopColor, palette.liveBottomColor) {
                 Brush.verticalGradient(
@@ -504,19 +586,21 @@ fun AmPinnedGlassTopBar(
                 }
             }
 
-            BasicText(
-                text = title,
-                style = AmTheme.typography.navInlineTitle.copy(
-                    color = colors.labelPrimary,
-                    textAlign = TextAlign.Center,
-                ),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier
-                    .align(Alignment.Center)
-                    .fillMaxWidth(0.56f)
-                    .graphicsLayer { alpha = barAlphaState.value },
-            )
+            if (showCollapsedTitle) {
+                BasicText(
+                    text = title,
+                    style = AmTheme.typography.navInlineTitle.copy(
+                        color = colors.labelPrimary,
+                        textAlign = TextAlign.Center,
+                    ),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .fillMaxWidth(0.56f)
+                        .graphicsLayer { alpha = barAlphaState.value },
+                )
+            }
 
             if (actions != null) {
                 Row(

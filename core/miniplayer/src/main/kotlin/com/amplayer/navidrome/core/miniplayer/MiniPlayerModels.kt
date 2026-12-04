@@ -3,6 +3,7 @@ package com.amplayer.navidrome.core.miniplayer
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.ProvidableCompositionLocal
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.PlatformTextStyle
@@ -319,22 +320,55 @@ data class MiniPlayerExpandMelt(
 )
 
 /**
+ * Callbacks bridging a stationary long-press on [MiniPlayerBar] into a zero-lift drag-to-select
+ * floating context menu hosted by the caller (`:app`), keeping `:core:miniplayer` decoupled from
+ * `:core:liquidmenu` and `:core:contextmenu`.
+ */
+@Immutable
+data class MiniPlayerLongPressMenuCallbacks(
+    val onLongPressStart: (anchorBoundsInRoot: Rect, pointerInRoot: Offset) -> Unit,
+    val onDragMove: (pointerInRoot: Offset) -> Unit,
+    val onDragEnd: (pointerInRoot: Offset) -> Unit,
+    val onDragCancel: () -> Unit,
+)
+
+/**
  * Resolved gesture axis for [MiniPlayerBar]'s container-level drag/swipe arbiter.
  */
 internal enum class MiniPlayerDragAxis {
     UNDECIDED,
     HORIZONTAL_TRACK_SWIPE,
     VERTICAL_SHEET_DRAG,
+    LONG_PRESS_MENU,
     CONSUMED_BY_CHILD,
 }
 
 /**
  * Pure Kotlin gesture arbitration helpers ensuring [MiniPlayerBar] and child `LiquidButtonGesture`
  * buttons share identical `viewConfiguration.touchSlop` semantics and never simultaneously fire
- * glass-drag + track-skip/expand, while swallowing stray taps in the `5dp` button gap.
+ * glass-drag + track-skip/expand, while swallowing stray taps in the `5dp` button gap and gating
+ * stationary `320ms` long-press menu activation cleanly against drags.
  */
 internal object MiniPlayerGestureArbitration {
     const val HORIZONTAL_AXIS_SLOPE_RATIO: Float = 1.15f
+    const val HOLD_LONG_PRESS_DELAY_MS: Long = 320L
+
+    fun shouldTriggerHoldLongPress(
+        currentAxis: MiniPlayerDragAxis,
+        hasLongPressCallbacks: Boolean,
+        isConsumed: Boolean,
+        inActionControlsArea: Boolean,
+        maxDistFromDownPx: Float,
+        touchSlopPx: Float,
+        elapsedMs: Long,
+    ): Boolean {
+        if (!hasLongPressCallbacks) return false
+        if (currentAxis != MiniPlayerDragAxis.UNDECIDED) return false
+        if (isConsumed || inActionControlsArea) return false
+        val safeSlop = touchSlopPx.coerceAtLeast(1f)
+        if (!maxDistFromDownPx.isFinite() || maxDistFromDownPx >= safeSlop) return false
+        return elapsedMs >= HOLD_LONG_PRESS_DELAY_MS
+    }
 
     fun resolveParentAxis(
         currentAxis: MiniPlayerDragAxis,

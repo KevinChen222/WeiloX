@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -125,6 +126,8 @@ void scaleAndCopySamples(
   }
 }
 
+enum class DrainState { Idle, Pending, Complete };
+
 struct WeiloXAaudioStream {
   AAudioStream* stream = nullptr;
   int32_t sampleRate = 0;
@@ -148,8 +151,15 @@ struct WeiloXAaudioStream {
 
   alignas(64) std::atomic<uint64_t> writeFrames{0};
   alignas(64) std::atomic<uint64_t> readFrames{0};
-  alignas(64) std::atomic<uint64_t> realFramesConsumed{0};
-  std::atomic<uint64_t> lastReportedPlayedFrames{0};
+  // Published by the callback once AAudio has accepted the previous buffer. The stream
+  // position includes silence, whereas the ring position counts only application PCM.
+  std::atomic<int64_t> submittedStreamEnd{0};
+  std::atomic<uint64_t> submittedRealFrames{0};
+  int32_t pendingPaddingFrames = -1; // Callback-owned until paused/flushed.
+
+  // These are accessed on the playback thread.
+  uint64_t lastReportedPlayedFrames = 0;
+  DrainState drainState = DrainState::Idle;
 
   std::atomic<float> volume{1.0f};
   std::atomic<bool> paused{true};
@@ -159,7 +169,7 @@ struct WeiloXAaudioStream {
 };
 
 aaudio_data_callback_result_t aaudioDataCallback(
-    AAudioStream* /* stream */,
+    AAudioStream* stream,
     void* userData,
     void* audioData,
     int32_t numFrames) {
@@ -171,13 +181,25 @@ aaudio_data_callback_result_t aaudioDataCallback(
   auto* outBytes = static_cast<uint8_t*>(audioData);
   const size_t totalBytes = static_cast<size_t>(numFrames) * static_cast<size_t>(ctx->frameBytes);
 
-  if (ctx->flushing.load(std::memory_order_acquire) ||
-      ctx->paused.load(std::memory_order_acquire)) {
+  if (ctx->flushing.load(std::memory_order_acquire)) {
     std::memset(outBytes, 0, totalBytes);
     return AAUDIO_CALLBACK_RESULT_CONTINUE;
   }
 
   const uint64_t r = ctx->readFrames.load(std::memory_order_relaxed);
+  if (ctx->pendingPaddingFrames >= 0) {
+    // The preceding callback has returned and AAudio has committed its buffer. Exclude
+    // its zero padding so silence after an underrun cannot hold the final PCM frame back.
+    const int64_t streamEnd = AAudioStream_getFramesWritten(stream) - ctx->pendingPaddingFrames;
+    ctx->submittedStreamEnd.store(streamEnd, std::memory_order_relaxed);
+    ctx->submittedRealFrames.store(r, std::memory_order_release);
+    ctx->pendingPaddingFrames = -1;
+  }
+  if (ctx->paused.load(std::memory_order_acquire)) {
+    std::memset(outBytes, 0, totalBytes);
+    return AAUDIO_CALLBACK_RESULT_CONTINUE;
+  }
+
   const uint64_t w = ctx->writeFrames.load(std::memory_order_acquire);
   const uint64_t avail = (w > r) ? (w - r) : 0;
   const uint32_t toRead = static_cast<uint32_t>(std::min<uint64_t>(avail, static_cast<uint64_t>(numFrames)));
@@ -217,8 +239,8 @@ aaudio_data_callback_result_t aaudioDataCallback(
       }
     }
 
+    ctx->pendingPaddingFrames = numFrames - static_cast<int32_t>(toRead);
     ctx->readFrames.store(r + toRead, std::memory_order_release);
-    ctx->realFramesConsumed.fetch_add(toRead, std::memory_order_relaxed);
   }
 
   if (toRead < static_cast<uint32_t>(numFrames)) {
@@ -235,9 +257,8 @@ void aaudioErrorCallback(
     aaudio_result_t error) {
   auto* ctx = static_cast<WeiloXAaudioStream*>(userData);
   if (!ctx) return;
-  if (error == AAUDIO_ERROR_DISCONNECTED || error == AAUDIO_ERROR_NO_SERVICE) {
-    ctx->disconnected.store(true, std::memory_order_release);
-  }
+  // AAudio can also abandon its callback loop after a write timeout or another fatal error.
+  ctx->disconnected.store(true, std::memory_order_release);
   LOGE("AAudio stream error callback: %d (%s)", error, AAudio_convertResultToText(error));
 }
 
@@ -245,10 +266,17 @@ aaudio_result_t waitForStreamState(
     AAudioStream* stream,
     aaudio_stream_state_t targetState,
     int64_t timeoutNanos) {
-  aaudio_stream_state_t current = AAudioStream_getState(stream);
-  if (current == targetState) return AAUDIO_OK;
-  aaudio_stream_state_t next = AAUDIO_STREAM_STATE_UNINITIALIZED;
-  return AAudioStream_waitForStateChange(stream, current, &next, timeoutNanos);
+  using Clock = std::chrono::steady_clock;
+  const auto deadline = Clock::now() + std::chrono::nanoseconds(timeoutNanos);
+  aaudio_stream_state_t state = AAudioStream_getState(stream);
+  while (state != targetState) {
+    if (state == AAUDIO_STREAM_STATE_DISCONNECTED) return AAUDIO_ERROR_DISCONNECTED;
+    const auto remaining = std::chrono::duration_cast<std::chrono::nanoseconds>(deadline - Clock::now());
+    if (remaining.count() <= 0) return AAUDIO_ERROR_TIMEOUT;
+    const aaudio_result_t result = AAudioStream_waitForStateChange(stream, state, &state, remaining.count());
+    if (result != AAUDIO_OK) return result;
+  }
+  return AAUDIO_OK;
 }
 
 AAudioStream* tryOpenStream(
@@ -509,6 +537,7 @@ jint nativeWrite(
   auto* ctx = reinterpret_cast<WeiloXAaudioStream*>(handle);
   if (!ctx || !ctx->stream || offsetBytes < 0 || sizeBytes < 0) return -1;
   if (ctx->disconnected.load(std::memory_order_acquire)) return -2;
+  if (ctx->drainState != DrainState::Idle || sizeBytes % ctx->frameBytes != 0) return -1;
   if (sizeBytes == 0 || ctx->flushing.load(std::memory_order_acquire)) return 0;
 
   const uint32_t framesRequested = static_cast<uint32_t>(sizeBytes / ctx->frameBytes);
@@ -569,6 +598,7 @@ jint nativePlay(JNIEnv* /* env */, jclass /* clazz */, jlong handle) {
     LOGE("AAudio stream already disconnected before play: state=%d", static_cast<int>(state));
     return AAUDIO_ERROR_DISCONNECTED;
   }
+  if (ctx->drainState == DrainState::Complete) return AAUDIO_OK;
   ctx->shouldBePlaying.store(true, std::memory_order_release);
   ctx->paused.store(false, std::memory_order_release);
   if (state == AAUDIO_STREAM_STATE_STARTED || state == AAUDIO_STREAM_STATE_STARTING) {
@@ -613,29 +643,47 @@ jint nativePause(JNIEnv* /* env */, jclass /* clazz */, jlong handle) {
 jint nativeFlush(JNIEnv* /* env */, jclass /* clazz */, jlong handle) {
   auto* ctx = reinterpret_cast<WeiloXAaudioStream*>(handle);
   if (!ctx || !ctx->stream) return -1;
+  if (ctx->disconnected.load(std::memory_order_acquire)) return AAUDIO_ERROR_DISCONNECTED;
   ctx->flushing.store(true, std::memory_order_release);
+  ctx->drainState = DrainState::Idle;
   const bool resume = ctx->shouldBePlaying.load(std::memory_order_acquire) &&
                       !ctx->paused.load(std::memory_order_acquire);
 
+  constexpr int64_t kTransitionTimeoutNanos = 50'000'000;
   aaudio_stream_state_t state = AAudioStream_getState(ctx->stream);
+  aaudio_result_t result = AAUDIO_OK;
   if (state == AAUDIO_STREAM_STATE_STARTED || state == AAUDIO_STREAM_STATE_STARTING) {
-    aaudio_result_t pauseRes = AAudioStream_requestPause(ctx->stream);
-    if (pauseRes == AAUDIO_ERROR_UNIMPLEMENTED) {
-      AAudioStream_requestStop(ctx->stream);
-      waitForStreamState(ctx->stream, AAUDIO_STREAM_STATE_STOPPED, 50'000'000LL);
-    } else if (pauseRes == AAUDIO_OK) {
-      waitForStreamState(ctx->stream, AAUDIO_STREAM_STATE_PAUSED, 50'000'000LL);
+    result = AAudioStream_requestPause(ctx->stream);
+    if (result == AAUDIO_ERROR_UNIMPLEMENTED) {
+      result = AAudioStream_requestStop(ctx->stream);
+      state = AAUDIO_STREAM_STATE_STOPPING;
+    } else {
+      state = AAUDIO_STREAM_STATE_PAUSING;
     }
   }
-  aaudio_result_t flushRes = AAudioStream_requestFlush(ctx->stream);
-  if (flushRes == AAUDIO_OK) {
-    waitForStreamState(ctx->stream, AAUDIO_STREAM_STATE_FLUSHED, 50'000'000LL);
+  if (result == AAUDIO_OK && state == AAUDIO_STREAM_STATE_PAUSING) {
+    result = waitForStreamState(ctx->stream, AAUDIO_STREAM_STATE_PAUSED, kTransitionTimeoutNanos);
+  } else if (result == AAUDIO_OK && state == AAUDIO_STREAM_STATE_STOPPING) {
+    result = waitForStreamState(ctx->stream, AAUDIO_STREAM_STATE_STOPPED, kTransitionTimeoutNanos);
+  }
+  if (result == AAUDIO_OK) {
+    result = AAudioStream_requestFlush(ctx->stream);
+  }
+  if (result == AAUDIO_OK) {
+    result = waitForStreamState(ctx->stream, AAUDIO_STREAM_STATE_FLUSHED, kTransitionTimeoutNanos);
+  }
+  if (result != AAUDIO_OK) {
+    // Do not reset ring or callback bookkeeping while a callback may still be in flight.
+    ctx->disconnected.store(true, std::memory_order_release);
+    return result;
   }
 
   ctx->writeFrames.store(0, std::memory_order_release);
   ctx->readFrames.store(0, std::memory_order_release);
-  ctx->realFramesConsumed.store(0, std::memory_order_release);
-  ctx->lastReportedPlayedFrames.store(0, std::memory_order_release);
+  ctx->submittedStreamEnd.store(0, std::memory_order_relaxed);
+  ctx->submittedRealFrames.store(0, std::memory_order_relaxed);
+  ctx->pendingPaddingFrames = -1;
+  ctx->lastReportedPlayedFrames = 0;
   ctx->flushing.store(false, std::memory_order_release);
 
   if (resume && !ctx->disconnected.load(std::memory_order_acquire)) {
@@ -653,15 +701,51 @@ jint nativeFlush(JNIEnv* /* env */, jclass /* clazz */, jlong handle) {
   return AAUDIO_OK;
 }
 
+bool isDisconnected(WeiloXAaudioStream* ctx) {
+  if (ctx->disconnected.load(std::memory_order_acquire)) return true;
+  if (AAudioStream_getState(ctx->stream) != AAUDIO_STREAM_STATE_DISCONNECTED) return false;
+  ctx->disconnected.store(true, std::memory_order_release);
+  return true;
+}
+
+uint64_t updatePlayedFrames(WeiloXAaudioStream* ctx) {
+  const uint64_t accepted = ctx->writeFrames.load(std::memory_order_relaxed);
+  if (isDisconnected(ctx)) {
+    // There is no endpoint left to drain. During EOS, let Media3 leave its pending-data loop.
+    return ctx->drainState == DrainState::Pending ? accepted : ctx->lastReportedPlayedFrames;
+  }
+  if (ctx->lastReportedPlayedFrames < accepted) {
+    const uint64_t submitted = ctx->submittedRealFrames.load(std::memory_order_acquire);
+    const int64_t streamEnd = ctx->submittedStreamEnd.load(std::memory_order_relaxed);
+    // A newer end paired with an older submitted count only underestimates playout.
+    const int64_t endpoint = AAudioStream_getFramesRead(ctx->stream);
+    if (endpoint >= 0) {
+      const uint64_t pending = static_cast<uint64_t>(std::max<int64_t>(0, streamEnd - endpoint));
+      const uint64_t played = submitted > pending ? submitted - pending : 0;
+      ctx->lastReportedPlayedFrames = std::max(ctx->lastReportedPlayedFrames, played);
+    }
+  }
+  if (ctx->drainState == DrainState::Pending && ctx->lastReportedPlayedFrames == accepted) {
+    ctx->drainState = DrainState::Complete;
+    ctx->shouldBePlaying.store(false, std::memory_order_release);
+    ctx->paused.store(true, std::memory_order_release);
+    const aaudio_stream_state_t state = AAudioStream_getState(ctx->stream);
+    if (state == AAUDIO_STREAM_STATE_STARTED || state == AAUDIO_STREAM_STATE_STARTING ||
+        state == AAUDIO_STREAM_STATE_PAUSED) {
+      if (AAudioStream_requestStop(ctx->stream) != AAUDIO_OK) {
+        ctx->disconnected.store(true, std::memory_order_release);
+      }
+    }
+  }
+  return ctx->lastReportedPlayedFrames;
+}
+
 jint nativeStop(JNIEnv* /* env */, jclass /* clazz */, jlong handle) {
   auto* ctx = reinterpret_cast<WeiloXAaudioStream*>(handle);
   if (!ctx || !ctx->stream) return -1;
-  ctx->shouldBePlaying.store(false, std::memory_order_release);
-  ctx->paused.store(true, std::memory_order_release);
-  aaudio_stream_state_t state = AAudioStream_getState(ctx->stream);
-  if (state == AAUDIO_STREAM_STATE_STARTED || state == AAUDIO_STREAM_STATE_STARTING ||
-      state == AAUDIO_STREAM_STATE_PAUSED) {
-    return AAudioStream_requestStop(ctx->stream);
+  if (ctx->drainState == DrainState::Idle) {
+    ctx->drainState = DrainState::Pending;
+    updatePlayedFrames(ctx);
   }
   return AAUDIO_OK;
 }
@@ -689,33 +773,15 @@ jlong nativeGetPositionUs(JNIEnv* /* env */, jclass /* clazz */, jlong handle) {
   auto* ctx = reinterpret_cast<WeiloXAaudioStream*>(handle);
   if (!ctx || !ctx->stream || ctx->sampleRate <= 0) return 0;
 
-  const uint64_t consumed = ctx->realFramesConsumed.load(std::memory_order_acquire);
-  const int64_t written = AAudioStream_getFramesWritten(ctx->stream);
-  const int64_t hwRead = AAudioStream_getFramesRead(ctx->stream);
-  const int64_t hwLatency = (written > hwRead) ? (written - hwRead) : 0;
-  uint64_t played = (consumed > static_cast<uint64_t>(hwLatency))
-                        ? (consumed - static_cast<uint64_t>(hwLatency))
-                        : 0;
-  const uint64_t prev = ctx->lastReportedPlayedFrames.load(std::memory_order_relaxed);
-  if (played < prev) {
-    played = prev;
-  } else {
-    ctx->lastReportedPlayedFrames.store(played, std::memory_order_relaxed);
-  }
+  const uint64_t played = updatePlayedFrames(ctx);
   return static_cast<jlong>((played * 1'000'000ULL) / static_cast<uint64_t>(ctx->sampleRate));
 }
 
 jboolean nativeIsStalled(JNIEnv* /* env */, jclass /* clazz */, jlong handle) {
   auto* ctx = reinterpret_cast<WeiloXAaudioStream*>(handle);
   if (!ctx || !ctx->stream) return JNI_TRUE;
-  if (ctx->disconnected.load(std::memory_order_acquire)) return JNI_TRUE;
-  if (!ctx->shouldBePlaying.load(std::memory_order_acquire) ||
-      ctx->paused.load(std::memory_order_acquire)) {
-    return JNI_FALSE;
-  }
-  const uint64_t w = ctx->writeFrames.load(std::memory_order_acquire);
-  const uint64_t r = ctx->readFrames.load(std::memory_order_acquire);
-  return (w == r) ? JNI_TRUE : JNI_FALSE;
+  // An empty ring can be ordinary starvation or EOS with PCM in the endpoint buffer.
+  return isDisconnected(ctx) ? JNI_TRUE : JNI_FALSE;
 }
 
 jboolean nativeGetStreamInfo(JNIEnv* env, jclass /* clazz */, jlong handle, jintArray outStats) {

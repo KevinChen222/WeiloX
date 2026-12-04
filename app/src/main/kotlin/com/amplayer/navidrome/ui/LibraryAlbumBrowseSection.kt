@@ -3,8 +3,8 @@ package com.amplayer.navidrome.ui
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -14,11 +14,15 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyGridScope
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -26,17 +30,22 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.amplayer.navidrome.data.LibraryAlbumViewMode
 import androidx.paging.ItemSnapshotList
 import androidx.paging.LoadState
 import androidx.paging.compose.LazyPagingItems
 import com.amplayer.navidrome.R
+import com.amplayer.navidrome.core.contextmenu.AmContextMenuAction
 import com.amplayer.navidrome.core.contextmenu.AmContextMenuState
-import com.amplayer.navidrome.core.contextmenu.amContextMenuTrigger
+import com.amplayer.navidrome.core.contextmenu.amContextMenuAnchorTrigger
 import com.amplayer.navidrome.core.designsystem.components.AmHairlineDivider
 import com.amplayer.navidrome.core.designsystem.components.AmIcons
 import com.amplayer.navidrome.core.designsystem.cover.AmCoverArtwork
@@ -159,21 +168,8 @@ internal fun LazyGridScope.libraryAllAlbumsGridItems(
     onUpdateLocalTechFilter: (LibraryTechFilter) -> Unit = {},
     onPlayLocalFilteredSong: (songs: List<Song>, index: Int) -> Unit = { _, _ -> },
     onOpenSongContextMenu: (song: Song, anchorY: Float, anchorBounds: Rect) -> Unit = { _, _, _ -> },
+    albumViewMode: LibraryAlbumViewMode = LibraryAlbumViewMode.GRID,
 ) {
-    item(
-        key = "album_sort_bar",
-        span = { GridItemSpan(maxLineSpan) },
-    ) {
-        LibraryAlbumSortPillBar(
-            colors = colors,
-            effectiveAlbumSortOrder = effectiveAlbumSortOrder,
-            usesExternalAlbumSort = usesExternalAlbumSort,
-            scrollStates = scrollStates,
-            onSelectAlbumListType = onSelectAlbumListType,
-            onSelectAlbumSortOrder = onSelectAlbumSortOrder,
-        )
-    }
-
     if (isLocalServer) {
         item(
             key = "local_tech_filter_bar",
@@ -274,11 +270,16 @@ internal fun LazyGridScope.libraryAllAlbumsGridItems(
     } else {
         items(
             count = albumCount,
+            span = if (albumViewMode == LibraryAlbumViewMode.LIST) {
+                { GridItemSpan(maxLineSpan) }
+            } else {
+                null
+            },
             key = { index ->
                 if (useLocalReleaseYearFallback) {
-                    "all_al_${effectiveAlbumSortOrder.name}_${fallbackReleaseYearAlbums[index].id}"
+                    "all_al_${effectiveAlbumSortOrder.name}_${albumViewMode.name}_${fallbackReleaseYearAlbums[index].id}"
                 } else {
-                    "all_al_${effectiveAlbumSortOrder.name}_$index"
+                    "all_al_${effectiveAlbumSortOrder.name}_${albumViewMode.name}_$index"
                 }
             },
         ) { index ->
@@ -293,25 +294,50 @@ internal fun LazyGridScope.libraryAllAlbumsGridItems(
                 pagedAlbums.safeGet(index)
             }
             if (album != null) {
-                LibraryGridAlbumCard(
-                    album = album,
-                    sourceKey = "library_all_albums_${effectiveAlbumSortOrder.name}_${album.id}",
-                    onOpenAlbum = onOpenAlbum,
-                    onOpenAlbumWithAnchor = onOpenAlbumWithAnchor,
-                    deferColdLoad = isNavTransitioning,
-                    onLongPress = { anchorY, openDetail ->
-                        contextMenu?.showAlbumMenu(
-                            album = album,
-                            anchorYFraction = anchorY,
-                            onAddToPlaylist = playlistActions::addAlbum,
-                            onPlayNext = { onPlayAlbumQuick(it, AlbumQuickPlayMode.PLAY_NEXT) },
-                            onPlayLater = { onPlayAlbumQuick(it, AlbumQuickPlayMode.PLAY_LATER) },
-                            onOpenDetail = openDetail,
-                            onGoToArtists = onGoToArtists,
-                        )
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                )
+                if (albumViewMode == LibraryAlbumViewMode.LIST) {
+                    LibraryListAlbumRow(
+                        album = album,
+                        sourceKey = "library_all_albums_list_${effectiveAlbumSortOrder.name}_${album.id}",
+                        showDivider = index < albumCount - 1,
+                        onOpenAlbum = onOpenAlbum,
+                        onOpenAlbumWithAnchor = onOpenAlbumWithAnchor,
+                        deferColdLoad = isNavTransitioning,
+                        onLongPress = { anchorY, anchorBounds, openDetail ->
+                            contextMenu?.showAlbumMenu(
+                                album = album,
+                                anchorYFraction = anchorY,
+                                anchorBoundsInRoot = anchorBounds,
+                                onAddToPlaylist = playlistActions::addAlbum,
+                                onPlayNext = { onPlayAlbumQuick(it, AlbumQuickPlayMode.PLAY_NEXT) },
+                                onPlayLater = { onPlayAlbumQuick(it, AlbumQuickPlayMode.PLAY_LATER) },
+                                onOpenDetail = openDetail,
+                                onGoToArtists = onGoToArtists,
+                            )
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                } else {
+                    LibraryGridAlbumCard(
+                        album = album,
+                        sourceKey = "library_all_albums_${effectiveAlbumSortOrder.name}_${album.id}",
+                        onOpenAlbum = onOpenAlbum,
+                        onOpenAlbumWithAnchor = onOpenAlbumWithAnchor,
+                        deferColdLoad = isNavTransitioning,
+                        onLongPress = { anchorY, anchorBounds, openDetail ->
+                            contextMenu?.showAlbumMenu(
+                                album = album,
+                                anchorYFraction = anchorY,
+                                anchorBoundsInRoot = anchorBounds,
+                                onAddToPlaylist = playlistActions::addAlbum,
+                                onPlayNext = { onPlayAlbumQuick(it, AlbumQuickPlayMode.PLAY_NEXT) },
+                                onPlayLater = { onPlayAlbumQuick(it, AlbumQuickPlayMode.PLAY_LATER) },
+                                onOpenDetail = openDetail,
+                                onGoToArtists = onGoToArtists,
+                            )
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
             } else {
                 Spacer(modifier = Modifier.fillMaxWidth())
             }
@@ -380,10 +406,11 @@ internal fun LazyGridScope.libraryGenreAlbumsGridItems(
                     onOpenAlbum = onOpenAlbum,
                     onOpenAlbumWithAnchor = onOpenAlbumWithAnchor,
                     deferColdLoad = isNavTransitioning,
-                    onLongPress = { anchorY, openDetail ->
+                    onLongPress = { anchorY, anchorBounds, openDetail ->
                         contextMenu?.showAlbumMenu(
                             album = album,
                             anchorYFraction = anchorY,
+                            anchorBoundsInRoot = anchorBounds,
                             onAddToPlaylist = playlistActions::addAlbum,
                             onPlayNext = { onPlayAlbumQuick(it, AlbumQuickPlayMode.PLAY_NEXT) },
                             onPlayLater = { onPlayAlbumQuick(it, AlbumQuickPlayMode.PLAY_LATER) },
@@ -400,31 +427,40 @@ internal fun LazyGridScope.libraryGenreAlbumsGridItems(
     }
 }
 
-@Composable
-private fun LibraryAlbumSortPillBar(
-    colors: AmColors,
+internal const val LIBRARY_ALBUM_SORT_ANCHOR_ID = "library_album_sort_menu_anchor"
+private const val LIBRARY_ALBUM_SORT_ACTION_PREFIX = "library_album_sort:"
+private const val LIBRARY_ALBUM_VIEW_MODE_ACTION_PREFIX = "library_album_view_mode:"
+
+internal fun buildLibraryAlbumSortMenuActions(
     effectiveAlbumSortOrder: LibraryAlbumSortOrder,
-    usesExternalAlbumSort: Boolean,
-    scrollStates: LibrarySubPageScrollStates,
-    onSelectAlbumListType: (AlbumListType) -> Unit,
-    onSelectAlbumSortOrder: ((LibraryAlbumSortOrder) -> Unit)?,
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .horizontalScroll(rememberScrollState()),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
+    activeTint: Color,
+    albumViewMode: LibraryAlbumViewMode = LibraryAlbumViewMode.GRID,
+    includeViewModeToggle: Boolean = true,
+): ImmutableList<AmContextMenuAction> {
+    val actions = buildList {
+        if (includeViewModeToggle) {
+            LibraryAlbumViewMode.entries.forEach { mode ->
+                val isSelected = albumViewMode == mode
+                add(
+                    AmContextMenuAction(
+                        id = "$LIBRARY_ALBUM_VIEW_MODE_ACTION_PREFIX${mode.name}",
+                        label = mode.label,
+                        icon = if (isSelected) ArtistPageIcons.Checkmark else ArtistPageIcons.EmptySlot,
+                        isActive = isSelected,
+                        activeTint = activeTint,
+                        groupId = 0,
+                    ),
+                )
+            }
+        }
+        val sortGroupId = if (includeViewModeToggle) 1 else 0
         LibraryAlbumSortPills.forEach { pill ->
             val selected = when (pill) {
-                is LibraryAlbumSortPill.ServerList ->
-                    effectiveAlbumSortOrder == pill.sortOrder
-                LibraryAlbumSortPill.ReleaseYear ->
-                    effectiveAlbumSortOrder.isReleaseYearSort
+                is LibraryAlbumSortPill.ServerList -> effectiveAlbumSortOrder == pill.sortOrder
+                LibraryAlbumSortPill.ReleaseYear -> effectiveAlbumSortOrder.isReleaseYearSort
             }
             val label = when (pill) {
-                is LibraryAlbumSortPill.ServerList ->
-                    pill.sortOrder.pillLabel(selected)
+                is LibraryAlbumSortPill.ServerList -> pill.sortOrder.pillLabel(selected)
                 LibraryAlbumSortPill.ReleaseYear ->
                     if (selected) {
                         effectiveAlbumSortOrder.pillLabel(selected = true)
@@ -432,41 +468,146 @@ private fun LibraryAlbumSortPillBar(
                         LibraryAlbumSortOrder.RELEASE_YEAR_DESC.pillLabel(selected = false)
                     }
             }
-            Text(
-                text = label,
-                style = AmTheme.typography.caption1.copy(
-                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+            add(
+                AmContextMenuAction(
+                    id = "$LIBRARY_ALBUM_SORT_ACTION_PREFIX${pill.testTagSuffix}",
+                    label = label,
+                    icon = if (selected) ArtistPageIcons.Checkmark else ArtistPageIcons.EmptySlot,
+                    isActive = selected,
+                    activeTint = activeTint,
+                    groupId = sortGroupId,
                 ),
-                color = if (selected) Color.White else colors.labelPrimary,
-                modifier = Modifier
-                    .testTag("album_sort_${pill.testTagSuffix}")
-                    .clip(AmShapes.Pill)
-                    .background(
-                        if (selected) colors.brandPrimary else colors.surfaceElevated,
-                        AmShapes.Pill,
-                    )
-                    .clickable {
-                        when (pill) {
-                            LibraryAlbumSortPill.ReleaseYear -> {
-                                val nextOrder = effectiveAlbumSortOrder.toggledReleaseYearOrder()
-                                if (usesExternalAlbumSort) {
-                                    onSelectAlbumSortOrder?.invoke(nextOrder)
-                                } else {
-                                    scrollStates.localReleaseYearSort = nextOrder
-                                }
-                            }
-                            is LibraryAlbumSortPill.ServerList -> {
-                                if (usesExternalAlbumSort) {
-                                    onSelectAlbumSortOrder?.invoke(pill.sortOrder)
-                                } else {
-                                    scrollStates.localReleaseYearSort = null
-                                    onSelectAlbumListType(pill.type)
-                                }
-                            }
-                        }
-                    }
-                    .padding(horizontal = 15.dp, vertical = 7.dp),
             )
+        }
+    }
+    return kotlinx.collections.immutable.persistentListOf<AmContextMenuAction>().builder().apply {
+        addAll(actions)
+    }.build()
+}
+
+internal fun resolveLibraryAlbumViewModeFromMenuAction(actionId: String): LibraryAlbumViewMode? {
+    if (!actionId.startsWith(LIBRARY_ALBUM_VIEW_MODE_ACTION_PREFIX)) return null
+    val rawName = actionId.removePrefix(LIBRARY_ALBUM_VIEW_MODE_ACTION_PREFIX)
+    return LibraryAlbumViewMode.entries.firstOrNull { it.name == rawName }
+}
+
+internal fun resolveLibraryAlbumSortPillFromMenuAction(actionId: String): LibraryAlbumSortPill? {
+    if (!actionId.startsWith(LIBRARY_ALBUM_SORT_ACTION_PREFIX)) return null
+    val suffix = actionId.removePrefix(LIBRARY_ALBUM_SORT_ACTION_PREFIX)
+    return LibraryAlbumSortPills.firstOrNull { it.testTagSuffix == suffix }
+}
+
+@Composable
+internal fun LibraryListAlbumRow(
+    album: Album,
+    sourceKey: String,
+    showDivider: Boolean,
+    onOpenAlbum: (Album) -> Unit,
+    onOpenAlbumWithAnchor: ((Album, AlbumZoomAnchor) -> Unit)?,
+    onLongPress: (Float, Rect, (Album) -> Unit) -> Unit,
+    modifier: Modifier = Modifier,
+    deferColdLoad: Boolean = false,
+) {
+    val colors = AmTheme.colors
+    val view = LocalView.current
+    val boundsRef = remember(sourceKey) { AlbumTileBoundsRef() }
+    var moreBounds by remember { mutableStateOf<Rect?>(null) }
+    val openAlbumTile: (Album) -> Unit = { target ->
+        val anchor = boundsRef.toAnchor(
+            sourceKey = sourceKey,
+            cornerRadiusDp = LIBRARY_ALBUM_CARD_CORNER_DP,
+        )
+        if (onOpenAlbumWithAnchor != null && anchor != null) {
+            onOpenAlbumWithAnchor(target, anchor)
+        } else {
+            onOpenAlbum(target)
+        }
+    }
+    val subtitle = remember(album.displayArtist, album.year, album.songCount) {
+        buildString {
+            append(album.displayArtist)
+            album.year?.takeIf { it > 0 }?.let { append(" · $it") }
+            if (album.songCount > 0) append(" · ${album.songCount} 首")
+        }
+    }
+
+    Column(modifier = modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("library_album_list_row_${album.id}")
+                .amContextMenuAnchorTrigger(
+                    onTap = { openAlbumTile(album) },
+                    onOpenMenu = { anchorY, anchorBounds -> onLongPress(anchorY, anchorBounds, openAlbumTile) },
+                )
+                .padding(vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            AmCoverArtwork(
+                request = SubsonicCoverRequest.from(album, CoverArtTier.THUMBNAIL_240),
+                contentDescription = album.title,
+                shape = AmShapes.ArtworkCard,
+                deferColdLoad = deferColdLoad,
+                modifier = Modifier
+                    .size(60.dp)
+                    .albumZoomSourceArtwork(
+                        sourceKey = sourceKey,
+                        boundsRef = boundsRef,
+                    ),
+                placeholderContent = {
+                    Image(
+                        painter = rememberVectorPainter(AmIcons.MusicNote),
+                        contentDescription = null,
+                        colorFilter = ColorFilter.tint(colors.labelTertiary),
+                        modifier = Modifier.size(24.dp),
+                    )
+                },
+            )
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(3.dp),
+            ) {
+                Text(
+                    text = album.title,
+                    style = AmTheme.typography.body.copy(fontWeight = FontWeight.SemiBold),
+                    color = colors.labelPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = subtitle,
+                    style = AmTheme.typography.caption1,
+                    color = colors.labelSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .size(36.dp)
+                    .testTag("library_album_list_more_${album.id}")
+                    .amContextMenuAnchorTrigger(
+                        onTap = null,
+                        isInScrollableContainer = true,
+                        bloomShape = CircleShape,
+                        onOpenMenuLabel = "更多操作",
+                        onOpenMenu = { anchorY, anchorBounds ->
+                            onLongPress(anchorY, anchorBounds, openAlbumTile)
+                        },
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                Image(
+                    painter = rememberVectorPainter(AmIcons.MoreHorizontal),
+                    contentDescription = "更多操作",
+                    colorFilter = ColorFilter.tint(colors.labelSecondary),
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+        }
+        if (showDivider) {
+            AmHairlineDivider(startIndent = 72.dp)
         }
     }
 }
@@ -477,7 +618,7 @@ internal fun LibraryGridAlbumCard(
     sourceKey: String,
     onOpenAlbum: (Album) -> Unit,
     onOpenAlbumWithAnchor: ((Album, AlbumZoomAnchor) -> Unit)?,
-    onLongPress: (Float, (Album) -> Unit) -> Unit,
+    onLongPress: (Float, Rect, (Album) -> Unit) -> Unit,
     modifier: Modifier = Modifier,
     deferColdLoad: Boolean = false,
 ) {
@@ -497,9 +638,9 @@ internal fun LibraryGridAlbumCard(
     Column(
         modifier = modifier
             .testTag("library_album_card_${album.id}")
-            .amContextMenuTrigger(
+            .amContextMenuAnchorTrigger(
                 onTap = { openAlbumTile(album) },
-                onOpenMenu = { anchorY -> onLongPress(anchorY, openAlbumTile) },
+                onOpenMenu = { anchorY, anchorBounds -> onLongPress(anchorY, anchorBounds, openAlbumTile) },
             ),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {

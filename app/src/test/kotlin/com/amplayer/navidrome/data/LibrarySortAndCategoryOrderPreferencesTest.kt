@@ -88,6 +88,7 @@ class LibrarySortAndCategoryOrderPreferencesTest {
             val snapshot = repo.preferences.first()
             assertEquals(
                 listOf(
+                    LibraryCategoryKey.DOWNLOADS,
                     LibraryCategoryKey.ALBUMS,
                     LibraryCategoryKey.PLAYLISTS,
                     LibraryCategoryKey.STARRED,
@@ -99,10 +100,11 @@ class LibrarySortAndCategoryOrderPreferencesTest {
                 snapshot.orderedLibraryCategories,
             )
 
-            // Reorder with SONGS moved to the top and persist
+            // Reorder with SONGS moved to the top and DOWNLOADS moved down, then persist
             val customOrder = listOf(
                 LibraryCategoryKey.SONGS,
                 LibraryCategoryKey.ALBUMS,
+                LibraryCategoryKey.DOWNLOADS,
                 LibraryCategoryKey.ARTISTS,
                 LibraryCategoryKey.PLAYLISTS,
                 LibraryCategoryKey.STARRED,
@@ -112,12 +114,14 @@ class LibrarySortAndCategoryOrderPreferencesTest {
             repo.setLibraryCategoryOrder(customOrder)
         }
 
-        // Verify persistence after restart and visibleLibraryCategories preserves custom order
+        // Verify persistence after restart and visibleLibraryCategories preserves custom order + hiding DOWNLOADS
         withDataStore(file) { store ->
             val repo = AppUiPreferencesRepository(dataStore = store, context = null)
             repo.toggleLibraryCategoryVisible(LibraryCategoryKey.GENRES)
+            repo.toggleLibraryCategoryVisible(LibraryCategoryKey.DOWNLOADS)
             val restored = repo.preferences.first()
             assertEquals(LibraryCategoryKey.SONGS, restored.orderedLibraryCategories.first())
+            assertEquals(LibraryCategoryKey.DOWNLOADS, restored.orderedLibraryCategories[2])
             assertEquals(
                 listOf(
                     LibraryCategoryKey.SONGS,

@@ -84,6 +84,25 @@ class OfflineRoutingTest {
     }
 
     @Test
+    fun offsetNeverUsesFullTrackFileOrCache() {
+        val file = tempFolder.newFile("download.flac").apply { writeText("full track") }
+        var offline = false
+        val factory = UnifiedAudioDataSourceFactory(
+            simpleCache = EmptyInMemoryCache(),
+            remoteUpstreamFactory = DataSource.Factory { error("Route planning must not open upstream") },
+            offlineFileLookup = { _, _ -> file },
+            isOfflineMode = { offline },
+        )
+        val full = PlaybackStreamRequest(ServerId("srv-1"), "track", TranscodeProfile.CellularDefault)
+        val offset = PlaybackStreamUri.encode(full.copy(timeOffsetSec = 40))
+        assertEquals(AudioRouteTarget.DIRECT_NETWORK, factory.resolvePlan(offset).target)
+        offline = true
+        assertEquals(AudioRouteTarget.OFFLINE_OFFSET_UNAVAILABLE, factory.resolvePlan(offset).target)
+        assertNull(factory.resolvePlan(offset).localFile)
+        assertEquals(AudioRouteTarget.LOCAL_OFFLINE_FILE, factory.resolvePlan(PlaybackStreamUri.encode(full)).target)
+    }
+
+    @Test
     fun offlineModeRoutesUncachedTrackToCacheOnlyWithZeroNetworkProbes() {
         var upstreamOpenCount = 0
         val countingUpstream = DataSource.Factory {

@@ -17,8 +17,10 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
@@ -31,8 +33,11 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.TransformOrigin
@@ -60,6 +65,7 @@ import androidx.compose.ui.zIndex
 import coil3.SingletonImageLoader
 import coil3.compose.AsyncImage
 import coil3.memory.MemoryCache
+import com.amplayer.navidrome.core.designsystem.components.AmGaussianShadowPainter
 import com.amplayer.navidrome.core.designsystem.components.AmIcons
 import com.amplayer.navidrome.core.designsystem.components.AmImmersiveColorBackdrop
 import com.amplayer.navidrome.core.designsystem.cover.CoverArtTier
@@ -70,9 +76,11 @@ import com.amplayer.navidrome.core.jelly.JellyPhysics
 import com.amplayer.navidrome.core.jelly.JellyZoomFrame
 import com.amplayer.navidrome.core.jelly.JellyZoomPhase
 import com.amplayer.navidrome.core.jelly.JellyZoomTransitionMath
+import com.amplayer.navidrome.core.liquidglass.optics.rememberQuantizedBlurEffectPool
 import com.amplayer.navidrome.core.model.Album
 import com.amplayer.navidrome.ui.HeroAlbumCardEditorialOverlay
 import com.amplayer.navidrome.ui.rememberAmbientArtwork
+import com.amplayer.navidrome.ui.resolveAlbumBackdropFallback
 import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.roundToInt
@@ -227,6 +235,7 @@ internal fun BoxWithConstraintsScope.AlbumZoomTransitionHost(
         album: Album,
         isZoomTransitioning: Boolean,
         hideHeroArtworkProvider: () -> Boolean,
+        hideHeroShadowProvider: () -> Boolean,
         topChromeAlphaProvider: () -> Float,
         onHeroArtworkBoundsChanged: (Rect) -> Unit,
     ) -> Unit,
@@ -293,6 +302,13 @@ internal fun BoxWithConstraintsScope.AlbumZoomTransitionHost(
             isDarkTheme = colors.isDark,
             prewarmFluidTexture = false,
         )
+        val zoomAlbumBackdrop = remember(zoomAmbient.palette, colors.isDark, colors.bgCanvas) {
+            resolveAlbumBackdropFallback(
+                palette = zoomAmbient.palette,
+                isDarkTheme = colors.isDark,
+                lightFallbackColor = colors.bgCanvas,
+            )
+        }
 
         val placeholderRequest = remember(context, album) {
             val gridReq = SubsonicCoverRequest.from(album, CoverArtTier.GRID_400) ?: return@remember null
@@ -314,6 +330,15 @@ internal fun BoxWithConstraintsScope.AlbumZoomTransitionHost(
                 .placeholderMemoryCacheKey(gridKey)
                 .build()
         }
+        val isSharedArtworkInitiallyCached = remember(context, album) {
+            val memCache = SingletonImageLoader.get(context).memoryCache ?: return@remember false
+            val detailKey = SubsonicCoverRequest.from(album, CoverArtTier.DETAIL_640)?.stableCacheKey
+            val gridKey = SubsonicCoverRequest.from(album, CoverArtTier.GRID_400)?.stableCacheKey
+            (detailKey != null && memCache[MemoryCache.Key(detailKey)] != null) ||
+                (gridKey != null && memCache[MemoryCache.Key(gridKey)] != null)
+        }
+        var isSharedArtworkLoaded by remember { mutableStateOf(isSharedArtworkInitiallyCached) }
+        val sharedShadowPainter = remember { AmGaussianShadowPainter() }
 
         val frameMemo = remember { ZoomFrameMemo() }
         val closingDetailLayer = rememberGraphicsLayer()
@@ -355,7 +380,7 @@ internal fun BoxWithConstraintsScope.AlbumZoomTransitionHost(
                 closingFromMidOpen = controller.closingFromMidOpen,
                 reversingFromTightClose = controller.reversingFromTightClose,
             ) {
-                JellyZoomTransitionMath.computeFrame(
+                val rawFrame = JellyZoomTransitionMath.computeFrame(
                     rawProgress = controller.progress,
                     offsetPx = controller.offsetPx,
                     phase = controller.phase,
@@ -372,6 +397,22 @@ internal fun BoxWithConstraintsScope.AlbumZoomTransitionHost(
                     closingFromScrolledHero = controller.closingFromScrolledHero,
                     closingFromMidOpen = controller.closingFromMidOpen,
                     reversingFromTightClose = controller.reversingFromTightClose,
+                )
+                refineZoomFrameForHost(
+                    baseFrame = rawFrame,
+                    phase = controller.phase,
+                    rawProgress = controller.progress,
+                    offsetPx = controller.offsetPx,
+                    sourceRect = liveSourceRect,
+                    heroRect = measuredHeroRect,
+                    fullRect = fullRect,
+                    closingOriginRect = controller.closingOriginRect,
+                    closingOriginCornerPx = controller.closingOriginCornerPx,
+                    sourceCornerDp = anchor.cornerRadiusDp,
+                    targetHeroCornerDp = JellyZoomTransitionMath.DEFAULT_HERO_CORNER_DP,
+                    densityPxPerDp = density.density,
+                    settledHandoffLatched = controller.settledHandoffLatched,
+                    isHandingOffToNavPush = controller.isHandingOffToNavPush,
                 )
             }
         }
@@ -451,6 +492,7 @@ internal fun BoxWithConstraintsScope.AlbumZoomTransitionHost(
                 ) {
                     AmImmersiveColorBackdrop(
                         palette = zoomAmbient.palette,
+                        albumBackdrop = zoomAlbumBackdrop,
                         isDarkTheme = colors.isDark,
                         isOledMode = colors.isOled,
                         modifier = Modifier.fillMaxSize(),
@@ -599,6 +641,13 @@ internal fun BoxWithConstraintsScope.AlbumZoomTransitionHost(
                         }
                     },
                     {
+                        shouldHideAlbumHeroShadow(
+                            isSessionActive = controller.isSessionActive(sessionId),
+                            isHandingOffToNavPush = isHandingOffToNavPush,
+                            isSharedArtworkVisible = currentFrame().isSharedArtworkVisible,
+                        )
+                    },
+                    {
                         if (!controller.isSessionActive(sessionId)) {
                             0f
                         } else if (isHandingOffToNavPush) {
@@ -645,10 +694,15 @@ internal fun BoxWithConstraintsScope.AlbumZoomTransitionHost(
         } else {
             colors.artworkBorder
         }
-        val heroBorderColor = if (zoomAmbient.palette.albumBackdrop?.isLightBackdrop == true) {
+        val heroBorderColor = if (zoomAlbumBackdrop.isLightBackdrop) {
             Color.Black.copy(alpha = 0.05f)
         } else {
             Color.White.copy(alpha = 0.10f)
+        }
+        val heroShadowBaseAlpha = if (zoomAlbumBackdrop.isLightBackdrop) {
+            0.34f
+        } else {
+            0.42f
         }
 
         Box(
@@ -731,6 +785,36 @@ internal fun BoxWithConstraintsScope.AlbumZoomTransitionHost(
                     )
                 }
 
+                // Sub-layer C2a: Analytical Gaussian drop shadow synchronized with the flying
+                // cover's live rect & zoom progress so shadow blooms smoothly during OPENING and
+                // hands off pixel-identically to AlbumDetailScreen's settled hero shadow.
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .drawBehind {
+                            if (!controller.isSessionActive(sessionId) || isHandingOffToNavPush) {
+                                return@drawBehind
+                            }
+                            val frame = currentFrame()
+                            val effectiveAlpha = if (frame.isSharedArtworkVisible) {
+                                frame.sharedArtworkAlpha * controller.dissolveAlpha
+                            } else {
+                                0f
+                            }
+                            if (effectiveAlpha <= 0.002f) return@drawBehind
+                            val shadowStrength = computeAlbumHeroShadowStrength(controller.progress)
+                            if (shadowStrength <= 0.002f) return@drawBehind
+                            sharedShadowPainter.draw(
+                                drawScope = this,
+                                rect = frame.artworkRect,
+                                cornerRadiusPx = frame.artworkCornerDp.dp.toPx(),
+                                blurRadiusPx = 22.dp.toPx() * shadowStrength,
+                                offsetYPx = 10.dp.toPx() * shadowStrength,
+                                alpha = heroShadowBaseAlpha * shadowStrength * effectiveAlpha,
+                            )
+                        },
+                )
+
                 // Sub-layer C2: Shared morphing Album Cover bridging sourceRect <-> heroRect.
                 Box(
                     modifier = Modifier
@@ -777,7 +861,13 @@ internal fun BoxWithConstraintsScope.AlbumZoomTransitionHost(
                                 alpha = effectiveAlpha
                             }
                         }
-                        .background(colors.artworkPlaceholder)
+                        .then(
+                            if (!isSharedArtworkLoaded) {
+                                Modifier.background(colors.artworkPlaceholder)
+                            } else {
+                                Modifier
+                            },
+                        )
                         .drawWithContent {
                             drawContent()
                             if (!controller.isSessionActive(sessionId) || isHandingOffToNavPush) return@drawWithContent
@@ -789,8 +879,11 @@ internal fun BoxWithConstraintsScope.AlbumZoomTransitionHost(
                             }
                             if (effectiveAlpha <= 0.001f) return@drawWithContent
                             val borderT = JellyPhysics.smoothstep(controller.progress.coerceIn(0f, 1f))
+                            val shadowStrength = computeAlbumHeroShadowStrength(controller.progress)
                             val resolvedBorder = lerpColor(sourceBorderColor, heroBorderColor, borderT)
-                            if (resolvedBorder.alpha <= 0.001f) return@drawWithContent
+                            val borderAlpha = resolvedBorder.alpha * effectiveAlpha *
+                                if (anchor.editorialOverlay != null) shadowStrength else (0.35f + 0.65f * shadowStrength)
+                            if (borderAlpha <= 0.001f) return@drawWithContent
                             val a = frame.artworkRect
                             val baseW = size.width.coerceAtLeast(1f)
                             val baseH = size.height.coerceAtLeast(1f)
@@ -802,26 +895,29 @@ internal fun BoxWithConstraintsScope.AlbumZoomTransitionHost(
                             val preScaleCornerPx = (frame.artworkCornerDp.dp.toPx() / uScale)
                                 .coerceIn(0f, minOf(clipW, clipH) * 0.5f)
                             drawRoundRect(
-                                color = resolvedBorder.copy(alpha = resolvedBorder.alpha * effectiveAlpha),
+                                color = resolvedBorder.copy(alpha = borderAlpha),
                                 topLeft = Offset(clipLeft, clipTop),
                                 size = Size(clipW, clipH),
                                 cornerRadius = CornerRadius(preScaleCornerPx, preScaleCornerPx),
-                                style = Stroke(width = 1.dp.toPx() / uScale),
+                                style = Stroke(width = 0.5.dp.toPx() / uScale),
                             )
                         },
                     contentAlignment = Alignment.Center,
                 ) {
-                    Image(
-                        painter = rememberVectorPainter(AmIcons.MusicNote),
-                        contentDescription = null,
-                        colorFilter = ColorFilter.tint(colors.labelTertiary),
-                        modifier = Modifier.size(baseSizeDp * 0.42f),
-                    )
+                    if (!isSharedArtworkLoaded) {
+                        Image(
+                            painter = rememberVectorPainter(AmIcons.MusicNote),
+                            contentDescription = null,
+                            colorFilter = ColorFilter.tint(colors.labelTertiary),
+                            modifier = Modifier.size(baseSizeDp * 0.42f),
+                        )
+                    }
                     if (placeholderRequest != null) {
                         AsyncImage(
                             model = placeholderRequest,
                             contentDescription = null,
                             contentScale = ContentScale.Crop,
+                            onSuccess = { isSharedArtworkLoaded = true },
                             modifier = Modifier.fillMaxSize(),
                         )
                     }
@@ -830,16 +926,31 @@ internal fun BoxWithConstraintsScope.AlbumZoomTransitionHost(
                             model = detailRequest,
                             contentDescription = album.title,
                             contentScale = ContentScale.Crop,
+                            onSuccess = { isSharedArtworkLoaded = true },
                             modifier = Modifier.fillMaxSize(),
                         )
                     }
                 }
 
-                // Sub-layer C3: Optional pixel-parity editorial overlay (e.g. Home HeroAlbumCard)
+                // Sub-layer C3: Optional pixel-parity editorial + bottom Gaussian blur overlay
+                // (e.g. Home HeroAlbumCard) fading smoothly out on OPENING (0..0.22) and back in on
+                // CLOSING (0.24..0) so HeroAlbumCard lands with zero bottom-blur pop or double-face.
                 val editorialOverlay = anchor.editorialOverlay
                 if (editorialOverlay != null) {
                     val overlayWidthDp = with(density) { anchor.boundsInRoot.width.coerceAtLeast(1f).toDp() }
                     val overlayHeightDp = with(density) { anchor.boundsInRoot.height.coerceAtLeast(1f).toDp() }
+                    val overlayBlurPool = rememberQuantizedBlurEffectPool(maxEntries = 4, stepPx = 2f)
+                    val overlayBottomBlurEffect = remember(overlayBlurPool, density) {
+                        overlayBlurPool.getOrNullForRadiusPx(with(density) { 18.dp.toPx() })
+                    }
+                    val overlayBottomBlurMaskBrush = remember {
+                        Brush.verticalGradient(
+                            0.0f to Color.Transparent,
+                            0.56f to Color.Transparent,
+                            0.70f to Color.Black.copy(alpha = 0.78f),
+                            1.0f to Color.Black,
+                        )
+                    }
                     Box(
                         modifier = Modifier
                             .size(width = overlayWidthDp, height = overlayHeightDp)
@@ -884,8 +995,36 @@ internal fun BoxWithConstraintsScope.AlbumZoomTransitionHost(
                                 }
                             },
                     ) {
+                        if (overlayBottomBlurEffect != null && (detailRequest != null || placeholderRequest != null)) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .graphicsLayer {
+                                        compositingStrategy = CompositingStrategy.Offscreen
+                                    }
+                                    .drawWithContent {
+                                        drawContent()
+                                        drawRect(
+                                            brush = overlayBottomBlurMaskBrush,
+                                            blendMode = BlendMode.DstIn,
+                                        )
+                                    },
+                            ) {
+                                AsyncImage(
+                                    model = detailRequest ?: placeholderRequest,
+                                    contentDescription = null,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .graphicsLayer {
+                                            renderEffect = overlayBottomBlurEffect
+                                        },
+                                )
+                            }
+                        }
                         HeroAlbumCardEditorialOverlay(
                             overlay = editorialOverlay,
+                            hasBlurBackdrop = overlayBottomBlurEffect != null,
                             modifier = Modifier.align(Alignment.BottomCenter),
                         )
                     }
@@ -984,10 +1123,9 @@ fun Modifier.albumCoverSwipeDismiss(
                                         !currentIsAtListTop()
                                     if (isPureUpwardScroll || isDownwardWhileScrolled) {
                                         yieldedToScroll = true
-                                    } else {
+                                    } else if (controller.beginCoverDrag()) {
                                         lockedToZoomDrag = true
                                         change.consume()
-                                        controller.beginCoverDrag()
                                         controller.updateCoverDrag(
                                             totalDragDeltaPx = totalDelta,
                                             viewportWidthPx = currentViewportWidthPx(),
@@ -1009,7 +1147,7 @@ fun Modifier.albumCoverSwipeDismiss(
                     } finally {
                         if (lockedToZoomDrag && !ended && controller.phase == JellyZoomPhase.DRAGGING) {
                             controller.endCoverDrag(
-                                totalDragDeltaPx = totalDelta,
+                                totalDragDeltaPx = Offset.Zero,
                                 velocityPxPerSec = Offset.Zero,
                                 densityPxPerDp = densityPx,
                             )

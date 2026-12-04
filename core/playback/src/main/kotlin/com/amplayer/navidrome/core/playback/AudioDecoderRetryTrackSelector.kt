@@ -7,6 +7,7 @@ import androidx.media3.common.Format
 import androidx.media3.common.Timeline
 import androidx.media3.common.TrackSelectionParameters
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.decoder.ffmpeg.FfmpegLibrary
 import androidx.media3.exoplayer.RendererCapabilities
 import androidx.media3.exoplayer.source.MediaSource.MediaPeriodId
 import androidx.media3.exoplayer.source.TrackGroupArray
@@ -20,6 +21,7 @@ import androidx.media3.exoplayer.upstream.BandwidthMeter
 internal class AudioDecoderRetryTrackSelector(
     context: Context,
     private val retry: AudioDecoderRetryState,
+    private val directPlayback: () -> Boolean,
 ) : TrackSelector() {
     private val delegate = DefaultTrackSelector(context)
     private val period = Timeline.Period()
@@ -40,6 +42,8 @@ internal class AudioDecoderRetryTrackSelector(
         }
         val capabilities = if (failedFormat != null) {
             ffmpegRetryCapabilities(rendererCapabilities, failedFormat)
+        } else if (directPlayback()) {
+            directLosslessCapabilities(rendererCapabilities)
         } else {
             rendererCapabilities
         }
@@ -63,6 +67,21 @@ internal class AudioDecoderRetryTrackSelector(
     override fun isSetParametersSupported(): Boolean = delegate.isSetParametersSupported
     override fun setAudioAttributes(audioAttributes: AudioAttributes) = delegate.setAudioAttributes(audioAttributes)
     override fun getRendererCapabilitiesListener(): RendererCapabilities.Listener? = delegate.rendererCapabilitiesListener
+}
+
+/** MediaCodecAudioRenderer requests float. Full-width integer sources can exceed its 24-bit precision. */
+@UnstableApi
+internal fun directLosslessCapabilities(capabilities: Array<RendererCapabilities>): Array<RendererCapabilities> {
+    val ffmpeg = capabilities.firstOrNull { it.name == FFMPEG_AUDIO_RENDERER } ?: return capabilities
+    return Array(capabilities.size) { index ->
+        val renderer = capabilities[index]
+        if (renderer.name != MEDIA_CODEC_AUDIO_RENDERER) renderer else object : RendererCapabilities by renderer {
+            override fun supportsFormat(format: Format): Int =
+                if (format.cryptoType == C.CRYPTO_TYPE_NONE && FfmpegLibrary.getSourceBitDepth(format) > 24 &&
+                    RendererCapabilities.getFormatSupport(ffmpeg.supportsFormat(format)) == C.FORMAT_HANDLED
+                ) RendererCapabilities.create(C.FORMAT_UNSUPPORTED_TYPE) else renderer.supportsFormat(format)
+        }
+    }
 }
 
 @UnstableApi

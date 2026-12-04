@@ -1,10 +1,13 @@
 package com.amplayer.navidrome.ui.player
 
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.PathFillType
 import androidx.compose.ui.graphics.vector.VectorGroup
 import androidx.compose.ui.graphics.vector.VectorPath
 import androidx.compose.ui.unit.dp
 import com.amplayer.navidrome.R
+import com.amplayer.navidrome.core.jelly.JellyOverlayTransitionContext
+import com.amplayer.navidrome.core.jelly.JellyTransitionPhase
 import com.amplayer.navidrome.core.model.AudioFormat
 import com.amplayer.navidrome.core.model.LocalCuePlaybackPath
 import com.amplayer.navidrome.core.model.ServerId
@@ -65,6 +68,13 @@ class NowPlayingIconsAndMetricsTest {
             1e-6f,
         )
 
+        // Compact Pause bar proportions: y = 3.6..20.4 (H = 16.8), W:H ≈ 0.84
+        val pauseHeight = NowPlayingIcons.PAUSE_BAR_BOTTOM - NowPlayingIcons.PAUSE_BAR_TOP
+        val pauseAspect = NowPlayingIcons.PAUSE_TOTAL_WIDTH / pauseHeight
+        assertEquals(3.6f, NowPlayingIcons.PAUSE_BAR_TOP, 1e-4f)
+        assertEquals(20.4f, NowPlayingIcons.PAUSE_BAR_BOTTOM, 1e-4f)
+        assertEquals(0.84f, pauseAspect, 0.01f)
+
         // Lossless triple-wave emblem
         assertEquals(24f, NowPlayingIcons.Lossless.viewportWidth, 1e-4f)
         assertEquals(14f, NowPlayingIcons.Lossless.viewportHeight, 1e-4f)
@@ -112,6 +122,9 @@ class NowPlayingIconsAndMetricsTest {
         }
 
         val standard = NowPlayingConsoleMetrics.forPortraitStageHeight(760.dp)
+        assertEquals(26.dp, NowPlayingConsoleMetrics.Standard.progressToTransportGap)
+        assertEquals(30.dp, NowPlayingConsoleMetrics.Standard.transportToVolumeGap)
+        assertEquals(296.dp, NowPlayingConsoleMetrics.Standard.reservedHeight)
         assertEquals(NowPlayingConsoleMetrics.Standard.reservedHeight.value, standard.reservedHeight.value, 1e-3f)
         assertEquals(44.dp, standard.dockBottomPadding)
 
@@ -617,6 +630,105 @@ class NowPlayingIconsAndMetricsTest {
         assertFalse(resolveLyricsPanelVisible(isExpanded = false, isLyricsMode = true, isHostStarted = true))
         assertFalse(resolveLyricsPanelVisible(isExpanded = true, isLyricsMode = false, isHostStarted = true))
         assertFalse(resolveLyricsPanelVisible(isExpanded = true, isLyricsMode = true, isHostStarted = false))
+    }
+
+    @Test
+    fun `resolveNowPlayingArtistAlpha lowers standard contrast to 0_54 and lifts on bright backdrops`() {
+        assertEquals(0.54f, resolveNowPlayingArtistAlpha(0.05f), 1e-4f)
+        assertEquals(0.54f, resolveNowPlayingArtistAlpha(0.35f), 1e-4f)
+        assertEquals(0.54f, resolveNowPlayingArtistAlpha(Float.NaN), 1e-4f)
+        assertTrue(resolveNowPlayingArtistAlpha(0.50f) in 0.56f..0.60f)
+        assertEquals(0.62f, resolveNowPlayingArtistAlpha(0.80f), 1e-4f)
+    }
+
+    @Test
+    fun `NowPlayingGlassOverlayMath computes anchored pivots, mount thresholds, and smooth transitions`() {
+        val cardBounds = Rect(left = 48f, top = 700f, right = 1032f, bottom = 2100f)
+
+        // Bottom-center toolbox button anchors at horizontal center & bottom edge, blooming upward
+        val toolboxAnchor = Rect(left = 480f, top = 2180f, right = 600f, bottom = 2300f)
+        val toolboxPivot = NowPlayingGlassOverlayMath.computeAnchorPivot(
+            anchorBoundsInRoot = toolboxAnchor,
+            cardBoundsInRoot = cardBounds,
+        )
+        assertEquals(0.5f, toolboxPivot.pivotX, 0.02f)
+        assertEquals(1.0f, toolboxPivot.pivotY, 1e-4f)
+        assertTrue(toolboxPivot.flipUpward)
+
+        // Wide-left quality badge shifts pivot horizontally toward the left anchor within [0.12, 0.88]
+        val leftBadgeAnchor = Rect(left = 100f, top = 1200f, right = 220f, bottom = 1260f)
+        val leftPivot = NowPlayingGlassOverlayMath.computeAnchorPivot(
+            anchorBoundsInRoot = leftBadgeAnchor,
+            cardBoundsInRoot = cardBounds,
+        )
+        assertTrue("Expected left-biased pivotX, got ${leftPivot.pivotX}", leftPivot.pivotX < 0.25f)
+        assertTrue(leftPivot.pivotX >= 0.12f)
+        assertTrue(leftPivot.pivotY in 0.08f..1.0f)
+
+        // Missing anchor falls back cleanly to bottom-center
+        val fallbackPivot = NowPlayingGlassOverlayMath.computeAnchorPivot(null, cardBounds)
+        assertEquals(0.5f, fallbackPivot.pivotX, 1e-4f)
+        assertEquals(1.0f, fallbackPivot.pivotY, 1e-4f)
+        assertTrue(fallbackPivot.flipUpward)
+
+        // Mount lifecycle & scrim bounds
+        assertTrue(NowPlayingGlassOverlayMath.shouldStayMounted(visible = true, progress = 0f))
+        assertTrue(NowPlayingGlassOverlayMath.shouldStayMounted(visible = false, progress = 0.05f))
+        assertFalse(NowPlayingGlassOverlayMath.shouldStayMounted(visible = false, progress = 0.001f))
+        assertFalse(NowPlayingGlassOverlayMath.shouldStayMounted(visible = false, progress = Float.NaN))
+        assertEquals(0f, NowPlayingGlassOverlayMath.computeScrimAlpha(0f), 1e-5f)
+        assertEquals(NowPlayingGlassOverlayMath.MAX_SCRIM_ALPHA, NowPlayingGlassOverlayMath.computeScrimAlpha(1f), 1e-5f)
+
+        // JellyOverlayTransition C0 continuity & clean open/close endpoints
+        for (transition in listOf(
+            NowPlayingGlassOverlayMath.DefaultCardTransition,
+            NowPlayingGlassOverlayMath.FullScreenShareTransition,
+        )) {
+            val openMid = transition.computeFrame(
+                JellyOverlayTransitionContext(
+                    rawProgress = 0.5f,
+                    phase = JellyTransitionPhase.OPENING,
+                    isAnchored = true,
+                    flipUpward = true,
+                    defaultPivotX = 0.5f,
+                    defaultPivotY = 1.0f,
+                    densityPxPerDp = 3f,
+                    reducedMotion = false,
+                ),
+            )
+            val closeMid = transition.computeFrame(
+                JellyOverlayTransitionContext(
+                    rawProgress = 0.5f,
+                    phase = JellyTransitionPhase.CLOSING,
+                    isAnchored = true,
+                    flipUpward = true,
+                    defaultPivotX = 0.5f,
+                    defaultPivotY = 1.0f,
+                    densityPxPerDp = 3f,
+                    reducedMotion = false,
+                ),
+            )
+            assertEquals(openMid.scaleX, closeMid.scaleX, 1e-5f)
+            assertEquals(openMid.scaleY, closeMid.scaleY, 1e-5f)
+            assertEquals(openMid.alpha, closeMid.alpha, 1e-5f)
+
+            val settled = transition.computeFrame(
+                JellyOverlayTransitionContext(
+                    rawProgress = 1f,
+                    phase = JellyTransitionPhase.OPENING,
+                    isAnchored = true,
+                    flipUpward = true,
+                    defaultPivotX = 0.5f,
+                    defaultPivotY = 1.0f,
+                    densityPxPerDp = 3f,
+                    reducedMotion = false,
+                ),
+            )
+            assertEquals(1f, settled.scaleX, 1e-4f)
+            assertEquals(1f, settled.scaleY, 1e-4f)
+            assertEquals(1f, settled.alpha, 1e-4f)
+            assertEquals(1f, settled.contentAlpha, 1e-4f)
+        }
     }
 
     private fun collectPaths(group: VectorGroup): List<VectorPath> {

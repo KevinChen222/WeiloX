@@ -29,36 +29,36 @@ object AmMotion {
 
     /**
      * Calibrated Now Playing sheet expansion spring: poised, unhurried glide at full display
-     * refresh rate (`dampingRatio = 0.96f`, `stiffness = 105f`, `visibilityThreshold = 0.0005f`)
+     * refresh rate (`dampingRatio = 0.88f`, `stiffness = 92f`, `visibilityThreshold = 0.0005f`)
      * for silky deceleration without sluggishness or visible settle snap.
      */
     val MeiloXSheetExpandSpring: SpringSpec<Float> = spring(
-        dampingRatio = 0.96f,
-        stiffness = 105f,
+        dampingRatio = 0.88f,
+        stiffness = 92f,
         visibilityThreshold = 0.0005f,
     )
 
     /**
-     * Calibrated Now Playing sheet collapse/release spring (`dampingRatio = 0.94f`,
-     * `stiffness = 105f`, `visibilityThreshold = 0.0005f`) so dismissing back into MiniPlayer or
+     * Calibrated Now Playing sheet collapse/release spring (`dampingRatio = 0.88f`,
+     * `stiffness = 92f`, `visibilityThreshold = 0.0005f`) so dismissing back into MiniPlayer or
      * navigating via Go-To glides down gracefully.
      */
     val MeiloXSheetCollapseSpring: SpringSpec<Float> = spring(
-        dampingRatio = 0.94f,
-        stiffness = 105f,
+        dampingRatio = 0.88f,
+        stiffness = 92f,
         visibilityThreshold = 0.0005f,
     )
 
     /** iOS horizontal parallax navigation push/pop spring for album, artist, and detail routes. */
     val PagePushSpring: SpringSpec<Float> = spring(
-        dampingRatio = 0.94f,
-        stiffness = 155f,
+        dampingRatio = 0.98f,
+        stiffness = 310f,
     )
 
     /** Matching [IntOffset] spring for Compose slide navigation transitions. */
     val PagePushOffsetSpring: SpringSpec<IntOffset> = spring(
-        dampingRatio = 0.94f,
-        stiffness = 155f,
+        dampingRatio = 0.98f,
+        stiffness = 310f,
     )
 
     /** Liquid Glass bottom tab lens glide & drag-release snap spring. */
@@ -125,8 +125,8 @@ data class AmMotionConfig(
     val sheetExpandDamping: Float = 0.88f,
     val sheetCollapseStiffness: Float = 250f,
     val sheetCollapseDamping: Float = 0.92f,
-    val pagePushStiffness: Float = 155f,
-    val pagePushDamping: Float = 0.94f,
+    val pagePushStiffness: Float = 310f,
+    val pagePushDamping: Float = 0.98f,
     val tabLensStiffness: Float = 140f,
     val tabLensDamping: Float = 0.80f,
     val contextMenuStiffness: Float = 220f,

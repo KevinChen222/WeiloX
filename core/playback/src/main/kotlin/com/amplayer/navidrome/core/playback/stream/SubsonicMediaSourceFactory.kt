@@ -35,7 +35,7 @@ import com.amplayer.navidrome.core.playback.network.NasResilientLoadErrorPolicy
  *    `Local Offline File (FileDataSource)` > `SimpleCache` > `Remote (@StreamingOkHttpClient)` (M6.2/M6.3).
  * 2. NAS HDD spin-up & weak-network resilient exponential backoff via [NasResilientLoadErrorPolicy] (M7.5).
  * 3. [DurationInjectingMediaSource] wrapping so real-time transcoded streams without
- *    `Content-Length` still report accurate duration and `isSeekable = true` (M2.4).
+ *    `Content-Length` still expose a catalog duration until the extractor reports one (M2.4).
  */
 @UnstableApi
 class SubsonicMediaSourceFactory(
@@ -76,7 +76,6 @@ class SubsonicMediaSourceFactory(
 
         val uriString = mediaItem.localConfiguration?.uri?.toString().orEmpty()
         val request = PlaybackStreamUri.decode(uriString)
-        val isOffsetStream = request?.isOffsetStream == true
 
         val sourceObservation = mediaItem.localConfiguration?.tag as? PlaybackAudioSourceObservation
         val routingFactory = unifiedDataSourceFactory as? UnifiedAudioDataSourceFactory
@@ -95,19 +94,8 @@ class SubsonicMediaSourceFactory(
             return baseSource
         }
 
-        val isTranscoded = !request.transcodeProfile.isOriginalStream
-        val remainingDurationMs = if (isOffsetStream) {
-            val offsetMs = (request.timeOffsetSec ?: 0).toLong() * 1_000L
-            (request.durationMs - offsetMs).coerceAtLeast(1_000L)
-        } else {
-            request.durationMs
-        }
-
-        return DurationInjectingMediaSource(
-            mediaSource = baseSource,
-            injectedDurationMs = remainingDurationMs,
-            forceInjectDuration = isTranscoded || isOffsetStream,
-        )
+        val offsetMs = (request.timeOffsetSec ?: 0).toLong() * 1_000L
+        return DurationInjectingMediaSource(baseSource, request.durationMs - offsetMs)
     }
 }
 

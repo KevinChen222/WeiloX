@@ -37,6 +37,7 @@ import androidx.compose.ui.text.style.Hyphens
 import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.isSpecified
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.currentStateAsState
@@ -87,6 +88,9 @@ fun KaraokeWordText(
     redrawSignalProvider: (() -> Long)? = null,
     liftScale: Float = 1f,
     glowEnabled: Boolean = true,
+    inactiveAlphaProvider: (() -> Float)? = null,
+    exitSungFadeProvider: (() -> Float)? = null,
+    lineSyncHighlightProvider: (() -> Float)? = null,
 ) {
     val density = LocalDensity.current
     val textMeasurer = rememberTextMeasurer(cacheSize = 64)
@@ -100,6 +104,9 @@ fun KaraokeWordText(
     val inactiveColorState = rememberUpdatedState(inactiveColor)
     val exitSungFadeState = rememberUpdatedState(exitSungFadeFraction)
     val lineSyncHighlightState = rememberUpdatedState(lineSyncHighlightFraction)
+    val inactiveAlphaProviderState = rememberUpdatedState(inactiveAlphaProvider)
+    val exitSungFadeProviderState = rememberUpdatedState(exitSungFadeProvider)
+    val lineSyncHighlightProviderState = rememberUpdatedState(lineSyncHighlightProvider)
     val frameTick = remember { mutableLongStateOf(0L) }
     val positionGuard = remember(line) { LyricsMonotonicPositionGuard() }
 
@@ -122,6 +129,13 @@ fun KaraokeWordText(
             hyphens = if (textStyle.hyphens == Hyphens.Unspecified) Hyphens.None else textStyle.hyphens,
         )
     }
+    val autospaceGapPx = with(density) {
+        if (resolvedTextStyle.fontSize.isSpecified) {
+            (resolvedTextStyle.fontSize * CJK_LATIN_AUTOSPACE_EM).toPx()
+        } else {
+            0f
+        }
+    }
 
     val preparedKaraoke = remember(
         line,
@@ -131,6 +145,7 @@ fun KaraokeWordText(
         topHeadroomPx,
         maxLiftPx,
         glowOutsetPx,
+        autospaceGapPx,
     ) {
         if (!line.isWordSynced || maxWidthPx <= 0) {
             null
@@ -144,6 +159,7 @@ fun KaraokeWordText(
                 topHeadroomPx = topHeadroomPx,
                 maxLiftPx = maxLiftPx,
                 glowOutsetPx = glowOutsetPx,
+                autospaceGapPx = autospaceGapPx,
             )
         }
     }
@@ -211,9 +227,23 @@ fun KaraokeWordText(
         }
     }
 
-    val plainLayout = remember(line.text, resolvedTextStyle, maxWidthPx, line.isWordSynced) {
+    val autospacedPlainText = remember(line.text, resolvedTextStyle.fontSize, line.isWordSynced) {
+        if (line.isWordSynced || line.text.isEmpty()) {
+            null
+        } else {
+            buildCjkLatinAutospacedText(line.text, resolvedTextStyle.fontSize)
+        }
+    }
+
+    val plainLayout = remember(line.text, autospacedPlainText, resolvedTextStyle, maxWidthPx, line.isWordSynced) {
         if (line.isWordSynced || maxWidthPx <= 0 || line.text.isEmpty()) {
             null
+        } else if (autospacedPlainText != null) {
+            textMeasurer.measure(
+                text = autospacedPlainText,
+                style = resolvedTextStyle,
+                constraints = Constraints(maxWidth = maxWidthPx),
+            )
         } else {
             textMeasurer.measure(
                 text = line.text,
@@ -252,17 +282,30 @@ fun KaraokeWordText(
                             topHeadroomPx = topHeadroomPx,
                             maxLiftPx = maxLiftPx,
                             glowOutsetPx = glowOutsetPx,
+                            autospaceGapPx = autospaceGapPx,
                         )
                 } else {
                     null
                 }
                 val fallbackLayout = if (karaoke == null || karaoke.rows.isEmpty()) {
                     plainLayout?.takeIf { it.layoutInput.constraints.maxWidth == widthInt }
-                        ?: textMeasurer.measure(
-                            text = line.text,
-                            style = resolvedTextStyle,
-                            constraints = Constraints(maxWidth = widthInt),
-                        )
+                        ?: run {
+                            val styled = autospacedPlainText
+                                ?: buildCjkLatinAutospacedText(line.text, resolvedTextStyle.fontSize)
+                            if (styled != null) {
+                                textMeasurer.measure(
+                                    text = styled,
+                                    style = resolvedTextStyle,
+                                    constraints = Constraints(maxWidth = widthInt),
+                                )
+                            } else {
+                                textMeasurer.measure(
+                                    text = line.text,
+                                    style = resolvedTextStyle,
+                                    constraints = Constraints(maxWidth = widthInt),
+                                )
+                            }
+                        }
                 } else {
                     null
                 }
@@ -286,14 +329,20 @@ fun KaraokeWordText(
                         frameTick.longValue
                     }
 
+                    val baseInactive = inactiveAlphaProviderState.value?.let { provider ->
+                        inactiveColorState.value.copy(alpha = provider().coerceIn(0f, 1f))
+                    } ?: inactiveColorState.value
+
                     if (karaoke == null || karaoke.rows.isEmpty()) {
                         fallbackLayout?.let { layoutResult ->
-                            val baseInactive = inactiveColorState.value
                             val color = if (isTimedSubLine && isActive) {
                                 val posMs = latestPositionProvider() + offsetMs
                                 if (posMs >= line.startTimeMs) sungColor else unsungColor
                             } else {
-                                val highlight = lineSyncHighlightState.value.coerceIn(0f, 1f)
+                                val highlight = (
+                                    lineSyncHighlightProviderState.value?.invoke()
+                                        ?: lineSyncHighlightState.value
+                                    ).coerceIn(0f, 1f)
                                 when {
                                     highlight <= 0.005f -> baseInactive
                                     highlight >= 0.995f -> sungColor
@@ -310,8 +359,10 @@ fun KaraokeWordText(
                     }
 
                     if (!isActive) {
-                        val baseInactive = inactiveColorState.value
-                        val exitFade = exitSungFadeState.value.coerceIn(0f, 1f)
+                        val exitFade = (
+                            exitSungFadeProviderState.value?.invoke()
+                                ?: exitSungFadeState.value
+                            ).coerceIn(0f, 1f)
                         if (exitFade <= 0.005f) {
                             for (row in karaoke.rows) {
                                 for (word in row.words) {

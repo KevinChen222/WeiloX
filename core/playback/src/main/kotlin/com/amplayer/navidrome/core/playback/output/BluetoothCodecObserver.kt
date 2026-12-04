@@ -3,10 +3,9 @@ package com.amplayer.navidrome.core.playback.output
 import android.Manifest
 import android.annotation.SuppressLint
 import android.bluetooth.BluetoothA2dp
-import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothCodecConfig
 import android.bluetooth.BluetoothCodecStatus
-import android.bluetooth.BluetoothManager
+import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothProfile
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -15,9 +14,6 @@ import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.os.Build
 import androidx.core.content.ContextCompat
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
 
 /**
  * Observes the active Bluetooth A2DP negotiated codec using only public Android APIs and
@@ -25,96 +21,63 @@ import kotlinx.coroutines.flow.asStateFlow
  */
 internal class BluetoothCodecObserver(
     private val context: Context,
+    private val publishLabel: (String?) -> Unit,
 ) {
-    private val _activeCodecLabel = MutableStateFlow<String?>(null)
-    val activeCodecLabel: StateFlow<String?> = _activeCodecLabel.asStateFlow()
+    private var observedAddress: String? = null
+    private var codecReceiver: BroadcastReceiver? = null
 
-    @Volatile
-    private var started = false
-
-    @Volatile
-    private var a2dpProxy: BluetoothA2dp? = null
-
-    private val profileListener = object : BluetoothProfile.ServiceListener {
-        override fun onServiceConnected(profile: Int, proxy: BluetoothProfile) {
-            if (profile == BluetoothProfile.A2DP) {
-                a2dpProxy = proxy as? BluetoothA2dp
-            }
-        }
-
-        override fun onServiceDisconnected(profile: Int) {
-            if (profile == BluetoothProfile.A2DP) {
-                a2dpProxy = null
-                _activeCodecLabel.value = null
-            }
-        }
-    }
-
-    private val codecReceiver = object : BroadcastReceiver() {
-        override fun onReceive(ctx: Context?, intent: Intent?) {
-            if (intent == null) return
-            when (intent.action) {
-                ACTION_CODEC_CONFIG_CHANGED -> {
-                    val status = extractCodecStatus(intent)
-                    _activeCodecLabel.value = status?.codecConfig?.let(::formatCodecConfigLabel)
+    @SuppressLint("MissingPermission")
+    fun observe(address: String?) {
+        val nextAddress = address?.takeIf(String::isNotBlank)
+        if (codecReceiver != null && nextAddress.equals(observedAddress, ignoreCase = true) &&
+            hasBluetoothPermission(context)
+        ) return
+        stop()
+        if (nextAddress == null || !hasBluetoothPermission(context)) return
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(ctx: Context?, intent: Intent?) {
+                if (codecReceiver !== this || intent == null) return
+                if (!hasBluetoothPermission(context)) {
+                    stop()
+                    return
                 }
-                BluetoothA2dp.ACTION_CONNECTION_STATE_CHANGED -> {
-                    val state = intent.getIntExtra(BluetoothProfile.EXTRA_STATE, BluetoothProfile.STATE_DISCONNECTED)
-                    if (state != BluetoothProfile.STATE_CONNECTED) {
-                        _activeCodecLabel.value = null
+                if (!extractDevice(intent)?.address.equals(nextAddress, ignoreCase = true)) return
+                when (intent.action) {
+                    ACTION_CODEC_CONFIG_CHANGED -> publishLabel(extractCodecStatus(intent)?.codecConfig?.let(::formatCodecConfigLabel))
+                    BluetoothA2dp.ACTION_CONNECTION_STATE_CHANGED -> {
+                        val state = intent.getIntExtra(BluetoothProfile.EXTRA_STATE, BluetoothProfile.STATE_DISCONNECTED)
+                        if (state != BluetoothProfile.STATE_CONNECTED) publishLabel(null)
                     }
                 }
             }
         }
-    }
-
-    @SuppressLint("MissingPermission")
-    fun start() {
-        if (started || !hasBluetoothPermission(context)) return
-        started = true
         val filter = IntentFilter().apply {
             addAction(ACTION_CODEC_CONFIG_CHANGED)
             addAction(BluetoothA2dp.ACTION_CONNECTION_STATE_CHANGED)
         }
-        runCatching {
-            ContextCompat.registerReceiver(
-                context,
-                codecReceiver,
-                filter,
-                ContextCompat.RECEIVER_EXPORTED,
-            )
-        }
-        runCatching {
-            val manager = context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
-            val adapter = manager?.adapter ?: BluetoothAdapter.getDefaultAdapter()
-            adapter?.getProfileProxy(context, profileListener, BluetoothProfile.A2DP)
+        if (runCatching {
+            ContextCompat.registerReceiver(context, receiver, filter, ContextCompat.RECEIVER_EXPORTED)
+        }.isSuccess) {
+            observedAddress = nextAddress
+            codecReceiver = receiver
         }
     }
 
     fun stop() {
-        if (!started) return
-        started = false
-        runCatching { context.unregisterReceiver(codecReceiver) }
-        runCatching {
-            val manager = context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
-            val adapter = manager?.adapter ?: BluetoothAdapter.getDefaultAdapter()
-            val proxy = a2dpProxy
-            if (proxy != null) {
-                adapter?.closeProfileProxy(BluetoothProfile.A2DP, proxy)
-            }
-        }
-        a2dpProxy = null
-        _activeCodecLabel.value = null
+        val previous = codecReceiver
+        codecReceiver = null
+        observedAddress = null
+        if (previous != null) runCatching { context.unregisterReceiver(previous) }
+        publishLabel(null)
     }
 
-    fun currentCodecLabelIfPermitted(): String? {
-        if (!hasBluetoothPermission(context)) {
-            _activeCodecLabel.value = null
-            return null
+    @Suppress("DEPRECATION")
+    private fun extractDevice(intent: Intent): BluetoothDevice? =
+        if (Build.VERSION.SDK_INT >= 33) {
+            intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE, BluetoothDevice::class.java)
+        } else {
+            intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE)
         }
-        if (!started) start()
-        return _activeCodecLabel.value
-    }
 
     @Suppress("DEPRECATION")
     private fun extractCodecStatus(intent: Intent): BluetoothCodecStatus? =

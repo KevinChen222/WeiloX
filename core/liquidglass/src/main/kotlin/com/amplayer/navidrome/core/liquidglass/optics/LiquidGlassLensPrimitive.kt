@@ -40,7 +40,7 @@ data class LiquidBackdropEffects(
     val refractionHeightPx: Float = 0f,
     val refractionAmountPx: Float = 0f,
     val depthEffect: Boolean = true,
-    val chromaticAberration: Boolean = true,
+    val chromaticAberration: Boolean = false,
     val applyVibrancy: Boolean = true,
     val enabled: Boolean = true,
 ) {

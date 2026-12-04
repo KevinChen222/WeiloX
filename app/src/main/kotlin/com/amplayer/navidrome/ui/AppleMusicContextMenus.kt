@@ -36,6 +36,7 @@ import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.designsystem.theme.ArtworkPalette
 import com.amplayer.navidrome.core.designsystem.theme.tabularNumbers
 import com.amplayer.navidrome.core.jelly.JellyOverlayTransition
+import com.amplayer.navidrome.core.liquidmenu.LiquidMenuVerticalPreference
 import com.amplayer.navidrome.core.liquidglass.optics.LiquidBackdrop
 import com.amplayer.navidrome.core.lyrics.ui.LyricsUiContract
 import com.amplayer.navidrome.core.lyrics.ui.LyricsUiState
@@ -588,6 +589,118 @@ internal fun AmContextMenuState.showPlaylistMenu(
                 "open_playlist" -> onOpenDetail(playlist)
                 "custom_playlist_cover" -> onCustomizeCover?.invoke(playlist)
                 "reset_playlist_cover" -> onResetCover?.invoke(playlist)
+            }
+        },
+    )
+}
+
+internal const val MINI_PLAYER_QUICK_ACTION_FAVORITE = "mini_quick_favorite"
+internal const val MINI_PLAYER_QUICK_ACTION_SHARE = "mini_quick_share"
+internal const val MINI_PLAYER_QUICK_ACTION_STATUS_BAR_LYRICS = "mini_quick_status_bar_lyrics"
+internal const val MINI_PLAYER_QUICK_ACTION_GO_TO_ALBUM = "mini_quick_go_to_album"
+internal const val MINI_PLAYER_QUICK_ACTION_OPEN_QUEUE = "mini_quick_open_queue"
+internal const val MINI_PLAYER_QUICK_MENU_ANCHOR_ID = "mini_player_long_press_menu"
+
+internal fun buildMiniPlayerQuickMenuActions(
+    isStarred: Boolean,
+    statusBarLyricsEnabled: Boolean,
+    hasAlbum: Boolean,
+    activeTint: Color,
+): ImmutableList<AmContextMenuAction> = buildList {
+    add(
+        AmContextMenuAction(
+            id = MINI_PLAYER_QUICK_ACTION_FAVORITE,
+            label = if (isStarred) "取消收藏" else "收藏",
+            icon = if (isStarred) AmIcons.StarFilled else AmIcons.StarOutline,
+            isActive = isStarred,
+            activeTint = activeTint,
+            groupId = 0,
+        ),
+    )
+    add(
+        AmContextMenuAction(
+            id = MINI_PLAYER_QUICK_ACTION_SHARE,
+            label = "分享",
+            icon = AmIcons.Share,
+            groupId = 0,
+        ),
+    )
+    add(
+        AmContextMenuAction(
+            id = MINI_PLAYER_QUICK_ACTION_STATUS_BAR_LYRICS,
+            label = if (statusBarLyricsEnabled) "状态栏歌词 · 开" else "状态栏歌词 · 关",
+            icon = if (statusBarLyricsEnabled) AmIcons.LyricsBubbleFilled else AmIcons.LyricsBubble,
+            isActive = statusBarLyricsEnabled,
+            activeTint = activeTint,
+            groupId = 1,
+        ),
+    )
+    if (hasAlbum) {
+        add(
+            AmContextMenuAction(
+                id = MINI_PLAYER_QUICK_ACTION_GO_TO_ALBUM,
+                label = "查看专辑",
+                icon = AmIcons.AlbumNote,
+                groupId = 2,
+            ),
+        )
+    }
+    add(
+        AmContextMenuAction(
+            id = MINI_PLAYER_QUICK_ACTION_OPEN_QUEUE,
+            label = "播放队列",
+            icon = AmIcons.QueueList,
+            groupId = 2,
+        ),
+    )
+}.toImmutableList()
+
+internal fun AmContextMenuState.showMiniPlayerQuickMenu(
+    song: Song,
+    statusBarLyricsEnabled: Boolean,
+    activeTint: Color,
+    anchorYFraction: Float,
+    anchorBoundsInRoot: Rect?,
+    isDarkSurface: Boolean? = null,
+    ambientPalette: ArtworkPalette? = null,
+    backdrop: LiquidBackdrop? = null,
+    onToggleFavorite: () -> Unit,
+    onShare: (Song) -> Unit,
+    onToggleStatusBarLyrics: (Boolean) -> Unit,
+    onGoToAlbum: ((ServerId, String) -> Unit)? = null,
+    onOpenQueue: () -> Unit,
+) {
+    val albumId = song.albumId?.takeIf { it.isNotBlank() }
+    val actions = buildMiniPlayerQuickMenuActions(
+        isStarred = song.isStarred,
+        statusBarLyricsEnabled = statusBarLyricsEnabled,
+        hasAlbum = albumId != null && onGoToAlbum != null,
+        activeTint = activeTint,
+    )
+    show(
+        header = AmContextMenuHeader(
+            title = song.title,
+            subtitle = song.displayArtist,
+            coverRequest = SubsonicCoverRequest.from(song, CoverArtTier.THUMBNAIL_240),
+        ),
+        actions = actions,
+        anchorYFraction = anchorYFraction,
+        anchorBoundsInRoot = anchorBoundsInRoot,
+        anchorId = MINI_PLAYER_QUICK_MENU_ANCHOR_ID,
+        isDarkSurface = isDarkSurface,
+        ambientPalette = ambientPalette,
+        backdrop = backdrop,
+        anchorGapDp = 10f,
+        verticalPreference = LiquidMenuVerticalPreference.PREFER_ABOVE,
+        hideTriggerSource = false,
+        panelTestTag = "mini_player_quick_menu",
+        onAction = { action ->
+            when (action.id) {
+                MINI_PLAYER_QUICK_ACTION_FAVORITE -> onToggleFavorite()
+                MINI_PLAYER_QUICK_ACTION_SHARE -> onShare(song)
+                MINI_PLAYER_QUICK_ACTION_STATUS_BAR_LYRICS -> onToggleStatusBarLyrics(!statusBarLyricsEnabled)
+                MINI_PLAYER_QUICK_ACTION_GO_TO_ALBUM -> if (albumId != null) onGoToAlbum?.invoke(song.serverId, albumId)
+                MINI_PLAYER_QUICK_ACTION_OPEN_QUEUE -> onOpenQueue()
             }
         },
     )

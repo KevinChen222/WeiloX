@@ -75,14 +75,14 @@ class MotionAndLiquidGlassPolishTest {
         assertEquals(0.92f, AmMotion.SheetCollapseSpring.dampingRatio, 1e-4f)
         assertEquals(250f, AmMotion.SheetCollapseSpring.stiffness, 1e-4f)
 
-        assertEquals(0.96f, AmMotion.MeiloXSheetExpandSpring.dampingRatio, 1e-4f)
-        assertEquals(105f, AmMotion.MeiloXSheetExpandSpring.stiffness, 1e-4f)
+        assertEquals(0.88f, AmMotion.MeiloXSheetExpandSpring.dampingRatio, 1e-4f)
+        assertEquals(92f, AmMotion.MeiloXSheetExpandSpring.stiffness, 1e-4f)
 
-        assertEquals(0.94f, AmMotion.MeiloXSheetCollapseSpring.dampingRatio, 1e-4f)
-        assertEquals(105f, AmMotion.MeiloXSheetCollapseSpring.stiffness, 1e-4f)
+        assertEquals(0.88f, AmMotion.MeiloXSheetCollapseSpring.dampingRatio, 1e-4f)
+        assertEquals(92f, AmMotion.MeiloXSheetCollapseSpring.stiffness, 1e-4f)
 
-        assertEquals(0.94f, AmMotion.PagePushSpring.dampingRatio, 1e-4f)
-        assertEquals(155f, AmMotion.PagePushSpring.stiffness, 1e-4f)
+        assertEquals(0.98f, AmMotion.PagePushSpring.dampingRatio, 1e-4f)
+        assertEquals(310f, AmMotion.PagePushSpring.stiffness, 1e-4f)
 
         assertEquals(0.80f, AmMotion.TabLensSpring.dampingRatio, 1e-4f)
         assertEquals(140f, AmMotion.TabLensSpring.stiffness, 1e-4f)
@@ -130,8 +130,8 @@ class MotionAndLiquidGlassPolishTest {
         val halfSpeed = defaultCfg.copy(slowMotionFactor = 0.5f)
         assertEquals(225f * 0.25f, halfSpeed.sheetExpandSpring().stiffness, 1e-3f)
         assertEquals(0.88f, halfSpeed.sheetExpandSpring().dampingRatio, 1e-4f)
-        assertEquals(155f * 0.25f, halfSpeed.pagePushOffsetSpring().stiffness, 1e-3f)
-        assertEquals(0.94f, halfSpeed.pagePushOffsetSpring().dampingRatio, 1e-4f)
+        assertEquals(310f * 0.25f, halfSpeed.pagePushOffsetSpring().stiffness, 1e-3f)
+        assertEquals(0.98f, halfSpeed.pagePushOffsetSpring().dampingRatio, 1e-4f)
         assertEquals(140f * 0.25f, halfSpeed.tabLensSpring().stiffness, 1e-3f)
         assertEquals(0.80f, halfSpeed.tabLensSpring().dampingRatio, 1e-4f)
 

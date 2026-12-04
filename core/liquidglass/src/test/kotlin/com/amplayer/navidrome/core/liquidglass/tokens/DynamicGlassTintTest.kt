@@ -29,7 +29,7 @@ class DynamicGlassTintTest {
     )
 
     @Test
-    fun `CONTEXT_MENU stays genuinely translucent across OLED dark, rich colored, and bright light canvases`() {
+    fun `CONTEXT_MENU follows isDarkSurface polarity regardless of anchorColor and keeps legible frosting`() {
         val oled = DynamicGlassTint.resolve(
             role = GlassSurfaceRole.CONTEXT_MENU,
             palette = oledDarkPalette,
@@ -40,15 +40,20 @@ class DynamicGlassTintTest {
             palette = null,
             isDarkSurface = true,
         )
-        val purple = DynamicGlassTint.resolve(
+        val purpleDark = DynamicGlassTint.resolve(
             role = GlassSurfaceRole.CONTEXT_MENU,
             palette = richPurplePalette,
             isDarkSurface = true,
         )
-        val warm = DynamicGlassTint.resolve(
+        val warmDark = DynamicGlassTint.resolve(
             role = GlassSurfaceRole.CONTEXT_MENU,
             palette = warmAmberPalette,
             isDarkSurface = true,
+        )
+        val purpleOnLightTheme = DynamicGlassTint.resolve(
+            role = GlassSurfaceRole.CONTEXT_MENU,
+            palette = richPurplePalette,
+            isDarkSurface = false,
         )
         val warmOnLightTheme = DynamicGlassTint.resolve(
             role = GlassSurfaceRole.CONTEXT_MENU,
@@ -61,24 +66,37 @@ class DynamicGlassTintTest {
             isDarkSurface = false,
         )
 
-        listOf(oled, neutralDark, purple, warm, warmOnLightTheme).forEach { tokens ->
+        listOf(oled, neutralDark, purpleDark, warmDark).forEach { tokens ->
             // Allow +/- 0.005f headroom for Compose 8-bit ARGB Color channel quantization
-            assertTrue("primaryFill alpha ${tokens.primaryFill.alpha} must be in [0.415, 0.485]", tokens.primaryFill.alpha in 0.415f..0.485f)
-            assertTrue("secondaryFill alpha ${tokens.secondaryFill.alpha} must be in [0.455, 0.525]", tokens.secondaryFill.alpha in 0.455f..0.525f)
+            assertTrue("Dark primaryFill alpha ${tokens.primaryFill.alpha} must be in [0.715, 0.765]", tokens.primaryFill.alpha in 0.715f..0.765f)
+            assertTrue("Dark secondaryFill alpha ${tokens.secondaryFill.alpha} must be in [0.755, 0.805]", tokens.secondaryFill.alpha in 0.755f..0.805f)
             assertTrue("Specular top border should be brighter than bottom rim", tokens.borderTop.alpha > tokens.borderBottom.alpha)
+            assertTrue("Dark context menu uses white primary ink", tokens.labelPrimary.red > 0.90f && tokens.labelPrimary.green > 0.90f && tokens.labelPrimary.blue > 0.90f)
+            assertTrue("Dark context menu uses light secondary ink", tokens.labelSecondary.red > 0.85f)
+            assertTrue("Dark context menu uses light tertiary ink", tokens.labelTertiary.red > 0.85f)
         }
 
-        assertTrue("Light context menu primaryFill alpha ${brightLight.primaryFill.alpha} must be in [0.535, 0.605]", brightLight.primaryFill.alpha in 0.535f..0.605f)
-        assertTrue("Light context menu secondaryFill alpha ${brightLight.secondaryFill.alpha} must be in [0.535, 0.605]", brightLight.secondaryFill.alpha in 0.535f..0.605f)
-        assertTrue("Light context menu uses dark primary ink", brightLight.labelPrimary.red < 0.15f)
+        // Light mode MUST always produce a light frosted panel with unified dark ink, even when
+        // an immersive album/artwork anchorColor is present (e.g. SOUR purple or warm amber).
+        listOf(brightLight, purpleOnLightTheme, warmOnLightTheme).forEach { tokens ->
+            assertTrue("Light primaryFill alpha ${tokens.primaryFill.alpha} must be in [0.755, 0.765]", tokens.primaryFill.alpha in 0.755f..0.765f)
+            assertTrue("Light secondaryFill alpha ${tokens.secondaryFill.alpha} must be in [0.715, 0.725]", tokens.secondaryFill.alpha in 0.715f..0.725f)
+            assertTrue("Light context menu surface must remain bright", tokens.primaryFill.red > 0.85f && tokens.primaryFill.green > 0.85f && tokens.primaryFill.blue > 0.85f)
+            assertTrue("Light context menu uses dark primary ink", tokens.labelPrimary.red < 0.15f && tokens.labelPrimary.green < 0.15f && tokens.labelPrimary.blue < 0.15f)
+            assertTrue("Light context menu uses dark secondary ink", tokens.labelSecondary.red < 0.30f && tokens.labelSecondary.green < 0.30f && tokens.labelSecondary.blue < 0.30f)
+            assertTrue("Light context menu uses dark tertiary ink", tokens.labelTertiary.red < 0.30f)
+        }
 
-        assertTrue("Purple veil should be slightly richer than OLED dark", purple.primaryFill.alpha > oled.primaryFill.alpha)
-        assertTrue("Warm bright amber veil should be richer than purple", warm.primaryFill.alpha > purple.primaryFill.alpha)
+        assertNotEquals(brightLight.primaryFill.copy(alpha = 1f), purpleOnLightTheme.primaryFill.copy(alpha = 1f))
+        assertTrue("Light purple menu subtly infuses cooler hue than warm amber", purpleOnLightTheme.primaryFill.blue > warmOnLightTheme.primaryFill.blue)
 
-        assertNotEquals(neutralDark.primaryFill.copy(alpha = 1f), purple.primaryFill.copy(alpha = 1f))
-        assertNotEquals(purple.primaryFill.copy(alpha = 1f), warm.primaryFill.copy(alpha = 1f))
-        assertTrue("Purple menu infuses more blue than warm amber", purple.primaryFill.blue > warm.primaryFill.blue)
-        assertTrue("Warm amber menu infuses more red than purple", warm.primaryFill.red > purple.primaryFill.red)
+        assertTrue("Purple veil should be slightly richer than OLED dark", purpleDark.primaryFill.alpha > oled.primaryFill.alpha)
+        assertTrue("Warm bright amber veil should be richer than purple", warmDark.primaryFill.alpha > purpleDark.primaryFill.alpha)
+
+        assertNotEquals(neutralDark.primaryFill.copy(alpha = 1f), purpleDark.primaryFill.copy(alpha = 1f))
+        assertNotEquals(purpleDark.primaryFill.copy(alpha = 1f), warmDark.primaryFill.copy(alpha = 1f))
+        assertTrue("Purple menu infuses more blue than warm amber", purpleDark.primaryFill.blue > warmDark.primaryFill.blue)
+        assertTrue("Warm amber menu infuses more red than purple", warmDark.primaryFill.red > purpleDark.primaryFill.red)
     }
 
     @Test
@@ -161,8 +179,8 @@ class DynamicGlassTintTest {
                         palette = palette,
                         isDarkSurface = isDark,
                     )
-                    assertTrue("$role primaryFill alpha in [0.05, 0.72]", tokens.primaryFill.alpha in 0.05f..0.72f)
-                    assertTrue("$role secondaryFill alpha in [0.05, 0.72]", tokens.secondaryFill.alpha in 0.05f..0.72f)
+                    assertTrue("$role primaryFill alpha in [0.05, 0.82]", tokens.primaryFill.alpha in 0.05f..0.82f)
+                    assertTrue("$role secondaryFill alpha in [0.05, 0.82]", tokens.secondaryFill.alpha in 0.05f..0.82f)
                     assertTrue("$role borderTop > borderBottom", tokens.borderTop.alpha > tokens.borderBottom.alpha)
                     assertTrue("$role labelPrimary legible alpha >= 0.90", tokens.labelPrimary.alpha >= 0.90f)
                     assertTrue("$role destructive fully opaque", tokens.destructive.alpha >= 0.95f)

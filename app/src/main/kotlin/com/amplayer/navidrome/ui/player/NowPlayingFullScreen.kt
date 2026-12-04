@@ -34,6 +34,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -53,6 +54,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
@@ -75,6 +77,7 @@ import com.amplayer.navidrome.core.designsystem.cover.SubsonicCoverRequest
 import com.amplayer.navidrome.core.designsystem.fluid.FluidArtworkBackground
 import com.amplayer.navidrome.core.designsystem.theme.AmShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
+import com.amplayer.navidrome.core.designsystem.theme.ArtworkPalette
 import com.amplayer.navidrome.core.designsystem.theme.LocalAmMotionConfig
 import com.amplayer.navidrome.core.designsystem.theme.toLiquidGlassPalette
 import com.amplayer.navidrome.core.liquidglass.components.onArtworkGlassPill
@@ -97,6 +100,7 @@ import com.amplayer.navidrome.core.model.Album
 import com.amplayer.navidrome.core.model.ArtistRef
 import com.amplayer.navidrome.core.model.DitherMode
 import com.amplayer.navidrome.core.model.DspSettings
+import com.amplayer.navidrome.core.model.LyricsTrack
 import com.amplayer.navidrome.core.model.PerDeviceAudioProfile
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
@@ -133,6 +137,17 @@ private enum class NowPlayingSubView {
     QUEUE,
     LYRICS,
 }
+
+@Immutable
+private data class ShareSheetOverlayPayload(
+    val track: LyricsTrack,
+    val songTitle: String,
+    val artistName: String,
+    val albumTitle: String?,
+    val palette: ArtworkPalette,
+    val coverRequest: SubsonicCoverRequest?,
+    val initialLineIndex: Int?,
+)
 
 private fun NowPlayingSubView.toDetailPanel(): NowPlayingDetailSwitchMath.Panel =
     if (this == NowPlayingSubView.QUEUE) {
@@ -216,6 +231,7 @@ fun NowPlayingFullScreen(
     onUpdateDspSettings: (DspSettings) -> Unit = {},
     onSetPerDeviceProfilesEnabled: (Boolean) -> Unit = {},
     onUpdatePerDeviceProfile: (PerDeviceAudioProfile) -> Unit = {},
+    openQueueRequestEpoch: Int = 0,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -249,11 +265,20 @@ fun NowPlayingFullScreen(
     var compactHeaderArtRect by remember { mutableStateOf<Rect?>(null) }
     var controlsGoToAnchorRect by remember { mutableStateOf<Rect?>(null) }
     var compactGoToAnchorRect by remember { mutableStateOf<Rect?>(null) }
+    var qualityBadgeAnchorRect by remember { mutableStateOf<Rect?>(null) }
+    var extrasAnchorRect by remember { mutableStateOf<Rect?>(null) }
     var goToOpenedFromCompactHeader by rememberSaveable { mutableStateOf(false) }
     var stageOriginInRoot by remember { mutableStateOf(Offset.Zero) }
     var wideRightPanel by rememberSaveable { mutableStateOf(NowPlayingSubView.QUEUE) }
     val widePanelProgress = remember {
         Animatable(NowPlayingDetailSwitchMath.targetProgressFor(wideRightPanel.toDetailPanel()))
+    }
+    LaunchedEffect(openQueueRequestEpoch) {
+        if (openQueueRequestEpoch > 0) {
+            subView = NowPlayingSubView.QUEUE
+            lastDetailSubView = NowPlayingSubView.QUEUE
+            wideRightPanel = NowPlayingSubView.QUEUE
+        }
     }
     val currentSong = playbackState.currentSong
     var showQualityDialog by remember(currentSong?.serverId, currentSong?.id) { mutableStateOf(false) }
@@ -266,6 +291,11 @@ fun NowPlayingFullScreen(
     var shareSheetInitialLine by remember { mutableStateOf<Int?>(null) }
     var showShareSheet by rememberSaveable { mutableStateOf(false) }
     var showLyricsControlsSheet by rememberSaveable { mutableStateOf(false) }
+    var isQualityOverlayMounted by remember { mutableStateOf(false) }
+    var isExtrasOverlayMounted by remember { mutableStateOf(false) }
+    var isHifiDspOverlayMounted by remember { mutableStateOf(false) }
+    var isShareOverlayMounted by remember { mutableStateOf(false) }
+    var retainedSharePayload by remember { mutableStateOf<ShareSheetOverlayPayload?>(null) }
 
     val queueSongs = remember(playbackState.queueSnapshot.items) {
         playbackState.queueSnapshot.items.map { it.song }
@@ -314,12 +344,18 @@ fun NowPlayingFullScreen(
         isHostStarted = isHostStarted,
     )
     val currentOnLyricsPanelVisibleChanged by rememberUpdatedState(onLyricsPanelVisibleChanged)
-    val isSubViewActiveForSheet = isPortraitSubViewActive ||
-        (showGoToSheet && !isNavigatingGoToCollapse) ||
+    val hasAnyModalOverlayOpen = (showGoToSheet && !isNavigatingGoToCollapse) ||
+        showQualityDialog ||
+        showExtrasSheet ||
+        showHifiDspSheet ||
         showShareSheet ||
-        showLyricsControlsSheet
+        showLyricsControlsSheet ||
+        showArtworkViewer
+    val isSubViewActiveForSheet = isPortraitSubViewActive || hasAnyModalOverlayOpen
     val isPortraitLyricsActive = !isWideLayout && subView == NowPlayingSubView.LYRICS
     val isLyricsAutoHideBlocked = showGoToSheet ||
+        showHifiDspSheet ||
+        showArtworkViewer ||
         LyricsControlsAutoHideMath.isAutoHideBlocked(
             showQualityDialog = showQualityDialog,
             showExtrasSheet = showExtrasSheet,
@@ -374,8 +410,10 @@ fun NowPlayingFullScreen(
         if (!isExpanded) {
             showQualityDialog = false
             showArtworkViewer = false
+            showExtrasSheet = false
             showHifiDspSheet = false
             showGoToSheet = false
+            showShareSheet = false
             showLyricsControlsSheet = false
             isNavigatingGoToCollapse = false
         }
@@ -394,20 +432,10 @@ fun NowPlayingFullScreen(
     }
 
     BackHandler(
-        enabled = isExpanded && showGoToSheet && contextMenu?.isVisible != true,
-    ) {
-        showGoToSheet = false
-    }
-
-    BackHandler(
         enabled = isExpanded &&
             !isWideLayout &&
             subView != NowPlayingSubView.CONTROLS &&
-            !showGoToSheet &&
-            !showQualityDialog &&
-            !showExtrasSheet &&
-            !showShareSheet &&
-            !showLyricsControlsSheet &&
+            !hasAnyModalOverlayOpen &&
             contextMenu?.isVisible != true,
     ) {
         subView = NowPlayingSubView.CONTROLS
@@ -415,8 +443,26 @@ fun NowPlayingFullScreen(
 
     BackHandler(
         enabled = isExpanded &&
+            showGoToSheet &&
+            !showQualityDialog &&
+            !showExtrasSheet &&
+            !showHifiDspSheet &&
+            !showShareSheet &&
+            !showLyricsControlsSheet &&
+            !showArtworkViewer &&
+            contextMenu?.isVisible != true,
+    ) {
+        showGoToSheet = false
+    }
+
+    BackHandler(
+        enabled = isExpanded &&
             showLyricsControlsSheet &&
             !showShareSheet &&
+            !showQualityDialog &&
+            !showExtrasSheet &&
+            !showHifiDspSheet &&
+            !showArtworkViewer &&
             contextMenu?.isVisible != true,
     ) {
         showLyricsControlsSheet = false
@@ -713,19 +759,27 @@ fun NowPlayingFullScreen(
     }
 
     val glassPalette = remember(ambient.palette) { ambient.palette.toLiquidGlassPalette() }
-    val isMenuBackdropActive = contextMenu?.isOverlayActive == true || showGoToSheet
+    val isMenuBackdropActive = contextMenu?.isOverlayActive == true ||
+        showGoToSheet ||
+        isQualityOverlayMounted ||
+        isExtrasOverlayMounted ||
+        isHifiDspOverlayMounted
     val isInternalBackdropNeeded = isMorphSettled &&
         (subView != NowPlayingSubView.CONTROLS || isWideLayout || playbackState.errorMessage != null)
     CompositionLocalProvider(LocalLiquidGlassPalette provides glassPalette) {
     Box(
         modifier = modifier
             .fillMaxSize()
-            .liquidGlassSource(nowPlayingMenuBackdrop, enabled = isMenuBackdropActive)
             .onGloballyPositioned { coords ->
                 fullScreenRootCoords = coords
             }
             .testTag("now_playing_console"),
     ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .liquidGlassSource(nowPlayingMenuBackdrop, enabled = isMenuBackdropActive),
+        ) {
         FluidArtworkBackground(
             palette = ambient.palette,
             coverArtId = currentSong?.coverArtId ?: "default",
@@ -850,6 +904,7 @@ fun NowPlayingFullScreen(
                         onSeekTo = onSeekTo,
                         onVolumeChange = volumeController::setVolumeFraction,
                         onQualityBadgeClick = { showQualityDialog = true },
+                        onQualityBadgeBoundsChanged = { qualityBadgeAnchorRect = it },
                         onTogglePlayPause = onTogglePlayPause,
                         onSkipPrevious = onSkipPrevious,
                         onSkipNext = onSkipNext,
@@ -1000,6 +1055,9 @@ fun NowPlayingFullScreen(
                                 if (isMorphSettled && !currentSong?.coverArtId.isNullOrBlank()) {
                                     showArtworkViewer = true
                                 }
+                            },
+                            artworkShadowStrengthProvider = {
+                                (1f - detailProgress.value).coerceIn(0f, 1f)
                             },
                             modifier = Modifier
                                 .fillMaxSize()
@@ -1245,6 +1303,7 @@ fun NowPlayingFullScreen(
                                         lyricsControlsInteractionEpoch += 1
                                         showQualityDialog = true
                                     },
+                                    onQualityBadgeBoundsChanged = { qualityBadgeAnchorRect = it },
                                     onTogglePlayPause = {
                                         lyricsControlsInteractionEpoch += 1
                                         onTogglePlayPause()
@@ -1302,6 +1361,7 @@ fun NowPlayingFullScreen(
                                     lyricsControlsInteractionEpoch += 1
                                     showExtrasSheet = true
                                 },
+                                onExtrasAnchorBoundsChanged = { extrasAnchorRect = it },
                                 onToggleQueue = {
                                     haptics.tick()
                                     lyricsControlsInteractionEpoch += 1
@@ -1322,6 +1382,44 @@ fun NowPlayingFullScreen(
                 }
             }
         }
+        LyricsControlsSheet(
+            visible = isExpanded && isLyricsMode && showLyricsControlsSheet,
+            uiState = lyricsState,
+            onDismiss = {
+                lyricsControlsInteractionEpoch += 1
+                showLyricsControlsSheet = false
+            },
+            onAdjustOffsetMs = { deltaMs ->
+                lyricsControlsInteractionEpoch += 1
+                onAdjustLyricsOffsetMs(deltaMs)
+            },
+            onResetOffsetMs = {
+                lyricsControlsInteractionEpoch += 1
+                onResetLyricsOffsetMs()
+            },
+            onShareLyrics = {
+                lyricsControlsInteractionEpoch += 1
+                showLyricsControlsSheet = false
+                val hasShareableLyrics = lyricsState.track?.let { !it.isEmpty } == true
+                if (hasShareableLyrics) {
+                    shareSheetInitialLine = activeLyricsLineIndex.takeIf { it >= 0 }
+                    showShareSheet = true
+                } else {
+                    Toast.makeText(context, "当前歌曲暂无可分享歌词", Toast.LENGTH_SHORT).show()
+                }
+            },
+            onRetryFetch = {
+                lyricsControlsInteractionEpoch += 1
+                onRetryLyricsFetch()
+            },
+            modifier = Modifier.fillMaxSize(),
+        )
+        }
+        }
+
+        // In-window sibling overlays rendered outside liquidGlassSource(nowPlayingMenuBackdrop)
+        // so live backdrop blur/refraction samples the full Now Playing stage with zero recursion
+        // and zero cross-Window AlertDialog flicker.
         if (showGoToSheet && currentSong != null) {
             val activeGoToAnchor = if (goToOpenedFromCompactHeader) {
                 compactGoToAnchorRect ?: controlsGoToAnchorRect
@@ -1360,83 +1458,17 @@ fun NowPlayingFullScreen(
             )
         }
 
-        LyricsControlsSheet(
-            visible = isExpanded && isLyricsMode && showLyricsControlsSheet,
-            uiState = lyricsState,
-            onDismiss = {
-                lyricsControlsInteractionEpoch += 1
-                showLyricsControlsSheet = false
-            },
-            onAdjustOffsetMs = { deltaMs ->
-                lyricsControlsInteractionEpoch += 1
-                onAdjustLyricsOffsetMs(deltaMs)
-            },
-            onResetOffsetMs = {
-                lyricsControlsInteractionEpoch += 1
-                onResetLyricsOffsetMs()
-            },
-            onShareLyrics = {
-                lyricsControlsInteractionEpoch += 1
-                showLyricsControlsSheet = false
-                val hasShareableLyrics = lyricsState.track?.let { !it.isEmpty } == true
-                if (hasShareableLyrics) {
-                    shareSheetInitialLine = activeLyricsLineIndex.takeIf { it >= 0 }
-                    showShareSheet = true
-                } else {
-                    Toast.makeText(context, "当前歌曲暂无可分享歌词", Toast.LENGTH_SHORT).show()
-                }
-            },
-            onRetryFetch = {
-                lyricsControlsInteractionEpoch += 1
-                onRetryLyricsFetch()
-            },
-            modifier = Modifier.fillMaxSize(),
-        )
-
-        // M5.7 Full-screen Lyrics Share Card editor overlay
-        BackHandler(enabled = showShareSheet) {
-            showShareSheet = false
-        }
-        val shareTrack = lyricsState.track
-        if (showShareSheet && shareTrack != null && !shareTrack.isEmpty && currentSong != null) {
-            LyricsShareCardSheet(
-                track = shareTrack,
-                songTitle = currentSong.title,
-                artistName = currentSong.displayArtist,
-                albumTitle = currentSong.albumTitle,
-                palette = ambient.palette,
-                coverRequest = SubsonicCoverRequest.from(currentSong, CoverArtTier.THUMBNAIL_240),
-                initialLineIndex = shareSheetInitialLine,
-                coverBitmapProvider = CoverBitmapProvider { ambient.bitmap?.bitmap },
-                onDismiss = { showShareSheet = false },
-                modifier = Modifier.fillMaxSize(),
-            )
-        }
-        }
-    }
-    }
-
-    if (isExpanded && showQualityDialog && currentSong != null) {
         NowPlayingMediaInfoDialog(
             mediaInfo = mediaInfo,
             playbackState = playbackState,
             onDismiss = { showQualityDialog = false },
+            visible = isExpanded && showQualityDialog && currentSong != null,
+            anchorBoundsInRoot = qualityBadgeAnchorRect,
+            backdrop = nowPlayingMenuBackdrop,
+            interceptBack = isExpanded && contextMenu?.isVisible != true,
+            onMountedChanged = { isQualityOverlayMounted = it },
         )
-    }
 
-    if (isExpanded && showArtworkViewer && currentSong?.coverArtId != null) {
-        NativeArtworkViewerOverlay(
-            target = NativeArtworkViewerTarget(
-                serverId = currentSong.serverId,
-                coverArtId = currentSong.coverArtId!!,
-                title = currentSong.title,
-                subtitle = currentSong.displayArtist,
-            ),
-            onDismiss = { showArtworkViewer = false },
-        )
-    }
-
-    if (showExtrasSheet) {
         PlayerExtrasSheet(
             sleepTimerState = sleepTimerState,
             sleepTimerSource = sleepTimerSource,
@@ -1457,10 +1489,13 @@ fun NowPlayingFullScreen(
             onSetEqBandLevel = onSetEqBandLevel,
             onCreateSystemEqIntent = onCreateSystemEqIntent,
             onDismiss = { showExtrasSheet = false },
+            visible = isExpanded && showExtrasSheet,
+            anchorBoundsInRoot = extrasAnchorRect,
+            backdrop = nowPlayingMenuBackdrop,
+            interceptBack = isExpanded && contextMenu?.isVisible != true,
+            onMountedChanged = { isExtrasOverlayMounted = it },
         )
-    }
 
-    if (showHifiDspSheet) {
         HifiDspSheet(
             dspSettings = playbackSettings.dspSettings,
             directBypass = playbackSettings.directBypass,
@@ -1471,7 +1506,69 @@ fun NowPlayingFullScreen(
             onSetPerDeviceProfilesEnabled = onSetPerDeviceProfilesEnabled,
             onUpdatePerDeviceProfile = onUpdatePerDeviceProfile,
             onDismiss = { showHifiDspSheet = false },
+            visible = isExpanded && showHifiDspSheet,
+            anchorBoundsInRoot = extrasAnchorRect,
+            backdrop = nowPlayingMenuBackdrop,
+            interceptBack = isExpanded && contextMenu?.isVisible != true,
+            onMountedChanged = { isHifiDspOverlayMounted = it },
         )
+
+        // M5.7 Full-screen Lyrics Share Card editor overlay with unified Jelly bloom/retract motion
+        val shareTrack = lyricsState.track
+        val activeSharePayload = if (showShareSheet && shareTrack != null && !shareTrack.isEmpty && currentSong != null) {
+            ShareSheetOverlayPayload(
+                track = shareTrack,
+                songTitle = currentSong.title,
+                artistName = currentSong.displayArtist,
+                albumTitle = currentSong.albumTitle,
+                palette = ambient.palette,
+                coverRequest = SubsonicCoverRequest.from(currentSong, CoverArtTier.THUMBNAIL_240),
+                initialLineIndex = shareSheetInitialLine,
+            )
+        } else {
+            null
+        }
+        if (activeSharePayload != null) {
+            retainedSharePayload = activeSharePayload
+        } else if (!isShareOverlayMounted) {
+            retainedSharePayload = null
+        }
+        val effectiveSharePayload = activeSharePayload ?: retainedSharePayload
+        NowPlayingFullScreenAnimatedOverlay(
+            visible = isExpanded && activeSharePayload != null,
+            onDismiss = { showShareSheet = false },
+            interceptBack = isExpanded && contextMenu?.isVisible != true,
+            onMountedChanged = { isShareOverlayMounted = it },
+            modifier = Modifier.fillMaxSize(),
+        ) {
+            effectiveSharePayload?.let { payload ->
+                LyricsShareCardSheet(
+                    track = payload.track,
+                    songTitle = payload.songTitle,
+                    artistName = payload.artistName,
+                    albumTitle = payload.albumTitle,
+                    palette = payload.palette,
+                    coverRequest = payload.coverRequest,
+                    initialLineIndex = payload.initialLineIndex,
+                    coverBitmapProvider = CoverBitmapProvider { ambient.bitmap?.bitmap },
+                    onDismiss = { showShareSheet = false },
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+        }
+
+        if (isExpanded && showArtworkViewer && currentSong?.coverArtId != null) {
+            NativeArtworkViewerOverlay(
+                target = NativeArtworkViewerTarget(
+                    serverId = currentSong.serverId,
+                    coverArtId = currentSong.coverArtId!!,
+                    title = currentSong.title,
+                    subtitle = currentSong.displayArtist,
+                ),
+                onDismiss = { showArtworkViewer = false },
+            )
+        }
+    }
     }
 }
 
@@ -1484,6 +1581,7 @@ private fun NowPlayingBottomDock(
     onToggleLyrics: () -> Unit,
     onOpenExtras: () -> Unit,
     onToggleQueue: () -> Unit,
+    onExtrasAnchorBoundsChanged: ((Rect) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     Row(
@@ -1505,6 +1603,11 @@ private fun NowPlayingBottomDock(
             active = showExtrasSheet || hasActiveExtras,
             testTag = "now_playing_extras_btn",
             onClick = onOpenExtras,
+            modifier = Modifier.onGloballyPositioned { coords ->
+                if (coords.isAttached && coords.size.width > 0 && coords.size.height > 0) {
+                    onExtrasAnchorBoundsChanged?.invoke(coords.boundsInRoot())
+                }
+            },
         )
 
         BottomDockIconButton(

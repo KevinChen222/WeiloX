@@ -25,8 +25,12 @@ object LyricsPhysicsMath {
     // --- Per-line spring placement constants (59fps-calibrated asymptotic settle) ---
     const val SPRING_PLACEMENT_DAMPING_RATIO: Float = 0.90f
     const val SPRING_PLACEMENT_BASE_STIFFNESS: Float = 165f
+    const val SPRING_PLACEMENT_MAX_ADAPTIVE_STIFFNESS: Float = 235f
+    const val SPRING_PLACEMENT_FAST_INTERVAL_MS: Long = 300L
+    const val SPRING_PLACEMENT_SLOW_INTERVAL_MS: Long = 2_500L
     const val SPRING_PLACEMENT_DISTANCE_SLOPE: Float = 0f
     const val SPRING_PLACEMENT_MIN_STIFFNESS: Float = 165f
+    const val DEFAULT_VISUAL_ENTRY_LEAD_MS: Long = 260L
 
     // --- Staggered top-to-bottom wave cascade (+50ms per row, capped at 8 steps) ---
     const val WAVE_CASCADE_STEP_DELAY_MS: Long = 50L
@@ -433,6 +437,77 @@ object LyricsPhysicsMath {
     fun springStiffnessForDistance(distance: Int): Float =
         (SPRING_PLACEMENT_BASE_STIFFNESS - abs(distance) * SPRING_PLACEMENT_DISTANCE_SLOPE)
             .coerceAtLeast(SPRING_PLACEMENT_MIN_STIFFNESS)
+
+    /**
+     * Tempo-adaptive vertical scroll spring stiffness scaled by the interval between consecutive
+     * lyric lines: keeps calibrated `165f` on relaxed phrasing (`>= 2500ms`) and smoothly tightens
+     * up to `235f` on rapid-fire lines (`<= 300ms`) so fast tracks never lag behind vocals.
+     */
+    fun adaptiveSpringStiffness(lineIntervalMs: Long?): Float {
+        if (lineIntervalMs == null || lineIntervalMs <= 0L) return SPRING_PLACEMENT_BASE_STIFFNESS
+        if (lineIntervalMs >= SPRING_PLACEMENT_SLOW_INTERVAL_MS) return SPRING_PLACEMENT_BASE_STIFFNESS
+        val clamped = lineIntervalMs.coerceIn(SPRING_PLACEMENT_FAST_INTERVAL_MS, SPRING_PLACEMENT_SLOW_INTERVAL_MS)
+        val span = (SPRING_PLACEMENT_SLOW_INTERVAL_MS - SPRING_PLACEMENT_FAST_INTERVAL_MS).toFloat()
+        val fastFactor = (1f - (clamped - SPRING_PLACEMENT_FAST_INTERVAL_MS).toFloat() / span).coerceIn(0f, 1f)
+        return SPRING_PLACEMENT_BASE_STIFFNESS +
+            (SPRING_PLACEMENT_MAX_ADAPTIVE_STIFFNESS - SPRING_PLACEMENT_BASE_STIFFNESS) * fastFactor * fastFactor
+    }
+
+    /**
+     * Computes the time interval (ms) between [lineIndex] and the nearest preceding non-interlude line,
+     * returning `null` if unavailable or non-positive.
+     */
+    fun lineIntervalBefore(lines: List<LyricLine>, lineIndex: Int): Long? {
+        val current = lines.getOrNull(lineIndex) ?: return null
+        if (current.isInterlude) return null
+        for (i in (lineIndex - 1) downTo 0) {
+            val prev = lines[i]
+            if (!prev.isInterlude) {
+                val delta = current.startTimeMs - prev.startTimeMs
+                return delta.takeIf { it > 0L }
+            }
+        }
+        return null
+    }
+
+    /**
+     * Resolves the scroll target line index with a modest visual entry lead ([maxLeadMs], default
+     * `260ms`) during active playback so the next line glides into the focus slot smoothly just
+     * before singing begins, without pre-illuminating [LyricsFocusState.allIndices].
+     */
+    fun resolveScrollAnchorIndex(
+        lines: List<LyricLine>,
+        positionMs: Long,
+        offsetMs: Long = 0L,
+        isPlaying: Boolean = true,
+        maxLeadMs: Long = DEFAULT_VISUAL_ENTRY_LEAD_MS,
+        focusState: LyricsFocusState = resolveFocusState(lines, positionMs, offsetMs),
+    ): Int {
+        val baseIndex = focusState.firstIndex
+        if (!isPlaying || maxLeadMs <= 0L || baseIndex !in lines.indices) return baseIndex
+
+        val adjustedMs = positionMs + offsetMs
+        val nextIndex = upcomingLineIndex(lines, adjustedMs)
+        if (nextIndex !in lines.indices || nextIndex <= baseIndex) return baseIndex
+
+        val nextLine = lines[nextIndex]
+        if (nextLine.isInterlude) return baseIndex
+
+        val timeUntilNext = nextLine.startTimeMs - adjustedMs
+        if (timeUntilNext !in 1L..maxLeadMs) return baseIndex
+
+        // Do not scroll away early if a currently active non-interlude line still sings significantly
+        // past nextLine.startTimeMs (e.g. overlapping duet phrases).
+        for (activeIdx in focusState.allIndices) {
+            val activeLine = lines[activeIdx]
+            if (activeLine.isInterlude) continue
+            val activeEnd = effectiveEndMs(lines, activeIdx)
+            if (activeEnd != Long.MAX_VALUE && activeEnd > nextLine.startTimeMs + 120L) {
+                return baseIndex
+            }
+        }
+        return nextIndex
+    }
 
     /**
      * Exact top-to-bottom `+50ms` per-row wave cascade start delay during forward auto-advance:

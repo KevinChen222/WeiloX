@@ -48,7 +48,7 @@ data class SleepTimerState(
  */
 class SleepTimerController(
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate),
-    private val clockMs: () -> Long = System::currentTimeMillis,
+    private val clockMs: () -> Long = android.os.SystemClock::elapsedRealtime,
     private val tickIntervalMs: Long = DEFAULT_TICK_INTERVAL_MS,
 ) {
     private val _state = MutableStateFlow(SleepTimerState())
@@ -72,6 +72,8 @@ class SleepTimerController(
     }
 
     fun unbindPlayerCallbacks() {
+        cancelInternal(restoreVolume = _state.value.isFadingOut)
+        _state.value = SleepTimerState()
         volumeSetter = null
         pauseAction = null
     }
@@ -127,7 +129,12 @@ class SleepTimerController(
                     totalDurationMs = safeDurationMs,
                     isFadingOut = isFading,
                 )
-                delay(tickIntervalMs.coerceAtMost(remaining))
+                // Before the fade the visible countdown changes only on minute boundaries.
+                val nextUpdateMs = if (isFading) tickIntervalMs.coerceIn(1L, remaining) else {
+                    val untilMinuteChange = (remaining - 1) % 60_000L + 1
+                    minOf(untilMinuteChange, remaining - FADE_OUT_DURATION_MS)
+                }
+                delay(nextUpdateMs)
             }
         }
     }

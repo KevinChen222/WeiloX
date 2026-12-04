@@ -10,6 +10,7 @@ import com.amplayer.navidrome.core.designsystem.motion.AmJellyPhysics
 import com.amplayer.navidrome.core.designsystem.theme.ArtworkPalette
 import com.amplayer.navidrome.core.liquidglass.optics.LiquidBackdrop
 import com.amplayer.navidrome.core.liquidglass.optics.LocalLiquidBackdrop
+import com.amplayer.navidrome.core.miniplayer.MiniPlayerLongPressMenuCallbacks
 import com.amplayer.navidrome.core.miniplayer.MiniPlayerMorphEngine
 import com.amplayer.navidrome.core.miniplayer.MiniPlayerSharedTarget
 import com.amplayer.navidrome.core.miniplayer.MiniPlayerSheetState
@@ -142,6 +143,7 @@ fun PlayerSheetOverlay(
     miniPlayerData: MiniPlayerUiData? = null,
     compactMode: Boolean = false,
     backdropDarknessProvider: () -> Float? = { null },
+    longPressMenuCallbacks: MiniPlayerLongPressMenuCallbacks? = null,
     modifier: Modifier = Modifier,
     content: @Composable (expandProgress: () -> Float, isExpanded: Boolean) -> Unit,
 ) {
@@ -163,6 +165,7 @@ fun PlayerSheetOverlay(
         miniPlayerData = miniPlayerData,
         compactMode = compactMode,
         backdropDarknessProvider = backdropDarknessProvider,
+        longPressMenuCallbacks = longPressMenuCallbacks,
         modifier = modifier,
         content = content,
     )

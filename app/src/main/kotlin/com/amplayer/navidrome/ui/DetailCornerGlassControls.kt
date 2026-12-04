@@ -61,6 +61,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.lerp
 import com.amplayer.navidrome.core.designsystem.components.AmIcons
+import com.amplayer.navidrome.core.designsystem.components.AmTopChromeMetrics
 import com.amplayer.navidrome.core.designsystem.components.amTrackRowPressIndication
 import com.amplayer.navidrome.core.liquidglass.optics.LiquidBackdrop
 import com.amplayer.navidrome.core.liquidglass.optics.LiquidBackdropEffects
@@ -95,10 +96,10 @@ import kotlin.math.max
  * `104×44dp` two-action capsule proportions.
  */
 internal object DetailCornerChromeMetrics {
-    val ControlHeight: Dp = 44.dp
+    val ControlHeight: Dp = AmTopChromeMetrics.ControlRowHeight
     val PillSlotWidth: Dp = 52.dp
     val HorizontalPadding: Dp = 20.dp
-    val TopOffset: Dp = 6.dp
+    val TopOffset: Dp = AmTopChromeMetrics.TopOffset
     val TopBarCenterOffsetFromStatusBar: Dp = TopOffset + ControlHeight / 2
 
     val BackIconSize: Dp = 23.dp

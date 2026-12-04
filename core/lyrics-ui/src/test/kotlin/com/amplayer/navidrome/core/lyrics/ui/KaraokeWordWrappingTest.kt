@@ -1,8 +1,11 @@
 package com.amplayer.navidrome.core.lyrics.ui
 
+import androidx.compose.ui.unit.sp
 import com.amplayer.navidrome.core.model.LyricWord
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -165,14 +168,22 @@ class KaraokeWordWrappingTest {
             word("界", 900, 1050),
         )
         // Width = 110px:
-        // "我的" = 40px; "beautiful" = 90px -> 40 + 90 = 130 > 110 -> whole "beautiful" moves to row 2.
-        // On row 2: "beautiful" (90) + "世" (20) = 110 <= 110 -> fits! "界" wraps to row 3.
-        val rows = wrapKaraokeWords(
+        // Balanced DP breaks cleanly at script boundaries ["我的", "beautiful", "世界"] instead of
+        // stranding orphan "界" on row 3, while greedy packing fills row 2 to ["beautiful世", "界"].
+        val balancedRows = wrapKaraokeWords(
             words = words,
             maxWidthPx = 110f,
             measureWidth = ::measureFixedWidth,
         )
-        assertEquals(listOf("我的", "beautiful世", "界"), rows.asRowStrings())
+        assertEquals(listOf("我的", "beautiful", "世界"), balancedRows.asRowStrings())
+
+        val greedyRows = wrapKaraokeWords(
+            words = words,
+            maxWidthPx = 110f,
+            measureWidth = ::measureFixedWidth,
+            balanced = false,
+        )
+        assertEquals(listOf("我的", "beautiful世", "界"), greedyRows.asRowStrings())
     }
 
     @Test
@@ -196,20 +207,29 @@ class KaraokeWordWrappingTest {
 
     @Test
     fun `trailing space at line end does not cause premature wrap and is trimmed`() {
-        val words = listOf(
+        val twoWords = listOf(
             word("Hello", 0, 200, trailingSpace = true),
             word("world", 200, 400, trailingSpace = true),
-            word("next", 400, 600, trailingSpace = false),
         )
         // "Hello world" visible width = 50 + 6 + 50 = 106px (with trailing space = 112px).
         // With maxWidthPx = 106f, "world" MUST still fit on row 1 and trim its trailing space.
-        val rows = wrapKaraokeWords(
-            words = words,
+        val singleRow = wrapKaraokeWords(
+            words = twoWords,
             maxWidthPx = 106f,
             measureWidth = ::measureFixedWidth,
         )
-        assertEquals(listOf("Hello world", "next"), rows.asRowStrings())
-        assertFalse(rows[0].last().text.endsWith(" "))
+        assertEquals(listOf("Hello world"), singleRow.asRowStrings())
+        assertFalse(singleRow[0].last().text.endsWith(" "))
+
+        val threeWords = twoWords + word("next", 400, 600, trailingSpace = false)
+        val greedyRows = wrapKaraokeWords(
+            words = threeWords,
+            maxWidthPx = 106f,
+            measureWidth = ::measureFixedWidth,
+            balanced = false,
+        )
+        assertEquals(listOf("Hello world", "next"), greedyRows.asRowStrings())
+        assertFalse(greedyRows[0].last().text.endsWith(" "))
     }
 
     @Test
@@ -348,5 +368,80 @@ class KaraokeWordWrappingTest {
         assertTrue(canBreakBetweenTokens("的", "beautiful"))
         assertTrue(canBreakBetweenTokens("beautiful", "世"))
         assertTrue(canBreakBetweenTokens("，", "来"))
+    }
+
+    @Test
+    fun `dp balanced wrapping eliminates trailing cjk orphan character`() {
+        val chars = listOf("夜", "空", "中", "最", "亮", "的", "星")
+        val words = chars.mapIndexed { idx, ch ->
+            word(ch, startMs = idx * 200L, endMs = (idx + 1) * 200L)
+        }
+        // Width = 120px (fits 6 CJK chars). Greedy leaves a lone orphan ["夜空中最亮的", "星"];
+        // balanced DP balances the two rows top-heavily into ["夜空中最", "亮的星"].
+        val balancedRows = wrapKaraokeWords(
+            words = words,
+            maxWidthPx = 120f,
+            measureWidth = ::measureFixedWidth,
+            balanced = true,
+        )
+        assertEquals(listOf("夜空中最", "亮的星"), balancedRows.asRowStrings())
+
+        val greedyRows = wrapKaraokeWords(
+            words = words,
+            maxWidthPx = 120f,
+            measureWidth = ::measureFixedWidth,
+            balanced = false,
+        )
+        assertEquals(listOf("夜空中最亮的", "星"), greedyRows.asRowStrings())
+    }
+
+    @Test
+    fun `cjk latin autospace detection and annotated text insertion work cleanly`() {
+        assertTrue(needsCjkLatinGap('的'.code, 'i'.code))
+        assertTrue(needsCjkLatinGap('6'.code, '响'.code))
+        assertTrue(needsCjkLatinGap('A'.code, '中'.code))
+        assertTrue(needsCjkLatinGap('中'.code, '9'.code))
+        assertFalse(needsCjkLatinGap('中'.code, '文'.code))
+        assertFalse(needsCjkLatinGap('a'.code, 'b'.code))
+        assertFalse(needsCjkLatinGap('中'.code, ' '.code))
+        assertFalse(needsCjkLatinGap('中'.code, '，'.code))
+
+        // Pure single-script strings take the zero-allocation fast path (null).
+        assertNull(buildCjkLatinAutospacedText("夜空中最亮的星", 29.sp))
+        assertNull(buildCjkLatinAutospacedText("Hello world 2026", 29.sp))
+
+        val styled = buildCjkLatinAutospacedText("我的iPhone16响了", 29.sp)
+        assertNotNull(styled)
+        styled!!
+        assertEquals("我的\u3000iPhone16\u3000响了", styled.text)
+        assertEquals(2, styled.spanStyles.size)
+        styled.spanStyles.forEach { range ->
+            assertEquals(29f * CJK_LATIN_AUTOSPACE_EM, range.item.fontSize.value, 0.001f)
+        }
+    }
+
+    @Test
+    fun `autospace gap width is accounted for during wrapping so rows never overflow`() {
+        val words = listOf(
+            word("我", 0, 150),
+            word("的", 150, 300),
+            word("abc", 300, 600),
+        )
+        // "我的" = 40px, "abc" = 30px; with 4px CJK/Latin autospace gap total = 74px.
+        val wrappedAt72 = wrapKaraokeWords(
+            words = words,
+            maxWidthPx = 72f,
+            measureWidth = ::measureFixedWidth,
+            autospaceGapPx = 4f,
+        )
+        assertEquals(listOf("我的", "abc"), wrappedAt72.asRowStrings())
+
+        val singleRowAt74 = wrapKaraokeWords(
+            words = words,
+            maxWidthPx = 74f,
+            measureWidth = ::measureFixedWidth,
+            autospaceGapPx = 4f,
+        )
+        assertEquals(listOf("我的abc"), singleRowAt74.asRowStrings())
     }
 }

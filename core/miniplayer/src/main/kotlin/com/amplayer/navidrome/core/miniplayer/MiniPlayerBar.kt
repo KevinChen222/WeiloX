@@ -33,17 +33,22 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -55,15 +60,18 @@ import androidx.compose.ui.graphics.drawOutline
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.Density
@@ -76,7 +84,10 @@ import com.amplayer.navidrome.core.designsystem.components.AmMiniPlayerChromeMat
 import com.amplayer.navidrome.core.designsystem.components.AmPlayPauseMorphIcon
 import com.amplayer.navidrome.core.designsystem.components.AmSkipRibbonIcon
 import com.amplayer.navidrome.core.designsystem.components.LocalDockBackdropDarkness
+import com.amplayer.navidrome.core.designsystem.components.LocalDockBackdropDarknessProvider
+import com.amplayer.navidrome.core.designsystem.components.LocalDockMorphSettledProvider
 import com.amplayer.navidrome.core.designsystem.components.rememberAmHaptics
+import com.amplayer.navidrome.core.designsystem.components.resolveDockAdaptiveForegroundTokens
 import com.amplayer.navidrome.core.designsystem.cover.SubsonicCoverRequest
 import com.amplayer.navidrome.core.designsystem.cover.toCoilImageRequest
 import com.amplayer.navidrome.core.designsystem.theme.AmShapes
@@ -84,6 +95,8 @@ import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.designsystem.theme.LocalAmMotionConfig
 import com.amplayer.navidrome.core.liquidglass.components.liquidGlassSurface
 import com.amplayer.navidrome.core.liquidglass.components.liquidInteractiveGlass
+import com.amplayer.navidrome.core.liquidglass.components.resolveLiquidGlassElevationShadow
+import com.amplayer.navidrome.core.liquidglass.components.resolveLiquidGlassOuterContactStrokeColor
 import com.amplayer.navidrome.core.liquidglass.optics.LiquidBackdrop
 import com.amplayer.navidrome.core.liquidglass.optics.LocalLiquidBackdrop
 import com.amplayer.navidrome.core.liquidglass.optics.rememberQuantizedBlurEffectPool
@@ -98,6 +111,7 @@ import com.kyant.capsule.ContinuousRoundedRectangle
 import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.roundToInt
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 
 /**
@@ -132,9 +146,11 @@ fun MiniPlayerBar(
     onMiniArtworkBoundsChanged: ((androidx.compose.ui.geometry.Rect) -> Unit)? = null,
     onMiniContainerBoundsChanged: ((androidx.compose.ui.geometry.Rect) -> Unit)? = null,
     backdropDarkness: Float? = LocalDockBackdropDarkness.current,
+    longPressMenuCallbacks: MiniPlayerLongPressMenuCallbacks? = null,
 ) {
     val colors = AmTheme.colors
     val haptics = rememberAmHaptics()
+    val hapticFeedback = LocalHapticFeedback.current
     val motion = LocalAmMotionConfig.current
     val scope = rememberCoroutineScope()
     val interactionSource = remember { MutableInteractionSource() }
@@ -152,17 +168,68 @@ fun MiniPlayerBar(
     val currentHideMiniPlayer by rememberUpdatedState(hideMiniPlayerForUnifiedMorph)
     val currentOnMiniArtworkBoundsChanged by rememberUpdatedState(onMiniArtworkBoundsChanged)
     val currentOnMiniContainerBoundsChanged by rememberUpdatedState(onMiniContainerBoundsChanged)
+    val currentLongPressCallbacks by rememberUpdatedState(longPressMenuCallbacks)
+    val currentCompactMode by rememberUpdatedState(compactMode)
     val hasInteractiveDrag = onDragDelta != null
     val hasLegacySwipe = onSwipeUp != null
+    val hasLongPressMenu = longPressMenuCallbacks != null
 
     val horizontalSwipeOffset = remember { Animatable(0f) }
     var textViewportWidthPx by remember { mutableIntStateOf(0) }
     var nextTriggerCount by remember { mutableIntStateOf(0) }
+    val barBoundsRef = remember { MiniPlayerBoundsRef() }
+    val artworkBoundsRef = remember { MiniPlayerBoundsRef() }
+    val reportedContainerBoundsRef = remember { MiniPlayerBoundsRef() }
+    val reportedArtworkBoundsRef = remember { MiniPlayerBoundsRef() }
+    val isDockMorphSettledProvider = LocalDockMorphSettledProvider.current
+    val currentDockMorphSettled by rememberUpdatedState(isDockMorphSettledProvider)
+    val suppressNextClick = remember { BooleanArray(1) }
 
-    val gestureModifier = Modifier.pointerInput(hasInteractiveDrag, hasLegacySwipe) {
+    fun flushMorphAnchorBounds() {
+        if (currentHideMiniPlayer()) return
+        barBoundsRef.coords?.takeIf { it.isAttached && it.size.width > 0 && it.size.height > 0 }?.let { coords ->
+            val bounds = coords.boundsInRoot()
+            barBoundsRef.rect = bounds
+            if (boundsDifferSignificantly(reportedContainerBoundsRef.rect, bounds)) {
+                reportedContainerBoundsRef.rect = bounds
+                currentOnMiniContainerBoundsChanged?.invoke(bounds)
+            }
+        }
+        artworkBoundsRef.coords?.takeIf { it.isAttached && it.size.width > 0 && it.size.height > 0 }?.let { coords ->
+            val bounds = coords.boundsInRoot()
+            artworkBoundsRef.rect = bounds
+            if (boundsDifferSignificantly(reportedArtworkBoundsRef.rect, bounds)) {
+                reportedArtworkBoundsRef.rect = bounds
+                currentOnMiniArtworkBoundsChanged?.invoke(bounds)
+            }
+        }
+    }
+
+    LaunchedEffect(isDockMorphSettledProvider) {
+        snapshotFlow { currentDockMorphSettled() }
+            .distinctUntilChanged()
+            .collect { settled ->
+                if (settled) {
+                    flushMorphAnchorBounds()
+                }
+            }
+    }
+
+    val gestureModifier = Modifier.pointerInput(hasInteractiveDrag, hasLegacySwipe, hasLongPressMenu) {
         awaitEachGesture {
             val down = awaitFirstDown(requireUnconsumed = false)
+            suppressNextClick[0] = false
             val touchSlopPx = viewConfiguration.touchSlop
+            val trailingControlsWidthPx = (
+                MiniPlayerChromeSpec.HORIZONTAL_END_PADDING_DP +
+                    MiniPlayerChromeSpec.ACTION_BUTTON_SIZE_DP +
+                    if (MiniPlayerChromeSpec.shouldShowNextButton(currentCompactMode)) {
+                        MiniPlayerChromeSpec.PLAY_TO_NEXT_GAP_DP + MiniPlayerChromeSpec.ACTION_BUTTON_SIZE_DP
+                    } else {
+                        0f
+                    }
+                ).dp.toPx()
+            val inActionControlsArea = down.position.x >= (size.width - trailingControlsWidthPx).coerceAtLeast(0f)
             val velocityTracker = VelocityTracker()
             velocityTracker.addPosition(down.uptimeMillis, down.position)
             var axis = MiniPlayerDragAxis.UNDECIDED
@@ -170,10 +237,83 @@ fun MiniPlayerBar(
             var legacyFired = false
             var thresholdHapticFired = false
             var lastPosition = down.position
+            var maxDistFromDown = 0f
+            var longPressEnded = false
+            val downNanos = System.nanoTime()
+
+            fun resolveLiveBarBoundsInRoot(): Rect {
+                val live = barBoundsRef.coords?.takeIf { it.isAttached }?.boundsInRoot()
+                if (live != null) {
+                    barBoundsRef.rect = live
+                    return live
+                }
+                return barBoundsRef.rect
+            }
+
+            fun toRootOffset(local: Offset): Offset {
+                val bounds = resolveLiveBarBoundsInRoot()
+                return Offset(bounds.left + local.x, bounds.top + local.y)
+            }
+
+            fun activateLongPressMenu() {
+                axis = MiniPlayerDragAxis.LONG_PRESS_MENU
+                suppressNextClick[0] = true
+                hapticFeedback.performHapticFeedback(HapticFeedbackType.LongPress)
+                val bounds = resolveLiveBarBoundsInRoot()
+                currentLongPressCallbacks?.onLongPressStart(
+                    bounds,
+                    Offset(bounds.left + lastPosition.x, bounds.top + lastPosition.y),
+                )
+            }
 
             try {
                 while (true) {
-                    val event = awaitPointerEvent()
+                    val event = if (
+                        axis == MiniPlayerDragAxis.UNDECIDED &&
+                        hasLongPressMenu &&
+                        !inActionControlsArea &&
+                        !down.isConsumed
+                    ) {
+                        val elapsedMs = (System.nanoTime() - downNanos) / 1_000_000L
+                        val remainingMs = MiniPlayerGestureArbitration.HOLD_LONG_PRESS_DELAY_MS - elapsedMs
+                        if (remainingMs <= 0L) {
+                            if (
+                                MiniPlayerGestureArbitration.shouldTriggerHoldLongPress(
+                                    currentAxis = axis,
+                                    hasLongPressCallbacks = hasLongPressMenu,
+                                    isConsumed = false,
+                                    inActionControlsArea = inActionControlsArea,
+                                    maxDistFromDownPx = maxDistFromDown,
+                                    touchSlopPx = touchSlopPx,
+                                    elapsedMs = elapsedMs,
+                                )
+                            ) {
+                                activateLongPressMenu()
+                            }
+                            awaitPointerEvent()
+                        } else {
+                            val timed = withTimeoutOrNull(remainingMs) { awaitPointerEvent() }
+                            if (timed == null) {
+                                if (
+                                    MiniPlayerGestureArbitration.shouldTriggerHoldLongPress(
+                                        currentAxis = axis,
+                                        hasLongPressCallbacks = hasLongPressMenu,
+                                        isConsumed = false,
+                                        inActionControlsArea = inActionControlsArea,
+                                        maxDistFromDownPx = maxDistFromDown,
+                                        touchSlopPx = touchSlopPx,
+                                        elapsedMs = MiniPlayerGestureArbitration.HOLD_LONG_PRESS_DELAY_MS,
+                                    )
+                                ) {
+                                    activateLongPressMenu()
+                                }
+                                continue
+                            }
+                            timed
+                        }
+                    } else {
+                        awaitPointerEvent()
+                    }
                     val change = event.changes.firstOrNull { it.id == down.id } ?: break
                     if (axis == MiniPlayerDragAxis.UNDECIDED && change.isConsumed) {
                         break
@@ -181,7 +321,11 @@ fun MiniPlayerBar(
                     velocityTracker.addPosition(change.uptimeMillis, change.position)
 
                     if (!change.pressed) {
-                        if (axis == MiniPlayerDragAxis.HORIZONTAL_TRACK_SWIPE) {
+                        if (axis == MiniPlayerDragAxis.LONG_PRESS_MENU) {
+                            change.consume()
+                            longPressEnded = true
+                            currentLongPressCallbacks?.onDragEnd(toRootOffset(change.position))
+                        } else if (axis == MiniPlayerDragAxis.HORIZONTAL_TRACK_SWIPE) {
                             change.consume()
                             val vx = velocityTracker.calculateVelocity().x
                             val width = textViewportWidthPx.toFloat().coerceAtLeast(160f)
@@ -225,6 +369,10 @@ fun MiniPlayerBar(
                     val delta = change.position - lastPosition
                     lastPosition = change.position
                     val total = change.position - down.position
+                    val dist = hypot(total.x.toDouble(), total.y.toDouble()).toFloat()
+                    if (dist.isFinite() && dist > maxDistFromDown) {
+                        maxDistFromDown = dist
+                    }
 
                     if (axis == MiniPlayerDragAxis.UNDECIDED) {
                         val resolved = MiniPlayerGestureArbitration.resolveParentAxis(
@@ -239,12 +387,20 @@ fun MiniPlayerBar(
                             break
                         }
                         axis = resolved
-                        if (axis == MiniPlayerDragAxis.VERTICAL_SHEET_DRAG && hasInteractiveDrag) {
-                            currentOnDragStart?.invoke()
+                        if (axis == MiniPlayerDragAxis.VERTICAL_SHEET_DRAG) {
+                            flushMorphAnchorBounds()
+                            if (hasInteractiveDrag) {
+                                currentOnDragStart?.invoke()
+                            }
                         }
                     }
 
                     when (axis) {
+                        MiniPlayerDragAxis.LONG_PRESS_MENU -> {
+                            change.consume()
+                            currentLongPressCallbacks?.onDragMove(toRootOffset(change.position))
+                        }
+
                         MiniPlayerDragAxis.HORIZONTAL_TRACK_SWIPE -> {
                             change.consume()
                             val width = textViewportWidthPx.toFloat().coerceAtLeast(160f)
@@ -277,6 +433,9 @@ fun MiniPlayerBar(
                     }
                 }
             } finally {
+                if (axis == MiniPlayerDragAxis.LONG_PRESS_MENU && !longPressEnded) {
+                    currentLongPressCallbacks?.onDragCancel()
+                }
                 if (axis == MiniPlayerDragAxis.HORIZONTAL_TRACK_SWIPE && horizontalSwipeOffset.value != 0f) {
                     scope.launch {
                         horizontalSwipeOffset.animateTo(0f, animationSpec = motion.tactilePressSpring())
@@ -334,7 +493,20 @@ fun MiniPlayerBar(
     } else {
         baseMiniTint
     }
+    val dockDarknessProvider = LocalDockBackdropDarknessProvider.current
+    val currentDockDarknessProvider by rememberUpdatedState(dockDarknessProvider)
+    val readLiveBackdropDarkness: () -> Float? = remember(backdropDarkness) {
+        { currentDockDarknessProvider?.invoke() ?: backdropDarkness }
+    }
     val miniOptics = optics.miniPlayerCapsule
+    val adaptiveForeground = remember(colors.isDark, colors.labelPrimary, colors.labelSecondary, backdropDarkness) {
+        resolveDockAdaptiveForegroundTokens(
+            isDarkTheme = colors.isDark,
+            defaultPrimary = colors.labelPrimary,
+            defaultSecondary = colors.labelSecondary,
+            backdropDarkness = backdropDarkness,
+        )
+    }
 
     Row(
         modifier = modifier
@@ -342,8 +514,20 @@ fun MiniPlayerBar(
             .fillMaxWidth()
             .height(barHeight)
             .onGloballyPositioned { coords ->
-                if (coords.size.width > 0 && coords.size.height > 0 && !currentHideMiniPlayer()) {
-                    currentOnMiniContainerBoundsChanged?.invoke(coords.boundsInRoot())
+                barBoundsRef.coords = coords
+                if (
+                    coords.isAttached &&
+                    coords.size.width > 0 &&
+                    coords.size.height > 0 &&
+                    !currentHideMiniPlayer() &&
+                    currentDockMorphSettled()
+                ) {
+                    val bounds = coords.boundsInRoot()
+                    barBoundsRef.rect = bounds
+                    if (boundsDifferSignificantly(reportedContainerBoundsRef.rect, bounds)) {
+                        reportedContainerBoundsRef.rect = bounds
+                        currentOnMiniContainerBoundsChanged?.invoke(bounds)
+                    }
                 }
             }
             .graphicsLayer {
@@ -361,12 +545,64 @@ fun MiniPlayerBar(
                 refractionHeight = miniOptics.refractionHeight,
                 refractionAmount = miniOptics.refractionAmount,
                 canSampleBackdrop = { !currentHideMiniPlayer() },
+                elevationShadow = {
+                    resolveLiquidGlassElevationShadow(
+                        isDarkSurface = colors.isDark,
+                        backdropDarkness = readLiveBackdropDarkness(),
+                    )
+                },
+                outerContactStrokeColor = resolveLiquidGlassOuterContactStrokeColor(
+                    isDarkSurface = colors.isDark,
+                    backdropDarkness = backdropDarkness,
+                ),
+                tintColorProvider = if (dockDarknessProvider != null) {
+                    {
+                        val tokens = MiniPlayerMorphEngine.resolveRestingGlassTokens(
+                            dynamicPalette = dynamicPalette,
+                            isDarkSurface = colors.isDark,
+                            glassTintBar = colors.glassTintBar,
+                            glassBorderHighlight = colors.glassBorderHighlight,
+                            defaultSurfaceTint = glassEnv.defaultSurfaceTint,
+                            backdropDarkness = readLiveBackdropDarkness(),
+                        )
+                        val liveBase = if (miniGlassEngine == ResolvedGlassEngine.LIQUID_GLASS_BACKDROP) {
+                            tokens.backdropFill
+                        } else {
+                            tokens.fallbackBaseTint
+                        }
+                        if (pressAlphaBoost > 0.001f) {
+                            liveBase.copy(alpha = (liveBase.alpha + pressAlphaBoost).coerceAtMost(0.75f))
+                        } else {
+                            liveBase
+                        }
+                    }
+                } else {
+                    null
+                },
+                outerContactStrokeColorProvider = if (dockDarknessProvider != null) {
+                    {
+                        resolveLiquidGlassOuterContactStrokeColor(
+                            isDarkSurface = colors.isDark,
+                            backdropDarkness = readLiveBackdropDarkness(),
+                        )
+                    }
+                } else {
+                    null
+                },
+                useFastRoundRect = { !currentDockMorphSettled() },
             )
             .clickable(
                 interactionSource = interactionSource,
                 indication = null,
                 role = Role.Button,
-                onClick = onClick,
+                onClick = {
+                    if (suppressNextClick[0]) {
+                        suppressNextClick[0] = false
+                    } else {
+                        flushMorphAnchorBounds()
+                        onClick()
+                    }
+                },
             )
             .then(gestureModifier)
             .padding(
@@ -385,8 +621,20 @@ fun MiniPlayerBar(
             modifier = Modifier
                 .size(MiniPlayerChromeSpec.ARTWORK_SIZE_DP.dp)
                 .onGloballyPositioned { coords ->
-                    if (coords.size.width > 0 && coords.size.height > 0 && !currentHideMiniPlayer()) {
-                        currentOnMiniArtworkBoundsChanged?.invoke(coords.boundsInRoot())
+                    artworkBoundsRef.coords = coords
+                    if (
+                        coords.isAttached &&
+                        coords.size.width > 0 &&
+                        coords.size.height > 0 &&
+                        !currentHideMiniPlayer() &&
+                        currentDockMorphSettled()
+                    ) {
+                        val bounds = coords.boundsInRoot()
+                        artworkBoundsRef.rect = bounds
+                        if (boundsDifferSignificantly(reportedArtworkBoundsRef.rect, bounds)) {
+                            reportedArtworkBoundsRef.rect = bounds
+                            currentOnMiniArtworkBoundsChanged?.invoke(bounds)
+                        }
                     }
                 }
                 .graphicsLayer {
@@ -417,6 +665,8 @@ fun MiniPlayerBar(
             state = state,
             compactMode = compactMode,
             interactive = true,
+            primaryInk = adaptiveForeground.primaryInk,
+            secondaryInk = adaptiveForeground.secondaryInk,
             marqueeEnabled = !isRestingHidden && abs(horizontalSwipeOffset.value) < 0.5f,
             marqueeResetKey = marqueeResetKey,
             horizontalSwipeOffsetPx = { horizontalSwipeOffset.value },
@@ -465,6 +715,8 @@ internal fun MiniPlayerChromeContent(
     compactMode: Boolean,
     modifier: Modifier = Modifier,
     interactive: Boolean = true,
+    primaryInk: Color = AmTheme.colors.labelPrimary,
+    secondaryInk: Color = AmTheme.colors.labelSecondary,
     marqueeEnabled: Boolean = true,
     marqueeResetKey: Any = Unit,
     horizontalSwipeOffsetPx: () -> Float = { 0f },
@@ -473,7 +725,6 @@ internal fun MiniPlayerChromeContent(
     onPlayPauseClick: (() -> Unit)? = null,
     onNextClick: (() -> Unit)? = null,
 ) {
-    val colors = AmTheme.colors
     val typography = AmTheme.typography
     val baseDensity = LocalDensity.current
     val textDensity = remember(baseDensity) {
@@ -543,7 +794,7 @@ internal fun MiniPlayerChromeContent(
                     AmFadingMarqueeText(
                         text = state.title,
                         style = titleStyle,
-                        color = colors.labelPrimary,
+                        color = primaryInk,
                         edgeFadeWidth = edgeFade,
                         enabled = marqueeEnabled,
                         resetKey = marqueeResetKey,
@@ -552,7 +803,7 @@ internal fun MiniPlayerChromeContent(
                         AmFadingMarqueeText(
                             text = state.artist,
                             style = artistStyle,
-                            color = colors.labelSecondary,
+                            color = secondaryInk,
                             edgeFadeWidth = edgeFade,
                             enabled = marqueeEnabled,
                             resetKey = marqueeResetKey,
@@ -577,7 +828,7 @@ internal fun MiniPlayerChromeContent(
         ) {
             if (state.isBuffering) {
                 MiniPlayerBufferingSpinner(
-                    color = colors.labelPrimary,
+                    color = primaryInk,
                     modifier = Modifier.size(width = actionButtonWidth, height = actionButtonHeight),
                 )
             } else if (interactive && onPlayPauseClick != null) {
@@ -589,7 +840,7 @@ internal fun MiniPlayerChromeContent(
                     AmPlayPauseMorphIcon(
                         isPlaying = state.isPlaying,
                         size = playPauseIconSize,
-                        tint = colors.labelPrimary,
+                        tint = primaryInk,
                         contentDescription = null,
                     )
                 }
@@ -601,7 +852,7 @@ internal fun MiniPlayerChromeContent(
                     AmPlayPauseMorphIcon(
                         isPlaying = state.isPlaying,
                         size = playPauseIconSize,
-                        tint = colors.labelPrimary,
+                        tint = primaryInk,
                         contentDescription = null,
                     )
                 }
@@ -617,7 +868,7 @@ internal fun MiniPlayerChromeContent(
                         .then(if (interactive) Modifier.swallowMiniPlayerControlsGapTaps() else Modifier),
                 )
                 val nextIconTint = MiniPlayerChromeSpec.resolveNextIconTint(
-                    labelPrimary = colors.labelPrimary,
+                    labelPrimary = primaryInk,
                     hasNext = state.hasNext,
                 )
                 if (interactive && onNextClick != null) {
@@ -805,4 +1056,17 @@ private fun MiniPlayerBufferingSpinner(
             )
         }
     }
+}
+
+private class MiniPlayerBoundsRef(
+    var rect: Rect = Rect.Zero,
+    var coords: LayoutCoordinates? = null,
+)
+
+private fun boundsDifferSignificantly(a: Rect, b: Rect, tolerancePx: Float = 1f): Boolean {
+    if (a == Rect.Zero) return b != Rect.Zero
+    return abs(a.left - b.left) >= tolerancePx ||
+        abs(a.top - b.top) >= tolerancePx ||
+        abs(a.right - b.right) >= tolerancePx ||
+        abs(a.bottom - b.bottom) >= tolerancePx
 }

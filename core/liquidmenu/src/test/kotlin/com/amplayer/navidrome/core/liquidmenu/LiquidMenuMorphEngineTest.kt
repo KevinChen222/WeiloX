@@ -516,4 +516,116 @@ class LiquidMenuMorphEngineTest {
         )
         assertTrue("Result must be finite and >= 1dp, got $invalid", invalid.isFinite() && invalid >= 1f)
     }
+
+    @Test
+    fun largeCardAndNullAnchorCollapseScalesProportionallyWithoutCircleDistortion() {
+        val albumCardAnchor = Rect(
+            left = 16f * density,
+            top = 140f * density,
+            right = 190f * density,
+            bottom = 350f * density,
+        )
+        val target = Rect(
+            left = 16f * density,
+            top = 358f * density,
+            right = 260f * density,
+            bottom = 658f * density,
+        )
+        val engine = LiquidMenuMorphEngine(
+            targetCornerRadiusDp = 34f,
+            opensAbove = false,
+            anchorOriginXFraction = 0.35f,
+            density = density,
+            anchorBoundsInHost = albumCardAnchor,
+            targetBoundsInHost = target,
+            startExpanded = true,
+        )
+
+        val collapsedTarget = engine.startDropletRect()
+        assertEquals(target.width * LiquidMenuMorphEngine.CARD_COLLAPSE_SCALE, collapsedTarget.width, 0.5f)
+        assertEquals(target.height * LiquidMenuMorphEngine.CARD_COLLAPSE_SCALE, collapsedTarget.height, 0.5f)
+
+        engine.retarget(expanded = false)
+
+        var sawMidSmoothFade = false
+        var prevScaleX = 1f
+        var prevScaleY = 1f
+        var prevAlpha = 1f
+        for (i in 1..180) {
+            val frame = engine.step(dt120Hz)
+            // Must NEVER push corner radius toward circle (halfMinDimDp > 90dp)
+            assertTrue(
+                "Frame $i: card collapse cornerRadiusDp must stay near 34dp (not circle), got ${frame.cornerRadiusDp}",
+                frame.cornerRadiusDp <= 34.5f,
+            )
+            // Strictly monotonic contraction with zero rebound
+            assertTrue("Frame $i: scaleX must decrease monotonically ($prevScaleX -> ${frame.scaleX})", frame.scaleX <= prevScaleX + 1e-4f)
+            assertTrue("Frame $i: scaleY must decrease monotonically ($prevScaleY -> ${frame.scaleY})", frame.scaleY <= prevScaleY + 1e-4f)
+            assertTrue("Frame $i: panelAlpha must decrease monotonically ($prevAlpha -> ${frame.panelAlpha})", frame.panelAlpha <= prevAlpha + 1e-4f)
+            // Scale stays in [0.82, 1.0]
+            assertTrue("Frame $i: card collapse scaleX stays >= 0.81, got ${frame.scaleX}", frame.scaleX >= 0.81f)
+            assertTrue("Frame $i: card collapse scaleY stays >= 0.81, got ${frame.scaleY}", frame.scaleY >= 0.81f)
+
+            if (frame.openProgress in 0.35f..0.65f) {
+                sawMidSmoothFade = true
+                assertTrue(
+                    "Card collapse must fade smoothly with openProgress (not stuck at 1f), alpha=${frame.panelAlpha}",
+                    frame.panelAlpha < 0.75f && frame.panelAlpha > 0.25f,
+                )
+            }
+            prevScaleX = frame.scaleX
+            prevScaleY = frame.scaleY
+            prevAlpha = frame.panelAlpha
+        }
+        assertTrue("Must observe smooth mid-close alpha fade on card collapse", sawMidSmoothFade)
+    }
+
+    @Test
+    fun closingSpringIsCriticallyDampedWithZeroOvershootAndZeroRebound() {
+        assertEquals(1.0f, LiquidMenuSpringSpec.CollapseSpring.dampingRatio, 1e-4f)
+        assertTrue(
+            "CollapseSpring responseSeconds must be in 0.20..0.22s, got ${LiquidMenuSpringSpec.CollapseSpring.responseSeconds}",
+            LiquidMenuSpringSpec.CollapseSpring.responseSeconds in 0.20f..0.22f,
+        )
+        assertEquals(1.0f, LiquidMenuSpringSpec.AbsorbSpring.dampingRatio, 1e-4f)
+
+        val (anchor, target) = buildLowerRightOrbAnchorAndTarget()
+        val engine = LiquidMenuMorphEngine(
+            targetCornerRadiusDp = 34f,
+            opensAbove = true,
+            anchorOriginXFraction = 0.92f,
+            density = density,
+            anchorBoundsInHost = anchor,
+            targetBoundsInHost = target,
+            startExpanded = true,
+        )
+
+        engine.retarget(expanded = false)
+
+        var prevScaleX = engine.currentFrame().scaleX
+        var prevScaleY = engine.currentFrame().scaleY
+        var collapsedAlpha = -1f
+        for (i in 1..240) {
+            val frame = engine.step(dt120Hz)
+            assertTrue(
+                "Frame $i: close scaleX must be monotonically non-increasing (prev=$prevScaleX, curr=${frame.scaleX})",
+                frame.scaleX <= prevScaleX + 1e-4f,
+            )
+            assertTrue(
+                "Frame $i: close scaleY must be monotonically non-increasing (prev=$prevScaleY, curr=${frame.scaleY})",
+                frame.scaleY <= prevScaleY + 1e-4f,
+            )
+            assertEquals("Close must not inject kick translationX", 0f, frame.translationXDp, 1e-4f)
+            assertEquals("Close must not inject kick translationY", 0f, frame.translationYDp, 1e-4f)
+            if (collapsedAlpha < 0f && frame.isVisuallyCollapsed) {
+                collapsedAlpha = frame.panelAlpha
+            }
+            prevScaleX = frame.scaleX
+            prevScaleY = frame.scaleY
+        }
+        assertTrue(
+            "Unmount must wait until panelAlpha <= 0.01f (got $collapsedAlpha)",
+            collapsedAlpha in 0f..LiquidMenuMorphEngine.COLLAPSE_UNMOUNT_ALPHA_THRESHOLD + 1e-4f,
+        )
+    }
 }

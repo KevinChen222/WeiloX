@@ -95,11 +95,17 @@ class BottomBarBlurDefaultsTest {
         assertEquals(12.dp, optics.miniPlayerCapsule.refractionHeight)
         assertEquals(24.dp, optics.miniPlayerCapsule.refractionAmount)
 
-        // Context menu optical depth & vibrancy
+        // Context menu optical depth & vibrancy (chromatic aberration globally disabled)
         assertEquals(18.dp, optics.contextMenuPanel.refractionHeight)
         assertEquals(34.dp, optics.contextMenuPanel.refractionAmount)
         assertTrue(optics.contextMenuPanel.vibrancy)
-        assertTrue(optics.contextMenuPanel.chromaticAberration)
+        assertFalse(optics.contextMenuPanel.chromaticAberration)
+        assertFalse(optics.surfaceDefault.chromaticAberration)
+        assertFalse(optics.buttonDefault.chromaticAberration)
+        assertFalse(optics.circleButtonDefault.chromaticAberration)
+        assertFalse(optics.onArtworkButton.chromaticAberration)
+        assertFalse(optics.dockCapsule.chromaticAberration)
+        assertFalse(optics.miniPlayerCapsule.chromaticAberration)
 
         // Pinned top bar: 4dp real blur with zero edge refraction and vibrancy enabled
         assertEquals(0.dp, optics.pinnedTopBar.refractionHeight)

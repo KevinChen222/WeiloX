@@ -1,6 +1,10 @@
 package com.amplayer.navidrome.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.Animatable
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.background
@@ -11,13 +15,18 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -31,12 +40,19 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.rememberVectorPainter
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -48,15 +64,20 @@ import com.amplayer.navidrome.core.contextmenu.rememberAmContextMenuState
 import com.amplayer.navidrome.core.designsystem.components.AmCard
 import com.amplayer.navidrome.core.designsystem.components.AmHairlineDivider
 import com.amplayer.navidrome.core.designsystem.components.AmIcons
-import com.amplayer.navidrome.core.designsystem.components.AmTintedPillButton
+import com.amplayer.navidrome.core.designsystem.components.AmTopProgressiveScrim
+import com.amplayer.navidrome.core.designsystem.theme.AmMotion
 import com.amplayer.navidrome.core.designsystem.theme.AmShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.designsystem.theme.AmThemeMode
 import com.amplayer.navidrome.core.designsystem.theme.tabularNumbers
+import com.amplayer.navidrome.core.liquidglass.components.LiquidGlassCircleButton
+import com.amplayer.navidrome.core.liquidglass.components.LiquidGlassStyle
 import com.amplayer.navidrome.core.liquidglass.optics.LocalLiquidBackdrop
 import com.amplayer.navidrome.core.liquidglass.optics.liquidGlassSource
 import com.amplayer.navidrome.core.liquidglass.optics.rememberLiquidBackdrop
 import com.amplayer.navidrome.core.liquidglass.tokens.LiquidGlassTier
+import com.kyant.capsule.ContinuousRoundedRectangle
+import kotlinx.coroutines.launch
 import com.amplayer.navidrome.core.lyrics.data.LyricsPreferences
 import com.amplayer.navidrome.core.model.AudioBufferProfile
 import com.amplayer.navidrome.core.model.AudioOutputBackendPreference
@@ -158,12 +179,32 @@ fun SettingsCenterScreen(
     onUpdatePerDeviceProfile: (PerDeviceAudioProfile) -> Unit = {},
 ) {
     val context = LocalContext.current
+    val density = LocalDensity.current
     val colors = AmTheme.colors
     val cardShape = AmShapes.ContextMenu
+    val sheetShape = remember {
+        ContinuousRoundedRectangle(
+            topStart = 26.dp,
+            topEnd = 26.dp,
+            bottomEnd = 0.dp,
+            bottomStart = 0.dp,
+        )
+    }
     val backup = backupSection ?: rememberSettingsBackupSection()
     var showHifiDspSheet by remember { mutableStateOf(false) }
     val settingsContextMenuState = rememberAmContextMenuState()
     val settingsMenuBackdrop = rememberLiquidBackdrop()
+    val sheetHeaderBackdrop = rememberLiquidBackdrop()
+    val dragOffsetPx = remember { Animatable(0f) }
+    val dragScope = rememberCoroutineScope()
+    val dismissThresholdPx = with(density) { 110.dp.toPx() }
+    val maxScrimFadePx = with(density) { 320.dp.toPx() }.coerceAtLeast(1f)
+    val navBottomPadding = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val sheetRimColor = if (colors.isDark) {
+        Color.White.copy(alpha = 0.14f)
+    } else {
+        Color.White.copy(alpha = 0.72f)
+    }
 
     DisposableEffect(settingsContextMenuState) {
         onDispose { settingsContextMenuState.dismissImmediately() }
@@ -182,50 +223,62 @@ fun SettingsCenterScreen(
             state = settingsContextMenuState,
             modifier = modifier.fillMaxSize(),
         ) {
-            Column(
+            Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .liquidGlassSource(
-                        backdrop = settingsMenuBackdrop,
-                        enabled = settingsContextMenuState.isOverlayActive,
-                    )
-                    .testTag("settings_center_screen")
-                    .background(colors.bgGroupedPrimary)
-                    .statusBarsPadding()
-                    .navigationBarsPadding(),
+                    .drawBehind {
+                        val dragProgress = (dragOffsetPx.value / maxScrimFadePx).coerceIn(0f, 1f)
+                        val scrimAlpha = (if (colors.isDark) 0.56f else 0.36f) * (1f - dragProgress * 0.75f)
+                        drawRect(Color.Black.copy(alpha = scrimAlpha))
+                    },
             ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(min = 52.dp)
-                .background(colors.glassFallbackBar)
-                .padding(horizontal = 16.dp),
-        ) {
-            Text(
-                text = "设置",
-                style = AmTheme.typography.navInlineTitle,
-                color = colors.labelPrimary,
-                modifier = Modifier.align(Alignment.Center),
-            )
-            AmTintedPillButton(
-                text = "完成",
-                onClick = onBack,
-                modifier = Modifier
-                    .align(Alignment.CenterEnd)
-                    .testTag("settings_done_button"),
-            )
-        }
-        AmHairlineDivider()
+                // Tapping the top revealed scrim band dismisses the sheet.
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .statusBarsPadding()
+                        .height(16.dp)
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = onBack,
+                        ),
+                )
 
-        LazyColumn(
-            state = listState,
-            modifier = Modifier
-                .fillMaxWidth()
-                .weight(1f)
-                .testTag("settings_center_list"),
-            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 18.dp),
-            verticalArrangement = Arrangement.spacedBy(20.dp),
-        ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .statusBarsPadding()
+                        .padding(top = 12.dp)
+                        .graphicsLayer {
+                            translationY = dragOffsetPx.value.coerceAtLeast(0f)
+                        }
+                        .clip(sheetShape)
+                        .background(colors.bgGroupedPrimary, sheetShape)
+                        .border(width = 0.6.dp, color = sheetRimColor, shape = sheetShape)
+                        .liquidGlassSource(
+                            backdrop = settingsMenuBackdrop,
+                            enabled = settingsContextMenuState.isOverlayActive,
+                        )
+                        .testTag("settings_center_screen"),
+                ) {
+                    LazyColumn(
+                        state = listState,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .liquidGlassSource(
+                                backdrop = sheetHeaderBackdrop,
+                                enabled = true,
+                            )
+                            .testTag("settings_center_list"),
+                        contentPadding = PaddingValues(
+                            start = 20.dp,
+                            end = 20.dp,
+                            top = 74.dp,
+                            bottom = navBottomPadding + 28.dp,
+                        ),
+                        verticalArrangement = Arrangement.spacedBy(20.dp),
+                    ) {
             item(key = "settings_account") {
                 SettingsMusicSources(
                     activeServer = activeServer,
@@ -518,7 +571,92 @@ fun SettingsCenterScreen(
                 }
             }
         }
-        }
+
+                    // Top edge-free progressive scrim + iOS sheet grabber + floating Liquid Glass close button
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .fillMaxWidth()
+                            .pointerInput(Unit) {
+                                detectVerticalDragGestures(
+                                    onDragEnd = {
+                                        if (dragOffsetPx.value >= dismissThresholdPx) {
+                                            onBack()
+                                        } else {
+                                            dragScope.launch {
+                                                dragOffsetPx.animateTo(0f, AmMotion.SoftFadeSpring)
+                                            }
+                                        }
+                                    },
+                                    onDragCancel = {
+                                        dragScope.launch {
+                                            dragOffsetPx.animateTo(0f, AmMotion.SoftFadeSpring)
+                                        }
+                                    },
+                                    onVerticalDrag = { change, dragAmount ->
+                                        val next = (dragOffsetPx.value + dragAmount).coerceAtLeast(0f)
+                                        if (next > 0f || dragOffsetPx.value > 0f) {
+                                            change.consume()
+                                            dragScope.launch { dragOffsetPx.snapTo(next) }
+                                        }
+                                    },
+                                )
+                            },
+                    ) {
+                        AmTopProgressiveScrim(
+                            modifier = Modifier.matchParentSize(),
+                            baseColor = colors.bgGroupedPrimary,
+                            backdrop = sheetHeaderBackdrop,
+                            enableProgressiveBlur = !settingsContextMenuState.isOverlayActive,
+                        )
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 8.dp, bottom = 10.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .width(36.dp)
+                                    .height(4.5.dp)
+                                    .clip(AmShapes.Pill)
+                                    .background(colors.labelTertiary.copy(alpha = 0.45f), AmShapes.Pill),
+                            )
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(40.dp)
+                                    .padding(horizontal = 16.dp),
+                            ) {
+                                Text(
+                                    text = "设置",
+                                    style = AmTheme.typography.navInlineTitle,
+                                    color = colors.labelPrimary,
+                                    modifier = Modifier.align(Alignment.Center),
+                                )
+                                LiquidGlassCircleButton(
+                                    onClick = onBack,
+                                    contentDescription = "完成",
+                                    size = 36.dp,
+                                    style = LiquidGlassStyle.CLEAR,
+                                    backdrop = sheetHeaderBackdrop,
+                                    modifier = Modifier
+                                        .align(Alignment.CenterEnd)
+                                        .testTag("settings_done_button"),
+                                ) {
+                                    Image(
+                                        painter = rememberVectorPainter(AmIcons.Close),
+                                        contentDescription = null,
+                                        colorFilter = ColorFilter.tint(colors.labelPrimary),
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 

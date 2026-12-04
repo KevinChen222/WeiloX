@@ -2,20 +2,40 @@ package com.amplayer.navidrome.core.liquidmenu
 
 import androidx.compose.runtime.Immutable
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 
 /**
  * Pure viewport placement math for anchored Liquid Menus.
  *
- * Computes above/below flip, left/right anchor edge alignment, safe-inset clamping, and exact
+ * Computes above/below flip, left/right/center anchor alignment, safe-inset clamping, and exact
  * transform-origin fractions relative to the placed panel.
  */
 @Immutable
 object LiquidMenuPlacementMath {
 
     const val FALLBACK_FLIP_ABOVE_Y_FRACTION: Float = 0.55f
+    const val WIDE_CARD_ANCHOR_MIN_WIDTH_DP: Float = 100f
+    const val WIDE_CARD_ANCHOR_MIN_HEIGHT_DP: Float = 88f
+    const val WIDE_CARD_DEFAULT_ANCHOR_GAP_DP: Float = 8f
+    const val DEFAULT_DETACHED_ANCHOR_GAP_DP: Float = 8f
+    private const val CENTER_ANCHOR_MIN_X_FRACTION: Float = 0.42f
+    private const val CENTER_ANCHOR_MAX_X_FRACTION: Float = 0.58f
     private const val MIN_ORIGIN_X_FRACTION: Float = 0.05f
     private const val MAX_ORIGIN_X_FRACTION: Float = 0.95f
     private const val DEFAULT_FALLBACK_ORIGIN_X_FRACTION: Float = 0.88f
+
+    /**
+     * Identifies large card anchors (e.g. album/playlist grid cards) as distinct from compact
+     * circular buttons or single-row toolbar/title pills.
+     */
+    internal fun isWideCardAnchor(bounds: Rect?, density: Float): Boolean {
+        if (bounds == null || bounds.isEmpty || !bounds.left.isFinite() || !bounds.top.isFinite()) {
+            return false
+        }
+        val safeDensity = if (density.isFinite() && density > 0f) density else 1f
+        return bounds.width >= WIDE_CARD_ANCHOR_MIN_WIDTH_DP * safeDensity &&
+            bounds.height >= WIDE_CARD_ANCHOR_MIN_HEIGHT_DP * safeDensity
+    }
 
     /**
      * Converts root-space [anchor] bounds and window top inset into a non-root host's local
@@ -132,44 +152,40 @@ object LiquidMenuPlacementMath {
 
         val bounds = anchor.anchorBoundsInRoot
         if (bounds != null && !bounds.isEmpty && bounds.left.isFinite() && bounds.top.isFinite()) {
-            val isFlushOverlap = anchorGapPx <= 0f
-            val roomBelow = if (isFlushOverlap) {
-                safeBottom - bounds.top
+            val wideCardAnchor = isWideCardAnchor(bounds, safeDensity)
+            val effectiveAnchorGapPx = if (anchorGapPx > 0f) {
+                anchorGapPx
             } else {
-                safeBottom - (bounds.bottom + anchorGapPx)
+                DEFAULT_DETACHED_ANCHOR_GAP_DP * safeDensity
             }
-            val roomAbove = if (isFlushOverlap) {
-                bounds.bottom - safeTop
-            } else {
-                (bounds.top - anchorGapPx) - safeTop
-            }
+            val roomBelow = safeBottom - (bounds.bottom + effectiveAnchorGapPx)
+            val roomAbove = (bounds.top - effectiveAnchorGapPx) - safeTop
             val opensAbove = when (anchor.verticalPreference) {
                 LiquidMenuVerticalPreference.PREFER_BELOW -> roomBelow < heightPx && roomAbove > roomBelow
                 LiquidMenuVerticalPreference.PREFER_ABOVE -> roomAbove >= heightPx || roomAbove >= roomBelow
             }
 
-            val desiredTop = when {
-                isFlushOverlap && opensAbove -> bounds.bottom - heightPx
-                isFlushOverlap -> bounds.top
-                opensAbove -> bounds.top - anchorGapPx - heightPx
-                else -> bounds.bottom + anchorGapPx
-            }
-            // When opening downward flush over a top-bar trigger (e.g. Album Detail [Share | ...]),
-            // allow the menu top to align flush with the trigger's top edge while staying below the
-            // status bar inset.
-            val effectiveMinTop = if (isFlushOverlap && !opensAbove) {
-                minOf(safeTop, bounds.top.coerceAtLeast(safeTopInset))
+            val desiredTop = if (opensAbove) {
+                bounds.top - effectiveAnchorGapPx - heightPx
             } else {
-                safeTop
+                bounds.bottom + effectiveAnchorGapPx
             }
-            val effectiveMaxTop = (safeBottom - heightPx).coerceAtLeast(effectiveMinTop)
-            val topPx = desiredTop.coerceIn(effectiveMinTop, effectiveMaxTop)
+            val topPx = desiredTop.coerceIn(safeTop, maxTop)
 
-            val isTriggerOnRight = bounds.center.x >= safeViewportW * 0.5f
-            val desiredLeft = if (isTriggerOnRight) {
-                bounds.right - widthPx
+            val desiredLeft = if (wideCardAnchor) {
+                val centerFraction = bounds.center.x / safeViewportW
+                when {
+                    centerFraction < CENTER_ANCHOR_MIN_X_FRACTION -> bounds.left
+                    centerFraction > CENTER_ANCHOR_MAX_X_FRACTION -> bounds.right - widthPx
+                    else -> bounds.center.x - widthPx * 0.5f
+                }
             } else {
-                bounds.left
+                val isTriggerOnRight = bounds.center.x >= safeViewportW * 0.5f
+                if (isTriggerOnRight) {
+                    bounds.right - widthPx
+                } else {
+                    bounds.left
+                }
             }
             val leftPx = desiredLeft.coerceIn(horizontalMarginPx, maxLeft)
 

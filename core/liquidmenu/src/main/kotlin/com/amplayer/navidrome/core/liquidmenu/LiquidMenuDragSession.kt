@@ -220,7 +220,9 @@ class LiquidMenuDragSession(
         } else {
             mountedAnchorId = null
             mountedAnchorBoundsInRoot = null
-            lastOpenedTriggerToken = null
+            if (!isOverlayVisible) {
+                lastOpenedTriggerToken = null
+            }
         }
     }
 
@@ -242,6 +244,9 @@ class LiquidMenuDragSession(
             activeAnchorBoundsInRoot = null
             activeTriggerButtonBoundsInRoot = null
             activeTriggerButtonAnchorId = null
+            if (!isOverlayHidingSource) {
+                lastOpenedTriggerToken = null
+            }
         }
     }
 
@@ -260,6 +265,22 @@ class LiquidMenuDragSession(
             ?.takeIf { !it.isEmpty }
         suppressedTriggerToken = lastOpenedTriggerToken
         suppressedUntilUptimeMs = uptimeMsProvider() + suppressionMs.coerceAtLeast(0L)
+    }
+
+    /**
+     * Extends an active reopen-suppression window (e.g. on pointer UP after dismissing on pointer
+     * DOWN) without overwriting the already-recorded dismissed anchor metadata.
+     */
+    fun extendReopenSuppression(
+        suppressionMs: Long = REOPEN_SUPPRESSION_MS,
+    ) {
+        if (suppressedAnchorId == null && suppressedAnchorBounds == null && suppressedTriggerToken == null) {
+            return
+        }
+        val candidateUntil = uptimeMsProvider() + suppressionMs.coerceAtLeast(0L)
+        if (candidateUntil > suppressedUntilUptimeMs) {
+            suppressedUntilUptimeMs = candidateUntil
+        }
     }
 
     /**

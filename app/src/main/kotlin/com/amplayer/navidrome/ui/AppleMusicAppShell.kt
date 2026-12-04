@@ -230,6 +230,18 @@ fun AppleMusicAppShell(
                             liquidBackdrop = liquidBackdrop,
                         )
 
+                        val miniPlayerLongPressCallbacks = rememberMiniPlayerLongPressMenuCallbacks(
+                            activeServerId = activeServerId,
+                            libraryBrowseViewModel = libraryBrowseViewModel,
+                            uiSettingsViewModel = uiSettingsViewModel,
+                            downloadsViewModel = downloadsViewModel,
+                            navState = navState,
+                            playerSheetState = playerSheetState,
+                            albumZoomController = albumZoomController,
+                            morphAnchors = morphAnchors,
+                            backdrop = liquidBackdrop,
+                        )
+
                         if (isSignedIn) {
                             AppShellBottomDockHost(
                                 libraryBrowseViewModel = libraryBrowseViewModel,
@@ -240,6 +252,7 @@ fun AppleMusicAppShell(
                                 glassTier = glassTier,
                                 liquidBackdrop = liquidBackdrop,
                                 onBackdropDarknessChanged = onDockBackdropDarknessChanged,
+                                miniPlayerLongPressMenuCallbacks = miniPlayerLongPressCallbacks,
                             )
                         }
                     }
@@ -268,6 +281,17 @@ fun AppleMusicAppShell(
                         morphAnchors = morphAnchors,
                         isWideLayout = isWideLayout,
                         backdropDarknessProvider = dockBackdropDarknessProvider,
+                        miniPlayerLongPressMenuCallbacks = rememberMiniPlayerLongPressMenuCallbacks(
+                            activeServerId = activeServerId,
+                            libraryBrowseViewModel = libraryBrowseViewModel,
+                            uiSettingsViewModel = uiSettingsViewModel,
+                            downloadsViewModel = downloadsViewModel,
+                            navState = navState,
+                            playerSheetState = playerSheetState,
+                            albumZoomController = albumZoomController,
+                            morphAnchors = morphAnchors,
+                            backdrop = liquidBackdrop,
+                        ),
                     )
 
                     // Layer 3: Debug-only floating performance HUD (eliminated in Release)
@@ -296,7 +320,9 @@ fun AppleMusicAppShell(
 
 /**
  * Isolated observer that triggers a single settled behind-dock luminance sample on discrete
- * tab, route, modal, or dock-minimization changes without recomposing [AppleMusicAppShell].
+ * tab, route, modal, or album-zoom changes without recomposing [AppleMusicAppShell].
+ * Deliberately excludes `isDockMinimized` so scroll-driven dock collapse/expand never triggers
+ * GPU readbacks mid-scroll.
  */
 @Composable
 private fun AppShellDockBackdropSignalEffect(
@@ -307,11 +333,10 @@ private fun AppShellDockBackdropSignalEffect(
     val selectedTab = navState.selectedTab
     val entryId = navState.currentEntry.id
     val isModalOpen = navState.isModalOpen
-    val isDockMinimized = navState.isDockMinimized
     val isZoomActive = albumZoomController.isActive
     var initialized by remember { mutableStateOf(false) }
 
-    LaunchedEffect(selectedTab, entryId, isModalOpen, isDockMinimized, isZoomActive, signal) {
+    LaunchedEffect(selectedTab, entryId, isModalOpen, isZoomActive, signal) {
         if (!initialized) {
             initialized = true
         } else if (!isModalOpen) {

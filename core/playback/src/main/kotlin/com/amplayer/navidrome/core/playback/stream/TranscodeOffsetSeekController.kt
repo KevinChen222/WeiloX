@@ -101,6 +101,7 @@ class TranscodeOffsetSeekController {
         totalDurationMs: Long,
         isTranscodedStream: Boolean,
         supportsTranscodeOffset: Boolean,
+        isPlayerSeekable: Boolean = true,
     ): TranscodeSeekPlan {
         val clampedTargetMs = if (totalDurationMs > 0L) {
             targetMs.coerceIn(0L, totalDurationMs)
@@ -110,12 +111,12 @@ class TranscodeOffsetSeekController {
 
         // Original raw files support native HTTP Range seeking directly.
         if (!isTranscodedStream) {
-            return TranscodeSeekPlan.LocalPlayerSeek(playerPositionMs = clampedTargetMs)
+            return TranscodeSeekPlan.LocalPlayerSeek(playerPositionMs = (clampedTargetMs - seekBaseOffsetMs).coerceAtLeast(0L))
         }
 
         // Check whether the target lies inside the currently buffered window starting at seekBaseOffsetMs.
         val bufferedEndMs = seekBaseOffsetMs + bufferedPositionMs.coerceAtLeast(0L)
-        if (clampedTargetMs in seekBaseOffsetMs..bufferedEndMs) {
+        if (isPlayerSeekable && clampedTargetMs in seekBaseOffsetMs..bufferedEndMs) {
             return TranscodeSeekPlan.LocalPlayerSeek(
                 playerPositionMs = (clampedTargetMs - seekBaseOffsetMs).coerceAtLeast(0L),
             )
@@ -128,7 +129,7 @@ class TranscodeOffsetSeekController {
             return TranscodeSeekPlan.LocalPlayerSeek(playerPositionMs = localTarget)
         }
 
-        val timeOffsetSec = (clampedTargetMs / 1_000L).toInt().coerceAtLeast(0)
+        val timeOffsetSec = (clampedTargetMs / 1_000L).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
         val newBaseOffsetMs = timeOffsetSec.toLong() * 1_000L
         return TranscodeSeekPlan.ServerTranscodeOffsetSeek(
             timeOffsetSec = timeOffsetSec,

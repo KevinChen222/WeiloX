@@ -10,6 +10,7 @@ import com.amplayer.navidrome.core.playback.PlaybackSettings
 import com.amplayer.navidrome.core.playback.PlayerAudioChain
 import com.amplayer.navidrome.core.playback.crossfade.CrossfadeEngine
 import com.amplayer.navidrome.core.playback.crossfade.CrossfadePolicy
+import com.amplayer.navidrome.core.playback.crossfade.CrossfadeTransition
 import com.amplayer.navidrome.core.playback.timer.SleepTimerMode
 import com.amplayer.navidrome.core.playback.timer.SleepTimerState
 import kotlinx.coroutines.CoroutineScope
@@ -28,10 +29,22 @@ internal class PlaybackEffectsCoordinator(
     val appliedReplayGainDb: Double? get() = primary?.replayGain?.currentAppliedGainDb
     val effectiveSpeed: Float get() = primary?.player?.playbackParameters?.speed ?: settings.effectiveSpeedConfig.sanitizedSpeed
 
-    fun attach(chain: PlayerAudioChain, createSecondary: () -> PlayerAudioChain, snapshot: PlaybackQueueSnapshot) {
+    private val SleepTimerState.blocksCrossfade: Boolean
+        get() = isFadingOut || mode == SleepTimerMode.END_OF_CURRENT_TRACK
+
+    val canEvaluateCrossfade: Boolean
+        get() = settings.crossfadeDurationSec > 0 && !settings.directBypass && !sleepTimer.blocksCrossfade &&
+            !sessionEffects.state.value.isEnabled && crossfade?.isCrossfading == false
+
+    fun attach(
+        chain: PlayerAudioChain,
+        createSecondary: () -> PlayerAudioChain,
+        snapshot: PlaybackQueueSnapshot,
+        onSecondaryPlayerReleased: () -> Unit = {},
+    ) {
         detach()
         primary = chain
-        crossfade = CrossfadeEngine(scope, createSecondary)
+        crossfade = CrossfadeEngine(scope, createSecondary, onSecondaryPlayerReleased)
         chain.dspChain.applySettings(settings.dspSettings, settings.directBypass)
         applyReplayGain(snapshot)
         chain.player.setPlaybackParameters(settings.effectiveSpeedConfig.toPlaybackParameters())
@@ -81,16 +94,21 @@ internal class PlaybackEffectsCoordinator(
 
     fun onFocusRecovered() {
         if (settings.directBypass || sleepTimer.isFadingOut) return
-        primary?.player?.let { crossfade?.fadeInAfterTransientFocusLoss(it) }
+        primary?.player?.takeIf { it.isPlaying }?.let { crossfade?.fadeInAfterTransientFocusLoss(it) }
     }
 
-    fun onSleepTimerChanged(state: SleepTimerState) {
+    fun onSleepTimerChanged(state: SleepTimerState): Boolean {
+        val eligibilityChanged = sleepTimer.blocksCrossfade != state.blocksCrossfade
         sleepTimer = state
-        if (state.isFadingOut || state.mode == SleepTimerMode.END_OF_CURRENT_TRACK) cancelCrossfade()
+        if (state.isFadingOut) onPlaybackInterrupted()
+        else if (state.blocksCrossfade) cancelCrossfade()
+        return eligibilityChanged
     }
 
     fun setSleepTimerVolume(volume: Float) {
-        if (!settings.directBypass) primary?.player?.volume = volume
+        if (settings.directBypass) return
+        if (volume < 1f) onPlaybackInterrupted()
+        primary?.player?.volume = volume
     }
 
     fun onEqualizerStateChanged(state: EqualizerState) {
@@ -111,21 +129,28 @@ internal class PlaybackEffectsCoordinator(
         )
     }
 
+    fun onPlaybackInterrupted() {
+        crossfade?.cancelFades(primary?.player)
+    }
+
     fun cancelCrossfade() = crossfade?.cancelCrossfade(primary?.player)
+
+    fun resetCrossfadeAttempt() = crossfade?.resetFailedTransition()
 
     fun maybeCrossfade(
         snapshot: PlaybackQueueSnapshot,
         remainingMs: Long,
-        mediaItemAt: (Int) -> MediaItem,
-        onComplete: (targetIndex: Int, handoffPositionMs: Long) -> Unit,
-    ) {
-        val player = primary?.player ?: return
-        val engine = crossfade ?: return
-        if (remainingMs <= 0 || !player.isPlaying || engine.isCrossfading ||
-            sleepTimer.isFadingOut || sleepTimer.mode == SleepTimerMode.END_OF_CURRENT_TRACK
-        ) return
-        val nextIndex = snapshot.currentIndex + 1
-        val nextSong = snapshot.items.getOrNull(nextIndex)?.song ?: return
+        mediaItemForId: (String) -> MediaItem?,
+        isStillCurrent: (CrossfadeTransition) -> Boolean,
+        onComplete: (CrossfadeTransition, Long) -> Unit,
+    ): Long? {
+        val player = primary?.player ?: return null
+        val engine = crossfade ?: return null
+        if (remainingMs <= 0 || !player.isPlaying || !canEvaluateCrossfade) return null
+        val current = snapshot.currentItem ?: return null
+        val next = snapshot.items.getOrNull(snapshot.currentIndex + 1) ?: return null
+        val nextSong = next.song
+        val transition = CrossfadeTransition(current.queueItemId, next.queueItemId)
         val fadeSeconds = CrossfadePolicy.resolveEffectiveCrossfadeSec(
             configuredDurationSec = settings.crossfadeDurationSec,
             currentSong = snapshot.currentItem?.song,
@@ -135,20 +160,26 @@ internal class PlaybackEffectsCoordinator(
             directBypass = settings.directBypass,
             hasSessionEqualizer = sessionEffects.state.value.isEnabled,
         )
-        if (fadeSeconds == 0) return
+        if (fadeSeconds == 0) return null
+        val untilWindowMs = remainingMs / player.playbackParameters.speed - fadeSeconds * 1_000L
+        if (untilWindowMs > 0) return kotlin.math.ceil(untilWindowMs).toLong()
+
+        val mediaItem = mediaItemForId(transition.nextId) ?: return null
         engine.maybeStartCrossfade(
             primaryPlayer = player,
             remainingMs = remainingMs,
             effectiveCrossfadeSec = fadeSeconds,
-            nextQueueIndex = nextIndex,
-            nextMediaItem = { mediaItemAt(nextIndex) },
+            transition = transition,
+            isStillCurrent = { isStillCurrent(transition) },
+            nextMediaItem = { mediaItem },
             configureReplayGain = {
                 configureGain(it, nextSong, snapshot.preferAlbumReplayGain)
             },
             configureDsp = { dspChain ->
                 dspChain.applySettings(settings.dspSettings, settings.directBypass)
             },
-            onCrossfadeComplete = onComplete,
+            onCrossfadeComplete = { onComplete(transition, it) },
         )
+        return null
     }
 }

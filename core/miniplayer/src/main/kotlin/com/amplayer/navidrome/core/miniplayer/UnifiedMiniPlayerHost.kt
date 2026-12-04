@@ -58,13 +58,17 @@ import androidx.compose.ui.unit.dp
 import coil3.SingletonImageLoader
 import coil3.compose.AsyncImage
 import coil3.memory.MemoryCache
+import com.amplayer.navidrome.core.designsystem.components.AmGaussianShadowPainter
 import com.amplayer.navidrome.core.designsystem.components.AmIcons
+import com.amplayer.navidrome.core.designsystem.components.resolveDockAdaptiveForegroundTokens
 import com.amplayer.navidrome.core.designsystem.cover.CoverArtTier
 import com.amplayer.navidrome.core.designsystem.cover.SubsonicCoverRequest
 import com.amplayer.navidrome.core.designsystem.cover.toCoilImageRequest
 import com.amplayer.navidrome.core.designsystem.motion.AmJellyPhysics
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.designsystem.theme.ArtworkPalette
+import com.amplayer.navidrome.core.liquidglass.components.resolveLiquidGlassElevationShadow
+import com.amplayer.navidrome.core.liquidglass.components.resolveLiquidGlassOuterContactStrokeColor
 import com.amplayer.navidrome.core.liquidglass.optics.LiquidBackdrop
 import com.amplayer.navidrome.core.liquidglass.optics.LiquidBackdropEffects
 import com.amplayer.navidrome.core.liquidglass.optics.LocalLiquidBackdrop
@@ -240,9 +244,12 @@ fun UnifiedMiniPlayerHost(
     miniPlayerData: MiniPlayerUiData? = null,
     compactMode: Boolean = false,
     backdropDarknessProvider: () -> Float? = { null },
+    longPressMenuCallbacks: MiniPlayerLongPressMenuCallbacks? = null,
     modifier: Modifier = Modifier,
     content: @Composable (expandProgress: () -> Float, isExpanded: Boolean) -> Unit,
 ) {
+    @Suppress("UNUSED_VARIABLE")
+    val keepLongPressMenuContract = longPressMenuCallbacks
     val context = LocalContext.current
     val density = LocalDensity.current
     val view = LocalView.current
@@ -531,6 +538,67 @@ fun UnifiedMiniPlayerHost(
             }
         }
 
+        // Layer 1.5: Soft outer elevation shadow matching MiniPlayerBar at p = 0f and smoothly
+        // dissolving as the morph vessel expands, rendered with hardware analytical round-rects
+        // (zero per-frame VkImage reallocation or offscreen shader pass).
+        Spacer(
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    val f = currentFrame()
+                    val rect = f.containerRect
+                    val jelly = f.containerJelly
+                    val applyJellyTranslationY = sheetState.morphDirection != MiniPlayerMorphDirection.COLLAPSING
+                    transformOrigin = TransformOrigin(
+                        pivotFractionX = (rect.center.x / size.width.coerceAtLeast(1f)).coerceIn(0f, 1f),
+                        pivotFractionY = (rect.center.y / size.height.coerceAtLeast(1f)).coerceIn(0f, 1f),
+                    )
+                    translationX = jelly.translationXDp.dp.toPx()
+                    translationY = if (applyJellyTranslationY) jelly.translationYDp.dp.toPx() else 0f
+                    scaleX = jelly.scaleX
+                    scaleY = jelly.scaleY
+                }
+                .drawBehind {
+                    val f = currentFrame()
+                    val p = sheetState.progress
+                    val optical = MiniPlayerMorphEngine.computeVesselOpticalState(
+                        progress = p,
+                        clipContainer = f.clipContainer,
+                        activeOwner = isVesselVisibleOwner(p),
+                    )
+                    val shadowFade = optical.vesselLayerAlpha * f.morphSurfaceAlpha *
+                        (1f - AmJellyPhysics.smoothstep((p / 0.28f).coerceIn(0f, 1f)))
+                    if (shadowFade <= 0.004f) return@drawBehind
+                    val rect = f.containerRect
+                    if (rect.width <= 2f || rect.height <= 2f) return@drawBehind
+                    val shadowSpec = resolveLiquidGlassElevationShadow(
+                        isDarkSurface = colors.isDark,
+                        backdropDarkness = backdropDarknessProvider(),
+                    )
+                    val baseAlpha = (shadowSpec.color.alpha * shadowSpec.alpha * shadowFade).coerceIn(0f, 0.36f)
+                    if (baseAlpha <= 0.002f) return@drawBehind
+                    val maxR = (minOf(rect.width, rect.height) * 0.5f).coerceAtLeast(0f)
+                    val cr = f.containerCornerRadiusPx.coerceIn(0f, maxR)
+                    val offsetY = 2.dp.toPx()
+                    val radiusPx = shadowSpec.radius.toPx()
+                    // 3-band concentric analytical falloff approximates the 12dp diffuse shadow
+                    val bands = floatArrayOf(0.22f, 0.52f, 0.88f)
+                    val weights = floatArrayOf(0.38f, 0.24f, 0.11f)
+                    for (i in bands.indices) {
+                        val spread = radiusPx * bands[i]
+                        val bandAlpha = (baseAlpha * weights[i]).coerceIn(0f, 1f)
+                        if (bandAlpha > 0.001f) {
+                            drawRoundRect(
+                                color = Color.Black.copy(alpha = bandAlpha),
+                                topLeft = Offset(rect.left - spread * 0.5f, rect.top - spread * 0.35f + offsetY),
+                                size = Size(rect.width + spread, rect.height + spread * 0.85f),
+                                cornerRadius = CornerRadius(cr + spread * 0.5f, cr + spread * 0.5f),
+                            )
+                        }
+                    }
+                },
+        )
+
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -633,9 +701,18 @@ fun UnifiedMiniPlayerHost(
                         val maxR = (minOf(rect.width, rect.height) * 0.5f).coerceAtLeast(0f)
                         val cr = f.containerCornerRadiusPx.coerceIn(0f, maxR)
                         if (backdrop != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            val fillAlpha = (restingTokens.backdropFill.alpha * f.morphSurfaceAlpha).coerceIn(0f, 1f)
+                            val edgeAlpha = (fillAlpha * 0.64f).coerceIn(0f, 1f)
+                            val insetFrac = (3.dp.toPx() / rect.height.coerceAtLeast(1f)).coerceIn(0.04f, 0.24f)
+                            // Match MiniPlayerBar's inset feathered veil 1:1 so p = 0..0.15 never flashes milky white.
                             drawRect(
-                                color = restingTokens.backdropFill.copy(
-                                    alpha = restingTokens.backdropFill.alpha * f.morphSurfaceAlpha,
+                                brush = Brush.verticalGradient(
+                                    0.0f to restingTokens.backdropFill.copy(alpha = edgeAlpha),
+                                    insetFrac to restingTokens.backdropFill.copy(alpha = fillAlpha),
+                                    1f - insetFrac to restingTokens.backdropFill.copy(alpha = fillAlpha),
+                                    1.0f to restingTokens.backdropFill.copy(alpha = edgeAlpha),
+                                    startY = rect.top,
+                                    endY = rect.bottom,
                                 ),
                                 topLeft = rect.topLeft,
                                 size = rect.size,
@@ -656,6 +733,21 @@ fun UnifiedMiniPlayerHost(
                                     size = rect.size,
                                     cornerRadius = CornerRadius(cr, cr),
                                     style = Stroke(width = optics.surfaceHighlightWidth.toPx()),
+                                )
+                            }
+                            val contactStroke = resolveLiquidGlassOuterContactStrokeColor(
+                                isDarkSurface = colors.isDark,
+                                backdropDarkness = backdropDarknessProvider(),
+                            )
+                            val contactAlpha = (contactStroke.alpha * optical.highlightWeight * f.morphSurfaceAlpha)
+                                .coerceIn(0f, 1f)
+                            if (contactAlpha > 0.002f && rect.width > 2f && rect.height > 2f) {
+                                drawRoundRect(
+                                    color = contactStroke.copy(alpha = contactAlpha),
+                                    topLeft = rect.topLeft,
+                                    size = rect.size,
+                                    cornerRadius = CornerRadius(cr, cr),
+                                    style = Stroke(width = 0.5.dp.toPx()),
                                 )
                             }
                         } else {
@@ -796,6 +888,12 @@ fun UnifiedMiniPlayerHost(
                     .coerceIn(40.dp.toPx(), 64.dp.toPx())
                     .toDp()
             }
+            val adaptiveMiniFg = resolveDockAdaptiveForegroundTokens(
+                isDarkTheme = colors.isDark,
+                defaultPrimary = colors.labelPrimary,
+                defaultSecondary = colors.labelSecondary,
+                backdropDarkness = backdropDarknessProvider(),
+            )
             Row(
                 modifier = Modifier
                     .width(miniWidthDp)
@@ -804,7 +902,12 @@ fun UnifiedMiniPlayerHost(
                         val frame = currentFrame()
                         alpha = frame.miniChromeAlpha
                         val extraW = (frame.containerRect.width - size.width).coerceAtLeast(0f)
-                        translationX = frame.containerRect.left + extraW * 0.5f
+                        val baseRowLeft = frame.containerRect.left + extraW * 0.5f
+                        val textStartInRow = miniChromeStartDp.toPx()
+                        val gapPx = artworkGapDp.toPx()
+                        val coverClearanceShift = (frame.artworkRect.right + gapPx - (baseRowLeft + textStartInRow))
+                            .coerceAtLeast(0f)
+                        translationX = baseRowLeft + coverClearanceShift
                         val maxRowTop = (frame.containerRect.bottom - size.height)
                             .coerceAtLeast(frame.containerRect.top)
                         val artworkAlignedTop = (frame.artworkRect.center.y - size.height * 0.5f)
@@ -818,8 +921,47 @@ fun UnifiedMiniPlayerHost(
                     state = resolvedMiniData,
                     compactMode = compactMode,
                     interactive = false,
+                    primaryInk = adaptiveMiniFg.primaryInk,
+                    secondaryInk = adaptiveMiniFg.secondaryInk,
                     marqueeEnabled = false,
                     modifier = Modifier.fillMaxSize(),
+                )
+            }
+
+            // Sub-layer 3.5: Flying Cover Continuous Gaussian Drop Shadow (API 33+ AGSL erf() /
+            // API 29-32 BlurMaskFilter). Bound directly to `frame.artworkRect` so shadow radius,
+            // offset, and alpha bloom smoothly out from 0 on expand and gather back into the cover
+            // on collapse, handing off 1:1 with AmNowPlayingArtwork at p = 0.990f.
+            val flyingShadowPainter = remember { AmGaussianShadowPainter() }
+            if (activeTarget != null) {
+                Spacer(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .drawBehind {
+                            val frame = currentFrame()
+                            if (!frame.isMorphArtworkVisible || frame.isHeroArtworkVisible) {
+                                return@drawBehind
+                            }
+                            val p = sheetState.progress.coerceIn(0f, 1f)
+                            val shadowT = AmJellyPhysics.smoothstep(((p - 0.08f) / 0.88f).coerceIn(0f, 1f))
+                            if (shadowT <= 0.002f) return@drawBehind
+                            val breathFraction = if (isPlaying) 1f else 0f
+                            val targetAlpha = if (breathFraction >= 0.5f) 0.42f else 0.30f
+                            val targetOffsetYDp = if (breathFraction >= 0.5f) 16f else 8f
+                            val targetBlurDp = if (breathFraction >= 0.5f) 28f else 14f
+                            // Suppress drop shadow when flying into compact lyrics/queue thumbnail
+                            val compactScaleGate = if (useCompactArtworkAnchor) 0.25f else 1f
+                            val effAlpha = (targetAlpha * shadowT * compactScaleGate).coerceIn(0f, 1f)
+                            if (effAlpha <= 0.002f) return@drawBehind
+                            flyingShadowPainter.draw(
+                                drawScope = this,
+                                rect = frame.artworkRect,
+                                cornerRadiusPx = frame.artworkCornerDp.dp.toPx(),
+                                blurRadiusPx = (targetBlurDp * shadowT * compactScaleGate).dp.toPx(),
+                                offsetYPx = (targetOffsetYDp * shadowT * compactScaleGate).dp.toPx(),
+                                alpha = effAlpha,
+                            )
+                        },
                 )
             }
 

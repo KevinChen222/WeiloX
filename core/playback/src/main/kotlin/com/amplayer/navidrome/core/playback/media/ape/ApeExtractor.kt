@@ -12,344 +12,279 @@ import androidx.media3.extractor.PositionHolder
 import androidx.media3.extractor.SeekMap
 import androidx.media3.extractor.SeekPoint
 import androidx.media3.extractor.TrackOutput
+import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
-/**
- * Progressive Monkey's Audio (`.ape`) Media3 [Extractor] parsing `MAC ` headers & seektable
- * and emitting FFmpeg-compatible APE packets (for both local and remote Subsonic streams).
- */
+/** Progressive Monkey's Audio extractor emitting FFmpeg-compatible packets. */
 @UnstableApi
 internal class ApeExtractor : Extractor {
-
-    private data class ApeFrameEntry(
-        val pos: Long,
-        val size: Int,
-        val nBlocks: Int,
-        val skip: Int,
-        val ptsSamples: Long,
-    )
+    private data class Frame(val position: Long, val size: Int?, val skip: Int)
 
     private lateinit var output: ExtractorOutput
     private lateinit var track: TrackOutput
-
-    private var frames: List<ApeFrameEntry> = emptyList()
-    private var currentFrameIndex = 0
-    private var sampleRateHz = 44_100
-    private var totalSamples = 0L
-    private var pendingSeekPos = -1L
-
+    private var frames = emptyList<Frame>()
+    private var frameIndex = 0
+    private var sampleRate = 0
+    private var blocksPerFrame = 0
+    private var finalFrameBlocks = 0
+    private var wavTailBytes = 0L
     private val packet = ParsableByteArray()
 
     override fun sniff(input: ExtractorInput): Boolean = sniffApe(input)
 
     override fun init(output: ExtractorOutput) {
         this.output = output
-        this.track = output.track(0, C.TRACK_TYPE_AUDIO)
+        track = output.track(0, C.TRACK_TYPE_AUDIO)
     }
 
     override fun read(input: ExtractorInput, seekPosition: PositionHolder): Int {
-        if (frames.isEmpty()) {
-            parseHeaderAndSeekTable(input)
-            if (frames.isEmpty()) return Extractor.RESULT_END_OF_INPUT
-        }
-
-        if (pendingSeekPos >= 0L) {
-            val target = pendingSeekPos
-            pendingSeekPos = -1L
-            if (input.position != target) {
-                seekPosition.position = target
-                return Extractor.RESULT_SEEK
-            }
-        }
-
-        if (currentFrameIndex >= frames.size) {
-            return Extractor.RESULT_END_OF_INPUT
-        }
-
-        val entry = frames[currentFrameIndex]
-        if (input.position != entry.pos) {
-            seekPosition.position = entry.pos
+        if (frames.isEmpty()) parseHeaderAndSeekTable(input)
+        val frame = frames.getOrNull(frameIndex) ?: return Extractor.RESULT_END_OF_INPUT
+        if (input.position != frame.position) {
+            seekPosition.position = frame.position
             return Extractor.RESULT_SEEK
         }
 
-        val rawSize = entry.size
-        if (rawSize <= 0 || rawSize > MAX_APE_FRAME_BYTES) {
-            throw ParserException.createForMalformedContainer("Invalid APE frame size: $rawSize", null)
+        val tail = if (frame.size == null) readLegacyTail(input) else null
+        val size = frame.size ?: checkNotNull(tail).size
+        // FFmpeg byte-swaps 32-bit words. Padding is in memory, outside the coded audio range.
+        val packetSize = 8 + ((size + 3) and 3.inv())
+        packet.reset(packetSize)
+        val bytes = packet.data
+        bytes.fill(0, 8 + size, packetSize)
+        val blocks = if (frameIndex == frames.lastIndex) finalFrameBlocks else blocksPerFrame
+        ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).putInt(blocks).putInt(frame.skip)
+        if (tail == null) {
+            val nextPosition = frames.getOrNull(frameIndex + 1)?.position
+            val consumed = nextPosition?.let { minOf(size.toLong(), it - frame.position).toInt() } ?: size
+            input.readFully(bytes, 8, consumed)
+            if (consumed < size) {
+                // The decoder needs the shared word in both packets. Leave it for the next frame.
+                input.peekFully(bytes, 8 + consumed, size - consumed)
+                input.resetPeekPosition()
+            }
+        } else {
+            tail.copyInto(bytes, 8)
         }
-        val pktSize = 8 + rawSize
-        val bytes = ByteArray(pktSize)
-        val bb = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
-        bb.putInt(0, entry.nBlocks)
-        bb.putInt(4, entry.skip)
-        input.readFully(bytes, 8, rawSize)
-
-        packet.reset(bytes, pktSize)
-        track.sampleData(packet, pktSize)
-        val ptsUs = (entry.ptsSamples * C.MICROS_PER_SECOND) / sampleRateHz.coerceAtLeast(1)
-        track.sampleMetadata(ptsUs, C.BUFFER_FLAG_KEY_FRAME, pktSize, 0, null)
-        currentFrameIndex++
+        track.sampleData(packet, packetSize)
+        track.sampleMetadata(timeUs(frameIndex), C.BUFFER_FLAG_KEY_FRAME, packetSize, 0, null)
+        frameIndex++
         return Extractor.RESULT_CONTINUE
     }
 
     override fun seek(position: Long, timeUs: Long) {
-        if (frames.isEmpty()) return
-        val targetSample = (timeUs.coerceAtLeast(0L) * sampleRateHz) / C.MICROS_PER_SECOND
-        var low = 0
-        var high = frames.lastIndex
-        var best = 0
-        while (low <= high) {
-            val mid = (low + high) ushr 1
-            if (frames[mid].ptsSamples <= targetSample) {
-                best = mid
-                low = mid + 1
-            } else {
-                high = mid - 1
-            }
-        }
-        currentFrameIndex = best
-        pendingSeekPos = frames[best].pos
+        if (frames.isNotEmpty()) frameIndex = frameAt(timeUs)
     }
 
     override fun release() = Unit
 
-    private fun parseHeaderAndSeekTable(input: ExtractorInput) {
-        val junkLen = skipOptionalId3v2(input)
-        val prefix = ByteArray(8)
-        input.readFully(prefix, 0, 8)
-        val pbb = ByteBuffer.wrap(prefix).order(ByteOrder.LITTLE_ENDIAN)
-        if (pbb.getInt(0) != MAC_MAGIC_LE) {
-            throw ParserException.createForMalformedContainer("Invalid APE MAC header", null)
+    private fun timeUs(index: Int): Long = apeFrameTimeUs(index.toLong() * blocksPerFrame, sampleRate)
+
+    private fun frameAt(targetUs: Long): Int {
+        var low = 0
+        var high = frames.lastIndex
+        while (low < high) {
+            val mid = (low + high + 1) ushr 1
+            if (timeUs(mid) <= targetUs) low = mid else high = mid - 1
         }
-        val fileVersion = pbb.getShort(4).toInt() and 0xFFFF
+        return low
+    }
 
-        val descriptorLen: Int
-        val headerLen: Int
-        val seekTableLen: Int
-        val wavHeaderLen: Int
-        val wavTailLen: Long
-        val compressionType: Int
-        val formatFlags: Int
-        val blocksPerFrame: Int
-        val finalFrameBlocks: Int
-        val totalFrames: Int
-        val bps: Int
+    private fun parseHeaderAndSeekTable(input: ExtractorInput) {
+        skipOptionalId3v2(input)
+        val macStart = input.position
+        val prefix = input.readLittleEndian(8)
+        if (prefix.int != 0x2043414d) malformed("Invalid APE MAC header")
+        val version = prefix.u16()
+        val compression: Int
+        val flags: Int
         val channels: Int
+        val bitDepth: Int
+        val frameCount: Int
+        val seekBytes: Long
+        var audioBytes: Long? = null
+        var embeddedHeaderBytes = 0L
 
-        if (fileVersion >= 3980) {
-            val descRest = ByteArray(44)
-            input.readFully(descRest, 0, 44)
-            val dbb = ByteBuffer.wrap(descRest).order(ByteOrder.LITTLE_ENDIAN)
-            descriptorLen = dbb.getInt(0)
-            headerLen = dbb.getInt(4)
-            seekTableLen = dbb.getInt(8)
-            wavHeaderLen = dbb.getInt(12)
-            // skip audioDataLen (16), audioDataLenHigh (20), wavTailLen (24)
-            wavTailLen = dbb.getInt(24).toLong() and 0xFFFF_FFFFL
-            if (descriptorLen > 52) {
-                skipExact(input, (descriptorLen - 52).toLong())
-            }
-
-            if (headerLen < 24) {
-                throw ParserException.createForMalformedContainer("Incomplete APE header", null)
-            }
-            val hdrBytes = ByteArray(headerLen)
-            input.readFully(hdrBytes, 0, headerLen)
-            val hbb = ByteBuffer.wrap(hdrBytes).order(ByteOrder.LITTLE_ENDIAN)
-            compressionType = hbb.getShort(0).toInt() and 0xFFFF
-            formatFlags = hbb.getShort(2).toInt() and 0xFFFF
-            blocksPerFrame = hbb.getInt(4)
-            finalFrameBlocks = hbb.getInt(8)
-            totalFrames = hbb.getInt(12)
-            bps = hbb.getShort(16).toInt() and 0xFFFF
-            channels = hbb.getShort(18).toInt() and 0xFFFF
-            sampleRateHz = hbb.getInt(20)
+        if (version >= 3980) {
+            val descriptor = input.readLittleEndian(44)
+            val descriptorBytes = descriptor.u32()
+            val headerBytes = descriptor.u32()
+            seekBytes = descriptor.u32()
+            embeddedHeaderBytes = descriptor.u32()
+            val declaredAudioBytes = descriptor.long
+            wavTailBytes = descriptor.u32()
+            if (descriptorBytes < 52 || headerBytes < 24 || declaredAudioBytes < 0) malformed("Invalid APE descriptor")
+            audioBytes = declaredAudioBytes.takeIf { it > 0 }
+            skipExact(input, descriptorBytes - 52)
+            val header = input.readLittleEndian(24)
+            compression = header.u16()
+            flags = header.u16()
+            blocksPerFrame = header.int
+            finalFrameBlocks = header.int
+            frameCount = header.int
+            bitDepth = header.u16()
+            channels = header.u16()
+            sampleRate = header.int
+            skipExact(input, headerBytes - 24)
         } else {
-            descriptorLen = 0
-            val oldRest = ByteArray(24)
-            input.readFully(oldRest, 0, 24)
-            val obb = ByteBuffer.wrap(oldRest).order(ByteOrder.LITTLE_ENDIAN)
-            compressionType = pbb.getShort(6).toInt() and 0xFFFF
-            formatFlags = obb.getShort(0).toInt() and 0xFFFF
-            channels = obb.getShort(2).toInt() and 0xFFFF
-            sampleRateHz = obb.getInt(4)
-            wavHeaderLen = obb.getInt(8)
-            wavTailLen = obb.getInt(12).toLong() and 0xFFFF_FFFFL
-            totalFrames = obb.getInt(16)
-            finalFrameBlocks = obb.getInt(20)
-            var extraHdrLen = 32
-            if ((formatFlags and 0x04) != 0) {
-                skipExact(input, 4L)
-                extraHdrLen += 4
-            }
-            seekTableLen = if ((formatFlags and 0x10) != 0) {
-                val lenBuf = ByteArray(4)
-                input.readFully(lenBuf, 0, 4)
-                extraHdrLen += 4
-                ByteBuffer.wrap(lenBuf).order(ByteOrder.LITTLE_ENDIAN).getInt(0) * 4
-            } else {
-                totalFrames * 4
-            }
-            headerLen = extraHdrLen
-            bps = when {
-                (formatFlags and 0x01) != 0 -> 8
-                (formatFlags and 0x08) != 0 -> 24
+            val header = input.readLittleEndian(24)
+            compression = prefix.u16()
+            flags = header.u16()
+            channels = header.u16()
+            sampleRate = header.int
+            val wavHeaderBytes = header.u32()
+            wavTailBytes = header.u32()
+            frameCount = header.int
+            finalFrameBlocks = header.int
+            if (flags and 4 != 0) skipExact(input, 4)
+            seekBytes = if (flags and 0x10 != 0) input.readLittleEndian(4).u32() * 4 else frameCount * 4L
+            bitDepth = when {
+                flags and 1 != 0 -> 8
+                flags and 8 != 0 -> 24
                 else -> 16
             }
             blocksPerFrame = when {
-                fileVersion >= 3950 -> 73728 * 4
-                fileVersion >= 3900 || (fileVersion >= 3800 && compressionType >= 4000) -> 73728
+                version >= 3950 -> 73728 * 4
+                version >= 3900 || (version >= 3800 && compression >= 4000) -> 73728
                 else -> 9216
             }
-            if ((formatFlags and 0x20) == 0 && wavHeaderLen > 0) {
-                skipExact(input, wavHeaderLen.toLong())
+            if (flags and 0x20 == 0) skipExact(input, wavHeaderBytes)
+        }
+
+        if (frameCount !in 1..2_000_000 || seekBytes / 4 < frameCount || sampleRate <= 0 || channels !in 1..2 ||
+            blocksPerFrame !in 1..73728 * 4 || finalFrameBlocks !in 1..blocksPerFrame
+        ) malformed("Invalid APE stream parameters")
+
+        val seeks = input.readLittleEndian(frameCount * 4)
+        skipExact(input, seekBytes - frameCount * 4L)
+        val bitOffsets = if (version < 3810) ByteArray(frameCount).also { input.readFully(it, 0, it.size) } else null
+        val firstPosition = input.position + embeddedHeaderBytes
+        val audioEnd = audioBytes?.let {
+            if (it > Long.MAX_VALUE - firstPosition) malformed("Invalid APE audio length")
+            (firstPosition + it).also { end ->
+                if (input.length >= 0 && end > input.length) malformed("Truncated APE audio data")
             }
         }
 
-        if (totalFrames <= 0 || totalFrames > 2_000_000 || channels !in 1..2 || sampleRateHz <= 0 ||
-            seekTableLen / 4 < totalFrames
-        ) {
-            throw ParserException.createForMalformedContainer("Invalid APE stream parameters", null)
+        val positions = LongArray(frameCount)
+        positions[0] = firstPosition
+        seeks.int // The first frame's position is derived from the header sizes.
+        for (i in 1 until frameCount) {
+            // Seek offsets are unsigned and wrap at 4 GiB. Each frame is smaller than that span.
+            val delta = (seeks.u32() - (positions[i - 1] - macStart)) and UINT32_MASK
+            if (delta !in 1..MAX_FRAME_BYTES.toLong()) malformed("Invalid APE seek entry")
+            positions[i] = positions[i - 1] + delta
         }
-
-        val seekTableBytes = ByteArray(seekTableLen)
-        input.readFully(seekTableBytes, 0, seekTableLen)
-        val sbb = ByteBuffer.wrap(seekTableBytes).order(ByteOrder.LITTLE_ENDIAN)
-
-        val firstFramePos = junkLen + descriptorLen.toLong() + headerLen.toLong() +
-            seekTableLen.toLong() + wavHeaderLen.toLong() + if (fileVersion < 3810) totalFrames.toLong() else 0L
-
-        val positions = LongArray(totalFrames)
-        val sizes = IntArray(totalFrames)
-        val skips = IntArray(totalFrames)
-        val nBlocksList = IntArray(totalFrames)
-
-        positions[0] = firstFramePos
-        nBlocksList[0] = if (totalFrames == 1) finalFrameBlocks else blocksPerFrame
-        skips[0] = 0
-        for (i in 1 until totalFrames) {
-            val entry = sbb.getInt(i * 4).toLong() and 0xFFFF_FFFFL
-            positions[i] = entry + junkLen
-            nBlocksList[i] = if (i == totalFrames - 1) finalFrameBlocks else blocksPerFrame
-            sizes[i - 1] = (positions[i] - positions[i - 1]).toInt()
-            skips[i] = ((positions[i] - positions[0]) and 3L).toInt()
-        }
-
-        val fileLen = input.length
-        var finalSize = if (fileLen > 0L) {
-            val raw = fileLen - positions[totalFrames - 1] - wavTailLen
-            raw - (raw and 3L)
-        } else {
-            -1L
-        }
-        if (finalSize <= 0L) {
-            finalSize = finalFrameBlocks.toLong() * 8L
-        }
-        sizes[totalFrames - 1] = finalSize.toInt()
-
-        for (i in 0 until totalFrames) {
-            if (skips[i] != 0) {
-                positions[i] -= skips[i].toLong()
-                sizes[i] += skips[i]
+        if (audioEnd != null && positions.last() >= audioEnd) malformed("APE seek entry past audio end")
+        if (input.length >= 0 && positions.last() >= input.length) malformed("APE seek entry past end of input")
+        frames = List(frameCount) { i ->
+            val skipBytes = ((positions[i] - firstPosition) and 3).toInt()
+            val pos = positions[i] - skipBytes
+            val bitOffset = bitOffsets?.get(i)?.toInt() ?: 0
+            if (bitOffset !in 0..7) malformed("Invalid APE bit offset")
+            val size = if (i == positions.lastIndex) {
+                audioEnd?.let { checkedFrameSize(it - pos) }
+            } else {
+                val alignedEnd = firstPosition + ((positions[i + 1] - firstPosition + 3) and 3L.inv())
+                val bitOverlap = if (bitOffsets != null && bitOffsets[i + 1] != 0.toByte()) 4 else 0
+                val end = alignedEnd + bitOverlap
+                checkedFrameSize(minOf(end, audioEnd ?: input.length.takeIf { it >= 0 } ?: end) - pos)
             }
-            sizes[i] = (sizes[i] + 3) and 3.inv()
+            Frame(pos, size, if (bitOffsets == null) skipBytes else skipBytes * 8 + bitOffset)
         }
-
-        if (fileVersion < 3810) {
-            val bitTable = ByteArray(totalFrames)
-            input.readFully(bitTable, 0, totalFrames)
-            for (i in 0 until totalFrames) {
-                val bits = bitTable[i].toInt() and 0xFF
-                if (i > 0 && bits != 0) sizes[i - 1] += 4
-                skips[i] = (skips[i] shl 3) + bits
-            }
-        }
-
-        val built = ArrayList<ApeFrameEntry>(totalFrames)
-        var pts = 0L
-        for (i in 0 until totalFrames) {
-            built += ApeFrameEntry(
-                pos = positions[i],
-                size = sizes[i],
-                nBlocks = nBlocksList[i],
-                skip = skips[i],
-                ptsSamples = pts,
-            )
-            pts += nBlocksList[i].toLong()
-        }
-        frames = built
-        totalSamples = pts
-
-        val extraData = ByteArray(8)
-        ByteBuffer.wrap(extraData).order(ByteOrder.LITTLE_ENDIAN).apply {
-            putShort(0, fileVersion.toShort())
-            putShort(2, compressionType.toShort())
-            putShort(4, formatFlags.toShort())
-            putShort(6, bps.toShort())
-        }
+        // Keep the normal forward path streaming, even on sources without range support.
+        skipExact(input, embeddedHeaderBytes)
+        val config = ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN)
+            .putShort(version.toShort()).putShort(compression.toShort()).putShort(flags.toShort()).putShort(bitDepth.toShort())
         track.format(
-            Format.Builder()
-                .setSampleMimeType(LOCAL_APE_MIME)
-                .setSampleRate(sampleRateHz)
-                .setChannelCount(channels)
-                .setInitializationData(listOf(extraData))
-                .build(),
+            Format.Builder().setSampleMimeType(LOCAL_APE_MIME).setSampleRate(sampleRate)
+                .setChannelCount(channels).setInitializationData(listOf(config.array())).build(),
         )
         output.seekMap(ApeSeekMap())
         output.endTracks()
     }
 
-    private fun skipOptionalId3v2(input: ExtractorInput): Long {
-        val header = ByteArray(10)
-        var skipped = 0L
+    /** Legacy files have no coded byte length. Read at most one bounded tail and remove its tags. */
+    private fun readLegacyTail(input: ExtractorInput): ByteArray {
+        val tail = ByteArrayOutputStream()
+        val buffer = ByteArray(8192)
         while (true) {
-            input.peekFully(header, 0, 4)
-            if (header[0] == 'I'.code.toByte() && header[1] == 'D'.code.toByte() && header[2] == '3'.code.toByte()) {
-                input.peekFully(header, 4, 6)
-                val size = ((header[6].toInt() and 0x7F) shl 21) or
-                    ((header[7].toInt() and 0x7F) shl 14) or
-                    ((header[8].toInt() and 0x7F) shl 7) or
-                    (header[9].toInt() and 0x7F)
-                val footer = if ((header[5].toInt() and 0x10) != 0) 10 else 0
-                val totalTag = 10L + size + footer
-                input.resetPeekPosition()
-                skipExact(input, totalTag)
-                skipped += totalTag
-            } else {
-                input.resetPeekPosition()
-                break
+            val count = input.read(buffer, 0, buffer.size)
+            if (count == C.RESULT_END_OF_INPUT) break
+            if (tail.size() + count > MAX_FRAME_BYTES) malformed("APE tail exceeds frame limit")
+            tail.write(buffer, 0, count)
+        }
+        val bytes = tail.toByteArray()
+        var end = bytes.size
+        if (end >= 128 && String(bytes, end - 128, 3, Charsets.US_ASCII) == "TAG") end -= 128
+        if (end >= 32 && String(bytes, end - 32, 8, Charsets.US_ASCII) == "APETAGEX") {
+            val footer = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+            val tagSize = footer.getInt(end - 20)
+            val flags = footer.getInt(end - 12)
+            if (tagSize in 32..end) {
+                end -= tagSize
+                if (flags < 0 && end >= 32 && String(bytes, end - 32, 8, Charsets.US_ASCII) == "APETAGEX") end -= 32
             }
         }
-        return skipped
+        return bytes.copyOf(checkedFrameSize(end - wavTailBytes))
+    }
+
+    private fun checkedFrameSize(size: Long): Int {
+        if (size !in 1..MAX_FRAME_BYTES.toLong()) malformed("Invalid APE frame size: $size")
+        return size.toInt()
+    }
+
+    private fun skipOptionalId3v2(input: ExtractorInput) {
+        val header = ByteArray(10)
+        while (true) {
+            input.peekFully(header, 0, 4)
+            if (String(header, 0, 3, Charsets.US_ASCII) != "ID3") {
+                input.resetPeekPosition()
+                return
+            }
+            input.peekFully(header, 4, 6)
+            var size = 0
+            for (i in 6..9) size = (size shl 7) or (header[i].toInt() and 0x7f)
+            val footer = if (header[3] == 4.toByte() && header[5].toInt() and 0x10 != 0) 10 else 0
+            input.resetPeekPosition()
+            skipExact(input, 10L + size + footer)
+        }
     }
 
     private fun skipExact(input: ExtractorInput, count: Long) {
+        if (input.length >= 0 && count > input.length - input.position) malformed("Truncated APE header")
         var remaining = count
-        while (remaining > 0L) {
+        while (remaining > 0) {
             val step = minOf(remaining, Int.MAX_VALUE.toLong()).toInt()
             input.skipFully(step)
             remaining -= step
         }
     }
 
+    private fun ExtractorInput.readLittleEndian(size: Int): ByteBuffer =
+        ByteBuffer.wrap(ByteArray(size).also { readFully(it, 0, size) }).order(ByteOrder.LITTLE_ENDIAN)
+
+    private fun ByteBuffer.u16(): Int = short.toInt() and 0xffff
+    private fun ByteBuffer.u32(): Long = int.toLong() and UINT32_MASK
+
     private inner class ApeSeekMap : SeekMap {
-        override fun isSeekable(): Boolean = frames.isNotEmpty()
-        override fun getDurationUs(): Long =
-            if (totalSamples > 0L) (totalSamples * C.MICROS_PER_SECOND) / sampleRateHz.coerceAtLeast(1)
-            else C.TIME_UNSET
+        override fun isSeekable(): Boolean = true
+        override fun getDurationUs(): Long = apeFrameTimeUs(
+            frames.lastIndex.toLong() * blocksPerFrame + finalFrameBlocks,
+            sampleRate,
+        )
 
         override fun getSeekPoints(timeUs: Long): SeekMap.SeekPoints {
-            if (frames.isEmpty()) return SeekMap.SeekPoints(SeekPoint.START)
-            val targetSample = (timeUs.coerceAtLeast(0L) * sampleRateHz) / C.MICROS_PER_SECOND
-            val idx = frames.indexOfLast { it.ptsSamples <= targetSample }.coerceAtLeast(0)
-            val entry = frames[idx]
-            val ptsUs = (entry.ptsSamples * C.MICROS_PER_SECOND) / sampleRateHz.coerceAtLeast(1)
-            return SeekMap.SeekPoints(SeekPoint(ptsUs, entry.pos))
+            val index = frameAt(timeUs)
+            return SeekMap.SeekPoints(SeekPoint(this@ApeExtractor.timeUs(index), frames[index].position))
         }
     }
 
+    private fun malformed(message: String): Nothing = throw ParserException.createForMalformedContainer(message, null)
+
     companion object {
-        private const val MAC_MAGIC_LE = 0x2043414D // "MAC " LE
-        private const val MAX_APE_FRAME_BYTES = 16 * 1024 * 1024
+        private const val UINT32_MASK = 0xffff_ffffL
+        private const val MAX_FRAME_BYTES = 16 * 1024 * 1024
     }
 }

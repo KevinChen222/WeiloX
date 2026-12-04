@@ -206,24 +206,24 @@ class PlayerExperienceLogicTest {
 
     @Test
     fun `MeiloX sheet springs use graceful high-fps physics and scale with slowMotionFactor`() {
-        assertEquals(0.96f, AmMotion.MeiloXSheetExpandSpring.dampingRatio, 1e-4f)
-        assertEquals(105f, AmMotion.MeiloXSheetExpandSpring.stiffness, 1e-4f)
+        assertEquals(0.88f, AmMotion.MeiloXSheetExpandSpring.dampingRatio, 1e-4f)
+        assertEquals(92f, AmMotion.MeiloXSheetExpandSpring.stiffness, 1e-4f)
         assertEquals(0.0005f, AmMotion.MeiloXSheetExpandSpring.visibilityThreshold ?: -1f, 1e-6f)
 
-        assertEquals(0.94f, AmMotion.MeiloXSheetCollapseSpring.dampingRatio, 1e-4f)
-        assertEquals(105f, AmMotion.MeiloXSheetCollapseSpring.stiffness, 1e-4f)
+        assertEquals(0.88f, AmMotion.MeiloXSheetCollapseSpring.dampingRatio, 1e-4f)
+        assertEquals(92f, AmMotion.MeiloXSheetCollapseSpring.stiffness, 1e-4f)
         assertEquals(0.0005f, AmMotion.MeiloXSheetCollapseSpring.visibilityThreshold ?: -1f, 1e-6f)
 
         val defaultCfg = AmMotionConfig.Default
-        assertEquals(105f, defaultCfg.meiloXSheetExpandSpring().stiffness, 1e-3f)
-        assertEquals(0.96f, defaultCfg.meiloXSheetExpandSpring().dampingRatio, 1e-4f)
-        assertEquals(105f, defaultCfg.meiloXSheetCollapseSpring().stiffness, 1e-3f)
-        assertEquals(0.94f, defaultCfg.meiloXSheetCollapseSpring().dampingRatio, 1e-4f)
+        assertEquals(92f, defaultCfg.meiloXSheetExpandSpring().stiffness, 1e-3f)
+        assertEquals(0.88f, defaultCfg.meiloXSheetExpandSpring().dampingRatio, 1e-4f)
+        assertEquals(92f, defaultCfg.meiloXSheetCollapseSpring().stiffness, 1e-3f)
+        assertEquals(0.88f, defaultCfg.meiloXSheetCollapseSpring().dampingRatio, 1e-4f)
 
         // 0.5x slow-mo scales stiffness by 0.25 while preserving damping
         val halfSpeed = defaultCfg.copy(slowMotionFactor = 0.5f)
-        assertEquals(26.25f, halfSpeed.meiloXSheetExpandSpring().stiffness, 1e-3f)
-        assertEquals(0.96f, halfSpeed.meiloXSheetExpandSpring().dampingRatio, 1e-4f)
+        assertEquals(23.0f, halfSpeed.meiloXSheetExpandSpring().stiffness, 1e-3f)
+        assertEquals(0.88f, halfSpeed.meiloXSheetExpandSpring().dampingRatio, 1e-4f)
 
         // Custom Motion Lab overrides are honored
         val customLab = defaultCfg.copy(sheetExpandStiffness = 180f, sheetExpandDamping = 0.75f)

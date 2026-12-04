@@ -39,6 +39,7 @@ enum class AudioRouteTarget {
     LOCAL_OFFLINE_FILE,
     STREAM_CACHE_ONLY_OFFLINE,
     STREAM_CACHE_WITH_NETWORK,
+    OFFLINE_OFFSET_UNAVAILABLE,
     DIRECT_NETWORK,
 }
 
@@ -124,7 +125,8 @@ class UnifiedAudioDataSourceFactory(
             )
         }
         val request = PlaybackStreamUri.decode(rawUri)
-        val localFile = request?.let { offlineFileLookup(it.serverId, it.songId) }
+        val localFile = request?.takeUnless { it.isOffsetStream }
+            ?.let { offlineFileLookup(it.serverId, it.songId) }
             ?.takeIf { it.exists() && it.isFile && it.length() > 0L }
         val target = resolveRouteTarget(
             hasLocalOfflineFile = localFile != null,
@@ -153,9 +155,11 @@ class UnifiedAudioDataSourceFactory(
             isOffsetStream: Boolean,
             isStreamCacheEnabled: Boolean,
         ): AudioRouteTarget = when {
+            // Offset streams have a different byte and time origin from complete files.
+            isOffsetStream -> if (isOfflineMode) AudioRouteTarget.OFFLINE_OFFSET_UNAVAILABLE else AudioRouteTarget.DIRECT_NETWORK
             hasLocalOfflineFile -> AudioRouteTarget.LOCAL_OFFLINE_FILE
             isOfflineMode -> AudioRouteTarget.STREAM_CACHE_ONLY_OFFLINE
-            isOffsetStream || !isStreamCacheEnabled -> AudioRouteTarget.DIRECT_NETWORK
+            !isStreamCacheEnabled -> AudioRouteTarget.DIRECT_NETWORK
             else -> AudioRouteTarget.STREAM_CACHE_WITH_NETWORK
         }
     }
@@ -186,7 +190,7 @@ private class UnifiedRoutingDataSource(
         val (delegate, effectiveSpec) = when (plan.target) {
             AudioRouteTarget.LOCAL_CONTENT_URI -> {
                 val factory = contentDataSourceFactory
-                    ?: throw IOException("ContentDataSource factory is not configured for ${dataSpec.uri}")
+                    ?: throw IOException("ContentDataSource factory is not configured")
                 val contentSpec = dataSpec.buildUpon()
                     .setKey(null)
                     .build()
@@ -209,6 +213,8 @@ private class UnifiedRoutingDataSource(
             AudioRouteTarget.STREAM_CACHE_WITH_NETWORK -> {
                 onlineCacheFactory.createDataSource() to dataSpec
             }
+
+            AudioRouteTarget.OFFLINE_OFFSET_UNAVAILABLE -> throw OfflineModeUnavailableException(songId = plan.songId)
 
             AudioRouteTarget.DIRECT_NETWORK -> {
                 directNetworkFactory.createDataSource() to dataSpec

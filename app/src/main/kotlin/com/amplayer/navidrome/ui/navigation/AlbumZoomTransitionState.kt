@@ -11,6 +11,7 @@ import androidx.compose.runtime.Stable
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -26,7 +27,10 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.util.lerp
+import com.amplayer.navidrome.core.jelly.JellyPhysics
 import com.amplayer.navidrome.core.jelly.JellyTimeScale
+import com.amplayer.navidrome.core.jelly.JellyZoomFrame
 import com.amplayer.navidrome.core.jelly.JellyZoomPhase
 import com.amplayer.navidrome.core.jelly.JellyZoomTransitionMath
 import com.amplayer.navidrome.core.jelly.LocalJellyTimeScale
@@ -72,12 +76,15 @@ data class AlbumZoomAnchor(
 
 /**
  * Zero-recomposition ref holder for a single album card's root-space artwork bounds.
+ * Stores [LayoutCoordinates] lazily during scroll and resolves root-space geometry on demand
+ * when tapped, avoiding per-frame coordinate tree walks.
  */
 @Stable
 class AlbumTileBoundsRef {
     var boundsInRoot: Rect? = null
     var visibleBoundsInRoot: Rect? = null
     internal var rawVisibleBoundsInRoot: Rect? = null
+    internal var coordinates: LayoutCoordinates? = null
     internal var topOcclusionPxProvider: (() -> Float)? = null
 
     fun toAnchor(
@@ -85,6 +92,28 @@ class AlbumTileBoundsRef {
         cornerRadiusDp: Float = 12f,
         editorialOverlay: AlbumZoomEditorialOverlay? = null,
     ): AlbumZoomAnchor? {
+        val coords = coordinates?.takeIf { it.isAttached }
+        if (coords != null) {
+            val unclipped = coords.unclippedBoundsInRoot()
+            if (!unclipped.isEmpty) {
+                val rawVisible = coords.boundsInRoot().takeIf { !it.isEmpty }
+                val effectiveVisible = applyTopOcclusionToVisibleRect(
+                    unclippedBoundsInRoot = unclipped,
+                    visibleBoundsInRoot = rawVisible,
+                    topOcclusionBottomPx = topOcclusionPxProvider?.invoke() ?: 0f,
+                )
+                boundsInRoot = unclipped
+                rawVisibleBoundsInRoot = rawVisible
+                visibleBoundsInRoot = effectiveVisible
+                return AlbumZoomAnchor(
+                    sourceKey = sourceKey,
+                    boundsInRoot = unclipped,
+                    cornerRadiusDp = cornerRadiusDp,
+                    visibleBoundsInRoot = effectiveVisible,
+                    editorialOverlay = editorialOverlay,
+                )
+            }
+        }
         val full = boundsInRoot?.takeIf { !it.isEmpty } ?: return null
         val baseVisible = rawVisibleBoundsInRoot ?: visibleBoundsInRoot
         val effectiveVisible = applyTopOcclusionToVisibleRect(
@@ -169,6 +198,197 @@ internal fun shouldUseScrolledHeroClose(
     return hero.top < topBoundary - 1f || hero.bottom > bottomBoundary + 1f
 }
 
+/**
+ * C1 smoothstep shadow ramp (`0.18f -> 1.0f`) shared by [AlbumZoomTransitionHost]'s flying cover
+ * and [AlbumDetailScreen]'s settled hero cover so the analytical Gaussian drop shadow blooms
+ * smoothly during open, contracts cleanly during drag/close, and hands off pixel-identically.
+ */
+internal fun computeAlbumHeroShadowStrength(progress: Float): Float {
+    val safe = if (progress.isFinite()) progress else 0f
+    val t = ((safe - 0.18f) / 0.82f).coerceIn(0f, 1f)
+    return t * t * (3f - 2f * t)
+}
+
+/**
+ * Strict mutual-exclusion guard for [AlbumZoomTransitionHost] Layer C vs [AlbumDetailScreen]
+ * Gaussian drop shadow across the overlap handoff window where both `isHeroArtworkVisible` and
+ * `isSharedArtworkVisible` are true: guarantees exactly 1.0x shadow on every frame (never 0x or 2x).
+ */
+internal fun shouldHideAlbumHeroShadow(
+    isSessionActive: Boolean,
+    isHandingOffToNavPush: Boolean,
+    isSharedArtworkVisible: Boolean,
+): Boolean = isSessionActive && !isHandingOffToNavPush && isSharedArtworkVisible
+
+/**
+ * Smooth top-bar (`<` / `↑` / `...`) opacity curve:
+ * - Opening: fades in smoothly across `p ∈ [0.55, 0.92]`.
+ * - Dragging / Canceling / Closing: fades out smoothly across `p ∈ [0.96, 0.72]` (zero 1-frame pop).
+ */
+internal fun computeAlbumTopChromeAlpha(
+    phase: JellyZoomPhase,
+    progress: Float,
+    settledHandoffLatched: Boolean,
+    isHandingOffToNavPush: Boolean,
+): Float {
+    if (isHandingOffToNavPush || (phase == JellyZoomPhase.SETTLED && settledHandoffLatched)) return 1f
+    val p = if (progress.isFinite()) progress.coerceIn(0f, 1f) else 0f
+    return when (phase) {
+        JellyZoomPhase.OPENING -> JellyPhysics.smoothstep(((p - 0.55f) / 0.37f).coerceIn(0f, 1f))
+        JellyZoomPhase.DRAGGING,
+        JellyZoomPhase.CANCELING,
+        JellyZoomPhase.CLOSING -> JellyPhysics.smoothstep(((p - 0.72f) / 0.24f).coerceIn(0f, 1f))
+        JellyZoomPhase.SETTLED -> 1f
+    }
+}
+
+/**
+ * Smooth detail content (title / action buttons / tracklist) opacity curve:
+ * - Dragging / Canceling / Closing: fades out early across `p ∈ [0.94, 0.58]` so text dissolves
+ *   gracefully before the card backing tucks behind the flying artwork.
+ */
+internal fun computeAlbumDetailContentAlpha(
+    phase: JellyZoomPhase,
+    progress: Float,
+    settledHandoffLatched: Boolean,
+    isHandingOffToNavPush: Boolean,
+    baseDetailAlpha: Float,
+): Float {
+    if (isHandingOffToNavPush || (phase == JellyZoomPhase.SETTLED && settledHandoffLatched)) return 1f
+    val p = if (progress.isFinite()) progress.coerceIn(0f, 1f) else 0f
+    return when (phase) {
+        JellyZoomPhase.DRAGGING,
+        JellyZoomPhase.CANCELING,
+        JellyZoomPhase.CLOSING -> JellyPhysics.smoothstep(((p - 0.58f) / 0.36f).coerceIn(0f, 1f))
+        JellyZoomPhase.OPENING -> baseDetailAlpha
+        JellyZoomPhase.SETTLED -> 1f
+    }
+}
+
+/**
+ * Refines [JellyZoomFrame] in `:app` for seamless portrait-card (`HeroAlbumCard`) drag-dismiss
+ * aspect interpolation, tight backing-shell collapse, smooth top-bar/content fades, and
+ * synchronized editorial/blur overlay crossfades without altering `:core:jelly`.
+ */
+internal fun refineZoomFrameForHost(
+    baseFrame: JellyZoomFrame,
+    phase: JellyZoomPhase,
+    rawProgress: Float,
+    offsetPx: Offset,
+    sourceRect: Rect,
+    heroRect: Rect,
+    fullRect: Rect,
+    closingOriginRect: Rect?,
+    closingOriginCornerPx: Float?,
+    sourceCornerDp: Float,
+    targetHeroCornerDp: Float,
+    densityPxPerDp: Float,
+    settledHandoffLatched: Boolean,
+    isHandingOffToNavPush: Boolean,
+): JellyZoomFrame {
+    val p = if (rawProgress.isFinite()) rawProgress.coerceIn(0f, 1f) else 0f
+    val dp = densityPxPerDp.coerceAtLeast(1f)
+    val refinedTopChrome = computeAlbumTopChromeAlpha(
+        phase = phase,
+        progress = p,
+        settledHandoffLatched = settledHandoffLatched,
+        isHandingOffToNavPush = isHandingOffToNavPush,
+    )
+    val refinedDetailAlpha = computeAlbumDetailContentAlpha(
+        phase = phase,
+        progress = p,
+        settledHandoffLatched = settledHandoffLatched,
+        isHandingOffToNavPush = isHandingOffToNavPush,
+        baseDetailAlpha = baseFrame.detailContentAlpha,
+    )
+    val refinedSourceOverlayAlpha = when {
+        settledHandoffLatched && phase == JellyZoomPhase.SETTLED -> 0f
+        phase == JellyZoomPhase.DRAGGING || phase == JellyZoomPhase.CANCELING -> 0f
+        phase == JellyZoomPhase.CLOSING ->
+            (1f - JellyPhysics.smoothstep((p / 0.24f).coerceIn(0f, 1f))) * baseFrame.sharedArtworkAlpha
+        phase == JellyZoomPhase.OPENING ->
+            (1f - JellyPhysics.smoothstep((p / 0.22f).coerceIn(0f, 1f))) * baseFrame.sharedArtworkAlpha
+        else -> baseFrame.sourceOverlayAlpha
+    }
+
+    if (phase != JellyZoomPhase.CLOSING || closingOriginRect == null || closingOriginRect.isEmpty) {
+        return baseFrame.copy(
+            topChromeAlpha = refinedTopChrome,
+            detailContentAlpha = refinedDetailAlpha,
+            sourceOverlayAlpha = refinedSourceOverlayAlpha,
+        )
+    }
+
+    // Drag-dismiss CLOSING: interpolate artwork directly from the exact release-time hero rect to
+    // the exact sourceRect (including non-1:1 portrait HeroAlbumCard aspect ratio) while tightening
+    // the backing shell cleanly onto the artwork by p = 0.30 so no empty backing box or jump appears.
+    val fullW = fullRect.width.coerceAtLeast(1f)
+    val originW = closingOriginRect.width.coerceAtLeast(1f)
+    val releaseContentScale = (originW / fullW).coerceIn(0.12f, 1f)
+    val releaseHeroW = (heroRect.width * releaseContentScale).coerceAtLeast(1f)
+    val releaseHeroH = (heroRect.height * releaseContentScale).coerceAtLeast(1f)
+    val releaseHeroCX = closingOriginRect.center.x + (heroRect.center.x - fullRect.center.x) * releaseContentScale
+    val releaseHeroTop = closingOriginRect.top + (heroRect.top - fullRect.top) * releaseContentScale
+    val releaseHeroRect = Rect(
+        left = releaseHeroCX - releaseHeroW * 0.5f,
+        top = releaseHeroTop,
+        right = releaseHeroCX + releaseHeroW * 0.5f,
+        bottom = releaseHeroTop + releaseHeroH,
+    )
+
+    val t = JellyPhysics.smoothstep(p)
+    val dx = if (offsetPx.x.isFinite()) offsetPx.x else 0f
+    val dy = if (offsetPx.y.isFinite()) offsetPx.y else 0f
+    val releaseArtLocalOffsetX = releaseHeroRect.center.x - closingOriginRect.center.x
+    val releaseArtLocalOffsetY = releaseHeroRect.center.y - closingOriginRect.center.y
+
+    val artW = lerp(sourceRect.width.coerceAtLeast(1f), releaseHeroRect.width, t).coerceAtLeast(1f)
+    val artH = lerp(sourceRect.height.coerceAtLeast(1f), releaseHeroRect.height, t).coerceAtLeast(1f)
+    val artCX = sourceRect.center.x + dx + releaseArtLocalOffsetX * t
+    val artCY = sourceRect.center.y + dy + releaseArtLocalOffsetY * t
+    val refinedArtworkRect = Rect(
+        left = artCX - artW * 0.5f,
+        top = artCY - artH * 0.5f,
+        right = artCX + artW * 0.5f,
+        bottom = artCY + artH * 0.5f,
+    )
+
+    val marginT = JellyPhysics.smoothstep(((p - 0.30f) / 0.70f).coerceIn(0f, 1f))
+    val marginL = (releaseHeroRect.left - closingOriginRect.left).coerceAtLeast(0f)
+    val marginTop = (releaseHeroRect.top - closingOriginRect.top).coerceAtLeast(0f)
+    val marginR = (closingOriginRect.right - releaseHeroRect.right).coerceAtLeast(0f)
+    val marginB = (closingOriginRect.bottom - releaseHeroRect.bottom).coerceAtLeast(0f)
+    val refinedContainerRect = Rect(
+        left = refinedArtworkRect.left - marginL * marginT,
+        top = refinedArtworkRect.top - marginTop * marginT,
+        right = refinedArtworkRect.right + marginR * marginT,
+        bottom = refinedArtworkRect.bottom + marginB * marginT,
+    )
+    val refinedArtworkCornerDp = lerp(
+        sourceCornerDp.coerceAtLeast(0f),
+        targetHeroCornerDp.coerceAtLeast(0f) * releaseContentScale,
+        t,
+    )
+    val artCornerPx = refinedArtworkCornerDp * dp
+    val startContainerCornerPx = (closingOriginCornerPx ?: baseFrame.containerCornerRadiusPx).coerceAtLeast(artCornerPx)
+    val refinedContainerCornerPx = lerp(artCornerPx, startContainerCornerPx, marginT)
+        .coerceIn(0f, minOf(refinedContainerRect.width, refinedContainerRect.height) * 0.5f)
+    val refinedCardBgAlpha = JellyPhysics.smoothstep(((p - 0.18f) / 0.24f).coerceIn(0f, 1f))
+    val refinedContentScale = (refinedContainerRect.width / fullW).coerceIn(0.12f, 1f)
+
+    return baseFrame.copy(
+        containerRect = refinedContainerRect,
+        containerCornerRadiusPx = refinedContainerCornerPx,
+        contentScale = refinedContentScale,
+        artworkRect = refinedArtworkRect,
+        artworkCornerDp = refinedArtworkCornerDp,
+        detailContentAlpha = refinedDetailAlpha,
+        topChromeAlpha = refinedTopChrome,
+        cardBackgroundAlpha = refinedCardBgAlpha,
+        sourceOverlayAlpha = refinedSourceOverlayAlpha,
+    )
+}
+
 private fun rectMaxDelta(a: Rect, b: Rect): Float = maxOf(
     abs(a.left - b.left),
     abs(a.top - b.top),
@@ -208,9 +428,17 @@ class AlbumZoomController(
 
     private var transitionEpoch by mutableLongStateOf(0L)
     private var activeAnimationEpoch by mutableLongStateOf(0L)
-    private var pendingInitialProgress: Float = 0f
-    private var pendingInitialOffset: Offset = Offset.Zero
+    private var pendingInitialProgress by mutableFloatStateOf(0f)
+    private var pendingInitialOffsetX by mutableFloatStateOf(0f)
+    private var pendingInitialOffsetY by mutableFloatStateOf(0f)
+    private var pendingInitialOffset: Offset
+        get() = Offset(pendingInitialOffsetX, pendingInitialOffsetY)
+        set(value) {
+            pendingInitialOffsetX = value.x
+            pendingInitialOffsetY = value.y
+        }
     private var activeJob: Job? = null
+    private var dragSnapJob: Job? = null
     private var dissolveJob: Job? = null
 
     var activeAlbum: Album? by mutableStateOf(null)
@@ -488,6 +716,8 @@ class AlbumZoomController(
         val myEpoch = transitionEpoch + 1L
         transitionEpoch = myEpoch
         activeJob?.cancel()
+        dragSnapJob?.cancel()
+        dragSnapJob = null
         dissolveJob?.cancel()
         dissolveJob = null
 
@@ -565,20 +795,39 @@ class AlbumZoomController(
 
     private suspend fun animateOpenToSettled(myEpoch: Long) {
         val spec = JellyZoomTransitionMath.OpenProfile.toSpringSpec(timeScale)
-        progressAnim.animateTo(
-            targetValue = 1f,
-            animationSpec = spec,
-        ) {
-            if (
-                myEpoch == transitionEpoch &&
-                value >= JellyZoomTransitionMath.SETTLED_HANDOFF_PROGRESS &&
-                abs(velocity) <= 0.45f
-            ) {
-                settledHandoffLatched = true
+        coroutineScope {
+            if (abs(offsetXAnim.value) > 0.01f) {
+                launch { offsetXAnim.animateTo(0f, animationSpec = spec) }
+            }
+            if (abs(offsetYAnim.value) > 0.01f) {
+                launch { offsetYAnim.animateTo(0f, animationSpec = spec) }
+            }
+            launch {
+                progressAnim.animateTo(
+                    targetValue = 1f,
+                    animationSpec = spec,
+                ) {
+                    if (
+                        myEpoch == transitionEpoch &&
+                        value >= JellyZoomTransitionMath.SETTLED_HANDOFF_PROGRESS &&
+                        abs(velocity) <= 0.45f &&
+                        abs(offsetXAnim.value) <= 1f &&
+                        abs(offsetYAnim.value) <= 1f
+                    ) {
+                        settledHandoffLatched = true
+                    }
+                }
             }
         }
         if (myEpoch == transitionEpoch) {
+            pendingInitialProgress = 1f
+            pendingInitialOffset = Offset.Zero
+            closingOriginRect = null
+            closingOriginCornerPx = null
             progressAnim.snapTo(1f)
+            offsetXAnim.snapTo(0f)
+            offsetYAnim.snapTo(0f)
+            dissolveAlphaAnim.snapTo(1f)
             reversingFromTightClose = false
             settledHandoffLatched = true
             phase = JellyZoomPhase.SETTLED
@@ -599,6 +848,8 @@ class AlbumZoomController(
         val myEpoch = transitionEpoch + 1L
         transitionEpoch = myEpoch
         activeJob?.cancel()
+        dragSnapJob?.cancel()
+        dragSnapJob = null
         dissolveJob?.cancel()
         dissolveJob = null
         closingFromMidOpen = wasOpening && !wasReversingTight && currentP < 0.99f
@@ -639,14 +890,22 @@ class AlbumZoomController(
         }
     }
 
-    fun beginCoverDrag() {
-        if (!isActive || navPushHandoffTargetEntryId != null) return
+    fun canBeginCoverDrag(): Boolean =
+        isActive &&
+            phase != JellyZoomPhase.CLOSING &&
+            navPushHandoffTargetEntryId == null &&
+            (phase != JellyZoomPhase.OPENING || progress >= MIN_OPENING_DRAG_TAKEOVER_PROGRESS)
+
+    fun beginCoverDrag(): Boolean {
+        if (!canBeginCoverDrag()) return false
         val currentP = progress.coerceIn(0f, 1f)
         val currentOff = offsetPx
         val myEpoch = transitionEpoch + 1L
         transitionEpoch = myEpoch
         activeJob?.cancel()
         activeJob = null
+        dragSnapJob?.cancel()
+        dragSnapJob = null
         dissolveJob?.cancel()
         dissolveJob = null
         closingFromScrolledHero = false
@@ -659,18 +918,18 @@ class AlbumZoomController(
         pendingInitialOffset = currentOff
         settledHandoffLatched = false
         phase = JellyZoomPhase.DRAGGING
-        scope.launch(start = CoroutineStart.UNDISPATCHED) {
-            progressAnim.stop()
-            offsetXAnim.stop()
-            offsetYAnim.stop()
+        dragSnapJob = scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            if (myEpoch != transitionEpoch || phase != JellyZoomPhase.DRAGGING) return@launch
             progressAnim.snapTo(currentP)
+            if (myEpoch != transitionEpoch || phase != JellyZoomPhase.DRAGGING) return@launch
             offsetXAnim.snapTo(currentOff.x)
             offsetYAnim.snapTo(currentOff.y)
             dissolveAlphaAnim.snapTo(1f)
-            if (myEpoch == transitionEpoch) {
+            if (myEpoch == transitionEpoch && phase == JellyZoomPhase.DRAGGING) {
                 activeAnimationEpoch = myEpoch
             }
         }
+        return true
     }
 
     fun updateCoverDrag(
@@ -679,6 +938,7 @@ class AlbumZoomController(
         viewportHeightPx: Float,
     ) {
         if (!isActive || phase != JellyZoomPhase.DRAGGING) return
+        val myEpoch = transitionEpoch
         val drag = JellyZoomTransitionMath.computeInteractiveDrag(
             dragDeltaPx = totalDragDeltaPx,
             viewportWidthPx = viewportWidthPx,
@@ -686,10 +946,16 @@ class AlbumZoomController(
         )
         pendingInitialProgress = drag.progress
         pendingInitialOffset = drag.offsetPx
-        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+        dragSnapJob?.cancel()
+        dragSnapJob = scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            if (myEpoch != transitionEpoch || phase != JellyZoomPhase.DRAGGING) return@launch
             progressAnim.snapTo(drag.progress)
+            if (myEpoch != transitionEpoch || phase != JellyZoomPhase.DRAGGING) return@launch
             offsetXAnim.snapTo(drag.offsetPx.x)
             offsetYAnim.snapTo(drag.offsetPx.y)
+            if (myEpoch == transitionEpoch && phase == JellyZoomPhase.DRAGGING) {
+                activeAnimationEpoch = myEpoch
+            }
         }
     }
 
@@ -698,12 +964,14 @@ class AlbumZoomController(
         velocityPxPerSec: Offset,
         densityPxPerDp: Float,
     ) {
-        if (!isActive || navPushHandoffTargetEntryId != null) return
+        if (!isActive || phase != JellyZoomPhase.DRAGGING || navPushHandoffTargetEntryId != null) return
         val currentP = progress.coerceIn(0f, 1f)
         val currentOffset = offsetPx
         val myEpoch = transitionEpoch + 1L
         transitionEpoch = myEpoch
         activeJob?.cancel()
+        dragSnapJob?.cancel()
+        dragSnapJob = null
         dissolveJob?.cancel()
         dissolveJob = null
 
@@ -809,9 +1077,14 @@ class AlbumZoomController(
                     launch { offsetYAnim.animateTo(0f, animationSpec = cancelSpec) }
                 }
                 if (myEpoch == transitionEpoch) {
+                    pendingInitialProgress = 1f
+                    pendingInitialOffset = Offset.Zero
+                    closingOriginRect = null
+                    closingOriginCornerPx = null
                     progressAnim.snapTo(1f)
                     offsetXAnim.snapTo(0f)
                     offsetYAnim.snapTo(0f)
+                    dissolveAlphaAnim.snapTo(1f)
                     settledHandoffLatched = true
                     phase = JellyZoomPhase.SETTLED
                 }
@@ -830,6 +1103,8 @@ class AlbumZoomController(
         transitionEpoch = myEpoch
         activeJob?.cancel()
         activeJob = null
+        dragSnapJob?.cancel()
+        dragSnapJob = null
         dissolveJob?.cancel()
         dissolveJob = null
         closingFromScrolledHero = false
@@ -872,6 +1147,8 @@ class AlbumZoomController(
         transitionEpoch = myEpoch
         activeJob?.cancel()
         activeJob = null
+        dragSnapJob?.cancel()
+        dragSnapJob = null
         dissolveJob?.cancel()
         dissolveJob = null
         pendingInitialProgress = 0f
@@ -1008,6 +1285,7 @@ class AlbumZoomController(
 
     companion object {
         internal const val OFFSCREEN_DISSOLVE_DURATION_MS: Float = 95f
+        internal const val MIN_OPENING_DRAG_TAKEOVER_PROGRESS: Float = 0.35f
     }
 }
 
@@ -1041,28 +1319,32 @@ fun Modifier.albumZoomSourceArtwork(
     DisposableEffect(zoomController, sourceKey) {
         zoomController?.onSourceArtworkComposed(sourceKey)
         onDispose {
+            boundsRef.coordinates = null
             zoomController?.onSourceArtworkDisposed(sourceKey)
         }
     }
     this
         .onGloballyPositioned { coords ->
             if (coords.isAttached) {
-                val unclipped = coords.unclippedBoundsInRoot()
-                val rawVisible = coords.boundsInRoot().takeIf { !it.isEmpty }
-                if (!unclipped.isEmpty) {
-                    val effectiveVisible = applyTopOcclusionToVisibleRect(
-                        unclippedBoundsInRoot = unclipped,
-                        visibleBoundsInRoot = rawVisible,
-                        topOcclusionBottomPx = topOcclusionProvider(),
-                    )
-                    boundsRef.boundsInRoot = unclipped
-                    boundsRef.rawVisibleBoundsInRoot = rawVisible
-                    boundsRef.visibleBoundsInRoot = effectiveVisible
-                    zoomController?.updateLiveSourceBounds(
-                        sourceKey = sourceKey,
-                        boundsInRoot = unclipped,
-                        visibleBoundsInRoot = effectiveVisible,
-                    )
+                boundsRef.coordinates = coords
+                if (zoomController != null && zoomController.isActive && zoomController.activeAnchor?.sourceKey == sourceKey) {
+                    val unclipped = coords.unclippedBoundsInRoot()
+                    val rawVisible = coords.boundsInRoot().takeIf { !it.isEmpty }
+                    if (!unclipped.isEmpty) {
+                        val effectiveVisible = applyTopOcclusionToVisibleRect(
+                            unclippedBoundsInRoot = unclipped,
+                            visibleBoundsInRoot = rawVisible,
+                            topOcclusionBottomPx = topOcclusionProvider(),
+                        )
+                        boundsRef.boundsInRoot = unclipped
+                        boundsRef.rawVisibleBoundsInRoot = rawVisible
+                        boundsRef.visibleBoundsInRoot = effectiveVisible
+                        zoomController.updateLiveSourceBounds(
+                            sourceKey = sourceKey,
+                            boundsInRoot = unclipped,
+                            visibleBoundsInRoot = effectiveVisible,
+                        )
+                    }
                 }
             }
         }

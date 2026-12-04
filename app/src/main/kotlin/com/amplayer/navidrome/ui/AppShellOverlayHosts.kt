@@ -1,5 +1,6 @@
 package com.amplayer.navidrome.ui
 
+import android.content.Intent
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
@@ -44,6 +45,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.lerp
@@ -67,8 +70,10 @@ import com.amplayer.navidrome.core.liquidglass.optics.LocalLiquidBackdrop
 import com.amplayer.navidrome.core.liquidglass.optics.liquidGlassSource
 import com.amplayer.navidrome.core.liquidglass.optics.rememberLiquidBackdrop
 import com.amplayer.navidrome.core.liquidglass.tokens.LiquidGlassTier
+import com.amplayer.navidrome.core.liquidmenu.LocalLiquidMenuDragSession
 import com.amplayer.navidrome.core.lyrics.ui.PositionProvider
 import com.amplayer.navidrome.core.miniplayer.MiniPlayerBar
+import com.amplayer.navidrome.core.miniplayer.MiniPlayerLongPressMenuCallbacks
 import com.amplayer.navidrome.core.miniplayer.MiniPlayerMorphDirection
 import com.amplayer.navidrome.core.miniplayer.MiniPlayerUiData
 import com.amplayer.navidrome.core.model.ServerId
@@ -229,6 +234,120 @@ internal fun AppShellLifecycleAndEffectsHost(
  * `positionMs`-free [MiniPlayerSnapshot] updates from the root shell and browse stage.
  */
 @Composable
+internal fun rememberMiniPlayerLongPressMenuCallbacks(
+    activeServerId: ServerId?,
+    libraryBrowseViewModel: LibraryBrowseViewModel,
+    uiSettingsViewModel: UiSettingsViewModel,
+    downloadsViewModel: DownloadsViewModel,
+    navState: AppShellNavigationState,
+    playerSheetState: PlayerSheetState,
+    albumZoomController: AlbumZoomController?,
+    morphAnchors: PlayerMorphAnchorState,
+    backdrop: LiquidBackdrop?,
+): MiniPlayerLongPressMenuCallbacks {
+    val context = LocalContext.current
+    val view = LocalView.current
+    val viewConfig = LocalViewConfiguration.current
+    val amColors = AmTheme.colors
+    val contextMenu = LocalAmContextMenuState.current
+    val dragSession = LocalLiquidMenuDragSession.current
+    val dragToken = remember { Any() }
+    val syncRoute = remember(libraryBrowseViewModel) {
+        { route: BrowseRoute -> syncBrowseViewModelToRoute(libraryBrowseViewModel, route) }
+    }
+    val dragThresholdPx = (viewConfig.touchSlop * 0.65f).coerceAtLeast(8f)
+
+    return remember(
+        activeServerId,
+        libraryBrowseViewModel,
+        uiSettingsViewModel,
+        downloadsViewModel,
+        navState,
+        playerSheetState,
+        albumZoomController,
+        morphAnchors,
+        backdrop,
+        context,
+        view,
+        amColors.isDark,
+        amColors.brandPrimary,
+        contextMenu,
+        dragSession,
+        dragThresholdPx,
+    ) {
+        MiniPlayerLongPressMenuCallbacks(
+            onLongPressStart = { anchorBoundsInRoot, pointerInRoot ->
+                val song = libraryBrowseViewModel.nowPlayingPlaybackState.value.currentSong ?: return@MiniPlayerLongPressMenuCallbacks
+                val statusBarLyricsEnabled = uiSettingsViewModel.playbackSettings.value.statusBarLyricsEnabled
+                val rootHeight = view.height.coerceAtLeast(1).toFloat()
+                val anchorYFraction = (anchorBoundsInRoot.center.y / rootHeight).coerceIn(0.08f, 0.92f)
+                contextMenu?.showMiniPlayerQuickMenu(
+                    song = song,
+                    statusBarLyricsEnabled = statusBarLyricsEnabled,
+                    activeTint = amColors.brandPrimary,
+                    anchorYFraction = anchorYFraction,
+                    anchorBoundsInRoot = anchorBoundsInRoot,
+                    isDarkSurface = amColors.isDark,
+                    ambientPalette = null,
+                    backdrop = backdrop,
+                    onToggleFavorite = { libraryBrowseViewModel.toggleFavoriteCurrent() },
+                    onShare = { target ->
+                        val shareText = "正在聆听「${target.title}」- ${target.displayArtist}"
+                        val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                            type = "text/plain"
+                            putExtra(Intent.EXTRA_TEXT, shareText)
+                        }
+                        runCatching {
+                            context.startActivity(Intent.createChooser(sendIntent, "分享歌曲"))
+                        }
+                    },
+                    onToggleStatusBarLyrics = { enabled ->
+                        DebugEventRecorder.log("SETTINGS", "MiniPlayerQuickMenu StatusBarLyrics -> $enabled")
+                        downloadsViewModel.setStatusBarLyricsEnabled(enabled)
+                    },
+                    onGoToAlbum = if (activeServerId != null) {
+                        { srv, albumId ->
+                            if (activeServerId == srv) {
+                                albumZoomController?.dismissImmediately()
+                                libraryBrowseViewModel.ensureAlbumPrepared(srv, albumId)
+                                navState.pushRoute(BrowseRoute.AlbumDetail(srv, albumId), onSyncRoute = syncRoute)
+                            }
+                        }
+                    } else {
+                        null
+                    },
+                    onOpenQueue = {
+                        morphAnchors.openQueueRequestEpoch += 1
+                        playerSheetState.expand()
+                    },
+                )
+                dragSession?.beginDrag(
+                    token = dragToken,
+                    originInRoot = pointerInRoot,
+                    initialPositionInRoot = pointerInRoot,
+                )
+            },
+            onDragMove = { pointerInRoot ->
+                dragSession?.updateDrag(
+                    token = dragToken,
+                    positionInRoot = pointerInRoot,
+                    dragThresholdPx = dragThresholdPx,
+                )
+            },
+            onDragEnd = { pointerInRoot ->
+                dragSession?.finishDrag(
+                    token = dragToken,
+                    finalPositionInRoot = pointerInRoot,
+                )
+            },
+            onDragCancel = {
+                dragSession?.cancelDrag(token = dragToken)
+            },
+        )
+    }
+}
+
+@Composable
 internal fun BoxScope.AppShellBottomDockHost(
     libraryBrowseViewModel: LibraryBrowseViewModel,
     navState: AppShellNavigationState,
@@ -238,6 +357,7 @@ internal fun BoxScope.AppShellBottomDockHost(
     glassTier: LiquidGlassTier,
     liquidBackdrop: LiquidBackdrop,
     onBackdropDarknessChanged: ((Float) -> Unit)? = null,
+    miniPlayerLongPressMenuCallbacks: MiniPlayerLongPressMenuCallbacks? = null,
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
@@ -392,6 +512,7 @@ internal fun BoxScope.AppShellBottomDockHost(
                     marqueeResetKey = playerSheetState.marqueeResetEpoch,
                     onMiniArtworkBoundsChanged = { morphAnchors.miniArtworkBounds = it },
                     onMiniContainerBoundsChanged = { morphAnchors.miniContainerBounds = it },
+                    longPressMenuCallbacks = miniPlayerLongPressMenuCallbacks,
                     modifier = slotModifier,
                 )
             }
@@ -923,6 +1044,7 @@ internal fun AppShellPlayerOverlayHost(
     morphAnchors: PlayerMorphAnchorState,
     isWideLayout: Boolean,
     backdropDarknessProvider: () -> Float? = { null },
+    miniPlayerLongPressMenuCallbacks: MiniPlayerLongPressMenuCallbacks? = null,
 ) {
     val amColors = AmTheme.colors
     val contextMenu = LocalAmContextMenuState.current
@@ -982,6 +1104,7 @@ internal fun AppShellPlayerOverlayHost(
         miniPlayerData = currentMiniPlayerData,
         compactMode = morphAnchors.isMiniPlayerCompact,
         backdropDarknessProvider = backdropDarknessProvider,
+        longPressMenuCallbacks = miniPlayerLongPressMenuCallbacks,
     ) { expandProgress, isExpanded ->
         NowPlayingFullScreenHost(
             activeServerId = activeServerId,
@@ -1081,6 +1204,7 @@ private fun NowPlayingFullScreenHost(
         onUpdateDspSettings = uiSettingsViewModel::updateDspSettings,
         onSetPerDeviceProfilesEnabled = uiSettingsViewModel::setPerDeviceProfilesEnabled,
         onUpdatePerDeviceProfile = uiSettingsViewModel::updatePerDeviceProfile,
+        openQueueRequestEpoch = morphAnchors.openQueueRequestEpoch,
         onToggleLyricsTranslation = lyricsViewModel::toggleTranslation,
         onToggleLyricsRomanization = lyricsViewModel::toggleRomanization,
         onAdjustLyricsOffsetMs = lyricsViewModel::adjustOffsetMs,

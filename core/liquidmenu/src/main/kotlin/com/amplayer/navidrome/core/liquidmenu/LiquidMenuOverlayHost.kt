@@ -1,13 +1,14 @@
 package com.amplayer.navidrome.core.liquidmenu
 
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -22,16 +23,18 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTag
 import androidx.compose.ui.unit.Constraints
@@ -358,10 +361,13 @@ fun LiquidMenuOverlayHost(
                 layoutHolder.liveTopPx = nextMorph.topPx
                 morphFrame = nextMorph
 
+                val panelOverlapsAnchor = layoutHolder.anchorBoundsInHost?.let { anchorRect ->
+                    !anchorRect.isEmpty && currentPlacement.boundsInRoot.overlaps(anchorRect)
+                } == true
                 activeSession.updateMountedAnchor(
                     anchorId = activeAnchor.anchorId,
                     anchorBoundsInRoot = activeAnchor.anchorBoundsInRoot,
-                    hidden = activeAnchor.hideTriggerSource && nextMorph.isTriggerHidden,
+                    hidden = activeAnchor.hideTriggerSource && panelOverlapsAnchor && nextMorph.isTriggerHidden,
                 )
 
                 val readyForScrub = currentVisible &&
@@ -386,7 +392,11 @@ fun LiquidMenuOverlayHost(
                 val nextFlex = flexEngine.step(dtSeconds, currentScale)
                 flexFrame = nextFlex
 
-                if (!currentVisible && nextMorph.isVisuallyCollapsed) {
+                if (!currentVisible &&
+                    (nextMorph.isVisuallyCollapsed ||
+                        nextMorph.panelAlpha <= LiquidMenuMorphEngine.COLLAPSE_UNMOUNT_ALPHA_THRESHOLD)
+                ) {
+                    isMounted = false
                     activeSession.updateOverlayVisibility(visible = false)
                     activeSession.updateMountedAnchor(anchorId = null, anchorBoundsInRoot = null, hidden = false)
                     activeSession.updateMenuReadyForScrub(false)
@@ -397,7 +407,6 @@ fun LiquidMenuOverlayHost(
                     flexEngine.reset(opensAbove = currentPlacement.opensAbove)
                     flexFrame = flexEngine.currentFrame()
                     layoutHolder.invalidatePlacementCache()
-                    isMounted = false
                     currentOnCollapseFinished?.invoke()
                     break
                 }
@@ -415,8 +424,17 @@ fun LiquidMenuOverlayHost(
 
     if (!isMounted) return
 
-    val dismissInteraction = remember { MutableInteractionSource() }
     val innerClipShapeHolder = remember { CachedInnerClipShapeHolder() }
+    val dismissFromOverlay: () -> Unit = {
+        if (currentVisible) {
+            activeSession.dismissActiveMenu(
+                anchorId = activeAnchor.anchorId,
+                anchorBoundsInRoot = activeAnchor.anchorBoundsInRoot,
+                invokeCallback = false,
+            )
+            currentOnDismiss()
+        }
+    }
 
     fun computeLocalCornerRadiusDp(m: LiquidMenuMorphFrame): Float {
         val p = layoutHolder.placement
@@ -449,31 +467,50 @@ fun LiquidMenuOverlayHost(
                 }
             },
         content = {
-            // Child 0: 100% transparent click-outside dismiss surface (zero blur, zero scrim dim)
+            // Child 0: 100% transparent click-outside dismiss surface (zero blur, zero scrim dim).
+            // Consumes the full down..up pointer stream in Initial pass so tapping anywhere on the
+            // page or on the exposed original trigger button reliably dismisses once without ever
+            // passing through to reopen the menu or activate underlying controls.
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .then(
+                    .semantics {
                         if (scrimTestTag != null) {
-                            Modifier.semantics { testTag = scrimTestTag }
-                        } else {
-                            Modifier
-                        },
-                    )
-                    .clickable(
-                        interactionSource = dismissInteraction,
-                        indication = null,
-                        onClick = {
-                            if (currentVisible) {
-                                activeSession.dismissActiveMenu(
-                                    anchorId = activeAnchor.anchorId,
-                                    anchorBoundsInRoot = activeAnchor.anchorBoundsInRoot,
-                                    invokeCallback = false,
-                                )
-                                currentOnDismiss()
+                            testTag = scrimTestTag
+                        }
+                        onClick {
+                            dismissFromOverlay()
+                            true
+                        }
+                    }
+                    .pointerInput(activeSession) {
+                        awaitEachGesture {
+                            val down = awaitFirstDown(
+                                requireUnconsumed = false,
+                                pass = PointerEventPass.Initial,
+                            )
+                            down.consume()
+                            val dismissedOnDown = currentVisible
+                            if (dismissedOnDown) {
+                                dismissFromOverlay()
+                            } else {
+                                activeSession.extendReopenSuppression()
                             }
-                        },
-                    ),
+                            try {
+                                while (true) {
+                                    val event = awaitPointerEvent(pass = PointerEventPass.Initial)
+                                    event.changes.forEach { it.consume() }
+                                    if (event.changes.none { it.pressed }) {
+                                        break
+                                    }
+                                }
+                            } finally {
+                                if (dismissedOnDown) {
+                                    activeSession.extendReopenSuppression()
+                                }
+                            }
+                        }
+                    },
             )
 
             // Child 1: Fixed resting-size Liquid Glass shell driven purely by GPU layerBlock
@@ -497,21 +534,15 @@ fun LiquidMenuOverlayHost(
                         enabled = visible && activeSession.isMenuReadyForScrub,
                         isVisible = visible,
                         anchorBoundsInRootProvider = {
-                            activeSession.resolveDismissZoneBoundsInRoot(
-                                fallbackAnchorBounds = activeAnchor.anchorBoundsInRoot,
-                                anchorId = activeAnchor.anchorId,
+                            LiquidMenuTapPolicy.resolveEffectivePanelDismissZone(
+                                dismissZoneInRoot = activeSession.resolveDismissZoneBoundsInRoot(
+                                    fallbackAnchorBounds = activeAnchor.anchorBoundsInRoot,
+                                    anchorId = activeAnchor.anchorId,
+                                ),
+                                panelWidthPx = layoutHolder.placement.widthPx,
                             )
                         },
-                        onDismissAtAnchor = {
-                            if (currentVisible) {
-                                activeSession.dismissActiveMenu(
-                                    anchorId = activeAnchor.anchorId,
-                                    anchorBoundsInRoot = activeAnchor.anchorBoundsInRoot,
-                                    invokeCallback = false,
-                                )
-                                currentOnDismiss()
-                            }
-                        },
+                        onDismissAtAnchor = dismissFromOverlay,
                     )
                     .liquidMenuGlassPanel(
                         cornerRadiusDpProvider = { computeLocalCornerRadiusDp(morphFrame) },

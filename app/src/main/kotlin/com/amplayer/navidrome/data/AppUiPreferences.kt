@@ -43,6 +43,7 @@ enum class LibraryCategoryKey(
     val label: String,
     val glyph: String,
 ) {
+    DOWNLOADS("已下载与缓存", "↓"),
     PLAYLISTS("播放列表", "♫"),
     ARTISTS("艺人", "♪"),
     ALBUMS("专辑", "◉"),
@@ -56,22 +57,46 @@ enum class LibraryCategoryKey(
         val DefaultOrder: ImmutableList<LibraryCategoryKey> = entries.toImmutableList()
 
         /**
-         * Normalizes a persisted category order so unknown/duplicate entries are dropped and any
-         * newly introduced categories (such as [SONGS]) are appended in their default relative order.
+         * Normalizes a persisted category order so unknown/duplicate entries are dropped and newly
+         * introduced categories are backfilled safely:
+         * - Legacy orders missing [DOWNLOADS] prepend [DOWNLOADS] at index 0 to match its historical
+         *   top position while preserving the user's existing relative order for all other categories.
+         * - Other missing categories (such as [SONGS]) are appended in their default relative order.
          */
         fun normalizeOrder(rawNames: List<String>): ImmutableList<LibraryCategoryKey> {
             if (rawNames.isEmpty()) return DefaultOrder
-            val seen = LinkedHashSet<LibraryCategoryKey>(entries.size)
+            val parsed = LinkedHashSet<LibraryCategoryKey>(entries.size)
             for (name in rawNames) {
-                val parsed = runCatching { valueOf(name.trim()) }.getOrNull()
-                if (parsed != null) {
-                    seen.add(parsed)
+                val entry = runCatching { valueOf(name.trim()) }.getOrNull()
+                if (entry != null) {
+                    parsed.add(entry)
                 }
             }
+            if (parsed.isEmpty()) return DefaultOrder
+            val seen = LinkedHashSet<LibraryCategoryKey>(entries.size)
+            if (DOWNLOADS !in parsed) {
+                seen.add(DOWNLOADS)
+            }
+            seen.addAll(parsed)
             for (entry in entries) {
                 seen.add(entry)
             }
             return seen.toList().toImmutableList()
+        }
+    }
+}
+
+enum class LibraryAlbumViewMode(val label: String) {
+    GRID("网格视图"),
+    LIST("列表视图"),
+    ;
+
+    companion object {
+        val Default: LibraryAlbumViewMode = GRID
+
+        fun fromNameOrDefault(raw: String?): LibraryAlbumViewMode {
+            val trimmed = raw?.trim() ?: return Default
+            return entries.firstOrNull { it.name.equals(trimmed, ignoreCase = true) } ?: Default
         }
     }
 }
@@ -90,6 +115,7 @@ data class AppUiPrefsSnapshot(
     val customPlaylistCovers: ImmutableMap<String, String> = persistentMapOf(),
     val customArtistImages: ImmutableMap<String, String> = persistentMapOf(),
     val libraryAlbumSortOrder: LibraryAlbumSortOrder = LibraryAlbumSortOrder.RECENTLY_ADDED,
+    val libraryAlbumViewMode: LibraryAlbumViewMode = LibraryAlbumViewMode.Default,
     val artistAlbumSortOrder: ArtistAlbumSortOrder = ArtistAlbumSortOrder.Default,
     val localDirectorySortOrder: LocalDirectorySortOrder = LocalDirectorySortOrder.Default,
     val librarySongSortOrder: LibrarySongSortOrder = LibrarySongSortOrder.Default,
@@ -162,6 +188,9 @@ class AppUiPreferencesRepository internal constructor(
             val libraryAlbumSortOrder = runCatching {
                 prefs[KEY_LIBRARY_ALBUM_SORT_ORDER]?.let(LibraryAlbumSortOrder::valueOf)
             }.getOrNull() ?: LibraryAlbumSortOrder.RECENTLY_ADDED
+            val libraryAlbumViewMode = LibraryAlbumViewMode.fromNameOrDefault(
+                prefs[KEY_LIBRARY_ALBUM_VIEW_MODE],
+            )
             val artistAlbumSortOrder = runCatching {
                 prefs[KEY_ARTIST_ALBUM_SORT_ORDER]?.let(ArtistAlbumSortOrder::valueOf)
             }.getOrNull() ?: ArtistAlbumSortOrder.Default
@@ -205,6 +234,7 @@ class AppUiPreferencesRepository internal constructor(
                 customPlaylistCovers = CustomArtworkMapCodec.decode(prefs[KEY_CUSTOM_PLAYLIST_COVERS]),
                 customArtistImages = CustomArtworkMapCodec.decode(prefs[KEY_CUSTOM_ARTIST_IMAGES]),
                 libraryAlbumSortOrder = libraryAlbumSortOrder,
+                libraryAlbumViewMode = libraryAlbumViewMode,
                 artistAlbumSortOrder = artistAlbumSortOrder,
                 localDirectorySortOrder = localDirectorySortOrder,
                 librarySongSortOrder = librarySongSortOrder,
@@ -377,6 +407,12 @@ class AppUiPreferencesRepository internal constructor(
         }
     }
 
+    suspend fun setLibraryAlbumViewMode(mode: LibraryAlbumViewMode) {
+        dataStore.edit { prefs ->
+            prefs[KEY_LIBRARY_ALBUM_VIEW_MODE] = mode.name
+        }
+    }
+
     suspend fun recordRecentSearch(query: String) {
         val cleaned = query.trim()
         if (cleaned.isEmpty()) return
@@ -402,6 +438,7 @@ class AppUiPreferencesRepository internal constructor(
         private val KEY_HIDDEN_LIBRARY_CATEGORIES = stringSetPreferencesKey("hidden_library_categories")
         internal val KEY_LIBRARY_CATEGORY_ORDER = stringPreferencesKey("library_category_order")
         internal val KEY_LIBRARY_ALBUM_SORT_ORDER = stringPreferencesKey("library_album_sort_order")
+        internal val KEY_LIBRARY_ALBUM_VIEW_MODE = stringPreferencesKey("library_album_view_mode")
         internal val KEY_ARTIST_ALBUM_SORT_ORDER = stringPreferencesKey("artist_album_sort_order")
         internal val KEY_LOCAL_DIRECTORY_SORT_ORDER = stringPreferencesKey("local_directory_sort_order")
         internal val KEY_LIBRARY_SONG_SORT_ORDER = stringPreferencesKey("library_song_sort_order")

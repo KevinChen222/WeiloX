@@ -33,9 +33,9 @@ import androidx.media3.common.util.Util;
 import androidx.media3.decoder.CryptoConfig;
 import androidx.media3.exoplayer.audio.AudioRendererEventListener;
 import androidx.media3.exoplayer.audio.AudioSink;
-import androidx.media3.exoplayer.audio.AudioSink.SinkFormatSupport;
 import androidx.media3.exoplayer.audio.DecoderAudioRenderer;
 import androidx.media3.exoplayer.audio.DefaultAudioSink;
+import java.util.function.IntUnaryOperator;
 
 /** Decodes and renders audio using FFmpeg. */
 @UnstableApi
@@ -135,8 +135,7 @@ public final class FfmpegAudioRenderer extends DecoderAudioRenderer<FfmpegAudioD
     if (!FfmpegLibrary.isAvailable() || !MimeTypes.isAudio(mimeType)) {
       return C.FORMAT_UNSUPPORTED_TYPE;
     } else if (!FfmpegLibrary.supportsFormat(mimeType)
-        || (!sinkSupportsFormat(format, C.ENCODING_PCM_16BIT)
-            && !sinkSupportsFormat(format, C.ENCODING_PCM_FLOAT))) {
+        || getOutputEncoding(format) == C.ENCODING_INVALID) {
       return C.FORMAT_UNSUPPORTED_SUBTYPE;
     } else if (format.cryptoType != C.CRYPTO_TYPE_NONE) {
       return C.FORMAT_UNSUPPORTED_DRM;
@@ -154,13 +153,14 @@ public final class FfmpegAudioRenderer extends DecoderAudioRenderer<FfmpegAudioD
   protected FfmpegAudioDecoder createDecoder(Format format, @Nullable CryptoConfig cryptoConfig)
       throws FfmpegDecoderException {
     TraceUtil.beginSection("createFfmpegAudioDecoder");
-    int initialInputBufferSize =
-        format.maxInputSize != Format.NO_VALUE ? format.maxInputSize : DEFAULT_INPUT_BUFFER_SIZE;
-    FfmpegAudioDecoder decoder =
-        new FfmpegAudioDecoder(
-            format, NUM_BUFFERS, NUM_BUFFERS, initialInputBufferSize, shouldOutputFloat(format));
-    TraceUtil.endSection();
-    return decoder;
+    try {
+      int initialInputBufferSize =
+          format.maxInputSize != Format.NO_VALUE ? format.maxInputSize : DEFAULT_INPUT_BUFFER_SIZE;
+      return new FfmpegAudioDecoder(
+          format, NUM_BUFFERS, NUM_BUFFERS, initialInputBufferSize, getOutputEncoding(format));
+    } finally {
+      TraceUtil.endSection();
+    }
   }
 
   @Override
@@ -174,36 +174,32 @@ public final class FfmpegAudioRenderer extends DecoderAudioRenderer<FfmpegAudioD
         .build();
   }
 
-  /**
-   * Returns whether the renderer's {@link AudioSink} supports the PCM format that will be output
-   * from the decoder for the given input format and requested output encoding.
-   */
-  private boolean sinkSupportsFormat(Format inputFormat, @C.PcmEncoding int pcmEncoding) {
-    return sinkSupportsFormat(
-        Util.getPcmFormat(pcmEncoding, inputFormat.channelCount, inputFormat.sampleRate));
+  private @C.PcmEncoding int getOutputEncoding(Format format) {
+    return selectOutputEncoding(
+        format,
+        encoding -> getSinkFormatSupport(
+            Util.getPcmFormat(encoding, format.channelCount, format.sampleRate)));
   }
 
-  private boolean shouldOutputFloat(Format inputFormat) {
-    if (!sinkSupportsFormat(inputFormat, C.ENCODING_PCM_16BIT)) {
-      // We have no choice because the sink doesn't support 16-bit integer PCM.
-      return true;
+  static @C.PcmEncoding int selectOutputEncoding(Format format, IntUnaryOperator sinkSupport) {
+    // The lossless FLAC and ALAC decoders provide integer PCM at the source bit depth.
+    int sourceBits = FfmpegLibrary.getSourceBitDepth(format);
+    if (sourceBits > 16
+        && sinkSupport.applyAsInt(C.ENCODING_PCM_32BIT) == SINK_FORMAT_SUPPORTED_DIRECTLY) {
+      return C.ENCODING_PCM_32BIT;
     }
-
-    @SinkFormatSupport
-    int formatSupport =
-        getSinkFormatSupport(
-            Util.getPcmFormat(
-                C.ENCODING_PCM_FLOAT, inputFormat.channelCount, inputFormat.sampleRate));
-    switch (formatSupport) {
-      case SINK_FORMAT_SUPPORTED_DIRECTLY:
-        // AC-3 is always 16-bit, so there's no point using floating point. Assume that it's worth
-        // using for all other formats.
-        return !MimeTypes.AUDIO_AC3.equals(inputFormat.sampleMimeType);
-      case SINK_FORMAT_UNSUPPORTED:
-      case SINK_FORMAT_SUPPORTED_WITH_TRANSCODING:
-      default:
-        // Always prefer 16-bit PCM if the sink does not provide direct support for floating point.
-        return false;
+    int intSupport = sinkSupport.applyAsInt(C.ENCODING_PCM_16BIT);
+    if (sourceBits > 0 && sourceBits <= 16 && intSupport == SINK_FORMAT_SUPPORTED_DIRECTLY) {
+      return C.ENCODING_PCM_16BIT;
     }
+    int floatSupport = sinkSupport.applyAsInt(C.ENCODING_PCM_FLOAT);
+    if (intSupport == SINK_FORMAT_UNSUPPORTED) {
+      return floatSupport == SINK_FORMAT_UNSUPPORTED ? C.ENCODING_INVALID : C.ENCODING_PCM_FLOAT;
+    }
+    // AC-3 is always 16-bit. For other formats, prefer float if directly supported.
+    return floatSupport == SINK_FORMAT_SUPPORTED_DIRECTLY
+            && !MimeTypes.AUDIO_AC3.equals(format.sampleMimeType)
+        ? C.ENCODING_PCM_FLOAT
+        : C.ENCODING_PCM_16BIT;
   }
 }

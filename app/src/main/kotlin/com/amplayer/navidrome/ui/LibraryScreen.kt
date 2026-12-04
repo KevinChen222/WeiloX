@@ -28,9 +28,11 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
@@ -56,6 +58,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.SolidColor
@@ -75,6 +78,7 @@ import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -89,10 +93,12 @@ import com.amplayer.navidrome.core.designsystem.components.AmLargeTitleHeader
 import com.amplayer.navidrome.core.designsystem.components.AmNowPlayingEqualizerBars
 import com.amplayer.navidrome.core.designsystem.components.AmPillButton
 import com.amplayer.navidrome.core.designsystem.components.AmPinnedGlassTopBar
+import com.amplayer.navidrome.core.designsystem.components.AmTopChromeMetrics
+import com.amplayer.navidrome.core.designsystem.components.AmTopProgressiveScrim
 import com.amplayer.navidrome.core.designsystem.components.LocalAmBottomChromePadding
 import com.amplayer.navidrome.core.designsystem.components.LocalAmBrowseBackdropAllowed
 import com.amplayer.navidrome.core.contextmenu.LocalAmContextMenuState
-import com.amplayer.navidrome.core.contextmenu.amContextMenuTrigger
+import com.amplayer.navidrome.core.contextmenu.amContextMenuAnchorTrigger
 import com.amplayer.navidrome.core.designsystem.components.rememberAmHaptics
 import com.amplayer.navidrome.core.designsystem.components.rememberLargeTitleCollapseState
 import com.amplayer.navidrome.core.designsystem.cover.AmCoverArtwork
@@ -103,6 +109,11 @@ import com.amplayer.navidrome.core.designsystem.theme.AmShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.designsystem.theme.tabularNumbers
 import com.amplayer.navidrome.core.jelly.JellyZoomPhase
+import com.amplayer.navidrome.core.liquidglass.components.LiquidGlassButton
+import com.amplayer.navidrome.core.liquidglass.components.LiquidGlassCircleButton
+import com.amplayer.navidrome.core.liquidglass.components.LiquidGlassStyle
+import com.amplayer.navidrome.core.liquidglass.components.liquidGlassSurface
+import com.amplayer.navidrome.core.liquidglass.optics.LocalLiquidBackdrop
 import com.amplayer.navidrome.core.liquidglass.optics.liquidGlassSource
 import com.amplayer.navidrome.core.liquidglass.optics.rememberLiquidBackdrop
 import com.amplayer.navidrome.core.model.Album
@@ -119,6 +130,7 @@ import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.ServerRouteRuntimeState
 import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.subsonic.model.AlbumListType
+import com.amplayer.navidrome.data.LibraryAlbumViewMode
 import com.amplayer.navidrome.data.LibraryCategoryKey
 import com.amplayer.navidrome.local.LocalFolderManifestCodec
 import com.amplayer.navidrome.local.LocalFolderStats
@@ -268,10 +280,12 @@ fun LibraryRootScreen(
         allowUpwardExpand = true,
     )
 
-    val displayedCategories = if (editMode) {
+    val displayedCategories = (if (editMode) {
         workingCategoryOrder
     } else {
         normalizedOrder.filterNot { it in hiddenCategories }
+    }).let { list ->
+        if (onOpenDownloads == null) list.filterNot { it == LibraryCategoryKey.DOWNLOADS } else list
     }
 
     val pinnedTopBarBottomPx = remember { mutableFloatStateOf(0f) }
@@ -283,8 +297,7 @@ fun LibraryRootScreen(
     val topBarBackdrop = rememberLiquidBackdrop()
     val switcherBackdrop = rememberLiquidBackdrop()
     var showSourceSwitcher by rememberSaveable { mutableStateOf(false) }
-    var isTopBarGlassVisible by remember { mutableStateOf(false) }
-    val pinnedTopBarSamplingEnabled = (collapseState.isPinned || isTopBarGlassVisible) &&
+    val pinnedTopBarSamplingEnabled = collapseState.isPinned &&
         !isNavTransitioning &&
         !isOccludedByAlbumZoom &&
         browseBackdropAllowed()
@@ -331,7 +344,7 @@ fun LibraryRootScreen(
                     trailingContent = {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             if (activeServer != null) {
                                 SourceSwitcherTriggerPill(
@@ -339,6 +352,7 @@ fun LibraryRootScreen(
                                     runtimeState = routeRuntimeStates[activeServer.id],
                                     onClick = { showSourceSwitcher = true },
                                     isCompact = true,
+                                    modifier = Modifier.widthIn(max = 104.dp),
                                 )
                             }
                             Text(
@@ -352,12 +366,13 @@ fun LibraryRootScreen(
                                         haptics.tick()
                                         editMode = !editMode
                                     }
-                                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                                    .padding(horizontal = 4.dp, vertical = 6.dp),
                             )
                             if (activeServer != null && onOpenSettings != null) {
                                 UserAvatarButton(
                                     initial = activeServer.username.take(1).uppercase().ifBlank { "A" },
                                     onClick = onOpenSettings,
+                                    isCompact = true,
                                 )
                             }
                         }
@@ -391,24 +406,6 @@ fun LibraryRootScreen(
                     }
                 }
             } else {
-                if (onOpenDownloads != null) {
-                    item(key = "cat_downloads") {
-                        LibraryCategoryRow(
-                            icon = LibraryCategoryIcons.Download,
-                            label = if (offlineMode) "已下载（离线模式）" else "已下载与缓存",
-                            countLabel = downloadedCount.takeIf { it > 0 }?.toString().orEmpty(),
-                            editMode = false,
-                            isVisible = true,
-                            testTag = "library_cat_downloads",
-                            onClick = {
-                                haptics.tick()
-                                onOpenDownloads()
-                            },
-                        )
-                        AmHairlineDivider(startIndent = 60.dp)
-                    }
-                }
-
                 // Classic Apple Music Library category rows (52dp height, uniform 22dp vector icon, chevron, 0.5dp indented hairline)
                 itemsIndexed(
                     items = displayedCategories,
@@ -418,7 +415,13 @@ fun LibraryRootScreen(
                     val isDraggingThis = editMode && draggedCategory == category
                     val nextCategory = displayedCategories.getOrNull(index + 1)
                     val hideDividerForDrag = isDraggingThis || (editMode && nextCategory == draggedCategory)
+                    val rowLabel = if (category == LibraryCategoryKey.DOWNLOADS && offlineMode) {
+                        "已下载（离线模式）"
+                    } else {
+                        category.label
+                    }
                     val countLabel = when (category) {
+                        LibraryCategoryKey.DOWNLOADS -> downloadedCount.takeIf { it > 0 }?.toString().orEmpty()
                         LibraryCategoryKey.PLAYLISTS -> overview.playlists.size.toString()
                         LibraryCategoryKey.ARTISTS -> overview.artists.size.toString()
                         LibraryCategoryKey.ALBUMS -> pagedAlbums.itemCount.takeIf { it > 0 }?.toString() ?: ""
@@ -449,7 +452,7 @@ fun LibraryRootScreen(
                     ) {
                         LibraryCategoryRow(
                             icon = category.vectorIcon(),
-                            label = category.label,
+                            label = rowLabel,
                             countLabel = countLabel,
                             editMode = editMode,
                             isVisible = isVisible,
@@ -461,6 +464,8 @@ fun LibraryRootScreen(
                                 haptics.tick()
                                 if (editMode) {
                                     onToggleCategoryVisible(category)
+                                } else if (category == LibraryCategoryKey.DOWNLOADS) {
+                                    onOpenDownloads?.invoke()
                                 } else {
                                     onOpenCategory(category)
                                 }
@@ -563,10 +568,11 @@ fun LibraryRootScreen(
                                 sourceKey = "library_root_recent_${left.id}",
                                 onOpenAlbum = onOpenAlbum,
                                 onOpenAlbumWithAnchor = onOpenAlbumWithAnchor,
-                                onLongPress = { anchorY, openDetail ->
+                                onLongPress = { anchorY, anchorBounds, openDetail ->
                                     contextMenu?.showAlbumMenu(
                                         album = left,
                                         anchorYFraction = anchorY,
+                                        anchorBoundsInRoot = anchorBounds,
                                         onAddToPlaylist = playlistActions::addAlbum,
                                         onPlayNext = { onPlayAlbumQuick(it, AlbumQuickPlayMode.PLAY_NEXT) },
                                         onPlayLater = { onPlayAlbumQuick(it, AlbumQuickPlayMode.PLAY_LATER) },
@@ -585,10 +591,11 @@ fun LibraryRootScreen(
                                 sourceKey = "library_root_recent_${right.id}",
                                 onOpenAlbum = onOpenAlbum,
                                 onOpenAlbumWithAnchor = onOpenAlbumWithAnchor,
-                                onLongPress = { anchorY, openDetail ->
+                                onLongPress = { anchorY, anchorBounds, openDetail ->
                                     contextMenu?.showAlbumMenu(
                                         album = right,
                                         anchorYFraction = anchorY,
+                                        anchorBoundsInRoot = anchorBounds,
                                         onAddToPlaylist = playlistActions::addAlbum,
                                         onPlayNext = { onPlayAlbumQuick(it, AlbumQuickPlayMode.PLAY_NEXT) },
                                         onPlayLater = { onPlayAlbumQuick(it, AlbumQuickPlayMode.PLAY_LATER) },
@@ -611,7 +618,8 @@ fun LibraryRootScreen(
             visible = collapseState.isPinned,
             backdrop = topBarBackdrop,
             canSampleBackdrop = { pinnedTopBarSamplingEnabled },
-            onGlassVisibleChanged = { isTopBarGlassVisible = it },
+            useProgressiveScrim = true,
+            showCollapsedTitle = false,
             modifier = Modifier.onGloballyPositioned { coords ->
                 if (coords.isAttached) {
                     pinnedTopBarBottomPx.floatValue = coords.boundsInRoot().bottom
@@ -625,6 +633,13 @@ fun LibraryRootScreen(
                         onClick = { showSourceSwitcher = true },
                         isCompact = true,
                     )
+                    if (onOpenSettings != null) {
+                        UserAvatarButton(
+                            initial = activeServer.username.take(1).uppercase().ifBlank { "A" },
+                            onClick = onOpenSettings,
+                            isCompact = true,
+                        )
+                    }
                 }
             },
         )
@@ -685,6 +700,8 @@ fun LibrarySubPageScreen(
     scrollStates: LibrarySubPageScrollStates = rememberLibrarySubPageScrollStates(),
     selectedAlbumSortOrder: LibraryAlbumSortOrder? = null,
     onSelectAlbumSortOrder: ((LibraryAlbumSortOrder) -> Unit)? = null,
+    albumViewMode: LibraryAlbumViewMode = LibraryAlbumViewMode.GRID,
+    onSelectAlbumViewMode: ((LibraryAlbumViewMode) -> Unit)? = null,
     localDirectoryListing: LocalDirectoryListing = LocalDirectoryListing(null, "", persistentListOf(), persistentListOf()),
     localFolderLocation: LocalFolderNavLocation = LocalFolderNavLocation(),
     localDirectorySortMode: LocalDirectorySortMode = LocalDirectorySortMode.FILENAME,
@@ -865,10 +882,11 @@ fun LibrarySubPageScreen(
 
     val showAzBar = subPage == LibrarySubPage.ALL_ARTISTS || subPage == LibrarySubPage.ALL_ALBUMS
     val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    val topChromeClearance = statusBarTop + AmTopChromeMetrics.TopOffset + AmTopChromeMetrics.ControlRowHeight
     val contentPadding = PaddingValues(
         start = 20.dp,
-        end = if (showAzBar) 34.dp else 20.dp,
-        top = statusBarTop + AmTheme.spacing.pinnedTopBarHeight + 12.dp,
+        end = 20.dp,
+        top = topChromeClearance + 10.dp,
         bottom = bottomClearance + 16.dp,
     )
 
@@ -884,13 +902,61 @@ fun LibrarySubPageScreen(
         albumZoomController.isActive &&
         albumZoomController.phase == JellyZoomPhase.SETTLED
     val topBarBackdrop = rememberLiquidBackdrop()
-    var isTopBarGlassVisible by remember { mutableStateOf(true) }
-    val isTopBarVisible = true
-    val pinnedTopBarSamplingEnabled = (isTopBarVisible || isTopBarGlassVisible) &&
-        !isNavTransitioning &&
+    val appMenuBackdrop = LocalLiquidBackdrop.current
+    val view = LocalView.current
+    val haptics = rememberAmHaptics()
+    val cornerGlassSpec = remember(colors.isDark) {
+        resolveDetailCornerGlassSpec(isLightSurface = !colors.isDark)
+    }
+    val pinnedTopBarSamplingEnabled = !isNavTransitioning &&
         !isOccludedByAlbumZoom &&
         browseBackdropAllowed()
     val pinnedTopBarBottomPx = remember { mutableFloatStateOf(0f) }
+
+    val openAlbumSortMenu: (Float, Rect) -> Unit = { anchorY, bounds ->
+        haptics.tick()
+        contextMenu?.show(
+            header = null,
+            actions = buildLibraryAlbumSortMenuActions(
+                effectiveAlbumSortOrder = effectiveAlbumSortOrder,
+                activeTint = colors.brandPrimary,
+                albumViewMode = albumViewMode,
+                includeViewModeToggle = onSelectAlbumViewMode != null,
+            ),
+            anchorYFraction = anchorY,
+            anchorBoundsInRoot = bounds,
+            anchorId = LIBRARY_ALBUM_SORT_ANCHOR_ID,
+            isDarkSurface = colors.isDark,
+            ambientPalette = null,
+            backdrop = appMenuBackdrop,
+            onAction = { action ->
+                val selectedMode = resolveLibraryAlbumViewModeFromMenuAction(action.id)
+                if (selectedMode != null) {
+                    onSelectAlbumViewMode?.invoke(selectedMode)
+                    return@show
+                }
+                when (val pill = resolveLibraryAlbumSortPillFromMenuAction(action.id)) {
+                    LibraryAlbumSortPill.ReleaseYear -> {
+                        val nextOrder = effectiveAlbumSortOrder.toggledReleaseYearOrder()
+                        if (usesExternalAlbumSort && onSelectAlbumSortOrder != null) {
+                            onSelectAlbumSortOrder(nextOrder)
+                        } else {
+                            scrollStates.localReleaseYearSort = nextOrder
+                        }
+                    }
+                    is LibraryAlbumSortPill.ServerList -> {
+                        if (usesExternalAlbumSort && onSelectAlbumSortOrder != null) {
+                            onSelectAlbumSortOrder(pill.sortOrder)
+                        } else {
+                            scrollStates.localReleaseYearSort = null
+                            onSelectAlbumListType(pill.type)
+                        }
+                    }
+                    null -> Unit
+                }
+            },
+        )
+    }
 
     CompositionLocalProvider(
         LocalAlbumZoomTopOcclusionPx provides { pinnedTopBarBottomPx.floatValue },
@@ -919,6 +985,21 @@ fun LibrarySubPageScreen(
                 horizontalArrangement = Arrangement.spacedBy(14.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
+                item(
+                    key = "subpage_large_title",
+                    span = { GridItemSpan(maxLineSpan) },
+                ) {
+                    Text(
+                        text = pageTitle,
+                        style = AmTheme.typography.largeTitle,
+                        color = colors.labelPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.graphicsLayer {
+                            alpha = collapseState.largeTitleAlpha().coerceIn(0f, 1f)
+                        },
+                    )
+                }
                 when (subPage) {
                     LibrarySubPage.ALL_ALBUMS -> {
                         libraryAllAlbumsGridItems(
@@ -963,6 +1044,7 @@ fun LibrarySubPageScreen(
                                     onShowMediaInfo = onShowMediaInfo,
                                 )
                             },
+                            albumViewMode = albumViewMode,
                         )
                     }
 
@@ -1006,6 +1088,20 @@ fun LibrarySubPageScreen(
                     .amElasticPullStretch(collapseState.pullOverscrollPx),
                 contentPadding = contentPadding,
             ) {
+                item(key = "subpage_large_title") {
+                    Text(
+                        text = pageTitle,
+                        style = AmTheme.typography.largeTitle,
+                        color = colors.labelPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .padding(bottom = 10.dp)
+                            .graphicsLayer {
+                                alpha = collapseState.largeTitleAlpha().coerceIn(0f, 1f)
+                            },
+                    )
+                }
                 when (subPage) {
                     LibrarySubPage.ALL_ARTISTS -> {
                     itemsIndexed(
@@ -1065,12 +1161,13 @@ fun LibrarySubPageScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .testTag("playlist_row_${playlist.id}")
-                                .amContextMenuTrigger(
+                                .amContextMenuAnchorTrigger(
                                     onTap = { onOpenPlaylist(playlist) },
-                                    onOpenMenu = { anchorY ->
+                                    onOpenMenu = { anchorY, anchorBounds ->
                                         contextMenu?.showPlaylistMenu(
                                             playlist = playlist,
                                             anchorYFraction = anchorY,
+                                            anchorBoundsInRoot = anchorBounds,
                                             onPlayNow = { onPlayPlaylistQuick(it, false) },
                                             onShuffle = { onPlayPlaylistQuick(it, true) },
                                             onOpenDetail = onOpenPlaylist,
@@ -1180,12 +1277,13 @@ fun LibrarySubPageScreen(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .amContextMenuTrigger(
+                                .amContextMenuAnchorTrigger(
                                     onTap = { onPlaySong(song) },
-                                    onOpenMenu = { anchorY ->
+                                    onOpenMenu = { anchorY, anchorBounds ->
                                         contextMenu?.showSongMenu(
                                             song = song,
                                             anchorYFraction = anchorY,
+                                            anchorBoundsInRoot = anchorBounds,
                                             onPlaySingleSongOnly = onPlaySingleSongOnly,
                                             onPlayNext = onPlayNextSong,
                                             onPlayLater = onPlayLaterSong,
@@ -1355,7 +1453,7 @@ fun LibrarySubPageScreen(
                         scope.launch {
                             when {
                                 activeGridState != null -> activeGridState.scrollToItem(targetIdx)
-                                activeListState != null -> activeListState.scrollToItem(targetIdx)
+                                activeListState != null -> activeListState.scrollToItem(targetIdx + 1)
                             }
                         }
                     }
@@ -1364,7 +1462,7 @@ fun LibrarySubPageScreen(
                 modifier = Modifier
                     .align(Alignment.CenterEnd)
                     .statusBarsPadding()
-                    .padding(top = AmTheme.spacing.pinnedTopBarHeight, bottom = bottomClearance, end = 2.dp),
+                    .padding(top = AmTopChromeMetrics.TopOffset + AmTopChromeMetrics.ControlRowHeight, bottom = bottomClearance, end = 2.dp),
             )
         }
 
@@ -1386,46 +1484,122 @@ fun LibrarySubPageScreen(
             }
         }
 
-        AmPinnedGlassTopBar(
-            title = pageTitle,
-            visible = isTopBarVisible,
+        AmTopProgressiveScrim(
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .fillMaxWidth()
+                .height(topChromeClearance + 18.dp),
+            baseColor = colors.bgCanvas,
             backdrop = topBarBackdrop,
-            canSampleBackdrop = { pinnedTopBarSamplingEnabled },
-            onGlassVisibleChanged = { isTopBarGlassVisible = it },
-            modifier = Modifier.onGloballyPositioned { coords ->
-                if (coords.isAttached) {
-                    pinnedTopBarBottomPx.floatValue = coords.boundsInRoot().bottom
+            enableProgressiveBlur = pinnedTopBarSamplingEnabled,
+        )
+
+        DetailCornerTopBar(
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .onGloballyPositioned { coords ->
+                    if (coords.isAttached) {
+                        pinnedTopBarBottomPx.floatValue = coords.boundsInRoot().bottom
+                    }
+                },
+        ) {
+            DetailCornerBackButton(
+                onClick = onBack,
+                spec = cornerGlassSpec,
+                iconTint = colors.labelPrimary,
+                backdrop = topBarBackdrop,
+                canSampleBackdrop = { pinnedTopBarSamplingEnabled },
+                testTag = "library_subpage_back",
+                modifier = Modifier.align(Alignment.CenterStart),
+            )
+            Text(
+                text = pageTitle,
+                style = AmTheme.typography.navInlineTitle,
+                color = colors.labelPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .graphicsLayer {
+                        alpha = (1f - collapseState.largeTitleAlpha()).coerceIn(0f, 1f)
+                    },
+            )
+            when {
+                subPage == LibrarySubPage.ALL_ALBUMS -> {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.CenterEnd)
+                            .height(36.dp)
+                            .testTag("library_albums_sort_button")
+                            .liquidGlassSurface(
+                                shape = AmShapes.Pill,
+                                backdrop = topBarBackdrop,
+                                canSampleBackdrop = { pinnedTopBarSamplingEnabled },
+                            )
+                            .amContextMenuAnchorTrigger(
+                                onTap = null,
+                                isInScrollableContainer = false,
+                                bloomShape = AmShapes.Pill,
+                                anchorId = LIBRARY_ALBUM_SORT_ANCHOR_ID,
+                                onOpenMenuLabel = "排序：${effectiveAlbumSortOrder.pillLabel(selected = true)}",
+                                onOpenMenu = openAlbumSortMenu,
+                            )
+                            .padding(horizontal = 13.dp, vertical = 6.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = "排序 · ${effectiveAlbumSortOrder.pillLabel(selected = true)}",
+                            style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.SemiBold),
+                            color = colors.brandPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
-            },
-            onBackClick = onBack,
-            backLabel = "资料库",
-            actions = {
-                if (createPlaylistServerId != null) {
-                    IconButton(
+                createPlaylistServerId != null -> {
+                    LiquidGlassCircleButton(
                         onClick = { playlistActions.create(createPlaylistServerId) },
-                        modifier = Modifier.size(44.dp).testTag("library_create_playlist"),
+                        contentDescription = "新建播放列表",
+                        size = AmTopChromeMetrics.ControlRowHeight,
+                        style = LiquidGlassStyle.CLEAR,
+                        backdrop = topBarBackdrop,
+                        canSampleBackdrop = { pinnedTopBarSamplingEnabled },
+                        modifier = Modifier
+                            .align(Alignment.CenterEnd)
+                            .testTag("library_create_playlist"),
                     ) {
                         Image(
                             painter = rememberVectorPainter(AmIcons.Plus),
-                            contentDescription = "新建播放列表",
+                            contentDescription = null,
                             colorFilter = ColorFilter.tint(colors.brandPrimary),
                             modifier = Modifier.size(20.dp),
                         )
                     }
-                } else if (subPage == LibrarySubPage.MUSIC_FOLDERS && activeServer?.isLocalFolder == true) {
-                    Text(
-                        text = stringResource(R.string.local_browser_manage_sources),
-                        style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.SemiBold),
-                        color = colors.brandText,
-                        modifier = Modifier
-                            .testTag("local_folder_manage_sources_button")
-                            .clip(AmShapes.Pill)
-                            .clickable(onClick = onOpenLocalSourceManagement)
-                            .padding(horizontal = 10.dp, vertical = 6.dp),
-                    )
                 }
-            },
-        )
+                subPage == LibrarySubPage.MUSIC_FOLDERS && activeServer?.isLocalFolder == true -> {
+                    LiquidGlassButton(
+                        onClick = onOpenLocalSourceManagement,
+                        shape = AmShapes.Pill,
+                        style = LiquidGlassStyle.CLEAR,
+                        backdrop = topBarBackdrop,
+                        contentDescription = stringResource(R.string.local_browser_manage_sources),
+                        minHeight = 36.dp,
+                        contentPadding = PaddingValues(horizontal = 13.dp, vertical = 6.dp),
+                        modifier = Modifier
+                            .align(Alignment.CenterEnd)
+                            .testTag("local_folder_manage_sources_button"),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.local_browser_manage_sources),
+                            style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.SemiBold),
+                            color = colors.brandPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+        }
     }
     }
 }
@@ -1457,9 +1631,10 @@ private fun AlphabetFastIndexBar(
         }
     }
 
-    val textSizePx = with(density) { 10.sp.toPx() }
-    val activeColorArgb = colors.brandText.toArgb()
-    val normalColorArgb = colors.brandText.copy(alpha = if (colors.isDark) 0.80f else 0.85f).toArgb()
+    val textSizePx = with(density) { 9.5.sp.toPx() }
+    val visualTrailingHalfWidthPx = with(density) { 6.dp.toPx() }
+    val activeColorArgb = colors.brandPrimary.toArgb()
+    val normalColorArgb = colors.brandPrimary.copy(alpha = if (colors.isDark) 0.78f else 0.84f).toArgb()
     val normalPaint = remember(textSizePx, normalColorArgb) {
         AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
             textAlign = AndroidPaint.Align.CENTER
@@ -1516,7 +1691,7 @@ private fun AlphabetFastIndexBar(
         val count = AzLetters.size
         if (count == 0 || size.height <= 1f) return@Canvas
         val slotHeight = size.height / count.toFloat()
-        val centerX = size.width * 0.5f
+        val centerX = (size.width - visualTrailingHalfWidthPx).coerceIn(0f, size.width)
         val baselineOffset = (normalPaint.descent() + normalPaint.ascent()) * 0.5f
         drawIntoCanvas { canvas ->
             val native = canvas.nativeCanvas
@@ -1700,6 +1875,7 @@ private fun LibraryCategoryRow(
 }
 
 private fun LibraryCategoryKey.vectorIcon(): ImageVector = when (this) {
+    LibraryCategoryKey.DOWNLOADS -> LibraryCategoryIcons.Download
     LibraryCategoryKey.PLAYLISTS -> AmIcons.QueueList
     LibraryCategoryKey.ARTISTS -> LibraryCategoryIcons.Artist
     LibraryCategoryKey.ALBUMS -> AmIcons.Library

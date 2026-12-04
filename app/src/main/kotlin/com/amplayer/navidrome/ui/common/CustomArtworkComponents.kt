@@ -238,27 +238,14 @@ fun CustomOverrideArtwork(
         }
     }
 
-    val effectiveShape = remember(shape) {
-        if (shape is ContinuousRoundedRectangle) {
-            RoundedCornerShape(
-                topStart = shape.topStart,
-                topEnd = shape.topEnd,
-                bottomEnd = shape.bottomEnd,
-                bottomStart = shape.bottomStart,
-            )
-        } else {
-            shape
-        }
-    }
-
     Box(
         modifier = (if (enforceSquare) modifier.aspectRatio(1f) else modifier)
-            .clip(effectiveShape)
+            .clip(shape)
             .background(placeholderColor)
             .drawWithCache {
                 val stroke = Stroke(width = 1.dp.toPx())
-                if (effectiveShape is RoundedCornerShape) {
-                    val crPx = effectiveShape.topStart.toPx(size, this)
+                if (shape is RoundedCornerShape) {
+                    val crPx = shape.topStart.toPx(size, this)
                         .coerceIn(0f, size.minDimension * 0.5f)
                     val corner = CornerRadius(crPx, crPx)
                     onDrawWithContent {
@@ -270,7 +257,7 @@ fun CustomOverrideArtwork(
                         )
                     }
                 } else {
-                    val outline = effectiveShape.createOutline(size, layoutDirection, this)
+                    val outline = shape.createOutline(size, layoutDirection, this)
                     onDrawWithContent {
                         drawContent()
                         drawOutline(

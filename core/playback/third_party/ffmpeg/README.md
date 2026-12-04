@@ -1,10 +1,16 @@
 # Android FFmpeg audio decoder
 
-The Java sources in `src/main/java/androidx/media3/decoder/ffmpeg/`, `ffmpeg_jni.cc` and `consumer-rules.pro` are unchanged from the AndroidX Media3 `1.11.1` tag (Apache-2.0). The tag resolves to commit `8c6678b657ede1e7883fc164ef73ed483c7796c3`. Recheck the extension, JNI signatures and keep rules whenever upgrading Media3. [Upstream decoder module](https://github.com/androidx/media/tree/8c6678b657ede1e7883fc164ef73ed483c7796c3/libraries/decoder_ffmpeg)
+The Java sources in `src/main/java/androidx/media3/decoder/ffmpeg/` and `ffmpeg_jni.cc` are based on the AndroidX Media3 `1.11.1` tag (Apache-2.0), commit `8c6678b657ede1e7883fc164ef73ed483c7796c3`. Local changes handle missing initialization data, fix PCM frame accounting and buffer growth, and add direct S32 output. The pinned `consumer-rules.pro` keeps the native methods and the Java buffer-growth callback. [Upstream decoder module](https://github.com/androidx/media/tree/8c6678b657ede1e7883fc164ef73ed483c7796c3/libraries/decoder_ffmpeg)
 
 `ffmpeg-8.1.2.tar.xz` is the complete, unmodified FFmpeg release source. The build enables `libavcodec`, `libavutil`, and `libswresample` as shared libraries under LGPL-2.1-or-later, with `GPL`, `VERSION3`, and `NONFREE` disabled. Keep the license texts and source headers with any redistribution. The detached upstream signature was verified with key fingerprint `FCF9 86EA 15E6 E293 A564 4F10 B432 2F04 D676 58D8`. [FFmpeg release archive](https://ffmpeg.org/releases/ffmpeg-8.1.2.tar.xz) · [FFmpeg license](COPYING.LGPLv2.1) · [Media3 license](LICENSE-Media3-Apache-2.0.txt)
 
 The audio allowlist enables AAC, AC-3, E-AC-3, TrueHD, DTS (DCA), MPEG audio via the `mp3` decoder, Vorbis, Opus, AMR-NB, AMR-WB, FLAC, ALAC, G.711 μ-law/A-law, WavPack (`wavpack`), and Monkey's Audio (`ape`). Media3 supplies demuxed audio packets. Video decoders, encoders, demuxers, protocols, and optional external libraries are disabled.
+
+## PCM output and metadata
+
+The renderer prefers packed S32 for FLAC and ALAC streams with a declared source depth above 16 bits when the sink reports direct support. The JNI bridge converts decoded integer PCM at the same rate and layout and preserves all 32 bits for S32 input. The existing S16 and float choices cover other streams and sinks. Use `FfmpegLibrary.getSourceBitDepth(Format)` to read the source depth independently of decoder availability. The method returns `Format.NO_VALUE` without a recognizable FLAC or ALAC depth field. Attribute the value to the FFmpeg playback path only after identifying the active decoder.
+
+The original JNI entry points and signatures are retained. Package the updated Java code and `libffmpegJNI.so` together for each ABI so the S32 path can resolve the new native entry point.
 
 ## Rebuild and verify
 

@@ -5,19 +5,32 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.GraphicsLayerScope
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.drawOutline
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.isSpecified
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.util.lerp
 import com.amplayer.navidrome.core.liquidglass.optics.LiquidBackdrop
 import com.amplayer.navidrome.core.liquidglass.optics.LiquidBackdropEffects
 import com.amplayer.navidrome.core.liquidglass.optics.LiquidBackdropHighlight
+import com.amplayer.navidrome.core.liquidglass.optics.LiquidBackdropShadow
 import com.amplayer.navidrome.core.liquidglass.optics.LocalLiquidBackdrop
 import com.amplayer.navidrome.core.liquidglass.optics.isLiquidGlassLensSupportedShape
 import com.amplayer.navidrome.core.liquidglass.optics.liquidBackdropSurface
+import com.amplayer.navidrome.core.liquidglass.physics.LiquidGlassOutlineCache
+import com.amplayer.navidrome.core.liquidglass.physics.drawDualContrastGlassContour
+import com.amplayer.navidrome.core.liquidglass.physics.drawInsetFeatheredGlassVeil
+import com.amplayer.navidrome.core.liquidglass.physics.isPillOrCircleShape
 import com.amplayer.navidrome.core.liquidglass.tokens.DynamicGlassTint
 import com.amplayer.navidrome.core.liquidglass.tokens.GlassSurfaceRole
 import com.amplayer.navidrome.core.liquidglass.tokens.LiquidGlassPalette
@@ -51,9 +64,24 @@ fun Modifier.liquidGlassSurface(
     refractionAmount: Dp = LocalLiquidGlassTuning.current.optics.surfaceDefault.refractionAmount,
     dynamicRole: GlassSurfaceRole? = null,
     canSampleBackdrop: (() -> Boolean)? = null,
+    elevationShadow: (() -> LiquidBackdropShadow?)? = null,
+    outerContactStrokeColor: Color = Color.Unspecified,
+    tintColorProvider: (() -> Color)? = null,
+    outerContactStrokeColorProvider: (() -> Color)? = null,
+    layerBlock: (GraphicsLayerScope.() -> Unit)? = null,
+    useFastRoundRect: (() -> Boolean)? = null,
 ): Modifier {
     val env = LocalLiquidGlassEnvironment.current
-    val optics = LocalLiquidGlassTuning.current.optics
+    val tuning = LocalLiquidGlassTuning.current
+    val optics = tuning.optics
+    val highlightTuning = tuning.pressHighlight
+    val outlineCache = remember { LiquidGlassOutlineCache() }
+    val roleOptics = when (dynamicRole) {
+        GlassSurfaceRole.BOTTOM_DOCK -> optics.dockCapsule
+        GlassSurfaceRole.MINI_PLAYER -> optics.miniPlayerCapsule
+        GlassSurfaceRole.CONTEXT_MENU -> optics.contextMenuPanel
+        else -> optics.surfaceDefault
+    }
     val dynamicPalette = LocalLiquidGlassPalette.current
     val appearance = resolveLiquidGlassSurfaceAppearance(
         tintColor = tintColor,
@@ -73,6 +101,8 @@ fun Modifier.liquidGlassSurface(
     val lensShapeSupported = isLiquidGlassLensSupportedShape(shape)
     val useBackdropHighlight =
         engine == ResolvedGlassEngine.LIQUID_GLASS_BACKDROP && showBorder && lensShapeSupported
+    val hasOuterContactStroke = outerContactStrokeColorProvider != null ||
+        (outerContactStrokeColor.isSpecified && outerContactStrokeColor.alpha > 0.001f)
 
     val glassLayer = this.liquidBackdropSurface(
         backdrop = backdrop,
@@ -87,8 +117,9 @@ fun Modifier.liquidGlassSurface(
                     blurRadiusPx = blurRadius.toPx(),
                     refractionHeightPx = refractionHeight.toPx(),
                     refractionAmountPx = refractionAmount.toPx(),
-                    depthEffect = true,
-                    chromaticAberration = true,
+                    depthEffect = roleOptics.depthEffect,
+                    chromaticAberration = roleOptics.chromaticAberration,
+                    applyVibrancy = roleOptics.vibrancy,
                 )
             }
         },
@@ -106,21 +137,89 @@ fun Modifier.liquidGlassSurface(
                 null
             }
         },
+        shadow = elevationShadow?.let { provider ->
+            {
+                if (canSampleBackdrop?.invoke() == false) null else provider()
+            }
+        },
+        layerBlock = layerBlock,
         canSampleBackdrop = canSampleBackdrop?.let { gate -> { gate() } },
         onDrawSurface = {
             if (canSampleBackdrop?.invoke() != false) {
-                drawRect(color = appearance.tintColor)
+                val resolvedTint = tintColorProvider?.invoke() ?: appearance.tintColor
+                drawInsetFeatheredGlassVeil(
+                    tintColor = resolvedTint,
+                )
             }
         },
+        onDrawFront = if (showBorder || hasOuterContactStroke) {
+            {
+                if (canSampleBackdrop?.invoke() != false) {
+                    val fastRoundRect = useFastRoundRect?.invoke() == true
+                    if (showBorder && lensShapeSupported) {
+                        drawDualContrastGlassContour(
+                            shape = shape,
+                            isLightSurface = !env.isDark,
+                            edgeBoost = 0f,
+                            tuning = highlightTuning,
+                            outlineCache = outlineCache,
+                            useFastRoundRect = fastRoundRect,
+                        )
+                    }
+                    val contactColor = outerContactStrokeColorProvider?.invoke() ?: outerContactStrokeColor
+                    if (contactColor.isSpecified && contactColor.alpha > 0.001f) {
+                        if (fastRoundRect && isPillOrCircleShape(shape)) {
+                            val r = size.minDimension * 0.5f
+                            drawRoundRect(
+                                color = contactColor,
+                                cornerRadius = CornerRadius(r, r),
+                                style = Stroke(width = 0.5.dp.toPx()),
+                            )
+                        } else {
+                            val outline = outlineCache.getOuterOutline(shape, size, layoutDirection, this)
+                            drawOutline(
+                                outline = outline,
+                                color = contactColor,
+                                style = Stroke(width = 0.5.dp.toPx()),
+                            )
+                        }
+                    }
+                }
+            }
+        } else {
+            null
+        },
         fallback = {
-            val clearVeil = appearance.tintColor.copy(
-                alpha = appearance.tintColor.alpha.coerceAtMost(
+            val resolvedFallbackTint = tintColorProvider?.invoke() ?: appearance.tintColor
+            val clearVeil = resolvedFallbackTint.copy(
+                alpha = resolvedFallbackTint.alpha.coerceAtMost(
                     resolveStaticFallbackGlassMaxAlpha(isDark = env.isDark),
                 ),
             )
-            this
+            val shadowSpec = if (canSampleBackdrop?.invoke() == false) null else elevationShadow?.invoke()
+            val withShadow = if (shadowSpec != null && shadowSpec.alpha > 0.001f && shadowSpec.radius > 0.dp) {
+                val shadowColor = shadowSpec.color.copy(
+                    alpha = (shadowSpec.color.alpha * shadowSpec.alpha).coerceIn(0f, 1f),
+                )
+                this.shadow(
+                    elevation = (shadowSpec.radius * 0.45f).coerceAtLeast(2.dp),
+                    shape = shape,
+                    clip = false,
+                    ambientColor = shadowColor,
+                    spotColor = shadowColor,
+                )
+            } else {
+                this
+            }
+            val baseFallback = withShadow
                 .clip(shape)
                 .background(color = clearVeil, shape = shape)
+            val contactColor = outerContactStrokeColorProvider?.invoke() ?: outerContactStrokeColor
+            if (contactColor.isSpecified && contactColor.alpha > 0.001f) {
+                baseFallback.border(width = 0.5.dp, color = contactColor, shape = shape)
+            } else {
+                baseFallback
+            }
         },
     )
 
@@ -167,6 +266,46 @@ const val LIQUID_GLASS_STATIC_FALLBACK_MAX_ALPHA_DARK: Float = 0.42f
  */
 fun resolveStaticFallbackGlassMaxAlpha(isDark: Boolean): Float =
     if (isDark) LIQUID_GLASS_STATIC_FALLBACK_MAX_ALPHA_DARK else LIQUID_GLASS_STATIC_FALLBACK_MAX_ALPHA_LIGHT
+
+/**
+ * Resolves the unified soft outer elevation shadow shared across floating Liquid Glass bottom
+ * dock capsules, search capsule, MiniPlayer bar, and adjacent circular buttons.
+ *
+ * Adapts smoothly via [backdropDarkness] (`0f` over bright/white backgrounds -> `1f` over dark
+ * canvases) so floating glass capsules stay cleanly separated over pure-white light surfaces
+ * without introducing heavy dark halos in dark mode.
+ */
+fun resolveLiquidGlassElevationShadow(
+    isDarkSurface: Boolean,
+    backdropDarkness: Float? = null,
+    elevationScale: Float = 1f,
+): LiquidBackdropShadow {
+    val darkness = backdropDarkness?.takeIf { it.isFinite() }?.coerceIn(0f, 1f)
+        ?: if (isDarkSurface) 1f else 0f
+    val scale = if (elevationScale.isFinite()) elevationScale.coerceIn(0f, 2f) else 1f
+    val radiusDp = lerp(12f, 10f, darkness)
+    val shadowAlpha = (lerp(0.12f, 0.20f, darkness) * scale).coerceIn(0f, 0.36f)
+    return LiquidBackdropShadow(
+        radius = radiusDp.dp,
+        color = Color.Black.copy(alpha = shadowAlpha),
+        alpha = 1f,
+    )
+}
+
+/**
+ * Resolves the subtle `0.5dp` outer contact hairline stroke that keeps light-mode floating glass
+ * capsules crisp against pure-white surfaces while smoothly dissolving to [Color.Transparent]
+ * over dark backgrounds.
+ */
+fun resolveLiquidGlassOuterContactStrokeColor(
+    isDarkSurface: Boolean,
+    backdropDarkness: Float? = null,
+): Color {
+    val darkness = backdropDarkness?.takeIf { it.isFinite() }?.coerceIn(0f, 1f)
+        ?: if (isDarkSurface) 1f else 0f
+    val alpha = (0.08f * (1f - darkness)).coerceIn(0f, 0.08f)
+    return if (alpha <= 0.001f) Color.Transparent else Color.Black.copy(alpha = alpha)
+}
 
 @Immutable
 data class LiquidGlassSurfaceAppearance(

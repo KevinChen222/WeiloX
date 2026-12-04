@@ -182,7 +182,7 @@ internal class ParametricEqStage : PcmDspStage {
                 y1[index][channel] = output
                 value = output
             }
-            return value.toFloat().coerceIn(-1f, 1f)
+            return value.toFloat()
         }
     }
 }
@@ -263,8 +263,8 @@ internal class StereoDspStage : PcmDspStage {
             }
             left *= leftGain
             right *= rightGain
-            buffer.putFloat(offset, left.coerceIn(-1f, 1f))
-            buffer.putFloat(offset + 4, right.coerceIn(-1f, 1f))
+            buffer.putFloat(offset, left)
+            buffer.putFloat(offset + 4, right)
             offset += frameBytes
         }
     }
@@ -474,7 +474,8 @@ internal class DspProcessorChain(
             var offset = buffer.position()
             val end = buffer.limit()
             while (offset + 4 <= end) {
-                buffer.putFloat(offset, (buffer.getFloat(offset) * gain).coerceIn(-1f, 1f))
+                // Keep headroom for downstream EQ/stereo/limiter. Quantize only at output.
+                buffer.putFloat(offset, buffer.getFloat(offset) * gain)
                 offset += 4
             }
         }

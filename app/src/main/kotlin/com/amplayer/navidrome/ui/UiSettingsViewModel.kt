@@ -34,6 +34,7 @@ import com.amplayer.navidrome.data.InvalidCustomArtwork
 import com.amplayer.navidrome.data.InvalidCustomArtworkReason
 import com.amplayer.navidrome.data.CustomFontImportResult
 import com.amplayer.navidrome.data.CustomFontManager
+import com.amplayer.navidrome.data.LibraryAlbumViewMode
 import com.amplayer.navidrome.data.LibraryCategoryKey
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
@@ -174,6 +175,15 @@ class UiSettingsViewModel internal constructor(
             initialValue = LibraryAlbumSortOrder.RECENTLY_ADDED,
         )
 
+    val libraryAlbumViewMode: StateFlow<LibraryAlbumViewMode> = uiPrefs
+        .map { it.libraryAlbumViewMode }
+        .distinctUntilChanged()
+        .stateIn(
+            scope = scope,
+            started = SharingStarted.WhileSubscribed(5_000L),
+            initialValue = LibraryAlbumViewMode.Default,
+        )
+
     val artistAlbumSortOrder: StateFlow<ArtistAlbumSortOrder> = uiPrefs
         .map { it.artistAlbumSortOrder }
         .distinctUntilChanged()
@@ -247,6 +257,12 @@ class UiSettingsViewModel internal constructor(
     fun setThemeMode(mode: AmThemeMode) {
         scope.launch {
             uiPreferencesRepository.setThemeModeName(mode.name)
+        }
+    }
+
+    fun setLibraryAlbumViewMode(mode: LibraryAlbumViewMode) {
+        scope.launch {
+            uiPreferencesRepository.setLibraryAlbumViewMode(mode)
         }
     }
 

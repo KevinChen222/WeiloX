@@ -91,11 +91,21 @@ object DynamicGlassTint {
         backdropLuminance: Float,
         isDarkSurface: Boolean,
     ): DynamicGlassTokens {
-        if (!isDarkSurface && anchorColor == null) {
+        if (!isDarkSurface) {
+            val infusedTop = if (anchorColor != null) {
+                lerp(Color(0xFFFDFDFF), anchorColor, 0.08f)
+            } else {
+                Color(0xFFFDFDFF)
+            }
+            val infusedBottom = if (anchorColor != null) {
+                lerp(Color(0xFFF2F3F8), anchorColor, 0.06f)
+            } else {
+                Color(0xFFF2F3F8)
+            }
             return DynamicGlassTokens(
-                primaryFill = Color(0xFFFDFDFF).copy(alpha = 0.58f),
-                secondaryFill = Color(0xFFF0F1F6).copy(alpha = 0.54f),
-                borderTop = Color.White.copy(alpha = 0.68f),
+                primaryFill = infusedTop.copy(alpha = 0.76f),
+                secondaryFill = infusedBottom.copy(alpha = 0.72f),
+                borderTop = Color.White.copy(alpha = 0.72f),
                 borderBottom = Color.Black.copy(alpha = 0.10f),
                 labelPrimary = Color(0xFF0A0A0C),
                 labelSecondary = Color(0xFF3C3C43).copy(alpha = 0.68f),
@@ -107,20 +117,20 @@ object DynamicGlassTint {
 
         val baseDark = Color(0xFF1A1B20)
         val infusedTop = if (anchorColor != null) {
-            val blended = lerp(baseDark, anchorColor, 0.36f)
-            if (accentColor != null) lerp(blended, accentColor, 0.08f) else blended
+            val blended = lerp(baseDark, anchorColor, 0.22f)
+            if (accentColor != null) lerp(blended, accentColor, 0.06f) else blended
         } else {
-            Color(0xFF24252B)
+            Color(0xFF222329)
         }
         val infusedBottom = if (anchorColor != null) {
-            lerp(Color(0xFF121318), anchorColor, 0.24f)
+            lerp(Color(0xFF121318), anchorColor, 0.18f)
         } else {
             Color(0xFF18191E)
         }
 
-        val adaptiveTopAlpha = (0.42f + backdropLuminance.coerceIn(0f, 0.40f) * 0.15f)
-            .coerceIn(0.42f, 0.48f)
-        val adaptiveBottomAlpha = (adaptiveTopAlpha + 0.04f).coerceIn(0.46f, 0.52f)
+        val adaptiveTopAlpha = (0.72f + backdropLuminance.coerceIn(0f, 0.40f) * 0.10f)
+            .coerceIn(0.72f, 0.76f)
+        val adaptiveBottomAlpha = (adaptiveTopAlpha + 0.04f).coerceIn(0.76f, 0.80f)
 
         return DynamicGlassTokens(
             primaryFill = infusedTop.copy(alpha = adaptiveTopAlpha),

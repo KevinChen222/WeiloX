@@ -93,11 +93,13 @@ internal fun buildPreparedKaraokeLine(
     topHeadroomPx: Float,
     maxLiftPx: Float,
     glowOutsetPx: Float,
+    autospaceGapPx: Float = 0f,
 ): PreparedKaraokeLine {
     if (!line.isWordSynced || maxWidthPx <= 1f) {
         return PreparedKaraokeLine(rows = emptyList(), totalHeightPx = 0f, isRtl = false)
     }
 
+    val safeAutospaceGapPx = autospaceGapPx.coerceAtLeast(0f)
     val contentStyle = textStyle.copy(
         textDirection = TextDirection.Content,
         lineBreak = LyricsWordLineBreak,
@@ -106,12 +108,26 @@ internal fun buildPreparedKaraokeLine(
     val isRtl = line.words.any { containsRtlCharacters(it.text) }
     val layoutCache = HashMap<String, TextLayoutResult>(line.words.size * 2)
     fun measureCachedLayout(text: String): TextLayoutResult = layoutCache.getOrPut(text) {
-        textMeasurer.measure(
-            text = text,
-            style = contentStyle,
-            maxLines = 1,
-            constraints = Constraints(maxWidth = Int.MAX_VALUE),
-        )
+        val autospaced = if (safeAutospaceGapPx > 0f) {
+            buildCjkLatinAutospacedText(text, contentStyle.fontSize)
+        } else {
+            null
+        }
+        if (autospaced != null) {
+            textMeasurer.measure(
+                text = autospaced,
+                style = contentStyle,
+                maxLines = 1,
+                constraints = Constraints(maxWidth = Int.MAX_VALUE),
+            )
+        } else {
+            textMeasurer.measure(
+                text = text,
+                style = contentStyle,
+                maxLines = 1,
+                constraints = Constraints(maxWidth = Int.MAX_VALUE),
+            )
+        }
     }
 
     val wrappedRows = wrapKaraokeWords(
@@ -120,6 +136,8 @@ internal fun buildPreparedKaraokeLine(
         measureWidth = { text ->
             if (text.isEmpty()) 0f else measureCachedLayout(text).size.width.toFloat()
         },
+        balanced = true,
+        autospaceGapPx = safeAutospaceGapPx,
     )
     if (wrappedRows.isEmpty()) {
         return PreparedKaraokeLine(rows = emptyList(), totalHeightPx = 0f, isRtl = isRtl)
@@ -184,17 +202,26 @@ internal fun buildPreparedKaraokeLine(
 
         val rowHeight = rowTokens.maxOfOrNull { it.layout.size.height.toFloat() }
             ?.coerceAtLeast(lineStepHeight) ?: lineStepHeight
-        val rawRowWidth = rowTokens.sumOf { it.layout.size.width.toDouble() }.toFloat()
-        val rowStartX = if (isRightAligned) {
-            (maxWidthPx - rawRowWidth).coerceAtLeast(0f)
-        } else {
-            0f
-        }
-
         val visualOrderIndices = if (isRtl) {
             IntArray(rowTokens.size) { rowTokens.lastIndex - it }
         } else {
             IntArray(rowTokens.size) { it }
+        }
+        val visualGapsAfter = FloatArray(visualOrderIndices.size) { pos ->
+            if (safeAutospaceGapPx > 0f && pos + 1 < visualOrderIndices.size) {
+                val leftTok = rowTokens[visualOrderIndices[pos]]
+                val rightTok = rowTokens[visualOrderIndices[pos + 1]]
+                if (needsCjkLatinGapBetweenTexts(leftTok.text, rightTok.text)) safeAutospaceGapPx else 0f
+            } else {
+                0f
+            }
+        }
+        val rawRowWidth = rowTokens.sumOf { it.layout.size.width.toDouble() }.toFloat() +
+            visualGapsAfter.sum()
+        val rowStartX = if (isRightAligned) {
+            (maxWidthPx - rawRowWidth).coerceAtLeast(0f)
+        } else {
+            0f
         }
 
         val words = ArrayList<PreparedKaraokeWord>(rowTokens.size)
@@ -204,7 +231,8 @@ internal fun buildPreparedKaraokeLine(
         var earliestAnim = Long.MAX_VALUE
         var latestLiftSettle = Long.MIN_VALUE
 
-        for (logicalIdx in visualOrderIndices) {
+        for (visualPos in visualOrderIndices.indices) {
+            val logicalIdx = visualOrderIndices[visualPos]
             val token = rowTokens[logicalIdx]
             val liftStart = liftStarts[logicalIdx]
             val liftDuration = liftDurations[logicalIdx]
@@ -227,7 +255,7 @@ internal fun buildPreparedKaraokeLine(
                     isLongSyllable = token.isLongSyllable,
                 ),
             )
-            cursorX += w
+            cursorX += w + visualGapsAfter[visualPos]
             firstStart = minOf(firstStart, token.sweepStartMs)
             lastEnd = maxOf(lastEnd, token.sweepEndMs)
             earliestAnim = minOf(earliestAnim, token.startTimeMs, token.sweepStartMs, liftStart)

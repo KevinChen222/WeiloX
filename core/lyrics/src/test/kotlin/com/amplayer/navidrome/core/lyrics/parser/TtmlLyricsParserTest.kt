@@ -104,6 +104,63 @@ class TtmlLyricsParserTest {
     }
 
     @Test
+    fun selectsBestBcp47TranslationAcrossMetadataAndInlineTracks() {
+        val ttml = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <tt xmlns="http://www.w3.org/ns/ttml"
+                xmlns:ttm="http://www.w3.org/ns/ttml#metadata"
+                xmlns:itunes="http://music.apple.com/lyric-ttml-internal"
+                xml:lang="ja">
+              <head>
+                <metadata>
+                  <iTunesMetadata xmlns="http://music.apple.com/lyric-ttml-internal">
+                    <translations>
+                      <translation xml:lang="en">
+                        <text for="L1">English translation</text>
+                      </translation>
+                      <translation xml:lang="zh-TW">
+                        <text for="L1">繁體中文翻譯</text>
+                      </translation>
+                      <translation xml:lang="zh-CN">
+                        <text for="L1">简体中文翻译</text>
+                      </translation>
+                    </translations>
+                  </iTunesMetadata>
+                </metadata>
+              </head>
+              <body>
+                <div>
+                  <p begin="00:01.000" end="00:04.000" itunes:key="L1">
+                    <span begin="00:01.000" end="00:04.000">ありがとう</span>
+                  </p>
+                  <p begin="00:05.000" end="00:08.000">
+                    <span begin="00:05.000" end="00:08.000">さよなら</span>
+                    <span ttm:role="x-translation" xml:lang="zh-Hans">再见（简）</span>
+                    <span ttm:role="x-translation" xml:lang="zh-Hant">再見（繁）</span>
+                    <span ttm:role="x-translation" xml:lang="en">Goodbye</span>
+                  </p>
+                </div>
+              </body>
+            </tt>
+        """.trimIndent()
+
+        val hansTrack = parser.parse(ttml, context.copy(preferredTranslationLanguage = "zh-Hans"))
+        assertNotNull(hansTrack)
+        assertEquals("简体中文翻译", hansTrack!!.lines[0].translation)
+        assertEquals("再见（简）", hansTrack.lines[1].translation)
+
+        val hantTrack = parser.parse(ttml, context.copy(preferredTranslationLanguage = "zh-Hant-TW"))
+        assertNotNull(hantTrack)
+        assertEquals("繁體中文翻譯", hantTrack!!.lines[0].translation)
+        assertEquals("再見（繁）", hantTrack.lines[1].translation)
+
+        val enTrack = parser.parse(ttml, context.copy(preferredTranslationLanguage = "en-US"))
+        assertNotNull(enTrack)
+        assertEquals("English translation", enTrack!!.lines[0].translation)
+        assertEquals("Goodbye", enTrack.lines[1].translation)
+    }
+
+    @Test
     fun malformedXmlReturnsNullWithoutThrowing() {
         assertFalse(parser.canParse("[00:10.00]Plain LRC line"))
         assertNull(parser.parse("<tt><body><p>unclosed", context))

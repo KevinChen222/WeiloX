@@ -17,13 +17,11 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -33,6 +31,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.testTag
@@ -46,6 +45,8 @@ import com.amplayer.navidrome.core.designsystem.components.AmHairlineDivider
 import com.amplayer.navidrome.core.designsystem.theme.AmShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.designsystem.theme.tabularNumbers
+import com.amplayer.navidrome.core.liquidglass.optics.LiquidBackdrop
+import com.amplayer.navidrome.core.liquidglass.optics.LocalLiquidBackdrop
 import com.amplayer.navidrome.core.model.AudioDeviceCategory
 import com.amplayer.navidrome.core.model.DitherMode
 import com.amplayer.navidrome.core.model.DspSettings
@@ -78,39 +79,50 @@ internal fun HifiDspSheet(
     onSetPerDeviceProfilesEnabled: (Boolean) -> Unit,
     onUpdatePerDeviceProfile: (PerDeviceAudioProfile) -> Unit,
     onDismiss: () -> Unit,
+    visible: Boolean = true,
+    anchorBoundsInRoot: Rect? = null,
+    backdrop: LiquidBackdrop? = LocalLiquidBackdrop.current,
+    interceptBack: Boolean = true,
+    onMountedChanged: ((Boolean) -> Unit)? = null,
 ) {
-    val accentRed = AmTheme.colors.brandPrimary
-    var selectedCategory by remember(activeDeviceCategory) {
-        mutableStateOf(
-            activeDeviceCategory?.takeIf { it in EditableDeviceCategories } ?: AudioDeviceCategory.WIRED,
-        )
-    }
-    var showAutoEqImporter by remember { mutableStateOf(false) }
-    var autoEqText by remember { mutableStateOf("") }
-    val autoEqPreview = remember(autoEqText) { HifiDspUiReducer.previewAutoEq(autoEqText) }
-    val dspInteractive = !directBypass
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = Color(0xF218181E),
-        titleContentColor = Color.White,
-        textContentColor = Color.White,
-        title = {
-            Text(
-                text = stringResource(R.string.hifi_dsp_sheet_title),
-                style = AmTheme.typography.headline.copy(fontWeight = FontWeight.Bold),
-                color = Color.White,
-                modifier = Modifier.testTag("hifi_dsp_sheet"),
+    NowPlayingAnchoredGlassOverlay(
+        visible = visible,
+        onDismiss = onDismiss,
+        anchorBoundsInRoot = anchorBoundsInRoot,
+        backdrop = backdrop,
+        interceptBack = interceptBack,
+        onMountedChanged = onMountedChanged,
+    ) {
+        val accentRed = AmTheme.colors.brandPrimary
+        var selectedCategory by remember(activeDeviceCategory) {
+            mutableStateOf(
+                activeDeviceCategory?.takeIf { it in EditableDeviceCategories } ?: AudioDeviceCategory.WIRED,
             )
-        },
-        text = {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = 500.dp)
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
-            ) {
+        }
+        var showAutoEqImporter by remember { mutableStateOf(false) }
+        var autoEqText by remember { mutableStateOf("") }
+        val autoEqPreview = remember(autoEqText) { HifiDspUiReducer.previewAutoEq(autoEqText) }
+        val dspInteractive = !directBypass
+
+        NowPlayingGlassOverlayHeader(
+            title = stringResource(R.string.hifi_dsp_sheet_title),
+            doneLabel = stringResource(R.string.signal_done),
+            onDismiss = onDismiss,
+            titleTestTag = "hifi_dsp_sheet",
+            doneTestTag = "hifi_dsp_done",
+        )
+
+        AmHairlineDivider(color = Color(0x22FFFFFF))
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f, fill = false)
+                .heightIn(max = 500.dp)
+                .verticalScroll(rememberScrollState())
+                .padding(top = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
                 if (directBypass) {
                     Text(
                         text = stringResource(R.string.hifi_dsp_direct_bypass_banner),
@@ -380,16 +392,7 @@ internal fun HifiDspSheet(
                     onUpdateProfile = onUpdatePerDeviceProfile,
                 )
             }
-        },
-        confirmButton = {
-            TextButton(
-                onClick = onDismiss,
-                modifier = Modifier.testTag("hifi_dsp_done"),
-            ) {
-                Text(stringResource(R.string.signal_done), color = accentRed, fontWeight = FontWeight.SemiBold)
-            }
-        },
-    )
+    }
 }
 
 @Composable

@@ -24,6 +24,7 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.abs
 import kotlin.math.min
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -57,6 +58,27 @@ class DsdAndLosslessExtractorTest {
             high = conv.decimateOneSample(0, onesBlock, 0)
         }
         assertTrue("Expected positive PCM output for all-1s DSD, got $high", high > 0.8f)
+    }
+
+    @Test
+    fun interleavedDffMatchesPlanarConversionAcrossRingWrapsAndReset() {
+        for (ratio in listOf(4, 8, 16, 32)) {
+            val packed = DsdToPcmConverter(2, ratio, lsbFirst = false)
+            val planar = List(2) { DsdToPcmConverter(1, ratio, lsbFirst = false) }
+            val bytes = ByteArray(2 * ratio * 17) { (it * 31 + it / 7).toByte() }
+            repeat(2) {
+                repeat(17) { frame ->
+                    for (ch in 0..1) {
+                        val start = 2 * frame * ratio + ch
+                        val channel = ByteArray(ratio) { bytes[start + it * 2] }
+                        assertEquals(planar[ch].decimateOneSample(0, channel, 0).toRawBits(),
+                            packed.decimateOneSample(ch, bytes, start, 2).toRawBits())
+                    }
+                }
+                planar.forEach { it.reset() }
+                packed.reset()
+            }
+        }
     }
 
     @Test
@@ -222,6 +244,178 @@ class DsdAndLosslessExtractorTest {
         assertEquals(16, output.track.bytes.size())
     }
 
+    @Test
+    fun wavPackGroupsAllChannelsAndSeeksToAnInitialBlock() {
+        val first = wavPackBlock(0, 44_100, flags = 0x0800) +
+            wavPackBlock(0, 44_100, flags = 0x1004) // a final mono channel after the stereo pair
+        val second = wavPackBlock(44_100, 44_100, flags = 0x0800, payload = ByteArray(20)) +
+            wavPackBlock(44_100, 44_100, flags = 0x1004)
+        val file = first + second + "APETAGEX".encodeToByteArray()
+        val extractor = WavPackExtractor()
+        val output = RecordingExtractorOutput()
+        extractor.init(output)
+        val holder = PositionHolder()
+        assertEquals(Extractor.RESULT_CONTINUE, extractor.read(memoryInput(file), holder))
+        assertEquals(3, output.track.format!!.channelCount)
+        assertArrayEquals(first, output.track.bytes.toByteArray())
+
+        val map = output.seekMap!!
+        assertEquals(2_000_000L, map.durationUs)
+        val targetUs = 1_400_000L
+        extractor.seek(map.getSeekPoints(targetUs).first.position, targetUs)
+        output.track.bytes.reset()
+        output.track.timestamps.clear()
+        runExtractorToEnd(extractor, file)
+        assertArrayEquals(second, output.track.bytes.toByteArray())
+        assertEquals(listOf(1_000_000L), output.track.timestamps)
+        assertEquals(first.size.toLong(), map.getSeekPoints(targetUs).first.position)
+    }
+
+    @Test
+    fun wavPackRejectsIncompleteOrMismatchedPacketsWithoutOutput() {
+        val initial = wavPackBlock(0, 44_100, flags = 0x0800)
+        for (file in listOf(initial, initial + wavPackBlock(1, 44_100, flags = 0x1000))) {
+            val extractor = WavPackExtractor()
+            val output = RecordingExtractorOutput()
+            extractor.init(output)
+            assertThrows(ParserException::class.java) { runExtractorToEnd(extractor, file) }
+            assertEquals(0, output.track.bytes.size())
+        }
+    }
+
+    @Test
+    fun apeTailUsesDescriptorAndSharesWordWithoutSeekingBack() {
+        val audio = byteArrayOf(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11)
+        val start = 52 + 24 + 8
+        val file = apeHeader(longArrayOf(start.toLong(), start + 5L), audio.size.toLong()) + audio + ByteArray(64) { 22 }
+        val extractor = ApeExtractor()
+        val output = RecordingExtractorOutput()
+        extractor.init(output)
+        val input = memoryInput(file, declaredLength = C.LENGTH_UNSET.toLong())
+        val seek = PositionHolder()
+        assertEquals(Extractor.RESULT_CONTINUE, extractor.read(input, seek))
+        assertEquals(start + 4L, input.position)
+        assertEquals(Extractor.RESULT_CONTINUE, extractor.read(input, seek))
+        assertEquals(start + 11L, input.position)
+        val packets = output.track.bytes.toByteArray()
+        assertArrayEquals(audio.copyOfRange(0, 8), packets.copyOfRange(8, 16))
+        assertArrayEquals(audio.copyOfRange(4, 11) + byteArrayOf(0), packets.copyOfRange(24, 32))
+        val lastTimeUs = output.track.timestamps.last()
+        assertEquals(start + 4L, output.seekMap!!.getSeekPoints(lastTimeUs).first.position)
+        extractor.seek(start + 4L, lastTimeUs)
+        assertEquals(Extractor.RESULT_SEEK, extractor.read(input, seek))
+        assertEquals(start + 4L, seek.position)
+    }
+
+    @Test
+    fun apeSeekTableOffsetsAndDescriptorLengthCrossFourGiB() {
+        val frameCount = 271
+        val start = 52 + 24 + frameCount * 4L
+        val offsets = LongArray(frameCount) { i -> if (i == 0) start else start + 4L + (i - 1) * 16_000_000L }
+        val end = offsets.last() + 4
+        assertTrue(offsets.last() > 0xffff_ffffL)
+        val prefix = apeHeader(offsets, end - start) + ByteArray(4)
+        val extractor = ApeExtractor()
+        val output = RecordingExtractorOutput()
+        extractor.init(output)
+        val seek = PositionHolder()
+        assertEquals(Extractor.RESULT_CONTINUE, extractor.read(memoryInput(prefix, declaredLength = end), seek))
+        val last = output.seekMap!!.getSeekPoints(Long.MAX_VALUE).first
+        assertEquals(offsets.last(), last.position)
+        extractor.seek(last.position, last.timeUs)
+        val tail = DefaultExtractorInput(DataReader { bytes, offset, length ->
+            bytes.fill(3, offset, offset + length)
+            length
+        }, last.position, end)
+        assertEquals(Extractor.RESULT_CONTINUE, extractor.read(tail, seek))
+        assertEquals(end, tail.position)
+    }
+
+    @Test
+    fun apeLegacyUnknownLengthStripsTagAndWaveTail() {
+        val audio = byteArrayOf(1, 2, 3, 4, 5)
+        val header = ByteBuffer.allocate(36).order(ByteOrder.LITTLE_ENDIAN).apply {
+            put("MAC ".encodeToByteArray()); putShort(3970); putShort(2000)
+            putShort(0x20); putShort(2); putInt(44_100); putInt(0); putInt(3)
+            putInt(1); putInt(1024); putInt(36)
+        }.array()
+        val id3 = "TAG".encodeToByteArray().copyOf(128)
+        val extractor = ApeExtractor()
+        val output = RecordingExtractorOutput()
+        extractor.init(output)
+        val input = memoryInput(header + audio + ByteArray(3) { 42 } + id3, declaredLength = -1)
+        assertEquals(Extractor.RESULT_CONTINUE, extractor.read(input, PositionHolder()))
+        assertArrayEquals(audio.copyOf(8), output.track.bytes.toByteArray().copyOfRange(8, 16))
+    }
+
+    @Test
+    fun dsfPaddedCompactAndLastChannelShortBlocksProduceTheSameCompleteSamples() {
+        val left = ByteArray(8) { 0xff.toByte() }
+        val right = ByteArray(8)
+        val fullStride = left.copyOf(16) + right.copyOf(16)
+        val fixedStride = left.copyOf(16) + right
+        val compactStride = left + right
+        val outputs = listOf(fullStride, fixedStride, compactStride).map { tail ->
+            val file = dsfTail(tail, samples = 57)
+            val extractor = DsdExtractor()
+            val output = RecordingExtractorOutput()
+            extractor.init(output)
+            runExtractorToEnd(extractor, file)
+            assertEquals(11L, output.seekMap!!.durationUs)
+            output.track.bytes.toByteArray().also { assertEquals(8, it.size) }
+        }
+        assertArrayEquals(outputs[0], outputs[1])
+        assertArrayEquals(outputs[0], outputs[2])
+        val extractor = DsdExtractor()
+        val output = RecordingExtractorOutput()
+        extractor.init(output)
+        runExtractorToEnd(extractor, dsfTail(fullStride, samples = 31))
+        assertEquals(0, output.track.bytes.size())
+        assertEquals(0L, output.seekMap!!.durationUs)
+    }
+
+    @Test
+    fun dsd1024UsesAnExactRatioAndBothBitOrdersAgreeIncludingAfterReset() {
+        assertEquals(176_400 to 32, DsdExtractor.resolveTargetPcmRate(45_158_400))
+        assertEquals(192_000 to 32, DsdExtractor.resolveTargetPcmRate(49_152_000))
+        assertThrows(ParserException::class.java) { DsdExtractor.resolveTargetPcmRate(49_152_001) }
+        val msb = DsdToPcmConverter(1, 32, lsbFirst = false)
+        val lsb = DsdToPcmConverter(1, 32, lsbFirst = true)
+        val source = ByteArray(96) { (it * 31).toByte() }
+        val reversed = ByteArray(source.size) { (Integer.reverse(source[it].toInt() and 255) ushr 24).toByte() }
+        repeat(2) {
+            for (i in source.indices step 32) {
+                assertEquals(msb.decimateOneSample(0, source, i), lsb.decimateOneSample(0, reversed, i), 0f)
+            }
+            msb.reset()
+            lsb.reset()
+        }
+    }
+
+    private fun wavPackBlock(index: Int, samples: Int, flags: Int, payload: ByteArray = byteArrayOf()): ByteArray =
+        ByteBuffer.allocate(32 + payload.size).order(ByteOrder.LITTLE_ENDIAN).apply {
+            put("wvpk".encodeToByteArray()); putInt(24 + payload.size); putShort(0x410); putShort(0)
+            putInt(88_200); putInt(index); putInt(samples); putInt(flags or (9 shl 23)); putInt(0); put(payload)
+        }.array()
+
+    private fun apeHeader(positions: LongArray, audioBytes: Long): ByteArray =
+        ByteBuffer.allocate(76 + 4 * positions.size).order(ByteOrder.LITTLE_ENDIAN).apply {
+            put("MAC ".encodeToByteArray()); putShort(3990); putShort(0)
+            putInt(52); putInt(24); putInt(4 * positions.size); putInt(0); putLong(audioBytes); putInt(0)
+            position(52)
+            putShort(2000); putShort(0); putInt(73_728); putInt(1024); putInt(positions.size)
+            putShort(24); putShort(2); putInt(44_100)
+            positions.forEach { putInt(it.toInt()) }
+        }.array()
+
+    private fun dsfTail(payload: ByteArray, samples: Long): ByteArray =
+        ByteBuffer.allocate(92 + payload.size).order(ByteOrder.LITTLE_ENDIAN).apply {
+            put("DSD ".encodeToByteArray()); putLong(28); putLong(capacity().toLong()); putLong(0)
+            put("fmt ".encodeToByteArray()); putLong(52); putInt(1); putInt(0); putInt(2); putInt(2)
+            putInt(2_822_400); putInt(1); putLong(samples); putInt(16); putInt(0)
+            put("data".encodeToByteArray()); putLong(12L + payload.size); put(payload)
+        }.array()
+
     private fun buildSyntheticDff(
         compression: String,
         dsdRate: Int,
@@ -276,7 +470,11 @@ class DsdAndLosslessExtractorTest {
         error("Extractor did not terminate")
     }
 
-    private fun memoryInput(bytes: ByteArray, startPos: Long = 0L): DefaultExtractorInput {
+    private fun memoryInput(
+        bytes: ByteArray,
+        startPos: Long = 0L,
+        declaredLength: Long = bytes.size.toLong(),
+    ): DefaultExtractorInput {
         var cursor = startPos.toInt()
         val reader = DataReader { target, offset, length ->
             if (cursor >= bytes.size) -1
@@ -287,12 +485,13 @@ class DsdAndLosslessExtractorTest {
                 count
             }
         }
-        return DefaultExtractorInput(reader, startPos, bytes.size.toLong())
+        return DefaultExtractorInput(reader, startPos, declaredLength)
     }
 
     private class RecordingTrackOutput : TrackOutput {
         var format: Format? = null
         val bytes = ByteArrayOutputStream()
+        val timestamps = mutableListOf<Long>()
 
         override fun format(format: Format) {
             this.format = format
@@ -316,7 +515,9 @@ class DsdAndLosslessExtractorTest {
             size: Int,
             offset: Int,
             cryptoData: TrackOutput.CryptoData?,
-        ) = Unit
+        ) {
+            timestamps += timeUs
+        }
     }
 
     private class RecordingExtractorOutput : ExtractorOutput {

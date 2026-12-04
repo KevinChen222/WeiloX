@@ -335,6 +335,48 @@ class AdaptiveDockLumaTest {
             assertTrue("Resting mask luminance increases monotonically in lockstep", maskLumas[i + 1] >= maskLumas[i])
             assertTrue("Edge scrim luminance transitions monotonically in lockstep", scrimLumas[i + 1] <= scrimLumas[i])
         }
+
+        // Event-driven adaptive foreground ink smoothly inverts dark <-> light with backdropDarkness
+        val fgBright = resolveDockAdaptiveForegroundTokens(
+            isDarkTheme = false,
+            defaultPrimary = Color(0xFF0A0A0C),
+            defaultSecondary = Color(0xFF3C3C43),
+            backdropDarkness = 0f,
+        )
+        val fgDark = resolveDockAdaptiveForegroundTokens(
+            isDarkTheme = false,
+            defaultPrimary = Color(0xFF0A0A0C),
+            defaultSecondary = Color(0xFF3C3C43),
+            backdropDarkness = 1f,
+        )
+        assertTrue("Over bright backdrop foreground ink must be dark", fgBright.primaryInk.luminance() < 0.05f)
+        assertTrue("Over dark backdrop foreground ink must invert to bright white", fgDark.primaryInk.luminance() > 0.85f)
+        assertTrue("Over dark backdrop secondary ink must be lighter than over bright", fgDark.secondaryInk.luminance() > fgBright.secondaryInk.luminance())
+        assertTrue("Over dark backdrop placeholder ink must be lighter than over bright", fgDark.placeholderInk.luminance() > fgBright.placeholderInk.luminance())
+
+        // Unselected tab item (selectionWeight = 0f) must match MiniPlayer & Search button ink
+        // identically at every intermediate backdropDarkness step (0f..1f), with zero lag.
+        val brandRed = Color(0xFFFA243C)
+        for (d in samples) {
+            val fg = resolveDockAdaptiveForegroundTokens(
+                isDarkTheme = false,
+                defaultPrimary = Color(0xFF0A0A0C),
+                defaultSecondary = Color(0xFF3C3C43),
+                backdropDarkness = d,
+            )
+            val unselectedTabInk = resolveTabItemForegroundColor(
+                unselectedInk = fg.primaryInk,
+                selectedInk = brandRed,
+                selectionWeight = 0f,
+            )
+            val selectedTabInk = resolveTabItemForegroundColor(
+                unselectedInk = fg.primaryInk,
+                selectedInk = brandRed,
+                selectionWeight = 1f,
+            )
+            assertEquals("Unselected tab ink must match MiniPlayer/Search ink at darkness=$d", fg.primaryInk, unselectedTabInk)
+            assertEquals("Selected tab ink must stay brand red at darkness=$d", brandRed, selectedTabInk)
+        }
     }
 
     private fun collectPaths(group: VectorGroup): List<VectorPath> {

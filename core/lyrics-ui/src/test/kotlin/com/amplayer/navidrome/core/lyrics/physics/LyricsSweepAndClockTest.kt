@@ -586,4 +586,95 @@ class LyricsSweepAndClockTest {
         assertTrue(LyricsPhysicsMath.BG_VOCAL_SUNG_ALPHA > LyricsPhysicsMath.BG_VOCAL_UNSUNG_ALPHA)
         assertTrue(LyricsPhysicsMath.BG_VOCAL_SUNG_ALPHA < activeSung)
     }
+
+    @Test
+    fun smoothPlaybackClockSlewsGentlySuppressesTransientBackwardJitterAndFreezesOnStall() {
+        val clock = LyricsSmoothPlaybackClock()
+        var wallMs = 1_000L
+
+        // Initial seed
+        assertEquals(5_000L, clock.sample(rawPositionMs = 5_000L, isPlaying = true, nowMs = wallMs))
+
+        // Inside ±12ms deadband: advances smoothly at 1.0x between coarse polls
+        wallMs += 50L
+        assertEquals(5_050L, clock.sample(rawPositionMs = 5_055L, isPlaying = true, nowMs = wallMs))
+
+        // Moderate forward drift (+100ms, below hard jump 260ms): slews gently upward (<= 1.12x) without snapping
+        wallMs += 100L
+        val atDriftDetect = clock.sample(rawPositionMs = 5_250L, isPlaying = true, nowMs = wallMs)
+        assertEquals(5_150L, atDriftDetect)
+        wallMs += 100L
+        val afterSlew = clock.sample(rawPositionMs = 5_350L, isPlaying = true, nowMs = wallMs)
+        assertTrue("Expected gentle forward slew in (5250..5265), got $afterSlew", afterSlew in 5_255L..5_265L)
+
+        // Transient single backward outlier (< 150ms confirm window) never snaps sweep backward
+        wallMs += 50L
+        val duringOutlier = clock.sample(rawPositionMs = 4_800L, isPlaying = true, nowMs = wallMs)
+        assertTrue("Transient backward sample must not rewind clock ($duringOutlier < $afterSlew)", duringOutlier >= afterSlew)
+
+        // Sustained backward jump (>= 150ms confirm window) rebases cleanly
+        wallMs += LyricsSmoothPlaybackClock.BACKWARD_CONFIRM_WINDOW_MS
+        assertEquals(4_800L, clock.sample(rawPositionMs = 4_800L, isPlaying = true, nowMs = wallMs))
+
+        // Hard forward discontinuity (>= 260ms) rebases immediately
+        wallMs += 50L
+        assertEquals(9_000L, clock.sample(rawPositionMs = 9_000L, isPlaying = true, nowMs = wallMs))
+
+        // Explicit seek rebases instantaneously even backward
+        wallMs += 20L
+        assertEquals(3_000L, clock.sample(rawPositionMs = 3_000L, isPlaying = true, nowMs = wallMs, isSeek = true))
+
+        // Pause transition never snaps swept glyph backward even if player reports slightly earlier frame
+        wallMs += 100L
+        val beforePause = clock.sample(rawPositionMs = 3_100L, isPlaying = true, nowMs = wallMs)
+        wallMs += 20L
+        val onPause = clock.sample(rawPositionMs = 3_080L, isPlaying = false, nowMs = wallMs)
+        assertEquals(beforePause, onPause)
+
+        // Resume rebases cleanly on authoritative player position
+        wallMs += 200L
+        assertEquals(3_080L, clock.sample(rawPositionMs = 3_080L, isPlaying = true, nowMs = wallMs))
+
+        // Network buffering stall (>= 450ms unchanged raw position) freezes projection instead of running away
+        wallMs += 200L
+        val midBuffer = clock.sample(rawPositionMs = 3_080L, isPlaying = true, nowMs = wallMs)
+        wallMs += LyricsSmoothPlaybackClock.STALL_HOLD_MS
+        val stalled1 = clock.sample(rawPositionMs = 3_080L, isPlaying = true, nowMs = wallMs)
+        wallMs += 300L
+        val stalled2 = clock.sample(rawPositionMs = 3_080L, isPlaying = true, nowMs = wallMs)
+        assertEquals(midBuffer, stalled1)
+        assertEquals(stalled1, stalled2)
+    }
+
+    @Test
+    fun optimisticSeekGuardHoldsPreviewConfirmsWithinDecoderToleranceAndRollsBackOnTimeout() {
+        val guard = LyricsOptimisticSeekGuard(confirmTimeoutMs = 700L)
+        assertFalse(guard.isPreviewActive)
+        assertEquals(12_000L, guard.resolvePosition(12_000L, nowWallMs = 1_000L))
+
+        // Tap line at 60_000ms while player still reports stale 12_000ms
+        guard.beginPreview(targetPositionMs = 60_000L, nowWallMs = 1_000L)
+        assertTrue(guard.isPreviewActive)
+        assertEquals(60_000L, guard.resolvePosition(rawPlayerPositionMs = 12_000L, nowWallMs = 1_100L))
+        assertTrue(guard.isPreviewActive)
+
+        // Player settles 90ms early on decoder keyframe (within 120ms tolerance): confirms and floors at target
+        assertEquals(60_000L, guard.resolvePosition(rawPlayerPositionMs = 59_910L, nowWallMs = 1_220L))
+        assertFalse(guard.isPreviewActive)
+        assertEquals(60_050L, guard.resolvePosition(rawPlayerPositionMs = 60_050L, nowWallMs = 1_360L))
+
+        // Failed seek times out after 700ms and rolls back cleanly to authoritative player position
+        guard.beginPreview(targetPositionMs = 90_000L, nowWallMs = 2_000L)
+        assertEquals(90_000L, guard.resolvePosition(rawPlayerPositionMs = 60_200L, nowWallMs = 2_650L))
+        assertTrue(guard.isPreviewActive)
+        assertEquals(60_300L, guard.resolvePosition(rawPlayerPositionMs = 60_300L, nowWallMs = 2_700L))
+        assertFalse(guard.isPreviewActive)
+
+        // Explicit cancel (e.g. user starts dragging) clears preview immediately
+        guard.beginPreview(targetPositionMs = 40_000L, nowWallMs = 3_000L)
+        assertTrue(guard.isPreviewActive)
+        guard.cancel()
+        assertFalse(guard.isPreviewActive)
+        assertEquals(60_400L, guard.resolvePosition(rawPlayerPositionMs = 60_400L, nowWallMs = 3_020L))
+    }
 }

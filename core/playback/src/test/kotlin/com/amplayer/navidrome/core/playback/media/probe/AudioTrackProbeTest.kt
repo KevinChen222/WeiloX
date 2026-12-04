@@ -165,18 +165,24 @@ class AudioTrackProbeTest {
         assertEquals(AudioCodec.DSD, track.codec)
         assertEquals(1, track.bitDepth)
         assertEquals(5_644_800L, track.averageBitrateBps)
+        assertEquals("FL / FR", track.channelLayout)
+        val mismatchedType = dsf.copyOf().apply { this[48] = 7 }
+        assertNull(readDsd(mismatchedType)!!.channelLayout)
         assertNull(readDsd(dsf.copyOf(95)))
     }
 
     @Test fun dsdiffDistinguishesCompressedDstFromRawDsd() {
-        fun dff(type: String): ByteArray = chunk("FRM8", "DSD ".toByteArray() + chunk(
+        fun dff(type: String, speakers: String = "SLFTSRGT"): ByteArray = chunk("FRM8", "DSD ".toByteArray() + chunk(
             "PROP", "SND ".toByteArray() + chunk("FS  ", ints(5_644_800)) +
-                chunk("CHNL", byteArrayOf(0, 2) + "SLFTSRGT".toByteArray()) +
+                chunk("CHNL", byteArrayOf(0, 2) + speakers.toByteArray()) +
                 chunk("CMPR", type.toByteArray() + byteArrayOf(0)),
         ) + chunk(type, ByteArray(32)))
         val raw = readDsd(dff("DSD "))!!
         assertEquals(AudioCodec.DSD, raw.codec)
         assertEquals(11_289_600L, raw.averageBitrateBps)
+        assertEquals("FL / FR", raw.channelLayout)
+        assertEquals("FR / FL", readDsd(dff("DSD ", "SRGTSLFT"))!!.channelLayout)
+        assertNull(readDsd(dff("DSD ", "SLFTMLFT"))!!.channelLayout)
         val compressed = readDsd(dff("DST "))!!
         assertEquals(AudioCodec.DST, compressed.codec)
         assertNull(compressed.averageBitrateBps)

@@ -35,14 +35,19 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.findRootCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.onLongClick
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.lerp
@@ -65,16 +70,19 @@ private val ReusableBloomClipPath: ThreadLocal<Path> = object : ThreadLocal<Path
  * Pure decision outcome for [LiquidMenuTriggerGesturePolicy].
  */
 internal enum class TriggerGestureDecision {
-    /** Pointer stayed stationary or within drag threshold — keep pressed bloom without opening. */
+    /** Pointer stayed stationary or within drag threshold — keep pressed bloom while waiting. */
     KEEP_HOLDING,
 
     /** Quick tap UP (< 380ms within touchSlop) — open menu and keep it open. */
     QUICK_TAP_OPEN,
 
+    /** Stationary hold reached long-press threshold — auto-open menu while keeping pointer session alive. */
+    HOLD_AUTO_OPEN,
+
     /** Press + drag crossed threshold — immediately open menu and stream drag-select coordinates. */
     DRAG_OPEN,
 
-    /** Gesture cancelled, yielded to list scroll, or lifted after long stationary hold (>= 380ms). */
+    /** Gesture cancelled, yielded to list scroll, or lifted after invalid hold. */
     CANCEL,
 }
 
@@ -141,6 +149,29 @@ internal object LiquidMenuTapPolicy {
             Float.POSITIVE_INFINITY
         }
 
+    private const val MAX_RESERVED_ANCHOR_PANEL_WIDTH_FRACTION: Float = 0.85f
+
+    /**
+     * Filters a candidate trigger dismiss rect before reserving it inside an overlapping panel.
+     * Compact buttons (`...`, sort, toolbar capsule slots) stay reserved for tap-to-dismiss even
+     * when the menu opens flush over them; full-width list rows spanning almost the entire panel
+     * width are not reserved inside the panel so they never block tapping the top row/quick-actions
+     * (tapping the exposed portion outside the panel still dismisses via the full-screen scrim).
+     */
+    fun resolveEffectivePanelDismissZone(
+        dismissZoneInRoot: Rect?,
+        panelWidthPx: Float,
+    ): Rect? {
+        if (dismissZoneInRoot == null || dismissZoneInRoot.isEmpty) return null
+        if (panelWidthPx.isFinite() &&
+            panelWidthPx > 0f &&
+            dismissZoneInRoot.width >= panelWidthPx * MAX_RESERVED_ANCHOR_PANEL_WIDTH_FRACTION
+        ) {
+            return null
+        }
+        return dismissZoneInRoot
+    }
+
     fun evaluatePanelQuickTap(
         downInRoot: Offset,
         upInRoot: Offset,
@@ -148,9 +179,13 @@ internal object LiquidMenuTapPolicy {
         isMenuReadyForScrub: Boolean,
         hitTargetId: String?,
         commitQuickTapViaSession: Boolean,
+        anchorSlopPx: Float = 0f,
     ): PanelQuickTapAction {
-        val tappedAnchor = isPointInsideRect(downInRoot, anchorBoundsInRoot) &&
-            isPointInsideRect(upInRoot, anchorBoundsInRoot)
+        val safeAnchorSlop = if (anchorSlopPx.isFinite()) anchorSlopPx.coerceAtLeast(0f) else 0f
+        val downInAnchor = isPointInsideRect(downInRoot, anchorBoundsInRoot)
+        val upInAnchor = isPointInsideRect(upInRoot, anchorBoundsInRoot, slopPx = safeAnchorSlop) ||
+            (safeAnchorSlop > 0f && rootDistance(downInRoot, upInRoot) <= safeAnchorSlop)
+        val tappedAnchor = downInAnchor && upInAnchor
 
         // Reserve the small original trigger button rect strictly for tap-to-dismiss even when
         // the menu opens flush over its trigger (e.g. Now Playing `...` overlapping the right edge
@@ -201,19 +236,74 @@ internal object LiquidMenuTapPolicy {
 
 /**
  * Pure, unit-testable gesture decision policy for [Modifier.liquidMenuTrigger]:
- * - Holding still on a trigger NEVER auto-opens the menu on a timer.
  * - Quick tap UP (`heldDurationMs < 380ms` within `touchSlop`, unconsumed) opens the menu.
- * - Holding stationary `>= 380ms` and lifting without dragging releases the pressed bloom WITHOUT opening.
- * - Non-scrollable triggers open immediately on press+drag (`>= 10.dp` in any direction).
+ * - Stationary hold reaching [HOLD_AUTO_OPEN_DELAY_MS] (`280ms` non-scrollable) or
+ *   [SCROLLABLE_HOLD_AUTO_OPEN_DELAY_MS] (`320ms` inside scrollable lists) within `touchSlop`
+ *   auto-opens the menu with haptic feedback while keeping the pointer session alive (so the user
+ *   can either lift in place to browse or slide directly onto an option and release to commit).
+ * - Non-scrollable triggers also open immediately on press+drag (`>= 10.dp` in any direction).
  * - Scrollable triggers yield immediate movement (`< 110ms`) cleanly to parent list scrolling;
- *   once pressed stationary for `>= 110ms` (still NOT opening), dragging `>= 8.dp` in any
- *   direction opens the menu and enters continuous zero-lift drag-select.
+ *   once pressed stationary for `>= 110ms`, dragging `>= 8.dp` in any direction opens the menu
+ *   and enters continuous zero-lift drag-select.
  */
 internal object LiquidMenuTriggerGesturePolicy {
     const val QUICK_TAP_MAX_DURATION_MS: Long = 380L
     const val SCROLLABLE_SCROLL_YIELD_MS: Long = 110L
+    const val HOLD_AUTO_OPEN_DELAY_MS: Long = 280L
+    const val SCROLLABLE_HOLD_AUTO_OPEN_DELAY_MS: Long = 320L
     const val DIRECT_DRAG_OPEN_DP: Float = 10f
     const val SCROLLABLE_DRAG_OPEN_DP: Float = 8f
+    const val HOLD_POST_OPEN_WIDE_DRAG_DP: Float = 14f
+
+    fun resolveHoldAutoOpenDelayMs(isInScrollableContainer: Boolean): Long =
+        if (isInScrollableContainer) SCROLLABLE_HOLD_AUTO_OPEN_DELAY_MS else HOLD_AUTO_OPEN_DELAY_MS
+
+    /**
+     * Determines whether finger movement after [TriggerGestureDecision.HOLD_AUTO_OPEN] should
+     * transition from stationary hold-open (lift in place keeps menu open) into active drag-select
+     * (lift commits hovered item).
+     *
+     * Requires movement from the post-hold anchor point to exceed both [dragThresholdPx] and
+     * [touchSlopPx], and if the finger is still inside [triggerButtonBoundsInRoot], requires
+     * crossing [wideDragPx] so minor thumb roll while lifting in place never accidentally commits
+     * an overlapping menu row.
+     */
+    fun shouldEnterDragSelectAfterHoldOpen(
+        movedSinceHoldPx: Float,
+        dragThresholdPx: Float,
+        touchSlopPx: Float,
+        currentPosInRoot: Offset,
+        triggerButtonBoundsInRoot: Rect?,
+        wideDragPx: Float,
+    ): Boolean {
+        if (!movedSinceHoldPx.isFinite()) return false
+        val baseThreshold = maxOf(
+            if (dragThresholdPx.isFinite()) dragThresholdPx.coerceAtLeast(0f) else 0f,
+            if (touchSlopPx.isFinite()) touchSlopPx.coerceAtLeast(0f) else 0f,
+        )
+        if (movedSinceHoldPx < baseThreshold) return false
+        val stillInsideTrigger = LiquidMenuTapPolicy.isPointInsideRect(
+            point = currentPosInRoot,
+            rect = triggerButtonBoundsInRoot,
+        )
+        if (!stillInsideTrigger) return true
+        val safeWideThreshold = if (wideDragPx.isFinite()) maxOf(baseThreshold, wideDragPx) else baseThreshold
+        return movedSinceHoldPx >= safeWideThreshold
+    }
+
+    fun evaluateHoldTimeout(
+        movedDistancePx: Float,
+        touchSlopPx: Float,
+        isConsumed: Boolean,
+    ): TriggerGestureDecision {
+        if (isConsumed) return TriggerGestureDecision.CANCEL
+        if (!movedDistancePx.isFinite() || !touchSlopPx.isFinite()) return TriggerGestureDecision.CANCEL
+        return if (movedDistancePx <= touchSlopPx.coerceAtLeast(0f)) {
+            TriggerGestureDecision.HOLD_AUTO_OPEN
+        } else {
+            TriggerGestureDecision.CANCEL
+        }
+    }
 
     fun evaluatePointerUp(
         heldDurationMs: Long,
@@ -618,23 +708,26 @@ internal object LiquidMenuTriggerPressVisualsMath {
 }
 
 /**
- * Attaches calibrated Liquid Menu press feedback, source-trigger handoff hiding, and press+drag /
- * quick-tap interaction to any trigger composable (circular icon button, unified toolbar capsule,
- * row menu button, or borderless text Go-To trigger).
+ * Attaches calibrated Liquid Menu press feedback, source-trigger handoff hiding, and quick-tap /
+ * press-hold-open / press-drag-select interaction to any trigger composable (circular icon button,
+ * unified toolbar capsule, row menu button, or borderless text Go-To trigger).
  *
  * Behavior:
- * - **Touch down & stationary hold**: holds subtle pressed feedback (translucent glass bloom when
- *   [drawBuiltInBloom] is `true`, or pure scale/opacity press feedback when `false`) indefinitely
- *   WITHOUT ever auto-opening on a timer.
  * - **Quick tap UP** (`< 380ms` within `touchSlop`): holds brief pressed settle and calls [onOpen].
- *   Lifting after a stationary hold `>= 380ms` releases cleanly without opening.
+ * - **Stationary hold**: reaching [LiquidMenuTriggerGesturePolicy.HOLD_AUTO_OPEN_DELAY_MS]
+ *   (`280ms` non-scrollable) or [LiquidMenuTriggerGesturePolicy.SCROLLABLE_HOLD_AUTO_OPEN_DELAY_MS]
+ *   (`320ms` inside scrollable lists) within `touchSlop` triggers haptic feedback and opens the
+ *   menu while keeping the gesture alive. Lifting in place keeps the menu open; dragging onto a
+ *   menu option enters continuous drag-select and commits on release.
  * - **Press + Drag**:
- *   - Non-scrollable (`isInScrollableContainer = false`): consumes down & early moves in `Main`,
- *     opening immediately once pointer moves `>= 10.dp` in any direction and streaming root-space
+ *   - Non-scrollable (`isInScrollableContainer = false`): consumes down & early moves, opening
+ *     immediately once pointer moves `>= 10.dp` in any direction and streaming root-space
  *     coordinates into [session] / [LocalLiquidMenuDragSession].
  *   - Scrollable (`isInScrollableContainer = true`): yields immediate drags (`< 110ms`) to parent
- *     list scroll; once held stationary for `>= 110ms` (still NOT opening), any subsequent drag
- *     `>= 8.dp` claims the pointer, opens the menu immediately, and enters continuous drag-select.
+ *     list scroll; once held stationary for `>= 110ms`, dragging `>= 8.dp` claims the pointer,
+ *     opens the menu immediately, and enters continuous drag-select.
+ * - **Tap open trigger to dismiss**: touching a trigger whose menu is currently open consumes the
+ *   full `down..up` stream and dismisses cleanly with reopen suppression.
  * - **Automatic source handoff**: hides this live trigger (`alpha = 0f`) while the overlay owns
  *   its slot during morph open, open state, and contraction.
  */
@@ -652,10 +745,45 @@ fun Modifier.liquidMenuTrigger(
     pressedAlpha: Float = 1f,
     pressTransformOrigin: TransformOrigin = TransformOrigin.Center,
     accessibilityActionLabel: String? = null,
+): Modifier = liquidMenuTriggerWithRootHeight(
+    enabled = enabled,
+    isInScrollableContainer = isInScrollableContainer,
+    bloomShape = bloomShape,
+    bloomLiftScale = bloomLiftScale,
+    onOpen = { bounds, _ -> onOpen(bounds) },
+    session = session,
+    bloomState = bloomState,
+    drawBuiltInBloom = drawBuiltInBloom,
+    anchorId = anchorId,
+    customAnchorBoundsProvider = customAnchorBoundsProvider,
+    pressedAlpha = pressedAlpha,
+    pressTransformOrigin = pressTransformOrigin,
+    accessibilityActionLabel = accessibilityActionLabel,
+)
+
+/**
+ * Variant of [liquidMenuTrigger] that also supplies the root layout height (`px`) lazily at
+ * open time, allowing adapters to compute vertical screen fractions without an outer `composed {}`.
+ */
+fun Modifier.liquidMenuTriggerWithRootHeight(
+    enabled: Boolean = true,
+    isInScrollableContainer: Boolean = false,
+    bloomShape: Shape = RectangleShape,
+    bloomLiftScale: Float = 1.08f,
+    onOpen: (anchorBoundsInRoot: Rect, rootHeightPx: Int) -> Unit,
+    session: LiquidMenuDragSession? = null,
+    bloomState: LiquidMenuTriggerBloomState? = null,
+    drawBuiltInBloom: Boolean = true,
+    anchorId: String? = null,
+    customAnchorBoundsProvider: (() -> Rect?)? = null,
+    pressedAlpha: Float = 1f,
+    pressTransformOrigin: TransformOrigin = TransformOrigin.Center,
+    accessibilityActionLabel: String? = null,
 ): Modifier = composed {
     val resolvedSession = session ?: LocalLiquidMenuDragSession.current
     val resolvedBloomState = bloomState ?: rememberLiquidMenuTriggerBloomState()
     val density = LocalDensity.current
+    val hapticFeedback = LocalHapticFeedback.current
     val tuning = LocalLiquidGlassTuning.current.pressHighlight
     val isDark = LocalLiquidGlassEnvironment.current.isDark
 
@@ -683,6 +811,7 @@ fun Modifier.liquidMenuTrigger(
     val directDragOpenPx = with(density) { LiquidMenuTriggerGesturePolicy.DIRECT_DRAG_OPEN_DP.dp.toPx() }
     val scrollableDragOpenPx = with(density) { LiquidMenuTriggerGesturePolicy.SCROLLABLE_DRAG_OPEN_DP.dp.toPx() }
     val dragCommitThresholdPx = with(density) { 6.dp.toPx() }
+    val holdPostOpenWideDragPx = with(density) { LiquidMenuTriggerGesturePolicy.HOLD_POST_OPEN_WIDE_DRAG_DP.dp.toPx() }
 
     fun resolveAnchorBounds(): Rect =
         currentCustomAnchorProvider?.invoke()?.takeIf { !it.isEmpty }
@@ -702,7 +831,7 @@ fun Modifier.liquidMenuTrigger(
                     isHiddenProvider = isHiddenProvider,
                 )
             },
-            onOpen = { anchorBounds -> currentOnOpen(anchorBounds) },
+            onOpen = { anchorBounds -> currentOnOpen(anchorBounds, coordsHolder.currentRootHeightPx()) },
         )
 
     this
@@ -786,6 +915,7 @@ fun Modifier.liquidMenuTrigger(
 
                 val pointerId = down.id
                 val downLocal = down.position
+                val downRoot = coordsHolder.localToRoot(downLocal)
                 val downUptimeMs = down.uptimeMillis
                 val touchSlop = viewConfiguration.touchSlop
 
@@ -805,24 +935,24 @@ fun Modifier.liquidMenuTrigger(
 
                 if (triggerDownAction != TriggerDownAction.ALLOW_OPEN) {
                     down.consume()
-                    var maxMoved = 0f
-                    while (true) {
-                        val event = awaitPointerEvent(pass = PointerEventPass.Initial)
-                        val change = event.changes.firstOrNull { it.id == pointerId } ?: break
-                        change.consume()
-                        maxMoved = maxOf(maxMoved, (change.position - downLocal).getDistance())
-                        if (!change.pressed) {
-                            if (triggerDownAction == TriggerDownAction.DISMISS_OPEN_MENU &&
-                                maxMoved <= touchSlop
-                            ) {
-                                currentSession?.dismissActiveMenu(
-                                    anchorId = currentAnchorId,
-                                    anchorBoundsInRoot = anchorBoundsAtDown,
-                                    invokeCallback = true,
-                                )
-                            }
-                            break
+                    if (triggerDownAction == TriggerDownAction.DISMISS_OPEN_MENU) {
+                        currentSession?.dismissActiveMenu(
+                            anchorId = currentAnchorId,
+                            anchorBoundsInRoot = anchorBoundsAtDown,
+                            invokeCallback = true,
+                        )
+                    } else {
+                        currentSession?.extendReopenSuppression()
+                    }
+                    try {
+                        while (true) {
+                            val event = awaitPointerEvent(pass = PointerEventPass.Initial)
+                            val change = event.changes.firstOrNull { it.id == pointerId } ?: break
+                            change.consume()
+                            if (!change.pressed) break
                         }
+                    } finally {
+                        currentSession?.extendReopenSuppression()
                     }
                     return@awaitEachGesture
                 }
@@ -839,6 +969,7 @@ fun Modifier.liquidMenuTrigger(
                 var bloomHandled = false
                 try {
                     var lastLocal = downLocal
+                    var lastRoot = downRoot
                     var decision = TriggerGestureDecision.CANCEL
 
                     if (currentInScrollable) {
@@ -857,8 +988,9 @@ fun Modifier.liquidMenuTrigger(
                                 }
 
                                 lastLocal = change.position
+                                lastRoot = coordsHolder.localToRoot(lastLocal)
                                 resolvedBloomState.updateTouchOffset(lastLocal)
-                                val moved = (lastLocal - downLocal).getDistance()
+                                val moved = LiquidMenuTapPolicy.rootDistance(lastRoot, downRoot)
 
                                 if (!change.pressed) {
                                     val upDecision = LiquidMenuTriggerGesturePolicy.evaluatePointerUp(
@@ -894,20 +1026,88 @@ fun Modifier.liquidMenuTrigger(
                         if (yieldResult != null) {
                             decision = yieldResult
                         } else {
-                            // Phase 2 (>= 110ms): still NOT opening on hold! Wait indefinitely while
-                            // stationary; open ONLY on subsequent drag >= 8.dp or quick-tap UP < 380ms.
+                            // Phase 2 (110ms..320ms): claim pointer in Initial so LazyColumn cannot
+                            // steal post-110ms drags; open on drag >= 8.dp, quick-tap UP, or
+                            // stationary hold reaching SCROLLABLE_HOLD_AUTO_OPEN_DELAY_MS (320ms).
+                            val remainingHoldMs = (
+                                LiquidMenuTriggerGesturePolicy.resolveHoldAutoOpenDelayMs(isInScrollableContainer = true) -
+                                    LiquidMenuTriggerGesturePolicy.SCROLLABLE_SCROLL_YIELD_MS
+                                ).coerceAtLeast(1L)
+                            val holdResult = withTimeoutOrNull<TriggerGestureDecision>(remainingHoldMs) {
+                                var outcome = TriggerGestureDecision.CANCEL
+                                while (true) {
+                                    val event = awaitPointerEvent(pass = PointerEventPass.Initial)
+                                    val activePressed = event.changes.count { it.pressed }
+                                    val change = event.changes.firstOrNull { it.id == pointerId }
+                                    if (change == null || activePressed > 1) {
+                                        outcome = TriggerGestureDecision.CANCEL
+                                        break
+                                    }
+
+                                    lastLocal = change.position
+                                    lastRoot = coordsHolder.localToRoot(lastLocal)
+                                    resolvedBloomState.updateTouchOffset(lastLocal)
+                                    val moved = LiquidMenuTapPolicy.rootDistance(lastRoot, downRoot)
+
+                                    if (!change.pressed) {
+                                        val upDecision = LiquidMenuTriggerGesturePolicy.evaluatePointerUp(
+                                            heldDurationMs = change.uptimeMillis - downUptimeMs,
+                                            movedDistancePx = moved,
+                                            touchSlopPx = touchSlop,
+                                            isConsumed = change.isConsumed,
+                                        )
+                                        if (upDecision == TriggerGestureDecision.QUICK_TAP_OPEN) {
+                                            change.consume()
+                                        }
+                                        outcome = upDecision
+                                        break
+                                    }
+
+                                    // Claim pointer in Initial so LazyColumn cannot steal post-110ms drag.
+                                    change.consume()
+                                    val moveDecision = LiquidMenuTriggerGesturePolicy.evaluatePointerMove(
+                                        isInScrollableContainer = true,
+                                        pastScrollYieldWindow = true,
+                                        movedDistancePx = moved,
+                                        touchSlopPx = touchSlop,
+                                        isConsumed = false,
+                                        directDragOpenPx = directDragOpenPx,
+                                        scrollableDragOpenPx = scrollableDragOpenPx,
+                                    )
+                                    if (moveDecision == TriggerGestureDecision.DRAG_OPEN) {
+                                        outcome = TriggerGestureDecision.DRAG_OPEN
+                                        break
+                                    }
+                                }
+                                outcome
+                            }
+                            decision = holdResult ?: LiquidMenuTriggerGesturePolicy.evaluateHoldTimeout(
+                                movedDistancePx = LiquidMenuTapPolicy.rootDistance(lastRoot, downRoot),
+                                touchSlopPx = touchSlop,
+                                isConsumed = false,
+                            )
+                        }
+                    } else {
+                        // Non-scrollable trigger: open on quick-tap UP, drag >= 10.dp, or
+                        // stationary hold reaching HOLD_AUTO_OPEN_DELAY_MS (280ms).
+                        val holdDelayMs = LiquidMenuTriggerGesturePolicy.resolveHoldAutoOpenDelayMs(
+                            isInScrollableContainer = false,
+                        )
+                        val holdResult = withTimeoutOrNull<TriggerGestureDecision>(holdDelayMs) {
+                            var outcome = TriggerGestureDecision.CANCEL
                             while (true) {
-                                val event = awaitPointerEvent(pass = PointerEventPass.Initial)
+                                val event = awaitPointerEvent(pass = PointerEventPass.Main)
                                 val activePressed = event.changes.count { it.pressed }
                                 val change = event.changes.firstOrNull { it.id == pointerId }
                                 if (change == null || activePressed > 1) {
-                                    decision = TriggerGestureDecision.CANCEL
+                                    outcome = TriggerGestureDecision.CANCEL
                                     break
                                 }
 
                                 lastLocal = change.position
+                                lastRoot = coordsHolder.localToRoot(lastLocal)
                                 resolvedBloomState.updateTouchOffset(lastLocal)
-                                val moved = (lastLocal - downLocal).getDistance()
+                                val moved = LiquidMenuTapPolicy.rootDistance(lastRoot, downRoot)
 
                                 if (!change.pressed) {
                                     val upDecision = LiquidMenuTriggerGesturePolicy.evaluatePointerUp(
@@ -919,14 +1119,13 @@ fun Modifier.liquidMenuTrigger(
                                     if (upDecision == TriggerGestureDecision.QUICK_TAP_OPEN) {
                                         change.consume()
                                     }
-                                    decision = upDecision
+                                    outcome = upDecision
                                     break
                                 }
 
-                                // Claim pointer in Initial so LazyColumn cannot steal post-110ms drag.
                                 change.consume()
                                 val moveDecision = LiquidMenuTriggerGesturePolicy.evaluatePointerMove(
-                                    isInScrollableContainer = true,
+                                    isInScrollableContainer = false,
                                     pastScrollYieldWindow = true,
                                     movedDistancePx = moved,
                                     touchSlopPx = touchSlop,
@@ -935,56 +1134,17 @@ fun Modifier.liquidMenuTrigger(
                                     scrollableDragOpenPx = scrollableDragOpenPx,
                                 )
                                 if (moveDecision == TriggerGestureDecision.DRAG_OPEN) {
-                                    decision = TriggerGestureDecision.DRAG_OPEN
+                                    outcome = TriggerGestureDecision.DRAG_OPEN
                                     break
                                 }
                             }
+                            outcome
                         }
-                    } else {
-                        // Non-scrollable trigger: hold pressed bloom indefinitely while stationary;
-                        // open ONLY on quick-tap UP (< 380ms) or drag >= 10.dp in any direction.
-                        while (true) {
-                            val event = awaitPointerEvent(pass = PointerEventPass.Main)
-                            val activePressed = event.changes.count { it.pressed }
-                            val change = event.changes.firstOrNull { it.id == pointerId }
-                            if (change == null || activePressed > 1) {
-                                decision = TriggerGestureDecision.CANCEL
-                                break
-                            }
-
-                            lastLocal = change.position
-                            resolvedBloomState.updateTouchOffset(lastLocal)
-                            val moved = (lastLocal - downLocal).getDistance()
-
-                            if (!change.pressed) {
-                                val upDecision = LiquidMenuTriggerGesturePolicy.evaluatePointerUp(
-                                    heldDurationMs = change.uptimeMillis - downUptimeMs,
-                                    movedDistancePx = moved,
-                                    touchSlopPx = touchSlop,
-                                    isConsumed = change.isConsumed,
-                                )
-                                if (upDecision == TriggerGestureDecision.QUICK_TAP_OPEN) {
-                                    change.consume()
-                                }
-                                decision = upDecision
-                                break
-                            }
-
-                            change.consume()
-                            val moveDecision = LiquidMenuTriggerGesturePolicy.evaluatePointerMove(
-                                isInScrollableContainer = false,
-                                pastScrollYieldWindow = true,
-                                movedDistancePx = moved,
-                                touchSlopPx = touchSlop,
-                                isConsumed = false,
-                                directDragOpenPx = directDragOpenPx,
-                                scrollableDragOpenPx = scrollableDragOpenPx,
-                            )
-                            if (moveDecision == TriggerGestureDecision.DRAG_OPEN) {
-                                decision = TriggerGestureDecision.DRAG_OPEN
-                                break
-                            }
-                        }
+                        decision = holdResult ?: LiquidMenuTriggerGesturePolicy.evaluateHoldTimeout(
+                            movedDistancePx = LiquidMenuTapPolicy.rootDistance(lastRoot, downRoot),
+                            touchSlopPx = touchSlop,
+                            isConsumed = false,
+                        )
                     }
 
                     when (decision) {
@@ -1004,11 +1164,17 @@ fun Modifier.liquidMenuTrigger(
                             return@awaitEachGesture
                         }
 
-                        TriggerGestureDecision.DRAG_OPEN -> {
+                        TriggerGestureDecision.HOLD_AUTO_OPEN,
+                        TriggerGestureDecision.DRAG_OPEN,
+                        -> {
+                            val isHoldAutoOpen = decision == TriggerGestureDecision.HOLD_AUTO_OPEN
+                            if (isHoldAutoOpen) {
+                                hapticFeedback.performHapticFeedback(HapticFeedbackType.LongPress)
+                            }
                             val anchorBounds = resolveAnchorBounds()
                             val buttonBounds = coordsHolder.currentBoundsInRoot()
-                            val originInRoot = coordsHolder.localToRoot(downLocal)
-                            val currentInRoot = coordsHolder.localToRoot(lastLocal)
+                            val originInRoot = downRoot
+                            val holdAnchorRoot = lastRoot
                             val dragToken = Any()
                             val activeSession = currentSession
                             val dismissEpochAtDragStart = activeSession?.immediateDismissEpoch ?: 0L
@@ -1020,14 +1186,17 @@ fun Modifier.liquidMenuTrigger(
                                 triggerButtonBoundsInRoot = buttonBounds,
                             )
                             resolvedBloomState.freezeForOpen(autoReleaseAfterMs = 0L)
-                            activeSession?.beginDrag(
-                                token = dragToken,
-                                originInRoot = originInRoot,
-                                initialPositionInRoot = currentInRoot,
-                                movedBeyondThreshold = true,
-                                panelInitiated = false,
-                            )
-                            currentOnOpen(anchorBounds)
+                            var hasEnteredDragSelect = !isHoldAutoOpen
+                            if (hasEnteredDragSelect) {
+                                activeSession?.beginDrag(
+                                    token = dragToken,
+                                    originInRoot = originInRoot,
+                                    initialPositionInRoot = holdAnchorRoot,
+                                    movedBeyondThreshold = true,
+                                    panelInitiated = false,
+                                )
+                            }
+                            currentOnOpen(anchorBounds, coordsHolder.currentRootHeightPx())
 
                             var completedNormally = false
                             try {
@@ -1035,7 +1204,9 @@ fun Modifier.liquidMenuTrigger(
                                     val event = awaitPointerEvent(pass = PointerEventPass.Initial)
                                     val change = event.changes.firstOrNull { it.id == pointerId }
                                     if (change == null) {
-                                        activeSession?.cancelDrag(dragToken)
+                                        if (hasEnteredDragSelect) {
+                                            activeSession?.cancelDrag(dragToken)
+                                        }
                                         break
                                     }
 
@@ -1043,9 +1214,32 @@ fun Modifier.liquidMenuTrigger(
                                     val rootPos = coordsHolder.localToRoot(change.position)
 
                                     if (!change.pressed) {
-                                        activeSession?.finishDrag(dragToken, rootPos)
-                                        completedNormally = true
+                                        if (hasEnteredDragSelect) {
+                                            activeSession?.finishDrag(dragToken, rootPos)
+                                            completedNormally = true
+                                        }
                                         break
+                                    } else if (!hasEnteredDragSelect) {
+                                        val movedSinceHold = LiquidMenuTapPolicy.rootDistance(rootPos, holdAnchorRoot)
+                                        if (
+                                            LiquidMenuTriggerGesturePolicy.shouldEnterDragSelectAfterHoldOpen(
+                                                movedSinceHoldPx = movedSinceHold,
+                                                dragThresholdPx = dragCommitThresholdPx,
+                                                touchSlopPx = touchSlop,
+                                                currentPosInRoot = rootPos,
+                                                triggerButtonBoundsInRoot = buttonBounds,
+                                                wideDragPx = holdPostOpenWideDragPx,
+                                            )
+                                        ) {
+                                            hasEnteredDragSelect = true
+                                            activeSession?.beginDrag(
+                                                token = dragToken,
+                                                originInRoot = holdAnchorRoot,
+                                                initialPositionInRoot = rootPos,
+                                                movedBeyondThreshold = true,
+                                                panelInitiated = false,
+                                            )
+                                        }
                                     } else {
                                         activeSession?.updateDrag(
                                             token = dragToken,
@@ -1055,7 +1249,7 @@ fun Modifier.liquidMenuTrigger(
                                     }
                                 }
                             } finally {
-                                if (!completedNormally) {
+                                if (hasEnteredDragSelect && !completedNormally) {
                                     activeSession?.cancelDrag(dragToken)
                                 }
                                 val isHidden = activeSession?.isTriggerHidden(
@@ -1078,6 +1272,334 @@ fun Modifier.liquidMenuTrigger(
                     if (!bloomHandled) {
                         resolvedBloomState.onPressCancel()
                     }
+                }
+            }
+        }
+}
+
+/**
+ * Attaches dual-action tap + press-hold-open / press-hold-drag-select interaction to list rows
+ * and media cards (where a quick tap executes [onTap] while holding still opens the Liquid Menu
+ * with seamless drag-to-select handoff into [LocalLiquidMenuDragSession]).
+ *
+ * Behavior:
+ * - **Quick tap UP** (`<= touchSlop` before hold threshold): invokes [onTap] if non-null.
+ * - **Early drag** (`> touchSlop` before hold threshold): yields cleanly to parent scroll containers.
+ * - **Stationary hold**: reaching [LiquidMenuTriggerGesturePolicy.resolveHoldAutoOpenDelayMs] triggers
+ *   haptic feedback and opens the menu while keeping the pointer stream alive in `Initial` pass:
+ *   lifting in place keeps the menu open; dragging onto a menu option highlights and commits on lift.
+ * - **Open-menu / reopen-suppression guard**: touching the trigger while its menu is open consumes
+ *   the full `down..up` stream and dismisses cleanly without firing [onTap] or reopening.
+ */
+fun Modifier.liquidMenuLongPressTrigger(
+    onTap: (() -> Unit)? = null,
+    enabled: Boolean = true,
+    isInScrollableContainer: Boolean = true,
+    session: LiquidMenuDragSession? = null,
+    anchorId: String? = null,
+    onTapLabel: String? = null,
+    onOpenMenuLabel: String? = null,
+    onOpenMenu: (anchorBoundsInRoot: Rect) -> Unit,
+): Modifier = liquidMenuLongPressTriggerWithRootHeight(
+    onTap = onTap,
+    enabled = enabled,
+    isInScrollableContainer = isInScrollableContainer,
+    session = session,
+    anchorId = anchorId,
+    onTapLabel = onTapLabel,
+    onOpenMenuLabel = onOpenMenuLabel,
+    onOpenMenu = { bounds, _ -> onOpenMenu(bounds) },
+)
+
+/**
+ * Variant of [liquidMenuLongPressTrigger] that also supplies the root layout height (`px`) lazily
+ * at open time, allowing adapters to compute vertical screen fractions without an outer `composed {}`.
+ */
+fun Modifier.liquidMenuLongPressTriggerWithRootHeight(
+    onTap: (() -> Unit)? = null,
+    enabled: Boolean = true,
+    isInScrollableContainer: Boolean = true,
+    session: LiquidMenuDragSession? = null,
+    anchorId: String? = null,
+    onTapLabel: String? = null,
+    onOpenMenuLabel: String? = null,
+    onOpenMenu: (anchorBoundsInRoot: Rect, rootHeightPx: Int) -> Unit,
+): Modifier = composed {
+    val resolvedSession = session ?: LocalLiquidMenuDragSession.current
+    val density = LocalDensity.current
+    val hapticFeedback = LocalHapticFeedback.current
+
+    val currentOnTap by rememberUpdatedState(onTap)
+    val currentOnOpenMenu by rememberUpdatedState(onOpenMenu)
+    val currentSession by rememberUpdatedState(resolvedSession)
+    val currentEnabled by rememberUpdatedState(enabled)
+    val currentInScrollable by rememberUpdatedState(isInScrollableContainer)
+    val currentAnchorId by rememberUpdatedState(anchorId)
+
+    val triggerToken = remember { Any() }
+    val coordsHolder = remember { TriggerCoordsHolder() }
+
+    val dragCommitThresholdPx = with(density) { 6.dp.toPx() }
+    val holdPostOpenWideDragPx = with(density) { LiquidMenuTriggerGesturePolicy.HOLD_POST_OPEN_WIDE_DRAG_DP.dp.toPx() }
+
+    this
+        .onPlaced { coords ->
+            if (coords.isAttached) {
+                coordsHolder.coordinates = coords
+            }
+        }
+        .semantics {
+            if (currentEnabled) {
+                if (currentOnTap != null) {
+                    onClick(label = onTapLabel) {
+                        val bounds = coordsHolder.currentBoundsInRoot()
+                        val downAction = LiquidMenuTapPolicy.evaluateTriggerDown(
+                            isAnchorCurrentlyOpen = currentSession?.isAnchorCurrentlyOpen(
+                                anchorId = currentAnchorId,
+                                triggerToken = triggerToken,
+                                triggerBoundsInRoot = bounds,
+                            ) == true,
+                            isReopenSuppressed = currentSession?.isReopenSuppressed(
+                                anchorId = currentAnchorId,
+                                triggerToken = triggerToken,
+                                triggerBoundsInRoot = bounds,
+                            ) == true,
+                        )
+                        when (downAction) {
+                            TriggerDownAction.DISMISS_OPEN_MENU -> {
+                                currentSession?.dismissActiveMenu(
+                                    anchorId = currentAnchorId,
+                                    anchorBoundsInRoot = bounds,
+                                    invokeCallback = true,
+                                )
+                            }
+
+                            TriggerDownAction.SUPPRESS_REOPEN -> Unit
+                            TriggerDownAction.ALLOW_OPEN -> currentOnTap?.invoke()
+                        }
+                        true
+                    }
+                }
+                onLongClick(label = onOpenMenuLabel) {
+                    val bounds = coordsHolder.currentBoundsInRoot()
+                    val downAction = LiquidMenuTapPolicy.evaluateTriggerDown(
+                        isAnchorCurrentlyOpen = currentSession?.isAnchorCurrentlyOpen(
+                            anchorId = currentAnchorId,
+                            triggerToken = triggerToken,
+                            triggerBoundsInRoot = bounds,
+                        ) == true,
+                        isReopenSuppressed = currentSession?.isReopenSuppressed(
+                            anchorId = currentAnchorId,
+                            triggerToken = triggerToken,
+                            triggerBoundsInRoot = bounds,
+                        ) == true,
+                    )
+                    when (downAction) {
+                        TriggerDownAction.DISMISS_OPEN_MENU -> {
+                            currentSession?.dismissActiveMenu(
+                                anchorId = currentAnchorId,
+                                anchorBoundsInRoot = bounds,
+                                invokeCallback = true,
+                            )
+                        }
+
+                        TriggerDownAction.SUPPRESS_REOPEN -> Unit
+                        TriggerDownAction.ALLOW_OPEN -> {
+                            currentSession?.notifyTriggerOpening(
+                                triggerToken = triggerToken,
+                                anchorId = currentAnchorId,
+                                anchorBoundsInRoot = bounds,
+                                triggerButtonBoundsInRoot = bounds,
+                            )
+                            currentOnOpenMenu(bounds, coordsHolder.currentRootHeightPx())
+                        }
+                    }
+                    true
+                }
+            } else {
+                disabled()
+            }
+        }
+        .pointerInput(enabled, isInScrollableContainer) {
+            if (!enabled) return@pointerInput
+
+            awaitEachGesture {
+                val down = awaitFirstDown(
+                    requireUnconsumed = false,
+                    pass = PointerEventPass.Initial,
+                )
+                if (!currentEnabled) return@awaitEachGesture
+
+                val pointerId = down.id
+                val downLocal = down.position
+                val downRoot = coordsHolder.localToRoot(downLocal)
+                val touchSlop = viewConfiguration.touchSlop
+                val anchorBoundsAtDown = coordsHolder.currentBoundsInRoot()
+
+                val triggerDownAction = LiquidMenuTapPolicy.evaluateTriggerDown(
+                    isAnchorCurrentlyOpen = currentSession?.isAnchorCurrentlyOpen(
+                        anchorId = currentAnchorId,
+                        triggerToken = triggerToken,
+                        triggerBoundsInRoot = anchorBoundsAtDown,
+                    ) == true,
+                    isReopenSuppressed = currentSession?.isReopenSuppressed(
+                        anchorId = currentAnchorId,
+                        triggerToken = triggerToken,
+                        triggerBoundsInRoot = anchorBoundsAtDown,
+                    ) == true,
+                )
+
+                if (triggerDownAction != TriggerDownAction.ALLOW_OPEN) {
+                    down.consume()
+                    if (triggerDownAction == TriggerDownAction.DISMISS_OPEN_MENU) {
+                        currentSession?.dismissActiveMenu(
+                            anchorId = currentAnchorId,
+                            anchorBoundsInRoot = anchorBoundsAtDown,
+                            invokeCallback = true,
+                        )
+                    } else {
+                        currentSession?.extendReopenSuppression()
+                    }
+                    try {
+                        while (true) {
+                            val event = awaitPointerEvent(pass = PointerEventPass.Initial)
+                            val change = event.changes.firstOrNull { it.id == pointerId } ?: break
+                            change.consume()
+                            if (!change.pressed) break
+                        }
+                    } finally {
+                        currentSession?.extendReopenSuppression()
+                    }
+                    return@awaitEachGesture
+                }
+
+                var lastRoot = downRoot
+                var lastConsumed = false
+                val holdDelayMs = LiquidMenuTriggerGesturePolicy.resolveHoldAutoOpenDelayMs(
+                    isInScrollableContainer = currentInScrollable,
+                )
+                val holdResult = withTimeoutOrNull<TriggerGestureDecision>(holdDelayMs) {
+                    var outcome = TriggerGestureDecision.CANCEL
+                    while (true) {
+                        val event = awaitPointerEvent(pass = PointerEventPass.Main)
+                        val activePressed = event.changes.count { it.pressed }
+                        val change = event.changes.firstOrNull { it.id == pointerId }
+                        if (change == null || activePressed > 1 || change.isConsumed) {
+                            lastConsumed = change?.isConsumed == true
+                            outcome = TriggerGestureDecision.CANCEL
+                            break
+                        }
+
+                        lastRoot = coordsHolder.localToRoot(change.position)
+                        val moved = LiquidMenuTapPolicy.rootDistance(lastRoot, downRoot)
+
+                        if (!change.pressed) {
+                            if (moved <= touchSlop) {
+                                if (currentOnTap != null) {
+                                    change.consume()
+                                    outcome = TriggerGestureDecision.QUICK_TAP_OPEN
+                                } else {
+                                    outcome = TriggerGestureDecision.CANCEL
+                                }
+                            } else {
+                                outcome = TriggerGestureDecision.CANCEL
+                            }
+                            break
+                        }
+
+                        if (moved > touchSlop) {
+                            outcome = TriggerGestureDecision.CANCEL
+                            break
+                        }
+                    }
+                    outcome
+                }
+
+                val decision = holdResult ?: LiquidMenuTriggerGesturePolicy.evaluateHoldTimeout(
+                    movedDistancePx = LiquidMenuTapPolicy.rootDistance(lastRoot, downRoot),
+                    touchSlopPx = touchSlop,
+                    isConsumed = lastConsumed,
+                )
+
+                when (decision) {
+                    TriggerGestureDecision.QUICK_TAP_OPEN -> {
+                        currentOnTap?.invoke()
+                    }
+
+                    TriggerGestureDecision.HOLD_AUTO_OPEN -> {
+                        hapticFeedback.performHapticFeedback(HapticFeedbackType.LongPress)
+                        val anchorBounds = coordsHolder.currentBoundsInRoot()
+                        val holdAnchorRoot = lastRoot
+                        val dragToken = Any()
+                        val activeSession = currentSession
+
+                        activeSession?.notifyTriggerOpening(
+                            triggerToken = triggerToken,
+                            anchorId = currentAnchorId,
+                            anchorBoundsInRoot = anchorBounds,
+                            triggerButtonBoundsInRoot = anchorBounds,
+                        )
+                        currentOnOpenMenu(anchorBounds, coordsHolder.currentRootHeightPx())
+
+                        var hasEnteredDragSelect = false
+                        var completedNormally = false
+                        try {
+                            while (true) {
+                                val event = awaitPointerEvent(pass = PointerEventPass.Initial)
+                                val change = event.changes.firstOrNull { it.id == pointerId }
+                                if (change == null) {
+                                    if (hasEnteredDragSelect) {
+                                        activeSession?.cancelDrag(dragToken)
+                                    }
+                                    break
+                                }
+
+                                change.consume()
+                                val rootPos = coordsHolder.localToRoot(change.position)
+
+                                if (!change.pressed) {
+                                    if (hasEnteredDragSelect) {
+                                        activeSession?.finishDrag(dragToken, rootPos)
+                                        completedNormally = true
+                                    }
+                                    break
+                                } else if (!hasEnteredDragSelect) {
+                                    val movedSinceHold = LiquidMenuTapPolicy.rootDistance(rootPos, holdAnchorRoot)
+                                    if (
+                                        LiquidMenuTriggerGesturePolicy.shouldEnterDragSelectAfterHoldOpen(
+                                            movedSinceHoldPx = movedSinceHold,
+                                            dragThresholdPx = dragCommitThresholdPx,
+                                            touchSlopPx = touchSlop,
+                                            currentPosInRoot = rootPos,
+                                            triggerButtonBoundsInRoot = anchorBounds,
+                                            wideDragPx = holdPostOpenWideDragPx,
+                                        )
+                                    ) {
+                                        hasEnteredDragSelect = true
+                                        activeSession?.beginDrag(
+                                            token = dragToken,
+                                            originInRoot = holdAnchorRoot,
+                                            initialPositionInRoot = rootPos,
+                                            movedBeyondThreshold = true,
+                                            panelInitiated = false,
+                                        )
+                                    }
+                                } else {
+                                    activeSession?.updateDrag(
+                                        token = dragToken,
+                                        positionInRoot = rootPos,
+                                        dragThresholdPx = dragCommitThresholdPx,
+                                    )
+                                }
+                            }
+                        } finally {
+                            if (hasEnteredDragSelect && !completedNormally) {
+                                activeSession?.cancelDrag(dragToken)
+                            }
+                        }
+                    }
+
+                    else -> Unit
                 }
             }
         }
@@ -1203,14 +1725,19 @@ fun Modifier.liquidMenuPanelDrag(
             val downLocal = down.position
 
             // While collapsing (!isVisible), absorb any pointer touches on the shrinking droplet so
-            // rows never accidentally fire mid-close.
+            // rows never accidentally fire mid-close and repeat taps cannot reopen the anchor.
             if (!currentVisible) {
                 down.consume()
-                while (true) {
-                    val event = awaitPointerEvent(pass = PointerEventPass.Initial)
-                    val change = event.changes.firstOrNull { it.id == pointerId } ?: break
-                    change.consume()
-                    if (!change.pressed) break
+                session.extendReopenSuppression()
+                try {
+                    while (true) {
+                        val event = awaitPointerEvent(pass = PointerEventPass.Initial)
+                        val change = event.changes.firstOrNull { it.id == pointerId } ?: break
+                        change.consume()
+                        if (!change.pressed) break
+                    }
+                } finally {
+                    session.extendReopenSuppression()
                 }
                 return@awaitEachGesture
             }
@@ -1249,6 +1776,7 @@ fun Modifier.liquidMenuPanelDrag(
                                     isMenuReadyForScrub = session.isMenuReadyForScrub,
                                     hitTargetId = null,
                                     commitQuickTapViaSession = false,
+                                    anchorSlopPx = touchSlop,
                                 )
                                 if (action == PanelQuickTapAction.DISMISS_AT_ANCHOR) {
                                     currentOnDismissAtAnchor?.invoke()
@@ -1384,6 +1912,15 @@ private class TriggerCoordsHolder {
             coords.localToRoot(local)
         } else {
             boundsInRoot.topLeft + local
+        }
+    }
+
+    fun currentRootHeightPx(): Int {
+        val coords = coordinates
+        return if (coords != null && coords.isAttached) {
+            coords.findRootCoordinates().size.height.coerceAtLeast(1)
+        } else {
+            1
         }
     }
 }

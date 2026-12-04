@@ -1,6 +1,8 @@
 package com.amplayer.navidrome.core.lyrics.physics
 
 import com.amplayer.navidrome.core.model.LyricLine
+import kotlin.math.abs
+import kotlin.math.roundToLong
 
 /**
  * Monotonic position guard preventing tiny audio-clock backward jitter (`< 120ms`) from causing
@@ -30,6 +32,226 @@ class LyricsMonotonicPositionGuard {
 
     companion object {
         const val BACKWARD_JITTER_SUPPRESS_MS: Long = 120L
+    }
+}
+
+/**
+ * Continuous proportional slew-rate playback clock (PLL) for 120Hz karaoke word sweeping.
+ *
+ * Smooths player sampling jitter (`100–500ms`) by gently adjusting clock speed within `[0.88x, 1.12x]`
+ * outside a `±12ms` deadband, suppresses single backward outlier samples using a `150ms` confirmation
+ * window, preserves forward monotonicity on pause transitions, and rebases immediately on explicit
+ * seeks or large forward discontinuities (`>= 260ms`).
+ */
+class LyricsSmoothPlaybackClock {
+    private var initialized: Boolean = false
+    private var lastPlaying: Boolean = false
+    private var anchorWallMs: Long = 0L
+    private var anchorPosMs: Double = 0.0
+    private var rate: Double = 1.0
+    private var lastSampleMs: Long = Long.MIN_VALUE
+    private var lastRawAdvanceWallMs: Long = Long.MIN_VALUE
+    private var lastEmittedMs: Long = Long.MIN_VALUE
+    private var backwardPendingSinceMs: Long = Long.MIN_VALUE
+
+    fun reset() {
+        initialized = false
+        lastPlaying = false
+        anchorWallMs = 0L
+        anchorPosMs = 0.0
+        rate = 1.0
+        lastSampleMs = Long.MIN_VALUE
+        lastRawAdvanceWallMs = Long.MIN_VALUE
+        lastEmittedMs = Long.MIN_VALUE
+        backwardPendingSinceMs = Long.MIN_VALUE
+    }
+
+    fun rebase(positionMs: Long, nowMs: Long) {
+        val safePos = positionMs.coerceAtLeast(0L)
+        initialized = true
+        anchorWallMs = nowMs
+        anchorPosMs = safePos.toDouble()
+        rate = 1.0
+        lastSampleMs = safePos
+        lastRawAdvanceWallMs = nowMs
+        lastEmittedMs = safePos
+        backwardPendingSinceMs = Long.MIN_VALUE
+    }
+
+    fun sample(
+        rawPositionMs: Long,
+        isPlaying: Boolean,
+        nowMs: Long,
+        isSeek: Boolean = false,
+    ): Long {
+        val safeRaw = rawPositionMs.coerceAtLeast(0L)
+        if (!initialized || isSeek) {
+            rebase(safeRaw, nowMs)
+            lastPlaying = isPlaying
+            return safeRaw
+        }
+
+        val elapsedWallMs = (nowMs - anchorWallMs).coerceAtLeast(0L)
+        val projected = if (lastPlaying) {
+            (anchorPosMs + elapsedWallMs * rate).coerceAtLeast(0.0)
+        } else {
+            anchorPosMs
+        }
+
+        if (!isPlaying) {
+            val resolved = if (lastPlaying && lastEmittedMs != Long.MIN_VALUE) {
+                // Avoid snapping a swept word backward when transitioning from playing to paused.
+                maxOf(safeRaw, lastEmittedMs)
+            } else {
+                safeRaw
+            }
+            anchorPosMs = resolved.toDouble()
+            anchorWallMs = nowMs
+            rate = 1.0
+            lastSampleMs = safeRaw
+            lastRawAdvanceWallMs = nowMs
+            lastEmittedMs = resolved
+            backwardPendingSinceMs = Long.MIN_VALUE
+            lastPlaying = false
+            return resolved
+        }
+
+        if (!lastPlaying) {
+            // Resuming playback: rebase cleanly on authoritative player position.
+            anchorPosMs = safeRaw.toDouble()
+            anchorWallMs = nowMs
+            rate = 1.0
+            lastSampleMs = safeRaw
+            lastRawAdvanceWallMs = nowMs
+            lastEmittedMs = safeRaw
+            backwardPendingSinceMs = Long.MIN_VALUE
+            lastPlaying = true
+            return safeRaw
+        }
+
+        val isBackwardJump = lastSampleMs != Long.MIN_VALUE &&
+            safeRaw < lastSampleMs - BACKWARD_JITTER_MS
+        if (isBackwardJump) {
+            if (backwardPendingSinceMs == Long.MIN_VALUE) {
+                backwardPendingSinceMs = nowMs
+            }
+            if (nowMs - backwardPendingSinceMs < BACKWARD_CONFIRM_WINDOW_MS) {
+                // Hold continuous projection during confirmation window so a single stale sample
+                // never flashes the sweep backward.
+                anchorPosMs = projected
+                anchorWallMs = nowMs
+                rate = 1.0
+                val held = maxOf(projected.roundToLong(), lastEmittedMs)
+                lastEmittedMs = held
+                return held
+            }
+            // Confirmed backward jump (e.g. loop or external rewind): rebase immediately.
+            rebase(safeRaw, nowMs)
+            lastPlaying = true
+            return safeRaw
+        }
+
+        backwardPendingSinceMs = Long.MIN_VALUE
+        val sampleChanged = safeRaw != lastSampleMs
+        if (sampleChanged) {
+            lastRawAdvanceWallMs = nowMs
+        } else if (
+            lastRawAdvanceWallMs != Long.MIN_VALUE &&
+            (nowMs - lastRawAdvanceWallMs) >= STALL_HOLD_MS
+        ) {
+            // Player position has stopped advancing (e.g. network buffering): freeze projection
+            // without snapping backward until authoritative samples resume.
+            val held = if (lastEmittedMs != Long.MIN_VALUE) lastEmittedMs else safeRaw
+            anchorPosMs = held.toDouble()
+            anchorWallMs = nowMs
+            rate = 1.0
+            return held
+        }
+
+        val error = safeRaw.toDouble() - projected
+        if (sampleChanged && error >= HARD_FORWARD_JUMP_MS) {
+            rebase(safeRaw, nowMs)
+            lastPlaying = true
+            return safeRaw
+        }
+
+        val nextRate = if (abs(error) <= DEADBAND_MS) {
+            1.0
+        } else {
+            (1.0 + error / SLEW_HORIZON_MS).coerceIn(1.0 - MAX_SLEW_RATE_DELTA, 1.0 + MAX_SLEW_RATE_DELTA)
+        }
+        anchorPosMs = projected
+        anchorWallMs = nowMs
+        rate = nextRate
+        lastSampleMs = safeRaw
+        val emitted = if (lastEmittedMs != Long.MIN_VALUE) {
+            maxOf(projected.roundToLong(), lastEmittedMs)
+        } else {
+            projected.roundToLong()
+        }
+        lastEmittedMs = emitted
+        return emitted
+    }
+
+    companion object {
+        const val DEADBAND_MS: Long = 12L
+        const val SLEW_HORIZON_MS: Double = 500.0
+        const val MAX_SLEW_RATE_DELTA: Double = 0.12
+        const val HARD_FORWARD_JUMP_MS: Long = 260L
+        const val BACKWARD_JITTER_MS: Long = 120L
+        const val BACKWARD_CONFIRM_WINDOW_MS: Long = 150L
+        const val STALL_HOLD_MS: Long = 450L
+    }
+}
+
+/**
+ * Optimistic seek preview guard with confirmation and timeout rollback.
+ *
+ * Holds the clicked lyric line's target timestamp while the player finishes seeking so stale
+ * pre-seek position polls never bounce focus back to the old line. Confirms automatically once the
+ * player reports a position near the target (tolerating decoder frame-start alignment up to 120ms
+ * early) or rolls back cleanly to the authoritative player position after [confirmTimeoutMs].
+ */
+class LyricsOptimisticSeekGuard(
+    private val confirmTimeoutMs: Long = DEFAULT_CONFIRM_TIMEOUT_MS,
+) {
+    private var pendingTargetMs: Long? = null
+    private var startedAtWallMs: Long = 0L
+
+    val isPreviewActive: Boolean
+        get() = pendingTargetMs != null
+
+    fun beginPreview(targetPositionMs: Long, nowWallMs: Long) {
+        pendingTargetMs = targetPositionMs.coerceAtLeast(0L)
+        startedAtWallMs = nowWallMs
+    }
+
+    fun cancel() {
+        pendingTargetMs = null
+        startedAtWallMs = 0L
+    }
+
+    fun resolvePosition(rawPlayerPositionMs: Long, nowWallMs: Long): Long {
+        val target = pendingTargetMs ?: return rawPlayerPositionMs
+        val confirmedWindowStart = (target - CONFIRM_EARLY_TOLERANCE_MS).coerceAtLeast(0L)
+        val confirmedWindowEnd = target + CONFIRM_LATE_TOLERANCE_MS
+        if (rawPlayerPositionMs in confirmedWindowStart..confirmedWindowEnd) {
+            pendingTargetMs = null
+            startedAtWallMs = 0L
+            return maxOf(rawPlayerPositionMs, target)
+        }
+        if ((nowWallMs - startedAtWallMs) >= confirmTimeoutMs) {
+            pendingTargetMs = null
+            startedAtWallMs = 0L
+            return rawPlayerPositionMs
+        }
+        return target
+    }
+
+    companion object {
+        const val DEFAULT_CONFIRM_TIMEOUT_MS: Long = 700L
+        const val CONFIRM_EARLY_TOLERANCE_MS: Long = 120L
+        const val CONFIRM_LATE_TOLERANCE_MS: Long = 1_500L
     }
 }
 

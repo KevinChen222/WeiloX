@@ -1,19 +1,28 @@
 package com.amplayer.navidrome.core.lyrics.ui
 
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.style.LineBreak
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.TextUnit
+import androidx.compose.ui.unit.isSpecified
 import com.amplayer.navidrome.core.lyrics.physics.LyricsPhysicsMath
 import com.amplayer.navidrome.core.model.LyricWord
 
 /**
  * Shared Compose [LineBreak] preset for all lyric text surfaces (plain/static lyrics, line-synced
- * lyrics, background vocals, romanization, translation, and share cards): wraps greedily on word
- * boundaries so whole words move to the next line intact while CJK text wraps naturally.
+ * lyrics, background vocals, romanization, translation, and share cards): balances row lengths on
+ * word boundaries so whole words stay intact and long CJK lines avoid trailing orphan characters.
  */
 internal val LyricsWordLineBreak: LineBreak = LineBreak(
-    strategy = LineBreak.Strategy.Simple,
+    strategy = LineBreak.Strategy.Balanced,
     strictness = LineBreak.Strictness.Normal,
     wordBreak = LineBreak.WordBreak.Default,
 )
+
+/** Render-only CJK/Latin/digit visual micro-spacing ratio (~0.125em). */
+internal const val CJK_LATIN_AUTOSPACE_EM: Float = 0.125f
 
 /**
  * Single karaoke token ready for layout measurement after word-boundary normalization and
@@ -47,9 +56,12 @@ internal fun wrapKaraokeWords(
     maxWidthPx: Float,
     measureWidth: (String) -> Float,
     isLongSyllable: (LyricWord) -> Boolean = { LyricsPhysicsMath.isLongSyllable(it) },
+    balanced: Boolean = true,
+    autospaceGapPx: Float = 0f,
 ): List<List<WrappedKaraokeToken>> {
     if (words.isEmpty() || maxWidthPx <= 1f) return emptyList()
 
+    val safeAutospaceGapPx = autospaceGapPx.coerceAtLeast(0f)
     val normalizedTokens = ArrayList<WrappedKaraokeToken>(words.size)
     for (i in words.indices) {
         val word = words[i]
@@ -91,6 +103,16 @@ internal fun wrapKaraokeWords(
     val atomicGroups = groupTokensIntoAtomicUnits(normalizedTokens)
     if (atomicGroups.isEmpty()) return emptyList()
 
+    if (balanced && atomicGroups.size > 1) {
+        val balancedRows = tryPackBalancedAtomicGroups(
+            atomicGroups = atomicGroups,
+            maxWidthPx = maxWidthPx,
+            measureWidth = measureWidth,
+            autospaceGapPx = safeAutospaceGapPx,
+        )
+        if (balancedRows != null) return balancedRows
+    }
+
     val packedRows = ArrayList<List<WrappedKaraokeToken>>(2)
     var currentRow = ArrayList<WrappedKaraokeToken>()
     var currentRowWidth = 0f
@@ -104,11 +126,18 @@ internal fun wrapKaraokeWords(
         currentRowWidth = 0f
     }
 
+    fun interTokenGap(prevText: String, nextText: String): Float =
+        if (safeAutospaceGapPx > 0f && needsCjkLatinGapBetweenTexts(prevText, nextText)) {
+            safeAutospaceGapPx
+        } else {
+            0f
+        }
+
     fun placeGroupOnEmptyRow(rawGroup: List<WrappedKaraokeToken>) {
         val group = trimLeadingWhitespaceOfGroup(rawGroup)
         if (group.isEmpty()) return
 
-        val widths = measureGroupWidths(group, measureWidth)
+        val widths = measureGroupWidths(group, measureWidth, safeAutospaceGapPx)
         if (widths.visibleWidth <= maxWidthPx + WIDTH_EPSILON_PX || group.size == 1) {
             currentRow.addAll(group)
             currentRowWidth = widths.fullWidth
@@ -125,9 +154,10 @@ internal fun wrapKaraokeWords(
                 currentRow.add(cleanedToken)
                 currentRowWidth = measureWidth(cleanedToken.text)
             } else {
+                val gap = interTokenGap(currentRow.last().text, token.text)
                 val tokenVisibleText = token.text.trimEnd()
                 val tokenVisibleWidth = if (tokenVisibleText.isEmpty()) 0f else measureWidth(tokenVisibleText)
-                if (currentRowWidth + tokenVisibleWidth > maxWidthPx + WIDTH_EPSILON_PX) {
+                if (currentRowWidth + gap + tokenVisibleWidth > maxWidthPx + WIDTH_EPSILON_PX) {
                     flushCurrentRow()
                     val cleanedText = token.text.trimStart()
                     if (cleanedText.isEmpty()) continue
@@ -136,7 +166,7 @@ internal fun wrapKaraokeWords(
                     currentRowWidth = measureWidth(cleanedToken.text)
                 } else {
                     currentRow.add(token)
-                    currentRowWidth += measureWidth(token.text)
+                    currentRowWidth += gap + measureWidth(token.text)
                 }
             }
         }
@@ -148,10 +178,11 @@ internal fun wrapKaraokeWords(
             continue
         }
 
-        val widths = measureGroupWidths(group, measureWidth)
-        if (currentRowWidth + widths.visibleWidth <= maxWidthPx + WIDTH_EPSILON_PX) {
+        val gap = interTokenGap(currentRow.last().text, group.first().text)
+        val widths = measureGroupWidths(group, measureWidth, safeAutospaceGapPx)
+        if (currentRowWidth + gap + widths.visibleWidth <= maxWidthPx + WIDTH_EPSILON_PX) {
             currentRow.addAll(group)
-            currentRowWidth += widths.fullWidth
+            currentRowWidth += gap + widths.fullWidth
         } else {
             flushCurrentRow()
             placeGroupOnEmptyRow(group)
@@ -163,6 +194,132 @@ internal fun wrapKaraokeWords(
     }
 
     return packedRows
+}
+
+/**
+ * Dynamic-programming minimum-raggedness line breaker over atomic word groups.
+ *
+ * Minimizes total row count first, then minimizes sum of squared row slacks with a mild preference
+ * for semantic clause/script boundaries, eliminating short trailing orphan lines while preserving
+ * atomic whole-word and CJK kinsoku integrity. Returns `null` if any single atomic group exceeds
+ * [maxWidthPx] so the caller falls back to oversized syllable splitting.
+ */
+private fun tryPackBalancedAtomicGroups(
+    atomicGroups: List<List<WrappedKaraokeToken>>,
+    maxWidthPx: Float,
+    measureWidth: (String) -> Float,
+    autospaceGapPx: Float,
+): List<List<WrappedKaraokeToken>>? {
+    val n = atomicGroups.size
+    val groupWidths = Array(n) { idx ->
+        measureGroupWidths(atomicGroups[idx], measureWidth, autospaceGapPx)
+    }
+    val trimmedLeadGroups = Array(n) { idx -> trimLeadingWhitespaceOfGroup(atomicGroups[idx]) }
+    val trimmedLeadWidths = Array(n) { idx ->
+        measureGroupWidths(trimmedLeadGroups[idx], measureWidth, autospaceGapPx)
+    }
+    for (i in 0 until n) {
+        if (trimmedLeadWidths[i].visibleWidth > maxWidthPx + WIDTH_EPSILON_PX) return null
+    }
+
+    val boundaryGaps = FloatArray(n) { idx ->
+        if (idx + 1 < n && autospaceGapPx > 0f &&
+            needsCjkLatinGapBetweenTexts(atomicGroups[idx].last().text, atomicGroups[idx + 1].first().text)
+        ) {
+            autospaceGapPx
+        } else {
+            0f
+        }
+    }
+
+    fun measureSpanVisibleWidth(start: Int, endExclusive: Int): Float {
+        if (start >= endExclusive) return 0f
+        if (endExclusive - start == 1) return trimmedLeadWidths[start].visibleWidth
+        var width = trimmedLeadWidths[start].fullWidth + boundaryGaps[start]
+        for (i in (start + 1) until (endExclusive - 1)) {
+            width += groupWidths[i].fullWidth + boundaryGaps[i]
+        }
+        width += groupWidths[endExclusive - 1].visibleWidth
+        return width
+    }
+
+    // Fast path: entire lyric fits cleanly on a single row.
+    if (measureSpanVisibleWidth(0, n) <= maxWidthPx + WIDTH_EPSILON_PX) {
+        val singleRow = ArrayList<WrappedKaraokeToken>()
+        singleRow.addAll(trimmedLeadGroups[0])
+        for (i in 1 until n) singleRow.addAll(atomicGroups[i])
+        val trimmed = trimTrailingWhitespaceOfRow(singleRow)
+        return if (trimmed.isEmpty()) emptyList() else listOf(trimmed)
+    }
+
+    val maxWidthSq = maxWidthPx.toDouble() * maxWidthPx.toDouble()
+    val lineCountPenalty = maxWidthSq * 4.0
+    val semanticBreakBonus = maxWidthSq * 0.06
+    val dpCost = DoubleArray(n + 1) { Double.POSITIVE_INFINITY }
+    val dpNext = IntArray(n)
+    dpCost[n] = 0.0
+
+    for (start in (n - 1) downTo 0) {
+        var accumulatedFull = 0f
+        for (end in (start + 1)..n) {
+            val rowVisible = if (end == start + 1) {
+                trimmedLeadWidths[start].visibleWidth
+            } else {
+                accumulatedFull + groupWidths[end - 1].visibleWidth
+            }
+            if (rowVisible > maxWidthPx + WIDTH_EPSILON_PX) break
+
+            val slack = (maxWidthPx - rowVisible).coerceAtLeast(0f).toDouble()
+            val breakBonus = if (end < n && isPreferredSemanticBreak(atomicGroups[end - 1], atomicGroups[end])) {
+                -semanticBreakBonus
+            } else {
+                0.0
+            }
+            val candidate = lineCountPenalty + slack * slack + breakBonus + dpCost[end]
+            // On equal costs, prefer placing slightly more units on the earlier row (top-heavy balance).
+            if (candidate <= dpCost[start] + 1e-3) {
+                dpCost[start] = candidate
+                dpNext[start] = end
+            }
+
+            if (end < n) {
+                accumulatedFull += (if (end == start + 1) trimmedLeadWidths[start].fullWidth else groupWidths[end - 1].fullWidth) +
+                    boundaryGaps[end - 1]
+            }
+        }
+    }
+
+    if (!dpCost[0].isFinite()) return null
+    val result = ArrayList<List<WrappedKaraokeToken>>(3)
+    var cursor = 0
+    while (cursor < n) {
+        val nextCursor = dpNext[cursor]
+        if (nextCursor <= cursor) return null
+        val row = ArrayList<WrappedKaraokeToken>()
+        row.addAll(trimmedLeadGroups[cursor])
+        for (i in (cursor + 1) until nextCursor) {
+            row.addAll(atomicGroups[i])
+        }
+        val trimmed = trimTrailingWhitespaceOfRow(row)
+        if (trimmed.isNotEmpty()) result.add(trimmed)
+        cursor = nextCursor
+    }
+    return result
+}
+
+private fun isPreferredSemanticBreak(
+    leftGroup: List<WrappedKaraokeToken>,
+    rightGroup: List<WrappedKaraokeToken>,
+): Boolean {
+    val leftText = leftGroup.lastOrNull()?.text?.trimEnd().orEmpty()
+    val rightText = rightGroup.firstOrNull()?.text?.trimStart().orEmpty()
+    if (leftText.isEmpty() || rightText.isEmpty()) return false
+    val lastCp = leftText.lastCodePoint()
+    val isClausePunct = lastCp == ','.code || lastCp == '.'.code || lastCp == ';'.code ||
+        lastCp == '!'.code || lastCp == '?'.code || lastCp == 0xFF0C || lastCp == 0x3002 ||
+        lastCp == 0x3001 || lastCp == 0xFF1B || lastCp == 0xFF01 || lastCp == 0xFF1F
+    if (isClausePunct) return true
+    return needsCjkLatinGap(lastCp, rightText.firstCodePoint())
 }
 
 internal fun canBreakBetweenTokens(prevText: String, nextText: String): Boolean {
@@ -321,6 +478,7 @@ private data class GroupWidths(
 private fun measureGroupWidths(
     group: List<WrappedKaraokeToken>,
     measureWidth: (String) -> Float,
+    autospaceGapPx: Float = 0f,
 ): GroupWidths {
     var full = 0f
     var lastNonBlankIdx = -1
@@ -337,13 +495,18 @@ private fun measureGroupWidths(
     var visible = 0f
     for (i in group.indices) {
         val text = group[i].text
+        val gap = if (i > 0 && autospaceGapPx > 0f && needsCjkLatinGapBetweenTexts(group[i - 1].text, text)) {
+            autospaceGapPx
+        } else {
+            0f
+        }
         val w = measureWidth(text)
-        full += w
+        full += gap + w
         if (i < lastNonBlankIdx) {
-            visible += w
+            visible += gap + w
         } else if (i == lastNonBlankIdx) {
             val trimmed = text.trimEnd()
-            visible += if (trimmed.length == text.length) w else measureWidth(trimmed)
+            visible += gap + if (trimmed.length == text.length) w else measureWidth(trimmed)
         }
     }
     return GroupWidths(fullWidth = full, visibleWidth = visible)
@@ -453,6 +616,90 @@ private fun splitOversizedWordToken(
             }
         }
     }
+}
+
+/**
+ * Returns `true` when [prevCp] and [nextCp] form a CJK <-> Latin/ASCII-digit boundary that
+ * benefits from a subtle render-only `~0.125em` micro-space.
+ */
+internal fun needsCjkLatinGap(prevCp: Int, nextCp: Int): Boolean {
+    if (Character.isWhitespace(prevCp) || Character.isWhitespace(nextCp)) return false
+    val prevCjk = isCjkAutospaceCodePoint(prevCp)
+    val nextCjk = isCjkAutospaceCodePoint(nextCp)
+    if (prevCjk == nextCjk) return false
+    return (prevCjk && isLatinOrDigitAutospaceCodePoint(nextCp)) ||
+        (nextCjk && isLatinOrDigitAutospaceCodePoint(prevCp))
+}
+
+internal fun needsCjkLatinGapBetweenTexts(prevText: String, nextText: String): Boolean {
+    if (prevText.isEmpty() || nextText.isEmpty()) return false
+    return needsCjkLatinGap(prevText.lastCodePoint(), nextText.firstCodePoint())
+}
+
+/**
+ * Formats [text] with render-only `~0.125em` micro-spaces between CJK and Latin/digit boundaries
+ * without altering the underlying lyric string. Returns `null` when no boundary exists so callers
+ * can stay on the zero-allocation plain `String` fast path.
+ */
+internal fun buildCjkLatinAutospacedText(
+    text: String,
+    baseFontSize: TextUnit,
+): AnnotatedString? {
+    if (text.length < 2 || !baseFontSize.isSpecified || baseFontSize.value <= 0f) return null
+    var hasBoundary = false
+    var prevCp = Character.codePointAt(text, 0)
+    var scanIdx = Character.charCount(prevCp)
+    while (scanIdx < text.length) {
+        val cp = Character.codePointAt(text, scanIdx)
+        if (needsCjkLatinGap(prevCp, cp)) {
+            hasBoundary = true
+            break
+        }
+        prevCp = cp
+        scanIdx += Character.charCount(cp)
+    }
+    if (!hasBoundary) return null
+
+    val gapStyle = SpanStyle(fontSize = baseFontSize * CJK_LATIN_AUTOSPACE_EM)
+    return buildAnnotatedString {
+        var prev = Character.codePointAt(text, 0)
+        var segmentStart = 0
+        var idx = Character.charCount(prev)
+        while (idx < text.length) {
+            val cp = Character.codePointAt(text, idx)
+            if (needsCjkLatinGap(prev, cp)) {
+                append(text, segmentStart, idx)
+                withStyle(gapStyle) {
+                    append('\u3000')
+                }
+                segmentStart = idx
+            }
+            prev = cp
+            idx += Character.charCount(cp)
+        }
+        if (segmentStart < text.length) {
+            append(text, segmentStart, text.length)
+        }
+    }
+}
+
+private fun isCjkAutospaceCodePoint(cp: Int): Boolean {
+    if (cp == 0x30FC || cp == 0xFF70) return true
+    if (!Character.isLetterOrDigit(cp)) return false
+    return when (Character.UnicodeScript.of(cp)) {
+        Character.UnicodeScript.HAN,
+        Character.UnicodeScript.HIRAGANA,
+        Character.UnicodeScript.KATAKANA,
+        Character.UnicodeScript.BOPOMOFO,
+        -> true
+        else -> false
+    }
+}
+
+private fun isLatinOrDigitAutospaceCodePoint(cp: Int): Boolean {
+    if (cp in '0'.code..'9'.code) return true
+    if (cp in 0xFF21..0xFF3A || cp in 0xFF41..0xFF5A) return false
+    return Character.isLetter(cp) && Character.UnicodeScript.of(cp) == Character.UnicodeScript.LATIN
 }
 
 private fun String.endsWithWhitespace(): Boolean =

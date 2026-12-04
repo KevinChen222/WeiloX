@@ -36,6 +36,7 @@ import com.amplayer.navidrome.core.liquidglass.optics.isLiquidGlassLensSupported
 import com.amplayer.navidrome.core.liquidglass.optics.liquidBackdropSurface
 import com.amplayer.navidrome.core.liquidglass.physics.LiquidButtonState
 import com.amplayer.navidrome.core.liquidglass.physics.drawDualContrastGlassContour
+import com.amplayer.navidrome.core.liquidglass.physics.drawInsetFeatheredGlassVeil
 import com.amplayer.navidrome.core.liquidglass.physics.drawLiquidInteractiveHighlight
 import com.amplayer.navidrome.core.liquidglass.physics.liquidButtonGesture
 import com.amplayer.navidrome.core.liquidglass.physics.rememberLiquidButtonState
@@ -334,6 +335,11 @@ private fun Modifier.liquidGlassButtonVisualLayer(
         liveTints = liveTints,
         isDark = env.isDark,
     )
+    val buttonOptics = when {
+        style == LiquidGlassStyle.ON_ARTWORK -> optics.onArtworkButton
+        shape == CircleShape -> optics.circleButtonDefault
+        else -> optics.buttonDefault
+    }
     val lensSupported = isLiquidGlassLensSupportedShape(shape)
 
     return this.liquidBackdropSurface(
@@ -349,8 +355,9 @@ private fun Modifier.liquidGlassButtonVisualLayer(
                     blurRadiusPx = blurRadius.toPx(),
                     refractionHeightPx = refractionHeight.toPx() * (1f + pressBoost * optics.buttonPressRefractionHeightBoost),
                     refractionAmountPx = refractionAmount.toPx() * (1f + pressBoost * optics.buttonPressRefractionAmountBoost),
-                    depthEffect = true,
-                    chromaticAberration = true,
+                    depthEffect = buttonOptics.depthEffect,
+                    chromaticAberration = buttonOptics.chromaticAberration,
+                    applyVibrancy = buttonOptics.vibrancy,
                 )
             }
         },
@@ -396,9 +403,14 @@ private fun Modifier.liquidGlassButtonVisualLayer(
                 null
             } else {
                 val boost = state.pressProgress.coerceIn(0f, 1f)
+                val resting = resolveLiquidGlassElevationShadow(
+                    isDarkSurface = env.isDark && !isLightSurface,
+                )
                 LiquidBackdropShadow(
-                    radius = lerp(8f, 14f, boost).dp,
-                    color = Color.Black.copy(alpha = lerp(if (isLightSurface) 0.16f else 0.14f, 0.24f, boost)),
+                    radius = lerp(resting.radius.value, resting.radius.value + 4f, boost).dp,
+                    color = Color.Black.copy(
+                        alpha = lerp(resting.color.alpha, (resting.color.alpha + 0.08f).coerceAtMost(0.28f), boost),
+                    ),
                     alpha = 1f,
                 )
             }
@@ -419,11 +431,11 @@ private fun Modifier.liquidGlassButtonVisualLayer(
                 drawRect(liveTints.primaryFill)
             } else if (style == LiquidGlassStyle.ON_ARTWORK) {
                 if (liveTints.secondaryScrim.alpha > 0.001f) {
-                    drawRect(liveTints.secondaryScrim)
+                    drawInsetFeatheredGlassVeil(tintColor = liveTints.secondaryScrim)
                 }
-                drawRect(liveTints.primaryFill)
+                drawInsetFeatheredGlassVeil(tintColor = liveTints.primaryFill)
             } else {
-                drawRect(liveTints.primaryFill)
+                drawInsetFeatheredGlassVeil(tintColor = liveTints.primaryFill)
             }
         },
         onDrawFront = {

@@ -826,3 +826,67 @@ fun computeBottomDockEdgeScrimAlpha(sheetExpandProgress: Float): Float {
     val p = sheetExpandProgress.coerceIn(0f, 1f)
     return (1f - AmJellyPhysics.smoothstep((p / 0.35f).coerceIn(0f, 1f))).coerceIn(0f, 1f)
 }
+
+/**
+ * Event-driven adaptive foreground ink tokens shared by the floating Bottom Dock capsules,
+ * circular Search/Close buttons, and MiniPlayer chrome.
+ *
+ * Driven solely by the settled `backdropDarkness` signal (zero scroll sampling, `[0.50, 0.64]`
+ * hysteresis + `760ms` transition from `BackdropLuminanceSampler`), smoothly inverting unselected
+ * icons, labels, and search text between dark ink (`darkness -> 0f`) and bright white ink
+ * (`darkness -> 1f`).
+ */
+@Immutable
+data class AmDockAdaptiveForegroundTokens(
+    val primaryInk: Color,
+    val secondaryInk: Color,
+    val placeholderInk: Color,
+)
+
+fun resolveDockAdaptiveForegroundTokens(
+    isDarkTheme: Boolean,
+    defaultPrimary: Color,
+    defaultSecondary: Color,
+    backdropDarkness: Float?,
+): AmDockAdaptiveForegroundTokens {
+    if (backdropDarkness == null || !backdropDarkness.isFinite()) {
+        return AmDockAdaptiveForegroundTokens(
+            primaryInk = defaultPrimary,
+            secondaryInk = defaultSecondary,
+            placeholderInk = if (isDarkTheme) defaultSecondary.copy(alpha = 0.72f) else Color(0xFF7A7A84),
+        )
+    }
+    val darkness = backdropDarkness.coerceIn(0f, 1f)
+    val overBrightPrimary = Color(0xFF0A0A0C)
+    val overDarkPrimary = Color(0xFFF7F7FA)
+    val overBrightSecondary = Color(0xFF3C3C43).copy(alpha = 0.74f)
+    val overDarkSecondary = Color(0xFFEBEBF5).copy(alpha = 0.70f)
+    val overBrightPlaceholder = Color(0xFF7A7A84)
+    val overDarkPlaceholder = Color(0xFFEBEBF5).copy(alpha = 0.54f)
+    return AmDockAdaptiveForegroundTokens(
+        primaryInk = lerpColor(overBrightPrimary, overDarkPrimary, darkness),
+        secondaryInk = lerpColor(overBrightSecondary, overDarkSecondary, darkness),
+        placeholderInk = lerpColor(overBrightPlaceholder, overDarkPlaceholder, darkness),
+    )
+}
+
+/**
+ * Resolves a tab item's foreground tint by blending the already-animated adaptive [unselectedInk]
+ * toward [selectedInk] using only the independent [selectionWeight] (`0f..1f`).
+ *
+ * Keeping selection animation decoupled from [unselectedInk] guarantees that unselected tabs track
+ * `backdropDarkness` transitions frame-for-frame in lockstep with MiniPlayer and Search controls
+ * without restarting a `tween` on every frame of the 760ms luminance sweep.
+ */
+fun resolveTabItemForegroundColor(
+    unselectedInk: Color,
+    selectedInk: Color,
+    selectionWeight: Float,
+): Color {
+    val w = if (selectionWeight.isFinite()) selectionWeight.coerceIn(0f, 1f) else 0f
+    return when {
+        w <= 0.001f -> unselectedInk
+        w >= 0.999f -> selectedInk
+        else -> lerpColor(unselectedInk, selectedInk, w)
+    }
+}

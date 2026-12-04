@@ -39,14 +39,24 @@ class ExternalLyricsRequestsTest {
             )
             val options = LyricsFetchOptions(enableAmllTtmlDb = true)
             server.enqueue(MockResponse().setHeader("ETag", "\"index-v1\"").setBody(
-                """{"rawLyricFile":"first.ttml","metadata":[["musicName","First"],["artists","Artist"]]}""",
+                """
+                {"rawLyricFile":"first,1.ttml","metadata":[["album",["Other Album"]],["musicName",["First"]],["artists",["Artist"]]]}
+                {"rawLyricFile":"first-deluxe.ttml","metadata":[["album",["Target Album"]],["musicName",["First"]],["artists",["Artist"]]]}
+                """.trimIndent(),
             ))
             server.enqueue(MockResponse().setBody(TTML))
             assertNotNull(provider.fetch(song, options))
             assertEquals("/metadata/raw-lyrics-index.jsonl", server.takeRequest(2, TimeUnit.SECONDS)?.path)
-            assertEquals("/raw-lyrics/first.ttml", server.takeRequest(2, TimeUnit.SECONDS)?.path)
+            assertEquals("/raw-lyrics/first,1.ttml", server.takeRequest(2, TimeUnit.SECONDS)?.path)
+            // Wrong artist with same title must NOT false-match.
+            assertNull(provider.fetch(song.copy(id = "wrong-artist", displayArtist = "Different Singer"), options))
             assertNull(provider.fetch(song.copy(id = "two", title = "Unknown"), options))
             assertEquals(2, server.requestCount)
+
+            // Matching album prefers the album-specific TTML entry.
+            server.enqueue(MockResponse().setBody(TTML))
+            assertNotNull(provider.fetch(song.copy(albumTitle = "Target Album"), options))
+            assertEquals("/raw-lyrics/first-deluxe.ttml", server.takeRequest(2, TimeUnit.SECONDS)?.path)
 
             clock = 30 * 60_000L
             server.enqueue(MockResponse().setResponseCode(304))
@@ -55,7 +65,7 @@ class ExternalLyricsRequestsTest {
             val revalidation = server.takeRequest(2, TimeUnit.SECONDS)
             assertEquals("/metadata/raw-lyrics-index.jsonl", revalidation?.path)
             assertEquals("\"index-v1\"", revalidation?.getHeader("If-None-Match"))
-            assertEquals("/raw-lyrics/first.ttml", server.takeRequest(2, TimeUnit.SECONDS)?.path)
+            assertEquals("/raw-lyrics/first,1.ttml", server.takeRequest(2, TimeUnit.SECONDS)?.path)
         }
     }
 
@@ -65,12 +75,44 @@ class ExternalLyricsRequestsTest {
             val provider = LrcLibLyricsProvider(OkHttpClient(), baseUrl = server.url("/").toString().trimEnd('/'))
             val options = LyricsFetchOptions(enableLrcLib = true)
             server.enqueue(MockResponse().setResponseCode(404))
+            server.enqueue(MockResponse().setBody("[]"))
             assertNull(provider.fetch(song, options))
+            assertEquals("/api/get", server.takeRequest(2, TimeUnit.SECONDS)?.requestUrl?.encodedPath)
+            assertEquals("/api/search", server.takeRequest(2, TimeUnit.SECONDS)?.requestUrl?.encodedPath)
             server.enqueue(MockResponse().setResponseCode(503))
             assertTrue(runCatching { provider.fetch(song, options) }.exceptionOrNull() is IOException)
+            server.takeRequest(2, TimeUnit.SECONDS)
             server.enqueue(MockResponse().setChunkedBody("x".repeat(2 * 1024 * 1024 + 1), 8192))
             val oversized = runCatching { provider.fetch(song, options) }.exceptionOrNull()
             assertTrue(oversized is IOException && oversized.message.orEmpty().contains("exceeds"))
+        }
+    }
+
+    @Test
+    fun lrcLibFallsBackToSearchOn404AndSelectsBestSyncedMatch() = runBlocking {
+        MockWebServer().use { server ->
+            val provider = LrcLibLyricsProvider(OkHttpClient(), baseUrl = server.url("/").toString().trimEnd('/'))
+            val options = LyricsFetchOptions(enableLrcLib = true)
+            server.enqueue(MockResponse().setResponseCode(404))
+            server.enqueue(
+                MockResponse().setBody(
+                    """
+                    [
+                      {"trackName":"First","artistName":"Wrong Artist","duration":180.0,"syncedLyrics":"[00:01.00]Wrong"},
+                      {"trackName":"First","artistName":"Artist","duration":180.0,"instrumental":true,"syncedLyrics":"[00:01.00]Inst"},
+                      {"trackName":"First","artistName":"Artist","duration":240.0,"syncedLyrics":"[00:01.00]Too far"},
+                      {"trackName":"First","artistName":"Artist","duration":180.0,"plainLyrics":"Plain only"},
+                      {"trackName":"First","artistName":"Artist","duration":182.0,"syncedLyrics":"[00:02.00]Matched synced"}
+                    ]
+                    """.trimIndent(),
+                ),
+            )
+            val track = provider.fetch(song.copy(albumTitle = "Album (Deluxe)"), options)
+            assertNotNull(track)
+            assertTrue(track!!.isSynced)
+            assertEquals("Matched synced", track.lines.single().text)
+            assertEquals("/api/get", server.takeRequest(2, TimeUnit.SECONDS)?.requestUrl?.encodedPath)
+            assertEquals("/api/search", server.takeRequest(2, TimeUnit.SECONDS)?.requestUrl?.encodedPath)
         }
     }
 

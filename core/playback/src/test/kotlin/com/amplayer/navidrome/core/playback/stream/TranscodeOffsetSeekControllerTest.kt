@@ -107,6 +107,16 @@ class TranscodeOffsetSeekControllerTest {
     }
 
     @Test
+    fun bufferedButUnseekableTranscodeRequiresServerOffsetWhenOnline() {
+        val controller = TranscodeOffsetSeekController()
+        controller.onTrackChanged("entry")
+        val remote = controller.planSeek(8_500, 20_000, 60_000, true, true, isPlayerSeekable = false)
+        assertEquals(TranscodeSeekPlan.ServerTranscodeOffsetSeek(8, 8_000, true), remote)
+        val offline = controller.planSeek(8_500, 20_000, 60_000, true, false, isPlayerSeekable = false)
+        assertEquals(TranscodeSeekPlan.LocalPlayerSeek(8_500), offline)
+    }
+
+    @Test
     fun legacyServerWithoutTranscodeOffset_fallsBackToEstimateContentLengthAndLocalSeek() {
         val controller = TranscodeOffsetSeekController()
         controller.onTrackChanged("q-legacy")

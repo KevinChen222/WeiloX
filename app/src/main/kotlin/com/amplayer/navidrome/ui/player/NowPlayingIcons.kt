@@ -62,31 +62,53 @@ internal object NowPlayingIcons {
     }
 
     /**
-     * Bold Apple Music Pause glyph (`W:H = 0.750`, bar:gap:bar = `2:1:2`, `y = 2.0..22.0`).
-     * Rendered at `46.dp` produces crisp `28.8dp × 38.3dp` rounded vertical bars.
+     * Compact, thick Pause glyph (`W:H ≈ 0.84`, `y = 3.6..20.4`, bar width `5.55`, gap `3.00`).
+     * Rendered at `39.dp` pairs cleanly with the flanking `42.dp` skip buttons.
      */
+    internal const val PAUSE_BAR_TOP: Float = 3.6f
+    internal const val PAUSE_BAR_BOTTOM: Float = 20.4f
+    internal const val PAUSE_BAR_WIDTH: Float = 5.55f
+    internal const val PAUSE_BAR_GAP: Float = 3.00f
+    internal const val PAUSE_TOTAL_WIDTH: Float = PAUSE_BAR_WIDTH * 2f + PAUSE_BAR_GAP
+    internal const val PAUSE_CORNER_RADIUS: Float = 1.50f
+
     val Pause: ImageVector by lazy {
+        val leftBarLeft = (VIEWPORT - PAUSE_TOTAL_WIDTH) / 2f
+        val leftBarRight = leftBarLeft + PAUSE_BAR_WIDTH
+        val rightBarLeft = leftBarRight + PAUSE_BAR_GAP
+        val rightBarRight = rightBarLeft + PAUSE_BAR_WIDTH
         iconBuilder("NpPause").apply {
             path(fill = SolidColor(Color.Black)) {
-                addRoundedRect(left = 4.5f, top = 2.0f, right = 10.5f, bottom = 22.0f, radius = 1.45f)
-                addRoundedRect(left = 13.5f, top = 2.0f, right = 19.5f, bottom = 22.0f, radius = 1.45f)
+                addRoundedRect(
+                    left = leftBarLeft,
+                    top = PAUSE_BAR_TOP,
+                    right = leftBarRight,
+                    bottom = PAUSE_BAR_BOTTOM,
+                    radius = PAUSE_CORNER_RADIUS,
+                )
+                addRoundedRect(
+                    left = rightBarLeft,
+                    top = PAUSE_BAR_TOP,
+                    right = rightBarRight,
+                    bottom = PAUSE_BAR_BOTTOM,
+                    radius = PAUSE_CORNER_RADIUS,
+                )
             }
         }.build()
     }
 
     /**
-     * Bold rounded Play triangle optically matched to [Pause]'s visual height (`y = 2.4..21.6`).
+     * Compact rounded Play triangle optically matched to [Pause]'s height and aspect ratio.
      */
     val Play: ImageVector by lazy {
         iconBuilder("NpPlay").apply {
             path(fill = SolidColor(Color.Black)) {
-                moveTo(5.35f, 4.15f)
-                arcTo(1.85f, 1.85f, 0f, false, true, 8.18f, 2.58f)
-                lineTo(19.92f, 10.43f)
-                arcTo(1.85f, 1.85f, 0f, false, true, 19.92f, 13.57f)
-                lineTo(8.18f, 21.42f)
-                arcTo(1.85f, 1.85f, 0f, false, true, 5.35f, 19.85f)
-                close()
+                addPlayTriangle(
+                    baseX = 5.75f,
+                    tipX = 19.85f,
+                    halfH = 8.60f,
+                    cornerRadius = 1.65f,
+                )
             }
         }.build()
     }
@@ -442,6 +464,35 @@ internal object NowPlayingIcons {
         arcTo(r, r, 0f, false, sweep, tipLowerX, tipLowerY)
         lineTo(botSlopeX, botSlopeY)
         arcTo(r, r, 0f, false, sweep, baseX, botBaseY)
+        close()
+    }
+
+    private fun PathBuilder.addPlayTriangle(
+        baseX: Float,
+        tipX: Float,
+        halfH: Float,
+        cornerRadius: Float,
+    ) {
+        val cy = VIEWPORT / 2f
+        val topY = cy - halfH
+        val bottomY = cy + halfH
+        val dx = tipX - baseX
+        val dy = halfH
+        val hypot = kotlin.math.hypot(dx.toDouble(), dy.toDouble()).toFloat()
+        val ux = dx / hypot
+        val uy = dy / hypot
+
+        val baseHalfAngle = kotlin.math.atan2(dx, dy) * 0.5f
+        val baseTrim = (cornerRadius / kotlin.math.tan(baseHalfAngle)).coerceAtMost(halfH * 0.40f)
+        val tipHalfAngle = kotlin.math.atan2(dy, dx)
+        val tipTrim = (cornerRadius / kotlin.math.tan(tipHalfAngle)).coerceAtMost(hypot * 0.30f)
+
+        moveTo(baseX, topY + baseTrim)
+        arcTo(cornerRadius, cornerRadius, 0f, false, true, baseX + ux * baseTrim, topY + uy * baseTrim)
+        lineTo(tipX - ux * tipTrim, cy - uy * tipTrim)
+        arcTo(cornerRadius, cornerRadius, 0f, false, true, tipX - ux * tipTrim, cy + uy * tipTrim)
+        lineTo(baseX + ux * baseTrim, bottomY - uy * baseTrim)
+        arcTo(cornerRadius, cornerRadius, 0f, false, true, baseX, bottomY - baseTrim)
         close()
     }
 

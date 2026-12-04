@@ -51,6 +51,7 @@ import com.amplayer.navidrome.core.liquidglass.tokens.LocalLiquidGlassPalette
 import com.amplayer.navidrome.core.liquidmenu.LiquidMenuAnchor
 import com.amplayer.navidrome.core.liquidmenu.LiquidMenuOverlayHost
 import com.amplayer.navidrome.core.liquidmenu.liquidMenuTarget
+import com.amplayer.navidrome.core.liquidmenu.liquidMenuTrigger
 import com.amplayer.navidrome.core.model.ServerConfig
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.ServerRouteRuntimeState
@@ -94,11 +95,12 @@ internal fun SourceSwitcherTriggerPill(
             .clip(ContinuousCapsule)
             .background(pillFill, ContinuousCapsule)
             .border(0.6.dp, rimBrush, ContinuousCapsule)
-            .liquidInteractiveGlass(
-                onClick = onClick,
-                shape = ContinuousCapsule,
-                isLightSurface = !colors.isDark,
-                contentDescription = "$switchLabel: ${activeServer.name}",
+            .liquidMenuTrigger(
+                isInScrollableContainer = false,
+                bloomShape = ContinuousCapsule,
+                anchorId = "top_bar_source_switcher",
+                accessibilityActionLabel = "$switchLabel: ${activeServer.name}",
+                onOpen = { onClick() },
             )
             .padding(
                 horizontal = if (isCompact) 9.dp else 11.dp,

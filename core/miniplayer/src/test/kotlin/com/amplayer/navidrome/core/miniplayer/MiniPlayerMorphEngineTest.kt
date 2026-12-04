@@ -319,11 +319,24 @@ class MiniPlayerMorphEngineTest {
             expandedHandoffLatched = false,
         )
 
-        // EXPANDING: miniChrome fades over [0.00, 0.24], background over [0.16, 0.68],
-        // fullContent begins revealing mid-expand over [0.42, 0.88] -> already active at p=0.50!
+        // EXPANDING: miniChrome fades swiftly over [0.00, 0.12] so the expanding thumbnail never
+        // cuts into title text; fullContent reveals over [0.42, 0.88] -> already active at p=0.50!
+        val expMiniGone = frameAt(0.12f, MiniPlayerMorphDirection.EXPANDING)
+        assertEquals(0f, expMiniGone.miniChromeAlpha, 1e-4f)
         val expEarly = frameAt(0.24f, MiniPlayerMorphDirection.EXPANDING)
         assertEquals(0f, expEarly.miniChromeAlpha, 1e-4f)
         assertEquals(0f, expEarly.fullContentAlpha, 1e-4f)
+
+        // At p=0.75 on EXPANDING, flying cover must have risen > 85% of vertical travel so it
+        // clears the revealing Now Playing song title and star row without overlapping them.
+        val exp75 = frameAt(0.75f, MiniPlayerMorphDirection.EXPANDING)
+        val startCy = miniArtwork.center.y
+        val endCy = heroArtwork.center.y
+        val verticalProgress75 = (startCy - exp75.artworkRect.center.y) / (startCy - endCy)
+        assertTrue(
+            "Flying cover vertical progress at p=0.75 must exceed 0.85 to clear title row (actual=$verticalProgress75)",
+            verticalProgress75 > 0.85f,
+        )
 
         val expMid = frameAt(0.50f, MiniPlayerMorphDirection.EXPANDING)
         assertTrue(
@@ -339,8 +352,10 @@ class MiniPlayerMorphEngineTest {
         assertEquals(1f, expDone.fullContentAlpha, 1e-4f)
         assertEquals(1f, expDone.fullBackgroundAlpha, 1e-4f)
 
-        // COLLAPSING: fullContent cleanly exits over [0.94, 0.52], background fades over [0.72, 0.18],
+        // COLLAPSING: fullContent swiftly exits over [0.96, 0.72] before cover descends past title row,
         // miniChrome begins revealing past mid-collapse at p=0.54 (visible at p=0.45) and reaches 1.0f at p=0.14!
+        val colEarlyExit = frameAt(0.72f, MiniPlayerMorphDirection.COLLAPSING)
+        assertEquals(0f, colEarlyExit.fullContentAlpha, 1e-4f)
         val colHalf = frameAt(0.52f, MiniPlayerMorphDirection.COLLAPSING)
         assertEquals(0f, colHalf.fullContentAlpha, 1e-4f)
 
@@ -433,7 +448,7 @@ class MiniPlayerMorphEngineTest {
         )
         val xFrac = (early.artworkRect.center.x - miniArtwork.center.x) / (heroArtwork.center.x - miniArtwork.center.x)
         val yFrac = (miniArtwork.center.y - early.artworkRect.center.y) / (miniArtwork.center.y - heroArtwork.center.y)
-        assertTrue("Expand must move cover horizontally first (xFrac=$xFrac > yFrac=$yFrac)", xFrac > yFrac + 0.15f)
+        assertTrue("Expand must move cover horizontally first (xFrac=$xFrac > yFrac=$yFrac)", xFrac > yFrac + 0.05f)
         assertTrue("No X overshoot", xFrac <= 1f)
         assertTrue("No Y overshoot", yFrac <= 1f)
     }
@@ -1380,5 +1395,22 @@ class MiniPlayerMorphEngineTest {
                 }
             }
         }
+    }
+
+    @Test
+    fun `adaptive sheet expand and collapse springs scale stiffness monotonically with release velocity`() {
+        val tapExpand = resolveAdaptiveSheetExpandProfile(0f)
+        val mediumExpand = resolveAdaptiveSheetExpandProfile(2.0f)
+        val fastExpand = resolveAdaptiveSheetExpandProfile(4.5f)
+        assertEquals(92f, tapExpand.stiffness, 1e-4f)
+        assertEquals(0.88f, tapExpand.dampingRatio, 1e-4f)
+        assertTrue("Expand stiffness must scale monotonically", tapExpand.stiffness < mediumExpand.stiffness && mediumExpand.stiffness < fastExpand.stiffness)
+        assertEquals(148f, fastExpand.stiffness, 1e-4f)
+
+        val tapCollapse = resolveAdaptiveSheetCollapseProfile(0f)
+        val fastCollapse = resolveAdaptiveSheetCollapseProfile(-4.5f, MiniPlayerMorphEngine.selectCollapseProfiles(0.85f, -4.5f).vertical)
+        assertEquals(92f, tapCollapse.stiffness, 1e-4f)
+        assertEquals(0.88f, tapCollapse.dampingRatio, 1e-4f)
+        assertTrue("Fast downward flick collapse must be stiffer than tap", fastCollapse.stiffness > tapCollapse.stiffness)
     }
 }

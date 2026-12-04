@@ -17,6 +17,7 @@ package androidx.media3.decoder.ffmpeg;
 
 import androidx.annotation.Nullable;
 import androidx.media3.common.C;
+import androidx.media3.common.Format;
 import androidx.media3.common.MediaLibraryInfo;
 import androidx.media3.common.MimeTypes;
 import androidx.media3.common.util.LibraryLoader;
@@ -88,6 +89,15 @@ public final class FfmpegLibrary {
       inputBufferPaddingSize = ffmpegGetInputBufferPaddingSize();
     }
     return inputBufferPaddingSize;
+  }
+
+  /**
+   * Returns the encoded source bit depth from FLAC or ALAC initialization data, or {@link
+   * Format#NO_VALUE} if unknown. This reads metadata without loading FFmpeg and does not indicate
+   * which decoder is in use or the precision of its output.
+   */
+  public static int getSourceBitDepth(Format format) {
+    return FfmpegAudioDecoder.getSourceBitDepth(format);
   }
 
   /**

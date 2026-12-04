@@ -28,6 +28,7 @@
 ## 共同作者与致谢
 
 - 感谢 **[@ha7man88](https://github.com/ha7man88)** 为 WeiloX 设计并贡献应用图标包！
+- 感谢 **[Zennmn/LyricKt](https://github.com/Zennmn/LyricKt)** 在逐字歌词排版、均衡换行、平滑时钟与动效节奏方面带来的开源灵感（WeiloX 的歌词渲染与动效引擎均基于 Kotlin / Jetpack Compose 独立实现）。
 - 感谢 **Gemini** 作为 AI 共同作者参与本项目的架构演进、性能优化与开发协作。
 
 ## 友情链接
@@ -56,52 +57,56 @@
 - **家庭 NAS 与反代友好**：支持局域网 HTTP、自签 HTTPS 证书首次信任指纹钉扎（TOFU TLS）、反向代理子路径规范化，以及「内网直连 + 外网备选」双地址自动故障转移。
 - **多服务器与可靠同步**：支持多服务器数据隔离、歌单读写与权限校验（远端只读或 403/50 时自动降级为设备本地歌单兜底）、星标同步，以及持久化优先的 Scrobble / Now Playing 断网补发队列。
 
-### 2. 离线优先曲库与全文检索
-- **Room v4 单一可信源（SSOT）**：结合 **Paging 3 (`RemoteMediator`)** 分页加载与 **FTS4** 本地全文检索，曲库浏览与搜索即时响应。
-- **双层缓存隔离**：严格区分「边听边存 `SimpleCache`」与「永久离线下载文件」，避免临时流媒体缓存挤占离线曲目。
+### 2. 离线优先曲库与可定制资料库
+- **Room v10 单一可信源（SSOT）**：结合 **Paging 3 (`RemoteMediator`)** 分页加载与 **FTS4** 本地全文检索，曲库浏览与搜索即时响应。
+- **可编辑分类与多视图浏览**：支持资料库分类自由排序与显隐（含「已下载与缓存」入口）、专辑网格/列表视图切换、常驻贴边字母快速索引条与本地文件夹目录树直览。
+- **双层缓存隔离**：严格区分「边听边存 `SimpleCache`」与「永久离线下载文件」，清理或限容时 100% 保护离线曲目、设备本地歌单与歌词偏移。
 
 ### 3. 本地无损曲库扫描器
 - **独立 0-Compose 扫描引擎**：支持多文件夹扫描、4 路并行元数据解析与增量缓存复用。
 - **Poweramp 风格扫描规则**：支持多值艺人词边界分隔符、`UnSplit` 艺人白名单、非 Unicode 旧标签编码自动/手动切换，以及散落单曲归类与封面回退。
-- **无损与分轨支持**：支持 `.cue` 虚拟分轨专辑切片与 `.m3u` 歌单；内置基于 **Media3 `decoder_ffmpeg` + FFmpeg 8.1.2 (LGPL-2.1-or-later)** 的软件音频回退解码器，覆盖 FLAC、ALAC、Opus、Vorbis、AAC、MP3、AC-3 / E-AC-3、DTS 与 TrueHD 等格式，并分别通过本地 MediaCodec 桥接支持 APE、通过 Media3 原生 PCM 管线支持 WAV。
+- **无损、DSD 与分轨支持**：支持 `.cue` 虚拟分轨切片、FLAC 内嵌 `CUESHEET`、`.m3u` 歌单与 `.dsf`/`.dff` 发现解析；内置基于 **Media3 `decoder_ffmpeg` + FFmpeg 8.1.2 (LGPL-2.1-or-later)** 的软件音频解码器，覆盖 FLAC、ALAC、WavPack、APE、Opus、Vorbis、AAC、MP3、AC-3 / E-AC-3、DTS 与 TrueHD 等格式，并支持纯 Kotlin DSD-to-PCM / DoP v1.1 与原生 WAV/PCM 管线。
 
-### 4. Media3 独立音频播放引擎
-- 前台 `MediaLibraryService` 与 Compose UI 严格解耦，保障后台稳定播放与低内存占用。
-- 支持 **Gapless 无缝播放**、**ReplayGain** 响度平衡、**Crossfade** 淡入淡出、倍速/变调、均衡器、睡眠定时器、可持久化恢复的播放队列与 **Android Auto** 车载媒体浏览。
+### 4. Media3 高保真音频引擎与低功耗后台播放
+- 前台 `MediaLibraryService` 与 Compose UI 严格解耦，支持 **AAudio / AudioTrack / Android 14+ Bit-Perfect** 输出与 **Direct 模式 S24→S32 无损整型位深与采样率保留**，兼顾 32 段 PEQ / Crossfeed / Limiter / TPDF Dither DSP 链与外设独立配置。
+- **低功耗息屏后台播放**：息屏自动切换 5 秒合并时钟轮询、智能路由低功耗 `AudioTrack` 并在暂停时释放副播放器唤醒锁，长时间后台听歌低发热省电。
+- 支持 **Gapless 无缝播放**、**ReplayGain** 响度平衡、**Crossfade** 淡入淡出、倍速/变调、睡眠定时器、可持久化恢复的播放队列与 **Android Auto** 车载媒体浏览。
 
-### 5. 120Hz 动态逐字歌词
-- 支持 **TTML / ELRC / LRC** 及 OpenSubsonic `songLyrics` v2 逐字/多声部歌词（主唱、和声、背景人声分离），并支持用户按需开启外部在线歌词源（仅运行时拉取，不内置歌词资产）。
-- 120Hz 弹簧滚动物理、逐字高亮、长音节柔和辉光、焦点行平滑去模糊过渡、单曲时间偏移微调、自动隐藏控件焦点模式与歌词分享卡片。
+### 5. 120Hz 零重组动态逐字歌词
+- 支持 **TTML / ELRC / YRC / QRC / LRC** 及 OpenSubsonic `songLyrics` v2 逐字/多声部歌词（主唱、和声、背景人声分离），并支持用户按需开启 **LRCLIB** 与 **AMLL (`amll-dev/amll-ttml-db`)** 外部在线歌词源（仅运行时拉取，不内置歌词资产）。
+- **120Hz 零重组渲染与精雕排版**：切行零额外重组、PLL 平滑锁相时钟、动态规划均衡换行与中英文微距排版、点击行乐观预览跳转、节奏自适应弹簧滚动、长音节柔和辉光、单曲时间偏移微调、双 5 秒自动隐藏焦点模式与歌词分享卡片。
 - 可选状态栏歌词广播（默认关闭，支持 Lyricon / Lyric-Getter / SuperLyricApi）。
 
-### 6. Liquid Glass 与流畅动效体系
-- 100% Jetpack Compose + Material 3 独立实现，内置连续 G2 超椭圆圆角（`Kyant0/Capsule`）、Android 13+ 实时光学液态玻璃折射透镜（Android 10–12 自动回退静态磨砂）、AGSL 封面流体渐变背景、独立果冻弹性物理底座、液态玻璃浮层菜单与单容器连续形变 MiniPlayer。
+### 6. Liquid Glass 光学与流畅动效体系
+- 100% Jetpack Compose + Material 3 独立实现，内置连续 G2 超椭圆圆角（`Kyant0/Capsule`）、Android 13+ 实时光学液态玻璃折射透镜与**背景深浅自适应顶部渐进模糊**（Android 10–12 自动回退静态磨砂）、单 Pass 解析式 `erf()` AGSL 封面无缝高斯投影与 AGSL 封面流体渐变背景。
+- 独立果冻弹性物理底座、**MiniPlayer 长按直开滑选快捷菜单**与单容器连续形变、卡片锚点跟随液态菜单、沉浸式艺人详情页与 iOS 表单卡片式悬浮设置中心。
 
 ### 7. 桌面小组件、图标切换与备份
 - 提供 **Glance 2×2 / 4×2** 桌面小组件、App Shortcuts、双桌面图标切换（8MAN-W / 8MAN），以及基于系统存储访问框架（SAF）的本地备份与恢复。
 
 ---
 
-## 模块架构（15 个 Gradle 模块）
+## 模块架构（16 个 Gradle 模块）
 
-项目按领域与依赖方向严格分层，音视频播放、歌词解析、本地扫描与底层物理引擎均保持清晰的边界隔离：
+项目按领域与依赖方向严格分层，容器解析、音视频播放、歌词解析、本地扫描与底层物理引擎均保持清晰的边界隔离：
 
 | 模块 | 职责说明 |
 | :--- | :--- |
 | `:app` | 应用主壳、导航与页面、ViewModel、Glance 小组件、App Shortcuts、SAF 备份与 Debug 调试工具 |
-| `:core:model` | 纯 Kotlin JVM 领域模型（0 Android 依赖），包含曲库、服务器配置、音质、播放队列与歌词值对象 |
+| `:core:model` | 纯 Kotlin JVM 领域模型（0 Android 依赖），包含曲库、服务器配置、音质、Hi-Fi、播放队列与歌词值对象 |
+| `:core:media-container` | 纯 Kotlin JVM 媒体容器解析（0 Android 依赖），包含 ISO BMFF、WAV 内嵌封面、FLAC `CUESHEET`/`PICTURE` 与 DSD 头部读取 |
 | `:core:subsonic` | OpenSubsonic REST 客户端、动态鉴权、Keystore 凭据加密、TOFU TLS、双地址容灾与共享 OkHttp 池 |
-| `:core:database` | Room v4 本地数据库（SSOT）、Paging 3 `RemoteMediator`、FTS4 全文检索、迁移脚本与本地歌单兜底 |
-| `:core:playback` | 0-Compose 的 Media3 `MediaLibraryService`、双缓存、离线下载、Scrobble 补发、DSP、CUE/APE 与 FFmpeg 解码回退 |
-| `:core:local-scanner` | 0-Compose 本地多文件夹扫描、4 路并行元数据解析、Poweramp 风格分隔/编码规则与 `.cue`/`.m3u` 解析 |
-| `:core:lyrics` | 0-Compose 歌词解析器（TTML/ELRC/LRC）、多源提供者链路与 Room 歌词缓存 |
+| `:core:database` | Room v10 本地数据库（SSOT）、Paging 3 `RemoteMediator`、FTS4 全文检索、迁移脚本与本地歌单兜底 |
+| `:core:playback` | 0-Compose 的 Media3 `MediaLibraryService`、AAudio/Bit-Perfect、低功耗后台播放、DSP、DSD/WavPack/APE 与 FFmpeg 解码 |
+| `:core:local-scanner` | 0-Compose 本地多文件夹扫描、4 路并行元数据解析、Poweramp 风格分隔/编码规则与 `.cue`/`.m3u`/`.dsf`/`.dff` 解析 |
+| `:core:lyrics` | 0-Compose 歌词解析器（TTML/ELRC/YRC/QRC/LRC）、多源提供者链路（OpenSubsonic/内嵌/AMLL/LRCLIB）与 Room 缓存 |
 | `:core:jelly` | Layer-0 纯果冻弹簧物理、时间缩放与弹性散开数学内核（无业务与 UI 框架依赖） |
-| `:core:liquidglass` | 底层液态玻璃光学折射透镜、量化模糊池与触控物理封装（统一隔离外部 backdrop 实现） |
+| `:core:liquidglass` | 底层液态玻璃光学折射透镜、自适应顶部渐进模糊、量化模糊池与触控物理封装（统一隔离外部 backdrop 实现） |
 | `:core:liquidmenu` | 独立可复用液态玻璃浮层菜单引擎（触发泛光、水滴形变、拖拽滑动胶囊与橡皮筋回弹） |
-| `:core:designsystem-am` | 主题色板、自定义字体、AGSL 流体背景、分体底栏、Coil 3 去盐封面管线与动效配置 |
-| `:core:miniplayer` | 独立迷你播放器与单容器连续形变展开宿主 |
+| `:core:designsystem-am` | 主题色板、自定义字体、AGSL 流体背景与 `erf()` 封面阴影、分体底栏、Coil 3 去盐封面管线与动效配置 |
+| `:core:miniplayer` | 独立迷你播放器、长按滑选菜单回调契约与单容器连续形变展开宿主 |
 | `:core:contextmenu` | 面向 WeiloX 的上下文液态玻璃菜单薄适配层与顶部快捷操作栏 |
-| `:core:lyrics-ui` | 独立 60Hz/120Hz 动态逐字歌词渲染界面、焦点模式与歌词分享卡片 |
+| `:core:lyrics-ui` | 独立 60Hz/120Hz 零重组动态逐字歌词渲染界面、DP 均衡换行、焦点模式与歌词分享卡片 |
 | `:benchmark` | 自插桩 Macrobenchmark 与 Baseline Profile 生成模块（不进入正式 APK） |
 
 ---
@@ -127,24 +132,9 @@
    ```bash
    chmod +x ./gradlew
    ```
-3. 运行全模块 JVM 单元测试：
+3. 运行全模块 JVM 单元测试（聚合全部 15 个测试模块）：
    ```bash
-   ./gradlew \
-     :core:model:test \
-     :core:jelly:testDebugUnitTest \
-     :core:subsonic:testDebugUnitTest \
-     :core:database:testDebugUnitTest \
-     :core:playback:testDebugUnitTest \
-     :core:liquidglass:testDebugUnitTest \
-     :core:liquidmenu:testDebugUnitTest \
-     :core:designsystem-am:testDebugUnitTest \
-     :core:miniplayer:testDebugUnitTest \
-     :core:contextmenu:testDebugUnitTest \
-     :core:local-scanner:testDebugUnitTest \
-     :core:lyrics:testDebugUnitTest \
-     :core:lyrics-ui:testDebugUnitTest \
-     :app:testDebugUnitTest \
-     --no-daemon
+   ./gradlew verifyJvm --no-daemon
    ```
 4. 构建 APK（默认按 ABI 拆分为 `arm64-v8a` 与 `x86_64`）：
    ```bash

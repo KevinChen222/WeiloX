@@ -90,14 +90,29 @@ internal fun AppShellBrowseHost(
     val nestedScrollKey = remember { Any() }
 
     val browseNestedScrollConnection = remember(scrollSignal, browseScope, nestedScrollKey) {
-        var idleClearJob: Job? = null
+        var idleWatcherJob: Job? = null
+        var lastScrollNanos = 0L
+        var markedActive = false
+        val idleTimeoutNanos = 80_000_000L
         fun markScrollingActive() {
             if (scrollSignal == null) return
-            scrollSignal.setSourceScrolling(nestedScrollKey, true)
-            idleClearJob?.cancel()
-            idleClearJob = browseScope.launch {
-                delay(80L)
-                scrollSignal.setSourceScrolling(nestedScrollKey, false)
+            lastScrollNanos = System.nanoTime()
+            if (!markedActive) {
+                markedActive = true
+                scrollSignal.setSourceScrolling(nestedScrollKey, true)
+            }
+            if (idleWatcherJob?.isActive != true) {
+                idleWatcherJob = browseScope.launch {
+                    while (true) {
+                        val elapsedNanos = System.nanoTime() - lastScrollNanos
+                        val remainingMs = (idleTimeoutNanos - elapsedNanos) / 1_000_000L
+                        if (remainingMs <= 0L) break
+                        delay(remainingMs.coerceAtLeast(16L))
+                    }
+                    markedActive = false
+                    scrollSignal.setSourceScrolling(nestedScrollKey, false)
+                    idleWatcherJob = null
+                }
             }
         }
         object : NestedScrollConnection {
@@ -120,9 +135,12 @@ internal fun AppShellBrowseHost(
             }
 
             override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
-                idleClearJob?.cancel()
-                idleClearJob = null
-                scrollSignal?.setSourceScrolling(nestedScrollKey, false)
+                idleWatcherJob?.cancel()
+                idleWatcherJob = null
+                if (markedActive) {
+                    markedActive = false
+                    scrollSignal?.setSourceScrolling(nestedScrollKey, false)
+                }
                 return Velocity.Zero
             }
         }
@@ -435,6 +453,7 @@ private fun SignedInBrowseHost(
                     scrollStates = librarySubScrollStates,
                     serverSessionViewModel = serverSessionViewModel,
                     libraryBrowseViewModel = libraryBrowseViewModel,
+                    uiSettingsViewModel = uiSettingsViewModel,
                     navState = navState,
                     onBack = popRoute,
                     onPushRoute = pushRoute,
@@ -492,7 +511,7 @@ private fun SignedInBrowseHost(
         AlbumZoomTransitionHost(
             controller = albumZoomController,
             hostOriginInRoot = browseStageOriginInRoot,
-        ) { zoomedAlbum, isZoomTransitioning, hideHeroArtworkProvider, topChromeAlphaProvider, onHeroLocalBounds ->
+        ) { zoomedAlbum, isZoomTransitioning, hideHeroArtworkProvider, hideHeroShadowProvider, topChromeAlphaProvider, onHeroLocalBounds ->
             AlbumDetailRouteHost(
                 serverId = zoomedAlbum.serverId,
                 albumId = zoomedAlbum.id,
@@ -504,6 +523,7 @@ private fun SignedInBrowseHost(
                 onGoToArtists = navigateToArtistsFromZoom,
                 isZoomTransitioning = isZoomTransitioning,
                 hideHeroArtworkProvider = hideHeroArtworkProvider,
+                hideHeroShadowProvider = hideHeroShadowProvider,
                 topChromeAlphaProvider = topChromeAlphaProvider,
                 onHeroArtworkLocalBoundsChanged = onHeroLocalBounds,
                 zoomController = albumZoomController,
@@ -616,6 +636,7 @@ private fun LibraryTabHost(
         onToggleCategoryVisible = uiSettingsViewModel::toggleLibraryCategory,
         onOpenCategory = { key ->
             val sub = when (key) {
+                LibraryCategoryKey.DOWNLOADS -> null
                 LibraryCategoryKey.PLAYLISTS -> LibrarySubPage.ALL_PLAYLISTS
                 LibraryCategoryKey.ARTISTS -> LibrarySubPage.ALL_ARTISTS
                 LibraryCategoryKey.ALBUMS -> LibrarySubPage.ALL_ALBUMS
@@ -624,7 +645,9 @@ private fun LibraryTabHost(
                 LibraryCategoryKey.STARRED -> LibrarySubPage.STARRED
                 LibraryCategoryKey.MUSIC_FOLDERS -> LibrarySubPage.MUSIC_FOLDERS
             }
-            onPushRoute(BrowseRoute.LibrarySub(sub))
+            if (sub != null) {
+                onPushRoute(BrowseRoute.LibrarySub(sub))
+            }
         },
         onOpenAlbum = { album ->
             libraryBrowseViewModel.openAlbum(album)
@@ -744,6 +767,7 @@ private fun LibrarySubRouteHost(
     scrollStates: LibrarySubPageScrollStates,
     serverSessionViewModel: ServerSessionViewModel,
     libraryBrowseViewModel: LibraryBrowseViewModel,
+    uiSettingsViewModel: UiSettingsViewModel,
     navState: AppShellNavigationState,
     onBack: () -> Unit,
     onPushRoute: (BrowseRoute) -> Unit,
@@ -811,6 +835,11 @@ private fun LibrarySubRouteHost(
         libraryBrowseViewModel.selectedAlbumSortOrder.collectAsStateWithLifecycle().value
     } else {
         null
+    }
+    val albumViewMode = if (subPage == LibrarySubPage.ALL_ALBUMS) {
+        uiSettingsViewModel.libraryAlbumViewMode.collectAsStateWithLifecycle().value
+    } else {
+        com.amplayer.navidrome.data.LibraryAlbumViewMode.GRID
     }
     val pagedGenreAlbums = if (subPage == LibrarySubPage.GENRE_ALBUMS) {
         libraryBrowseViewModel.pagedGenreAlbums.collectAsLazyPagingItems()
@@ -920,6 +949,8 @@ private fun LibrarySubRouteHost(
         scrollStates = scrollStates,
         selectedAlbumSortOrder = selectedAlbumSortOrder,
         onSelectAlbumSortOrder = libraryBrowseViewModel::selectAlbumSortOrder,
+        albumViewMode = albumViewMode,
+        onSelectAlbumViewMode = uiSettingsViewModel::setLibraryAlbumViewMode,
         localDirectoryListing = localDirectoryListing,
         localFolderLocation = localFolderLocation,
         localDirectorySortMode = localDirectorySortMode,
@@ -948,6 +979,7 @@ private fun AlbumDetailRouteHost(
     onGoToArtists: (ServerId, ImmutableList<ArtistRef>) -> Unit,
     isZoomTransitioning: Boolean = false,
     hideHeroArtworkProvider: (() -> Boolean)? = null,
+    hideHeroShadowProvider: (() -> Boolean)? = null,
     topChromeAlphaProvider: (() -> Float)? = null,
     onHeroArtworkLocalBoundsChanged: ((androidx.compose.ui.geometry.Rect) -> Unit)? = null,
     zoomController: AlbumZoomController? = null,
@@ -994,6 +1026,7 @@ private fun AlbumDetailRouteHost(
         albumQualityBadge = albumQualityBadge,
         isZoomTransitioning = isZoomTransitioning,
         hideHeroArtworkProvider = hideHeroArtworkProvider,
+        hideHeroShadowProvider = hideHeroShadowProvider,
         topChromeAlphaProvider = topChromeAlphaProvider,
         onHeroArtworkLocalBoundsChanged = onHeroArtworkLocalBoundsChanged,
         zoomController = zoomController,

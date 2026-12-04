@@ -138,7 +138,7 @@ fun LyricsLineRow(
 
     val effectiveFocused = !isSynced || isFocused
     val targetScale = LyricsPhysicsMath.targetLineScale(effectiveFocused)
-    val animatedScale by animateFloatAsState(
+    val scaleState = animateFloatAsState(
         targetValue = targetScale,
         animationSpec = when {
             animationsDisabled -> snap()
@@ -168,7 +168,7 @@ fun LyricsLineRow(
         isBrowsing = clearBlurImmediately,
         signedDistance = signedDistanceFromFocus,
     )
-    val animatedBlurRadiusPx by animateFloatAsState(
+    val blurRadiusState = animateFloatAsState(
         targetValue = targetBlurRadiusPx,
         animationSpec = if (animationsDisabled || blurDurationMs <= 0) {
             snap()
@@ -196,7 +196,7 @@ fun LyricsLineRow(
         isBrowsing = isBrowsing,
         signedDistance = signedDistanceFromFocus,
     )
-    val animatedDistanceAlpha by animateFloatAsState(
+    val distanceAlphaState = animateFloatAsState(
         targetValue = targetDistanceAlpha,
         animationSpec = if (animationsDisabled || alphaDurationMs <= 0) {
             snap()
@@ -214,7 +214,7 @@ fun LyricsLineRow(
         isBrowsing -> LyricsPhysicsMath.BROWSING_INACTIVE_LINE_LUMINANCE
         else -> LyricsPhysicsMath.KARAOKE_INACTIVE_ALPHA
     }
-    val animatedInactiveBaseAlpha by animateFloatAsState(
+    val inactiveBaseAlphaState = animateFloatAsState(
         targetValue = targetInactiveBaseAlpha,
         animationSpec = if (animationsDisabled) {
             snap()
@@ -228,7 +228,7 @@ fun LyricsLineRow(
     )
 
     val isPastLine = isSynced && !isFocused && signedDistanceFromFocus < 0
-    val animatedExitSungFade by animateFloatAsState(
+    val exitSungFadeState = animateFloatAsState(
         targetValue = if (isSynced && isFocused) 1f else 0f,
         animationSpec = when {
             animationsDisabled -> snap()
@@ -242,7 +242,7 @@ fun LyricsLineRow(
         label = "lyricsRowExitSungFade",
     )
 
-    val animatedLineSyncHighlight by animateFloatAsState(
+    val lineSyncHighlightState = animateFloatAsState(
         targetValue = if (!isSynced || isFocused) 1f else 0f,
         animationSpec = when {
             animationsDisabled || !isSynced -> snap()
@@ -265,7 +265,7 @@ fun LyricsLineRow(
         isBrowsing -> 0.32f
         else -> 0.20f
     }
-    val animatedRomanAlpha by animateFloatAsState(
+    val romanAlphaState = animateFloatAsState(
         targetValue = targetRomanAlpha,
         animationSpec = if (animationsDisabled) {
             snap()
@@ -287,7 +287,7 @@ fun LyricsLineRow(
         isBrowsing -> 0.30f
         else -> 0.20f
     }
-    val animatedTranslationAlpha by animateFloatAsState(
+    val translationAlphaState = animateFloatAsState(
         targetValue = targetTranslationAlpha,
         animationSpec = if (animationsDisabled) {
             snap()
@@ -303,6 +303,18 @@ fun LyricsLineRow(
         },
         label = "lyricsRowTranslationAlpha",
     )
+
+    // Defer all animated transition reads into DrawScope / graphicsLayer so 120Hz focus changes
+    // trigger zero per-frame recompositions across visible rows.
+    val inactiveAlphaProvider = remember(inactiveBaseAlphaState) {
+        { inactiveBaseAlphaState.value }
+    }
+    val exitSungFadeProvider = remember(exitSungFadeState) {
+        { exitSungFadeState.value }
+    }
+    val lineSyncHighlightProvider = remember(lineSyncHighlightState) {
+        { lineSyncHighlightState.value }
+    }
 
     val lyricsFontFamily = LocalAmCustomFontFamily.current ?: FontFamily.Default
     val mainFontSize = if (isExpandedLayout) 34.sp else 29.sp
@@ -362,17 +374,18 @@ fun LyricsLineRow(
         modifier = modifier
             .fillMaxWidth()
             .graphicsLayer {
+                val scale = scaleState.value
                 transformOrigin = rowTransformOrigin
-                scaleX = animatedScale
-                scaleY = animatedScale
-                alpha = animatedDistanceAlpha
+                scaleX = scale
+                scaleY = scale
+                alpha = distanceAlphaState.value
                 // Parent LazyColumn already blends the entire lyrics layer onto the fluid
                 // background with Offscreen + BlendMode.Plus; using Auto + SrcOver here avoids
                 // allocating a redundant per-frame offscreen FBO on the active sweeping line
                 // while preserving HWUI cached blurred RenderNodes on inactive depth-blurred rows.
                 blendMode = BlendMode.SrcOver
                 compositingStrategy = CompositingStrategy.Auto
-                renderEffect = blurPool.blurEffectForRadiusPx(animatedBlurRadiusPx)
+                renderEffect = blurPool.blurEffectForRadiusPx(blurRadiusState.value)
             }
             .combinedClickable(
                 interactionSource = interactionSource,
@@ -418,10 +431,11 @@ fun LyricsLineRow(
                     Text(
                         text = line.romanization.orEmpty(),
                         style = romanStyle,
-                        color = Color.White.copy(alpha = animatedRomanAlpha),
+                        color = Color.White,
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(bottom = 4.dp)
+                            .graphicsLayer { alpha = romanAlphaState.value }
                             .testTag("lyrics_roman_$rowIndex"),
                     )
                 }
@@ -433,9 +447,10 @@ fun LyricsLineRow(
                     positionProvider = positionProvider,
                     offsetMs = offsetMs,
                     textStyle = mainStyle,
-                    inactiveColor = Color.White.copy(alpha = animatedInactiveBaseAlpha),
-                    exitSungFadeFraction = animatedExitSungFade,
-                    lineSyncHighlightFraction = animatedLineSyncHighlight,
+                    inactiveColor = Color.White.copy(alpha = LyricsPhysicsMath.KARAOKE_INACTIVE_ALPHA),
+                    inactiveAlphaProvider = inactiveAlphaProvider,
+                    exitSungFadeProvider = exitSungFadeProvider,
+                    lineSyncHighlightProvider = lineSyncHighlightProvider,
                     maxWidthPx = maxWidthPx,
                     isRightAligned = isVisualRightAligned,
                     redrawSignal = redrawSignal,
@@ -510,15 +525,34 @@ fun LyricsLineRow(
                     enter = expandVertically(animationSpec = spring(dampingRatio = 0.85f, stiffness = 300f)) + fadeIn(),
                     exit = shrinkVertically(animationSpec = spring(dampingRatio = 0.85f, stiffness = 300f)) + fadeOut(),
                 ) {
-                    Text(
-                        text = line.translation.orEmpty(),
-                        style = translationStyle,
-                        color = Color.White.copy(alpha = animatedTranslationAlpha),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(top = 8.dp)
-                            .testTag("lyrics_translation_$rowIndex"),
-                    )
+                    val translationRaw = line.translation.orEmpty()
+                    val autospacedTranslation = remember(translationRaw, translationStyle.fontSize) {
+                        if (translationRaw.isEmpty()) {
+                            null
+                        } else {
+                            buildCjkLatinAutospacedText(translationRaw, translationStyle.fontSize)
+                        }
+                    }
+                    val translationModifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 8.dp)
+                        .graphicsLayer { alpha = translationAlphaState.value }
+                        .testTag("lyrics_translation_$rowIndex")
+                    if (autospacedTranslation != null) {
+                        Text(
+                            text = autospacedTranslation,
+                            style = translationStyle,
+                            color = Color.White,
+                            modifier = translationModifier,
+                        )
+                    } else {
+                        Text(
+                            text = translationRaw,
+                            style = translationStyle,
+                            color = Color.White,
+                            modifier = translationModifier,
+                        )
+                    }
                 }
             }
         }

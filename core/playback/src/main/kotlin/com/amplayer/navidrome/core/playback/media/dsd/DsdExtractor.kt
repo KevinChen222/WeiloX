@@ -43,6 +43,7 @@ internal class DsdExtractor(
         val decimationBytesPerSample: Int,
         val lsbFirst: Boolean,
         val blockSizePerChannel: Int,
+        val tailChannelStride: Int = blockSizePerChannel,
         val dataStart: Long,
         val dataEnd: Long,
         val totalPcmFrames: Long,
@@ -123,8 +124,9 @@ internal class DsdExtractor(
                     .setSampleRate(parsed.pcmSampleRateHz)
                     .setChannelCount(parsed.channels)
                     .setPcmEncoding(parsed.pcmEncoding)
-                    .setAverageBitrate(parsed.dsdSampleRateHz * parsed.channels)
-                    .setCustomData(DsdDeliveryObservation(parsed.deliveryMode))
+                    .setAverageBitrate((parsed.dsdSampleRateHz.toLong() * parsed.channels)
+                        .takeIf { it <= Int.MAX_VALUE }?.toInt() ?: Format.NO_VALUE)
+                    .setCustomData(DsdDeliveryObservation(parsed.deliveryMode, parsed.dsdSampleRateHz))
                     .build(),
             )
             output.seekMap(DsdSeekMap(parsed))
@@ -160,23 +162,16 @@ internal class DsdExtractor(
         info: DsdHeaderInfo,
     ): Int {
         val blockGroupBytes = info.blockSizePerChannel.toLong() * info.channels.toLong()
-        val remainingInFile = info.dataEnd - input.position
-        if (remainingInFile < blockGroupBytes && remainingInFile <= 0L) {
-            return Extractor.RESULT_END_OF_INPUT
-        }
-        val toRead = minOf(blockGroupBytes, remainingInFile).toInt()
+        val toRead = minOf(blockGroupBytes, info.dataEnd - input.position).toInt()
         if (ioBuffer.size < toRead) {
             ioBuffer = ByteArray(toRead)
         }
         input.readFully(ioBuffer, 0, toRead)
 
-        val channelStride = if (toRead >= blockGroupBytes.toInt()) {
-            info.blockSizePerChannel
-        } else {
-            toRead / info.channels
-        }
+        val channelStride = if (toRead.toLong() == blockGroupBytes) info.blockSizePerChannel else info.tailChannelStride
+        val bytesInLastChannel = toRead - (info.channels - 1) * channelStride
         val decBytes = info.decimationBytesPerSample
-        val usableSamples = (channelStride / decBytes)
+        val usableSamples = (minOf(channelStride, bytesInLastChannel) / decBytes)
             .coerceAtMost((info.totalPcmFrames - currentPcmFrame).coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
         if (usableSamples <= 0) return Extractor.RESULT_END_OF_INPUT
 
@@ -210,7 +205,7 @@ internal class DsdExtractor(
             }
         }
 
-        val ptsUs = (currentPcmFrame * C.MICROS_PER_SECOND) / info.pcmSampleRateHz
+        val ptsUs = info.frameTimeUs(currentPcmFrame)
         track.sampleData(outPacket, pcmOutBytes)
         track.sampleMetadata(ptsUs, C.BUFFER_FLAG_KEY_FRAME, pcmOutBytes, 0, null)
         currentPcmFrame += usableSamples
@@ -266,21 +261,16 @@ internal class DsdExtractor(
             )
         } else {
             val conv = checkNotNull(converter)
-            val chBytes = ByteArray(decBytes)
             for (s in 0 until samplesToEmit) {
                 val base = s * groupBytes
                 for (ch in 0 until info.channels) {
-                    // DFF interleaves 1 byte (8 bits) per channel across channels.
-                    for (b in 0 until decBytes) {
-                        chBytes[b] = ioBuffer[base + b * info.channels + ch]
-                    }
-                    val pcmSample = conv.decimateOneSample(ch, chBytes, 0)
+                    val pcmSample = conv.decimateOneSample(ch, ioBuffer, base + ch, info.channels)
                     outBuf.putFloat(pcmSample)
                 }
             }
         }
 
-        val ptsUs = (currentPcmFrame * C.MICROS_PER_SECOND) / info.pcmSampleRateHz
+        val ptsUs = info.frameTimeUs(currentPcmFrame)
         track.sampleData(outPacket, pcmOutBytes)
         track.sampleMetadata(ptsUs, C.BUFFER_FLAG_KEY_FRAME, pcmOutBytes, 0, null)
         currentPcmFrame += samplesToEmit
@@ -312,25 +302,8 @@ internal class DsdExtractor(
         val info = headerInfo ?: return
         converter?.reset()
         dopEncapsulator?.reset()
-        val clampedUs = timeUs.coerceIn(0L, info.durationUs())
-        val targetPcmFrame = (clampedUs * info.pcmSampleRateHz) / C.MICROS_PER_SECOND
-        when (info.kind) {
-            ContainerKind.DSF -> {
-                val blockDsdBytes = info.blockSizePerChannel.toLong()
-                val decBytes = info.decimationBytesPerSample.toLong()
-                val pcmFramesPerBlock = (blockDsdBytes / decBytes).coerceAtLeast(1L)
-                val blockIndex = targetPcmFrame / pcmFramesPerBlock
-                currentPcmFrame = blockIndex * pcmFramesPerBlock
-                pendingSeekBytePosition =
-                    (info.dataStart + blockIndex * blockDsdBytes * info.channels).coerceAtMost(info.dataEnd)
-            }
-            ContainerKind.DFF -> {
-                val groupBytes = info.decimationBytesPerSample.toLong() * info.channels
-                currentPcmFrame = targetPcmFrame.coerceIn(0L, info.totalPcmFrames)
-                pendingSeekBytePosition =
-                    (info.dataStart + currentPcmFrame * groupBytes).coerceAtMost(info.dataEnd)
-            }
-        }
+        currentPcmFrame = info.seekFrame(timeUs)
+        pendingSeekBytePosition = info.bytePosition(currentPcmFrame)
     }
 
     override fun release() = Unit
@@ -387,13 +360,33 @@ internal class DsdExtractor(
             throw ParserException.createForMalformedContainer("Missing DSF data chunk", null)
         }
         val dataChunkSize = dataHeader.getLong(4)
-        val payloadBytes = (dataChunkSize - 12L).coerceAtLeast(0L)
         val dataStart = 92L
-        val declaredSampleBytes = ((sampleCount - 1L) / 8L + 1L) * channels.toLong()
-        val dataEnd = dataStart + minOf(payloadBytes, totalFileSize - dataStart).coerceAtLeast(declaredSampleBytes.coerceAtMost(payloadBytes))
+        val metadataStart = dsdChunk.getLong(20)
+        if (dataChunkSize < 12 || metadataStart != 0L && metadataStart < dataStart) {
+            throw ParserException.createForMalformedContainer("Invalid DSF data bounds", null)
+        }
+        val dataLimit = minOf(totalFileSize, input.length.takeIf { it >= 0 } ?: totalFileSize,
+            metadataStart.takeIf { it > 0 } ?: totalFileSize)
+        val payloadBytes = minOf(dataChunkSize - 12L, (dataLimit - dataStart).coerceAtLeast(0L))
         val spec = resolveDeliverySpec(dsdRate)
-        val totalDsdBytesPerCh = minOf(payloadBytes / channels, (sampleCount + 7L) / 8L)
-        val totalPcmFrames = (totalDsdBytesPerCh / spec.decimationBytesPerSample).coerceAtLeast(1L)
+        val decBytes = spec.decimationBytesPerSample
+        if (blockSize % decBytes != 0) {
+            throw ParserException.createForUnsupportedContainerFeature("Misaligned DSF channel blocks")
+        }
+        val blockGroupSize = blockSize.toLong() * channels
+        val finalGroupBytes = payloadBytes % blockGroupSize
+        val bitsInLastBlock = sampleCount % (blockSize * 8L)
+        val wholeTailBytes = bitsInLastBlock / 8
+        val roundedTailBytes = (bitsInLastBlock + 7) / 8
+        // Compact tails can omit the last partial byte in each channel.
+        val tailStride = when {
+            roundedTailBytes > 0 && finalGroupBytes == roundedTailBytes * channels -> roundedTailBytes.toInt()
+            wholeTailBytes > 0 && finalGroupBytes == wholeTailBytes * channels -> wholeTailBytes.toInt()
+            else -> blockSize
+        }
+        val lastChannelBytes = (finalGroupBytes - (channels - 1L) * tailStride).coerceIn(0L, tailStride.toLong())
+        val availableBytesPerChannel = payloadBytes / blockGroupSize * blockSize + lastChannelBytes
+        val totalPcmFrames = minOf(sampleCount / (8L * decBytes), availableBytesPerChannel / decBytes)
 
         return DsdHeaderInfo(
             kind = ContainerKind.DSF,
@@ -403,8 +396,9 @@ internal class DsdExtractor(
             decimationBytesPerSample = spec.decimationBytesPerSample,
             lsbFirst = bitOrder == 1,
             blockSizePerChannel = blockSize,
+            tailChannelStride = tailStride,
             dataStart = dataStart,
-            dataEnd = dataEnd,
+            dataEnd = dataStart + payloadBytes,
             totalPcmFrames = totalPcmFrames,
             pcmEncoding = spec.pcmEncoding,
             deliveryMode = spec.deliveryMode,
@@ -416,7 +410,7 @@ internal class DsdExtractor(
         input.readFully(sub, 0, 4)
         val hdr = ByteBuffer.wrap(initial12).order(ByteOrder.BIG_ENDIAN)
         val formSize = hdr.getLong(4)
-        if (ByteBuffer.wrap(sub).order(ByteOrder.BIG_ENDIAN).getInt(0) != DSD_SUBTYPE || formSize < 12L) {
+        if (ByteBuffer.wrap(sub).order(ByteOrder.BIG_ENDIAN).getInt(0) != DSD_SUBTYPE || formSize !in 4..(Long.MAX_VALUE - 12)) {
             throw ParserException.createForMalformedContainer("Invalid DFF FRM8 header", null)
         }
         val formEnd = 12L + formSize
@@ -428,11 +422,11 @@ internal class DsdExtractor(
 
         val chunkHdr = ByteArray(12)
         val chunkBb = ByteBuffer.wrap(chunkHdr).order(ByteOrder.BIG_ENDIAN)
-        while (input.position + 12L <= formEnd) {
+        while (formEnd - input.position >= 12L) {
             input.readFully(chunkHdr, 0, 12)
             val chunkId = chunkBb.getInt(0)
             val chunkSize = chunkBb.getLong(4)
-            if (chunkSize < 0 || input.position + chunkSize > formEnd) {
+            if (chunkSize !in 0..(formEnd - input.position)) {
                 throw ParserException.createForMalformedContainer("Invalid DFF chunk size", null)
             }
             val payloadStart = input.position
@@ -447,11 +441,11 @@ internal class DsdExtractor(
                         throw ParserException.createForMalformedContainer("Invalid DFF PROP/SND", null)
                     }
                     val propEnd = payloadStart + chunkSize
-                    while (input.position + 12L <= propEnd) {
+                    while (propEnd - input.position >= 12L) {
                         input.readFully(chunkHdr, 0, 12)
                         val subId = chunkBb.getInt(0)
                         val subSize = chunkBb.getLong(4)
-                        if (subSize < 0 || input.position + subSize > propEnd) break
+                        if (subSize !in 0..(propEnd - input.position)) break
                         when (subId) {
                             FS_MAGIC -> if (subSize >= 4) {
                                 val buf = ByteArray(4)
@@ -505,8 +499,8 @@ internal class DsdExtractor(
             throw ParserException.createForMalformedContainer("Incomplete DFF stream properties", null)
         }
         val spec = resolveDeliverySpec(dsdRate)
-        val totalDsdBytesPerCh = dataSize / channels
-        val totalPcmFrames = (totalDsdBytesPerCh / spec.decimationBytesPerSample).coerceAtLeast(1L)
+        val dataEnd = minOf(dataStart + dataSize, input.length.takeIf { it >= 0 } ?: formEnd)
+        val totalPcmFrames = (dataEnd - dataStart).coerceAtLeast(0L) / (channels * spec.decimationBytesPerSample)
 
         return DsdHeaderInfo(
             kind = ContainerKind.DFF,
@@ -517,7 +511,7 @@ internal class DsdExtractor(
             lsbFirst = false,
             blockSizePerChannel = 1,
             dataStart = dataStart,
-            dataEnd = dataStart + dataSize,
+            dataEnd = dataEnd,
             totalPcmFrames = totalPcmFrames,
             pcmEncoding = spec.pcmEncoding,
             deliveryMode = spec.deliveryMode,
@@ -556,21 +550,8 @@ internal class DsdExtractor(
         override fun isSeekable(): Boolean = true
         override fun getDurationUs(): Long = info.durationUs()
         override fun getSeekPoints(timeUs: Long): SeekMap.SeekPoints {
-            val clampedUs = timeUs.coerceIn(0L, durationUs)
-            val targetPcmFrame = (clampedUs * info.pcmSampleRateHz) / C.MICROS_PER_SECOND
-            val bytePos = when (info.kind) {
-                ContainerKind.DSF -> {
-                    val pcmFramesPerBlock = (info.blockSizePerChannel / info.decimationBytesPerSample).coerceAtLeast(1)
-                    val blockIndex = targetPcmFrame / pcmFramesPerBlock
-                    (info.dataStart + blockIndex * info.blockSizePerChannel.toLong() * info.channels)
-                        .coerceAtMost(info.dataEnd)
-                }
-                ContainerKind.DFF -> {
-                    val groupBytes = info.decimationBytesPerSample.toLong() * info.channels
-                    (info.dataStart + targetPcmFrame * groupBytes).coerceAtMost(info.dataEnd)
-                }
-            }
-            return SeekMap.SeekPoints(SeekPoint(clampedUs, bytePos))
+            val frame = info.seekFrame(timeUs)
+            return SeekMap.SeekPoints(SeekPoint(info.frameTimeUs(frame), info.bytePosition(frame)))
         }
     }
 
@@ -594,17 +575,38 @@ internal class DsdExtractor(
          * - DSD256+ (11.2896+ MHz) -> 176.4 / 192 kHz (8+ DSD bytes per PCM sample)
          */
         internal fun resolveTargetPcmRate(dsdSampleRateHz: Int): Pair<Int, Int> {
-            val decBytes = when {
-                dsdSampleRateHz <= 6_400_000 -> 4 // 32x decimation -> 88.2k for DSD64, 176.4k for DSD128
-                dsdSampleRateHz <= 12_800_000 -> 8 // 64x decimation -> 176.4k for DSD256
-                else -> 16 // 128x decimation -> 176.4k for DSD512
+            var decBytes = 4
+            while (dsdSampleRateHz > 192_000 * (decBytes * 8) && decBytes < 32) decBytes *= 2
+            val ratio = decBytes * 8
+            val pcmRate = dsdSampleRateHz / ratio
+            if (pcmRate !in 1..192_000 || dsdSampleRateHz % ratio != 0) {
+                throw ParserException.createForUnsupportedContainerFeature("Unsupported DSD rate $dsdSampleRateHz Hz")
             }
-            val pcmRate = (dsdSampleRateHz / (decBytes * 8)).coerceAtLeast(44_100)
             return pcmRate to decBytes
         }
 
-        private fun DsdHeaderInfo.durationUs(): Long =
-            (totalPcmFrames * C.MICROS_PER_SECOND) / pcmSampleRateHz
+        private fun DsdHeaderInfo.durationUs(): Long = frameTimeUs(totalPcmFrames)
+
+        private fun DsdHeaderInfo.frameTimeUs(frame: Long): Long {
+            val seconds = frame / pcmSampleRateHz
+            val micros = frame % pcmSampleRateHz * C.MICROS_PER_SECOND / pcmSampleRateHz
+            if (seconds > (Long.MAX_VALUE - micros) / C.MICROS_PER_SECOND) return Long.MAX_VALUE
+            return seconds * C.MICROS_PER_SECOND + micros
+        }
+
+        private fun DsdHeaderInfo.seekFrame(timeUs: Long): Long {
+            val clamped = timeUs.coerceIn(0L, durationUs())
+            // Floor against the same whole-microsecond timestamps emitted by the extractor.
+            val target = clamped / C.MICROS_PER_SECOND * pcmSampleRateHz +
+                ((clamped % C.MICROS_PER_SECOND + 1) * pcmSampleRateHz - 1) / C.MICROS_PER_SECOND
+            val frame = minOf(target, totalPcmFrames)
+            if (kind == ContainerKind.DFF) return frame
+            val framesPerBlock = blockSizePerChannel / decimationBytesPerSample
+            return frame / framesPerBlock * framesPerBlock
+        }
+
+        private fun DsdHeaderInfo.bytePosition(frame: Long): Long =
+            dataStart + frame * (decimationBytesPerSample.toLong() * channels)
     }
 }
 
@@ -617,47 +619,57 @@ internal class DsdToPcmConverter(
     private val decimationBytesPerSample: Int,
     private val lsbFirst: Boolean,
 ) {
-    // 128 taps (16 bytes) for decimationBytes <= 8; 256 taps (32 bytes) for DSD512.
-    private val historyBytes = maxOf(16, decimationBytesPerSample * 2)
+    // Preserve a minimum of four output samples of filter history at every supported ratio.
+    private val historyBytes = maxOf(16, decimationBytesPerSample * 4)
     private val historyMask = historyBytes - 1
-    private val ring = Array(channels) { ByteArray(historyBytes) { DSD_SILENCE_BYTE } }
+    private val silenceByte = if (lsbFirst) 0x96.toByte() else 0x69.toByte()
+    private val ring = Array(channels) { ByteArray(historyBytes) { silenceByte } }
     private val ringPos = IntArray(channels)
-    private val lut: Array<FloatArray> = buildLookupTable(historyBytes, decimationBytesPerSample, lsbFirst)
+    private val lut = lookupTable(historyBytes, decimationBytesPerSample, lsbFirst)
 
     fun reset() {
         for (ch in 0 until channels) {
-            ring[ch].fill(DSD_SILENCE_BYTE)
+            ring[ch].fill(silenceByte)
             ringPos[ch] = 0
         }
     }
 
-    fun decimateOneSample(channel: Int, dsdBytes: ByteArray, offset: Int): Float {
+    fun decimateOneSample(channel: Int, dsdBytes: ByteArray, offset: Int, stride: Int = 1): Float {
         val chRing = ring[channel]
-        var pos = ringPos[channel]
+        val pos = ringPos[channel]
+        var src = offset
+        // Writes are always one whole decimation group, and the ring holds whole groups.
         for (i in 0 until decimationBytesPerSample) {
-            chRing[pos] = dsdBytes[offset + i]
-            pos = (pos + 1) and historyMask
+            chRing[pos + i] = dsdBytes[src]
+            src += stride
         }
-        ringPos[channel] = pos
+        val next = (pos + decimationBytesPerSample) and historyMask
+        ringPos[channel] = next
 
-        var acc = 0f
-        var readIdx = pos
-        for (t in 0 until historyBytes) {
-            val byteVal = chRing[readIdx].toInt() and 0xFF
-            acc += lut[t][byteVal]
-            readIdx = (readIdx + 1) and historyMask
-        }
-        return acc.coerceIn(-1f, 1f)
+        var acc = 0.0
+        var tap = 0
+        for (i in next until historyBytes) acc += lut[tap++][chRing[i].toInt() and 255]
+        for (i in 0 until next) acc += lut[tap++][chRing[i].toInt() and 255]
+        return acc.coerceIn(-1.0, 1.0).toFloat()
     }
 
     companion object {
-        private const val DSD_SILENCE_BYTE: Byte = 0x69
+        // Consecutive tracks can share immutable coefficients. Each channel keeps its own history.
+        private val tables = LinkedHashMap<Pair<Int, Boolean>, Array<DoubleArray>>(2, 0.75f, true)
+
+        @Synchronized
+        private fun lookupTable(historyBytes: Int, decimationBytes: Int, lsbFirst: Boolean): Array<DoubleArray> {
+            val key = decimationBytes to lsbFirst
+            tables[key]?.let { return it }
+            if (tables.size == 2) tables.remove(tables.keys.first())
+            return buildLookupTable(historyBytes, decimationBytes, lsbFirst).also { tables[key] = it }
+        }
 
         private fun buildLookupTable(
             historyBytes: Int,
             decimationBytes: Int,
             lsbFirst: Boolean,
-        ): Array<FloatArray> {
+        ): Array<DoubleArray> {
             val numTaps = historyBytes * 8
             val taps = DoubleArray(numTaps)
             // Normalized cutoff below Nyquist of decimated PCM (0.42 / (decimationBytes * 8)).
@@ -680,7 +692,7 @@ internal class DsdToPcmConverter(
             }
 
             return Array(historyBytes) { byteIdx ->
-                FloatArray(256) { byteVal ->
+                DoubleArray(256) { byteVal ->
                     var acc = 0.0
                     for (bit in 0 until 8) {
                         val isOne = if (lsbFirst) {
@@ -691,7 +703,7 @@ internal class DsdToPcmConverter(
                         val sample = if (isOne) 1.0 else -1.0
                         acc += sample * taps[byteIdx * 8 + bit]
                     }
-                    acc.toFloat()
+                    acc
                 }
             }
         }
