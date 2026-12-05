@@ -4,6 +4,7 @@ import androidx.compose.runtime.MonotonicFrameClock
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.unit.IntSize
 import com.amplayer.navidrome.core.jelly.JellyZoomPhase
 import com.amplayer.navidrome.core.jelly.JellyZoomTransitionMath
 import com.amplayer.navidrome.core.designsystem.theme.ArtworkPalette
@@ -795,7 +796,10 @@ class AlbumZoomControllerTransitionTest {
         )
         assertEquals(refinedAt030.artworkRect.width, refinedAt030.containerRect.width, 0.5f)
         assertEquals(refinedAt030.artworkRect.height, refinedAt030.containerRect.height, 0.5f)
-        assertEquals(0f, refinedAt030.sourceOverlayAlpha, 1e-4f)
+        assertTrue(
+            "Closing at p=0.30 should already be smoothly fading in the bottom editorial blur",
+            refinedAt030.sourceOverlayAlpha in 0.15f..0.35f,
+        )
 
         val baseAt000 = JellyZoomTransitionMath.computeFrame(
             rawProgress = 0f,
@@ -875,5 +879,501 @@ class AlbumZoomControllerTransitionTest {
             )
         }
         assertTrue("Test must exercise at least one overlap frame where both artworks are visible", verifiedOverlapFrame)
+    }
+
+    @Test
+    fun `computeHeroBottomBlurStripLayout aligns full cover 1_to_1 and preserves at least 2x blur seam margin`() {
+        val densityPxPerDp = 3f
+        val fullHeightPx = (320f * densityPxPerDp).toInt()
+        val blurRadiusPx = HERO_EDITORIAL_BLUR_RADIUS_DP.value * densityPxPerDp
+        val layout = computeHeroBottomBlurStripLayout(fullHeightPx = fullHeightPx)
+
+        assertEquals(10f, HERO_EDITORIAL_BLUR_RADIUS_DP.value, 1e-4f)
+        assertEquals(fullHeightPx, layout.stripTopPx + layout.stripHeightPx)
+        assertEquals(0, layout.stripTopPx + layout.childOffsetYPx)
+        assertTrue(
+            "Mask onset margin (${layout.maskOnsetMarginPx}px) must be >= 2x blur radius (${2f * blurRadiusPx}px) to prevent clamp seam",
+            layout.maskOnsetMarginPx >= 2f * blurRadiusPx,
+        )
+    }
+
+    @Test
+    fun `computeHeroSourceOverlayAlpha fades smoothly on open and close with zero reversal jump and exact 1 at rest`() {
+        // Exact 1.0f at p = 0 and 0.0f by HERO_SOURCE_OVERLAY_FADE_END_PROGRESS (0.44f)
+        assertEquals(
+            1f,
+            computeHeroSourceOverlayAlpha(
+                phase = JellyZoomPhase.OPENING,
+                progress = 0f,
+                settledHandoffLatched = false,
+                sharedArtworkAlpha = 1f,
+                baseSourceOverlayAlpha = 1f,
+            ),
+            1e-4f,
+        )
+        assertEquals(
+            1f,
+            computeHeroSourceOverlayAlpha(
+                phase = JellyZoomPhase.CLOSING,
+                progress = 0f,
+                settledHandoffLatched = false,
+                sharedArtworkAlpha = 1f,
+                baseSourceOverlayAlpha = 1f,
+            ),
+            1e-4f,
+        )
+        assertEquals(
+            0f,
+            computeHeroSourceOverlayAlpha(
+                phase = JellyZoomPhase.OPENING,
+                progress = HERO_SOURCE_OVERLAY_FADE_END_PROGRESS,
+                settledHandoffLatched = false,
+                sharedArtworkAlpha = 1f,
+                baseSourceOverlayAlpha = 0f,
+            ),
+            1e-4f,
+        )
+        assertEquals(
+            0f,
+            computeHeroSourceOverlayAlpha(
+                phase = JellyZoomPhase.CLOSING,
+                progress = HERO_SOURCE_OVERLAY_FADE_END_PROGRESS,
+                settledHandoffLatched = false,
+                sharedArtworkAlpha = 1f,
+                baseSourceOverlayAlpha = 0f,
+            ),
+            1e-4f,
+        )
+
+        // Monotonic decrease on OPENING (0 -> 0.44) and exact zero-jump symmetry on CLOSING <-> OPENING reversal
+        val probes = listOf(0.0f, 0.08f, 0.16f, 0.22f, 0.32f, 0.40f, 0.44f, 0.60f)
+        var prevOpen = Float.POSITIVE_INFINITY
+        for (p in probes) {
+            val openAlpha = computeHeroSourceOverlayAlpha(
+                phase = JellyZoomPhase.OPENING,
+                progress = p,
+                settledHandoffLatched = false,
+                sharedArtworkAlpha = 1f,
+                baseSourceOverlayAlpha = 0f,
+            )
+            val closeAlpha = computeHeroSourceOverlayAlpha(
+                phase = JellyZoomPhase.CLOSING,
+                progress = p,
+                settledHandoffLatched = false,
+                sharedArtworkAlpha = 1f,
+                baseSourceOverlayAlpha = 0f,
+            )
+            assertTrue("OPENING alpha must decrease monotonically at p=$p ($openAlpha <= $prevOpen)", openAlpha <= prevOpen)
+            assertEquals("CLOSING <-> OPENING reversal must have 0 alpha jump at p=$p", closeAlpha, openAlpha, 1e-5f)
+            prevOpen = openAlpha
+        }
+
+        // Strictly hidden during DRAGGING, CANCELING, and SETTLED
+        for (hiddenPhase in listOf(JellyZoomPhase.DRAGGING, JellyZoomPhase.CANCELING, JellyZoomPhase.SETTLED)) {
+            assertEquals(
+                0f,
+                computeHeroSourceOverlayAlpha(
+                    phase = hiddenPhase,
+                    progress = 0.20f,
+                    settledHandoffLatched = hiddenPhase == JellyZoomPhase.SETTLED,
+                    sharedArtworkAlpha = 1f,
+                    baseSourceOverlayAlpha = 0.5f,
+                ),
+                1e-4f,
+            )
+        }
+    }
+
+    @Test
+    fun `resolvePreferredMemoryCacheKey matches non-empty Coil extras and prefers tier priority then largest area`() {
+        data class FakeCacheKey(
+            val key: String,
+            val extras: Map<String, String>,
+            val area: Long,
+        )
+
+        val keys = listOf(
+            FakeCacheKey("cover:s1:a1:400", mapOf("coil#size" to "400x400"), 400L * 400L),
+            FakeCacheKey("cover:s1:a1:640", mapOf("coil#size" to "320x320"), 320L * 320L),
+            FakeCacheKey("cover:s1:a1:640", mapOf("coil#size" to "640x640"), 640L * 640L),
+        )
+
+        // Prefers DETAIL_640 over GRID_400 even with non-empty extras, and picks largest pixel area
+        val matchedDetail = resolvePreferredMemoryCacheKey(
+            candidateKeys = listOf("cover:s1:a1:640", "cover:s1:a1:400", "cover:s1:a1:240"),
+            availableKeys = keys,
+            keyNameOf = { it.key },
+            isExactEmptyExtras = { it.extras.isEmpty() },
+            pixelAreaOf = { it.area },
+        )
+        assertEquals(640L * 640L, matchedDetail?.area)
+        assertEquals("cover:s1:a1:640", matchedDetail?.key)
+
+        // Falls back cleanly to GRID_400 when DETAIL_640 is absent
+        val matchedGrid = resolvePreferredMemoryCacheKey(
+            candidateKeys = listOf("cover:s1:a1:640", "cover:s1:a1:400"),
+            availableKeys = listOf(keys.first()),
+            keyNameOf = { it.key },
+            isExactEmptyExtras = { it.extras.isEmpty() },
+            pixelAreaOf = { it.area },
+        )
+        assertEquals("cover:s1:a1:400", matchedGrid?.key)
+
+        // Returns null when no candidate key exists
+        val missing = resolvePreferredMemoryCacheKey(
+            candidateKeys = listOf("cover:s1:other:640"),
+            availableKeys = keys,
+            keyNameOf = { it.key },
+            isExactEmptyExtras = { it.extras.isEmpty() },
+            pixelAreaOf = { it.area },
+        )
+        assertEquals(null, missing)
+    }
+
+    @Test
+    fun `computeZoomSourceTopChromeAlpha crossfades smoothly without colliding with AlbumDetail top chrome`() {
+        // Exact 1.0f at p = 0 on both Open Frame 0 and Close Landing for 0-delta handoff
+        assertEquals(
+            1f,
+            computeZoomSourceTopChromeAlpha(
+                phase = JellyZoomPhase.OPENING,
+                progress = 0f,
+                settledHandoffLatched = false,
+                isHandingOffToNavPush = false,
+            ),
+            1e-5f,
+        )
+        assertEquals(
+            1f,
+            computeZoomSourceTopChromeAlpha(
+                phase = JellyZoomPhase.CLOSING,
+                progress = 0f,
+                settledHandoffLatched = false,
+                isHandingOffToNavPush = false,
+            ),
+            1e-5f,
+        )
+
+        // Smooth monotonic fade (1 -> 0 across 0..0.44), 0 jump on reversal & drag->close/cancel
+        val probes = listOf(0.0f, 0.08f, 0.16f, 0.22f, 0.34f, 0.44f, 0.55f, 0.72f, 0.85f, 1.0f)
+        var prevOpen = Float.POSITIVE_INFINITY
+        for (p in probes) {
+            val openA = computeZoomSourceTopChromeAlpha(
+                phase = JellyZoomPhase.OPENING,
+                progress = p,
+                settledHandoffLatched = false,
+                isHandingOffToNavPush = false,
+            )
+            val closeA = computeZoomSourceTopChromeAlpha(
+                phase = JellyZoomPhase.CLOSING,
+                progress = p,
+                settledHandoffLatched = false,
+                isHandingOffToNavPush = false,
+            )
+            val dragA = computeZoomSourceTopChromeAlpha(
+                phase = JellyZoomPhase.DRAGGING,
+                progress = p,
+                settledHandoffLatched = false,
+                isHandingOffToNavPush = false,
+            )
+            val cancelA = computeZoomSourceTopChromeAlpha(
+                phase = JellyZoomPhase.CANCELING,
+                progress = p,
+                settledHandoffLatched = false,
+                isHandingOffToNavPush = false,
+            )
+            assertTrue("Source top chrome alpha must decrease monotonically at p=$p", openA <= prevOpen)
+            assertEquals("CLOSING <-> OPENING reversal must have 0 jump at p=$p", closeA, openA, 1e-5f)
+            assertEquals("DRAGGING -> CLOSING must have 0 jump at p=$p", dragA, closeA, 1e-5f)
+            assertEquals("DRAGGING -> CANCELING must have 0 jump at p=$p", cancelA, dragA, 1e-5f)
+            if (p >= SOURCE_TOP_CHROME_FADE_END_PROGRESS) {
+                assertEquals("Source top chrome must be 0f for p >= 0.44 (p=$p)", 0f, openA, 1e-5f)
+            }
+
+            // Strictly disjoint from AlbumDetailScreen's own top chrome across every phase & progress
+            for (phase in listOf(JellyZoomPhase.OPENING, JellyZoomPhase.CLOSING, JellyZoomPhase.DRAGGING, JellyZoomPhase.CANCELING)) {
+                val srcAlpha = computeZoomSourceTopChromeAlpha(
+                    phase = phase,
+                    progress = p,
+                    settledHandoffLatched = false,
+                    isHandingOffToNavPush = false,
+                )
+                val dstAlpha = computeAlbumTopChromeAlpha(
+                    phase = phase,
+                    progress = p,
+                    settledHandoffLatched = false,
+                    isHandingOffToNavPush = false,
+                )
+                assertTrue(
+                    "Source ($srcAlpha) and AlbumDetail ($dstAlpha) top chrome must never overlap at phase=$phase p=$p",
+                    srcAlpha <= 0.001f || dstAlpha <= 0.001f,
+                )
+            }
+            prevOpen = openA
+        }
+
+        // Strictly 0f when SETTLED or handing off to Artist parallax push
+        assertEquals(
+            0f,
+            computeZoomSourceTopChromeAlpha(
+                phase = JellyZoomPhase.SETTLED,
+                progress = 1f,
+                settledHandoffLatched = true,
+                isHandingOffToNavPush = false,
+            ),
+            1e-5f,
+        )
+        assertEquals(
+            0f,
+            computeZoomSourceTopChromeAlpha(
+                phase = JellyZoomPhase.CLOSING,
+                progress = 0f,
+                settledHandoffLatched = false,
+                isHandingOffToNavPush = true,
+                isOffscreenDissolving = true,
+                dissolveAlpha = 0f,
+            ),
+            1e-5f,
+        )
+
+        // Offscreen dissolve smoothly recovers source top chrome to 1f as dissolveAlpha falls 1 -> 0
+        val d100 = computeZoomSourceTopChromeAlpha(
+            phase = JellyZoomPhase.CLOSING,
+            progress = 0.65f,
+            settledHandoffLatched = false,
+            isHandingOffToNavPush = false,
+            isOffscreenDissolving = true,
+            dissolveAlpha = 1f,
+        )
+        val d50 = computeZoomSourceTopChromeAlpha(
+            phase = JellyZoomPhase.CLOSING,
+            progress = 0.65f,
+            settledHandoffLatched = false,
+            isHandingOffToNavPush = false,
+            isOffscreenDissolving = true,
+            dissolveAlpha = 0.5f,
+        )
+        val d0 = computeZoomSourceTopChromeAlpha(
+            phase = JellyZoomPhase.CLOSING,
+            progress = 0.65f,
+            settledHandoffLatched = false,
+            isHandingOffToNavPush = false,
+            isOffscreenDissolving = true,
+            dissolveAlpha = 0f,
+        )
+        assertEquals(0f, d100, 1e-5f)
+        assertEquals(0.5f, d50, 1e-5f)
+        assertEquals(1f, d0, 1e-5f)
+    }
+
+    @Test
+    fun `shouldProxySourceTopChrome scopes strictly to active source screen and clears on handoff or dismiss`() {
+        val clock = ManualFrameClock()
+        val (controller, scope) = createController(clock)
+        try {
+            val libraryKey = AlbumZoomTopChromeKey()
+            val otherScreenKey = AlbumZoomTopChromeKey()
+            val album = testAlbum("alb-chrome")
+            val anchor = AlbumZoomAnchor(
+                sourceKey = "library_all_alb-chrome",
+                boundsInRoot = Rect(665f, 0f, 1210f, 466f),
+                topChromeKey = libraryKey,
+            )
+
+            // Idle: never proxies
+            assertFalse(controller.shouldProxySourceTopChrome(libraryKey))
+
+            // Host not mounted: never proxies (defensive guard)
+            controller.open(album, anchor)
+            assertFalse(controller.shouldProxySourceTopChrome(libraryKey))
+
+            // Host mounted: proxies ONLY matching screen key, Frame 0 alpha = 1.0f
+            controller.isHostComposed = true
+            assertTrue(controller.shouldProxySourceTopChrome(libraryKey))
+            assertFalse(controller.shouldProxySourceTopChrome(otherScreenKey))
+            assertEquals(1f, controller.currentSourceTopChromeAlpha(), 1e-4f)
+
+            // Settles cleanly -> alpha = 0f while settled
+            clock.advanceFrames(120)
+            assertEquals(JellyZoomPhase.SETTLED, controller.phase)
+            assertEquals(0f, controller.currentSourceTopChromeAlpha(), 1e-4f)
+
+            // Parallax push handoff (Album -> Artist): stops proxying immediately
+            controller.beginNavPushHandoff(targetEntryId = 42L)
+            assertFalse(controller.shouldProxySourceTopChrome(libraryKey))
+            assertEquals(0f, controller.currentSourceTopChromeAlpha(), 1e-4f)
+            controller.completeNavPushHandoff(targetEntryId = 42L)
+            assertFalse(controller.shouldProxySourceTopChrome(libraryKey))
+
+            // Re-open, settle, dismiss -> proxy stays active through landing and clears cleanly
+            controller.open(album, anchor)
+            assertTrue(controller.shouldProxySourceTopChrome(libraryKey))
+            controller.dismissImmediately()
+            assertFalse(controller.shouldProxySourceTopChrome(libraryKey))
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun `shouldReRecordProxiedTopChrome freezes pristine snapshot unless cold resized or scrolled`() {
+        val barSize = IntSize(1440, 270)
+        // Normal Open/Close without Layer 0 scroll -> stays frozen (0 white-hole glass tint snap)
+        assertFalse(
+            shouldReRecordProxiedTopChrome(
+                hasRecorded = true,
+                recordedSize = barSize,
+                currentSize = barSize,
+                hasScrolledSource = false,
+            ),
+        )
+        // Cold (never recorded yet) -> must record
+        assertTrue(
+            shouldReRecordProxiedTopChrome(
+                hasRecorded = false,
+                recordedSize = IntSize.Zero,
+                currentSize = barSize,
+                hasScrolledSource = false,
+            ),
+        )
+        // Viewport resized -> must re-record
+        assertTrue(
+            shouldReRecordProxiedTopChrome(
+                hasRecorded = true,
+                recordedSize = barSize,
+                currentSize = IntSize(1080, 240),
+                hasScrolledSource = false,
+            ),
+        )
+        // User scrolled Layer 0 underneath during CLOSING -> must re-record live glass
+        assertTrue(
+            shouldReRecordProxiedTopChrome(
+                hasRecorded = true,
+                recordedSize = barSize,
+                currentSize = barSize,
+                hasScrolledSource = true,
+            ),
+        )
+        // Zero size guard -> never records empty layer
+        assertFalse(
+            shouldReRecordProxiedTopChrome(
+                hasRecorded = false,
+                recordedSize = IntSize.Zero,
+                currentSize = IntSize(0, 270),
+                hasScrolledSource = true,
+            ),
+        )
+
+        // Scroll drift threshold (> 2px)
+        val initial = Rect(665f, 100f, 1210f, 566f)
+        assertFalse(hasSourceAnchorScrolled(initial, Rect(665f, 101.5f, 1210f, 567.5f)))
+        assertTrue(hasSourceAnchorScrolled(initial, Rect(665f, 103.5f, 1210f, 569.5f)))
+        assertTrue(hasSourceAnchorScrolled(initial, Rect(661f, 100f, 1206f, 566f)))
+        assertFalse(hasSourceAnchorScrolled(initial, null))
+    }
+
+    @Test
+    fun `shouldFreezeSourceTopChromeBackdrop freezes while un-scrolled and thaws on scroll handoff or dismiss`() {
+        val clock = ManualFrameClock()
+        val (controller, scope) = createController(clock)
+        try {
+            val libraryKey = AlbumZoomTopChromeKey()
+            val otherKey = AlbumZoomTopChromeKey()
+            val album = testAlbum("alb-freeze")
+            val initialRect = Rect(665f, 0f, 1210f, 466f)
+            val anchor = AlbumZoomAnchor(
+                sourceKey = "library_all_alb-freeze",
+                boundsInRoot = initialRect,
+                topChromeKey = libraryKey,
+            )
+            controller.isHostComposed = true
+
+            // Idle -> not frozen
+            assertFalse(controller.shouldFreezeSourceTopChromeBackdrop(libraryKey))
+
+            // Open Frame 0 & Settled & un-scrolled Closing -> frozen ONLY for matching screen key
+            controller.open(album, anchor)
+            assertTrue(controller.shouldFreezeSourceTopChromeBackdrop(libraryKey))
+            assertFalse(controller.shouldFreezeSourceTopChromeBackdrop(otherKey))
+
+            clock.advanceFrames(120)
+            assertEquals(JellyZoomPhase.SETTLED, controller.phase)
+            assertTrue(controller.shouldFreezeSourceTopChromeBackdrop(libraryKey))
+
+            controller.dismissWithSpring()
+            assertEquals(JellyZoomPhase.CLOSING, controller.phase)
+            assertTrue(controller.shouldFreezeSourceTopChromeBackdrop(libraryKey))
+
+            // User scrolls Layer 0 > 2px during CLOSING -> thaws immediately so glass updates live
+            controller.updateLiveSourceBounds(
+                sourceKey = anchor.sourceKey,
+                boundsInRoot = Rect(665f, 48f, 1210f, 514f),
+            )
+            assertFalse(controller.shouldFreezeSourceTopChromeBackdrop(libraryKey))
+
+            // Dismiss immediately -> thawed
+            controller.dismissImmediately()
+            assertFalse(controller.shouldFreezeSourceTopChromeBackdrop(libraryKey))
+
+            // Re-open -> frozen again, then navPushHandoff -> thawed
+            controller.open(album, anchor)
+            assertTrue(controller.shouldFreezeSourceTopChromeBackdrop(libraryKey))
+            controller.beginNavPushHandoff(targetEntryId = 99L)
+            assertFalse(controller.shouldFreezeSourceTopChromeBackdrop(libraryKey))
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun `shouldPatchSourceTopChromeBackdrop patches blanked slot during active top chrome fade and stays off when settled or dismissed`() {
+        val clock = ManualFrameClock()
+        val (controller, scope) = createController(clock)
+        try {
+            val libraryKey = AlbumZoomTopChromeKey()
+            val otherKey = AlbumZoomTopChromeKey()
+            val album = testAlbum("alb-patch")
+            val anchor = AlbumZoomAnchor(
+                sourceKey = "library_all_alb-patch",
+                boundsInRoot = Rect(665f, 0f, 1210f, 466f),
+                topChromeKey = libraryKey,
+            )
+            controller.isHostComposed = true
+
+            // Idle -> off
+            assertFalse(controller.shouldPatchSourceTopChromeBackdrop(libraryKey))
+
+            // Open Frame 0 (p = 0, alpha = 1.0, hiddenSourceKey != null) -> patches matching screen only
+            controller.open(album, anchor)
+            assertTrue(controller.shouldPatchSourceTopChromeBackdrop(libraryKey))
+            assertFalse(controller.shouldPatchSourceTopChromeBackdrop(otherKey))
+
+            // Settled (alpha = 0f) -> off (0 GPU cost while settled)
+            clock.advanceFrames(120)
+            assertEquals(JellyZoomPhase.SETTLED, controller.phase)
+            assertFalse(controller.shouldPatchSourceTopChromeBackdrop(libraryKey))
+
+            // Closing: off while p >= 0.44, automatically ON once p < 0.44 even if user scrolled Layer 0
+            controller.dismissWithSpring()
+            assertEquals(JellyZoomPhase.CLOSING, controller.phase)
+            assertFalse(controller.shouldPatchSourceTopChromeBackdrop(libraryKey))
+            var patchedDuringCloseFadeIn = false
+            repeat(60) {
+                clock.advanceFrame()
+                if (controller.isActive && controller.progress < SOURCE_TOP_CHROME_FADE_END_PROGRESS - 0.02f) {
+                    if (controller.shouldPatchSourceTopChromeBackdrop(libraryKey)) {
+                        patchedDuringCloseFadeIn = true
+                    }
+                }
+            }
+            assertTrue("Backdrop patch must be active during Close fade-in (p < 0.44)", patchedDuringCloseFadeIn)
+
+            // Finish close -> clearState turns patch off
+            clock.advanceFrames(120)
+            assertFalse(controller.isActive)
+            assertFalse(controller.shouldPatchSourceTopChromeBackdrop(libraryKey))
+        } finally {
+            scope.cancel()
+        }
     }
 }

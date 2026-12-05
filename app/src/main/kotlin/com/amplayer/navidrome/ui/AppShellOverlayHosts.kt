@@ -1089,7 +1089,7 @@ internal fun AppShellPlayerOverlayHost(
         enabled = activeServerId != null && miniSnapshot != null,
         sharedCoverRequest = miniSnapshot?.let { snap ->
             snap.coverArtId?.takeUnless(String::isBlank)?.let { coverId ->
-                SubsonicCoverRequest(snap.serverId, coverId, CoverArtTier.DETAIL_640, snap.coverAlbum)
+                SubsonicCoverRequest(snap.serverId, coverId, CoverArtTier.ORIGINAL, snap.coverAlbum)
             }
         },
         sharedCoverTitle = miniSnapshot?.title,

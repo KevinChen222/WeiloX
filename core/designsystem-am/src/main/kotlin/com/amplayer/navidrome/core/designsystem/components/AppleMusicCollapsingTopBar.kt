@@ -378,6 +378,24 @@ internal fun resolvePinnedTopBarGlassPalette(colors: AmColors): PinnedTopBarGlas
 }
 
 /**
+ * Builds the canonical 4-stop vertical progressive top scrim brush shared by [AmTopProgressiveScrim]
+ * and `AlbumZoomTransitionHost` Sub-layer C4 so zooming cards landing beneath a progressive top
+ * scrim achieve exact bit-for-bit Light/Dark/OLED parity with zero handoff snap.
+ */
+fun buildTopProgressiveScrimBrush(
+    baseColor: Color,
+    startY: Float = 0f,
+    endY: Float = Float.POSITIVE_INFINITY,
+): Brush = Brush.verticalGradient(
+    0.00f to baseColor.copy(alpha = 0.94f),
+    0.42f to baseColor.copy(alpha = 0.72f),
+    0.78f to baseColor.copy(alpha = 0.30f),
+    1.00f to Color.Transparent,
+    startY = startY,
+    endY = endY,
+)
+
+/**
  * Soft edge-free vertical protective gradient scrim for top-level browse tabs and floating headers.
  *
  * Uses a cached 4-stop vertical gradient (`y = 0` protective mist -> `y = height` exact `0f`)
@@ -413,12 +431,7 @@ fun AmTopProgressiveScrim(
             }
             .drawWithCache {
                 val gradientBrush = if (effectiveScrimColor.alpha > 0.001f) {
-                    Brush.verticalGradient(
-                        0.00f to effectiveScrimColor.copy(alpha = 0.94f),
-                        0.42f to effectiveScrimColor.copy(alpha = 0.72f),
-                        0.78f to effectiveScrimColor.copy(alpha = 0.30f),
-                        1.00f to Color.Transparent,
-                    )
+                    buildTopProgressiveScrimBrush(baseColor = effectiveScrimColor)
                 } else {
                     null
                 }

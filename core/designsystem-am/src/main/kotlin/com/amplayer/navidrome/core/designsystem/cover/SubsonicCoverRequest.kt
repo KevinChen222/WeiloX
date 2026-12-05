@@ -3,12 +3,18 @@ package com.amplayer.navidrome.core.designsystem.cover
 import android.content.Context
 import android.graphics.Bitmap
 import androidx.compose.runtime.Immutable
+import coil3.Image
+import coil3.SingletonImageLoader
 import coil3.key.Keyer
+import coil3.memory.MemoryCache
 import coil3.request.ImageRequest
 import coil3.request.Options
 import coil3.request.allowHardware
 import coil3.request.bitmapConfig
 import coil3.request.crossfade
+import coil3.request.maxBitmapSize
+import coil3.size.Scale
+import coil3.size.Size
 import com.amplayer.navidrome.core.model.Album
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
@@ -17,7 +23,7 @@ import com.amplayer.navidrome.core.subsonic.CoverArtworkCache
 import com.amplayer.navidrome.core.subsonic.CoverArtworkKey
 
 /**
- * Three-tier cover art sizing & bitmap decode strategy aligned with M1.8 memory guardrails.
+ * Decode bounds and bitmap policy for each cover surface.
  */
 enum class CoverArtTier(
     val sizePx: Int,
@@ -38,12 +44,15 @@ enum class CoverArtTier(
         preferRgb565 = false,
     ),
 
-    /** Album / artist detail hero & full-screen Now Playing artwork: hardware bitmap. */
+    /** Bounded detail previews, shared transitions and prewarming. */
     DETAIL_640(
         sizePx = CoverArtworkCache.DETAIL_SIZE_PX,
         allowHardware = true,
         preferRgb565 = false,
     ),
+
+    /** Full-resolution hero with a 36 MiB ARGB_8888 decode ceiling. */
+    ORIGINAL(sizePx = 3072, allowHardware = true, preferRgb565 = false),
 
     /** Tiny 64x64 software bitmap for HCT dynamic palette extraction & AGSL fluid background. */
     AMBIENT_64(
@@ -51,6 +60,9 @@ enum class CoverArtTier(
         allowHardware = false,
         preferRgb565 = false,
     );
+
+    internal val decodeSize: Size
+        get() = if (this == ORIGINAL) Size.ORIGINAL else Size(sizePx, sizePx)
 
     fun toAndroidBitmapConfig(): Bitmap.Config = when {
         !allowHardware -> Bitmap.Config.ARGB_8888
@@ -72,8 +84,14 @@ data class SubsonicCoverRequest(
     val tier: CoverArtTier,
     val album: CoverArtworkAlbum? = null,
 ) {
-    val stableCacheKey: String
-        get() = SubsonicCoverKeyer.cacheKey(this)
+    internal val artworkKey: CoverArtworkKey
+        get() = if (tier == CoverArtTier.ORIGINAL) {
+            CoverArtworkKey.original(serverId, coverArtId)
+        } else {
+            CoverArtworkKey(serverId, coverArtId, tier.sizePx)
+        }
+
+    val stableCacheKey: String get() = artworkKey.stableCacheKey
 
     companion object {
         fun from(song: Song, tier: CoverArtTier): SubsonicCoverRequest? =
@@ -97,9 +115,22 @@ class SubsonicCoverKeyer : Keyer<SubsonicCoverRequest> {
     override fun key(data: SubsonicCoverRequest, options: Options): String = cacheKey(data)
 
     companion object {
-        fun cacheKey(data: SubsonicCoverRequest): String =
-            CoverArtworkKey(data.serverId, data.coverArtId, data.tier.sizePx).stableCacheKey
+        fun cacheKey(data: SubsonicCoverRequest): String = data.stableCacheKey
     }
+}
+
+/** Synchronous first-frame artwork, also usable when a higher-resolution load fails. */
+fun SubsonicCoverRequest.cachedHeroPreview(context: Context): Image? {
+    val cache = SingletonImageLoader.get(context).memoryCache ?: return null
+    val candidates = listOf(tier, CoverArtTier.DETAIL_640, CoverArtTier.GRID_400, CoverArtTier.THUMBNAIL_240)
+        .distinct().map { copy(tier = it).stableCacheKey }
+    for (key in candidates) cache[MemoryCache.Key(key)]?.image?.let { return it }
+    // Transformed requests can have a stable key with additional Coil cache extras.
+    val keys = cache.keys
+    for (candidate in candidates) {
+        keys.firstNotNullOfOrNull { if (it.key == candidate) cache[it]?.image else null }?.let { return it }
+    }
+    return null
 }
 
 /**
@@ -112,7 +143,13 @@ fun SubsonicCoverRequest.toCoilImageRequest(
     val key = stableCacheKey
     return ImageRequest.Builder(context)
         .data(this)
-        .size(tier.sizePx)
+        .size(tier.decodeSize)
+        .apply {
+            if (tier == CoverArtTier.ORIGINAL) {
+                scale(Scale.FIT)
+                maxBitmapSize(Size(tier.sizePx, tier.sizePx))
+            }
+        }
         .memoryCacheKey(key)
         .diskCacheKey(key)
         .bitmapConfig(tier.toAndroidBitmapConfig())

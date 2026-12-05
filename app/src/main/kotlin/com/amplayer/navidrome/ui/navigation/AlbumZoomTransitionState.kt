@@ -12,6 +12,7 @@ import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -20,13 +21,28 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.geometry.isSpecified
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.layer.GraphicsLayer
+import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.graphics.painter.Painter
+import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.lerp
 import com.amplayer.navidrome.core.jelly.JellyPhysics
 import com.amplayer.navidrome.core.jelly.JellyTimeScale
@@ -37,6 +53,7 @@ import com.amplayer.navidrome.core.jelly.LocalJellyTimeScale
 import com.amplayer.navidrome.core.model.Album
 import kotlin.math.abs
 import kotlin.math.hypot
+import kotlin.math.roundToInt
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
@@ -58,6 +75,32 @@ data class AlbumZoomEditorialOverlay(
 )
 
 /**
+ * Stable per-screen identity token binding a browse screen's floating top chrome
+ * (`AmTopProgressiveScrim` + `DetailCornerTopBar` / `AmPinnedGlassTopBar`) to the album cards
+ * inside that exact screen instance so [AlbumZoomTransitionHost] Layer D can seamlessly proxy
+ * the entire top chrome above the expanding/shrinking card without cross-screen collisions.
+ */
+@Stable
+class AlbumZoomTopChromeKey
+
+/**
+ * Live-recorded GPU layer state for a source screen's floating top chrome while proxied to
+ * [AlbumZoomTransitionHost] Layer D (`zIndex = 1.8f`).
+ *
+ * Pre-recorded during resting draws so Open Frame 0 has zero composition/recording blackout and
+ * frozen while proxied (unless the user scrolls Layer 0 underneath or viewport size changes) so
+ * Liquid Glass buttons keep pristine artwork-refracted tint across Open and Close Landing.
+ */
+@Stable
+internal class AlbumZoomSourceTopChromeState(
+    val layer: GraphicsLayer,
+) {
+    var originInRoot: Offset by mutableStateOf(Offset.Zero)
+    var hasRecorded: Boolean by mutableStateOf(false)
+    var recordedSize: IntSize = IntSize.Zero
+}
+
+/**
  * Snapshot of the tapped album tile's root-space geometry on Home, Library, or Artist Detail.
  *
  * [boundsInRoot] always holds the full, unclipped artwork rectangle (`positionInRoot + size`) so
@@ -72,6 +115,7 @@ data class AlbumZoomAnchor(
     val cornerRadiusDp: Float = 12f,
     val visibleBoundsInRoot: Rect? = null,
     val editorialOverlay: AlbumZoomEditorialOverlay? = null,
+    val topChromeKey: AlbumZoomTopChromeKey? = null,
 )
 
 /**
@@ -86,12 +130,14 @@ class AlbumTileBoundsRef {
     internal var rawVisibleBoundsInRoot: Rect? = null
     internal var coordinates: LayoutCoordinates? = null
     internal var topOcclusionPxProvider: (() -> Float)? = null
+    internal var topChromeKey: AlbumZoomTopChromeKey? = null
 
     fun toAnchor(
         sourceKey: String,
         cornerRadiusDp: Float = 12f,
         editorialOverlay: AlbumZoomEditorialOverlay? = null,
     ): AlbumZoomAnchor? {
+        val chromeKey = topChromeKey
         val coords = coordinates?.takeIf { it.isAttached }
         if (coords != null) {
             val unclipped = coords.unclippedBoundsInRoot()
@@ -111,6 +157,7 @@ class AlbumTileBoundsRef {
                     cornerRadiusDp = cornerRadiusDp,
                     visibleBoundsInRoot = effectiveVisible,
                     editorialOverlay = editorialOverlay,
+                    topChromeKey = chromeKey,
                 )
             }
         }
@@ -127,16 +174,26 @@ class AlbumTileBoundsRef {
             cornerRadiusDp = cornerRadiusDp,
             visibleBoundsInRoot = effectiveVisible,
             editorialOverlay = editorialOverlay,
+            topChromeKey = chromeKey,
         )
     }
 }
 
 /**
- * Provides the root-space bottom Y coordinate (`px`) of an active pinned sibling top bar
- * (such as `AmPinnedGlassTopBar`) occluding scrolling album cards beneath it.
+ * Provides the root-space bottom Y coordinate (`px`) of an active opaque pinned sibling top bar
+ * occluding scrolling album cards beneath it. Screens using transparent `AmTopProgressiveScrim`
+ * keep the default `{ 0f }` and instead supply [LocalAlbumZoomTopChromeKey].
  */
 val LocalAlbumZoomTopOcclusionPx: ProvidableCompositionLocal<() -> Float> =
     compositionLocalOf { { 0f } }
+
+/**
+ * Provides the per-screen [AlbumZoomTopChromeKey] whose floating top chrome (`AmTopProgressiveScrim`
+ * plus floating `<` / inline title / `排序` / `[ ☆ | ••• ]` / server pill / avatar controls) is
+ * proxied to [AlbumZoomTransitionHost] Layer D (`zIndex = 1.8f`) during album zoom open/close.
+ */
+val LocalAlbumZoomTopChromeKey: ProvidableCompositionLocal<AlbumZoomTopChromeKey?> =
+    compositionLocalOf { null }
 
 internal fun applyTopOcclusionToVisibleRect(
     unclippedBoundsInRoot: Rect,
@@ -265,6 +322,180 @@ internal fun computeAlbumDetailContentAlpha(
     }
 }
 
+internal val HERO_EDITORIAL_BLUR_RADIUS_DP = 10.dp
+internal const val HERO_BOTTOM_BLUR_STRIP_FRACTION: Float = 0.54f
+internal const val HERO_BOTTOM_BLUR_MASK_ONSET_LOCAL_FRACTION: Float = 0.22f
+internal const val HERO_SOURCE_OVERLAY_FADE_END_PROGRESS: Float = 0.44f
+
+@Immutable
+internal data class HeroBottomBlurStripLayout(
+    val stripHeightPx: Int,
+    val stripTopPx: Int,
+    val childOffsetYPx: Int,
+    val maskOnsetMarginPx: Float,
+)
+
+/**
+ * Computes exact pixel placement for the bottom-strip blurred artwork slice so the full-card
+ * `ContentScale.Crop` image aligns 1:1 with the sharp artwork behind it while restricting the
+ * GPU `RenderEffect` node to the bottom [stripFraction] of the card.
+ */
+internal fun computeHeroBottomBlurStripLayout(
+    fullHeightPx: Int,
+    stripFraction: Float = HERO_BOTTOM_BLUR_STRIP_FRACTION,
+    maskOnsetLocalFraction: Float = HERO_BOTTOM_BLUR_MASK_ONSET_LOCAL_FRACTION,
+): HeroBottomBlurStripLayout {
+    val safeFullH = fullHeightPx.coerceAtLeast(1)
+    val safeFraction = if (stripFraction.isFinite()) {
+        stripFraction.coerceIn(0.1f, 1f)
+    } else {
+        HERO_BOTTOM_BLUR_STRIP_FRACTION
+    }
+    val stripH = (safeFullH * safeFraction).roundToInt().coerceIn(1, safeFullH)
+    val stripTop = safeFullH - stripH
+    val onsetLocal = if (maskOnsetLocalFraction.isFinite()) {
+        maskOnsetLocalFraction.coerceIn(0f, 1f)
+    } else {
+        0f
+    }
+    return HeroBottomBlurStripLayout(
+        stripHeightPx = stripH,
+        stripTopPx = stripTop,
+        childOffsetYPx = -stripTop,
+        maskOnsetMarginPx = stripH * onsetLocal,
+    )
+}
+
+internal fun <K> resolvePreferredMemoryCacheKey(
+    candidateKeys: List<String>,
+    availableKeys: Collection<K>,
+    keyNameOf: (K) -> String,
+    isExactEmptyExtras: (K) -> Boolean,
+    pixelAreaOf: (K) -> Long,
+): K? {
+    for (candidate in candidateKeys) {
+        if (candidate.isBlank()) continue
+        var bestKey: K? = null
+        var bestArea = -1L
+        var bestIsExact = false
+        for (entry in availableKeys) {
+            if (keyNameOf(entry) != candidate) continue
+            val area = pixelAreaOf(entry).coerceAtLeast(0L)
+            val exact = isExactEmptyExtras(entry)
+            if (bestKey == null || area > bestArea || (area == bestArea && exact && !bestIsExact)) {
+                bestKey = entry
+                bestArea = area
+                bestIsExact = exact
+            }
+        }
+        if (bestKey != null) return bestKey
+    }
+    return null
+}
+
+/**
+ * Unified C1-smooth editorial + bottom-blur overlay opacity curve shared across OPENING and
+ * CLOSING so the blur dissolves smoothly over ~62ms on Open (`p: 0 -> 0.44`), materializes
+ * smoothly over the closing landing approach (`p: 0.44 -> 0`), reaches exact `1.0f` at `p = 0`,
+ * stays strictly `0f` during `DRAGGING` / `CANCELING` / `SETTLED`, and has zero alpha jump on
+ * mid-flight `CLOSING <-> OPENING` reversals.
+ */
+internal fun computeHeroSourceOverlayAlpha(
+    phase: JellyZoomPhase,
+    progress: Float,
+    settledHandoffLatched: Boolean,
+    sharedArtworkAlpha: Float,
+    baseSourceOverlayAlpha: Float,
+): Float {
+    val p = if (progress.isFinite()) progress.coerceIn(0f, 1f) else 0f
+    val artAlpha = if (sharedArtworkAlpha.isFinite()) sharedArtworkAlpha.coerceIn(0f, 1f) else 0f
+    return when {
+        settledHandoffLatched && phase == JellyZoomPhase.SETTLED -> 0f
+        phase == JellyZoomPhase.DRAGGING || phase == JellyZoomPhase.CANCELING -> 0f
+        phase == JellyZoomPhase.OPENING || phase == JellyZoomPhase.CLOSING ->
+            (1f - JellyPhysics.smoothstep((p / HERO_SOURCE_OVERLAY_FADE_END_PROGRESS).coerceIn(0f, 1f))) * artAlpha
+        else -> baseSourceOverlayAlpha
+    }
+}
+
+internal const val SOURCE_TOP_CHROME_FADE_END_PROGRESS: Float = 0.44f
+internal const val SOURCE_TOP_CHROME_SCROLL_DRIFT_THRESHOLD_PX: Float = 2f
+
+/**
+ * Pure decision helper controlling when a proxied source top-chrome [GraphicsLayer] should
+ * re-record vs stay frozen on its pristine pre-tap artwork-refracted snapshot:
+ * - While proxied with no Layer-0 scroll (`hasScrolledSource == false`) and matching size,
+ *   returns `false` so `hiddenSourceKey` blanking the tapped card never turns glass buttons white.
+ * - Returns `true` if no snapshot exists yet, viewport size changed, or the user actively scrolled
+ *   Layer 0 underneath (`> 2px` anchor drift) during interruptible `CLOSING`.
+ */
+internal fun shouldReRecordProxiedTopChrome(
+    hasRecorded: Boolean,
+    recordedSize: IntSize,
+    currentSize: IntSize,
+    hasScrolledSource: Boolean,
+): Boolean {
+    if (currentSize.width <= 0 || currentSize.height <= 0) return false
+    if (!hasRecorded) return true
+    if (recordedSize != currentSize) return true
+    return hasScrolledSource
+}
+
+/**
+ * Returns `true` iff the active source card has scrolled away from its open-time anchor rect by
+ * more than [thresholdPx] (e.g. during interruptible `CLOSING` scrolling).
+ */
+internal fun hasSourceAnchorScrolled(
+    initialBoundsInRoot: Rect?,
+    liveBoundsInRoot: Rect?,
+    thresholdPx: Float = SOURCE_TOP_CHROME_SCROLL_DRIFT_THRESHOLD_PX,
+): Boolean {
+    if (initialBoundsInRoot == null || liveBoundsInRoot == null) return false
+    if (initialBoundsInRoot.isEmpty || liveBoundsInRoot.isEmpty) return false
+    val safeThreshold = if (thresholdPx.isFinite()) thresholdPx.coerceAtLeast(0f) else SOURCE_TOP_CHROME_SCROLL_DRIFT_THRESHOLD_PX
+    return abs(liveBoundsInRoot.top - initialBoundsInRoot.top) > safeThreshold ||
+        abs(liveBoundsInRoot.left - initialBoundsInRoot.left) > safeThreshold
+}
+
+/**
+ * Unified C1-smooth opacity curve for the proxied source screen's floating top chrome (both
+ * `AmTopProgressiveScrim` and floating top-bar controls) rendered in [AlbumZoomTransitionHost]
+ * Layer D (`zIndex = 1.8f`):
+ * - Fades `1 -> 0` smoothly across `p ∈ [0.00, 0.44]` on Open and `0 -> 1` across `p ∈ [0.44, 0.00]`
+ *   on Close, reaching exact `1.0f` at `p = 0` for zero-delta Frame-0 and `clearState()` handoffs.
+ * - Strictly disjoint from `AlbumDetailScreen`'s own [computeAlbumTopChromeAlpha] (`[0.55, 0.92]`
+ *   Open / `[0.72, 0.96]` Close/Drag) so source and destination top controls never collide.
+ * - Continuous with `0.000` jump across `CLOSING <-> OPENING` reversals and `DRAGGING -> CLOSING`
+ *   / `DRAGGING -> CANCELING`.
+ * - During [isOffscreenDissolving], smoothly recovers to `1f` as [dissolveAlpha] falls `1 -> 0`
+ *   so `clearState()` never pops the top chrome back in.
+ */
+internal fun computeZoomSourceTopChromeAlpha(
+    phase: JellyZoomPhase,
+    progress: Float,
+    settledHandoffLatched: Boolean,
+    isHandingOffToNavPush: Boolean,
+    isOffscreenDissolving: Boolean = false,
+    dissolveAlpha: Float = 1f,
+): Float {
+    if (isHandingOffToNavPush) return 0f
+    val safeDissolve = if (dissolveAlpha.isFinite()) dissolveAlpha.coerceIn(0f, 1f) else 1f
+    val base = when {
+        phase == JellyZoomPhase.SETTLED -> 0f
+        settledHandoffLatched && progress >= 0.999f -> 0f
+        else -> {
+            val p = if (progress.isFinite()) progress.coerceIn(0f, 1f) else 0f
+            val t = (p / SOURCE_TOP_CHROME_FADE_END_PROGRESS).coerceIn(0f, 1f)
+            1f - JellyPhysics.smoothstep(t)
+        }
+    }
+    return if (isOffscreenDissolving) {
+        maxOf(base, 1f - safeDissolve).coerceIn(0f, 1f)
+    } else {
+        base
+    }
+}
+
 /**
  * Refines [JellyZoomFrame] in `:app` for seamless portrait-card (`HeroAlbumCard`) drag-dismiss
  * aspect interpolation, tight backing-shell collapse, smooth top-bar/content fades, and
@@ -301,15 +532,13 @@ internal fun refineZoomFrameForHost(
         isHandingOffToNavPush = isHandingOffToNavPush,
         baseDetailAlpha = baseFrame.detailContentAlpha,
     )
-    val refinedSourceOverlayAlpha = when {
-        settledHandoffLatched && phase == JellyZoomPhase.SETTLED -> 0f
-        phase == JellyZoomPhase.DRAGGING || phase == JellyZoomPhase.CANCELING -> 0f
-        phase == JellyZoomPhase.CLOSING ->
-            (1f - JellyPhysics.smoothstep((p / 0.24f).coerceIn(0f, 1f))) * baseFrame.sharedArtworkAlpha
-        phase == JellyZoomPhase.OPENING ->
-            (1f - JellyPhysics.smoothstep((p / 0.22f).coerceIn(0f, 1f))) * baseFrame.sharedArtworkAlpha
-        else -> baseFrame.sourceOverlayAlpha
-    }
+    val refinedSourceOverlayAlpha = computeHeroSourceOverlayAlpha(
+        phase = phase,
+        progress = p,
+        settledHandoffLatched = settledHandoffLatched,
+        sharedArtworkAlpha = baseFrame.sharedArtworkAlpha,
+        baseSourceOverlayAlpha = baseFrame.sourceOverlayAlpha,
+    )
 
     if (phase != JellyZoomPhase.CLOSING || closingOriginRect == null || closingOriginRect.isEmpty) {
         return baseFrame.copy(
@@ -517,6 +746,168 @@ class AlbumZoomController(
     internal var screenCornerRadiusPx: Float = 0f
     internal var heroVisibleTopBoundaryPx: Float = 0f
 
+    /** True while [AlbumZoomTransitionHost] is mounted in the tree and able to replay Layer D. */
+    internal var isHostComposed: Boolean by mutableStateOf(false)
+
+    /**
+     * Active decoded cover painter published by [AlbumZoomTransitionHost] for the current zoom
+     * session (cleared on [clearState]) so source top-bar `LiquidBackdrop`s can patch the blanked
+     * card slot strictly inside their offscreen `GraphicsLayer` with zero white-hole refraction.
+     */
+    internal var activeCoverPainter: Painter? by mutableStateOf(null)
+
+    private val backdropPatchClipPath = Path()
+
+    /** Live already-decoded painters registered by mounted source cards (cleared on dispose). */
+    private val sourceCoverPainters = HashMap<String, Painter>()
+
+    /** Live top-chrome proxy layers registered by mounted source browse screens (cleared on dispose). */
+    private val sourceTopChromes = HashMap<AlbumZoomTopChromeKey, AlbumZoomSourceTopChromeState>()
+    private var sourceTopChromeVersion: Int by mutableIntStateOf(0)
+
+    internal fun registerSourceCoverPainter(sourceKey: String, painter: Painter?) {
+        if (painter == null) {
+            sourceCoverPainters.remove(sourceKey)
+        } else {
+            sourceCoverPainters[sourceKey] = painter
+        }
+    }
+
+    internal fun resolveSourceCoverPainter(sourceKey: String): Painter? =
+        sourceCoverPainters[sourceKey]
+
+    internal fun registerSourceTopChrome(
+        key: AlbumZoomTopChromeKey,
+        state: AlbumZoomSourceTopChromeState,
+    ) {
+        sourceTopChromes[key] = state
+        sourceTopChromeVersion += 1
+    }
+
+    internal fun unregisterSourceTopChrome(
+        key: AlbumZoomTopChromeKey,
+        state: AlbumZoomSourceTopChromeState,
+    ) {
+        if (sourceTopChromes[key] === state) {
+            sourceTopChromes.remove(key)
+            sourceTopChromeVersion += 1
+        }
+    }
+
+    internal fun resolveSourceTopChrome(key: AlbumZoomTopChromeKey): AlbumZoomSourceTopChromeState? {
+        // Read snapshot version so Layer D invalidates cleanly when a source top chrome attaches/disposes.
+        @Suppress("UNUSED_VARIABLE")
+        val version = sourceTopChromeVersion
+        return sourceTopChromes[key]
+    }
+
+    /**
+     * Draw-phase Snapshot-backed predicate: returns `true` iff [key]'s source top chrome should be
+     * suppressed on Layer 0 and proxied into [AlbumZoomTransitionHost] Layer D (`zIndex = 1.8f`).
+     * Short-circuits on [isActive] while idle so resting/scrolling Layer 0 never observes [progress].
+     */
+    internal fun shouldProxySourceTopChrome(key: AlbumZoomTopChromeKey): Boolean =
+        isHostComposed &&
+            isActive &&
+            !isHandingOffToNavPush &&
+            activeAnchor?.topChromeKey === key
+
+    /** Draw-phase Snapshot-backed opacity for the proxied source top chrome in Layer D. */
+    internal fun currentSourceTopChromeAlpha(): Float =
+        computeZoomSourceTopChromeAlpha(
+            phase = phase,
+            progress = progress,
+            settledHandoffLatched = settledHandoffLatched,
+            isHandingOffToNavPush = isHandingOffToNavPush,
+            isOffscreenDissolving = isOffscreenDissolving,
+            dissolveAlpha = dissolveAlpha,
+        )
+
+    /** Snapshot-backed check for whether the user scrolled Layer 0 since the active zoom opened. */
+    internal fun hasActiveSourceScrolled(): Boolean =
+        hasSourceAnchorScrolled(
+            initialBoundsInRoot = activeAnchor?.boundsInRoot,
+            liveBoundsInRoot = liveActiveAnchorBoundsInRoot,
+        )
+
+    /**
+     * Draw-phase Snapshot-backed gate telling a source screen's local top-bar `LiquidBackdrop`
+     * to freeze its recorded `GraphicsLayer` while proxied and un-scrolled, so `hiddenSourceKey`
+     * blanking the tapped card never mutates the live `RenderNode` behind `<`, `排序`, or `[☆|•••]`.
+     */
+    fun shouldFreezeSourceTopChromeBackdrop(key: AlbumZoomTopChromeKey): Boolean =
+        shouldProxySourceTopChrome(key) && !hasActiveSourceScrolled()
+
+    /**
+     * Draw-phase Snapshot-backed gate deciding whether a source screen's local top-bar
+     * `LiquidBackdrop` should patch the blanked source card slot with [activeCoverPainter] inside
+     * its offscreen `GraphicsLayer` (never on the main screen) so floating glass controls keep
+     * exact artwork refraction across Open Frame 0, Open/Close fades, and Close Landing.
+     */
+    fun shouldPatchSourceTopChromeBackdrop(key: AlbumZoomTopChromeKey): Boolean =
+        shouldProxySourceTopChrome(key) &&
+            hiddenSourceKey != null &&
+            currentSourceTopChromeAlpha() > 0.001f
+
+    /**
+     * Draws [activeCoverPainter] with exact `ContentScale.Crop` & rounded corner clip directly
+     * into the source screen's offscreen `LiquidBackdrop` `GraphicsLayer` at the live blanked card
+     * slot rect (`resolvedAnchorBoundsInRoot - backdropOriginInRoot`).
+     */
+    fun drawPatchedSourceArtworkInBackdrop(
+        key: AlbumZoomTopChromeKey,
+        backdropOriginInRoot: Offset,
+        drawScope: DrawScope,
+    ) {
+        if (!shouldPatchSourceTopChromeBackdrop(key)) return
+        val anchor = activeAnchor ?: return
+        val painter = activeCoverPainter ?: resolveSourceCoverPainter(anchor.sourceKey) ?: return
+        val liveBounds = resolvedAnchorBoundsInRoot(anchor)
+        if (liveBounds.isEmpty) return
+        val left = liveBounds.left - backdropOriginInRoot.x
+        val top = liveBounds.top - backdropOriginInRoot.y
+        val right = liveBounds.right - backdropOriginInRoot.x
+        val bottom = liveBounds.bottom - backdropOriginInRoot.y
+        val dstW = right - left
+        val dstH = bottom - top
+        if (dstW <= 0.5f || dstH <= 0.5f) return
+        if (bottom <= 0f || top >= drawScope.size.height || right <= 0f || left >= drawScope.size.width) {
+            return
+        }
+        val cornerPx = with(drawScope) { anchor.cornerRadiusDp.coerceAtLeast(0f).dp.toPx() }
+            .coerceIn(0f, minOf(dstW, dstH) * 0.5f)
+        backdropPatchClipPath.reset()
+        backdropPatchClipPath.addRoundRect(
+            RoundRect(
+                left = left,
+                top = top,
+                right = right,
+                bottom = bottom,
+                cornerRadius = CornerRadius(cornerPx, cornerPx),
+            ),
+        )
+        val srcSize = painter.intrinsicSize
+        val drawW: Float
+        val drawH: Float
+        if (srcSize.isSpecified && srcSize.width > 0f && srcSize.height > 0f) {
+            val scale = maxOf(dstW / srcSize.width, dstH / srcSize.height)
+            drawW = srcSize.width * scale
+            drawH = srcSize.height * scale
+        } else {
+            drawW = dstW
+            drawH = dstH
+        }
+        val dx = left + (dstW - drawW) * 0.5f
+        val dy = top + (dstH - drawH) * 0.5f
+        drawScope.clipPath(backdropPatchClipPath) {
+            translate(left = dx, top = dy) {
+                with(painter) {
+                    draw(size = Size(drawW, drawH))
+                }
+            }
+        }
+    }
+
     internal fun setHeroArtworkComposed(composed: Boolean) {
         isHeroArtworkComposed = composed
     }
@@ -528,6 +919,7 @@ class AlbumZoomController(
     }
 
     internal fun onSourceArtworkDisposed(sourceKey: String) {
+        sourceCoverPainters.remove(sourceKey)
         val current = activeAnchor ?: return
         if (current.sourceKey != sourceKey) return
         isSourceArtworkComposed = false
@@ -759,6 +1151,7 @@ class AlbumZoomController(
         }
 
         openSessionId += 1L
+        activeCoverPainter = null
         isHeroArtworkComposed = false
         isSourceArtworkComposed = true
         closingFromScrolledHero = false
@@ -1267,6 +1660,7 @@ class AlbumZoomController(
     private fun clearState() {
         activeAlbum = null
         activeAnchor = null
+        activeCoverPainter = null
         liveActiveAnchorBoundsInRoot = null
         liveActiveAnchorVisibleBoundsInRoot = null
         heroArtworkBoundsInRoot = null
@@ -1315,11 +1709,14 @@ fun Modifier.albumZoomSourceArtwork(
 ): Modifier = composed {
     val zoomController = LocalAlbumZoomController.current
     val topOcclusionProvider = LocalAlbumZoomTopOcclusionPx.current
+    val topChromeKey = LocalAlbumZoomTopChromeKey.current
     boundsRef.topOcclusionPxProvider = topOcclusionProvider
+    boundsRef.topChromeKey = topChromeKey
     DisposableEffect(zoomController, sourceKey) {
         zoomController?.onSourceArtworkComposed(sourceKey)
         onDispose {
             boundsRef.coordinates = null
+            boundsRef.topChromeKey = null
             zoomController?.onSourceArtworkDisposed(sourceKey)
         }
     }
@@ -1350,5 +1747,82 @@ fun Modifier.albumZoomSourceArtwork(
         }
         .graphicsLayer {
             alpha = if (zoomController?.hiddenSourceKey == sourceKey) 0f else 1f
+        }
+}
+
+/**
+ * Wraps a browse screen's floating top chrome (`AmTopProgressiveScrim` plus floating `<` / inline
+ * title / `排序` / `[ ☆ | ••• ]` / server pill / avatar controls) so that:
+ * - While idle or scrolling (`shouldProxySourceTopChrome == false`), records into a hardware
+ *   [GraphicsLayer] (`drawContent()` runs once) and immediately blits it via `drawLayer` so a
+ *   pristine, artwork-refracted snapshot is ALREADY warm before any tap (0-frame Open blackout).
+ * - While an album zoom launched from this screen is active (`shouldProxySourceTopChrome == true`),
+ *   suppresses drawing on Layer 0 (`0x + 1x = 1.0x`, zero double-blend) and freezes the pristine
+ *   snapshot so `hiddenSourceKey` blanking the tapped card never snaps Liquid Glass buttons white
+ *   before Close Landing — re-recording only if cold, resized, or if the user actively scrolls
+ *   Layer 0 underneath during interruptible `CLOSING`.
+ */
+fun Modifier.albumZoomSourceTopChrome(
+    key: AlbumZoomTopChromeKey,
+): Modifier = composed {
+    val zoomController = LocalAlbumZoomController.current ?: return@composed this
+    val chromeLayer = rememberGraphicsLayer()
+    val chromeState = remember(chromeLayer) { AlbumZoomSourceTopChromeState(chromeLayer) }
+    DisposableEffect(zoomController, key, chromeState) {
+        zoomController.registerSourceTopChrome(key, chromeState)
+        onDispose {
+            chromeState.hasRecorded = false
+            chromeState.recordedSize = IntSize.Zero
+            zoomController.unregisterSourceTopChrome(key, chromeState)
+        }
+    }
+    this
+        .onGloballyPositioned { coords ->
+            if (coords.isAttached) {
+                val pos = coords.positionInRoot()
+                if (pos.x.isFinite() && pos.y.isFinite() && chromeState.originInRoot != pos) {
+                    chromeState.originInRoot = pos
+                }
+            }
+        }
+        .drawWithCache {
+            val widthPx = size.width.roundToInt()
+            val heightPx = size.height.roundToInt()
+            val currentSize = IntSize(widthPx, heightPx)
+            onDrawWithContent {
+                if (!zoomController.shouldProxySourceTopChrome(key)) {
+                    if (widthPx > 0 && heightPx > 0) {
+                        chromeLayer.record(size = currentSize) {
+                            this@onDrawWithContent.drawContent()
+                        }
+                        chromeState.recordedSize = currentSize
+                        if (!chromeState.hasRecorded) {
+                            chromeState.hasRecorded = true
+                        }
+                        drawLayer(chromeLayer)
+                    } else {
+                        drawContent()
+                    }
+                    return@onDrawWithContent
+                }
+                val proxyAlpha = zoomController.currentSourceTopChromeAlpha()
+                if (
+                    proxyAlpha > 0.001f &&
+                    shouldReRecordProxiedTopChrome(
+                        hasRecorded = chromeState.hasRecorded,
+                        recordedSize = chromeState.recordedSize,
+                        currentSize = currentSize,
+                        hasScrolledSource = zoomController.hasActiveSourceScrolled(),
+                    )
+                ) {
+                    chromeLayer.record(size = currentSize) {
+                        this@onDrawWithContent.drawContent()
+                    }
+                    chromeState.recordedSize = currentSize
+                    if (!chromeState.hasRecorded) {
+                        chromeState.hasRecorded = true
+                    }
+                }
+            }
         }
 }

@@ -13,6 +13,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -55,6 +56,7 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -71,11 +73,13 @@ import androidx.compose.ui.util.lerp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import coil3.compose.asPainter
 import com.amplayer.navidrome.core.contextmenu.LocalAmContextMenuState
 import com.amplayer.navidrome.core.designsystem.components.rememberAmHaptics
 import com.amplayer.navidrome.core.designsystem.cover.AmCoverArtwork
 import com.amplayer.navidrome.core.designsystem.cover.CoverArtTier
 import com.amplayer.navidrome.core.designsystem.cover.SubsonicCoverRequest
+import com.amplayer.navidrome.core.designsystem.cover.cachedHeroPreview
 import com.amplayer.navidrome.core.designsystem.fluid.FluidArtworkBackground
 import com.amplayer.navidrome.core.designsystem.theme.AmShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
@@ -339,6 +343,12 @@ fun NowPlayingFullScreen(
         song = currentSong,
         playbackState = playbackState,
         shouldProbeSource = isExpanded && showQualityDialog && isHostStarted,
+        includeDetails = NowPlayingGlassOverlayMath.shouldIncludeSignalPathDetails(
+            isExpanded = isExpanded,
+            showQualityDialog = showQualityDialog,
+            isQualityOverlayMounted = isQualityOverlayMounted,
+            isHostStarted = isHostStarted,
+        ),
     )
     val isLyricsPanelVisible = resolveLyricsPanelVisible(
         isExpanded = isExpanded,
@@ -761,11 +771,24 @@ fun NowPlayingFullScreen(
     }
 
     val glassPalette = remember(ambient.palette) { ambient.palette.toLiquidGlassPalette() }
-    val isMenuBackdropActive = contextMenu?.isOverlayActive == true ||
-        showGoToSheet ||
-        isQualityOverlayMounted ||
+    val isAnchoredOverlayMounted = isQualityOverlayMounted ||
         isExtrasOverlayMounted ||
         isHifiDspOverlayMounted
+    val isMenuBackdropActive = NowPlayingGlassOverlayMath.shouldKeepMenuBackdropActive(
+        isContextMenuActive = contextMenu?.isOverlayActive == true,
+        showGoToSheet = showGoToSheet,
+        showQualityDialog = showQualityDialog,
+        isQualityOverlayMounted = isQualityOverlayMounted,
+        showExtrasSheet = showExtrasSheet,
+        isExtrasOverlayMounted = isExtrasOverlayMounted,
+        showHifiDspSheet = showHifiDspSheet,
+        isHifiDspOverlayMounted = isHifiDspOverlayMounted,
+    )
+    val shouldFreezeMenuBackdrop = NowPlayingGlassOverlayMath.shouldFreezeAnchoredOverlayBackdrop(
+        isContextMenuActive = contextMenu?.isOverlayActive == true,
+        showGoToSheet = showGoToSheet,
+        isAnchoredOverlayMounted = isAnchoredOverlayMounted,
+    )
     val isInternalBackdropNeeded = isMorphSettled &&
         (subView != NowPlayingSubView.CONTROLS || isWideLayout || playbackState.errorMessage != null)
     CompositionLocalProvider(LocalLiquidGlassPalette provides glassPalette) {
@@ -780,7 +803,11 @@ fun NowPlayingFullScreen(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .liquidGlassSource(nowPlayingMenuBackdrop, enabled = isMenuBackdropActive),
+                .liquidGlassSource(
+                    backdrop = nowPlayingMenuBackdrop,
+                    enabled = isMenuBackdropActive,
+                    freezeRecording = { shouldFreezeMenuBackdrop },
+                ),
         ) {
         FluidArtworkBackground(
             palette = ambient.palette,
@@ -790,7 +817,7 @@ fun NowPlayingFullScreen(
             isDarkTheme = colors.isDark,
             isOledMode = colors.isOled,
             darkenBoost = darkenBoost,
-            isPausedByModal = isLyricsAutoHideBlocked,
+            isPausedByModal = isLyricsAutoHideBlocked || isAnchoredOverlayMounted,
             artworkBitmap = ambient.bitmap,
             modifier = Modifier
                 .fillMaxSize()
@@ -921,6 +948,7 @@ fun NowPlayingFullScreen(
                         onHeroArtworkBoundsChanged = onHeroArtworkBoundsChanged,
                         rootCoordinatesProvider = { fullScreenRootCoords },
                         onGoToAnchorBoundsChanged = { controlsGoToAnchorRect = it },
+                        loadOriginalArtwork = isMorphSettled,
                         marqueeEnabled = isMorphSettled && !isMenuBackdropActive,
                         onArtworkClick = {
                             if (isMorphSettled && !currentSong?.coverArtId.isNullOrBlank()) {
@@ -1058,6 +1086,7 @@ fun NowPlayingFullScreen(
                             rootCoordinatesProvider = { fullScreenRootCoords },
                             onGoToAnchorBoundsChanged = { controlsGoToAnchorRect = it },
                             hideArtworkForSubViewMorph = isMorphingArtwork,
+                            loadOriginalArtwork = isMorphSettled && subView == NowPlayingSubView.CONTROLS,
                             marqueeEnabled = isMorphSettled && !isMenuBackdropActive,
                             artworkHorizontalPadding = NOW_PLAYING_ARTWORK_HORIZONTAL_PADDING,
                             controlsHorizontalPadding = NOW_PLAYING_HORIZONTAL_PADDING,
@@ -1238,12 +1267,28 @@ fun NowPlayingFullScreen(
                         val currentHeightDp = with(density) { currentHeightPx.toDp() }
                         val cornerDp = lerp(12f * heroVisualScale, 8f, p).dp
 
+                        val heroRequest = remember(currentSong) {
+                            currentSong?.let { SubsonicCoverRequest.from(it, CoverArtTier.ORIGINAL) }
+                        }
+                        val preview = remember(context, heroRequest) { heroRequest?.cachedHeroPreview(context) }
                         AmCoverArtwork(
-                            request = currentSong?.let { SubsonicCoverRequest.from(it, CoverArtTier.DETAIL_640) },
+                            request = if (preview == null) heroRequest?.copy(tier = CoverArtTier.THUMBNAIL_240) else null,
                             contentDescription = null,
                             cornerRadius = cornerDp,
                             borderColor = Color.White.copy(alpha = 0.14f),
                             enforceSquare = false,
+                            placeholderContent = if (preview != null) {
+                                {
+                                    Image(
+                                        painter = remember(context, preview) { preview.asPainter(context) },
+                                        contentDescription = null,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize(),
+                                    )
+                                }
+                            } else {
+                                null
+                            },
                             modifier = Modifier
                                 .offset {
                                     IntOffset(currentLeftPx.roundToInt(), currentTopPx.roundToInt())

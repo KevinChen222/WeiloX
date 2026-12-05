@@ -5,6 +5,7 @@ import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -45,6 +46,7 @@ import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -370,6 +372,7 @@ internal fun NowPlayingControlsView(
     onArtworkClick: (() -> Unit)? = null,
     onQualityBadgeBoundsChanged: ((Rect) -> Unit)? = null,
     artworkShadowStrengthProvider: () -> Float = { 1f },
+    loadOriginalArtwork: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
     val revealProvider = LocalMiniPlayerContentRevealProvider.current
@@ -406,8 +409,11 @@ internal fun NowPlayingControlsView(
                 (verticalSlack * 0.34f).coerceAtMost(26.dp)
             }
 
+            val latestOnArtworkClick by rememberUpdatedState(onArtworkClick)
+            val latestArtworkCoverId by rememberUpdatedState(currentSong?.coverArtId)
             AmNowPlayingArtwork(
-                coverRequest = currentSong?.let { SubsonicCoverRequest.from(it, CoverArtTier.DETAIL_640) },
+                coverRequest = currentSong?.let { SubsonicCoverRequest.from(it, CoverArtTier.ORIGINAL) },
+                loadPrimaryArtwork = loadOriginalArtwork,
                 contentDescription = currentSong?.title,
                 isPlaying = playbackState.isPlaying,
                 shadowColor = shadowColor,
@@ -440,11 +446,15 @@ internal fun NowPlayingControlsView(
                     .size(artworkSide)
                     .then(
                         if (onArtworkClick != null && !currentSong?.coverArtId.isNullOrBlank()) {
-                            Modifier.clickable(
-                                interactionSource = remember { MutableInteractionSource() },
-                                indication = null,
-                                onClick = onArtworkClick,
-                            )
+                            Modifier.pointerInput(currentSong.serverId, currentSong.id, currentSong.coverArtId) {
+                                detectTapGestures(
+                                    onDoubleTap = {
+                                        if (!latestArtworkCoverId.isNullOrBlank()) {
+                                            latestOnArtworkClick?.invoke()
+                                        }
+                                    },
+                                )
+                            }
                         } else {
                             Modifier
                         },

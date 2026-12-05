@@ -170,6 +170,107 @@ class WavEmbeddedArtworkReaderTest {
         assertNull(WavEmbeddedArtworkReader.extract(nonSeekable))
     }
 
+    @Test
+    fun `extracts trailing ID3v2 Front Cover APIC from DSF including 2MB cover without reading DSD payload`() {
+        val dsdPayloadSize = 512 * 1024
+        val twoMbJpeg = ByteArray(2 * 1024 * 1024).apply {
+            frontJpeg.copyInto(this, 0)
+            this[size - 2] = 0xFF.toByte()
+            this[size - 1] = 0xD9.toByte()
+        }
+        val apic = buildApicFrame(mime = "image/jpeg", picType = 3, desc = "", image = twoMbJpeg)
+        val id3Tag = buildId3Header(3, apic.size) + apic
+        val dsf = buildDsf(dsdPayloadBytes = dsdPayloadSize, trailingId3 = id3Tag)
+
+        val channel = CountingChannel(dsf)
+        val extracted = WavEmbeddedArtworkReader.extract(channel)
+        assertArrayEquals(twoMbJpeg, extracted)
+        assertTrue(
+            "DSF artwork read must seek past 512KB DSD sample payload; read=${channel.bytesRead}",
+            channel.bytesRead < id3Tag.size + 1_024L,
+        )
+
+        val dsfNoMeta = buildDsf(dsdPayloadBytes = 4096, trailingId3 = null)
+        assertNull(WavEmbeddedArtworkReader.extract(dsfNoMeta))
+    }
+
+    @Test
+    fun `extracts ID3 chunk Front Cover APIC from DFF without reading DSD sample payload`() {
+        val dsdPayloadSize = 256 * 1024
+        val apic = buildApicFrame(mime = "image/jpeg", picType = 3, desc = "", image = frontJpeg)
+        val id3Tag = buildId3Header(3, apic.size) + apic
+        val dff = buildDff(dsdPayloadBytes = dsdPayloadSize, id3ChunkPayload = id3Tag)
+
+        val channel = CountingChannel(dff)
+        val extracted = WavEmbeddedArtworkReader.extract(channel)
+        assertArrayEquals(frontJpeg, extracted)
+        assertTrue(
+            "DFF artwork read must seek past 256KB DSD sample payload; read=${channel.bytesRead}",
+            channel.bytesRead < 2_048L,
+        )
+    }
+
+    private fun buildDsf(dsdPayloadBytes: Int, trailingId3: ByteArray?): ByteArray {
+        val dataChunkSize = 12L + dsdPayloadBytes.toLong()
+        val id3Pointer = if (trailingId3 != null) 28L + 52L + dataChunkSize else 0L
+        val totalSize = 28L + 52L + dataChunkSize + (trailingId3?.size?.toLong() ?: 0L)
+        return ByteArrayOutputStream().apply {
+            // DSD chunk (28 bytes)
+            write("DSD ".toByteArray(Charsets.US_ASCII))
+            write(int64LE(28L))
+            write(int64LE(totalSize))
+            write(int64LE(id3Pointer))
+            // fmt chunk (52 bytes)
+            write("fmt ".toByteArray(Charsets.US_ASCII))
+            write(int64LE(52L))
+            write(int32LE(1)) // format version
+            write(int32LE(0)) // format ID (DSD raw)
+            write(int32LE(2)) // stereo channel type
+            write(int32LE(2)) // channel count
+            write(int32LE(2_822_400)) // DSD64
+            write(int32LE(1)) // bits per sample
+            write(int64LE(dsdPayloadBytes.toLong() * 4L))
+            write(int32LE(4096)) // block size per channel
+            write(int32LE(0)) // reserved
+            // data chunk
+            write("data".toByteArray(Charsets.US_ASCII))
+            write(int64LE(dataChunkSize))
+            write(ByteArray(dsdPayloadBytes))
+            if (trailingId3 != null) write(trailingId3)
+        }.toByteArray()
+    }
+
+    private fun buildDff(dsdPayloadBytes: Int, id3ChunkPayload: ByteArray): ByteArray {
+        fun dffChunk(id: String, payload: ByteArray): ByteArray = ByteArrayOutputStream().apply {
+            write(id.toByteArray(Charsets.US_ASCII))
+            write(int64BE(payload.size.toLong()))
+            write(payload)
+            if ((payload.size and 1) == 1) write(0)
+        }.toByteArray()
+
+        val propBody = ByteArrayOutputStream().apply {
+            write("SND ".toByteArray(Charsets.US_ASCII))
+            write(dffChunk("FS  ", int32BE(2_822_400)))
+            write(dffChunk("CHNL", byteArrayOf(0, 2) + "SLFTSRGT".toByteArray(Charsets.US_ASCII)))
+            write(dffChunk("CMPR", "DSD ".toByteArray(Charsets.US_ASCII) + byteArrayOf(0)))
+        }.toByteArray()
+        val formBody = ByteArrayOutputStream().apply {
+            write("DSD ".toByteArray(Charsets.US_ASCII))
+            write(dffChunk("PROP", propBody))
+            write(dffChunk("DSD ", ByteArray(dsdPayloadBytes)))
+            write(dffChunk("ID3 ", id3ChunkPayload))
+        }.toByteArray()
+        return ByteArrayOutputStream().apply {
+            write("FRM8".toByteArray(Charsets.US_ASCII))
+            write(int64BE(formBody.size.toLong()))
+            write(formBody)
+        }.toByteArray()
+    }
+
+    private fun int64BE(v: Long): ByteArray = ByteArray(8) { idx ->
+        ((v ushr ((7 - idx) * 8)) and 0xFFL).toByte()
+    }
+
     private fun unsync(data: ByteArray): ByteArray {
         val out = ByteArrayOutputStream(data.size + 16)
         for (i in data.indices) {

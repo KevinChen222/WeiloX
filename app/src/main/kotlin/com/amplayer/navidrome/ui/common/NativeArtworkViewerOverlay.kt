@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.media.MediaMetadataRetriever
 import android.net.Uri
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.spring
@@ -35,6 +36,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -45,10 +47,12 @@ import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -70,7 +74,9 @@ import coil3.toBitmap
 import com.amplayer.navidrome.R
 import com.amplayer.navidrome.core.designsystem.components.AmIcons
 import com.amplayer.navidrome.core.designsystem.cover.CoverArtTier
+import com.amplayer.navidrome.core.designsystem.cover.RemoteOriginalArtworkLoader
 import com.amplayer.navidrome.core.designsystem.cover.SubsonicCoverFetcher
+import com.amplayer.navidrome.core.designsystem.cover.extractLocalAudioEmbeddedArtwork
 import com.amplayer.navidrome.core.designsystem.cover.SubsonicCoverRequest
 import com.amplayer.navidrome.core.designsystem.cover.toCoilImageRequest
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
@@ -105,15 +111,18 @@ data class NativeArtworkViewerTarget(
 @InstallIn(SingletonComponent::class)
 internal interface NativeArtworkEntryPoint {
     fun coverArtUrlProvider(): CoverArtUrlProvider
+
+    fun remoteOriginalArtworkLoader(): RemoteOriginalArtworkLoader
 }
 
-private const val MAX_NATIVE_ARTWORK_BYTES = 24 * 1024 * 1024
+private const val MAX_NATIVE_ARTWORK_BYTES = 40 * 1024 * 1024
 private const val MAX_GPU_TEXTURE_DIM_PX = 4096
 
 internal data class DecodedNativeArtwork(
     val bitmap: Bitmap,
     val originalWidth: Int,
     val originalHeight: Int,
+    val originalBytes: ByteArray? = null,
 )
 
 /**
@@ -130,10 +139,19 @@ fun NativeArtworkViewerOverlay(
 ) {
     if (target == null) return
     val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
 
     var isLoading by remember(target) { mutableStateOf(true) }
     var decoded by remember(target) { mutableStateOf<DecodedNativeArtwork?>(null) }
+    var isSaving by remember(target) { mutableStateOf(false) }
+    val saveGuard = remember(target) { ArtworkSaveGuard() }
+    val latestDecoded by rememberUpdatedState(decoded)
+    val latestOnDismiss by rememberUpdatedState(onDismiss)
+    val savedMessage = stringResource(R.string.artwork_viewer_saved)
+    val saveFailedMessage = stringResource(R.string.artwork_viewer_save_failed)
+    val latestSavedMessage by rememberUpdatedState(savedMessage)
+    val latestSaveFailedMessage by rememberUpdatedState(saveFailedMessage)
 
     DisposableEffect(decoded) {
         val current = decoded
@@ -175,7 +193,7 @@ fun NativeArtworkViewerOverlay(
                     detectTapGestures(
                         onTap = {
                             if (scaleAnim.value <= 1.02f) {
-                                onDismiss()
+                                latestOnDismiss()
                             }
                         },
                         onDoubleTap = {
@@ -187,6 +205,31 @@ fun NativeArtworkViewerOverlay(
                                 } else {
                                     scaleAnim.animateTo(2.5f, spring(dampingRatio = 0.85f, stiffness = 360f))
                                 }
+                            }
+                        },
+                        onLongPress = {
+                            val active = latestDecoded ?: return@detectTapGestures
+                            if (active.bitmap.isRecycled && active.originalBytes == null) return@detectTapGestures
+                            if (!saveGuard.tryBegin()) return@detectTapGestures
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            isSaving = true
+                            scope.launch {
+                                val saved = try {
+                                    saveArtworkToGallery(
+                                        context = context,
+                                        originalBytes = active.originalBytes,
+                                        fallbackBitmap = active.bitmap,
+                                        title = target.title ?: target.subtitle,
+                                    )
+                                } finally {
+                                    isSaving = false
+                                    saveGuard.finish()
+                                }
+                                Toast.makeText(
+                                    context,
+                                    if (saved) latestSavedMessage else latestSaveFailedMessage,
+                                    Toast.LENGTH_SHORT,
+                                ).show()
                             }
                         },
                     )
@@ -300,11 +343,15 @@ fun NativeArtworkViewerOverlay(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-                val infoText = buildString {
-                    decoded?.let { append("${it.originalWidth} × ${it.originalHeight}") }
-                    val hint = stringResource(R.string.artwork_viewer_hint)
-                    if (isNotEmpty()) append(" · ")
-                    append(hint)
+                val infoText = if (isSaving) {
+                    stringResource(R.string.artwork_viewer_saving)
+                } else {
+                    buildString {
+                        decoded?.let { append("${it.originalWidth} × ${it.originalHeight}") }
+                        val hint = stringResource(R.string.artwork_viewer_hint)
+                        if (isNotEmpty()) append(" · ")
+                        append(hint)
+                    }
                 }
                 Text(
                     text = infoText,
@@ -383,7 +430,12 @@ private fun decodeUncompressedBitmap(rawBytes: ByteArray): DecodedNativeArtwork?
         inScaled = false
     }
     val bmp = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, opts) ?: return@runCatching null
-    DecodedNativeArtwork(bitmap = bmp, originalWidth = origW, originalHeight = origH)
+    DecodedNativeArtwork(
+        bitmap = bmp,
+        originalWidth = origW,
+        originalHeight = origH,
+        originalBytes = rawBytes,
+    )
 }.getOrNull()
 
 private fun readLocalUriBytes(context: Context, uriStr: String): ByteArray? = runCatching {
@@ -399,22 +451,26 @@ private fun readLocalUriBytes(context: Context, uriStr: String): ByteArray? = ru
     }
 }.getOrNull()
 
-private fun extractAudioEmbeddedBytes(context: Context, uriStr: String): ByteArray? = runCatching {
-    if (uriStr.isBlank()) return@runCatching null
-    val retriever = MediaMetadataRetriever()
-    try {
-        if (uriStr.startsWith("file:", ignoreCase = true)) {
-            val filePath = runCatching { File(URI(uriStr)).absolutePath }.getOrNull()
-                ?: uriStr.removePrefix("file://").removePrefix("file:")
-            retriever.setDataSource(filePath)
-        } else {
-            retriever.setDataSource(context, Uri.parse(uriStr))
+private fun extractAudioEmbeddedBytes(context: Context, uriStr: String): ByteArray? {
+    if (uriStr.isBlank()) return null
+    val retrieverArt = runCatching {
+        val retriever = MediaMetadataRetriever()
+        try {
+            if (uriStr.startsWith("file:", ignoreCase = true)) {
+                val filePath = runCatching { File(URI(uriStr)).absolutePath }.getOrNull()
+                    ?: uriStr.removePrefix("file://").removePrefix("file:")
+                retriever.setDataSource(filePath)
+            } else {
+                retriever.setDataSource(context, Uri.parse(uriStr))
+            }
+            retriever.embeddedPicture?.takeIf { it.size in 1..MAX_NATIVE_ARTWORK_BYTES }
+        } finally {
+            runCatching { retriever.release() }
         }
-        retriever.embeddedPicture?.takeIf { it.size in 1..MAX_NATIVE_ARTWORK_BYTES }
-    } finally {
-        runCatching { retriever.release() }
-    }
-}.getOrNull()
+    }.getOrNull()
+    return retrieverArt ?: extractLocalAudioEmbeddedArtwork(context, uriStr)
+        ?.takeIf { it.size in 1..MAX_NATIVE_ARTWORK_BYTES }
+}
 
 private suspend fun decodeRemoteOriginalBitmap(
     context: Context,
@@ -424,6 +480,24 @@ private suspend fun decodeRemoteOriginalBitmap(
     val entryPoint = runCatching {
         EntryPointAccessors.fromApplication(context.applicationContext, NativeArtworkEntryPoint::class.java)
     }.getOrNull() ?: return null
+
+    // Reuse cached original bytes from CoverArtworkCache (CoverArtTier.ORIGINAL) when available,
+    // preserving exact source JPEG/PNG/WebP bytes for lossless gallery saving.
+    val cachedOriginalBytes = try {
+        entryPoint.remoteOriginalArtworkLoader().loadOriginalBytes(
+            context = context,
+            serverId = serverId,
+            coverArtId = coverArtId,
+        )?.takeIf { it.size in 1..MAX_NATIVE_ARTWORK_BYTES }
+    } catch (ce: CancellationException) {
+        throw ce
+    } catch (_: Throwable) {
+        null
+    }
+    if (cachedOriginalBytes != null) {
+        decodeUncompressedBitmap(cachedOriginalBytes)?.let { return it }
+    }
+
     val candidates = try {
         entryPoint.coverArtUrlProvider().buildCoverArtCandidates(serverId, coverArtId, sizePx = null)
     } catch (ce: CancellationException) {

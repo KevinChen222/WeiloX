@@ -1,5 +1,6 @@
 package com.amplayer.navidrome.core.designsystem.cover
 
+import coil3.size.Size
 import com.amplayer.navidrome.core.model.Album
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
@@ -64,6 +65,18 @@ class SubsonicCoverKeyerTest {
         assertNotEquals(keyA240, keyA400)
         assertNotEquals(keyA400, keyA640)
         assertNotEquals(keyA640, keyA64)
+    }
+
+    @Test
+    fun `original hero uses source dimensions and a distinct cache identity`() {
+        val request = SubsonicCoverRequest(ServerId("library"), "cover", CoverArtTier.ORIGINAL)
+        assertEquals(Size.ORIGINAL, request.tier.decodeSize)
+        assertEquals(3072, request.tier.sizePx)
+        assertTrue(request.tier.allowHardware)
+        for (preview in CoverArtTier.entries.filterNot { it == CoverArtTier.ORIGINAL }) {
+            assertEquals(Size(preview.sizePx, preview.sizePx), preview.decodeSize)
+            assertNotEquals(request.stableCacheKey, request.copy(tier = preview).stableCacheKey)
+        }
     }
 
     @Test

@@ -217,4 +217,32 @@ class AudioTelemetryTest {
         assertEquals(DsdDeliveryMode.NONE, tracker.snapshot(first, selectedDsdDelivery =
             DsdDeliveryObservation(DsdDeliveryMode.DOP))?.dsdDeliveryMode)
     }
+
+    @Test
+    fun resolveObservedDecoderReportsDsdExtractorForPcmAndDopDelivery() {
+        val dsdPcmTelemetry = PlaybackAudioTelemetry(
+            queueItemId = "dsd-1",
+            input = PlaybackAudioInput(mimeType = "audio/dsd", sampleRateHz = 2_822_400, channelCount = 2, bitDepth = 1),
+            output = PlaybackAudioOutput(sampleRateHz = 88_200, channelCount = 2, pcmEncoding = PlaybackPcmEncoding.PCM_FLOAT),
+            dsdDeliveryMode = DsdDeliveryMode.DSD_TO_PCM,
+        )
+        assertEquals(
+            PlaybackAudioDecoderMode.DSD_EXTRACTOR to "DsdExtractor",
+            resolveObservedDecoder(dsdPcmTelemetry),
+        )
+
+        val dsdDopTelemetry = dsdPcmTelemetry.copy(dsdDeliveryMode = DsdDeliveryMode.DOP)
+        assertEquals(
+            PlaybackAudioDecoderMode.DSD_EXTRACTOR to "DsdExtractor",
+            resolveObservedDecoder(dsdDopTelemetry),
+        )
+
+        val rawPcmTelemetry = PlaybackAudioTelemetry(
+            queueItemId = "wav-1",
+            input = PlaybackAudioInput(mimeType = "audio/raw", sampleRateHz = 44_100, channelCount = 2),
+            output = PlaybackAudioOutput(sampleRateHz = 44_100, channelCount = 2, pcmEncoding = PlaybackPcmEncoding.PCM_16_BIT),
+            dsdDeliveryMode = DsdDeliveryMode.NONE,
+        )
+        assertEquals(PlaybackAudioDecoderMode.PCM to null, resolveObservedDecoder(rawPcmTelemetry))
+    }
 }

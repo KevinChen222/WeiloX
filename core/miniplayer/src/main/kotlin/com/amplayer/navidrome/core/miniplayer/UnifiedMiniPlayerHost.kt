@@ -1,6 +1,5 @@
 package com.amplayer.navidrome.core.miniplayer
 
-import android.content.Context
 import android.os.Build
 import android.view.RoundedCorner
 import androidx.activity.compose.PredictiveBackHandler
@@ -55,13 +54,13 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
-import coil3.SingletonImageLoader
 import coil3.compose.AsyncImage
-import coil3.memory.MemoryCache
+import coil3.compose.asPainter
 import com.amplayer.navidrome.core.designsystem.components.AmGaussianShadowPainter
 import com.amplayer.navidrome.core.designsystem.components.AmIcons
-import com.amplayer.navidrome.core.designsystem.cover.CoverArtTier
+import com.amplayer.navidrome.core.designsystem.components.computeArtworkDropShadowParams
 import com.amplayer.navidrome.core.designsystem.cover.SubsonicCoverRequest
+import com.amplayer.navidrome.core.designsystem.cover.cachedHeroPreview
 import com.amplayer.navidrome.core.designsystem.cover.toCoilImageRequest
 import com.amplayer.navidrome.core.designsystem.motion.AmJellyPhysics
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
@@ -182,31 +181,6 @@ private class MorphFrameMemo {
     }
 }
 
-private fun resolveCachedMorphAspectRatio(
-    context: Context,
-    coverRequest: SubsonicCoverRequest?,
-): Float? {
-    if (coverRequest == null) return null
-    val memCache = runCatching { SingletonImageLoader.get(context).memoryCache }.getOrNull() ?: return null
-    val candidateKeys = listOf(
-        coverRequest.stableCacheKey,
-        SubsonicCoverRequest(coverRequest.serverId, coverRequest.coverArtId, CoverArtTier.GRID_400).stableCacheKey,
-        SubsonicCoverRequest(coverRequest.serverId, coverRequest.coverArtId, CoverArtTier.THUMBNAIL_240).stableCacheKey,
-    )
-    for (key in candidateKeys) {
-        val image = memCache[MemoryCache.Key(key)]?.image ?: continue
-        val w = image.width
-        val h = image.height
-        if (w > 0 && h > 0) {
-            val ratio = w.toFloat() / h.toFloat()
-            if (ratio.isFinite() && ratio > 0f) {
-                return ratio.coerceIn(0.25f, 4.0f)
-            }
-        }
-    }
-    return null
-}
-
 /**
  * Standalone **Unified Single-Container MiniPlayer <-> Now Playing Morph Host**.
  *
@@ -221,8 +195,7 @@ private fun resolveCachedMorphAspectRatio(
  *   overlap flash).
  * - **100% regular & compact chrome parity**: Renders the exact shared [MiniPlayerChromeContent]
  *   tree with real-time [compactMode], [MiniPlayerUiData.isBuffering], and [MiniPlayerUiData.hasNext].
- * - **Zero first-frame artwork cutout**: Paints hot-cached `THUMBNAIL_240` synchronously beneath
- *   `DETAIL_640` (`crossfade = 0`) with G2 curvature and scale-compensated `1.dp` border.
+ * - The flying cover paints one cached preview synchronously, with only a thumbnail load on a miss.
  */
 @Composable
 fun UnifiedMiniPlayerHost(
@@ -304,23 +277,13 @@ fun UnifiedMiniPlayerHost(
     )
 
     val effectiveCoverRequest = sharedCoverRequest ?: resolvedMiniData.coverRequest
-    // Hot-cached THUMBNAIL_240 request matching MiniPlayerBar identically for synchronous frame-0 paint.
-    val thumbFallbackRequest = remember(context, effectiveCoverRequest) {
-        MiniPlayerMorphEngine.resolveMiniPlayerCoverRequest(effectiveCoverRequest)
-            ?.toCoilImageRequest(context = context, crossfadeMillis = 0)
-    }
-    val sharedDetailRequest = remember(context, effectiveCoverRequest) {
-        effectiveCoverRequest?.let { req ->
-            val lowResKey = SubsonicCoverRequest(
-                serverId = req.serverId,
-                coverArtId = req.coverArtId,
-                tier = CoverArtTier.THUMBNAIL_240,
-            ).stableCacheKey
-            req.toCoilImageRequest(context = context, crossfadeMillis = 0)
-                .newBuilder()
-                .placeholderMemoryCacheKey(lowResKey)
-                .build()
-        }
+    // Prepare the first collapse/drag frame as soon as the latch releases, then let draw-phase
+    // visibility choose the exact handoff frame without recomposing with spring progress.
+    val mountFlyingArtwork = !sheetState.expandedHandoffLatched || sheetState.isDragging
+    val flyingPreview = if (mountFlyingArtwork) {
+        remember(context, effectiveCoverRequest) { effectiveCoverRequest?.cachedHeroPreview(context) }
+    } else {
+        null
     }
 
     var overlayOriginInRoot by remember { mutableStateOf(Offset.Zero) }
@@ -378,13 +341,13 @@ fun UnifiedMiniPlayerHost(
             (maxWidth - 64.dp).coerceIn(220.dp, 356.dp).toPx()
         }
         val defaultHeroTopPx = with(density) { 112.dp.toPx() }
-        val cachedHeroAspectRatio = remember(context, effectiveCoverRequest, heroArtworkBounds == null) {
-            if (heroArtworkBounds == null) {
-                resolveCachedMorphAspectRatio(context, effectiveCoverRequest) ?: 1f
+        val cachedHeroAspectRatio = flyingPreview?.let { image ->
+            if (image.width > 0 && image.height > 0) {
+                (image.width.toFloat() / image.height).coerceIn(0.25f, 4f)
             } else {
-                1f
+                null
             }
-        }
+        } ?: 1f
         val resolvedHeroRect = heroArtworkBounds?.let { b ->
             Rect(
                 left = b.left - overlayOriginInRoot.x,
@@ -924,8 +887,8 @@ fun UnifiedMiniPlayerHost(
             // API 29-32 BlurMaskFilter). Bound directly to `frame.artworkRect` so shadow radius,
             // offset, and alpha bloom smoothly out from 0 on expand and gather back into the cover
             // on collapse, handing off 1:1 with AmNowPlayingArtwork at p = 0.990f.
-            val flyingShadowPainter = remember { AmGaussianShadowPainter() }
-            if (activeTarget != null) {
+            if (mountFlyingArtwork && activeTarget != null) {
+                val flyingShadowPainter = remember { AmGaussianShadowPainter() }
                 Spacer(
                     modifier = Modifier
                         .fillMaxSize()
@@ -938,32 +901,41 @@ fun UnifiedMiniPlayerHost(
                             val shadowT = AmJellyPhysics.smoothstep(((p - 0.08f) / 0.88f).coerceIn(0f, 1f))
                             if (shadowT <= 0.002f) return@drawBehind
                             val breathFraction = if (isPlaying) 1f else 0f
-                            val targetAlpha = if (breathFraction >= 0.5f) 0.22f else 0.14f
-                            val targetOffsetYDp = if (breathFraction >= 0.5f) 10f else 5f
-                            val targetBlurDp = if (breathFraction >= 0.5f) 22f else 12f
+                            val targetShadow = computeArtworkDropShadowParams(
+                                breathFraction = breathFraction,
+                                expandProgress = 1f,
+                            )
                             // Suppress drop shadow when flying into compact lyrics/queue thumbnail
                             val compactScaleGate = if (useCompactArtworkAnchor) 0.25f else 1f
-                            val effAlpha = (targetAlpha * shadowT * compactScaleGate).coerceIn(0f, 1f)
+                            val effAlpha = (targetShadow.alpha * shadowT * compactScaleGate).coerceIn(0f, 1f)
                             if (effAlpha <= 0.002f) return@drawBehind
                             flyingShadowPainter.draw(
                                 drawScope = this,
                                 rect = frame.artworkRect,
                                 cornerRadiusPx = frame.artworkCornerDp.dp.toPx(),
-                                blurRadiusPx = (targetBlurDp * shadowT * compactScaleGate).dp.toPx(),
-                                offsetYPx = (targetOffsetYDp * shadowT * compactScaleGate).dp.toPx(),
+                                blurRadiusPx = (targetShadow.spreadDp * shadowT * compactScaleGate).dp.toPx(),
+                                offsetYPx = (targetShadow.offsetYDp * shadowT * compactScaleGate).dp.toPx(),
                                 alpha = effAlpha,
                             )
                         },
                 )
             }
 
-            // Sub-layer 4: Unified Morphing Album Cover — hot THUMBNAIL_240 base + DETAIL_640 top.
+            // Sub-layer 4: Unified Morphing Album Cover.
             // Outer identity-scale container applies the hardware analytical Outline.Rounded clip
             // matching `frame.artworkRect`, while the inner natural-aspect artwork surface uses
             // strictly uniform GPU scaling (`scaleX == scaleY`) so non-square covers never stretch
             // horizontally or vertically and hand off pixel-identically to both `MiniPlayerBar`
             // (`p = 0`) and `AmNowPlayingArtwork` (`p = 1`).
-            if (activeTarget != null) {
+            if (mountFlyingArtwork && activeTarget != null) {
+                val thumbFallbackRequest = if (flyingPreview == null) {
+                    remember(context, effectiveCoverRequest) {
+                        MiniPlayerMorphEngine.resolveMiniPlayerCoverRequest(effectiveCoverRequest)
+                            ?.toCoilImageRequest(context = context, crossfadeMillis = 0)
+                    }
+                } else {
+                    null
+                }
                 val baseWidthDp = with(density) {
                     activeTarget.rect.width.coerceAtLeast(1f).toDp()
                 }
@@ -1013,32 +985,32 @@ fun UnifiedMiniPlayerHost(
                             .background(colors.artworkPlaceholder),
                         contentAlignment = Alignment.Center,
                     ) {
-                        Image(
-                            painter = rememberVectorPainter(AmIcons.MusicNote),
-                            contentDescription = null,
-                            colorFilter = ColorFilter.tint(colors.labelTertiary),
-                            modifier = Modifier.size(minOf(baseWidthDp, baseHeightDp) * 0.44f),
-                        )
-                        if (thumbFallbackRequest != null) {
-                            AsyncImage(
-                                model = thumbFallbackRequest,
-                                contentDescription = null,
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier.fillMaxSize(),
-                            )
-                        }
-                        if (sharedDetailRequest != null) {
-                            AsyncImage(
-                                model = sharedDetailRequest,
+                        if (flyingPreview != null) {
+                            Image(
+                                painter = remember(context, flyingPreview) { flyingPreview.asPainter(context) },
                                 contentDescription = resolvedMiniData.title,
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier.fillMaxSize(),
                             )
+                        } else {
+                            Image(
+                                painter = rememberVectorPainter(AmIcons.MusicNote),
+                                contentDescription = null,
+                                colorFilter = ColorFilter.tint(colors.labelTertiary),
+                                modifier = Modifier.size(minOf(baseWidthDp, baseHeightDp) * 0.44f),
+                            )
+                            if (thumbFallbackRequest != null) {
+                                AsyncImage(
+                                    model = thumbFallbackRequest,
+                                    contentDescription = resolvedMiniData.title,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+                            }
                         }
                     }
                     // Dedicated identity-scale RenderNode leaf for the 1dp hairline border inside
-                    // the hardware rounded clip: zero stroke/corner distortion and zero AsyncImage
-                    // DisplayList invalidation at 120Hz.
+                    // the hardware rounded clip: zero stroke/corner distortion during the morph.
                     Spacer(
                         modifier = Modifier
                             .fillMaxSize()

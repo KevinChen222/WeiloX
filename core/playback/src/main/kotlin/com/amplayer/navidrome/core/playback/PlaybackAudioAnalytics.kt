@@ -13,6 +13,7 @@ import androidx.media3.common.util.Clock
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.common.util.Util
 import androidx.media3.decoder.ffmpeg.FfmpegLibrary
+import com.amplayer.navidrome.core.model.DsdDeliveryMode
 import com.amplayer.navidrome.core.playback.dsp.CodecFloatRepackedTo24
 import androidx.media3.exoplayer.DecoderReuseEvaluation
 import androidx.media3.exoplayer.analytics.AnalyticsListener
@@ -147,9 +148,7 @@ internal class PlaybackAudioAnalytics : DefaultAnalyticsCollector(Clock.DEFAULT)
             selectedDsdDelivery = selected.customData as? DsdDeliveryObservation,
         )
             ?: return null
-        val mode = telemetry.decoderMode ?: PlaybackAudioDecoderMode.PCM.takeIf {
-            telemetry.output?.pcmEncoding != null && telemetry.input?.mimeType == MimeTypes.AUDIO_RAW
-        }
+        val (mode, decoderName) = resolveObservedDecoder(telemetry)
         val local = item.localConfiguration
         val tag = local?.tag as? PlaybackAudioSourceObservation
         val isLocal = local?.uri?.scheme == "file" || local?.uri?.scheme == "content"
@@ -161,6 +160,7 @@ internal class PlaybackAudioAnalytics : DefaultAnalyticsCollector(Clock.DEFAULT)
         }
         val routeSnapshot = PlaybackOutputRoutes.currentTelemetrySnapshot()
         return telemetry.copy(
+            decoderName = decoderName,
             decoderMode = mode,
             isSourceOriginal = if (isLocal) true else tag?.isSourceOriginal,
             sourceKind = sourceKind,
@@ -213,6 +213,20 @@ internal fun Format.toDecodedPcm(): PlaybackAudioOutput? {
         channelCount = channelCount.takeIf { it > 0 },
         pcmEncoding = pcmEncoding(if (customData === CodecFloatRepackedTo24) C.ENCODING_PCM_FLOAT else pcmEncoding),
     ).takeIf { it.sampleRateHz != null || it.channelCount != null || it.pcmEncoding != null }
+}
+
+internal fun resolveObservedDecoder(
+    telemetry: PlaybackAudioTelemetry,
+): Pair<PlaybackAudioDecoderMode?, String?> {
+    val isDsdPlayback = telemetry.dsdDeliveryMode != DsdDeliveryMode.NONE
+    val mode = telemetry.decoderMode ?: when {
+        isDsdPlayback -> PlaybackAudioDecoderMode.DSD_EXTRACTOR
+        telemetry.output?.pcmEncoding != null && telemetry.input?.mimeType == MimeTypes.AUDIO_RAW ->
+            PlaybackAudioDecoderMode.PCM
+        else -> null
+    }
+    val decoderName = telemetry.decoderName ?: "DsdExtractor".takeIf { isDsdPlayback }
+    return mode to decoderName
 }
 
 internal fun MediaCodecInfo.playbackDecoderMode(): PlaybackAudioDecoderMode =

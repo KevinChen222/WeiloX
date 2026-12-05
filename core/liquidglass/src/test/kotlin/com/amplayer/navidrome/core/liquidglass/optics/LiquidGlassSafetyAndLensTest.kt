@@ -518,4 +518,20 @@ class LiquidGlassSafetyAndLensTest {
         assertEquals(0.76f, dock.rimWhiteTopDarkActive, 1e-4f)
         assertEquals(0.72f, dock.rimWhiteTopLightActive, 1e-4f)
     }
+
+    @Test
+    fun `shouldSkipBackdropRecord preserves pristine GraphicsLayer only when frozen and already recorded`() {
+        assertTrue(
+            shouldSkipBackdropRecord(isFrozen = true, hasRecorded = true, isReleased = false),
+        )
+        assertFalse(
+            shouldSkipBackdropRecord(isFrozen = false, hasRecorded = true, isReleased = false),
+        )
+        assertFalse(
+            shouldSkipBackdropRecord(isFrozen = true, hasRecorded = false, isReleased = false),
+        )
+        assertFalse(
+            shouldSkipBackdropRecord(isFrozen = true, hasRecorded = true, isReleased = true),
+        )
+    }
 }

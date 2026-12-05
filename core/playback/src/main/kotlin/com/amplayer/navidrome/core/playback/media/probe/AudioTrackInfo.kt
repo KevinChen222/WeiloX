@@ -32,7 +32,7 @@ enum class AudioCodec(val mimeType: String?) {
                 "audio/dts", "audio/vnd.dts.hd", "audio/vnd.dts.uhd" -> DTS
                 "audio/x-ape" -> APE
                 "audio/amr" -> AMR_NB
-                "audio/x-dsd", "audio/dsf", "audio/x-dsf" -> DSD
+                "audio/x-dsd", "audio/dsf", "audio/x-dsf", "audio/dff", "audio/x-dff" -> DSD
                 else -> entries.firstOrNull { it.mimeType?.lowercase(Locale.ROOT) == mime } ?: UNKNOWN
             }
             if (direct != UNKNOWN) return direct

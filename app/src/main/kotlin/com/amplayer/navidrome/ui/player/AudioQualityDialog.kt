@@ -23,6 +23,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
@@ -78,6 +79,7 @@ internal fun NowPlayingMediaInfoDialog(
         anchorBoundsInRoot = anchorBoundsInRoot,
         backdrop = backdrop,
         interceptBack = interceptBack,
+        dismissOnCardTap = true,
         onMountedChanged = onMountedChanged,
     ) {
         val device = rememberSignalPathDevice(devices)
@@ -153,21 +155,27 @@ internal fun NowPlayingMediaInfoDialog(
                 .padding(top = 14.dp),
             verticalArrangement = Arrangement.spacedBy(18.dp),
         ) {
-            MediaInfoSection(R.string.signal_stage_source, mediaInfo.sourceEvidence, mediaInfo.sourceRows)
-            MediaInfoSection(R.string.signal_stage_decoder, listOf(R.string.signal_runtime), mediaInfo.decoderRows)
+            MediaInfoSection(R.string.signal_stage_source, mediaInfo.sourceEvidence, mediaInfo.sourceRows, badgeShape)
+            MediaInfoSection(R.string.signal_stage_decoder, listOf(R.string.signal_runtime), mediaInfo.decoderRows, badgeShape)
             MediaInfoSection(
                 R.string.signal_stage_dsp,
                 listOf(R.string.signal_settings, R.string.signal_runtime),
                 signalPathProcessingRows(playbackState, appliedGain, changes),
+                badgeShape,
             )
-            MediaInfoSection(R.string.signal_stage_track, listOf(R.string.signal_runtime), signalPathOutputRows(output, changes, device, telemetry))
-            MediaInfoSection(R.string.signal_stage_route, listOf(R.string.signal_runtime), signalPathRouteRows(device, telemetry))
+            MediaInfoSection(R.string.signal_stage_track, listOf(R.string.signal_runtime), signalPathOutputRows(output, changes, device, telemetry), badgeShape)
+            MediaInfoSection(R.string.signal_stage_route, listOf(R.string.signal_runtime), signalPathRouteRows(device, telemetry), badgeShape)
         }
     }
 }
 
 @Composable
-private fun MediaInfoSection(title: Int, evidence: List<Int>, rows: List<SignalPathRow>) {
+private fun MediaInfoSection(
+    title: Int,
+    evidence: List<Int>,
+    rows: List<SignalPathRow>,
+    badgeShape: Shape,
+) {
     val secondaryColor = Color.White.copy(alpha = 0.62f)
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -200,7 +208,7 @@ private fun MediaInfoSection(title: Int, evidence: List<Int>, rows: List<SignalP
                 )
                 Box(modifier = Modifier.weight(0.6f), contentAlignment = Alignment.CenterEnd) {
                     val valueModifier = if (label == R.string.signal_source_quality) {
-                        Modifier.background(Color.White.copy(alpha = 0.14f), ContinuousRoundedRectangle(5.dp))
+                        Modifier.background(Color.White.copy(alpha = 0.14f), badgeShape)
                             .padding(horizontal = 6.dp, vertical = 2.dp)
                     } else {
                         Modifier

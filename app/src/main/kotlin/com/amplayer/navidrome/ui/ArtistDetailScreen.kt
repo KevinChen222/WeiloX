@@ -33,6 +33,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -109,9 +110,13 @@ import com.amplayer.navidrome.ui.common.LocalCustomArtworkState
 import com.amplayer.navidrome.ui.common.rememberCustomImagePicker
 import com.amplayer.navidrome.ui.navigation.AlbumTileBoundsRef
 import com.amplayer.navidrome.ui.navigation.AlbumZoomAnchor
+import com.amplayer.navidrome.ui.navigation.AlbumZoomTopChromeKey
 import com.amplayer.navidrome.ui.navigation.BindDockScrollMinimization
+import com.amplayer.navidrome.ui.navigation.LocalAlbumZoomController
+import com.amplayer.navidrome.ui.navigation.LocalAlbumZoomTopChromeKey
 import com.amplayer.navidrome.ui.navigation.LocalIsNavTransitioning
 import com.amplayer.navidrome.ui.navigation.albumZoomSourceArtwork
+import com.amplayer.navidrome.ui.navigation.albumZoomSourceTopChrome
 import com.amplayer.navidrome.ui.playlists.LocalPlaylistActions
 import com.kyant.capsule.ContinuousRoundedRectangle
 import java.io.File
@@ -162,6 +167,7 @@ fun ArtistDetailScreen(
     val density = LocalDensity.current
     val glassTier = LocalLiquidGlassTier.current
     val isNavTransitioning = LocalIsNavTransitioning.current
+    val albumZoomController = LocalAlbumZoomController.current
     val bottomClearance = LocalAmBottomChromePadding.current
     val contextMenu = LocalAmContextMenuState.current
     val appMenuBackdrop = LocalLiquidBackdrop.current
@@ -320,11 +326,12 @@ fun ArtistDetailScreen(
             animationSpec = tween(durationMillis = DetailCornerChromeMetrics.MODE_TRANSITION_DURATION_MS),
             label = "artist_topbar_icon_color",
         )
-        val topFeatherAlpha by animateFloatAsState(
+        val topFeatherAlphaState = animateFloatAsState(
             targetValue = if (isOverHero) 0f else 1f,
             animationSpec = tween(durationMillis = DetailCornerChromeMetrics.MODE_TRANSITION_DURATION_MS),
             label = "artist_topbar_feather_alpha",
         )
+        val artistTopChromeKey = remember { AlbumZoomTopChromeKey() }
         val isLightTopBarGlass = !isOverHero && !colors.isDark
         val cornerGlassSpec = remember(isLightTopBarGlass, isOverHero) {
             resolveDetailCornerGlassSpec(
@@ -336,11 +343,22 @@ fun ArtistDetailScreen(
         val backdropRecordingEnabled = !isNavTransitioning
 
         // Layer A+B: Live LiquidBackdrop source wrapping the clean canvas + full-bleed hero + albums grid
+        CompositionLocalProvider(LocalAlbumZoomTopChromeKey provides artistTopChromeKey) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .background(colors.bgCanvas)
-                .liquidGlassSource(activeGlassBackdrop, enabled = backdropRecordingEnabled),
+                .liquidGlassSource(
+                    backdrop = activeGlassBackdrop,
+                    enabled = backdropRecordingEnabled,
+                    onDrawOverlay = { backdropOriginInRoot ->
+                        albumZoomController?.drawPatchedSourceArtworkInBackdrop(
+                            key = artistTopChromeKey,
+                            backdropOriginInRoot = backdropOriginInRoot,
+                            drawScope = this,
+                        )
+                    },
+                ),
         ) {
             LazyColumn(
                 state = listState,
@@ -792,23 +810,30 @@ fun ArtistDetailScreen(
                 }
             }
         }
+        }
 
-        // Edge-free progressive scrim when scrolled past hero
-        AmTopProgressiveScrim(
+        Box(
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .fillMaxWidth()
-                .height(statusBarTopDp + AmTopChromeMetrics.TopOffset + AmTopChromeMetrics.ControlRowHeight + 18.dp),
-            baseColor = colors.bgCanvas,
-            alphaProvider = { topFeatherAlpha },
-            backdrop = activeGlassBackdrop,
-            enableProgressiveBlur = backdropRecordingEnabled,
-        )
-
-        // Layer C: Floating adaptive Liquid Glass top controls (44dp `<` circle + 104×44dp `[ ☆ | ••• ]` pill)
-        DetailCornerTopBar(
-            modifier = Modifier.align(Alignment.TopCenter),
+                .albumZoomSourceTopChrome(artistTopChromeKey),
         ) {
+            // Edge-free progressive scrim when scrolled past hero
+            AmTopProgressiveScrim(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth()
+                    .height(statusBarTopDp + AmTopChromeMetrics.TopOffset + AmTopChromeMetrics.ControlRowHeight + 18.dp),
+                baseColor = colors.bgCanvas,
+                alphaProvider = { topFeatherAlphaState.value },
+                backdrop = activeGlassBackdrop,
+                enableProgressiveBlur = backdropRecordingEnabled,
+            )
+
+            // Layer C: Floating adaptive Liquid Glass top controls (44dp `<` circle + 104×44dp `[ ☆ | ••• ]` pill)
+            DetailCornerTopBar(
+                modifier = Modifier.align(Alignment.TopCenter),
+            ) {
             DetailCornerBackButton(
                 onClick = onBack,
                 spec = cornerGlassSpec,
@@ -893,6 +918,7 @@ fun ArtistDetailScreen(
                         .size(22.dp),
                 )
             }
+        }
         }
     }
 }

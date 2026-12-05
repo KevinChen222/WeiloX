@@ -4,12 +4,15 @@ import java.nio.ByteBuffer
 import java.nio.channels.SeekableByteChannel
 
 /**
- * Pure-JVM, memory-safe, seek-based RIFF/RF64 WAVE embedded cover art (`id3 ` / `ID3 ` -> `APIC` /
- * `PIC`) extractor.
+ * Pure-JVM, memory-safe, seek-based embedded cover art (`ID3v2` `APIC` / `PIC`) extractor for
+ * containers whose artwork Android's `MediaMetadataRetriever` cannot decode:
+ * - RIFF / RF64 WAVE (`id3 ` / `ID3 ` chunks)
+ * - Sony DSF (`DSD ` -> trailing `ID3v2` via `metadata_ptr`)
+ * - Philips DSDIFF (`FRM8`/`DSD ` -> `ID3 ` chunk)
  *
- * Seeks directly past large `data` chunks via [SeekableByteChannel] without loading audio payloads
+ * Seeks directly past large audio payloads via [SeekableByteChannel] without reading sample data
  * into memory, prefers Front Cover (`picType == 3`), rejects external URL references (`-->`), and
- * returns `null` cleanly on malformed, non-WAV, oversized, or non-seekable inputs.
+ * returns `null` cleanly on malformed, unsupported, oversized, or non-seekable inputs.
  */
 object WavEmbeddedArtworkReader {
 
@@ -21,12 +24,25 @@ object WavEmbeddedArtworkReader {
         ByteArraySeekableChannel(bytes).use { channel -> extract(channel) }
 
     fun extract(channel: SeekableByteChannel): ByteArray? = runCatching {
+        val startPos = channel.position()
         val source = ChannelReader(channel)
-        val riffHeader = ByteArray(12)
-        if (!source.readExact(riffHeader)) return@runCatching null
-        val containerId = ascii(riffHeader, 0, 4)
+        val header12 = ByteArray(12)
+        if (!source.readExact(header12)) return@runCatching null
+        val containerId = ascii(header12, 0, 4)
+
+        if (containerId == "DSD ") {
+            return@runCatching extractDsdArtwork(channel, startPos)
+        }
+        if (containerId == "FRM8") {
+            val formType = ByteArray(4)
+            if (source.readExact(formType) && ascii(formType, 0, 4) == "DSD ") {
+                return@runCatching extractDsdArtwork(channel, startPos)
+            }
+            return@runCatching null
+        }
+
         if (containerId != "RIFF" && containerId != "RF64") return@runCatching null
-        if (ascii(riffHeader, 8, 4) != "WAVE") return@runCatching null
+        if (ascii(header12, 8, 4) != "WAVE") return@runCatching null
 
         var rf64DataSize: Long? = null
         var fallbackArt: ByteArray? = null
@@ -76,6 +92,21 @@ object WavEmbeddedArtworkReader {
         }
         fallbackArt
     }.getOrNull()
+
+    private fun extractDsdArtwork(
+        channel: SeekableByteChannel,
+        startPos: Long,
+    ): ByteArray? {
+        val length = channel.size() - startPos
+        if (length < 16L) return null
+        val dsdHeader = DsdAudioHeaderReader.read(channel, startPos, length) ?: return null
+        val id3Offset = dsdHeader.id3Offset ?: return null
+        val id3Size = dsdHeader.id3Size ?: return null
+        if (id3Offset < 0L || id3Size < 10L || id3Offset > length - 10L) return null
+        channel.position(startPos + id3Offset)
+        val boundedId3Size = minOf(id3Size, length - id3Offset)
+        return parseId3ChunkArtwork(ChannelReader(channel), boundedId3Size)?.bytes
+    }
 
     private data class PictureCandidate(
         val bytes: ByteArray,

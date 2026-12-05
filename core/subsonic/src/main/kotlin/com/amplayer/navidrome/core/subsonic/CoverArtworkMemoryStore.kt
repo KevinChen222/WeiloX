@@ -25,7 +25,8 @@ internal class CoverArtworkMemoryStore {
         val entryKey = EntryKey(key, null)
         val previous = entries[entryKey]
         if (previous?.artwork === artwork && previous.album != null) return
-        put(entryKey, Entry(album, key.sizePx, artwork))
+        val sizePx = key.sizePx ?: 0
+        put(entryKey, Entry(album.takeIf { sizePx > 0 }, sizePx, artwork))
     }
 
     @Synchronized
@@ -35,7 +36,11 @@ internal class CoverArtworkMemoryStore {
     }
 
     private fun put(key: EntryKey, entry: Entry) {
-        if (entry.artwork.bytes.size !in 1..MAX_BYTES) return
+        if (entry.artwork.bytes.size !in 1..MAX_BYTES) {
+            // An original refreshed from the network can outgrow the hot cache.
+            bytes -= entries.remove(key)?.artwork?.bytes?.size ?: 0
+            return
+        }
         val hotEntry = entry.copy(artwork = EncodedCoverArtwork(
             entry.artwork.bytes, entry.artwork.mimeType, fromDisk = false, fromMemory = true,
         ))

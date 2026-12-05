@@ -55,6 +55,9 @@
 
     <string name="artwork_viewer_loading">Decoding native high-res artwork…</string>
     <string name="artwork_viewer_failed">Unable to decode full-resolution artwork</string>
-    <string name="artwork_viewer_hint">Pinch to zoom · Double-tap to reset</string>
+    <string name="artwork_viewer_hint">Pinch to zoom · Double-tap to reset · Long-press to save</string>
     <string name="artwork_viewer_close">Close artwork viewer</string>
+    <string name="artwork_viewer_saving">Saving original cover…</string>
+    <string name="artwork_viewer_saved">Saved original cover to Photos</string>
+    <string name="artwork_viewer_save_failed">Failed to save cover</string>
 </resources>

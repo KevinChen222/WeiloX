@@ -51,6 +51,7 @@ enum class PlaybackAudioDecoderMode {
     MEDIA_CODEC_HARDWARE,
     MEDIA_CODEC_SOFTWARE,
     FFMPEG,
+    DSD_EXTRACTOR,
     PCM,
     PASSTHROUGH,
     OFFLOAD,

@@ -55,6 +55,9 @@
 
     <string name="artwork_viewer_loading">正在解码原生高清封面…</string>
     <string name="artwork_viewer_failed">无法读取高清原图</string>
-    <string name="artwork_viewer_hint">双指缩放 · 双击复位</string>
+    <string name="artwork_viewer_hint">双指缩放 · 双击复位 · 长按保存原图</string>
     <string name="artwork_viewer_close">关闭高清封面查看器</string>
+    <string name="artwork_viewer_saving">正在保存原图…</string>
+    <string name="artwork_viewer_saved">已保存原图至相册</string>
+    <string name="artwork_viewer_save_failed">保存封面失败</string>
 </resources>

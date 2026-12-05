@@ -196,9 +196,9 @@ internal class CoverArtworkDiskStore(
         replaceSameSizeAlbum: Boolean = false,
     ) {
         val limit = maxBytes()
-        if (bytes.size !in 1..CoverArtworkCache.MAX_RESPONSE_BYTES || bytes.size.toLong() > limit) return
-        if (!directory.isDirectory && !directory.mkdirs()) return
         val file = fileFor(key)
+        if (bytes.size !in 1..maxArtworkBytes(file) || bytes.size.toLong() > limit) return
+        if (!directory.isDirectory && !directory.mkdirs()) return
         if (writeAtomically(file, bytes)) {
             val meta = ArtworkValidationMeta(
                 validatedAtEpochMs = validatedAtEpochMs,
@@ -210,7 +210,8 @@ internal class CoverArtworkDiskStore(
             } catch (_: IOException) {
                 // Keep artwork payload even if companion metadata write fails.
             }
-            if (album != null) rememberFile(file, key.sizePx, album, replaceSameSize = replaceSameSizeAlbum)
+            val sizePx = key.sizePx
+            if (sizePx != null && album != null) rememberFile(file, sizePx, album, replaceSameSize = replaceSameSizeAlbum)
             trim(limit)
         }
     }
@@ -260,9 +261,10 @@ internal class CoverArtworkDiskStore(
 
     @Synchronized
     fun remember(key: CoverArtworkKey, album: CoverArtworkAlbumKey) {
+        val sizePx = key.sizePx ?: return
         val file = fileFor(key)
         if (!file.isFile) return
-        if (rememberFile(file, key.sizePx, album)) trim(maxBytes())
+        if (rememberFile(file, sizePx, album)) trim(maxBytes())
     }
 
     private fun rememberFile(
@@ -409,7 +411,7 @@ internal class CoverArtworkDiskStore(
             if (delete(file)) {
                 used -= length
                 if (isIndex) albumCount--
-                if (artworkFilename.matches(file.name)) {
+                if (artworkFilename.matches(file.name.removePrefix(ORIGINAL_PREFIX))) {
                     val meta = metaFileFor(file)
                     if (meta.isFile) {
                         val metaLength = meta.length()
@@ -437,8 +439,10 @@ internal class CoverArtworkDiskStore(
 
     private fun fileFor(key: CoverArtworkKey): File {
         val server = key.serverId.value
-        val identity = "${server.length}:$server:${key.coverArtId}:${key.sizePx}"
-        return directory.resolve(coverArtworkHash(identity))
+        // Album indexes accept bare hashes only. Keep the legacy thumbnail hashes unchanged.
+        val identity = "${server.length}:$server:${key.coverArtId}:${key.sizePx ?: "original"}"
+        val prefix = if (key.isOriginal) ORIGINAL_PREFIX else ""
+        return directory.resolve(prefix + coverArtworkHash(identity))
     }
 
     private fun metaFileFor(artworkFile: File): File =
@@ -449,7 +453,13 @@ internal class CoverArtworkDiskStore(
     private fun aliasFileFor(tags: CoverArtworkAlbumKey): File = directory.resolve("${tags.hash}.alias$ALBUM_SUFFIX")
 
     private fun hasArtwork(file: File): Boolean =
-        file.isFile && file.length() in 1L..CoverArtworkCache.MAX_RESPONSE_BYTES.toLong()
+        file.isFile && file.length() in 1L..maxArtworkBytes(file).toLong()
+
+    private fun maxArtworkBytes(file: File): Int = if (file.name.startsWith(ORIGINAL_PREFIX)) {
+        CoverArtworkCache.MAX_ORIGINAL_RESPONSE_BYTES
+    } else {
+        CoverArtworkCache.MAX_RESPONSE_BYTES
+    }
 
     private fun sanitizeMetaHeader(raw: String?): String? {
         if (raw == null) return null
@@ -482,6 +492,7 @@ internal class CoverArtworkDiskStore(
         private const val MAX_ALBUM_ENTRY_BYTES = 75L
         private const val MAX_META_ENTRY_BYTES = 2048L
         private const val MAX_META_HEADER_CHARS = 512
+        private const val ORIGINAL_PREFIX = "original-"
         private const val ALBUM_SUFFIX = ".album"
         internal const val META_SUFFIX = ".meta"
         private const val AMBIGUOUS_ALIAS = "!"

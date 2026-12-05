@@ -66,14 +66,23 @@ class AmNowPlayingArtworkTest {
         assertEquals(0f, hidden.alpha, 1e-5f)
 
         val paused = computeArtworkDropShadowParams(breathFraction = 0f, expandProgress = 1f)
-        assertEquals(0.14f, paused.alpha, 1e-5f)
-        assertEquals(5f, paused.offsetYDp, 1e-4f)
-        assertEquals(12f, paused.spreadDp, 1e-4f)
+        assertEquals(0.26f, paused.alpha, 1e-5f)
+        assertEquals(6f, paused.offsetYDp, 1e-4f)
+        assertEquals(14f, paused.spreadDp, 1e-4f)
 
         val playing = computeArtworkDropShadowParams(breathFraction = 1f, expandProgress = 1f)
-        assertEquals(0.22f, playing.alpha, 1e-5f)
+        assertEquals(0.42f, playing.alpha, 1e-5f)
         assertEquals(10f, playing.offsetYDp, 1e-4f)
         assertEquals(22f, playing.spreadDp, 1e-4f)
+
+        // Settled before the p = 0.990f MiniPlayer handoff so flying -> hero swap has zero shadow pop
+        val atHandoff = computeArtworkDropShadowParams(breathFraction = 1f, expandProgress = 0.990f)
+        assertEquals(playing, atHandoff)
+
+        val halfRestore = computeArtworkDropShadowParams(breathFraction = 1f, expandProgress = 1f, shadowStrength = 0.5f)
+        assertEquals(0.21f, halfRestore.alpha, 1e-5f)
+        assertEquals(5f, halfRestore.offsetYDp, 1e-4f)
+        assertEquals(11f, halfRestore.spreadDp, 1e-4f)
 
         val gathered = computeArtworkDropShadowParams(breathFraction = 1f, expandProgress = 1f, shadowStrength = 0f)
         assertEquals(0f, gathered.alpha, 1e-5f)

@@ -24,6 +24,7 @@ internal fun rememberPlayerMediaInfo(
     song: Song?,
     playbackState: PlaybackUiState,
     shouldProbeSource: Boolean = false,
+    includeDetails: Boolean = shouldProbeSource,
 ): PlayerMediaInfo {
     val probe: PlayerSourceProbeViewModel = viewModel()
     val cachedTracks = remember(song?.serverId, song?.id, song?.path, song?.sizeBytes, playbackState.offlineMode) {
@@ -53,7 +54,7 @@ internal fun rememberPlayerMediaInfo(
     val activeTranscodeProfile = playbackState.activeTranscodeProfile.takeIf {
         current && !song.serverId.isLocalFolderId
     }
-    return remember(song, tracks, telemetry, sourceInput, activeTranscodeProfile, shouldProbeSource) {
+    return remember(song, tracks, telemetry, sourceInput, activeTranscodeProfile, includeDetails) {
         val track = if (sourceInput == null && tracks.size == 1) tracks.single() else {
             AudioTrackProbe.matchCurrentTrack(tracks, sourceInput?.formatId, sourceInput?.mimeType,
                 sourceInput?.sampleRateHz, sourceInput?.channelCount)
@@ -64,7 +65,7 @@ internal fun rememberPlayerMediaInfo(
             sourceInput = sourceInput,
             telemetry = telemetry,
             activeTranscodeProfile = activeTranscodeProfile,
-            includeDetails = shouldProbeSource,
+            includeDetails = includeDetails,
         )
     }
 }

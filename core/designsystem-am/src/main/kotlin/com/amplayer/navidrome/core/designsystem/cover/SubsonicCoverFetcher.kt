@@ -17,7 +17,6 @@ import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.subsonic.CoverArtUrlProvider
 import com.amplayer.navidrome.core.subsonic.CoverArtworkAlbum
 import com.amplayer.navidrome.core.subsonic.CoverArtworkCache
-import com.amplayer.navidrome.core.subsonic.CoverArtworkKey
 import com.amplayer.navidrome.core.subsonic.SharedOkHttpClient
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -70,7 +69,7 @@ class SubsonicCoverFetcher(
                 null
             }
             val artwork = CoverArtworkCache.forContext(options.context).load(
-                key = CoverArtworkKey(data.serverId, data.coverArtId, data.tier.sizePx),
+                key = data.artworkKey,
                 client = okHttpClient,
                 urlProvider = coverArtUrlProvider,
                 album = album,
@@ -146,17 +145,19 @@ class SubsonicCoverFetcher(
         cacheKey: String,
         diskCache: DiskCache?,
     ): FetchResult? = withContext(Dispatchers.IO) {
+        val original = data.tier == CoverArtTier.ORIGINAL
+        val byteLimit = if (original) MAX_LOCAL_ORIGINAL_BYTES else MAX_LOCAL_ARTWORK_BYTES
         val encodedBytes = try {
-            val rawBytes = extractLocalRawBytes(data.coverArtId)
-                ?.takeIf { it.size in 1..MAX_LOCAL_ARTWORK_BYTES }
-                ?: return@withContext null
-            downscaleToJpeg(rawBytes, data.tier.sizePx) ?: return@withContext null
+            val rawBytes = extractLocalRawBytes(data.coverArtId, byteLimit) ?: return@withContext null
+            if (original) rawBytes else downscaleToJpeg(rawBytes, data.tier.sizePx) ?: return@withContext null
         } catch (e: CancellationException) {
             throw e
         } catch (_: Throwable) {
             return@withContext null
         }
 
+        // Originals retain their source format (including PNG alpha and EXIF orientation).
+        val mimeType = if (original) null else MIME_JPEG
         if (options.diskCachePolicy.writeEnabled && diskCache != null) {
             val canWrite = AmImageLoaderFactory.enforceDynamicLocalPreviewQuota(
                 context = options.context,
@@ -178,7 +179,7 @@ class SubsonicCoverFetcher(
                         diskCacheKey = cacheKey,
                         closeable = snapshot,
                     ),
-                    mimeType = MIME_JPEG,
+                    mimeType = mimeType,
                     dataSource = DataSource.DISK,
                 )
             }
@@ -190,12 +191,12 @@ class SubsonicCoverFetcher(
                 source = buffer,
                 fileSystem = FileSystem.SYSTEM,
             ),
-            mimeType = MIME_JPEG,
+            mimeType = mimeType,
             dataSource = DataSource.DISK,
         )
     }
 
-    private fun extractLocalRawBytes(coverArtId: String): ByteArray? = runCatching {
+    private fun extractLocalRawBytes(coverArtId: String, byteLimit: Int): ByteArray? = runCatching {
         when {
             coverArtId.startsWith(LOCAL_IMAGE_ART_PREFIX) -> {
                 val uriStr = coverArtId.removePrefix(LOCAL_IMAGE_ART_PREFIX).trim()
@@ -204,16 +205,16 @@ class SubsonicCoverFetcher(
                     uriStr.startsWith("file:", ignoreCase = true) -> {
                         val file = runCatching { File(URI(uriStr)) }.getOrNull()
                             ?: File(uriStr.removePrefix("file://").removePrefix("file:"))
-                        readBoundedFileBytes(file, MAX_LOCAL_ARTWORK_BYTES)
+                        readBoundedFileBytes(file, byteLimit)
                     }
 
                     uriStr.startsWith("/") -> {
-                        readBoundedFileBytes(File(uriStr), MAX_LOCAL_ARTWORK_BYTES)
+                        readBoundedFileBytes(File(uriStr), byteLimit)
                     }
 
                     else -> {
                         options.context.contentResolver.openInputStream(Uri.parse(uriStr))?.use { stream ->
-                            readBoundedBytes(stream, MAX_LOCAL_ARTWORK_BYTES)
+                            readBoundedBytes(stream, byteLimit)
                         }
                     }
                 }
@@ -232,7 +233,7 @@ class SubsonicCoverFetcher(
                         } else {
                             retriever.setDataSource(options.context, Uri.parse(uriStr))
                         }
-                        retriever.embeddedPicture?.takeIf { it.size in 1..MAX_LOCAL_ARTWORK_BYTES }
+                        retriever.embeddedPicture?.takeIf { it.size in 1..byteLimit }
                     } finally {
                         runCatching { retriever.release() }
                     }
@@ -325,6 +326,7 @@ class SubsonicCoverFetcher(
         const val LOCAL_AUDIO_ART_PREFIX: String = "local-art:audio:"
         const val LOCAL_IMAGE_ART_PREFIX: String = "local-art:img:"
         const val MAX_LOCAL_ARTWORK_BYTES: Int = 16 * 1024 * 1024
+        private const val MAX_LOCAL_ORIGINAL_BYTES: Int = 40 * 1024 * 1024
         private const val LOCAL_ART_JPEG_QUALITY: Int = 88
         private const val MIME_JPEG: String = "image/jpeg"
 
@@ -334,7 +336,7 @@ class SubsonicCoverFetcher(
         ): ByteArray? {
             if (maxBytes <= 0) return null
             val buffer = ByteArray(8_192)
-            val out = ByteArrayOutputStream(minOf(maxBytes, 16_384))
+            val out = Buffer()
             var total = 0
             while (true) {
                 val remaining = maxBytes - total
@@ -346,7 +348,7 @@ class SubsonicCoverFetcher(
                 if (total > maxBytes) return null
                 out.write(buffer, 0, read)
             }
-            return out.toByteArray().takeIf { it.isNotEmpty() }
+            return out.readByteArray().takeIf { it.isNotEmpty() }
         }
 
         internal fun readBoundedFileBytes(

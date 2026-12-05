@@ -10,6 +10,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -42,7 +43,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -64,6 +67,7 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawOutline
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.PathBuilder
 import androidx.compose.ui.graphics.vector.path
@@ -87,9 +91,11 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import coil3.Image as CoilImage
 import coil3.SingletonImageLoader
-import coil3.compose.AsyncImage
+import coil3.compose.asPainter
 import coil3.memory.MemoryCache
+import coil3.request.SuccessResult
 import com.amplayer.navidrome.R
 import com.amplayer.navidrome.core.contextmenu.AmContextMenuAction
 import com.amplayer.navidrome.core.contextmenu.LocalAmContextMenuState
@@ -103,6 +109,7 @@ import com.amplayer.navidrome.core.designsystem.components.amTrackRowPressIndica
 import com.amplayer.navidrome.core.designsystem.components.rememberLargeTitleCollapseState
 import com.amplayer.navidrome.core.designsystem.cover.CoverArtTier
 import com.amplayer.navidrome.core.designsystem.cover.SubsonicCoverRequest
+import com.amplayer.navidrome.core.designsystem.cover.cachedHeroPreview
 import com.amplayer.navidrome.core.designsystem.cover.toCoilImageRequest
 import com.amplayer.navidrome.core.designsystem.motion.amElasticPullStretch
 import com.amplayer.navidrome.core.designsystem.theme.AlbumBackdropPalette
@@ -133,6 +140,7 @@ import com.amplayer.navidrome.ui.navigation.ALBUM_BACKDROP_CROSSFADE_GATE_TIMEOU
 import com.amplayer.navidrome.ui.navigation.ALBUM_PALETTE_GATE_TIMEOUT_MS
 import com.amplayer.navidrome.ui.navigation.AlbumZoomController
 import com.amplayer.navidrome.ui.navigation.BindDockScrollMinimization
+import com.amplayer.navidrome.ui.navigation.LocalAlbumZoomHeroPreview
 import com.amplayer.navidrome.ui.navigation.LocalIsNavTransitioning
 import com.amplayer.navidrome.ui.navigation.albumCoverSwipeDismiss
 import com.amplayer.navidrome.ui.navigation.computeAlbumHeroShadowStrength
@@ -146,6 +154,7 @@ import kotlinx.collections.immutable.ImmutableSet
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.persistentSetOf
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 /**
@@ -243,55 +252,34 @@ fun AlbumDetailScreen(
         prewarmFluidTexture = false,
     )
     val heroCoverRequest = remember(album) {
-        album?.let { SubsonicCoverRequest.from(it, CoverArtTier.DETAIL_640) }
+        album?.let { SubsonicCoverRequest.from(it, CoverArtTier.ORIGINAL) }
     }
-    // 0ms frame-0 hero placeholder: reuse whichever lower-tier cover (GRID_400 from cards or
-    // THUMBNAIL_240 from rows/MiniPlayer) is already warm in Coil's memory cache so navigating
-    // into Album Detail never flashes an empty square while DETAIL_640 decodes.
-    val heroImageRequest = remember(context, heroCoverRequest) {
-        heroCoverRequest?.let { req ->
-            val memCache = SingletonImageLoader.get(context).memoryCache
-            val gridKey = SubsonicCoverRequest(
-                serverId = req.serverId,
-                coverArtId = req.coverArtId,
-                tier = CoverArtTier.GRID_400,
-            ).stableCacheKey
-            val thumbKey = SubsonicCoverRequest(
-                serverId = req.serverId,
-                coverArtId = req.coverArtId,
-                tier = CoverArtTier.THUMBNAIL_240,
-            ).stableCacheKey
-            val placeholderKey = if (memCache?.get(MemoryCache.Key(gridKey)) != null) {
-                gridKey
-            } else {
-                thumbKey
+    val heroCoverKey = heroCoverRequest?.stableCacheKey
+    val cachedOriginal = remember(context, heroCoverKey) {
+        heroCoverKey?.let { SingletonImageLoader.get(context).memoryCache?.get(MemoryCache.Key(it))?.image }
+    }
+    // Resolve a real painter during composition so Frame 0 does not depend on Coil callbacks.
+    val cachedPreview = remember(context, heroCoverKey) {
+        if (cachedOriginal == null) heroCoverRequest?.cachedHeroPreview(context) else null
+    }
+    val zoomPreview = LocalAlbumZoomHeroPreview.current?.takeIf { it.coverKey == heroCoverKey }
+    var loadedArtwork by remember(context, heroCoverKey) { mutableStateOf(cachedOriginal) }
+    val deferOriginalLoad by rememberUpdatedState(isZoomTransitioning || isNavTransitioning)
+    val hasPreviewOrZoomRequest by rememberUpdatedState(cachedPreview != null || zoomPreview != null)
+    LaunchedEffect(context, heroCoverRequest) {
+        if (heroCoverRequest != null && loadedArtwork == null) {
+            snapshotFlow { deferOriginalLoad }.first { !it }
+            val imageLoader = SingletonImageLoader.get(context)
+            loadedArtwork = loadAlbumHeroArtwork(hasPreviewOrZoomRequest = { hasPreviewOrZoomRequest }) { tier ->
+                val request = heroCoverRequest.copy(tier = tier)
+                    .toCoilImageRequest(context = context, crossfadeMillis = 0)
+                (imageLoader.execute(request) as? SuccessResult)?.image
             }
-            req.toCoilImageRequest(context = context, crossfadeMillis = 0)
-                .newBuilder()
-                .placeholderMemoryCacheKey(placeholderKey)
-                .build()
         }
     }
-    val heroImageInitiallyCached = remember(context, heroCoverRequest) {
-        val req = heroCoverRequest ?: return@remember false
-        val memCache = SingletonImageLoader.get(context).memoryCache ?: return@remember false
-        val gridKey = SubsonicCoverRequest(
-            serverId = req.serverId,
-            coverArtId = req.coverArtId,
-            tier = CoverArtTier.GRID_400,
-        ).stableCacheKey
-        val thumbKey = SubsonicCoverRequest(
-            serverId = req.serverId,
-            coverArtId = req.coverArtId,
-            tier = CoverArtTier.THUMBNAIL_240,
-        ).stableCacheKey
-        memCache[MemoryCache.Key(req.stableCacheKey)] != null ||
-            memCache[MemoryCache.Key(gridKey)] != null ||
-            memCache[MemoryCache.Key(thumbKey)] != null
-    }
-    var isHeroArtworkLoaded by remember(heroImageRequest) {
-        mutableStateOf(heroImageInitiallyCached)
-    }
+    val loadedPainter = remember(context, loadedArtwork) { loadedArtwork?.asPainter(context) }
+    val cachedPreviewPainter = remember(context, cachedPreview) { cachedPreview?.asPainter(context) }
+    val heroPainter = loadedPainter ?: zoomPreview?.painter ?: cachedPreviewPainter
     val heroShadowPainter = remember { AmGaussianShadowPainter() }
     val extractedAlbumBackdrop = ambient.palette.albumBackdrop?.takeIf { it != AlbumBackdropPalette.Default }
     val hasCoverArt = !album?.coverArtId.isNullOrBlank()
@@ -515,7 +503,7 @@ fun AlbumDetailScreen(
                                 ),
                             horizontalAlignment = Alignment.CenterHorizontally,
                         ) {
-                            // Centered 67.7%-width G2 Squircle Cover with 0ms warmed memory-cache placeholder.
+                            // Centered G2 cover, seeded from the decoded transition or memory-cache painter.
                             // Supports 2D cover-area swipe/fling-to-dismiss when opened via Album Zoom.
                             val heroBorderColor = if (isLightBackdrop) {
                                 Color.Black.copy(alpha = 0.05f)
@@ -523,6 +511,8 @@ fun AlbumDetailScreen(
                                 Color.White.copy(alpha = 0.10f)
                             }
                             val heroShadowBaseAlpha = if (isLightBackdrop) 0.34f else 0.42f
+                            val latestIsZoomTransitioning by rememberUpdatedState(isZoomTransitioning)
+                            val latestHeroCoverArtId by rememberUpdatedState(album.coverArtId)
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -541,12 +531,14 @@ fun AlbumDetailScreen(
                                     modifier = Modifier
                                         .size(heroCoverSize)
                                         .testTag("album_detail_hero_artwork")
-                                        .clickable(
-                                            enabled = !isZoomTransitioning && !album.coverArtId.isNullOrBlank(),
-                                            interactionSource = remember { MutableInteractionSource() },
-                                            indication = null,
-                                        ) {
-                                            showArtworkViewer = true
+                                        .pointerInput(album.serverId, album.id, album.coverArtId) {
+                                            detectTapGestures(
+                                                onDoubleTap = {
+                                                    if (!latestIsZoomTransitioning && !latestHeroCoverArtId.isNullOrBlank()) {
+                                                        showArtworkViewer = true
+                                                    }
+                                                },
+                                            )
                                         }
                                         .onGloballyPositioned { heroCoords ->
                                             val root = albumRootCoords
@@ -590,7 +582,7 @@ fun AlbumDetailScreen(
                                         }
                                         .clip(AmShapes.ArtworkHero)
                                         .then(
-                                            if (!isHeroArtworkLoaded) {
+                                            if (heroPainter == null) {
                                                 Modifier.background(colors.artworkPlaceholder, AmShapes.ArtworkHero)
                                             } else {
                                                 Modifier
@@ -616,16 +608,13 @@ fun AlbumDetailScreen(
                                         },
                                     contentAlignment = Alignment.Center,
                                 ) {
-                                    if (!isHeroArtworkLoaded) {
+                                    if (heroPainter == null) {
                                         Text(text = "♫", fontSize = 52.sp, color = secondaryInk)
-                                    }
-                                    if (heroImageRequest != null) {
-                                        AsyncImage(
-                                            model = heroImageRequest,
+                                    } else {
+                                        Image(
+                                            painter = heroPainter,
                                             contentDescription = album.title,
                                             contentScale = ContentScale.Crop,
-                                            onSuccess = { isHeroArtworkLoaded = true },
-                                            onError = { isHeroArtworkLoaded = false },
                                             modifier = Modifier.fillMaxSize(),
                                         )
                                     }
@@ -1910,6 +1899,13 @@ internal fun resolveAlbumCacheConfirmOutcome(
     canDownload -> AlbumCacheConfirmOutcome.START_DOWNLOAD
     else -> AlbumCacheConfirmOutcome.DOWNLOAD_UNAVAILABLE
 }
+
+/** A zoom session already owns the 640px request for its cover, even before it has drawn a preview. */
+internal suspend fun loadAlbumHeroArtwork(
+    hasPreviewOrZoomRequest: () -> Boolean,
+    load: suspend (CoverArtTier) -> CoilImage?,
+): CoilImage? = load(CoverArtTier.ORIGINAL)
+    ?: if (hasPreviewOrZoomRequest()) null else load(CoverArtTier.DETAIL_640)
 
 private const val ALBUM_HERO_COVER_WIDTH_FRACTION: Float = 0.677f
 private val ALBUM_CONTENT_HORIZONTAL_PADDING = 20.dp

@@ -186,6 +186,14 @@ internal fun resolveAlbumBackdropFallback(
     )
 }
 
+// Palette and fluid rendering only need reduced artwork, including on a cache-only hit.
+private val AmbientSourceTiers = listOf(
+    CoverArtTier.THUMBNAIL_240,
+    CoverArtTier.GRID_400,
+    CoverArtTier.DETAIL_640,
+    CoverArtTier.AMBIENT_64,
+)
+
 private fun extractSyncAmbientFromCoilMemoryCache(
     context: android.content.Context,
     serverId: ServerId,
@@ -195,7 +203,7 @@ private fun extractSyncAmbientFromCoilMemoryCache(
     isDarkTheme: Boolean,
 ): AmbientArtworkState? = runCatching {
     val memoryCache = SingletonImageLoader.get(context).memoryCache ?: return null
-    for (tier in CoverArtTier.entries) {
+    for (tier in AmbientSourceTiers) {
         val key = SubsonicCoverRequest(serverId, coverArtId, tier).stableCacheKey
         val cachedImage = memoryCache[MemoryCache.Key(key)]?.image ?: continue
         val bmp64 = cachedImage.toBitmap().toAmbientBitmap64() ?: continue
@@ -441,7 +449,7 @@ private suspend fun loadAmbientBitmap64(
     return try {
         val imageLoader = SingletonImageLoader.get(context)
         val memoryCache = imageLoader.memoryCache
-        for (tier in CoverArtTier.entries) {
+        for (tier in AmbientSourceTiers) {
             val key = SubsonicCoverRequest(serverId, coverArtId, tier).stableCacheKey
             val cachedImage = memoryCache?.get(MemoryCache.Key(key))?.image ?: continue
             cachedImage.toBitmap().toAmbientBitmap64()?.let { return it }

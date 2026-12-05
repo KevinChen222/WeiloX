@@ -216,7 +216,7 @@ enum class AudioFormat(
                 "audio/mpeg-l2", "audio/mp2" -> return "MP2"
                 "audio/3gpp", "audio/amr", "audio/amr-wb" -> return "AMR"
                 "audio/webm" -> return "WebM"
-                "audio/dsd", "audio/x-dsd", "audio/dsf", "audio/x-dsf", "audio/dff" -> return "DSD"
+                "audio/dsd", "audio/x-dsd", "audio/dsf", "audio/x-dsf", "audio/dff", "audio/x-dff" -> return "DSD"
                 "audio/wavpack", "audio/x-wavpack" -> return "WavPack"
                 "audio/ape", "audio/x-ape" -> return "APE"
             }
@@ -280,6 +280,8 @@ enum class AudioFormat(
             "audio/x-dsd",
             "audio/dsf",
             "audio/x-dsf",
+            "audio/dff",
+            "audio/x-dff",
             "audio/raw",
             "audio/pcm",
             "audio/true-hd",
@@ -474,6 +476,7 @@ sealed interface AudioQualityBadge {
     companion object {
         const val HI_RES_MIN_SAMPLING_RATE_HZ = 48_001
         const val HI_RES_MIN_BIT_DEPTH = 24
+        const val DSD_HI_RES_MIN_SAMPLING_RATE_HZ = 2_800_000
 
         fun resolve(
             sourceFormat: AudioFormat,
@@ -503,9 +506,11 @@ sealed interface AudioQualityBadge {
             }
 
             if (isLosslessSource) {
-                val isHighSampleRate = (samplingRateHz ?: 0) >= HI_RES_MIN_SAMPLING_RATE_HZ
+                val rate = samplingRateHz ?: 0
+                val isDsdHighRate = bitDepth == 1 && rate >= DSD_HI_RES_MIN_SAMPLING_RATE_HZ
+                val isHighSampleRate = rate >= HI_RES_MIN_SAMPLING_RATE_HZ
                 val isHighBitDepth = (bitDepth ?: 0) >= HI_RES_MIN_BIT_DEPTH
-                return if (isHighSampleRate && (bitDepth == null || isHighBitDepth)) {
+                return if (isDsdHighRate || (isHighSampleRate && (bitDepth == null || isHighBitDepth))) {
                     HiResLossless
                 } else {
                     Lossless

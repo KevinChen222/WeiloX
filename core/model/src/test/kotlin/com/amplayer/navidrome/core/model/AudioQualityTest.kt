@@ -319,6 +319,39 @@ class AudioQualityTest {
     }
 
     @Test
+    fun dsdOneBitHighSampleRateClassifiesAsHiResLosslessAndSupportsDffMimes() {
+        for (rate in listOf(2_822_400, 5_644_800, 11_289_600, 22_579_200)) {
+            val badge = AudioQualityBadge.resolve(
+                sourceFormat = AudioFormat.UNKNOWN,
+                bitDepth = 1,
+                samplingRateHz = rate,
+                isLosslessSource = true,
+            )
+            assertEquals("1-bit DSD at $rate Hz must be Hi-Res Lossless", AudioQualityBadge.HiResLossless, badge)
+            assertTrue(badge.isLossless)
+        }
+
+        val dsfSong = Song(
+            id = "dsd64-happy",
+            serverId = ServerId("local"),
+            title = "Happy",
+            displayArtist = "The Rolling Stones",
+            suffix = "dsf",
+            contentType = "audio/dsf",
+            bitDepth = 1,
+            samplingRateHz = 2_822_400,
+            bitRateKbps = 5644,
+        )
+        assertEquals(AudioQualityBadge.HiResLossless, dsfSong.sourceQualityBadge)
+
+        val dffSong = dsfSong.copy(id = "dsd128-dff", suffix = null, contentType = "audio/dff", samplingRateHz = 5_644_800)
+        assertTrue(AudioFormat.isAdditionalLossless(suffix = null, contentType = "audio/dff"))
+        assertTrue(AudioFormat.isAdditionalLossless(suffix = null, contentType = "audio/x-dff"))
+        assertEquals("DSD", AudioFormat.resolveKnownCodecLabel(suffix = null, contentType = "audio/x-dff"))
+        assertEquals(AudioQualityBadge.HiResLossless, dffSong.sourceQualityBadge)
+    }
+
+    @Test
     fun bpsToRoundedKbpsRoundsToNearestKbpsWithoutTruncating() {
         assertEquals(256, AudioFormat.bpsToRoundedKbps(256_000L))
         assertEquals(256, AudioFormat.bpsToRoundedKbps(255_800L))

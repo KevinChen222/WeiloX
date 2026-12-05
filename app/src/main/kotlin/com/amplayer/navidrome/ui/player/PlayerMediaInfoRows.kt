@@ -5,6 +5,7 @@ import com.amplayer.navidrome.core.model.AudioFormat
 import com.amplayer.navidrome.core.model.AudioQualityBadge
 import com.amplayer.navidrome.core.model.DolbyAtmosCodecMatcher
 import com.amplayer.navidrome.core.model.DolbyAtmosCodecProfile
+import com.amplayer.navidrome.core.model.DsdDeliveryMode
 import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.model.TranscodeProfile
 import com.amplayer.navidrome.core.playback.PlaybackAudioDecoderMode
@@ -131,7 +132,9 @@ internal fun playerMediaInfo(
             profile?.let { add(R.string.signal_profile row it.displayName) }
             track?.sampleEntry?.let { add(R.string.signal_sample_entry row it) }
             sourceInput?.codecs?.let { add(R.string.signal_codec_id row it) }
-            effectiveSampleRateHz?.let { add(R.string.signal_sample_rate row "$it Hz") }
+            val isDsdSource = codec == AudioCodec.DSD || codec == AudioCodec.DST ||
+                effectiveSuffix == "dsf" || effectiveSuffix == "dff"
+            effectiveSampleRateHz?.let { add(R.string.signal_sample_rate row formatSampleRate(it, isDsdSource)) }
             track?.channelLayout?.let { add(R.string.signal_channel_layout row it) }
             effectiveBitDepth?.let { add(R.string.signal_source_depth row "$it bit") }
             effectiveChannelCount?.let { add(R.string.signal_channels row it.toString()) }
@@ -162,6 +165,7 @@ internal fun playerMediaInfo(
                 PlaybackAudioDecoderMode.MEDIA_CODEC_HARDWARE -> R.string.signal_hw_codec
                 PlaybackAudioDecoderMode.MEDIA_CODEC_SOFTWARE -> R.string.signal_sw_codec
                 PlaybackAudioDecoderMode.FFMPEG -> R.string.signal_ffmpeg
+                PlaybackAudioDecoderMode.DSD_EXTRACTOR -> R.string.signal_dsd_extractor
                 PlaybackAudioDecoderMode.PCM -> R.string.signal_raw_pcm
                 PlaybackAudioDecoderMode.PASSTHROUGH -> R.string.signal_passthrough
                 PlaybackAudioDecoderMode.OFFLOAD -> R.string.signal_offload
@@ -185,7 +189,9 @@ internal fun playerMediaInfo(
             telemetry.input?.run {
                 mimeType?.let { add(R.string.signal_input_format row it) }
                 codecs?.let { add(R.string.signal_codec_id row it) }
-                sampleRateHz?.let { add(R.string.signal_input_rate row "$it Hz") }
+                val isDsdInput = telemetry.dsdDeliveryMode != DsdDeliveryMode.NONE ||
+                    AudioCodec.fromMimeType(mimeType) in setOf(AudioCodec.DSD, AudioCodec.DST)
+                sampleRateHz?.let { add(R.string.signal_input_rate row formatSampleRate(it, isDsdInput)) }
                 channelCount?.let { add(R.string.signal_input_channels row it.toString()) }
                 pcmEncoding?.let { add(R.string.signal_input_pcm row it.label) }
                 bitrateBps?.let { add(R.string.signal_bitrate row formatBitrate(it.toLong())) }
@@ -373,10 +379,32 @@ internal val PlaybackPcmEncoding.label
         PlaybackPcmEncoding.PCM_DOUBLE_BIG_ENDIAN -> "PCM 64 bit float BE"
     }
 
+private fun formatSampleRate(sampleRateHz: Int, isDsd: Boolean): String {
+    if (!isDsd && sampleRateHz < 2_800_000) return "$sampleRateHz Hz"
+    val tier = when (sampleRateHz) {
+        in 2_800_000..3_100_000 -> "DSD64"
+        in 5_600_000..6_200_000 -> "DSD128"
+        in 11_200_000..12_400_000 -> "DSD256"
+        in 22_400_000..24_800_000 -> "DSD512"
+        in 44_800_000..49_600_000 -> "DSD1024"
+        else -> null
+    }
+    if (sampleRateHz < 1_000_000) {
+        return if (tier != null) "$sampleRateHz Hz ($tier)" else "$sampleRateHz Hz"
+    }
+    val mhz = formatDecimalTrimmed(sampleRateHz / 1_000_000.0, maxDecimals = 4)
+    return if (tier != null) "$mhz MHz ($tier)" else "$mhz MHz"
+}
+
 private fun formatBitrate(bps: Long): String = if (bps % 1000L == 0L) {
     "${bps / 1000L} kb/s"
 } else {
-    String.format(Locale.ROOT, "%.3f kb/s", bps / 1000.0)
+    "${formatDecimalTrimmed(bps / 1000.0, maxDecimals = 3)} kb/s"
 }
+
+private fun formatDecimalTrimmed(value: Double, maxDecimals: Int): String =
+    String.format(Locale.ROOT, "%.${maxDecimals}f", value)
+        .trimEnd('0')
+        .trimEnd('.')
 
 internal fun formatGain(db: Double) = String.format(Locale.ROOT, "%+.2f dB", db)

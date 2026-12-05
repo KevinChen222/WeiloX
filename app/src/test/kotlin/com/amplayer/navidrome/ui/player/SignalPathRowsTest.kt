@@ -14,6 +14,7 @@ import com.amplayer.navidrome.core.model.PeqBand
 import com.amplayer.navidrome.core.model.PeqFilterType
 import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.model.ServerId
+import com.amplayer.navidrome.core.playback.PlaybackAudioDecoderMode
 import com.amplayer.navidrome.core.playback.PlaybackAudioInput
 import com.amplayer.navidrome.core.playback.PlaybackAudioOutput
 import com.amplayer.navidrome.core.playback.PlaybackAudioSourceKind
@@ -22,6 +23,8 @@ import com.amplayer.navidrome.core.playback.PlaybackOutputDevice
 import com.amplayer.navidrome.core.playback.PlaybackPcmChanges
 import com.amplayer.navidrome.core.playback.PlaybackPcmEncoding
 import com.amplayer.navidrome.core.playback.PlaybackUiState
+import com.amplayer.navidrome.core.playback.media.probe.AudioCodec
+import com.amplayer.navidrome.core.playback.media.probe.AudioTrackInfo
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Test
@@ -201,5 +204,88 @@ class SignalPathRowsTest {
         val rows = signalPathOutputRows(output, changes, device = device, telemetry = telemetry).toMap()
         assertEquals(R.string.signal_dsd_delivery_dop, rows[R.string.signal_dsd_delivery]?.resource)
         assertEquals(R.string.signal_backend_aaudio_mmap_exclusive, rows[R.string.signal_output_backend]?.resource)
+    }
+
+    @Test
+    fun dsd64TrackRendersHiResFormattedMHzBitrateAndBuiltInDsdDecoderInSignalPath() {
+        val song = Song(
+            id = "dsd64-happy",
+            serverId = ServerId("local-folder"),
+            title = "Happy",
+            displayArtist = "The Rolling Stones",
+            suffix = "dsf",
+            contentType = "audio/dsf",
+            bitDepth = 1,
+            samplingRateHz = 2_822_400,
+            channelCount = 2,
+            bitRateKbps = 5644,
+        )
+        val probedTrack = AudioTrackInfo(
+            codec = AudioCodec.DSD,
+            sampleRateHz = 2_822_400,
+            channelCount = 2,
+            channelLayout = "FL / FR",
+            bitDepth = 1,
+            averageBitrateBps = 5_644_800L,
+        )
+        val input = PlaybackAudioInput(
+            mimeType = "audio/dsd",
+            sampleRateHz = 2_822_400,
+            channelCount = 2,
+            bitDepth = 1,
+            bitrateBps = 5_644_800,
+        )
+        val telemetry = PlaybackAudioTelemetry(
+            queueItemId = "q-dsd",
+            input = input,
+            decoderName = "DsdExtractor",
+            decoderMode = PlaybackAudioDecoderMode.DSD_EXTRACTOR,
+            decodedPcm = PlaybackAudioOutput(88_200, 2, PlaybackPcmEncoding.PCM_FLOAT),
+            isSourceOriginal = true,
+            sourceKind = PlaybackAudioSourceKind.LOCAL_FILE,
+            dsdDeliveryMode = DsdDeliveryMode.DSD_TO_PCM,
+        )
+
+        val info = playerMediaInfo(
+            song = song,
+            track = probedTrack,
+            sourceInput = input,
+            telemetry = telemetry,
+            includeDetails = true,
+        )
+        assertEquals("DSD", info.badgeLabel)
+        val source = info.sourceRows.toMap()
+        assertEquals(R.string.signal_hi_res, source[R.string.signal_source_quality]?.resource)
+        assertEquals("DSF", source[R.string.signal_container]?.literal)
+        assertEquals("DSD", source[R.string.signal_codec]?.literal)
+        assertEquals("2.8224 MHz (DSD64)", source[R.string.signal_sample_rate]?.literal)
+        assertEquals("1 bit", source[R.string.signal_source_depth]?.literal)
+        assertEquals("5644.8 kb/s", source[R.string.signal_bitrate]?.literal)
+
+        val decoder = info.decoderRows.toMap()
+        assertEquals(R.string.signal_dsd_extractor, decoder[R.string.signal_decoder_state]?.resource)
+        assertEquals("DsdExtractor", decoder[R.string.signal_decoder_name]?.literal)
+        assertEquals("2.8224 MHz (DSD64)", decoder[R.string.signal_input_rate]?.literal)
+        assertEquals("5644.8 kb/s", decoder[R.string.signal_bitrate]?.literal)
+        assertEquals("88200 Hz", decoder[R.string.signal_decoded_rate]?.literal)
+
+        val dsd128 = playerMediaInfo(
+            song = song.copy(samplingRateHz = 5_644_800),
+            track = probedTrack.copy(sampleRateHz = 5_644_800, averageBitrateBps = 11_289_600L),
+            sourceInput = null,
+            telemetry = null,
+            includeDetails = true,
+        ).sourceRows.toMap()
+        assertEquals("5.6448 MHz (DSD128)", dsd128[R.string.signal_sample_rate]?.literal)
+        assertEquals("11289.6 kb/s", dsd128[R.string.signal_bitrate]?.literal)
+
+        val dsd256 = playerMediaInfo(
+            song = song.copy(samplingRateHz = 11_289_600),
+            track = probedTrack.copy(sampleRateHz = 11_289_600),
+            sourceInput = null,
+            telemetry = null,
+            includeDetails = true,
+        ).sourceRows.toMap()
+        assertEquals("11.2896 MHz (DSD256)", dsd256[R.string.signal_sample_rate]?.literal)
     }
 }

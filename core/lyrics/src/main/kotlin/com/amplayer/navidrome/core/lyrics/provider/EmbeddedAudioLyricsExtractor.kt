@@ -17,6 +17,7 @@ import java.util.Locale
  * - **MP4 / M4A / ALAC** (ISO BMFF `moov -> udta -> meta -> ilst -> ©lyr` and freeform `----` `LYRICS` atoms)
  * - **MP3 / ID3v2** (`ID3` header -> `SYLT`, `USLT`, `TXXX` lyrics frames)
  * - **WAV** (`RIFF` / `RF64` `WAVE` -> `id3 ` / `ID3 ` chunk)
+ * - **DSD** (Sony DSF `DSD ` -> trailing `ID3v2` via `metadata_ptr`; Philips DFF `FRM8`/`DSD ` -> `ID3 ` chunk)
  *
  * Uses O(1) seeks past large audio payload / cover-art blocks on [SeekableByteChannel] and strictly
  * bounded reads on forward-only [InputStream]s.
@@ -31,6 +32,7 @@ object EmbeddedAudioLyricsExtractor {
     private const val MAX_ID3_LYRICS_BYTES = 512 * 1024
     private const val MAX_OGG_SCAN_BYTES = 2 * 1024 * 1024
     private const val MAX_RIFF_CHUNKS = 2_048
+    private const val MAX_DFF_CHUNKS = 256
     private const val MAX_STREAM_SCAN_BYTES = 4L * 1024 * 1024
 
     private val SYNCED_LINE_REGEX = Regex("""\[(?:\d{1,2}:)?\d{1,3}:\d{1,2}(?:[.:,]\d{1,4})?]""")
@@ -59,7 +61,7 @@ object EmbeddedAudioLyricsExtractor {
     }.getOrNull()
 
     private fun readSource(source: ByteSource): String? {
-        val header = ByteArray(12)
+        val header = ByteArray(16)
         val n = source.peek(header)
         if (n < 4) return null
 
@@ -68,6 +70,8 @@ object EmbeddedAudioLyricsExtractor {
             magic4 == "fLaC" -> readFlac(source, startOffset = 0L)
             magic4 == "OggS" -> readOgg(source)
             (magic4 == "RIFF" || magic4 == "RF64") && n >= 12 && ascii(header, 8, 4) == "WAVE" -> readWav(source)
+            magic4 == "DSD " -> readDsf(source)
+            magic4 == "FRM8" && n >= 16 && ascii(header, 12, 4) == "DSD " -> readDff(source)
             n >= 8 && ascii(header, 4, 4) == "ftyp" -> readMp4(source)
             magic4.startsWith("ID3") -> {
                 val id3Size = readId3HeaderTotalSize(header)
@@ -396,6 +400,53 @@ object EmbeddedAudioLyricsExtractor {
             }
             if (pad > Long.MAX_VALUE - (chunkStart + effectiveSize)) break
             val nextChunk = chunkStart + effectiveSize + pad
+            if (!source.seekOrSkipTo(nextChunk)) break
+        }
+        return null
+    }
+
+    // -------------------------------------------------------------------------
+    // DSD (Sony DSF trailing ID3v2 & Philips DSDIFF `ID3 ` chunk)
+    // -------------------------------------------------------------------------
+
+    private fun readDsf(source: ByteSource): String? {
+        val dsdHdr = ByteArray(28)
+        if (!source.seekOrSkipTo(0L) || !source.readExact(dsdHdr)) return null
+        if (ascii(dsdHdr, 0, 4) != "DSD ") return null
+        val chunkSize = readInt64LE(dsdHdr, 4)
+        if (chunkSize < 28L || chunkSize > 1024L) return null
+        val totalFileSize = readInt64LE(dsdHdr, 12)
+        val id3Pointer = readInt64LE(dsdHdr, 20)
+        val containerEnd = source.size ?: totalFileSize.takeIf { it > 0L }
+        if (id3Pointer <= 80L || (containerEnd != null && id3Pointer >= containerEnd)) return null
+        return readId3At(source, id3Pointer, maxEndOffset = containerEnd)
+    }
+
+    private fun readDff(source: ByteSource): String? {
+        val frm8Hdr = ByteArray(16)
+        if (!source.seekOrSkipTo(0L) || !source.readExact(frm8Hdr)) return null
+        if (ascii(frm8Hdr, 0, 4) != "FRM8" || ascii(frm8Hdr, 12, 4) != "DSD ") return null
+        val formDataSize = readInt64BE(frm8Hdr, 4)
+        if (formDataSize < 4L || formDataSize > Long.MAX_VALUE - 12L) return null
+        val formEnd = minOf(source.size ?: Long.MAX_VALUE, 12L + formDataSize)
+
+        val chunkHdr = ByteArray(12)
+        var chunks = 0
+        while (chunks < MAX_DFF_CHUNKS && source.position + 12L <= formEnd && source.readExact(chunkHdr)) {
+            chunks++
+            val chunkId = ascii(chunkHdr, 0, 4)
+            val dataSize = readInt64BE(chunkHdr, 4)
+            if (dataSize < 0L) break
+            val payloadStart = source.position
+            if (dataSize > formEnd - payloadStart) break
+            val pad = dataSize and 1L
+
+            if (chunkId == "ID3 " && dataSize >= 10L) {
+                readId3At(source, payloadStart, maxEndOffset = payloadStart + dataSize)?.let { return it }
+            }
+            if (pad > formEnd - (payloadStart + dataSize)) break
+            val nextChunk = payloadStart + dataSize + pad
+            if (nextChunk <= payloadStart || nextChunk > formEnd) break
             if (!source.seekOrSkipTo(nextChunk)) break
         }
         return null

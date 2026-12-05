@@ -32,8 +32,14 @@ import okhttp3.Response
 import okio.Buffer
 
 /** A request identity independent of endpoint choice, credentials, and authentication salt. */
-data class CoverArtworkKey(val serverId: ServerId, val coverArtId: String, val sizePx: Int) {
-    val stableCacheKey: String get() = "cover:${serverId.value}:$coverArtId:$sizePx"
+data class CoverArtworkKey(val serverId: ServerId, val coverArtId: String, val sizePx: Int?) {
+    internal val isOriginal: Boolean get() = sizePx == null
+    val stableCacheKey: String get() = "cover:${serverId.value}:$coverArtId:${sizePx ?: "original"}"
+
+    companion object {
+        fun original(serverId: ServerId, coverArtId: String): CoverArtworkKey =
+            CoverArtworkKey(serverId, coverArtId, sizePx = null)
+    }
 }
 
 /** Encoded bytes are shared with the other waiters. Consumers must treat [bytes] as read-only. */
@@ -65,8 +71,8 @@ class CoverArtworkCache internal constructor(
     private val failures = LinkedHashMap<CoverArtworkKey, FailureWindow>(16, 0.75f, true)
 
     /**
-     * [album] enables reuse across cover IDs when the cached or in-flight tier is large enough.
-     * [cachedSizes] also allows the caller to look up its own cover ID at specific alternate sizes.
+     * [album] and [cachedSizes] enable thumbnail reuse across cover IDs and sizes, respectively.
+     * Originals use exact hits only and never consult the thumbnail [readLegacy] callback.
      * Memory policy defaults to the corresponding disk policy for callers with one cache policy.
      * Stale cache hits return existing bytes immediately and trigger deduplicated conditional
      * background revalidation when [allowNetwork] is true.
@@ -86,22 +92,24 @@ class CoverArtworkCache internal constructor(
         onRevalidatedUpdated: (() -> Unit)? = null,
     ): EncodedCoverArtwork? {
         if (key.serverId.isLocalFolderId || key.coverArtId.isBlank() ||
-            key.coverArtId.startsWith("local-art:") || key.sizePx <= 0
+            key.coverArtId.startsWith("local-art:") || (key.sizePx != null && key.sizePx <= 0)
         ) return null
         currentCoroutineContext().ensureActive()
         val policy = LoadPolicy(readDisk, writeDisk, allowNetwork, readMemory, writeMemory, storageGeneration)
-        val explicitId = !album?.albumId.isNullOrBlank()
-        val tags = album?.tagKeyFor(key.serverId)
+        val thumbnailAlbum = album.takeUnless { key.isOriginal }
+        val explicitId = !thumbnailAlbum?.albumId.isNullOrBlank()
+        val tags = thumbnailAlbum?.tagKeyFor(key.serverId)
         val alias = if (!explicitId && tags != null) resolveAlias(tags, policy) else null
         // Inferred IDs can only be read. A no-ID fetch must never publish bytes under an explicit ID.
-        val albumKey = if (explicitId) album.keyFor(key.serverId) else tags.takeIf { alias == null }
+        val albumKey = if (explicitId) thumbnailAlbum.keyFor(key.serverId) else tags.takeIf { alias == null }
         val group = albumKey?.let { AlbumFlightKey(it, policy) }
         val request = FlightKey(key, policy, group, (alias as? CoverArtworkAlbumAlias.Unique)?.album)
         val explicitTags = tags.takeIf { explicitId }
-        if ((readDisk || readMemory) && cachedSizes.isNotEmpty()) {
+        if (!key.isOriginal && (readDisk || readMemory) && cachedSizes.isNotEmpty()) {
             val cached = withContext(Dispatchers.IO) {
                 readCached(request, explicitTags)?.let { return@withContext it }
                 for (size in cachedSizes) {
+                    if (size <= 0) continue
                     val alternate = key.copy(sizePx = size)
                     val hit = readExactMemory(alternate, albumKey, explicitTags, policy)
                         ?: readExactDisk(alternate, albumKey, explicitTags, policy)
@@ -163,9 +171,10 @@ class CoverArtworkCache internal constructor(
         onRevalidatedUpdated: (() -> Unit)?,
     ): Flight = synchronized(lock) {
         val group = request.group
-        val existing = flights[request] ?: if (joinAlbum && group != null) {
-            albumFlights[group]?.asSequence()?.filter { it.request.key.sizePx >= request.key.sizePx }
-                ?.minByOrNull { it.request.key.sizePx }
+        val sizePx = request.key.sizePx
+        val existing = flights[request] ?: if (joinAlbum && group != null && sizePx != null) {
+            albumFlights[group]?.asSequence()?.filter { (it.request.key.sizePx ?: 0) >= sizePx }
+                ?.minByOrNull { it.request.key.sizePx ?: 0 }
         } else null
         if (existing != null) {
             existing.waiters++
@@ -219,7 +228,7 @@ class CoverArtworkCache internal constructor(
             maybeLaunchRevalidation(hit, policy, client, urlProvider, onRevalidatedUpdated)
             return hit.artwork
         }
-        if (policy.readDisk) {
+        if (policy.readDisk && !key.isOriginal) {
             val legacy = readLegacy?.invoke()?.takeIf { it.size in 1..MAX_RESPONSE_BYTES }
             if (legacy != null) {
                 val artwork = EncodedCoverArtwork(legacy, null, fromDisk = true)
@@ -296,6 +305,7 @@ class CoverArtworkCache internal constructor(
     ) {
         if (policy.generation != storageGeneration) return
         val key = hit.targetKey
+        val sizePx = key.sizePx
         val result = fetchCoverArtAcrossCandidates(
             key = key,
             client = client,
@@ -317,8 +327,8 @@ class CoverArtworkCache internal constructor(
                     if (policy.generation != storageGeneration) return
                     if (policy.writeMemory) {
                         putExactMetaLocked(key, updatedMeta)
-                        hit.refreshAlbum?.let { albumKey ->
-                            refreshAlbumMetaLocked(albumKey, key.sizePx, updatedMeta, hit.backingFileName)
+                        if (sizePx != null && hit.refreshAlbum != null) {
+                            refreshAlbumMetaLocked(hit.refreshAlbum, sizePx, updatedMeta, hit.backingFileName)
                         }
                     }
                     if (policy.writeDisk) {
@@ -357,11 +367,11 @@ class CoverArtworkCache internal constructor(
                     if (policy.writeMemory) {
                         memory.put(key, hit.writeAlbum, result.artwork)
                         putExactMetaLocked(key, updatedMeta)
-                        if (hit.writeAlbum != null) {
-                            memory.putAlbum(hit.writeAlbum, key.sizePx, result.artwork)
+                        if (sizePx != null && hit.writeAlbum != null) {
+                            memory.putAlbum(hit.writeAlbum, sizePx, result.artwork)
                             putAlbumMetaLocked(
                                 album = hit.writeAlbum,
-                                sizePx = key.sizePx,
+                                sizePx = sizePx,
                                 meta = updatedMeta,
                                 backingFileName = disk?.fileNameFor(key),
                                 replaceSameSize = true,
@@ -416,13 +426,14 @@ class CoverArtworkCache internal constructor(
         }
         if (candidates.isEmpty()) return null
 
+        val maxBytes = if (key.isOriginal) MAX_ORIGINAL_RESPONSE_BYTES else MAX_RESPONSE_BYTES
         var lastResult: Download = Download.Failure(permanent = false)
         for ((index, candidate) in candidates.withIndex()) {
             val startNs = System.nanoTime()
             val attempt = try {
                 val requestBuilder = Request.Builder().url(candidate.url)
                 configureRequest(requestBuilder)
-                client.newSubsonicCall(requestBuilder.build()).awaitArtwork()
+                client.newSubsonicCall(requestBuilder.build()).awaitArtwork(maxBytes)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: IOException) {
@@ -470,10 +481,11 @@ class CoverArtworkCache internal constructor(
         val primary = request.group?.album
         val album = request.inferredAlbum ?: primary
         readExactMemory(key, primary, explicitTags, policy)?.let { return it }
+        val sizePx = key.sizePx ?: return readExactDisk(key, album = null, explicitTags = null, policy = policy)
         if (policy.readMemory && album != null) {
             val hit = synchronized(storageLock) {
-                val artwork = memory.readAlbum(album, key.sizePx) ?: return@synchronized null
-                val metaEntry = albumMeta[album]?.takeIf { it.sizePx >= key.sizePx }
+                val artwork = memory.readAlbum(album, sizePx) ?: return@synchronized null
+                val metaEntry = albumMeta[album]?.takeIf { it.sizePx >= sizePx }
                 val meta = metaEntry?.meta ?: ArtworkValidationMeta(0L)
                 CachedHit(
                     artwork = artwork,
@@ -493,7 +505,7 @@ class CoverArtworkCache internal constructor(
         if (!policy.readDisk) return null
         readExactDisk(key, primary, explicitTags, policy)?.let { return it }
         if (album == null) return null
-        val diskHit = disk?.readAlbumEntry(album, key.sizePx) ?: return null
+        val diskHit = disk?.readAlbumEntry(album, sizePx) ?: return null
         val artwork = EncodedCoverArtwork(diskHit.bytes, null, fromDisk = true)
         val meta = ArtworkValidationMeta(
             validatedAtEpochMs = diskHit.validatedAtEpochMs,
@@ -606,10 +618,11 @@ class CoverArtworkCache internal constructor(
             if (policy.writeMemory) {
                 memory.put(key, album, artwork)
                 putExactMetaLocked(key, meta)
-                if (album != null) {
+                val sizePx = key.sizePx
+                if (sizePx != null && album != null) {
                     putAlbumMetaLocked(
                         album = album,
-                        sizePx = key.sizePx,
+                        sizePx = sizePx,
                         meta = meta,
                         backingFileName = disk?.fileNameFor(key),
                         replaceSameSize = writePayload,
@@ -781,6 +794,8 @@ class CoverArtworkCache internal constructor(
     companion object {
         const val DETAIL_SIZE_PX = 640
         const val MAX_RESPONSE_BYTES = 4 * 1024 * 1024
+        // A 3072px RGBA PNG can encode to slightly more than its 36 MiB of raw pixels.
+        internal const val MAX_ORIGINAL_RESPONSE_BYTES = 40 * 1024 * 1024
         internal const val PERMANENT_COOLDOWN_MS = 5 * 60 * 1_000L
         private const val TRANSIENT_MAX_MS = 30_000L
         private const val MAX_FAILURE_ENTRIES = 1024
@@ -833,7 +848,7 @@ private sealed interface Download {
     ) : Download
 }
 
-private suspend fun Call.awaitArtwork(): Download = suspendCancellableCoroutine { continuation ->
+private suspend fun Call.awaitArtwork(maxBytes: Int): Download = suspendCancellableCoroutine { continuation ->
     continuation.invokeOnCancellation { cancel() }
     enqueue(object : Callback {
         override fun onFailure(call: Call, e: IOException) {
@@ -851,7 +866,7 @@ private suspend fun Call.awaitArtwork(): Download = suspendCancellableCoroutine 
             // Consume and close the body before returning the dispatcher slot. Cancellation calls
             // Call.cancel() while this callback is blocked reading headers or body bytes.
             val result = try {
-                response.use { it.readArtwork() }
+                response.use { it.readArtwork(maxBytes.toLong()) }
             } catch (e: IOException) {
                 val isSsl = generateSequence<Throwable>(e) { it.cause }.any { it is SSLException }
                 Download.Failure(
@@ -865,8 +880,7 @@ private suspend fun Call.awaitArtwork(): Download = suspendCancellableCoroutine 
     })
 }
 
-private fun Response.readArtwork(): Download {
-    val max = CoverArtworkCache.MAX_RESPONSE_BYTES.toLong()
+private fun Response.readArtwork(max: Long): Download {
     val etag = header("ETag")?.trim()?.takeIf { it.isNotEmpty() }
     val lastModified = header("Last-Modified")?.trim()?.takeIf { it.isNotEmpty() }
     if (code == 304) {

@@ -146,6 +146,94 @@ class EmbeddedAudioLyricsExtractorWavTest {
         assertTrue(rf64Channel.bytesRead < 2_048L)
     }
 
+    @Test
+    fun `extracts synced USLT lyrics from DSF trailing ID3v2 and DFF ID3 chunk via O(1) seek`() {
+        val syncedText = "[00:14.10]Well, I never kept a dollar past sunset\n[00:18.30]It always burned a hole in my pants"
+        val utf16Uslt = buildUtf16BomUsltFrame(syncedText)
+        val fakeApic = ByteArrayOutputStream().apply {
+            write("APIC".toByteArray(Charsets.US_ASCII))
+            write(int32BE(256 * 1024))
+            write(byteArrayOf(0x00, 0x00))
+            write(ByteArray(256 * 1024))
+        }.toByteArray()
+        val id3Body = utf16Uslt + fakeApic
+        val id3Tag = buildId3Header(3, id3Body.size) + id3Body
+
+        // Sony DSF with 512KB DSD payload before trailing ID3v2.3
+        val dsdPayload = 512 * 1024
+        val dataChunkSize = 12L + dsdPayload.toLong()
+        val id3Pointer = 28L + 52L + dataChunkSize
+        val totalSize = id3Pointer + id3Tag.size.toLong()
+        val dsf = ByteArrayOutputStream().apply {
+            write("DSD ".toByteArray(Charsets.US_ASCII))
+            write(int64LE(28L))
+            write(int64LE(totalSize))
+            write(int64LE(id3Pointer))
+            write("fmt ".toByteArray(Charsets.US_ASCII))
+            write(int64LE(52L))
+            write(ByteArray(40))
+            write("data".toByteArray(Charsets.US_ASCII))
+            write(int64LE(dataChunkSize))
+            write(ByteArray(dsdPayload))
+            write(id3Tag)
+        }.toByteArray()
+
+        val dsfChannel = RangeTrackingChannel(dsf)
+        assertEquals(syncedText, EmbeddedAudioLyricsExtractor.read(dsfChannel))
+        assertTrue(
+            "DSF lyrics extraction must seek past DSD payload and APIC frame; read=${dsfChannel.bytesRead}",
+            dsfChannel.bytesRead < 4_096L,
+        )
+
+        // Philips DFF with 256KB DSD chunk before ID3 chunk
+        fun dffChunk(id: String, payload: ByteArray): ByteArray = ByteArrayOutputStream().apply {
+            write(id.toByteArray(Charsets.US_ASCII))
+            write(int64BE(payload.size.toLong()))
+            write(payload)
+            if ((payload.size and 1) == 1) write(0)
+        }.toByteArray()
+
+        val dffUslt = buildUsltFrame("[00:01.00]DFF synced lyric")
+        val dffId3 = buildId3Header(3, dffUslt.size) + dffUslt
+        val formBody = ByteArrayOutputStream().apply {
+            write("DSD ".toByteArray(Charsets.US_ASCII))
+            write(dffChunk("DSD ", ByteArray(256 * 1024)))
+            write(dffChunk("ID3 ", dffId3))
+        }.toByteArray()
+        val dff = ByteArrayOutputStream().apply {
+            write("FRM8".toByteArray(Charsets.US_ASCII))
+            write(int64BE(formBody.size.toLong()))
+            write(formBody)
+        }.toByteArray()
+
+        val dffChannel = RangeTrackingChannel(dff)
+        assertEquals("[00:01.00]DFF synced lyric", EmbeddedAudioLyricsExtractor.read(dffChannel))
+        assertTrue(
+            "DFF lyrics extraction must seek past DSD payload; read=${dffChannel.bytesRead}",
+            dffChannel.bytesRead < 2_048L,
+        )
+    }
+
+    private fun buildUtf16BomUsltFrame(lyricsText: String): ByteArray {
+        val payload = ByteArrayOutputStream().apply {
+            write(0x01) // UTF-16 with BOM
+            write("XXX".toByteArray(Charsets.US_ASCII))
+            write(byteArrayOf(0xFF.toByte(), 0xFE.toByte(), 0x00, 0x00)) // empty UTF-16LE description
+            write(byteArrayOf(0xFF.toByte(), 0xFE.toByte())) // UTF-16LE BOM
+            write(lyricsText.toByteArray(Charsets.UTF_16LE))
+        }.toByteArray()
+        return ByteArrayOutputStream().apply {
+            write("USLT".toByteArray(Charsets.US_ASCII))
+            write(int32BE(payload.size))
+            write(byteArrayOf(0x00, 0x00))
+            write(payload)
+        }.toByteArray()
+    }
+
+    private fun int64BE(v: Long): ByteArray = ByteArray(8) { idx ->
+        ((v ushr ((7 - idx) * 8)) and 0xFFL).toByte()
+    }
+
     private fun buildUsltFrame(lyricsText: String): ByteArray {
         val payload = ByteArrayOutputStream().apply {
             write(0x03) // UTF-8

@@ -143,6 +143,8 @@ class AudioTrackProbeTest {
         assertNull(matchAudioTrack(tracks, "4", "audio/alac", null, null))
         assertEquals(AudioCodec.UNKNOWN, AudioCodec.fromMimeType("audio/mp4"))
         assertEquals(AudioCodec.DSD, AudioCodec.fromMimeType("audio/x-dsd"))
+        assertEquals(AudioCodec.DSD, AudioCodec.fromMimeType("audio/dff"))
+        assertEquals(AudioCodec.DSD, AudioCodec.fromMimeType("audio/x-dff"))
     }
 
     @Test fun channelLayoutRequiresAnExplicitPositionalMaskAndAConsistentCount() {

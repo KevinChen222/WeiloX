@@ -74,8 +74,6 @@ import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.zIndex
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.boundsInRoot
-import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
@@ -146,10 +144,12 @@ import com.amplayer.navidrome.ui.local.LocalFolderManagerCard
 import com.amplayer.navidrome.ui.local.LocalFolderNavLocation
 import com.amplayer.navidrome.ui.local.localFolderBrowserItems
 import com.amplayer.navidrome.ui.navigation.AlbumZoomAnchor
+import com.amplayer.navidrome.ui.navigation.AlbumZoomTopChromeKey
 import com.amplayer.navidrome.ui.navigation.BindDockScrollMinimization
 import com.amplayer.navidrome.ui.navigation.LocalAlbumZoomController
-import com.amplayer.navidrome.ui.navigation.LocalAlbumZoomTopOcclusionPx
+import com.amplayer.navidrome.ui.navigation.LocalAlbumZoomTopChromeKey
 import com.amplayer.navidrome.ui.navigation.LocalIsNavTransitioning
+import com.amplayer.navidrome.ui.navigation.albumZoomSourceTopChrome
 import com.amplayer.navidrome.ui.playlists.LocalPlaylistActions
 import com.amplayer.navidrome.ui.playlists.storageLabel
 import com.amplayer.navidrome.ui.server.QuickSourceSwitcherOverlay
@@ -288,7 +288,6 @@ fun LibraryRootScreen(
         if (onOpenDownloads == null) list.filterNot { it == LibraryCategoryKey.DOWNLOADS } else list
     }
 
-    val pinnedTopBarBottomPx = remember { mutableFloatStateOf(0f) }
     val browseBackdropAllowed = LocalAmBrowseBackdropAllowed.current
     val albumZoomController = LocalAlbumZoomController.current
     val isOccludedByAlbumZoom = albumZoomController != null &&
@@ -309,11 +308,9 @@ fun LibraryRootScreen(
         }
     }
 
-    CompositionLocalProvider(
-        LocalAlbumZoomTopOcclusionPx provides {
-            if (collapseState.isPinned) pinnedTopBarBottomPx.floatValue else 0f
-        },
-    ) {
+    val rootTopChromeKey = remember { AlbumZoomTopChromeKey() }
+
+    CompositionLocalProvider(LocalAlbumZoomTopChromeKey provides rootTopChromeKey) {
     Box(
         modifier = modifier
             .fillMaxSize()
@@ -331,7 +328,17 @@ fun LibraryRootScreen(
             userScrollEnabled = draggedCategory == null,
             modifier = Modifier
                 .fillMaxSize()
-                .liquidGlassSource(topBarBackdrop, enabled = pinnedTopBarSamplingEnabled)
+                .liquidGlassSource(
+                    backdrop = topBarBackdrop,
+                    enabled = pinnedTopBarSamplingEnabled,
+                    onDrawOverlay = { backdropOriginInRoot ->
+                        albumZoomController?.drawPatchedSourceArtworkInBackdrop(
+                            key = rootTopChromeKey,
+                            backdropOriginInRoot = backdropOriginInRoot,
+                            drawScope = this,
+                        )
+                    },
+                )
                 .background(colors.bgCanvas)
                 .amElasticPullStretch(collapseState.pullOverscrollPx)
                 .testTag("library_root_list"),
@@ -616,15 +623,13 @@ fun LibraryRootScreen(
         AmPinnedGlassTopBar(
             title = "资料库",
             visible = collapseState.isPinned,
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .albumZoomSourceTopChrome(rootTopChromeKey),
             backdrop = topBarBackdrop,
             canSampleBackdrop = { pinnedTopBarSamplingEnabled },
             useProgressiveScrim = true,
             showCollapsedTitle = false,
-            modifier = Modifier.onGloballyPositioned { coords ->
-                if (coords.isAttached) {
-                    pinnedTopBarBottomPx.floatValue = coords.boundsInRoot().bottom
-                }
-            },
             actions = {
                 if (collapseState.isPinned && activeServer != null) {
                     SourceSwitcherTriggerPill(
@@ -911,7 +916,6 @@ fun LibrarySubPageScreen(
     val pinnedTopBarSamplingEnabled = !isNavTransitioning &&
         !isOccludedByAlbumZoom &&
         browseBackdropAllowed()
-    val pinnedTopBarBottomPx = remember { mutableFloatStateOf(0f) }
 
     val openAlbumSortMenu: (Float, Rect) -> Unit = { anchorY, bounds ->
         haptics.tick()
@@ -958,9 +962,9 @@ fun LibrarySubPageScreen(
         )
     }
 
-    CompositionLocalProvider(
-        LocalAlbumZoomTopOcclusionPx provides { pinnedTopBarBottomPx.floatValue },
-    ) {
+    val subPageTopChromeKey = remember { AlbumZoomTopChromeKey() }
+
+    CompositionLocalProvider(LocalAlbumZoomTopChromeKey provides subPageTopChromeKey) {
     Box(
         modifier = modifier
             .fillMaxSize()
@@ -971,7 +975,17 @@ fun LibrarySubPageScreen(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .liquidGlassSource(topBarBackdrop, enabled = pinnedTopBarSamplingEnabled)
+                .liquidGlassSource(
+                    backdrop = topBarBackdrop,
+                    enabled = pinnedTopBarSamplingEnabled,
+                    onDrawOverlay = { backdropOriginInRoot ->
+                        albumZoomController?.drawPatchedSourceArtworkInBackdrop(
+                            key = subPageTopChromeKey,
+                            backdropOriginInRoot = backdropOriginInRoot,
+                            drawScope = this,
+                        )
+                    },
+                )
                 .background(colors.bgCanvas),
         ) {
         if (activeGridState != null) {
@@ -1484,25 +1498,25 @@ fun LibrarySubPageScreen(
             }
         }
 
-        AmTopProgressiveScrim(
+        Box(
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .fillMaxWidth()
-                .height(topChromeClearance + 18.dp),
-            baseColor = colors.bgCanvas,
-            backdrop = topBarBackdrop,
-            enableProgressiveBlur = pinnedTopBarSamplingEnabled,
-        )
-
-        DetailCornerTopBar(
-            modifier = Modifier
-                .align(Alignment.TopCenter)
-                .onGloballyPositioned { coords ->
-                    if (coords.isAttached) {
-                        pinnedTopBarBottomPx.floatValue = coords.boundsInRoot().bottom
-                    }
-                },
+                .albumZoomSourceTopChrome(subPageTopChromeKey),
         ) {
+            AmTopProgressiveScrim(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth()
+                    .height(topChromeClearance + 18.dp),
+                baseColor = colors.bgCanvas,
+                backdrop = topBarBackdrop,
+                enableProgressiveBlur = pinnedTopBarSamplingEnabled,
+            )
+
+            DetailCornerTopBar(
+                modifier = Modifier.align(Alignment.TopCenter),
+            ) {
             DetailCornerBackButton(
                 onClick = onBack,
                 spec = cornerGlassSpec,
@@ -1599,6 +1613,7 @@ fun LibrarySubPageScreen(
                     }
                 }
             }
+        }
         }
     }
     }

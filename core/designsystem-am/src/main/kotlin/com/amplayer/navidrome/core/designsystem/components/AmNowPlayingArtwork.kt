@@ -1,10 +1,12 @@
 package com.amplayer.navidrome.core.designsystem.components
 
+import android.content.Context
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -14,6 +16,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -42,12 +45,11 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.lerp
 import androidx.compose.ui.zIndex
-import coil3.SingletonImageLoader
 import coil3.compose.AsyncImage
-import coil3.memory.MemoryCache
-import coil3.request.ImageRequest
+import coil3.compose.asPainter
 import com.amplayer.navidrome.core.designsystem.cover.CoverArtTier
 import com.amplayer.navidrome.core.designsystem.cover.SubsonicCoverRequest
+import com.amplayer.navidrome.core.designsystem.cover.cachedHeroPreview
 import com.amplayer.navidrome.core.designsystem.cover.toCoilImageRequest
 import com.amplayer.navidrome.core.designsystem.theme.AmMotionConfig
 import com.amplayer.navidrome.core.designsystem.theme.AmShapes
@@ -66,10 +68,8 @@ import kotlinx.coroutines.delay
  *   or live Motion Lab overrides) with a soft colored diffuse ambient shadow offset `+12dp` below.
  * - **Paused**: retracts gracefully to `scale = 0.78f` via a `560ms` cubic-out curve while the
  *   ambient shadow softens and recedes.
- * - **Zero-flash track switch**: uses a dual-slot retained underlay with Coil `THUMBNAIL_240`
- *   `placeholderMemoryCacheKey` + `crossfade(0)` so the previous song's cover stays visible
- *   underneath until the incoming cover is ready, then smoothly crossfades in over `420ms` with a
- *   gentle `0.95f -> 1.0f` scale bloom.
+ * - **Track switch**: keeps the previous cover underneath until an incoming cached preview or
+ *   decoded image is ready, then crossfades over `420ms` with a `0.95f -> 1.0f` scale bloom.
  */
 @Composable
 fun AmNowPlayingArtwork(
@@ -85,6 +85,7 @@ fun AmNowPlayingArtwork(
     shadowStrengthProvider: () -> Float = { 1f },
     onArtworkFramePositioned: ((LayoutCoordinates) -> Unit)? = null,
     placeholderContent: (@Composable () -> Unit)? = null,
+    loadPrimaryArtwork: Boolean = true,
 ) {
     val context = LocalContext.current
     val motion = LocalAmMotionConfig.current
@@ -416,6 +417,7 @@ fun AmNowPlayingArtwork(
                     val isSlot0Incoming = transitioningToSlot == 0
                     ArtworkCrossfadeSlot(
                         coverRequest = slot0Request,
+                        loadPrimaryArtwork = loadPrimaryArtwork && slot0Request == coverRequest,
                         contentDescription = if (!isSlot0Incoming) contentDescription else null,
                         isIncoming = isSlot0Incoming,
                         progressProvider = if (isSlot0Incoming) {
@@ -442,6 +444,7 @@ fun AmNowPlayingArtwork(
                     val isSlot1Incoming = transitioningToSlot == 1
                     ArtworkCrossfadeSlot(
                         coverRequest = slot1Request,
+                        loadPrimaryArtwork = loadPrimaryArtwork && slot1Request == coverRequest,
                         contentDescription = if (!isSlot1Incoming) contentDescription else null,
                         isIncoming = isSlot1Incoming,
                         progressProvider = if (isSlot1Incoming) {
@@ -471,6 +474,7 @@ fun AmNowPlayingArtwork(
 @Composable
 private fun ArtworkCrossfadeSlot(
     coverRequest: SubsonicCoverRequest?,
+    loadPrimaryArtwork: Boolean,
     contentDescription: String?,
     isIncoming: Boolean,
     progressProvider: () -> Float,
@@ -480,31 +484,41 @@ private fun ArtworkCrossfadeSlot(
 ) {
     if (coverRequest == null) return
     val context = LocalContext.current
+    val preview = remember(context, coverRequest) { coverRequest.cachedHeroPreview(context) }
+    val thumbRequest = remember(context, coverRequest, preview) {
+        if (preview != null || coverRequest.tier == CoverArtTier.THUMBNAIL_240) {
+            null
+        } else {
+            coverRequest.copy(tier = CoverArtTier.THUMBNAIL_240)
+                .toCoilImageRequest(context = context, crossfadeMillis = 0)
+        }
+    }
+    var thumbnailFinished by remember(thumbRequest) { mutableStateOf(thumbRequest == null) }
     var retryAttempt by remember(coverRequest) { mutableIntStateOf(0) }
     var pendingRetry by remember(coverRequest) { mutableStateOf(false) }
     var primaryLoaded by remember(coverRequest) { mutableStateOf(false) }
+    var primaryFailed by remember(coverRequest) { mutableStateOf(false) }
+    // Retain a started primary painter through the handoff, including interrupted collapses.
+    var primaryRequested by remember(coverRequest) { mutableStateOf(loadPrimaryArtwork) }
 
-    LaunchedEffect(coverRequest, pendingRetry, retryAttempt) {
-        if (!pendingRetry) return@LaunchedEffect
+    LaunchedEffect(coverRequest, loadPrimaryArtwork) {
+        if (loadPrimaryArtwork) primaryRequested = true
+    }
+    LaunchedEffect(coverRequest, pendingRetry, retryAttempt, loadPrimaryArtwork) {
+        if (!pendingRetry || !loadPrimaryArtwork) return@LaunchedEffect
         val backoffMs = if (retryAttempt == 0) 350L else 1000L
         delay(backoffMs)
         pendingRetry = false
         retryAttempt += 1
     }
-
-    val thumbRequest = remember(context, coverRequest) {
-        if (coverRequest.tier != CoverArtTier.THUMBNAIL_240) {
-            SubsonicCoverRequest(
-                serverId = coverRequest.serverId,
-                coverArtId = coverRequest.coverArtId,
-                tier = CoverArtTier.THUMBNAIL_240,
-            ).toCoilImageRequest(context = context, crossfadeMillis = 0)
-        } else {
-            null
+    LaunchedEffect(coverRequest, preview) {
+        if (preview != null && !primaryLoaded) {
+            resolveNaturalArtworkAspectRatio(preview.width, preview.height)?.let(onAspectRatioResolved)
+            onReady()
         }
     }
-    val primaryRequest = remember(context, coverRequest, retryAttempt) {
-        coverRequest.toZeroFlashCoilRequest(context)
+    LaunchedEffect(coverRequest, primaryFailed, thumbnailFinished) {
+        if (primaryFailed && thumbnailFinished) onReady()
     }
 
     Box(
@@ -525,95 +539,73 @@ private fun ArtworkCrossfadeSlot(
             },
         contentAlignment = Alignment.Center,
     ) {
-        // Persistent THUMBNAIL_240 underlay ensures the cover never drops to a solid blank gray
-        // placeholder while DETAIL_640 is decoding, and unmounts once primary succeeds to avoid
-        // any aspect mismatch or extra GPU overdraw.
-        if (thumbRequest != null && !primaryLoaded) {
-            AsyncImage(
-                model = thumbRequest,
-                contentDescription = null,
-                contentScale = ContentScale.Fit,
-                onSuccess = { state ->
-                    if (!primaryLoaded) {
+        if (!primaryLoaded) {
+            if (preview != null) {
+                Image(
+                    painter = remember(context, preview) { preview.asPainter(context) },
+                    contentDescription = contentDescription,
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            } else if (thumbRequest != null) {
+                AsyncImage(
+                    model = thumbRequest,
+                    contentDescription = contentDescription,
+                    contentScale = ContentScale.Fit,
+                    onSuccess = { state ->
+                        thumbnailFinished = true
+                        if (!primaryLoaded) {
+                            resolveNaturalArtworkAspectRatio(
+                                widthPx = state.result.image.width,
+                                heightPx = state.result.image.height,
+                            )?.let(onAspectRatioResolved)
+                            onReady()
+                        }
+                    },
+                    onError = { thumbnailFinished = true },
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+        }
+
+        if (primaryRequested) {
+            val primaryRequest = remember(context, coverRequest) {
+                coverRequest.toCoilImageRequest(context = context, crossfadeMillis = 0)
+            }
+            key(coverRequest, retryAttempt) {
+                AsyncImage(
+                    model = primaryRequest,
+                    contentDescription = if (primaryLoaded || (preview == null && thumbRequest == null)) {
+                        contentDescription
+                    } else {
+                        null
+                    },
+                    contentScale = ContentScale.Fit,
+                    onSuccess = { state ->
+                        pendingRetry = false
+                        primaryLoaded = true
                         resolveNaturalArtworkAspectRatio(
                             widthPx = state.result.image.width,
                             heightPx = state.result.image.height,
                         )?.let(onAspectRatioResolved)
-                    }
-                    onReady()
-                },
-                modifier = Modifier.fillMaxSize(),
-            )
-        }
-
-        androidx.compose.runtime.key(coverRequest, retryAttempt) {
-            AsyncImage(
-                model = primaryRequest,
-                contentDescription = contentDescription,
-                contentScale = ContentScale.Fit,
-                onSuccess = { state ->
-                    pendingRetry = false
-                    primaryLoaded = true
-                    resolveNaturalArtworkAspectRatio(
-                        widthPx = state.result.image.width,
-                        heightPx = state.result.image.height,
-                    )?.let(onAspectRatioResolved)
-                    onReady()
-                },
-                onError = {
-                    if (retryAttempt < MAX_COVER_RETRY_ATTEMPTS) {
-                        pendingRetry = true
-                    } else {
                         onReady()
-                    }
-                },
-                modifier = Modifier.fillMaxSize(),
-            )
+                    },
+                    onError = {
+                        if (retryAttempt < MAX_COVER_RETRY_ATTEMPTS) {
+                            pendingRetry = true
+                        } else {
+                            primaryFailed = true
+                        }
+                    },
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
         }
     }
 }
 
-private fun resolveCachedAspectRatio(
-    context: android.content.Context,
-    coverRequest: SubsonicCoverRequest?,
-): Float? {
-    if (coverRequest == null) return null
-    val memCache = runCatching { SingletonImageLoader.get(context).memoryCache }.getOrNull() ?: return null
-    val candidateKeys = listOf(
-        coverRequest.stableCacheKey,
-        SubsonicCoverRequest(coverRequest.serverId, coverRequest.coverArtId, CoverArtTier.GRID_400).stableCacheKey,
-        SubsonicCoverRequest(coverRequest.serverId, coverRequest.coverArtId, CoverArtTier.THUMBNAIL_240).stableCacheKey,
-    )
-    for (key in candidateKeys) {
-        val image = memCache[MemoryCache.Key(key)]?.image ?: continue
-        val ratio = resolveNaturalArtworkAspectRatio(image.width, image.height)
-        if (ratio != null) return ratio
-    }
-    return null
-}
-
-private fun SubsonicCoverRequest.toZeroFlashCoilRequest(context: android.content.Context): ImageRequest {
-    val memCache = SingletonImageLoader.get(context).memoryCache
-    val gridKey = SubsonicCoverRequest(
-        serverId = serverId,
-        coverArtId = coverArtId,
-        tier = CoverArtTier.GRID_400,
-    ).stableCacheKey
-    val thumbKey = SubsonicCoverRequest(
-        serverId = serverId,
-        coverArtId = coverArtId,
-        tier = CoverArtTier.THUMBNAIL_240,
-    ).stableCacheKey
-    val placeholderKey = if (memCache?.get(MemoryCache.Key(gridKey)) != null) {
-        gridKey
-    } else {
-        thumbKey
-    }
-    return toCoilImageRequest(context = context, crossfadeMillis = 0)
-        .newBuilder()
-        .placeholderMemoryCacheKey(placeholderKey)
-        .build()
-}
+private fun resolveCachedAspectRatio(context: Context, coverRequest: SubsonicCoverRequest?): Float? =
+    coverRequest?.cachedHeroPreview(context)?.let { resolveNaturalArtworkAspectRatio(it.width, it.height) }
 
 internal data class FittedArtworkSize(
     val width: Float,
@@ -652,11 +644,10 @@ internal fun computeFittedArtworkSize(
 }
 
 /**
- * Smoothly ramps the ambient artwork shadow across sheet expansion (`0.45f -> 0.95f`) using C1
- * smoothstep and caps peak playing opacity at `0.22f` so the halo settles well before the
- * `0.990f` hero artwork reveal with zero ring pop.
+ * Rounded-rectangle drop shadow parameters shared by [AmNowPlayingArtwork] and
+ * `UnifiedMiniPlayerHost` so the flying cover hands off 1:1 with the settled hero artwork.
  */
-internal data class ArtworkDropShadowParams(
+data class ArtworkDropShadowParams(
     val alpha: Float,
     val offsetYDp: Float,
     val spreadDp: Float,
@@ -664,11 +655,12 @@ internal data class ArtworkDropShadowParams(
 
 /**
  * Computes the rounded-rect dark contact + diffuse outer drop shadow parameters for
- * [AmNowPlayingArtwork] across paused (`breathFraction = 0f`: `+5dp`, `0.14f` alpha) and playing
- * (`breathFraction = 1f`: `+10dp`, `0.22f` alpha) states, smoothly ramped over sheet expansion
+ * [AmNowPlayingArtwork] across paused (`breathFraction = 0f`: `+6dp`, `14dp` blur, `0.26f` alpha)
+ * and playing (`breathFraction = 1f`: `+10dp`, `22dp` blur, `0.42f` alpha — calibrated to match
+ * Album Detail's dark/colored backdrop shadow) states, smoothly ramped over sheet expansion
  * `[0.45f, 0.95f]`.
  */
-internal fun computeArtworkDropShadowParams(
+fun computeArtworkDropShadowParams(
     breathFraction: Float,
     expandProgress: Float,
     shadowStrength: Float = 1f,
@@ -685,6 +677,11 @@ internal fun computeArtworkDropShadowParams(
     )
 }
 
+/**
+ * Smoothly ramps the colored ambient artwork halo across sheet expansion (`0.45f -> 0.95f`) using
+ * C1 smoothstep and caps peak playing opacity at `0.22f` so the halo settles well before the
+ * `0.990f` hero artwork reveal with zero ring pop.
+ */
 internal fun computeAmbientShadowAlpha(
     breathFraction: Float,
     expandProgress: Float,
@@ -720,11 +717,11 @@ private const val PLAYING_SCALE: Float = 1.0f
 private const val PAUSED_SCALE: Float = 0.78f
 private const val AMBIENT_SHADOW_PAUSED_ALPHA: Float = 0.08f
 private const val AMBIENT_SHADOW_PLAYING_ALPHA: Float = 0.22f
-private const val DROP_SHADOW_PAUSED_ALPHA: Float = 0.14f
-private const val DROP_SHADOW_PLAYING_ALPHA: Float = 0.22f
-private const val DROP_SHADOW_PAUSED_OFFSET_Y_DP: Float = 5f
+private const val DROP_SHADOW_PAUSED_ALPHA: Float = 0.26f
+private const val DROP_SHADOW_PLAYING_ALPHA: Float = 0.42f
+private const val DROP_SHADOW_PAUSED_OFFSET_Y_DP: Float = 6f
 private const val DROP_SHADOW_PLAYING_OFFSET_Y_DP: Float = 10f
-private const val DROP_SHADOW_PAUSED_SPREAD_DP: Float = 12f
+private const val DROP_SHADOW_PAUSED_SPREAD_DP: Float = 14f
 private const val DROP_SHADOW_PLAYING_SPREAD_DP: Float = 22f
 private const val MEILOX_PLAY_DAMPING: Float = 0.65f
 private const val MEILOX_PLAY_STIFFNESS: Float = 150f

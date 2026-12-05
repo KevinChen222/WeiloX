@@ -40,6 +40,7 @@
     <string name="signal_hw_codec">MediaCodec · Hardware</string>
     <string name="signal_sw_codec">MediaCodec · Software</string>
     <string name="signal_ffmpeg">FFmpeg · Software</string>
+    <string name="signal_dsd_extractor">Built-in DSD Decoder</string>
     <string name="signal_raw_pcm">Raw PCM</string>
     <string name="signal_passthrough">Compressed passthrough</string>
     <string name="signal_offload">Audio offload</string>

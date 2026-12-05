@@ -40,6 +40,7 @@
     <string name="signal_hw_codec">MediaCodec · 硬件解码</string>
     <string name="signal_sw_codec">MediaCodec · 软件解码</string>
     <string name="signal_ffmpeg">FFmpeg · 软件解码</string>
+    <string name="signal_dsd_extractor">内置 DSD 解码器</string>
     <string name="signal_raw_pcm">原始 PCM</string>
     <string name="signal_passthrough">压缩音频直通</string>
     <string name="signal_offload">音频卸载（Offload）</string>

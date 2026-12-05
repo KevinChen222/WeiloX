@@ -32,15 +32,18 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.GraphicsLayerScope
 import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -51,6 +54,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.amplayer.navidrome.core.designsystem.components.AmGaussianShadowPainter
 import com.amplayer.navidrome.core.designsystem.theme.AmShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.jelly.JellyBloomConfig
@@ -64,7 +68,6 @@ import com.amplayer.navidrome.core.jelly.LocalJellyTimeScale
 import com.amplayer.navidrome.core.liquidglass.optics.LiquidBackdrop
 import com.amplayer.navidrome.core.liquidglass.optics.LiquidBackdropEffects
 import com.amplayer.navidrome.core.liquidglass.optics.LiquidBackdropHighlight
-import com.amplayer.navidrome.core.liquidglass.optics.LiquidBackdropShadow
 import com.amplayer.navidrome.core.liquidglass.optics.LocalLiquidBackdrop
 import com.amplayer.navidrome.core.liquidglass.optics.isLiquidGlassLensSupportedShape
 import com.amplayer.navidrome.core.liquidglass.optics.liquidBackdropSurface
@@ -72,7 +75,8 @@ import com.amplayer.navidrome.core.liquidglass.tokens.LocalLiquidGlassTier
 import com.amplayer.navidrome.core.liquidglass.tuning.LocalLiquidGlassTuning
 import com.kyant.capsule.ContinuousRoundedRectangle
 
-private val NowPlayingOverlayCardShape = ContinuousRoundedRectangle(28.dp)
+private val NowPlayingOverlayCardCornerRadius = 28.dp
+private val NowPlayingOverlayCardShape = ContinuousRoundedRectangle(NowPlayingOverlayCardCornerRadius)
 private val NowPlayingOverlayLiveFill = Color(0xFF16161C).copy(alpha = 0.68f)
 private val NowPlayingOverlayFallbackFill = Color(0xFF16161C).copy(alpha = 0.92f)
 private val NowPlayingOverlayFallbackBorderTop = Color.White.copy(alpha = 0.24f)
@@ -160,6 +164,46 @@ internal object NowPlayingGlassOverlayMath {
         return visible || safeProgress > OVERLAY_UNMOUNT_EPSILON
     }
 
+    fun shouldDeferOpeningFrame(visible: Boolean, currentProgress: Float): Boolean =
+        visible && currentProgress.isFinite() && currentProgress <= OVERLAY_UNMOUNT_EPSILON
+
+    fun shouldSampleGlassBackdrop(glassOpticsWeight: Float): Boolean =
+        glassOpticsWeight.isFinite() && glassOpticsWeight > 0.01f
+
+    fun shouldUseOpticalHighlight(isAnimating: Boolean, glassOpticsWeight: Float): Boolean =
+        !isAnimating && shouldSampleGlassBackdrop(glassOpticsWeight)
+
+    fun shouldIncludeSignalPathDetails(
+        isExpanded: Boolean,
+        showQualityDialog: Boolean,
+        isQualityOverlayMounted: Boolean,
+        isHostStarted: Boolean,
+    ): Boolean = isExpanded && (showQualityDialog || isQualityOverlayMounted) && isHostStarted
+
+    fun shouldKeepMenuBackdropActive(
+        isContextMenuActive: Boolean,
+        showGoToSheet: Boolean,
+        showQualityDialog: Boolean,
+        isQualityOverlayMounted: Boolean,
+        showExtrasSheet: Boolean,
+        isExtrasOverlayMounted: Boolean,
+        showHifiDspSheet: Boolean,
+        isHifiDspOverlayMounted: Boolean,
+    ): Boolean = isContextMenuActive ||
+        showGoToSheet ||
+        showQualityDialog ||
+        isQualityOverlayMounted ||
+        showExtrasSheet ||
+        isExtrasOverlayMounted ||
+        showHifiDspSheet ||
+        isHifiDspOverlayMounted
+
+    fun shouldFreezeAnchoredOverlayBackdrop(
+        isContextMenuActive: Boolean,
+        showGoToSheet: Boolean,
+        isAnchoredOverlayMounted: Boolean,
+    ): Boolean = isAnchoredOverlayMounted && !isContextMenuActive && !showGoToSheet
+
     fun computeScrimAlpha(
         backdropBlurFraction: Float,
         maxScrimAlpha: Float = MAX_SCRIM_ALPHA,
@@ -220,6 +264,7 @@ internal fun NowPlayingAnchoredGlassOverlay(
     cardMaxWidth: Dp = 440.dp,
     transition: JellyOverlayTransition = NowPlayingGlassOverlayMath.DefaultCardTransition,
     interceptBack: Boolean = true,
+    dismissOnCardTap: Boolean = false,
     onMountedChanged: ((Boolean) -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
@@ -232,6 +277,7 @@ internal fun NowPlayingAnchoredGlassOverlay(
 
     val progress = remember { Animatable(0f) }
     var phase by remember { mutableStateOf(JellyTransitionPhase.OPENING) }
+    var isAnimating by remember { mutableStateOf(false) }
     var cardBoundsInRoot by remember { mutableStateOf<Rect?>(null) }
 
     val latestVisible = rememberUpdatedState(visible)
@@ -258,7 +304,17 @@ internal fun NowPlayingAnchoredGlassOverlay(
         } else {
             transition.closeAnimationSpec(timeScale = timeScale)
         }
-        progress.animateTo(targetValue = target, animationSpec = spec)
+        isAnimating = true
+        try {
+            if (NowPlayingGlassOverlayMath.shouldDeferOpeningFrame(visible, progress.value)) {
+                // Allow Frame-0 composition, layout, and cold nowPlayingMenuBackdrop capture to
+                // commit cleanly before starting the 120Hz opening spring clock.
+                withFrameNanos { }
+            }
+            progress.animateTo(targetValue = target, animationSpec = spec)
+        } finally {
+            isAnimating = false
+        }
     }
 
     val isMounted by remember {
@@ -287,6 +343,7 @@ internal fun NowPlayingAnchoredGlassOverlay(
     if (!isMounted) return
 
     val lensShapeSupported = remember { isLiquidGlassLensSupportedShape(NowPlayingOverlayCardShape) }
+    val shadowPainter = remember { AmGaussianShadowPainter() }
     val fallbackBorderBrush = remember {
         Brush.verticalGradient(
             colors = listOf(
@@ -346,7 +403,8 @@ internal fun NowPlayingAnchoredGlassOverlay(
             ),
     ) {
         // Untransformed layout wrapper records steady-state root bounds for accurate anchor pivots
-        // without feedback from the card's animated scale/translation graphicsLayer.
+        // without feedback from the card's animated scale/translation graphicsLayer, and renders
+        // the single-pass analytical AGSL Gaussian drop shadow (zero offscreen 90px Shadow FBO).
         Box(
             modifier = Modifier
                 .align(alignment)
@@ -359,6 +417,25 @@ internal fun NowPlayingAnchoredGlassOverlay(
                     if (coords.isAttached && coords.size.width > 0 && coords.size.height > 0) {
                         cardBoundsInRoot = coords.boundsInRoot()
                     }
+                }
+                .drawBehind {
+                    val frame = evaluateFrame()
+                    if (frame.alpha <= 0.002f) return@drawBehind
+                    val pivotPxX = size.width * frame.pivotX
+                    val pivotPxY = size.height * frame.pivotY
+                    val scaledW = size.width * frame.scaleX
+                    val scaledH = size.height * frame.scaleY
+                    val left = pivotPxX - pivotPxX * frame.scaleX + frame.translationXPx
+                    val top = pivotPxY - pivotPxY * frame.scaleY + frame.translationYPx
+                    val cornerPx = NowPlayingOverlayCardCornerRadius.toPx() * minOf(frame.scaleX, frame.scaleY)
+                    shadowPainter.draw(
+                        drawScope = this,
+                        rect = Rect(left, top, left + scaledW, top + scaledH),
+                        cornerRadiusPx = cornerPx,
+                        blurRadiusPx = 24.dp.toPx(),
+                        offsetYPx = 8.dp.toPx(),
+                        alpha = 0.42f * frame.alpha,
+                    )
                 },
         ) {
             Box(
@@ -371,18 +448,30 @@ internal fun NowPlayingAnchoredGlassOverlay(
                         glassTier = glassTier,
                         effects = { _ ->
                             val opticsWeight = evaluateFrame().glassOpticsWeight
-                            LiquidBackdropEffects(
-                                blurRadiusPx = surfaceOptics.blurRadius.toPx(),
-                                refractionHeightPx = surfaceOptics.refractionHeight.toPx() * opticsWeight,
-                                refractionAmountPx = surfaceOptics.refractionAmount.toPx() * opticsWeight,
-                                depthEffect = surfaceOptics.depthEffect,
-                                chromaticAberration = surfaceOptics.chromaticAberration,
-                                applyVibrancy = surfaceOptics.vibrancy,
+                            if (!NowPlayingGlassOverlayMath.shouldSampleGlassBackdrop(opticsWeight)) {
+                                LiquidBackdropEffects.Disabled
+                            } else {
+                                LiquidBackdropEffects(
+                                    blurRadiusPx = surfaceOptics.blurRadius.toPx(),
+                                    refractionHeightPx = surfaceOptics.refractionHeight.toPx() * opticsWeight,
+                                    refractionAmountPx = surfaceOptics.refractionAmount.toPx() * opticsWeight,
+                                    depthEffect = surfaceOptics.depthEffect,
+                                    chromaticAberration = surfaceOptics.chromaticAberration,
+                                    applyVibrancy = surfaceOptics.vibrancy,
+                                )
+                            }
+                        },
+                        canSampleBackdrop = {
+                            NowPlayingGlassOverlayMath.shouldSampleGlassBackdrop(
+                                evaluateFrame().glassOpticsWeight,
                             )
                         },
                         highlight = {
-                            if (lensShapeSupported) {
-                                val opticsWeight = evaluateFrame().glassOpticsWeight
+                            val opticsWeight = evaluateFrame().glassOpticsWeight
+                            if (
+                                lensShapeSupported &&
+                                NowPlayingGlassOverlayMath.shouldUseOpticalHighlight(isAnimating, opticsWeight)
+                            ) {
                                 LiquidBackdropHighlight(
                                     width = tuning.optics.surfaceHighlightWidth,
                                     blurRadius = tuning.optics.surfaceHighlightBlur,
@@ -395,17 +484,23 @@ internal fun NowPlayingAnchoredGlassOverlay(
                                 null
                             }
                         },
-                        shadow = {
-                            val frame = evaluateFrame()
-                            LiquidBackdropShadow(
-                                radius = 24.dp,
-                                color = Color.Black.copy(alpha = 0.42f),
-                                alpha = frame.alpha,
-                            )
-                        },
+                        // Single-pass analytical AGSL shadow on the wrapper replaces the offscreen
+                        // 90px Shadow RenderNode (~14 MB VRAM & ~13ms GPU/frame on QHD+ Vulkan).
+                        shadow = null,
                         layerBlock = cardLayerBlock,
                         onDrawSurface = {
                             drawRect(color = NowPlayingOverlayLiveFill)
+                        },
+                        onDrawFront = {
+                            val opticsWeight = evaluateFrame().glassOpticsWeight
+                            if (isAnimating && opticsWeight > 0.01f) {
+                                val r = NowPlayingOverlayCardCornerRadius.toPx()
+                                drawRoundRect(
+                                    color = Color.White.copy(alpha = 0.16f * opticsWeight),
+                                    cornerRadius = CornerRadius(r, r),
+                                    style = Stroke(width = 0.6.dp.toPx()),
+                                )
+                            }
                         },
                         fallback = {
                             this
@@ -422,7 +517,12 @@ internal fun NowPlayingAnchoredGlassOverlay(
                     .clickable(
                         interactionSource = cardInteraction,
                         indication = null,
-                        onClick = {},
+                        enabled = visible,
+                        onClick = {
+                            if (dismissOnCardTap) {
+                                latestOnDismiss.value()
+                            }
+                        },
                     )
                     .padding(horizontal = 20.dp, vertical = 16.dp),
             ) {

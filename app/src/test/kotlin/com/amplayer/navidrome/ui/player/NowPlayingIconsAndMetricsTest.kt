@@ -846,6 +846,90 @@ class NowPlayingIconsAndMetricsTest {
         }
     }
 
+    @Test
+    fun `NowPlayingGlassOverlayMath retains signal path details during close and gates 120Hz glass optics`() {
+        // Signal path details remain populated across the entire closing animation while mounted
+        assertTrue(
+            NowPlayingGlassOverlayMath.shouldIncludeSignalPathDetails(
+                isExpanded = true,
+                showQualityDialog = true,
+                isQualityOverlayMounted = false,
+                isHostStarted = true,
+            ),
+        )
+        assertTrue(
+            NowPlayingGlassOverlayMath.shouldIncludeSignalPathDetails(
+                isExpanded = true,
+                showQualityDialog = false,
+                isQualityOverlayMounted = true,
+                isHostStarted = true,
+            ),
+        )
+        assertFalse(
+            NowPlayingGlassOverlayMath.shouldIncludeSignalPathDetails(
+                isExpanded = true,
+                showQualityDialog = false,
+                isQualityOverlayMounted = false,
+                isHostStarted = true,
+            ),
+        )
+        assertFalse(
+            NowPlayingGlassOverlayMath.shouldIncludeSignalPathDetails(
+                isExpanded = false,
+                showQualityDialog = true,
+                isQualityOverlayMounted = true,
+                isHostStarted = true,
+            ),
+        )
+
+        // Menu backdrop activates synchronously on Frame 0 (showQualityDialog = true) before mount
+        // completes, and freezes only once mounted so every open records a fresh backdrop first.
+        assertTrue(
+            NowPlayingGlassOverlayMath.shouldKeepMenuBackdropActive(
+                isContextMenuActive = false,
+                showGoToSheet = false,
+                showQualityDialog = true,
+                isQualityOverlayMounted = false,
+                showExtrasSheet = false,
+                isExtrasOverlayMounted = false,
+                showHifiDspSheet = false,
+                isHifiDspOverlayMounted = false,
+            ),
+        )
+        assertFalse(
+            NowPlayingGlassOverlayMath.shouldFreezeAnchoredOverlayBackdrop(
+                isContextMenuActive = false,
+                showGoToSheet = false,
+                isAnchoredOverlayMounted = false,
+            ),
+        )
+        assertTrue(
+            NowPlayingGlassOverlayMath.shouldFreezeAnchoredOverlayBackdrop(
+                isContextMenuActive = false,
+                showGoToSheet = false,
+                isAnchoredOverlayMounted = true,
+            ),
+        )
+        assertFalse(
+            NowPlayingGlassOverlayMath.shouldFreezeAnchoredOverlayBackdrop(
+                isContextMenuActive = true,
+                showGoToSheet = false,
+                isAnchoredOverlayMounted = true,
+            ),
+        )
+
+        // Opening frame deferral & optical highlight / backdrop sampling gates
+        assertTrue(NowPlayingGlassOverlayMath.shouldDeferOpeningFrame(visible = true, currentProgress = 0f))
+        assertFalse(NowPlayingGlassOverlayMath.shouldDeferOpeningFrame(visible = true, currentProgress = 0.25f))
+        assertFalse(NowPlayingGlassOverlayMath.shouldDeferOpeningFrame(visible = false, currentProgress = 0f))
+        assertFalse(NowPlayingGlassOverlayMath.shouldSampleGlassBackdrop(0f))
+        assertFalse(NowPlayingGlassOverlayMath.shouldSampleGlassBackdrop(0.005f))
+        assertTrue(NowPlayingGlassOverlayMath.shouldSampleGlassBackdrop(0.05f))
+        assertFalse(NowPlayingGlassOverlayMath.shouldUseOpticalHighlight(isAnimating = true, glassOpticsWeight = 1f))
+        assertTrue(NowPlayingGlassOverlayMath.shouldUseOpticalHighlight(isAnimating = false, glassOpticsWeight = 1f))
+        assertFalse(NowPlayingGlassOverlayMath.shouldUseOpticalHighlight(isAnimating = false, glassOpticsWeight = 0f))
+    }
+
     private fun collectPaths(group: VectorGroup): List<VectorPath> {
         val result = mutableListOf<VectorPath>()
         for (i in 0 until group.size) {

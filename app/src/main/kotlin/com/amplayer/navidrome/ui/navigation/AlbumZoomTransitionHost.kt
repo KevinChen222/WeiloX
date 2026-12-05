@@ -13,8 +13,12 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -33,18 +37,19 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.BlendMode
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
-import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.lerp as lerpColor
+import androidx.compose.ui.graphics.painter.BitmapPainter
+import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.input.pointer.PointerEventPass
@@ -54,6 +59,7 @@ import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
@@ -63,13 +69,17 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import coil3.SingletonImageLoader
-import coil3.compose.AsyncImage
+import coil3.compose.AsyncImagePainter
+import coil3.compose.asPainter
+import coil3.compose.rememberAsyncImagePainter
 import coil3.memory.MemoryCache
+import coil3.toBitmap
 import com.amplayer.navidrome.core.designsystem.components.AmGaussianShadowPainter
 import com.amplayer.navidrome.core.designsystem.components.AmIcons
 import com.amplayer.navidrome.core.designsystem.components.AmImmersiveColorBackdrop
 import com.amplayer.navidrome.core.designsystem.cover.CoverArtTier
 import com.amplayer.navidrome.core.designsystem.cover.SubsonicCoverRequest
+import com.amplayer.navidrome.core.designsystem.cover.cachedHeroPreview
 import com.amplayer.navidrome.core.designsystem.cover.toCoilImageRequest
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.jelly.JellyPhysics
@@ -78,6 +88,7 @@ import com.amplayer.navidrome.core.jelly.JellyZoomPhase
 import com.amplayer.navidrome.core.jelly.JellyZoomTransitionMath
 import com.amplayer.navidrome.core.liquidglass.optics.rememberQuantizedBlurEffectPool
 import com.amplayer.navidrome.core.model.Album
+import com.amplayer.navidrome.ui.HeroAlbumCardBottomBlurBackdrop
 import com.amplayer.navidrome.ui.HeroAlbumCardEditorialOverlay
 import com.amplayer.navidrome.ui.rememberAmbientArtwork
 import com.amplayer.navidrome.ui.resolveAlbumBackdropFallback
@@ -137,9 +148,49 @@ private class AnalyticViewportClipShape(
     }
 }
 
+internal data class AlbumZoomHeroPreview(val coverKey: String, val painter: Painter?)
+
+internal val LocalAlbumZoomHeroPreview = compositionLocalOf<AlbumZoomHeroPreview?> { null }
+
 private class ClosingDetailRecordState {
     var hasRecorded: Boolean = false
 }
+
+private data class MatchedAlbumCacheEntry(
+    val key: MemoryCache.Key,
+    val bitmap: android.graphics.Bitmap,
+)
+
+private fun resolveAlbumMemoryCacheEntry(
+    context: android.content.Context,
+    album: Album,
+): MatchedAlbumCacheEntry? = runCatching {
+    val memCache = SingletonImageLoader.get(context).memoryCache ?: return null
+    val candidates = listOfNotNull(
+        SubsonicCoverRequest.from(album, CoverArtTier.DETAIL_640)?.stableCacheKey,
+        SubsonicCoverRequest.from(album, CoverArtTier.GRID_400)?.stableCacheKey,
+        SubsonicCoverRequest.from(album, CoverArtTier.THUMBNAIL_240)?.stableCacheKey,
+    )
+    if (candidates.isEmpty()) return null
+    for (candidate in candidates) {
+        val exactKey = MemoryCache.Key(candidate)
+        val exactImg = memCache[exactKey]?.image ?: continue
+        val bmp = exactImg.toBitmap()
+        if (!bmp.isRecycled) return MatchedAlbumCacheEntry(exactKey, bmp)
+    }
+    val matchedKey = resolvePreferredMemoryCacheKey(
+        candidateKeys = candidates,
+        availableKeys = memCache.keys,
+        keyNameOf = { it.key },
+        isExactEmptyExtras = { it.extras.isEmpty() },
+        pixelAreaOf = { key ->
+            val img = memCache[key]?.image
+            if (img != null) img.width.toLong() * img.height.toLong() else -1L
+        },
+    ) ?: return null
+    val bmp = memCache[matchedKey]?.image?.toBitmap() ?: return null
+    if (bmp.isRecycled) null else MatchedAlbumCacheEntry(matchedKey, bmp)
+}.getOrNull()
 
 private class ZoomFrameMemo {
     private var lastP: Float = Float.NaN
@@ -240,6 +291,61 @@ internal fun BoxWithConstraintsScope.AlbumZoomTransitionHost(
         onHeroArtworkBoundsChanged: (Rect) -> Unit,
     ) -> Unit,
 ) {
+    DisposableEffect(controller) {
+        controller.isHostComposed = true
+        onDispose {
+            controller.isHostComposed = false
+        }
+    }
+
+    // Layer D (zIndex = 1.8f, 0 pointerInput, ALWAYS MOUNTED): Replays the pre-recorded & frozen
+    // source top-chrome GraphicsLayer (AmTopProgressiveScrim + floating `<` / inline title / `排序`
+    // / `[ ☆ | ••• ]` / server pill / avatar) strictly above Layer A/B/C from Open Frame 0 with
+    // zero composition/layout lag, zero idle draw cost, and zero Close Landing glass tint snap.
+    var layerDOriginInRoot by remember { mutableStateOf(hostOriginInRoot) }
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .zIndex(1.8f)
+            .clipToBounds()
+            .onGloballyPositioned { coords ->
+                if (coords.isAttached) {
+                    val pos = coords.positionInRoot()
+                    if (pos.x.isFinite() && pos.y.isFinite() && layerDOriginInRoot != pos) {
+                        layerDOriginInRoot = pos
+                    }
+                }
+            }
+            .graphicsLayer {
+                if (
+                    !controller.isActive ||
+                    controller.isHandingOffToNavPush ||
+                    controller.activeAnchor?.topChromeKey == null
+                ) {
+                    alpha = 0f
+                    return@graphicsLayer
+                }
+                alpha = controller.currentSourceTopChromeAlpha()
+            }
+            .drawBehind {
+                if (!controller.isActive || controller.isHandingOffToNavPush) {
+                    return@drawBehind
+                }
+                val topChromeKey = controller.activeAnchor?.topChromeKey ?: return@drawBehind
+                if (controller.currentSourceTopChromeAlpha() <= 0.001f) {
+                    return@drawBehind
+                }
+                val chromeState = controller.resolveSourceTopChrome(topChromeKey)
+                    ?: return@drawBehind
+                if (!chromeState.hasRecorded) return@drawBehind
+                val dx = chromeState.originInRoot.x - layerDOriginInRoot.x
+                val dy = chromeState.originInRoot.y - layerDOriginInRoot.y
+                translate(left = dx, top = dy) {
+                    drawLayer(chromeState.layer)
+                }
+            },
+    )
+
     val album = controller.activeAlbum
     val anchor = controller.activeAnchor
     if (album == null || anchor == null) return
@@ -310,34 +416,53 @@ internal fun BoxWithConstraintsScope.AlbumZoomTransitionHost(
             )
         }
 
-        val placeholderRequest = remember(context, album) {
-            val gridReq = SubsonicCoverRequest.from(album, CoverArtTier.GRID_400) ?: return@remember null
-            val detailReq = SubsonicCoverRequest.from(album, CoverArtTier.DETAIL_640) ?: return@remember null
-            val memCache = SingletonImageLoader.get(context).memoryCache
-            val chosen = if (memCache?.get(MemoryCache.Key(detailReq.stableCacheKey)) != null) {
-                detailReq
+        val matchedCacheEntry = remember(context, album) {
+            resolveAlbumMemoryCacheEntry(context = context, album = album)
+        }
+        val originalCover = remember(album) { SubsonicCoverRequest.from(album, CoverArtTier.ORIGINAL) }
+        val syncCachedCoverPainter: Painter? = remember(context, matchedCacheEntry, anchor.sourceKey, originalCover) {
+            val fromCache = matchedCacheEntry?.bitmap
+                ?.takeUnless { it.isRecycled }
+                ?.let { BitmapPainter(it.asImageBitmap()) }
+            fromCache ?: controller.resolveSourceCoverPainter(anchor.sourceKey)
+                ?: originalCover?.cachedHeroPreview(context)?.asPainter(context)
+        }
+        val placeholderRequest = remember(context, originalCover, syncCachedCoverPainter) {
+            if (syncCachedCoverPainter == null) {
+                originalCover?.copy(tier = CoverArtTier.GRID_400)
+                    ?.toCoilImageRequest(context = context, crossfadeMillis = 0)
             } else {
-                gridReq
+                null
             }
-            chosen.toCoilImageRequest(context = context, crossfadeMillis = 0)
         }
-        val detailRequest = remember(context, album) {
-            val detailReq = SubsonicCoverRequest.from(album, CoverArtTier.DETAIL_640) ?: return@remember null
-            val gridKey = SubsonicCoverRequest.from(album, CoverArtTier.GRID_400)?.stableCacheKey
-            detailReq
-                .toCoilImageRequest(context = context, crossfadeMillis = 0)
-                .newBuilder()
-                .placeholderMemoryCacheKey(gridKey)
-                .build()
+        val detailRequest = remember(context, originalCover, matchedCacheEntry) {
+            val detailCover = originalCover?.copy(tier = CoverArtTier.DETAIL_640)
+            // A synchronous 640 painter already satisfies the host's detail preview request.
+            detailCover?.takeUnless { it.stableCacheKey == matchedCacheEntry?.key?.key }
+                ?.toCoilImageRequest(context = context, crossfadeMillis = 0)
         }
-        val isSharedArtworkInitiallyCached = remember(context, album) {
-            val memCache = SingletonImageLoader.get(context).memoryCache ?: return@remember false
-            val detailKey = SubsonicCoverRequest.from(album, CoverArtTier.DETAIL_640)?.stableCacheKey
-            val gridKey = SubsonicCoverRequest.from(album, CoverArtTier.GRID_400)?.stableCacheKey
-            (detailKey != null && memCache[MemoryCache.Key(detailKey)] != null) ||
-                (gridKey != null && memCache[MemoryCache.Key(gridKey)] != null)
+        val loadedPreviewPainter = if (placeholderRequest != null) {
+            val state by rememberAsyncImagePainter(placeholderRequest, contentScale = ContentScale.Crop)
+                .state.collectAsState()
+            (state as? AsyncImagePainter.State.Success)?.painter
+        } else {
+            syncCachedCoverPainter
         }
-        var isSharedArtworkLoaded by remember { mutableStateOf(isSharedArtworkInitiallyCached) }
+        val loadedDetailPainter = if (detailRequest != null) {
+            val state by rememberAsyncImagePainter(detailRequest, contentScale = ContentScale.Crop)
+                .state.collectAsState()
+            (state as? AsyncImagePainter.State.Success)?.painter
+        } else {
+            null
+        }
+        // Both layers use the same decoded artwork until the hero's original is available.
+        val sharedCoverPainter = loadedDetailPainter ?: loadedPreviewPainter
+        val heroPreview = originalCover?.let { AlbumZoomHeroPreview(it.stableCacheKey, sharedCoverPainter) }
+        SideEffect {
+            if (controller.activeCoverPainter == null && controller.isSessionActive(sessionId)) {
+                controller.activeCoverPainter = syncCachedCoverPainter ?: loadedDetailPainter
+            }
+        }
         val sharedShadowPainter = remember { AmGaussianShadowPainter() }
 
         val frameMemo = remember { ZoomFrameMemo() }
@@ -630,46 +755,48 @@ internal fun BoxWithConstraintsScope.AlbumZoomTransitionHost(
                     }
                     .then(detailHandoffBlocker),
             ) {
-                content(
-                    album,
-                    controller.isTransitioning,
-                    {
-                        if (!controller.isSessionActive(sessionId) || isHandingOffToNavPush) {
-                            false
-                        } else {
-                            !currentFrame().isHeroArtworkVisible
-                        }
-                    },
-                    {
-                        shouldHideAlbumHeroShadow(
-                            isSessionActive = controller.isSessionActive(sessionId),
-                            isHandingOffToNavPush = isHandingOffToNavPush,
-                            isSharedArtworkVisible = currentFrame().isSharedArtworkVisible,
-                        )
-                    },
-                    {
-                        if (!controller.isSessionActive(sessionId)) {
-                            0f
-                        } else if (isHandingOffToNavPush) {
-                            1f
-                        } else {
-                            currentFrame().topChromeAlpha
-                        }
-                    },
-                    { localRect ->
-                        // localRect is measured in AlbumDetailScreen's untransformed local space
-                        // (identical to this fillMaxSize host). Freeze during CLOSING/handoff so
-                        // unmounting or background recording never shifts the closing target.
-                        if (
-                            controller.phase != JellyZoomPhase.CLOSING &&
-                            !controller.isHandingOffToNavPush &&
-                            !localRect.isEmpty &&
-                            controller.heroArtworkBoundsInRoot != localRect
-                        ) {
-                            controller.heroArtworkBoundsInRoot = localRect
-                        }
-                    },
-                )
+                CompositionLocalProvider(LocalAlbumZoomHeroPreview provides heroPreview) {
+                    content(
+                        album,
+                        controller.isTransitioning,
+                        {
+                            if (!controller.isSessionActive(sessionId) || isHandingOffToNavPush) {
+                                false
+                            } else {
+                                !currentFrame().isHeroArtworkVisible
+                            }
+                        },
+                        {
+                            shouldHideAlbumHeroShadow(
+                                isSessionActive = controller.isSessionActive(sessionId),
+                                isHandingOffToNavPush = isHandingOffToNavPush,
+                                isSharedArtworkVisible = currentFrame().isSharedArtworkVisible,
+                            )
+                        },
+                        {
+                            if (!controller.isSessionActive(sessionId)) {
+                                0f
+                            } else if (isHandingOffToNavPush) {
+                                1f
+                            } else {
+                                currentFrame().topChromeAlpha
+                            }
+                        },
+                        { localRect ->
+                            // localRect is measured in AlbumDetailScreen's untransformed local space
+                            // (identical to this fillMaxSize host). Freeze during CLOSING/handoff so
+                            // unmounting or background recording never shifts the closing target.
+                            if (
+                                controller.phase != JellyZoomPhase.CLOSING &&
+                                !controller.isHandingOffToNavPush &&
+                                !localRect.isEmpty &&
+                                controller.heroArtworkBoundsInRoot != localRect
+                            ) {
+                                controller.heroArtworkBoundsInRoot = localRect
+                            }
+                        },
+                    )
+                }
 
                 if (isHandingOffToNavPush) {
                     Box(
@@ -862,7 +989,7 @@ internal fun BoxWithConstraintsScope.AlbumZoomTransitionHost(
                             }
                         }
                         .then(
-                            if (!isSharedArtworkLoaded) {
+                            if (sharedCoverPainter == null) {
                                 Modifier.background(colors.artworkPlaceholder)
                             } else {
                                 Modifier
@@ -904,53 +1031,37 @@ internal fun BoxWithConstraintsScope.AlbumZoomTransitionHost(
                         },
                     contentAlignment = Alignment.Center,
                 ) {
-                    if (!isSharedArtworkLoaded) {
+                    if (sharedCoverPainter == null) {
                         Image(
                             painter = rememberVectorPainter(AmIcons.MusicNote),
                             contentDescription = null,
                             colorFilter = ColorFilter.tint(colors.labelTertiary),
                             modifier = Modifier.size(baseSizeDp * 0.42f),
                         )
-                    }
-                    if (placeholderRequest != null) {
-                        AsyncImage(
-                            model = placeholderRequest,
-                            contentDescription = null,
-                            contentScale = ContentScale.Crop,
-                            onSuccess = { isSharedArtworkLoaded = true },
-                            modifier = Modifier.fillMaxSize(),
-                        )
-                    }
-                    if (detailRequest != null) {
-                        AsyncImage(
-                            model = detailRequest,
+                    } else {
+                        Image(
+                            painter = sharedCoverPainter,
                             contentDescription = album.title,
                             contentScale = ContentScale.Crop,
-                            onSuccess = { isSharedArtworkLoaded = true },
                             modifier = Modifier.fillMaxSize(),
                         )
                     }
                 }
 
-                // Sub-layer C3: Optional pixel-parity editorial + bottom Gaussian blur overlay
-                // (e.g. Home HeroAlbumCard) fading smoothly out on OPENING (0..0.22) and back in on
-                // CLOSING (0.24..0) so HeroAlbumCard lands with zero bottom-blur pop or double-face.
+                // Sub-layer C3: Shared pixel-parity editorial + bottom Gaussian blur overlay
+                // (e.g. Home HeroAlbumCard) fading smoothly out on OPENING (0..0.44) and back in on
+                // CLOSING (0.44..0) so HeroAlbumCard opens and lands with zero blur flash or pop.
                 val editorialOverlay = anchor.editorialOverlay
                 if (editorialOverlay != null) {
                     val overlayWidthDp = with(density) { anchor.boundsInRoot.width.coerceAtLeast(1f).toDp() }
                     val overlayHeightDp = with(density) { anchor.boundsInRoot.height.coerceAtLeast(1f).toDp() }
                     val overlayBlurPool = rememberQuantizedBlurEffectPool(maxEntries = 4, stepPx = 2f)
                     val overlayBottomBlurEffect = remember(overlayBlurPool, density) {
-                        overlayBlurPool.getOrNullForRadiusPx(with(density) { 18.dp.toPx() })
-                    }
-                    val overlayBottomBlurMaskBrush = remember {
-                        Brush.verticalGradient(
-                            0.0f to Color.Transparent,
-                            0.56f to Color.Transparent,
-                            0.70f to Color.Black.copy(alpha = 0.78f),
-                            1.0f to Color.Black,
+                        overlayBlurPool.getOrNullForRadiusPx(
+                            with(density) { HERO_EDITORIAL_BLUR_RADIUS_DP.toPx() },
                         )
                     }
+                    val overlayBlurPainter = sharedCoverPainter
                     Box(
                         modifier = Modifier
                             .size(width = overlayWidthDp, height = overlayHeightDp)
@@ -995,36 +1106,16 @@ internal fun BoxWithConstraintsScope.AlbumZoomTransitionHost(
                                 }
                             },
                     ) {
-                        if (overlayBottomBlurEffect != null && (detailRequest != null || placeholderRequest != null)) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .graphicsLayer {
-                                        compositingStrategy = CompositingStrategy.Offscreen
-                                    }
-                                    .drawWithContent {
-                                        drawContent()
-                                        drawRect(
-                                            brush = overlayBottomBlurMaskBrush,
-                                            blendMode = BlendMode.DstIn,
-                                        )
-                                    },
-                            ) {
-                                AsyncImage(
-                                    model = detailRequest ?: placeholderRequest,
-                                    contentDescription = null,
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier
-                                        .fillMaxSize()
-                                        .graphicsLayer {
-                                            renderEffect = overlayBottomBlurEffect
-                                        },
-                                )
-                            }
+                        if (overlayBottomBlurEffect != null && overlayBlurPainter != null) {
+                            HeroAlbumCardBottomBlurBackdrop(
+                                painter = overlayBlurPainter,
+                                blurEffect = overlayBottomBlurEffect,
+                                modifier = Modifier.fillMaxSize(),
+                            )
                         }
                         HeroAlbumCardEditorialOverlay(
                             overlay = editorialOverlay,
-                            hasBlurBackdrop = overlayBottomBlurEffect != null,
+                            hasBlurBackdrop = overlayBottomBlurEffect != null && overlayBlurPainter != null,
                             modifier = Modifier.align(Alignment.BottomCenter),
                         )
                     }

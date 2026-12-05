@@ -4,23 +4,291 @@ import android.os.Build
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.ProvidableCompositionLocal
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
-import com.kyant.backdrop.backdrops.LayerBackdrop
-import com.kyant.backdrop.backdrops.layerBackdrop
-import com.kyant.backdrop.backdrops.rememberLayerBackdrop
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.DefaultShadowColor
+import androidx.compose.ui.graphics.GraphicsLayerScope
+import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.graphics.RenderEffect
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.drawscope.ContentDrawScope
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.DrawTransform
+import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.ui.graphics.layer.GraphicsLayer
+import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.graphics.rememberGraphicsLayer
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.layout.positionInWindow
+import androidx.compose.ui.node.DrawModifierNode
+import androidx.compose.ui.node.GlobalPositionAwareModifierNode
+import androidx.compose.ui.node.ModifierNodeElement
+import androidx.compose.ui.node.invalidateDraw
+import androidx.compose.ui.node.requireDensity
+import androidx.compose.ui.platform.InspectorInfo
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.IntSize
+import com.kyant.backdrop.Backdrop
+import kotlin.math.abs
+import kotlin.math.roundToInt
+
+/**
+ * Pure gate deciding whether [FreezableLayerBackdropNode] should skip re-recording its offscreen
+ * [GraphicsLayer] so consumers keep sampling the existing pristine RenderNode content (e.g., while
+ * an album zoom transition blanks a source card into a white hole underneath floating glass buttons).
+ */
+internal fun shouldSkipBackdropRecord(
+    isFrozen: Boolean,
+    hasRecorded: Boolean,
+    isReleased: Boolean,
+): Boolean = isFrozen && hasRecorded && !isReleased
+
+/**
+ * [Backdrop] implementation matching `kyant0:backdrop`'s `LayerBackdrop` coordinate & inverse-layer
+ * transform semantics while allowing callers to freeze [graphicsLayer] recording on demand without
+ * detaching [layerCoordinates] or wiping the existing RenderNode.
+ */
+@Stable
+internal class FreezableLayerBackdrop(
+    val graphicsLayer: GraphicsLayer,
+    val recordingToken: Any,
+) : Backdrop {
+    override val isCoordinatesDependent: Boolean = true
+
+    internal var layerCoordinates: LayoutCoordinates? by mutableStateOf(null)
+    internal var hasRecorded: Boolean = false
+    private var inverseLayerScope: BackdropInverseLayerScope? = null
+
+    override fun DrawScope.drawBackdrop(
+        density: Density,
+        coordinates: LayoutCoordinates?,
+        layerBlock: (GraphicsLayerScope.() -> Unit)?,
+    ) {
+        val targetCoords = coordinates ?: return
+        val sourceCoords = layerCoordinates ?: return
+        if (!hasRecorded || graphicsLayer.isReleased) return
+        val offset = try {
+            sourceCoords.localPositionOf(targetCoords, Offset.Zero)
+        } catch (_: Exception) {
+            targetCoords.positionInWindow() - sourceCoords.positionInWindow()
+        }
+        withTransform({
+            if (layerBlock != null) {
+                val scope = inverseLayerScope?.also { it.reset() }
+                    ?: BackdropInverseLayerScope().also { inverseLayerScope = it }
+                applyInverseLayerTransform(
+                    drawTransform = this,
+                    scope = scope,
+                    density = density,
+                    layerBlock = layerBlock,
+                )
+            }
+            translate(-offset.x, -offset.y)
+        }) {
+            drawLayer(graphicsLayer)
+        }
+    }
+}
+
+private class BackdropInverseLayerScope : GraphicsLayerScope {
+    override var size: Size = Size.Unspecified
+    override var density: Float = 1f
+    override var fontScale: Float = 1f
+    override var scaleX: Float = 1f
+    override var scaleY: Float = 1f
+    override var alpha: Float = 1f
+    override var translationX: Float = 0f
+    override var translationY: Float = 0f
+    override var shadowElevation: Float = 0f
+    override var ambientShadowColor: Color = DefaultShadowColor
+    override var spotShadowColor: Color = DefaultShadowColor
+    override var rotationX: Float = 0f
+    override var rotationY: Float = 0f
+    override var rotationZ: Float = 0f
+    override var cameraDistance: Float = 8f
+    override var transformOrigin: TransformOrigin = TransformOrigin.Center
+    override var shape: Shape = RectangleShape
+    override var clip: Boolean = false
+    override var renderEffect: RenderEffect? = null
+    override var compositingStrategy: CompositingStrategy = CompositingStrategy.Auto
+    override var colorFilter: ColorFilter? = null
+    override var blendMode: BlendMode = BlendMode.SrcOver
+
+    fun reset() {
+        size = Size.Unspecified
+        density = 1f
+        fontScale = 1f
+        scaleX = 1f
+        scaleY = 1f
+        alpha = 1f
+        translationX = 0f
+        translationY = 0f
+        shadowElevation = 0f
+        ambientShadowColor = DefaultShadowColor
+        spotShadowColor = DefaultShadowColor
+        rotationX = 0f
+        rotationY = 0f
+        rotationZ = 0f
+        cameraDistance = 8f
+        transformOrigin = TransformOrigin.Center
+        shape = RectangleShape
+        clip = false
+        renderEffect = null
+        compositingStrategy = CompositingStrategy.Auto
+        colorFilter = null
+        blendMode = BlendMode.SrcOver
+    }
+}
+
+private fun applyInverseLayerTransform(
+    drawTransform: DrawTransform,
+    scope: BackdropInverseLayerScope,
+    density: Density,
+    layerBlock: GraphicsLayerScope.() -> Unit,
+) {
+    val layerSize = drawTransform.size
+    scope.size = layerSize
+    scope.density = density.density
+    scope.fontScale = density.fontScale
+    scope.layerBlock()
+
+    val tx = scope.translationX
+    val ty = scope.translationY
+    val sx = scope.scaleX
+    val sy = scope.scaleY
+    val rz = scope.rotationZ
+    if (tx == 0f && ty == 0f && sx == 1f && sy == 1f && rz == 0f) return
+
+    val pivotX = scope.transformOrigin.pivotFractionX * layerSize.width
+    val pivotY = scope.transformOrigin.pivotFractionY * layerSize.height
+    drawTransform.translate(pivotX, pivotY)
+    if ((sx != 1f || sy != 1f) && abs(sx) > 1e-4f && abs(sy) > 1e-4f) {
+        drawTransform.scale(1f / sx, 1f / sy, pivot = Offset.Zero)
+    }
+    if (rz != 0f) {
+        drawTransform.rotate(-rz, pivot = Offset.Zero)
+    }
+    drawTransform.translate(-pivotX - tx, -pivotY - ty)
+}
+
+private class FreezableLayerBackdropElement(
+    val backdrop: FreezableLayerBackdrop,
+    val freezeRecording: (() -> Boolean)?,
+    val onDrawOverlay: (DrawScope.(backdropOriginInRoot: Offset) -> Unit)?,
+) : ModifierNodeElement<FreezableLayerBackdropNode>() {
+    override fun create(): FreezableLayerBackdropNode =
+        FreezableLayerBackdropNode(
+            backdrop = backdrop,
+            freezeRecording = freezeRecording,
+            onDrawOverlay = onDrawOverlay,
+        )
+
+    override fun update(node: FreezableLayerBackdropNode) {
+        val backdropChanged = node.backdrop !== backdrop
+        node.backdrop = backdrop
+        node.freezeRecording = freezeRecording
+        node.onDrawOverlay = onDrawOverlay
+        if (backdropChanged) {
+            node.invalidateDraw()
+        }
+    }
+
+    override fun InspectorInfo.inspectableProperties() {
+        name = "liquidGlassSource"
+    }
+
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is FreezableLayerBackdropElement) return false
+        return backdrop === other.backdrop &&
+            freezeRecording == other.freezeRecording &&
+            onDrawOverlay == other.onDrawOverlay
+    }
+
+    override fun hashCode(): Int {
+        var result = System.identityHashCode(backdrop)
+        result = 31 * result + (freezeRecording?.hashCode() ?: 0)
+        result = 31 * result + (onDrawOverlay?.hashCode() ?: 0)
+        return result
+    }
+}
+
+private class FreezableLayerBackdropNode(
+    var backdrop: FreezableLayerBackdrop,
+    var freezeRecording: (() -> Boolean)?,
+    var onDrawOverlay: (DrawScope.(backdropOriginInRoot: Offset) -> Unit)?,
+) : Modifier.Node(), DrawModifierNode, GlobalPositionAwareModifierNode {
+
+    override fun ContentDrawScope.draw() {
+        drawContent()
+        val isFrozen = freezeRecording?.invoke() == true
+        if (
+            shouldSkipBackdropRecord(
+                isFrozen = isFrozen,
+                hasRecorded = backdrop.hasRecorded,
+                isReleased = backdrop.graphicsLayer.isReleased,
+            )
+        ) {
+            return
+        }
+        val widthPx = size.width.roundToInt()
+        val heightPx = size.height.roundToInt()
+        if (widthPx <= 0 || heightPx <= 0) return
+        val density = requireDensity()
+        val overlay = onDrawOverlay
+        val backdropOrigin = if (overlay != null) {
+            backdrop.layerCoordinates?.takeIf { it.isAttached }?.positionInRoot() ?: Offset.Zero
+        } else {
+            Offset.Zero
+        }
+        backdrop.graphicsLayer.record(size = IntSize(widthPx, heightPx)) {
+            val prevDensity = drawContext.density
+            drawContext.density = density
+            try {
+                LiquidBackdropRecordingGuard.whileRecording(backdrop.recordingToken) {
+                    this@draw.drawContent()
+                    overlay?.invoke(this, backdropOrigin)
+                }
+            } finally {
+                drawContext.density = prevDensity
+            }
+        }
+        backdrop.hasRecorded = true
+    }
+
+    override fun onGloballyPositioned(coordinates: LayoutCoordinates) {
+        if (coordinates.isAttached) {
+            backdrop.layerCoordinates = coordinates
+        }
+    }
+
+    override fun onDetach() {
+        backdrop.layerCoordinates = null
+    }
+}
 
 /**
  * Opaque handle to a recorded Liquid Glass backdrop layer.
  *
- * Encapsulates `com.kyant.backdrop.backdrops.LayerBackdrop` inside `:core:liquidglass` so
- * downstream UI modules never import or depend directly on `kyant0:backdrop`.
+ * Encapsulates `com.kyant.backdrop` inside `:core:liquidglass` so downstream UI modules never
+ * import or depend directly on `kyant0:backdrop`.
  */
 @Stable
 class LiquidBackdrop internal constructor(
-    internal val raw: LayerBackdrop,
-    internal val recordingToken: Any = raw,
+    internal val raw: FreezableLayerBackdrop,
+    internal val recordingToken: Any = raw.recordingToken,
 )
 
 val LocalLiquidBackdrop: ProvidableCompositionLocal<LiquidBackdrop?> =
@@ -34,11 +302,13 @@ val LocalLiquidBackdrop: ProvidableCompositionLocal<LiquidBackdrop?> =
  */
 @Composable
 fun rememberLiquidBackdrop(): LiquidBackdrop {
+    val graphicsLayer = rememberGraphicsLayer()
     val recordingToken = remember { Any() }
-    val raw = rememberLayerBackdrop {
-        LiquidBackdropRecordingGuard.whileRecording(recordingToken) {
-            drawContent()
-        }
+    val raw = remember(graphicsLayer, recordingToken) {
+        FreezableLayerBackdrop(
+            graphicsLayer = graphicsLayer,
+            recordingToken = recordingToken,
+        )
     }
     return remember(raw, recordingToken) { LiquidBackdrop(raw, recordingToken) }
 }
@@ -49,13 +319,22 @@ fun rememberLiquidBackdrop(): LiquidBackdrop {
  * Pass `enabled = false` when no consumer is actively sampling this backdrop (e.g., an idle menu
  * backdrop or during high-speed page transitions) to eliminate unnecessary full-screen offscreen
  * RenderNode recording and reduce GPU thermal load.
+ *
+ * Pass [freezeRecording] to temporarily skip re-recording into the backdrop's `GraphicsLayer`
+ * while keeping its last pristine RenderNode and layout coordinates intact.
+ *
+ * Pass [onDrawOverlay] to draw supplemental content strictly into the offscreen backdrop
+ * `GraphicsLayer` (never onto the main screen) — e.g., patching a blanked shared-element card slot
+ * so floating Liquid Glass controls refract real artwork rather than a white hole.
  */
 fun Modifier.liquidGlassSource(
     backdrop: LiquidBackdrop?,
     enabled: Boolean = true,
+    freezeRecording: (() -> Boolean)? = null,
+    onDrawOverlay: (DrawScope.(backdropOriginInRoot: Offset) -> Unit)? = null,
 ): Modifier =
     if (enabled && backdrop != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-        this.layerBackdrop(backdrop.raw)
+        this.then(FreezableLayerBackdropElement(backdrop.raw, freezeRecording, onDrawOverlay))
     } else {
         this
     }
