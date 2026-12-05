@@ -13,7 +13,10 @@ import com.amplayer.navidrome.core.playback.compat.PromotedOngoingCompat
 
 /**
  * Built-in status bar lyrics sinks supporting Lyricon, SuperLyricApi, Lyric-Getter,
- * Flyme `Notification.ticker`, and OPPO ColorOS Fluid Cloud / status bar lyrics (M6.12).
+ * and Flyme `Notification.ticker`.
+ *
+ * ColorOS 15+ devices consume `MediaMetadata["lyricInfo"]` natively via `MediaLibrarySession`,
+ * so Flyme ticker notifications are omitted on those ROMs to avoid unnecessary notification churn.
  *
  * All platform IPC calls are wrapped in `runCatching` so missing third-party plugins or
  * vendor ROM restrictions never impact audio playback.
@@ -23,7 +26,6 @@ object BuiltInStatusBarLyricsSinks {
     const val ACTION_LYRICON_UPDATE: String = "io.github.proify.lyricon.ACTION_LYRIC_UPDATE"
     const val ACTION_SUPER_LYRIC_SEND: String = "com.hchen.superlyricapi.SEND_LYRIC"
     const val ACTION_LYRIC_GETTER_SEND: String = "Lyric_Server"
-    const val ACTION_COLOROS_LYRIC_UPDATE: String = "com.oplus.media.ACTION_STATUS_BAR_LYRIC"
 
     const val FLYME_FLAG_ALWAYS_SHOW_TICKER: Int = 0x01000000
     const val FLYME_FLAG_ONLY_UPDATE_TICKER: Int = 0x02000000
@@ -31,15 +33,19 @@ object BuiltInStatusBarLyricsSinks {
     private const val TICKER_CHANNEL_ID: String = "amplayer_status_bar_lyrics"
     private const val TICKER_NOTIFICATION_ID: Int = 46_012
 
-    fun createDefaults(context: Context): List<StatusBarLyricsSink> {
+    fun createDefaults(
+        context: Context,
+        isOplusNativeLyrics: Boolean = OplusNativeLyricsSupport.isSupported,
+    ): List<StatusBarLyricsSink> {
         val appContext = context.applicationContext
-        return listOf(
-            LyriconStatusBarSink(appContext),
-            SuperLyricApiSink(appContext),
-            LyricGetterSink(appContext),
-            FlymeTickerNotificationSink(appContext),
-            ColorOsFluidCloudLyricsSink(appContext),
-        )
+        return buildList {
+            add(LyriconStatusBarSink(appContext))
+            add(SuperLyricApiSink(appContext))
+            add(LyricGetterSink(appContext))
+            if (!isOplusNativeLyrics) {
+                add(FlymeTickerNotificationSink(appContext))
+            }
+        }
     }
 }
 
@@ -195,38 +201,6 @@ internal class FlymeTickerNotificationSink(
             nm.createNotificationChannel(channel)
         }
         channelCreated = true
-    }
-}
-
-internal class ColorOsFluidCloudLyricsSink(
-    private val context: Context,
-) : StatusBarLyricsSink {
-    override val id: String = "coloros_fluid_cloud"
-
-    override fun onLyricUpdate(payload: LiveLyricPayload) {
-        sendBroadcastSafely(
-            context = context,
-            intent = Intent(BuiltInStatusBarLyricsSinks.ACTION_COLOROS_LYRIC_UPDATE).apply {
-                putExtra("package", context.packageName)
-                putExtra("oplus.media.lyric", payload.lyricLine)
-                putExtra("title", payload.title.orEmpty())
-                putExtra("artist", payload.artist.orEmpty())
-                putExtra("playing", payload.isPlaying)
-                putExtra("clear", false)
-            },
-        )
-    }
-
-    override fun onClear() {
-        sendBroadcastSafely(
-            context = context,
-            intent = Intent(BuiltInStatusBarLyricsSinks.ACTION_COLOROS_LYRIC_UPDATE).apply {
-                putExtra("package", context.packageName)
-                putExtra("oplus.media.lyric", "")
-                putExtra("playing", false)
-                putExtra("clear", true)
-            },
-        )
     }
 }
 

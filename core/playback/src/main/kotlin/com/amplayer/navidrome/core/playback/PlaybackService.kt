@@ -1,5 +1,6 @@
 package com.amplayer.navidrome.core.playback
 
+import android.app.KeyguardManager
 import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -78,7 +79,21 @@ class PlaybackService : MediaLibraryService() {
     private var secondaryOutputProvider: AaudioAudioOutputProvider? = null
     private val screenReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
-            playbackEngine.onScreenInteractiveChanged()
+            val powerManager = context.getSystemService(PowerManager::class.java)
+            val keyguardManager = context.getSystemService(KeyguardManager::class.java)
+            val isInteractive = when (intent.action) {
+                Intent.ACTION_SCREEN_OFF -> false
+                Intent.ACTION_SCREEN_ON, Intent.ACTION_USER_PRESENT -> true
+                else -> powerManager?.isInteractive != false
+            }
+            val isKeyguardLocked = when (intent.action) {
+                Intent.ACTION_USER_PRESENT -> false
+                else -> keyguardManager?.isKeyguardLocked == true
+            }
+            playbackEngine.setDeviceLockScreenState(
+                isInteractive = isInteractive,
+                isKeyguardLocked = isKeyguardLocked,
+            )
         }
     }
 
@@ -130,6 +145,11 @@ class PlaybackService : MediaLibraryService() {
         mediaLibrarySession = session
 
         val powerManager = getSystemService(PowerManager::class.java)
+        val keyguardManager = getSystemService(KeyguardManager::class.java)
+        playbackEngine.setDeviceLockScreenState(
+            isInteractive = powerManager?.isInteractive != false,
+            isKeyguardLocked = keyguardManager?.isKeyguardLocked == true,
+        )
         playbackEngine.attachServicePlayer(
             primary = primary,
             audioAnalytics = audioAnalytics,
@@ -146,7 +166,10 @@ class PlaybackService : MediaLibraryService() {
         ContextCompat.registerReceiver(
             this,
             screenReceiver,
-            IntentFilter(Intent.ACTION_SCREEN_ON).apply { addAction(Intent.ACTION_SCREEN_OFF) },
+            IntentFilter(Intent.ACTION_SCREEN_ON).apply {
+                addAction(Intent.ACTION_SCREEN_OFF)
+                addAction(Intent.ACTION_USER_PRESENT)
+            },
             ContextCompat.RECEIVER_NOT_EXPORTED,
         )
     }

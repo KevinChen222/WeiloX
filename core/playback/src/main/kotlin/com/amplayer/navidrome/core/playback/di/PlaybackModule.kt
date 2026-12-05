@@ -34,6 +34,7 @@ import com.amplayer.navidrome.core.playback.download.UnifiedAudioDataSourceFacto
 import com.amplayer.navidrome.core.playback.dsp.AndroidAudioEffectSessionBroadcaster
 import com.amplayer.navidrome.core.playback.dsp.AudioEffectsManager
 import com.amplayer.navidrome.core.playback.lyrics.BuiltInStatusBarLyricsSinks
+import com.amplayer.navidrome.core.playback.lyrics.ExternalLyricsSource
 import com.amplayer.navidrome.core.playback.lyrics.StatusBarLyricsBridge
 import com.amplayer.navidrome.core.playback.media.MediaMetadataMapper
 import com.amplayer.navidrome.core.playback.network.AndroidNetworkStreamPolicy
@@ -364,6 +365,7 @@ internal object PlaybackModule {
         offlineDownloadManager: OfflineDownloadManager,
         streamCacheController: StreamCacheController,
         syncScheduler: OfflineSyncScheduler,
+        externalLyricsSource: ExternalLyricsSource,
     ): PlaybackEngine = PlaybackEngine(
         settingsRepository = settingsRepository,
         networkStreamPolicy = networkStreamPolicy,
@@ -379,6 +381,7 @@ internal object PlaybackModule {
         offlineDownloadManager = offlineDownloadManager,
         streamCacheController = streamCacheController,
         syncScheduler = syncScheduler,
+        externalLyricsSource = externalLyricsSource,
         audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager,
     )
 

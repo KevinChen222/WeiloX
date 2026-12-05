@@ -176,6 +176,8 @@ interface PlaybackController {
 
     fun setStatusBarLyricsEnabled(enabled: Boolean)
 
+    fun setLockscreenLyricsEnabled(enabled: Boolean) = Unit
+
     fun updateLiveLyricLine(text: String?)
 
     // --- Stage 4 Hi-Fi Output & DSP ---

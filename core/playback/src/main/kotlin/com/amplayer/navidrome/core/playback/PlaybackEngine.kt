@@ -6,6 +6,7 @@ import android.os.SystemClock
 import androidx.annotation.MainThread
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Format
 import androidx.media3.common.PlaybackException
@@ -31,6 +32,7 @@ import com.amplayer.navidrome.core.model.AudioStreamSpec
 import com.amplayer.navidrome.core.model.DsdDeliveryMode
 import com.amplayer.navidrome.core.model.DsdOutputMode
 import com.amplayer.navidrome.core.model.DspSettings
+import com.amplayer.navidrome.core.model.LyricsTrack
 import com.amplayer.navidrome.core.model.PerDeviceAudioProfile
 import com.amplayer.navidrome.core.model.PlaybackQueueItem
 import com.amplayer.navidrome.core.model.PlaybackQueueSnapshot
@@ -52,7 +54,12 @@ import com.amplayer.navidrome.core.playback.dsp.AudioEffectsManager
 import com.amplayer.navidrome.core.playback.dsp.EqPreset
 import com.amplayer.navidrome.core.playback.dsp.EqualizerState
 import com.amplayer.navidrome.core.playback.dsp.PlaybackEffectsCoordinator
+import com.amplayer.navidrome.core.playback.lyrics.ColorOsLyricInfoFormatter
+import com.amplayer.navidrome.core.playback.lyrics.ExternalLyricsSource
+import com.amplayer.navidrome.core.playback.lyrics.NoOpExternalLyricsSource
+import com.amplayer.navidrome.core.playback.lyrics.OplusNativeLyricsSupport
 import com.amplayer.navidrome.core.playback.lyrics.StatusBarLyricsBridge
+import com.amplayer.navidrome.core.playback.lyrics.resolveLockscreenLyricFrame
 import com.amplayer.navidrome.core.playback.media.MediaMetadataMapper
 import com.amplayer.navidrome.core.playback.network.NetworkStreamPolicy
 import com.amplayer.navidrome.core.playback.output.PerDeviceProfileCoordinator
@@ -79,6 +86,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -115,6 +123,7 @@ internal class PlaybackEngine(
     private val offlineDownloadManager: OfflineDownloadManager,
     private val streamCacheController: StreamCacheController,
     private val syncScheduler: OfflineSyncScheduler,
+    private val externalLyricsSource: ExternalLyricsSource = NoOpExternalLyricsSource,
     mainDispatcher: CoroutineDispatcher = Dispatchers.Main.immediate,
     ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val elapsedRealtimeNanosProvider: () -> Long = SystemClock::elapsedRealtimeNanos,
@@ -123,7 +132,28 @@ internal class PlaybackEngine(
     queuePersistenceErrorLogger: ((operation: String, error: Throwable) -> Unit)? = null,
     private val audioManager: AudioManager? = null,
     private val reportPlaybackFailure: (String, Throwable, Format?) -> Unit = ::logPlaybackFailure,
+    private val songMetadataBuilder: (
+        song: Song,
+        artworkBytes: ByteArray?,
+        artworkUri: String?,
+        lyricInfoJson: String?,
+        lyricInfoRevision: Int?,
+        artistOverride: String?,
+    ) -> MediaMetadata = mediaMetadataMapper::buildSongMetadata,
+    private val artworkFetcher: suspend (Song) -> Pair<ByteArray?, String?> = mediaMetadataMapper::fetchBoundedArtworkBytes,
+    private val isOplusNativeLyricsPlatform: Boolean = OplusNativeLyricsSupport.isSupported,
 ) {
+    private data class CurrentTrackMetadataOverlay(
+        val queueItemId: String,
+        val artworkBytes: ByteArray? = null,
+        val artworkUri: String? = null,
+        val lyricInfoJson: String? = null,
+        val lyricInfoLogicalJson: String? = null,
+        val lyricInfoRevision: Int? = null,
+        val hasPublishedLyricInfo: Boolean = false,
+        val lockscreenSubtitleOverride: String? = null,
+    )
+
     private data class QueueRestoreRequest(
         val serverId: ServerId,
         val sessionGeneration: Long,
@@ -206,6 +236,18 @@ internal class PlaybackEngine(
     private var isScreenInteractive: () -> Boolean = { true }
     private var lastTelemetryRefreshElapsedMs: Long = 0L
     private var artworkFetchJob: Job? = null
+    private var externalLyricsJob: Job? = null
+    private var externalLyricsQueueItemId: String? = null
+    private var externalLyricsAllowOnline: Boolean? = null
+    private var latestExternalLyricsTrack: LyricsTrack? = null
+    private var latestExternalLyricsQueueItemId: String? = null
+    private var latestExternalLyricsShowTranslation: Boolean = true
+    private var lockscreenLyricsJob: Job? = null
+    private var isDeviceInteractive: Boolean = true
+    private var isDeviceKeyguardLocked: Boolean = false
+    private var currentTrackMetadataOverlay: CurrentTrackMetadataOverlay? = null
+    @Volatile
+    private var hasNetwork: Boolean = true
     private var autoplayFetchJob: Job? = null
     private var autoplaySeedItemId: String? = null
     private val positionInterpolator = PlaybackPositionInterpolator()
@@ -242,6 +284,7 @@ internal class PlaybackEngine(
                 settlePlaybackInterruption()
             }
             statusBarLyricsBridge.onPlaybackStateChanged(isPlaying)
+            syncLockscreenLyricsScheduler()
             refreshUiState()
             if (isPlaying) {
                 startProgressTicker()
@@ -277,6 +320,7 @@ internal class PlaybackEngine(
 
         override fun onPlaybackParametersChanged(playbackParameters: PlaybackParameters) {
             effects.onPlaybackParametersChanged(playbackParameters)
+            syncLockscreenLyricsScheduler()
             refreshUiState()
         }
 
@@ -289,6 +333,7 @@ internal class PlaybackEngine(
                     effects.cancelCrossfade()
                     if (reason == Player.DISCONTINUITY_REASON_SEEK) effects.resetCrossfadeAttempt()
                 }
+                syncLockscreenLyricsScheduler()
                 refreshUiState(forceSnapClock = true)
             }
             val trackedId = scrobbleQueueItemId ?: return
@@ -432,6 +477,13 @@ internal class PlaybackEngine(
                     if (!updated.offlineMode) maybeFetchAutoplayTracks(snapshot)
                 }
                 statusBarLyricsBridge.setEnabled(updated.statusBarLyricsEnabled)
+                if (updated.statusBarLyricsEnabled != previous.statusBarLyricsEnabled ||
+                    updated.lockscreenLyricsEnabled != previous.lockscreenLyricsEnabled ||
+                    updated.offlineMode != previous.offlineMode
+                ) {
+                    syncExternalLyricsForCurrentTrack()
+                    syncLockscreenLyricsScheduler()
+                }
                 ioCoordinator.syncStreamCacheQuotaFromSettings(updated.cacheSizeLimitMb)
                 val outputConfigChanged =
                     previous.outputBackendPreference != updated.outputBackendPreference ||
@@ -494,6 +546,16 @@ internal class PlaybackEngine(
         mainScope.launch {
             networkStreamPolicy.isMetered.collectLatest {
                 refreshUiState()
+            }
+        }
+
+        mainScope.launch {
+            networkStreamPolicy.hasNetwork.collectLatest { available ->
+                val changed = hasNetwork != available
+                hasNetwork = available
+                if (changed && (currentSettings.statusBarLyricsEnabled || currentSettings.lockscreenLyricsEnabled)) {
+                    syncExternalLyricsForCurrentTrack()
+                }
             }
         }
 
@@ -574,11 +636,16 @@ internal class PlaybackEngine(
                     autoPlay = false,
                     prepareImmediately = false,
                 )
+                syncExternalLyricsForCurrentTrack(forceRestart = true)
             } else {
                 val targetServer = activeServerId ?: serverRepository.activeServer.firstOrNull()?.id
                 if (targetServer != null && activeServerId == targetServer) {
                     launchQueueRestoreIfNeeded(targetServer)
                 }
+            }
+
+            if (exoPlayer.mediaItemCount > 0 && queueManager.currentSnapshot.currentItem != null) {
+                syncExternalLyricsForCurrentTrack()
             }
 
             notifySessionCustomLayout(queueManager.currentSnapshot)
@@ -596,6 +663,11 @@ internal class PlaybackEngine(
         stopProgressTicker()
         seekController.cancelPendingSeek()
         artworkFetchJob?.cancel()
+        cancelExternalLyricsObservation()
+        cancelLockscreenLyricsScheduler()
+        latestExternalLyricsTrack = null
+        latestExternalLyricsQueueItemId = null
+        currentTrackMetadataOverlay = null
         cancelAutoplayFetch()
         sleepTimerController.unbindPlayerCallbacks()
         effects.detach()
@@ -613,6 +685,17 @@ internal class PlaybackEngine(
 
     @MainThread
     fun onScreenInteractiveChanged() = wakeProgressTicker()
+
+    @MainThread
+    fun setDeviceLockScreenState(isInteractive: Boolean, isKeyguardLocked: Boolean) {
+        val changed = isDeviceInteractive != isInteractive || isDeviceKeyguardLocked != isKeyguardLocked
+        isDeviceInteractive = isInteractive
+        isDeviceKeyguardLocked = isKeyguardLocked
+        wakeProgressTicker()
+        if (changed) {
+            syncLockscreenLyricsScheduler()
+        }
+    }
 
     fun onUiConnectedChanged(connected: Boolean) {
         _uiState.update { it.copy(isConnected = connected) }
@@ -827,6 +910,11 @@ internal class PlaybackEngine(
         stopProgressTicker()
         artworkFetchJob?.cancel()
         artworkFetchJob = null
+        cancelExternalLyricsObservation()
+        cancelLockscreenLyricsScheduler()
+        latestExternalLyricsTrack = null
+        latestExternalLyricsQueueItemId = null
+        currentTrackMetadataOverlay = null
         cancelAutoplayFetch()
         pendingServiceActions.clear()
         lastRecordedHistoryItemId = null
@@ -856,31 +944,51 @@ internal class PlaybackEngine(
     fun seekTo(positionMs: Long) = seekTo(positionMs, coalesceRemote = true)
 
     private fun seekTo(positionMs: Long, coalesceRemote: Boolean) {
-        runWithPlayer {
-            val exo = player ?: return@runWithPlayer
+        mainScope.launch {
             val snapshot = queueManager.currentSnapshot
-            val currentItem = snapshot.currentItem ?: return@runWithPlayer
+            val currentItem = snapshot.currentItem ?: return@launch
             val song = currentItem.song
-            val local = exo.currentMediaItem?.takeIf { it.mediaId == currentItem.queueItemId }
-                ?.localConfiguration ?: return@runWithPlayer
-            val request = PlaybackStreamUri.decode(local.uri.toString())
-            val source = local.tag as? PlaybackAudioSourceObservation
-            val isTranscoded = request?.transcodeProfile?.isOriginalStream == false && source?.routedToStream == true
-            val supportsTranscodeOffset = !currentSettings.offlineMode && serversById[song.serverId]
-                ?.capabilities?.supportsTranscodeOffset == true
+            val exo = player
 
             effects.cancelCrossfade()
             effects.resetCrossfadeAttempt()
             seekController.cancelPendingSeek()
 
             val totalDurationMs = resolveDurationMs(exo, song)
+            val targetMs = positionMs.coerceIn(0L, totalDurationMs.takeIf { it > 0L } ?: Long.MAX_VALUE)
+
+            if (exo == null || exo.currentMediaItem?.mediaId != currentItem.queueItemId) {
+                queueManager.updatePositionMs(targetMs)
+                flushPositionAsync()
+                refreshUiState(forceSnapClock = true)
+                return@launch
+            }
+
+            if (exo.playbackState == Player.STATE_IDLE) {
+                if (seekController.seekBaseOffsetMs > 0L && restoreFullStream(exo, currentItem.queueItemId)) {
+                    seekController.onTrackChanged(currentItem.queueItemId)
+                }
+                // Update snapshot before exo.seekTo so any synchronous onPositionDiscontinuity sees targetMs.
+                queueManager.updatePositionMs(targetMs)
+                exo.seekTo(targetMs)
+                flushPositionAsync()
+                refreshUiState(forceSnapClock = true)
+                return@launch
+            }
+
+            val local = exo.currentMediaItem?.localConfiguration
+            val request = local?.uri?.toString()?.let(PlaybackStreamUri::decode)
+            val source = local?.tag as? PlaybackAudioSourceObservation
+            val isTranscoded = request?.transcodeProfile?.isOriginalStream == false && source?.routedToStream == true
+            val supportsTranscodeOffset = !currentSettings.offlineMode && serversById[song.serverId]
+                ?.capabilities?.supportsTranscodeOffset == true
+
             val bufferedPositionMs = exo.bufferedPosition.coerceAtLeast(0L)
             val baseOffsetMs = seekController.seekBaseOffsetMs
             if (currentSettings.offlineMode && baseOffsetMs > 0L &&
                 (!exo.isCurrentMediaItemSeekable || positionMs !in baseOffsetMs..(baseOffsetMs + bufferedPositionMs))
             ) {
                 val index = exo.currentMediaItemIndex
-                val targetMs = positionMs.coerceIn(0L, totalDurationMs.takeIf { it > 0L } ?: Long.MAX_VALUE)
                 withInternalMutation {
                     if (restoreFullStream(exo, currentItem.queueItemId)) {
                         seekController.onTrackChanged(currentItem.queueItemId)
@@ -891,7 +999,7 @@ internal class PlaybackEngine(
                 }
                 flushPositionAsync()
                 refreshUiState(forceSnapClock = true)
-                return@runWithPlayer
+                return@launch
             }
             val plan = seekController.planSeek(
                 targetMs = positionMs,
@@ -907,24 +1015,24 @@ internal class PlaybackEngine(
                         seekTo(positionMs, coalesceRemote = false)
                     }
                 }
-                return@runWithPlayer
+                return@launch
             }
             when (plan) {
                 is TranscodeSeekPlan.LocalPlayerSeek -> {
-                    if (!exo.isCurrentMediaItemSeekable) return@runWithPlayer
-                    exo.seekTo(plan.playerPositionMs)
+                    if (!exo.isCurrentMediaItemSeekable) return@launch
                     val effective = seekController.resolveEffectivePositionMs(
                         playerPositionMs = plan.playerPositionMs,
                         totalDurationMs = totalDurationMs,
                     )
                     queueManager.updatePositionMs(effective)
+                    exo.seekTo(plan.playerPositionMs)
                 }
 
                 is TranscodeSeekPlan.ServerTranscodeOffsetSeek -> {
                     val currentIndex = exo.currentMediaItemIndex
-                    val currentMediaItem = exo.currentMediaItem ?: return@runWithPlayer
+                    val currentMediaItem = exo.currentMediaItem ?: return@launch
                     val offsetMediaItem = currentMediaItem.withStreamOffset(
-                        request ?: return@runWithPlayer,
+                        request ?: return@launch,
                         plan.timeOffsetSec.takeIf { it > 0 },
                     )
                     withInternalMutation {
@@ -938,6 +1046,7 @@ internal class PlaybackEngine(
                 }
             }
             flushPositionAsync()
+            syncLockscreenLyricsScheduler()
             refreshUiState(forceSnapClock = true)
         }
     }
@@ -1133,6 +1242,10 @@ internal class PlaybackEngine(
         ioCoordinator.setStatusBarLyricsEnabled(enabled)
     }
 
+    fun setLockscreenLyricsEnabled(enabled: Boolean) {
+        ioCoordinator.setLockscreenLyricsEnabled(enabled)
+    }
+
     fun updateLiveLyricLine(text: String?) {
         val song = queueManager.currentSnapshot.currentItem?.song
         statusBarLyricsBridge.updateLiveLyricLine(
@@ -1184,6 +1297,7 @@ internal class PlaybackEngine(
             autoPlay = exo.playWhenReady,
             prepareImmediately = true,
         )
+        syncExternalLyricsForCurrentTrack()
     }
 
     fun setBufferProfile(profile: AudioBufferProfile) {
@@ -1207,10 +1321,31 @@ internal class PlaybackEngine(
         if (snapshot.items.isEmpty()) return
         if (exo.mediaItemCount == 0) {
             loadSnapshotIntoPlayer(snapshot = snapshot, autoPlay = true, prepareImmediately = true)
+            snapshot.currentItem?.let { currentItem ->
+                fetchArtworkForCurrentTrack(currentItem)
+                syncExternalLyricsForCurrentTrack(forceRestart = true)
+            }
             return
         }
         if (exo.playbackState == Player.STATE_IDLE) {
+            val currentId = snapshot.currentItem?.queueItemId
+            if (currentId != null && exo.currentMediaItem?.mediaId != currentId) {
+                val targetIndex = exo.indexOfMediaId(currentId)
+                if (targetIndex >= 0) {
+                    withInternalMutation {
+                        exo.seekTo(targetIndex, snapshot.positionMs.coerceAtLeast(0L))
+                    }
+                } else {
+                    loadSnapshotIntoPlayer(snapshot = snapshot, autoPlay = true, prepareImmediately = true)
+                    snapshot.currentItem?.let { currentItem ->
+                        fetchArtworkForCurrentTrack(currentItem)
+                        syncExternalLyricsForCurrentTrack(forceRestart = true)
+                    }
+                    return
+                }
+            }
             exo.prepare()
+            syncExternalLyricsForCurrentTrack()
         } else if (exo.playbackState == Player.STATE_ENDED) {
             val id = snapshot.currentItem?.queueItemId ?: return
             val index = exo.indexOfMediaId(id)
@@ -1285,9 +1420,17 @@ internal class PlaybackEngine(
         val mediaItems = snapshot.items.map { item ->
             buildMediaItemForQueueItem(item = item, profile = profile, timeOffsetSec = null)
         }
+        val currentItem = snapshot.currentItem
+        val currentId = currentItem?.queueItemId
+        if (currentTrackMetadataOverlay?.queueItemId != currentId) {
+            cancelLockscreenLyricsScheduler()
+            latestExternalLyricsTrack = null
+            latestExternalLyricsQueueItemId = null
+            currentTrackMetadataOverlay = currentId?.let { CurrentTrackMetadataOverlay(queueItemId = it) }
+        }
         withInternalMutation {
             audioAnalytics?.clear()
-            decoderRetry?.onCurrentItem(snapshot.currentItem?.queueItemId)
+            decoderRetry?.onCurrentItem(currentId)
             exo.repeatMode = snapshot.repeatMode.toMedia3RepeatMode()
             if (mediaItems.isEmpty()) {
                 exo.stop()
@@ -1300,6 +1443,15 @@ internal class PlaybackEngine(
                     exo.prepare()
                 }
                 exo.playWhenReady = autoPlay
+            }
+        }
+        if (currentItem != null) {
+            val overlay = currentTrackMetadataOverlay?.takeIf { it.queueItemId == currentItem.queueItemId }
+            if (overlay != null &&
+                (overlay.artworkBytes != null || overlay.artworkUri != null ||
+                    overlay.lyricInfoJson != null || overlay.lockscreenSubtitleOverride != null)
+            ) {
+                applyCurrentTrackMetadataOverlay(currentItem)
             }
         }
     }
@@ -1378,6 +1530,12 @@ internal class PlaybackEngine(
 
         val song = currentItem?.song
         statusBarLyricsBridge.onTrackChanged(song?.title, song?.displayArtist)
+        if (currentTrackMetadataOverlay?.queueItemId != currentId) {
+            cancelLockscreenLyricsScheduler()
+            latestExternalLyricsTrack = null
+            latestExternalLyricsQueueItemId = null
+            currentTrackMetadataOverlay = currentId?.let { CurrentTrackMetadataOverlay(queueItemId = it) }
+        }
         if (song != null) {
             autoplayRadioController.recordPlayedSong(song.id)
             if (recordHistory && lastRecordedHistoryItemId != currentItem.queueItemId) {
@@ -1385,6 +1543,10 @@ internal class PlaybackEngine(
                 ioCoordinator.recordPlayHistory(song = song, durationPlayedMs = 0L)
             }
             fetchArtworkForCurrentTrack(currentItem)
+            syncExternalLyricsForCurrentTrack()
+        } else {
+            cancelExternalLyricsObservation()
+            cancelLockscreenLyricsScheduler()
         }
 
         maybeFetchAutoplayTracks(snapshot)
@@ -1395,31 +1557,321 @@ internal class PlaybackEngine(
         val previousArtworkJob = artworkFetchJob
         // Enter the shared artwork request before releasing the previous track's waiter.
         artworkFetchJob = mainScope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
-            val (artworkBytes, artworkUri) = mediaMetadataMapper.fetchBoundedArtworkBytes(queueItem.song)
+            val (artworkBytes, artworkUri) = artworkFetcher(queueItem.song)
             if (artworkBytes == null && artworkUri == null) return@launch
 
             if (player !== expectedPlayer || queueManager.currentSnapshot.currentItem?.queueItemId != queueItem.queueItemId) {
                 return@launch
             }
-            val exo = expectedPlayer
-            val index = exo.currentMediaItemIndex
-            val existing = exo.currentMediaItem ?: return@launch
-            if (existing.mediaId != queueItem.queueItemId) return@launch
-            val updatedMetadata = mediaMetadataMapper.buildSongMetadata(
-                song = queueItem.song,
+            val baseOverlay = currentTrackMetadataOverlay
+                ?.takeIf { it.queueItemId == queueItem.queueItemId }
+                ?: CurrentTrackMetadataOverlay(queueItemId = queueItem.queueItemId)
+            currentTrackMetadataOverlay = baseOverlay.copy(
                 artworkBytes = artworkBytes,
                 artworkUri = artworkUri,
             )
-            val updatedItem = existing.buildUpon()
-                .setMediaMetadata(updatedMetadata)
-                .build()
-
-            withInternalMutation {
-                // Media3 updates MediaMetadata in-place when URI & localConfiguration are unchanged.
-                exo.replaceMediaItem(index, updatedItem)
-            }
+            applyCurrentTrackMetadataOverlay(queueItem)
         }
         previousArtworkJob?.cancel()
+    }
+
+    @MainThread
+    private fun cancelExternalLyricsObservation() {
+        externalLyricsJob?.cancel()
+        externalLyricsJob = null
+        externalLyricsQueueItemId = null
+        externalLyricsAllowOnline = null
+    }
+
+    @MainThread
+    private fun cancelLockscreenLyricsScheduler() {
+        lockscreenLyricsJob?.cancel()
+        lockscreenLyricsJob = null
+    }
+
+    @MainThread
+    private fun clearPublishedLyricInfoIfNeeded(currentItem: PlaybackQueueItem, exo: ExoPlayer) {
+        val existingOverlay = currentTrackMetadataOverlay?.takeIf { it.queueItemId == currentItem.queueItemId }
+        if (existingOverlay != null && existingOverlay.hasPublishedLyricInfo) {
+            // Explicit `noLyric: true` with a fresh revisioned `songId` clears ColorOS 17
+            // OplusMediaDataManagerExImpl's same-track LyricData cache.
+            val nextRev = nextLyricInfoRevision(exo, existingOverlay.lyricInfoRevision)
+            val logicalNoLyric = ColorOsLyricInfoFormatter.formatNoLyric(
+                song = currentItem.song,
+                artistOverride = existingOverlay.lockscreenSubtitleOverride,
+                revision = null,
+            )
+            val noLyricJson = ColorOsLyricInfoFormatter.formatNoLyric(
+                song = currentItem.song,
+                artistOverride = existingOverlay.lockscreenSubtitleOverride,
+                revision = nextRev,
+            )
+            currentTrackMetadataOverlay = existingOverlay.copy(
+                lyricInfoJson = noLyricJson,
+                lyricInfoLogicalJson = logicalNoLyric,
+                lyricInfoRevision = nextRev,
+                hasPublishedLyricInfo = false,
+            )
+            applyCurrentTrackMetadataOverlay(currentItem)
+        }
+    }
+
+    @MainThread
+    private fun publishStatusBarLyricInfo(
+        activeItem: PlaybackQueueItem,
+        exo: ExoPlayer,
+        track: LyricsTrack?,
+        showTranslation: Boolean,
+    ) {
+        val baseOverlay = currentTrackMetadataOverlay
+            ?.takeIf { it.queueItemId == activeItem.queueItemId }
+            ?: CurrentTrackMetadataOverlay(queueItemId = activeItem.queueItemId)
+        val logicalFormatted = ColorOsLyricInfoFormatter.format(
+            song = activeItem.song,
+            track = track,
+            showTranslation = showTranslation,
+            artistOverride = baseOverlay.lockscreenSubtitleOverride,
+            revision = null,
+        )
+        val targetLogicalJson = logicalFormatted ?: if (baseOverlay.hasPublishedLyricInfo) {
+            ColorOsLyricInfoFormatter.formatNoLyric(
+                song = activeItem.song,
+                artistOverride = baseOverlay.lockscreenSubtitleOverride,
+                revision = null,
+            )
+        } else {
+            null
+        }
+        if (targetLogicalJson == baseOverlay.lyricInfoLogicalJson) return
+
+        val nextRev = nextLyricInfoRevision(exo, baseOverlay.lyricInfoRevision)
+        val targetJson = if (logicalFormatted != null) {
+            ColorOsLyricInfoFormatter.format(
+                song = activeItem.song,
+                track = track,
+                showTranslation = showTranslation,
+                artistOverride = baseOverlay.lockscreenSubtitleOverride,
+                revision = nextRev,
+            )
+        } else if (targetLogicalJson != null) {
+            ColorOsLyricInfoFormatter.formatNoLyric(
+                song = activeItem.song,
+                artistOverride = baseOverlay.lockscreenSubtitleOverride,
+                revision = nextRev,
+            )
+        } else {
+            null
+        }
+
+        currentTrackMetadataOverlay = baseOverlay.copy(
+            lyricInfoJson = targetJson,
+            lyricInfoLogicalJson = targetLogicalJson,
+            lyricInfoRevision = nextRev,
+            hasPublishedLyricInfo = logicalFormatted != null,
+        )
+        applyCurrentTrackMetadataOverlay(activeItem)
+    }
+
+    @MainThread
+    private fun syncExternalLyricsForCurrentTrack(forceRestart: Boolean = false) {
+        val currentItem = queueManager.currentSnapshot.currentItem
+        val exo = player
+        if (!currentSettings.statusBarLyricsEnabled && currentItem != null && exo != null) {
+            clearPublishedLyricInfoIfNeeded(currentItem, exo)
+        }
+
+        val needsExternalLyrics = currentSettings.statusBarLyricsEnabled || currentSettings.lockscreenLyricsEnabled
+        if (!needsExternalLyrics || currentItem == null || exo == null) {
+            cancelExternalLyricsObservation()
+            latestExternalLyricsTrack = null
+            latestExternalLyricsQueueItemId = null
+            syncLockscreenLyricsScheduler()
+            return
+        }
+
+        val allowOnline = !currentSettings.offlineMode && hasNetwork
+        if (!forceRestart &&
+            externalLyricsJob?.isActive == true &&
+            externalLyricsQueueItemId == currentItem.queueItemId &&
+            externalLyricsAllowOnline == allowOnline
+        ) {
+            if (currentSettings.statusBarLyricsEnabled && latestExternalLyricsQueueItemId == currentItem.queueItemId) {
+                publishStatusBarLyricInfo(
+                    activeItem = currentItem,
+                    exo = exo,
+                    track = latestExternalLyricsTrack,
+                    showTranslation = latestExternalLyricsShowTranslation,
+                )
+            }
+            syncLockscreenLyricsScheduler()
+            return
+        }
+
+        cancelExternalLyricsObservation()
+        externalLyricsQueueItemId = currentItem.queueItemId
+        externalLyricsAllowOnline = allowOnline
+        val expectedPlayer = exo
+        externalLyricsJob = mainScope.launch {
+            externalLyricsSource.observeLyrics(currentItem.song, allowOnline).collectLatest { snapshot ->
+                val stillEnabled = currentSettings.statusBarLyricsEnabled || currentSettings.lockscreenLyricsEnabled
+                if (player !== expectedPlayer || !stillEnabled) return@collectLatest
+                val activeItem = queueManager.currentSnapshot.currentItem ?: return@collectLatest
+                if (activeItem.queueItemId != currentItem.queueItemId) return@collectLatest
+
+                latestExternalLyricsTrack = snapshot.track
+                latestExternalLyricsQueueItemId = activeItem.queueItemId
+                latestExternalLyricsShowTranslation = snapshot.showTranslation
+
+                if (currentSettings.statusBarLyricsEnabled) {
+                    publishStatusBarLyricInfo(
+                        activeItem = activeItem,
+                        exo = expectedPlayer,
+                        track = snapshot.track,
+                        showTranslation = snapshot.showTranslation,
+                    )
+                }
+                syncLockscreenLyricsScheduler()
+            }
+        }
+    }
+
+    @MainThread
+    private fun syncLockscreenLyricsScheduler() {
+        cancelLockscreenLyricsScheduler()
+        val exo = player
+        val currentItem = queueManager.currentSnapshot.currentItem
+        val track = latestExternalLyricsTrack?.takeIf {
+            currentItem != null && latestExternalLyricsQueueItemId == currentItem.queueItemId && it.isSynced
+        }
+        val canRun = currentSettings.lockscreenLyricsEnabled &&
+            isDeviceInteractive &&
+            isDeviceKeyguardLocked &&
+            exo != null &&
+            exo.isPlaying &&
+            currentItem != null &&
+            track != null
+
+        if (!canRun) {
+            if (currentItem != null) {
+                updateLockscreenSubtitleOverride(currentItem, displayText = null)
+            }
+            return
+        }
+
+        val activeExo = exo
+        val activeItem = currentItem
+        lockscreenLyricsJob = mainScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            while (isActive) {
+                val liveExo = player?.takeIf { it === activeExo && it.isPlaying } ?: break
+                val liveItem = queueManager.currentSnapshot.currentItem
+                    ?.takeIf { it.queueItemId == activeItem.queueItemId } ?: break
+                val liveTrack = latestExternalLyricsTrack
+                    ?.takeIf { latestExternalLyricsQueueItemId == liveItem.queueItemId && it.isSynced } ?: break
+                if (!currentSettings.lockscreenLyricsEnabled || !isDeviceInteractive || !isDeviceKeyguardLocked) {
+                    break
+                }
+
+                val posMs = currentEffectivePositionMs(liveExo, liveItem.song)
+                val speed = liveExo.playbackParameters.speed
+                val frame = resolveLockscreenLyricFrame(
+                    track = liveTrack,
+                    positionMs = posMs,
+                    playbackSpeed = speed,
+                )
+                updateLockscreenSubtitleOverride(liveItem, frame.displayText)
+
+                val delayMs = frame.nextTransitionDelayMs ?: break
+                delay(delayMs)
+            }
+        }
+    }
+
+    @MainThread
+    private fun updateLockscreenSubtitleOverride(queueItem: PlaybackQueueItem, displayText: String?) {
+        val baseOverlay = currentTrackMetadataOverlay
+            ?.takeIf { it.queueItemId == queueItem.queueItemId }
+            ?: CurrentTrackMetadataOverlay(queueItemId = queueItem.queueItemId)
+        if (baseOverlay.lockscreenSubtitleOverride == displayText) return
+
+        var updatedLyricInfoJson = baseOverlay.lyricInfoJson
+        var updatedLyricInfoLogicalJson = baseOverlay.lyricInfoLogicalJson
+        var updatedLyricInfoRevision = baseOverlay.lyricInfoRevision
+        if (currentSettings.statusBarLyricsEnabled &&
+            baseOverlay.hasPublishedLyricInfo &&
+            latestExternalLyricsQueueItemId == queueItem.queueItemId
+        ) {
+            val logicalFormatted = ColorOsLyricInfoFormatter.format(
+                song = queueItem.song,
+                track = latestExternalLyricsTrack,
+                showTranslation = latestExternalLyricsShowTranslation,
+                artistOverride = displayText,
+                revision = null,
+            )
+            if (logicalFormatted != null && logicalFormatted != baseOverlay.lyricInfoLogicalJson) {
+                val nextRev = nextLyricInfoRevision(player, baseOverlay.lyricInfoRevision)
+                val revisioned = ColorOsLyricInfoFormatter.format(
+                    song = queueItem.song,
+                    track = latestExternalLyricsTrack,
+                    showTranslation = latestExternalLyricsShowTranslation,
+                    artistOverride = displayText,
+                    revision = nextRev,
+                )
+                if (revisioned != null) {
+                    updatedLyricInfoJson = revisioned
+                    updatedLyricInfoLogicalJson = logicalFormatted
+                    updatedLyricInfoRevision = nextRev
+                }
+            }
+        }
+
+        currentTrackMetadataOverlay = baseOverlay.copy(
+            lyricInfoJson = updatedLyricInfoJson,
+            lyricInfoLogicalJson = updatedLyricInfoLogicalJson,
+            lyricInfoRevision = updatedLyricInfoRevision,
+            lockscreenSubtitleOverride = displayText,
+        )
+        applyCurrentTrackMetadataOverlay(queueItem)
+    }
+
+    @MainThread
+    private fun applyCurrentTrackMetadataOverlay(queueItem: PlaybackQueueItem) {
+        val exo = player ?: return
+        if (queueManager.currentSnapshot.currentItem?.queueItemId != queueItem.queueItemId) return
+        val index = exo.currentMediaItemIndex
+        val existing = exo.currentMediaItem ?: return
+        if (existing.mediaId != queueItem.queueItemId) return
+
+        val overlay = currentTrackMetadataOverlay
+            ?.takeIf { it.queueItemId == queueItem.queueItemId }
+            ?: CurrentTrackMetadataOverlay(queueItemId = queueItem.queueItemId)
+        val updatedMetadata = songMetadataBuilder(
+            queueItem.song,
+            overlay.artworkBytes,
+            overlay.artworkUri,
+            overlay.lyricInfoJson,
+            overlay.lyricInfoRevision,
+            overlay.lockscreenSubtitleOverride,
+        )
+        val updatedItem = existing.buildUpon()
+            .setMediaMetadata(updatedMetadata)
+            .build()
+
+        withInternalMutation {
+            // Media3 updates MediaMetadata in-place when URI & localConfiguration are unchanged.
+            exo.replaceMediaItem(index, updatedItem)
+        }
+    }
+
+    private fun nextLyricInfoRevision(exo: ExoPlayer?, currentOverlayRevision: Int?): Int {
+        val itemDiscCount = exo?.currentMediaItem?.mediaMetadata?.totalDiscCount
+        val playerDiscCount = exo?.mediaMetadata?.totalDiscCount
+        val baseline = maxOf(
+            LYRIC_INFO_REVISION_BASE,
+            currentOverlayRevision ?: LYRIC_INFO_REVISION_BASE,
+            itemDiscCount ?: LYRIC_INFO_REVISION_BASE,
+            playerDiscCount ?: LYRIC_INFO_REVISION_BASE,
+        )
+        return baseline + 1
     }
 
     private fun cancelAutoplayFetch() {
@@ -1489,7 +1941,8 @@ internal class PlaybackEngine(
                 val crossfadeDelayMs = evaluateCrossfade(exo, snapshot)
                 val nowElapsed = elapsedRealtimeMsProvider()
                 val foreground = _uiState.value.isConnected && isScreenInteractive()
-                if (foreground || currentSettings.statusBarLyricsEnabled) {
+                val needsBackgroundLinePolling = currentSettings.statusBarLyricsEnabled && !isOplusNativeLyricsPlatform
+                if (foreground || needsBackgroundLinePolling) {
                     val refreshTelemetry = foreground && nowElapsed - lastTelemetryRefreshElapsedMs >= TELEMETRY_POLL_INTERVAL_MS
                     refreshUiState(progressOnly = !refreshTelemetry)
                 }
@@ -1500,7 +1953,7 @@ internal class PlaybackEngine(
                 }
                 val progressDelayMs = when {
                     foreground -> PROGRESS_POLL_INTERVAL_MS
-                    currentSettings.statusBarLyricsEnabled -> BACKGROUND_LYRICS_INTERVAL_MS
+                    needsBackgroundLinePolling -> BACKGROUND_LYRICS_INTERVAL_MS
                     else -> POSITION_PERSIST_INTERVAL_MS
                 }
                 val persistDelayMs = (POSITION_PERSIST_INTERVAL_MS - (nowElapsed - lastPersistedPositionElapsedMs))
@@ -1633,6 +2086,7 @@ internal class PlaybackEngine(
         effects.applyReplayGain(restored)
         if (player != null) {
             loadSnapshotIntoPlayer(snapshot = restored, autoPlay = false, prepareImmediately = false)
+            syncExternalLyricsForCurrentTrack(forceRestart = true)
         }
         notifySessionCustomLayout(restored)
         refreshUiState()
@@ -1668,7 +2122,12 @@ internal class PlaybackEngine(
 
     private fun currentEffectivePositionMs(exo: ExoPlayer?, song: Song?): Long {
         val snapshot = queueManager.currentSnapshot
-        if (exo == null || exo.currentMediaItem?.mediaId != snapshot.currentItem?.queueItemId) return snapshot.positionMs
+        if (exo == null ||
+            exo.playbackState == Player.STATE_IDLE ||
+            exo.currentMediaItem?.mediaId != snapshot.currentItem?.queueItemId
+        ) {
+            return snapshot.positionMs
+        }
         val durationMs = resolveDurationMs(exo, song)
         if (exo.currentMediaItem?.mediaId != seekController.activeQueueItemId) {
             return exo.currentPosition.coerceAtLeast(0L)
@@ -1812,6 +2271,7 @@ internal class PlaybackEngine(
                 eqState = audioEffectsManager.state.value,
                 offlineMode = currentSettings.offlineMode,
                 statusBarLyricsEnabled = currentSettings.statusBarLyricsEnabled,
+                lockscreenLyricsEnabled = currentSettings.lockscreenLyricsEnabled,
                 directBypass = currentSettings.directBypass,
                 outputBackendPreference = currentSettings.outputBackendPreference,
                 dsdOutputMode = currentSettings.dsdOutputMode,
@@ -1954,5 +2414,6 @@ internal class PlaybackEngine(
         private const val TELEMETRY_POLL_INTERVAL_MS: Long = 2_000L
         private const val POSITION_PERSIST_INTERVAL_MS: Long = 5_000L
         private const val PREVIOUS_RESTART_THRESHOLD_MS: Long = 3_000L
+        private const val LYRIC_INFO_REVISION_BASE: Int = 10_000
     }
 }

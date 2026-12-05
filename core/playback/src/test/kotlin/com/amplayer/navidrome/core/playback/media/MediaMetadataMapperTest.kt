@@ -1,5 +1,6 @@
 package com.amplayer.navidrome.core.playback.media
 
+import androidx.media3.common.MediaMetadata
 import androidx.media3.common.util.UnstableApi
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
@@ -12,6 +13,7 @@ import kotlinx.coroutines.test.runTest
 import okhttp3.OkHttpClient
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Rule
 import org.junit.Test
@@ -87,6 +89,91 @@ class MediaMetadataMapperTest {
             coverArtId = "${MediaMetadataMapper.LOCAL_IMAGE_ART_PREFIX}${smallInvalid.toURI()}",
         )
         assertEquals(null to null, mapper.fetchBoundedArtworkBytes(invalidSong))
+    }
+
+    @Test
+    fun `colorOs lyricInfo key and revision discriminator break Media3 MediaMetadata equality without changing visible fields`() {
+        assertEquals("lyricInfo", MediaMetadataMapper.EXTRA_COLOROS_LYRIC_INFO)
+
+        val rev1 = MediaMetadata.Builder()
+            .setTitle("Thriller")
+            .setDisplayTitle("Thriller")
+            .setSubtitle("Michael Jackson")
+            .setArtist("Michael Jackson")
+            .setAlbumTitle("Thriller")
+            .setTotalDiscCount(10_001)
+            .build()
+        val rev2 = rev1.buildUpon()
+            .setTotalDiscCount(10_002)
+            .build()
+
+        assertNotEquals(
+            "Distinct lyricInfoRevision values must produce distinct MediaMetadata hashCodes & totalDiscCount",
+            rev1.totalDiscCount,
+            rev2.totalDiscCount,
+        )
+        assertNotEquals(rev1.hashCode(), rev2.hashCode())
+        assertEquals(rev1.title, rev2.title)
+        assertEquals(rev1.artist, rev2.artist)
+        assertEquals(rev1.albumTitle, rev2.albumTitle)
+    }
+
+    @Test
+    fun `artistOverride replaces artist and subtitle while preserving title album and lyricInfo revision`() {
+        val song = Song(
+            id = "s-1",
+            serverId = ServerId("srv-1"),
+            title = "P.Y.T. (Pretty Young Thing)",
+            displayArtist = "Michael Jackson",
+            displayAlbumArtist = "MJ Album Artist",
+            albumTitle = "Thriller",
+        )
+        assertEquals(
+            "Michael Jackson",
+            MediaMetadataMapper.resolveEffectiveArtist(song, artistOverride = null),
+        )
+        assertEquals(
+            "MJ Album Artist",
+            MediaMetadataMapper.resolveEffectiveAlbumArtist(song, artistOverride = null),
+        )
+        assertEquals(
+            "Michael Jackson",
+            MediaMetadataMapper.resolveEffectiveArtist(song, artistOverride = "   "),
+        )
+        assertEquals(
+            "MJ Album Artist",
+            MediaMetadataMapper.resolveEffectiveAlbumArtist(song, artistOverride = "   "),
+        )
+        assertEquals(
+            "Where did you come from lady",
+            MediaMetadataMapper.resolveEffectiveArtist(song, artistOverride = "  Where did you come from lady  "),
+        )
+        assertEquals(
+            "Where did you come from lady",
+            MediaMetadataMapper.resolveEffectiveAlbumArtist(song, artistOverride = "  Where did you come from lady  "),
+        )
+
+        val base = MediaMetadata.Builder()
+            .setTitle(song.title)
+            .setArtist(MediaMetadataMapper.resolveEffectiveArtist(song, null))
+            .setSubtitle(MediaMetadataMapper.resolveEffectiveArtist(song, null))
+            .setAlbumArtist(MediaMetadataMapper.resolveEffectiveAlbumArtist(song, null))
+            .setAlbumTitle(song.albumTitle)
+            .setTotalDiscCount(10_001)
+            .build()
+        val overridden = base.buildUpon()
+            .setArtist(MediaMetadataMapper.resolveEffectiveArtist(song, "Where did you come from lady"))
+            .setSubtitle(MediaMetadataMapper.resolveEffectiveArtist(song, "Where did you come from lady"))
+            .setAlbumArtist(MediaMetadataMapper.resolveEffectiveAlbumArtist(song, "Where did you come from lady"))
+            .build()
+
+        assertEquals(base.title, overridden.title)
+        assertEquals(base.albumTitle, overridden.albumTitle)
+        assertEquals(base.totalDiscCount, overridden.totalDiscCount)
+        assertEquals("Where did you come from lady", overridden.artist)
+        assertEquals("Where did you come from lady", overridden.subtitle)
+        assertEquals("Where did you come from lady", overridden.albumArtist)
+        assertNotEquals(base.hashCode(), overridden.hashCode())
     }
 
     private object UnusedCoverArtUrlProvider : CoverArtUrlProvider {

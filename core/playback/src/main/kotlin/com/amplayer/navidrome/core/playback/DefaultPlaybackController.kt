@@ -236,6 +236,9 @@ internal class DefaultPlaybackController(
     override fun setStatusBarLyricsEnabled(enabled: Boolean) =
         playbackEngine.setStatusBarLyricsEnabled(enabled)
 
+    override fun setLockscreenLyricsEnabled(enabled: Boolean) =
+        playbackEngine.setLockscreenLyricsEnabled(enabled)
+
     override fun updateLiveLyricLine(text: String?) = playbackEngine.updateLiveLyricLine(text)
 
     override fun setDirectBypass(enabled: Boolean) = playbackEngine.setDirectBypass(enabled)

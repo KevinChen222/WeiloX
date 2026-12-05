@@ -113,6 +113,10 @@ internal class DataStorePlaybackSettingsRepository(
         dataStore.edit { prefs -> prefs[KEY_STATUS_BAR_LYRICS_ENABLED] = enabled }
     }
 
+    override suspend fun setLockscreenLyricsEnabled(enabled: Boolean) {
+        dataStore.edit { prefs -> prefs[KEY_LOCKSCREEN_LYRICS_ENABLED] = enabled }
+    }
+
     override suspend fun setDirectBypass(enabled: Boolean) {
         dataStore.edit { prefs -> prefs[KEY_DIRECT_BYPASS] = enabled }
     }
@@ -163,6 +167,7 @@ internal class DataStorePlaybackSettingsRepository(
             prefs[KEY_PLAYBACK_SPEED] = PlaybackSpeedConfig.sanitizeSpeed(updated.playbackSpeed)
             prefs[KEY_LOCK_PITCH] = updated.lockPitch
             prefs[KEY_STATUS_BAR_LYRICS_ENABLED] = updated.statusBarLyricsEnabled
+            prefs[KEY_LOCKSCREEN_LYRICS_ENABLED] = updated.lockscreenLyricsEnabled
             prefs[KEY_DIRECT_BYPASS] = updated.directBypass
             prefs[KEY_OUTPUT_BACKEND_PREFERENCE] = updated.outputBackendPreference.name
             prefs[KEY_BUFFER_PROFILE] = updated.bufferProfile.name
@@ -270,6 +275,7 @@ internal class DataStorePlaybackSettingsRepository(
             playbackSpeed = playbackSpeed,
             lockPitch = this[KEY_LOCK_PITCH] ?: true,
             statusBarLyricsEnabled = this[KEY_STATUS_BAR_LYRICS_ENABLED] ?: false,
+            lockscreenLyricsEnabled = this[KEY_LOCKSCREEN_LYRICS_ENABLED] ?: false,
             directBypass = this[KEY_DIRECT_BYPASS] ?: false,
             outputBackendPreference = this[KEY_OUTPUT_BACKEND_PREFERENCE]?.let(::parseBackendPreference)
                 ?: AudioOutputBackendPreference.AUTO,
@@ -321,6 +327,7 @@ internal class DataStorePlaybackSettingsRepository(
         val KEY_PLAYBACK_SPEED = floatPreferencesKey("playback_speed")
         val KEY_LOCK_PITCH = booleanPreferencesKey("lock_pitch")
         val KEY_STATUS_BAR_LYRICS_ENABLED = booleanPreferencesKey("status_bar_lyrics_enabled")
+        val KEY_LOCKSCREEN_LYRICS_ENABLED = booleanPreferencesKey("lockscreen_lyrics_enabled")
         val KEY_DIRECT_BYPASS = booleanPreferencesKey("direct_bypass")
 
         val KEY_OUTPUT_BACKEND_PREFERENCE = stringPreferencesKey("output_backend_preference")

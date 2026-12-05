@@ -1,8 +1,9 @@
 package com.amplayer.navidrome.core.playback
 
 import androidx.media3.common.C
-import androidx.media3.common.PlaybackException
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.Timeline
@@ -21,6 +22,9 @@ import com.amplayer.navidrome.core.database.OfflineDownloadRecord
 import com.amplayer.navidrome.core.database.OfflineDownloadStore
 import com.amplayer.navidrome.core.database.PlaybackPersistenceRepository
 import com.amplayer.navidrome.core.model.AuthMode
+import com.amplayer.navidrome.core.model.LyricLine
+import com.amplayer.navidrome.core.model.LyricsSource
+import com.amplayer.navidrome.core.model.LyricsTrack
 import com.amplayer.navidrome.core.model.PlaybackQueueItem
 import com.amplayer.navidrome.core.model.PlaybackQueueSnapshot
 import com.amplayer.navidrome.core.model.QueueSection
@@ -40,6 +44,9 @@ import com.amplayer.navidrome.core.playback.download.StreamCacheController
 import com.amplayer.navidrome.core.playback.dsp.AudioEffectSessionBroadcaster
 import com.amplayer.navidrome.core.playback.dsp.AudioEffectsManager
 import com.amplayer.navidrome.core.playback.dsp.ReplayGainAudioProcessor
+import com.amplayer.navidrome.core.playback.lyrics.ExternalLyricsSnapshot
+import com.amplayer.navidrome.core.playback.lyrics.ExternalLyricsSource
+import com.amplayer.navidrome.core.playback.lyrics.NoOpExternalLyricsSource
 import com.amplayer.navidrome.core.playback.lyrics.StatusBarLyricsBridge
 import com.amplayer.navidrome.core.playback.media.MediaMetadataMapper
 import com.amplayer.navidrome.core.playback.network.NetworkStreamPolicy
@@ -647,6 +654,17 @@ class PlaybackEngineTest {
         emitPlaybackEvents: Boolean = false,
         initialSettings: PlaybackSettings = PlaybackSettings(),
         onLoad: suspend (callIndex: Int, serverId: ServerId) -> PlaybackQueueSnapshot? = { _, _ -> null },
+        externalLyricsSource: ExternalLyricsSource = NoOpExternalLyricsSource,
+        songMetadataBuilder: ((
+            song: Song,
+            artworkBytes: ByteArray?,
+            artworkUri: String?,
+            lyricInfoJson: String?,
+            lyricInfoRevision: Int?,
+            artistOverride: String?,
+        ) -> MediaMetadata)? = null,
+        artworkFetcher: (suspend (Song) -> Pair<ByteArray?, String?>)? = null,
+        isOplusNativeLyricsPlatform: Boolean = false,
     ): TestHarness {
         val dispatcher = StandardTestDispatcher(scheduler)
         val managerScope = CoroutineScope(SupervisorJob() + dispatcher)
@@ -700,11 +718,12 @@ class PlaybackEngineTest {
         } as LibraryRepository
         val errors = mutableListOf<Pair<String, Throwable>>()
         val playbackFailures = mutableListOf<String>()
+        val metadataMapper = MediaMetadataMapper(okHttp, coverArtUrlProvider, context = null)
         val engine = PlaybackEngine(
             settingsRepository = settingsRepo,
             networkStreamPolicy = networkPolicy,
             autoplayRadioController = AutoplayRadioController(apiClient),
-            mediaMetadataMapper = MediaMetadataMapper(okHttp, coverArtUrlProvider, context = null),
+            mediaMetadataMapper = metadataMapper,
             persistenceRepository = persistence,
             serverRepository = servers,
             sleepTimerController = SleepTimerController(scope = managerScope),
@@ -730,6 +749,7 @@ class PlaybackEngineTest {
             offlineDownloadManager = offlineDownloadManager,
             streamCacheController = streamCacheController,
             syncScheduler = OfflineSyncScheduler {},
+            externalLyricsSource = externalLyricsSource,
             mainDispatcher = dispatcher,
             ioDispatcher = dispatcher,
             elapsedRealtimeNanosProvider = { scheduler.currentTime * 1_000_000L },
@@ -739,6 +759,9 @@ class PlaybackEngineTest {
             },
             queuePersistenceErrorLogger = { op, err -> errors += op to err },
             reportPlaybackFailure = { stage, error, format -> playbackFailures += playbackFailureDetails(stage, error, format) },
+            songMetadataBuilder = songMetadataBuilder ?: metadataMapper::buildSongMetadata,
+            artworkFetcher = artworkFetcher ?: metadataMapper::fetchBoundedArtworkBytes,
+            isOplusNativeLyricsPlatform = isOplusNativeLyricsPlatform,
         )
         return TestHarness(
             engine = engine,
@@ -814,6 +837,11 @@ class PlaybackEngineTest {
             lastStartPositionMs = positionMs
         }
 
+        fun setPlaybackSpeed(speed: Float) {
+            playbackParameters = PlaybackParameters(speed)
+            if (emitPlaybackEvents) listener?.onPlaybackParametersChanged(playbackParameters)
+        }
+
         private val playing: Boolean
             get() = emitPlaybackEvents && playWhenReady && playbackState == Player.STATE_READY
 
@@ -837,8 +865,13 @@ class PlaybackEngineTest {
             listener?.onMediaItemTransition(items[index], Player.MEDIA_ITEM_TRANSITION_REASON_SEEK)
         }
         val loadedHistory = mutableListOf<List<String>>()
+        val replaceMediaItemHistory = mutableListOf<Pair<Int, MediaItem>>()
         var setMediaItemsCalls: Int = 0
             private set
+        var prepareCalls: Int = 0
+            private set
+        val seekHistory = mutableListOf<Long>()
+        var isSeekableWhenReady: Boolean = true
         var lastStartIndex: Int = -1
             private set
         var lastStartPositionMs: Long = 0L
@@ -885,8 +918,22 @@ class PlaybackEngineTest {
                     Unit
                 }
                 "seekTo" -> {
+                    val oldIndex = lastStartIndex.coerceAtLeast(0)
+                    val oldPos = lastStartPositionMs
+                    val oldItem = items.getOrNull(lastStartIndex)
                     if (args.size == 2) lastStartIndex = args[0] as Int
-                    lastStartPositionMs = args.last() as Long
+                    val newPos = args.last() as Long
+                    lastStartPositionMs = newPos
+                    seekHistory += newPos
+                    if (emitPlaybackEvents) {
+                        val newIndex = lastStartIndex.coerceAtLeast(0)
+                        val newItem = items.getOrNull(lastStartIndex)
+                        listener?.onPositionDiscontinuity(
+                            Player.PositionInfo(null, oldIndex, oldItem, null, oldIndex, oldPos, oldPos, C.INDEX_UNSET, C.INDEX_UNSET),
+                            Player.PositionInfo(null, newIndex, newItem, null, newIndex, newPos, newPos, C.INDEX_UNSET, C.INDEX_UNSET),
+                            Player.DISCONTINUITY_REASON_SEEK,
+                        )
+                    }
                     Unit
                 }
                 "removeMediaItem" -> {
@@ -916,6 +963,16 @@ class PlaybackEngineTest {
                     }
                     Unit
                 }
+                "replaceMediaItem" -> {
+                    val idx = args[0] as Int
+                    val item = args[1] as MediaItem
+                    if (idx in items.indices) {
+                        items[idx] = item
+                    }
+                    replaceMediaItemHistory += idx to item
+                    Unit
+                }
+                "getMediaMetadata" -> items.getOrNull(lastStartIndex)?.mediaMetadata ?: MediaMetadata.EMPTY
                 "getMediaItemCount" -> items.size
                 "getMediaItemAt" -> items[args[0] as Int]
                 "getCurrentMediaItem" -> items.getOrNull(lastStartIndex)
@@ -933,7 +990,11 @@ class PlaybackEngineTest {
                     Unit
                 }
                 "getPlaybackState" -> playbackState
-                "prepare" -> changePlayback(state = Player.STATE_READY)
+                "isCurrentMediaItemSeekable" -> playbackState != Player.STATE_IDLE && isSeekableWhenReady
+                "prepare" -> {
+                    prepareCalls++
+                    changePlayback(state = Player.STATE_READY)
+                }
                 "stop" -> changePlayback(state = Player.STATE_IDLE)
                 "pause" -> changePlayback(wantsPlayback = false)
                 "play" -> changePlayback(wantsPlayback = true)
@@ -1080,7 +1141,9 @@ class PlaybackEngineTest {
         override suspend fun updateOfflineDownloadQuality(quality: OfflineDownloadQuality) = Unit
         override suspend fun updatePlaybackSpeed(speed: Float) = Unit
         override suspend fun updateLockPitch(lockPitch: Boolean) = Unit
-        override suspend fun updateStatusBarLyricsEnabled(enabled: Boolean) = Unit
+        override suspend fun updateStatusBarLyricsEnabled(enabled: Boolean) {
+            flow.update { it.copy(statusBarLyricsEnabled = enabled) }
+        }
         override suspend fun updateSettings(transform: (PlaybackSettings) -> PlaybackSettings) {
             flow.update(transform)
         }
@@ -1117,6 +1180,626 @@ class PlaybackEngineTest {
         username = "tester",
         authMode = AuthMode.SUBSONIC_TOKEN_SALT,
     )
+
+    @Test
+    fun externalLyrics_disabledByDefault_neverObservesOrReplacesMetadata() = runTest {
+        val observedSongs = mutableListOf<String>()
+        val source = object : ExternalLyricsSource {
+            override fun observeLyrics(song: Song, allowOnline: Boolean): Flow<ExternalLyricsSnapshot> {
+                observedSongs += song.id
+                return MutableStateFlow(ExternalLyricsSnapshot())
+            }
+        }
+        val recordedMetadata = mutableListOf<Pair<String?, Int?>>()
+        val harness = createHarness(
+            scheduler = testScheduler,
+            initialServer = serverA,
+            initialSettings = PlaybackSettings(statusBarLyricsEnabled = false),
+            externalLyricsSource = source,
+            songMetadataBuilder = { song, _, _, lyricInfoJson, revision, _ ->
+                recordedMetadata += lyricInfoJson to revision
+                MediaMetadata.Builder().setTitle(song.title).setTotalDiscCount(revision).build()
+            },
+        )
+        try {
+            harness.attachPlayer()
+            testScheduler.advanceUntilIdle()
+
+            harness.engine.playSongs(listOf(song(serverA.id, "s1")))
+            testScheduler.advanceUntilIdle()
+
+            assertTrue("Must not observe lyrics when disabled", observedSongs.isEmpty())
+            assertTrue("Must not replace metadata when disabled", recordedMetadata.isEmpty())
+            assertTrue(harness.player.replaceMediaItemHistory.isEmpty())
+        } finally {
+            harness.close()
+        }
+    }
+
+    @Test
+    fun externalLyrics_asyncArrivalOffsetUpdateArtworkAntiClobberAndToggleOff() = runTest {
+        val lyricFlows = ConcurrentHashMap<String, MutableStateFlow<ExternalLyricsSnapshot>>()
+        val activeSubscriptions = AtomicInteger(0)
+        val source = object : ExternalLyricsSource {
+            override fun observeLyrics(song: Song, allowOnline: Boolean): Flow<ExternalLyricsSnapshot> {
+                val flow = lyricFlows.computeIfAbsent(song.id) { MutableStateFlow(ExternalLyricsSnapshot()) }
+                return flow
+                    .onStart { activeSubscriptions.incrementAndGet() }
+                    .onCompletion { activeSubscriptions.decrementAndGet() }
+            }
+        }
+        val artworkGates = ConcurrentHashMap<String, CompletableDeferred<Pair<ByteArray?, String?>>>()
+        data class BuiltOverlay(
+            val songId: String,
+            val artworkBytes: ByteArray?,
+            val lyricInfoJson: String?,
+            val revision: Int?,
+        )
+        val builtOverlays = mutableListOf<BuiltOverlay>()
+        val coverBytes = byteArrayOf(0x11, 0x22, 0x33)
+
+        val harness = createHarness(
+            scheduler = testScheduler,
+            initialServer = serverA,
+            initialSettings = PlaybackSettings(statusBarLyricsEnabled = true),
+            externalLyricsSource = source,
+            artworkFetcher = { target ->
+                artworkGates.computeIfAbsent(target.id) { CompletableDeferred() }.await()
+            },
+            songMetadataBuilder = { song, artworkBytes, _, lyricInfoJson, revision, _ ->
+                builtOverlays += BuiltOverlay(song.id, artworkBytes, lyricInfoJson, revision)
+                MediaMetadata.Builder()
+                    .setTitle(song.title)
+                    .apply {
+                        if (artworkBytes != null) {
+                            setArtworkData(artworkBytes, MediaMetadata.PICTURE_TYPE_FRONT_COVER)
+                        }
+                        revision?.let { setTotalDiscCount(it) }
+                    }
+                    .build()
+            },
+        )
+        try {
+            harness.attachPlayer()
+            testScheduler.advanceUntilIdle()
+
+            // Start playback with lyrics & artwork both pending -> zero premature replaceMediaItem IPCs.
+            harness.engine.playSongs(listOf(song(serverA.id, "s1"), song(serverA.id, "s2")))
+            testScheduler.advanceUntilIdle()
+            assertEquals(1, activeSubscriptions.get())
+            assertTrue(builtOverlays.isEmpty())
+
+            // Async lyrics arrive FIRST -> single in-place replaceMediaItem with lyricInfo + revision > 10_000.
+            val baseTrack = LyricsTrack(
+                songId = "s1",
+                serverId = serverA.id,
+                source = LyricsSource.LRCLIB,
+                lines = persistentListOf(LyricLine(startTimeMs = 10_000L, text = "Hello ColorOS")),
+                offsetMs = 0L,
+                isSynced = true,
+            )
+            lyricFlows["s1"]!!.value = ExternalLyricsSnapshot(track = baseTrack, userOffsetMs = 0L)
+            testScheduler.advanceUntilIdle()
+
+            assertEquals(1, builtOverlays.size)
+            val first = builtOverlays.last()
+            assertEquals("s1", first.songId)
+            assertNull(first.artworkBytes)
+            assertTrue(first.lyricInfoJson!!.contains("[00:10.000]Hello ColorOS\\n"))
+            assertTrue(first.revision!! > 10_000)
+            assertTrue(first.lyricInfoJson.contains("\"songId\":\"srv-a:s1#${first.revision}\""))
+
+            // Re-emitting identical logical snapshot must be deduped (0 extra IPC / no revision bump).
+            lyricFlows["s1"]!!.value = ExternalLyricsSnapshot(track = baseTrack.copy(), userOffsetMs = 0L)
+            testScheduler.advanceUntilIdle()
+            assertEquals(1, builtOverlays.size)
+
+            // Artwork arrives SECOND -> MUST preserve lyricInfoJson & revision (anti-clobber!).
+            artworkGates["s1"]!!.complete(coverBytes to null)
+            testScheduler.advanceUntilIdle()
+
+            assertEquals(2, builtOverlays.size)
+            val afterArtwork = builtOverlays.last()
+            assertTrue(afterArtwork.artworkBytes.contentEquals(coverBytes))
+            assertEquals(first.lyricInfoJson, afterArtwork.lyricInfoJson)
+            assertEquals(first.revision, afterArtwork.revision)
+
+            // User adjusts offset (+500ms) -> new LRC timestamp [00:09.500], higher revision & fresh songId#rev, artwork preserved!
+            lyricFlows["s1"]!!.value = ExternalLyricsSnapshot(
+                track = baseTrack.copy(offsetMs = 500L),
+                userOffsetMs = 500L,
+            )
+            testScheduler.advanceUntilIdle()
+
+            assertEquals(3, builtOverlays.size)
+            val afterOffset = builtOverlays.last()
+            assertTrue(afterOffset.artworkBytes.contentEquals(coverBytes))
+            assertTrue(afterOffset.lyricInfoJson!!.contains("[00:09.500]Hello ColorOS\\n"))
+            assertTrue(afterOffset.revision!! > first.revision)
+            assertTrue(afterOffset.lyricInfoJson.contains("\"songId\":\"srv-a:s1#${afterOffset.revision}\""))
+
+            // Toggle statusBarLyricsEnabled OFF -> cancels observer, emits explicit noLyric=true with bumped revision & fresh songId#rev, keeps artwork.
+            harness.engine.setStatusBarLyricsEnabled(false)
+            testScheduler.advanceUntilIdle()
+
+            assertEquals(0, activeSubscriptions.get())
+            assertEquals(4, builtOverlays.size)
+            val cleared = builtOverlays.last()
+            assertTrue(cleared.artworkBytes.contentEquals(coverBytes))
+            assertTrue(cleared.lyricInfoJson!!.contains("\"noLyric\":true"))
+            assertTrue(cleared.lyricInfoJson.contains("\"lyric\":\"\""))
+            assertTrue(cleared.revision!! > afterOffset.revision)
+            assertTrue(cleared.lyricInfoJson.contains("\"songId\":\"srv-a:s1#${cleared.revision}\""))
+
+            // Further lyric emissions while OFF produce strictly zero updates.
+            lyricFlows["s1"]!!.value = ExternalLyricsSnapshot(
+                track = baseTrack.copy(offsetMs = 1_000L),
+                userOffsetMs = 1_000L,
+            )
+            testScheduler.advanceUntilIdle()
+            assertEquals(4, builtOverlays.size)
+
+            // Switching to another track while OFF omits lyricInfo completely (0 extra metadata IPC).
+            harness.engine.skipToQueueIndex(1)
+            testScheduler.advanceUntilIdle()
+            assertEquals(0, activeSubscriptions.get())
+            assertEquals(4, builtOverlays.size)
+
+            // Switch back to track 1 and toggle back ON mid-track -> immediately re-observes & pushes latest lyricInfo without restarting.
+            harness.engine.skipToQueueIndex(0)
+            testScheduler.advanceUntilIdle()
+            val setMediaItemsBeforeReEnable = harness.player.setMediaItemsCalls
+            harness.engine.setStatusBarLyricsEnabled(true)
+            testScheduler.advanceUntilIdle()
+            assertEquals(setMediaItemsBeforeReEnable, harness.player.setMediaItemsCalls)
+            assertTrue(builtOverlays.last().lyricInfoJson!!.contains("[00:09.000]Hello ColorOS\\n"))
+
+            // Skip to track 2 where artwork arrives BEFORE lyrics -> both preserved cleanly.
+            harness.engine.skipToQueueIndex(1)
+            testScheduler.advanceUntilIdle()
+            assertEquals(1, activeSubscriptions.get())
+            val coverBytes2 = byteArrayOf(0x44, 0x55)
+            artworkGates["s2"]!!.complete(coverBytes2 to null)
+            testScheduler.advanceUntilIdle()
+            assertEquals("s2", builtOverlays.last().songId)
+            assertTrue(builtOverlays.last().artworkBytes.contentEquals(coverBytes2))
+            assertNull(builtOverlays.last().lyricInfoJson)
+
+            lyricFlows["s2"]!!.value = ExternalLyricsSnapshot(
+                track = baseTrack.copy(
+                    songId = "s2",
+                    lines = persistentListOf(LyricLine(startTimeMs = 2_000L, text = "Track Two")),
+                    offsetMs = 0L,
+                ),
+            )
+            testScheduler.advanceUntilIdle()
+            assertEquals("s2", builtOverlays.last().songId)
+            assertTrue(builtOverlays.last().artworkBytes.contentEquals(coverBytes2))
+            assertTrue(builtOverlays.last().lyricInfoJson!!.contains("[00:02.000]Track Two\\n"))
+        } finally {
+            harness.close()
+        }
+    }
+
+    @Test
+    fun externalLyrics_coldStartRestoredQueueWithPendingPlay_appliesLyricInfoToInitialTrack() = runTest {
+        val restored = snapshot(serverA.id, listOf("s1", "s2"), currentIndex = 0, positionMs = 45_000L)
+        val track1 = LyricsTrack(
+            songId = "s1",
+            serverId = serverA.id,
+            source = LyricsSource.LOCAL_CACHE,
+            lines = persistentListOf(LyricLine(startTimeMs = 30_000L, text = "She was more like a beauty queen")),
+            isSynced = true,
+        )
+        val observedSongs = mutableListOf<String>()
+        val source = object : ExternalLyricsSource {
+            override fun observeLyrics(song: Song, allowOnline: Boolean): Flow<ExternalLyricsSnapshot> {
+                observedSongs += song.id
+                return MutableStateFlow(
+                    ExternalLyricsSnapshot(track = if (song.id == "s1") track1 else null),
+                )
+            }
+        }
+        val appliedLyrics = mutableListOf<Pair<String, String?>>()
+        val harness = createHarness(
+            scheduler = testScheduler,
+            initialServer = serverA,
+            initialSettings = PlaybackSettings(statusBarLyricsEnabled = true),
+            onLoad = { _, serverId -> if (serverId == serverA.id) restored else null },
+            externalLyricsSource = source,
+            songMetadataBuilder = { song, _, _, lyricInfoJson, revision, _ ->
+                appliedLyrics += song.id to lyricInfoJson
+                MediaMetadata.Builder()
+                    .setTitle(song.title)
+                    .apply { revision?.let { setTotalDiscCount(it) } }
+                    .build()
+            },
+        )
+        try {
+            // Cold start: queue restores into PlaybackEngine BEFORE PlaybackService attaches ExoPlayer.
+            testScheduler.advanceUntilIdle()
+            assertEquals("s1", harness.engine.uiState.value.currentSong?.id)
+            assertTrue("No metadata writes before player attaches", appliedLyrics.isEmpty())
+
+            // User taps Play while player == null -> queued in pendingServiceActions, then service attaches player.
+            harness.engine.togglePlayPause()
+            harness.attachPlayer()
+            testScheduler.advanceUntilIdle()
+
+            assertTrue("Initial restored track must be observed on cold-start Play", observedSongs.contains("s1"))
+            assertEquals(1, appliedLyrics.size)
+            assertEquals("s1", appliedLyrics.single().first)
+            assertTrue(appliedLyrics.single().second!!.contains("[00:30.000]She was more like a beauty queen\\n"))
+            assertTrue((harness.player.mediaItems[0].mediaMetadata.totalDiscCount ?: 0) > 10_000)
+        } finally {
+            harness.close()
+        }
+    }
+
+    @Test
+    fun lockscreenLyrics_fiveConditionGateAdvancesOnBoundaryPreservesArtworkAndLyricInfoAndRestoresInstantly() = runTest {
+        val lyricFlows = ConcurrentHashMap<String, MutableStateFlow<ExternalLyricsSnapshot>>()
+        val activeSubscriptions = AtomicInteger(0)
+        val source = object : ExternalLyricsSource {
+            override fun observeLyrics(song: Song, allowOnline: Boolean): Flow<ExternalLyricsSnapshot> {
+                val flow = lyricFlows.computeIfAbsent(song.id) { MutableStateFlow(ExternalLyricsSnapshot()) }
+                return flow
+                    .onStart { activeSubscriptions.incrementAndGet() }
+                    .onCompletion { activeSubscriptions.decrementAndGet() }
+            }
+        }
+        val artworkGate = CompletableDeferred<Pair<ByteArray?, String?>>()
+        data class OverlayRecord(
+            val songId: String,
+            val artworkBytes: ByteArray?,
+            val lyricInfoJson: String?,
+            val artistOverride: String?,
+        )
+        val overlays = mutableListOf<OverlayRecord>()
+        val coverBytes = byteArrayOf(0x0A, 0x0B)
+        val track1 = LyricsTrack(
+            songId = "s1",
+            serverId = serverA.id,
+            source = LyricsSource.LRCLIB,
+            lines = persistentListOf(
+                LyricLine(startTimeMs = 1_000L, endTimeMs = 4_000L, text = "Line One"),
+                LyricLine(startTimeMs = 4_000L, endTimeMs = 8_000L, text = "Line Two"),
+            ),
+            isSynced = true,
+        )
+
+        val harness = createHarness(
+            scheduler = testScheduler,
+            initialServer = serverA,
+            emitPlaybackEvents = true,
+            initialSettings = PlaybackSettings(
+                statusBarLyricsEnabled = true,
+                lockscreenLyricsEnabled = true,
+            ),
+            externalLyricsSource = source,
+            artworkFetcher = { artworkGate.await() },
+            songMetadataBuilder = { song, artworkBytes, _, lyricInfoJson, revision, artistOverride ->
+                overlays += OverlayRecord(song.id, artworkBytes, lyricInfoJson, artistOverride)
+                MediaMetadata.Builder()
+                    .setTitle(song.title)
+                    .setArtist(artistOverride ?: song.displayArtist)
+                    .apply { revision?.let { setTotalDiscCount(it) } }
+                    .build()
+            },
+        )
+        try {
+            harness.attachPlayer(isScreenInteractive = { true })
+            testScheduler.runCurrent()
+
+            // Start playing while UNLOCKED -> lyricInfo & artwork apply, but artistOverride MUST stay null!
+            harness.engine.playSongs(listOf(song(serverA.id, "s1"), song(serverA.id, "s2")))
+            testScheduler.runCurrent()
+            harness.player.setPosition(1_500L)
+            lyricFlows["s1"]!!.value = ExternalLyricsSnapshot(track = track1)
+            artworkGate.complete(coverBytes to null)
+            testScheduler.runCurrent()
+
+            assertEquals(1, activeSubscriptions.get())
+            assertTrue(overlays.isNotEmpty())
+            assertNull("Unlocked device must keep real artist", overlays.last().artistOverride)
+            assertTrue(overlays.last().artworkBytes.contentEquals(coverBytes))
+            assertTrue(overlays.last().lyricInfoJson!!.contains("\"artist\":\"Artist\""))
+            assertTrue(overlays.last().lyricInfoJson!!.contains("Line One"))
+
+            // Lock screen while awake & playing -> immediately shows "Line One" with fresh songId#rev!
+            val unlockedJson = overlays.last().lyricInfoJson!!
+            harness.engine.setDeviceLockScreenState(isInteractive = true, isKeyguardLocked = true)
+            testScheduler.runCurrent()
+
+            val locked1Json = overlays.last().lyricInfoJson!!
+            assertEquals("Line One", overlays.last().artistOverride)
+            assertTrue(overlays.last().artworkBytes.contentEquals(coverBytes))
+            assertTrue(locked1Json.contains("\"artist\":\"Line One\""))
+            assertTrue(locked1Json.contains("\"songId\":\"srv-a:s1#"))
+            assertFalse("Lockscreen override must bump songId revision", locked1Json == unlockedJson)
+
+            // Advance 2_500ms to 4_000ms boundary -> scheduler wakes & switches to "Line Two" with fresh songId#rev!
+            harness.player.setPosition(4_000L)
+            testScheduler.advanceTimeBy(2_500L)
+            testScheduler.runCurrent()
+            val locked2Json = overlays.last().lyricInfoJson!!
+            assertEquals("Line Two", overlays.last().artistOverride)
+            assertTrue(locked2Json.contains("\"artist\":\"Line Two\""))
+            assertFalse("Next lyric line must bump songId revision", locked2Json == locked1Json)
+
+            // Screen OFF -> immediately cancels timer & restores real artist in BOTH artistOverride and lyricInfo.artist.
+            harness.engine.setDeviceLockScreenState(isInteractive = false, isKeyguardLocked = true)
+            testScheduler.runCurrent()
+            assertNull("Screen-off must immediately restore real artist", overlays.last().artistOverride)
+            assertTrue(overlays.last().lyricInfoJson!!.contains("\"artist\":\"Artist\""))
+
+            // Screen ON while still locked & playing -> resumes showing "Line Two".
+            harness.engine.setDeviceLockScreenState(isInteractive = true, isKeyguardLocked = true)
+            testScheduler.runCurrent()
+            assertEquals("Line Two", overlays.last().artistOverride)
+            assertTrue(overlays.last().lyricInfoJson!!.contains("\"artist\":\"Line Two\""))
+
+            // Pause while locked -> immediately restores real artist.
+            harness.engine.pause()
+            testScheduler.runCurrent()
+            assertNull("Pause must immediately restore real artist", overlays.last().artistOverride)
+            assertTrue(overlays.last().lyricInfoJson!!.contains("\"artist\":\"Artist\""))
+
+            // Resume while locked -> restores "Line Two".
+            harness.engine.play()
+            testScheduler.runCurrent()
+            assertEquals("Line Two", overlays.last().artistOverride)
+            assertTrue(overlays.last().lyricInfoJson!!.contains("\"artist\":\"Line Two\""))
+
+            // Unlock (ACTION_USER_PRESENT) -> immediately restores real artist.
+            harness.engine.setDeviceLockScreenState(isInteractive = true, isKeyguardLocked = false)
+            testScheduler.runCurrent()
+            assertNull("Unlock must immediately restore real artist", overlays.last().artistOverride)
+            assertTrue(overlays.last().lyricInfoJson!!.contains("\"artist\":\"Artist\""))
+
+            // Re-lock, then toggle lockscreenLyricsEnabled OFF -> immediately restores real artist while keeping lyricInfo.
+            harness.engine.setDeviceLockScreenState(isInteractive = true, isKeyguardLocked = true)
+            testScheduler.runCurrent()
+            assertEquals("Line Two", overlays.last().artistOverride)
+
+            harness.engine.setLockscreenLyricsEnabled(false)
+            testScheduler.runCurrent()
+            assertNull("Toggle-OFF must immediately restore real artist", overlays.last().artistOverride)
+            assertTrue("statusBarLyricsEnabled=true must keep lyricInfo active with real artist", overlays.last().lyricInfoJson!!.contains("\"artist\":\"Artist\""))
+            assertTrue(overlays.last().lyricInfoJson!!.contains("Line Two"))
+
+            // Turn statusBarLyricsEnabled OFF too -> both OFF -> cancels ExternalLyricsSource subscription (0 subs).
+            harness.engine.setStatusBarLyricsEnabled(false)
+            testScheduler.runCurrent()
+            assertEquals(0, activeSubscriptions.get())
+        } finally {
+            harness.close()
+        }
+    }
+
+    @Test
+    fun lockscreenLyricsOnly_doesNotTriggerOneSecondBackgroundPolling() = runTest {
+        val harness = createHarness(
+            scheduler = testScheduler,
+            initialServer = serverA,
+            emitPlaybackEvents = true,
+            initialSettings = PlaybackSettings(
+                statusBarLyricsEnabled = false,
+                lockscreenLyricsEnabled = true,
+            ),
+            isOplusNativeLyricsPlatform = false,
+        )
+        try {
+            harness.attachPlayer(isScreenInteractive = { false })
+            harness.engine.playSongs(listOf(song(serverA.id, "s1")))
+            testScheduler.runCurrent()
+
+            val readsBefore = harness.player.positionReads
+            testScheduler.advanceTimeBy(4_000L)
+            testScheduler.runCurrent()
+            assertEquals(
+                "lockscreenLyricsEnabled must NEVER enable 1s background progress polling",
+                0,
+                harness.player.positionReads - readsBefore,
+            )
+        } finally {
+            harness.close()
+        }
+    }
+
+    @Test
+    fun backgroundProgressTicker_oplusNativeLyricsPlatform_skipsOneSecondPolling() = runTest {
+        val nativeHarness = createHarness(
+            scheduler = testScheduler,
+            initialServer = serverA,
+            emitPlaybackEvents = true,
+            initialSettings = PlaybackSettings(statusBarLyricsEnabled = true),
+            isOplusNativeLyricsPlatform = true,
+        )
+        val legacyHarness = createHarness(
+            scheduler = testScheduler,
+            initialServer = serverA,
+            emitPlaybackEvents = true,
+            initialSettings = PlaybackSettings(statusBarLyricsEnabled = true),
+            isOplusNativeLyricsPlatform = false,
+        )
+        try {
+            nativeHarness.attachPlayer(isScreenInteractive = { false })
+            legacyHarness.attachPlayer(isScreenInteractive = { false })
+            nativeHarness.engine.playSongs(listOf(song(serverA.id, "s1")))
+            legacyHarness.engine.playSongs(listOf(song(serverA.id, "s1")))
+            testScheduler.runCurrent()
+
+            val nativeReadsBefore = nativeHarness.player.positionReads
+            val legacyReadsBefore = legacyHarness.player.positionReads
+
+            // Advance 4 seconds while screen-off: native ColorOS waits for the 5s persistence interval (0 1s ticks),
+            // whereas legacy line-by-line sinks poll every 1 second.
+            testScheduler.advanceTimeBy(4_000L)
+            testScheduler.runCurrent()
+
+            val nativeDelta = nativeHarness.player.positionReads - nativeReadsBefore
+            val legacyDelta = legacyHarness.player.positionReads - legacyReadsBefore
+            assertEquals("OPlus native lyrics platform must perform 0 1-second background ticks", 0, nativeDelta)
+            assertTrue("Legacy status bar lyrics should still poll at 1s interval (got $legacyDelta)", legacyDelta >= 3)
+        } finally {
+            nativeHarness.close()
+            legacyHarness.close()
+        }
+    }
+
+    @Test
+    fun seekTo_whilePausedInStateIdle_updatesUiInterpolatorPlayerAndPersistsWithoutPrepare() = runTest {
+        val snapshotA = snapshot(serverA.id, listOf("a1", "a2"), currentIndex = 0, positionMs = 12_000L)
+        val harness = createHarness(
+            scheduler = testScheduler,
+            initialServer = serverA,
+            emitPlaybackEvents = true,
+            onLoad = { _, serverId -> if (serverId == serverA.id) snapshotA else null },
+        )
+        try {
+            harness.attachPlayer()
+            testScheduler.advanceUntilIdle()
+
+            assertEquals(Player.STATE_IDLE, harness.player.playbackState)
+            assertEquals(0, harness.player.prepareCalls)
+            assertFalse(harness.player.proxy.isCurrentMediaItemSeekable)
+            assertEquals(12_000L, harness.engine.uiState.value.positionMs)
+
+            // Drag scrubber while paused in STATE_IDLE -> must update UI, clock, ExoPlayer, and persistence without prepare().
+            harness.engine.seekTo(95_000L)
+            testScheduler.advanceUntilIdle()
+
+            assertEquals(95_000L, harness.engine.uiState.value.positionMs)
+            assertEquals(95_000L, harness.engine.currentInterpolatedPositionMs())
+            assertEquals(listOf(95_000L), harness.player.seekHistory)
+            assertEquals(95_000L, harness.player.lastStartPositionMs)
+            assertEquals(0, harness.player.prepareCalls)
+            assertEquals(Player.STATE_IDLE, harness.player.playbackState)
+            assertEquals(95_000L, harness.persistence.positions.last())
+
+            // Out-of-bounds target clamps cleanly against song duration (180_000ms), then seek to 72_000ms.
+            harness.engine.seekTo(999_999L)
+            testScheduler.advanceUntilIdle()
+            assertEquals(180_000L, harness.engine.uiState.value.positionMs)
+
+            harness.engine.seekTo(72_000L)
+            testScheduler.advanceUntilIdle()
+            assertEquals(72_000L, harness.engine.uiState.value.positionMs)
+            assertEquals(72_000L, harness.player.lastStartPositionMs)
+            assertEquals(0, harness.player.prepareCalls)
+
+            // Subsequent play() prepares and starts from the sought position (never resets to 0).
+            harness.engine.play()
+            testScheduler.runCurrent()
+
+            assertEquals(1, harness.player.prepareCalls)
+            assertTrue(harness.player.playWhenReady)
+            assertTrue(harness.engine.uiState.value.isPlaying)
+            assertEquals(72_000L, harness.player.lastStartPositionMs)
+            assertEquals(72_000L, harness.engine.uiState.value.positionMs)
+        } finally {
+            harness.close()
+        }
+    }
+
+    @Test
+    fun seekTo_whilePlayerDetached_updatesUiAndPersistsForLaterAttachAndPlay() = runTest {
+        val snapshotA = snapshot(serverA.id, listOf("a1"), currentIndex = 0, positionMs = 10_000L)
+        val harness = createHarness(
+            scheduler = testScheduler,
+            initialServer = serverA,
+            emitPlaybackEvents = true,
+            onLoad = { _, serverId -> if (serverId == serverA.id) snapshotA else null },
+        )
+        try {
+            // Restore queue while player is still null (service not yet bound).
+            testScheduler.advanceUntilIdle()
+            assertEquals(10_000L, harness.engine.uiState.value.positionMs)
+
+            harness.engine.seekTo(64_000L)
+            testScheduler.advanceUntilIdle()
+
+            assertEquals(64_000L, harness.engine.uiState.value.positionMs)
+            assertEquals(64_000L, harness.engine.currentInterpolatedPositionMs())
+            assertEquals(64_000L, harness.persistence.positions.last())
+
+            // Attaching player later loads the sought position directly without preparing.
+            harness.attachPlayer()
+            testScheduler.advanceUntilIdle()
+
+            assertEquals(64_000L, harness.player.lastStartPositionMs)
+            assertEquals(0, harness.player.prepareCalls)
+            assertEquals(64_000L, harness.engine.uiState.value.positionMs)
+
+            // Detach player, seek again while detached, then press play() before re-attaching.
+            harness.engine.detachServicePlayer()
+            testScheduler.advanceUntilIdle()
+
+            harness.engine.seekTo(123_000L)
+            testScheduler.advanceUntilIdle()
+            assertEquals(123_000L, harness.engine.uiState.value.positionMs)
+            assertEquals(123_000L, harness.persistence.positions.last())
+
+            harness.engine.play()
+            testScheduler.runCurrent()
+
+            // Fresh service player starts with 0 media items -> playInternal loads snapshot at 123_000ms.
+            harness.player.proxy.clearMediaItems()
+            harness.player.proxy.stop()
+            harness.attachPlayer()
+            testScheduler.runCurrent()
+
+            assertTrue(harness.player.playWhenReady)
+            assertTrue(harness.engine.uiState.value.isPlaying)
+            assertEquals(123_000L, harness.player.lastStartPositionMs)
+            assertEquals(123_000L, harness.engine.uiState.value.positionMs)
+        } finally {
+            harness.close()
+        }
+    }
+
+    @Test
+    fun seekTo_whilePausedInStateReady_updatesUiInterpolatorAndGuardsUnseekableStream() = runTest {
+        val harness = createHarness(
+            scheduler = testScheduler,
+            initialServer = serverA,
+            emitPlaybackEvents = true,
+        )
+        try {
+            harness.attachPlayer()
+            harness.engine.playSongs(listOf(song(serverA.id, "s1")))
+            testScheduler.runCurrent()
+            assertTrue(harness.engine.uiState.value.isPlaying)
+            assertEquals(Player.STATE_READY, harness.player.playbackState)
+
+            harness.engine.pause()
+            testScheduler.runCurrent()
+            assertFalse(harness.engine.uiState.value.isPlaying)
+            assertTrue(harness.player.proxy.isCurrentMediaItemSeekable)
+
+            harness.engine.seekTo(84_000L)
+            testScheduler.advanceUntilIdle()
+
+            assertEquals(84_000L, harness.engine.uiState.value.positionMs)
+            assertEquals(84_000L, harness.engine.currentInterpolatedPositionMs())
+            assertEquals(84_000L, harness.player.lastStartPositionMs)
+            assertEquals(84_000L, harness.player.seekHistory.last())
+            assertEquals(84_000L, harness.persistence.positions.last())
+            assertFalse(harness.engine.uiState.value.isPlaying)
+
+            // Genuinely unseekable STATE_READY stream must still honor isCurrentMediaItemSeekable guard.
+            harness.player.isSeekableWhenReady = false
+            val seeksBefore = harness.player.seekHistory.size
+            harness.engine.seekTo(120_000L)
+            testScheduler.advanceUntilIdle()
+
+            assertEquals(seeksBefore, harness.player.seekHistory.size)
+            assertEquals(84_000L, harness.engine.uiState.value.positionMs)
+        } finally {
+            harness.close()
+        }
+    }
 
     private fun song(serverId: ServerId, id: String): Song = Song(
         id = id,

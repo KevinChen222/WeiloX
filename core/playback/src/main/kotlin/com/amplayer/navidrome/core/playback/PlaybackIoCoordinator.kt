@@ -55,6 +55,7 @@ internal class PlaybackIoCoordinator(
         data class UpdateLockPitch(val lockPitch: Boolean) : SettingsCommand
         data class UpdateOfflineMode(val enabled: Boolean) : SettingsCommand
         data class UpdateStatusBarLyricsEnabled(val enabled: Boolean) : SettingsCommand
+        data class UpdateLockscreenLyricsEnabled(val enabled: Boolean) : SettingsCommand
         data class UpdateCacheSizeLimitMb(val limitMb: Int) : SettingsCommand
         data class UpdateDirectBypass(val enabled: Boolean) : SettingsCommand
         data class UpdateOutputBackendPreference(val preference: AudioOutputBackendPreference) : SettingsCommand
@@ -102,6 +103,7 @@ internal class PlaybackIoCoordinator(
                 is SettingsCommand.UpdateLockPitch -> "updateLockPitch(${cmd.lockPitch})"
                 is SettingsCommand.UpdateOfflineMode -> "updateOfflineMode(${cmd.enabled})"
                 is SettingsCommand.UpdateStatusBarLyricsEnabled -> "updateStatusBarLyricsEnabled(${cmd.enabled})"
+                is SettingsCommand.UpdateLockscreenLyricsEnabled -> "setLockscreenLyricsEnabled(${cmd.enabled})"
                 is SettingsCommand.UpdateCacheSizeLimitMb -> "updateCacheSizeLimitMb(${cmd.limitMb})"
                 is SettingsCommand.UpdateDirectBypass -> "setDirectBypass(${cmd.enabled})"
                 is SettingsCommand.UpdateOutputBackendPreference -> "updateOutputBackendPreference(${cmd.preference})"
@@ -120,6 +122,8 @@ internal class PlaybackIoCoordinator(
                 is SettingsCommand.UpdateOfflineMode -> settingsRepository.updateOfflineMode(cmd.enabled)
                 is SettingsCommand.UpdateStatusBarLyricsEnabled ->
                     settingsRepository.updateStatusBarLyricsEnabled(cmd.enabled)
+                is SettingsCommand.UpdateLockscreenLyricsEnabled ->
+                    settingsRepository.setLockscreenLyricsEnabled(cmd.enabled)
                 is SettingsCommand.UpdateCacheSizeLimitMb -> settingsRepository.updateCacheSizeLimitMb(cmd.limitMb)
                 is SettingsCommand.UpdateDirectBypass -> settingsRepository.setDirectBypass(cmd.enabled)
                 is SettingsCommand.UpdateOutputBackendPreference ->
@@ -203,6 +207,10 @@ internal class PlaybackIoCoordinator(
 
     fun setStatusBarLyricsEnabled(enabled: Boolean) {
         settingsLane.enqueue(SettingsCommand.UpdateStatusBarLyricsEnabled(enabled))
+    }
+
+    fun setLockscreenLyricsEnabled(enabled: Boolean) {
+        settingsLane.enqueue(SettingsCommand.UpdateLockscreenLyricsEnabled(enabled))
     }
 
     fun setDirectBypass(enabled: Boolean) {

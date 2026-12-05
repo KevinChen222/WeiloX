@@ -810,6 +810,7 @@ private fun SettingsModalHost(
         onSetLyricsEnableAmllTtmlDb = lyricsViewModel::setEnableAmllTtmlDb,
         onSetOfflineMode = downloadsViewModel::setOfflineMode,
         onSetStatusBarLyricsEnabled = downloadsViewModel::setStatusBarLyricsEnabled,
+        onSetLockscreenLyricsEnabled = downloadsViewModel::setLockscreenLyricsEnabled,
         onUpdateStreamCacheQuotaMb = downloadsViewModel::updateStreamCacheQuotaMb,
         onClearStreamCache = downloadsViewModel::clearStreamCache,
         onUpdateOtherCacheQuotaMb = downloadsViewModel::updateOtherCacheQuotaMb,

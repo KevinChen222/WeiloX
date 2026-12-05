@@ -151,6 +151,45 @@ class DownloadsViewModelStorageTest {
         }
     }
 
+    @Test
+    fun `setLockscreenLyricsEnabled delegates solely to PlaybackController without redundant repository writes`() = runBlocking {
+        val vmScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val prefsFile = File(folder.root, "downloads_vm_lockscreen.preferences_pb")
+            val dataStore = PreferenceDataStoreFactory.create(scope = vmScope) { prefsFile }
+            val uiPrefs = AppUiPreferencesRepository(dataStore = dataStore, context = null)
+            val playback = FakeStoragePlaybackController(streamBytes = 0L, offlineBytes = 0L)
+            val playbackSettingsRepo = InMemoryPlaybackSettingsRepository()
+            val otherCache = FakeOtherCacheRepository(
+                metadataBytes = 0L,
+                lyricsBytes = 0L,
+                probeBytes = 0L,
+            )
+            val vm = DownloadsViewModel(
+                serverRepository = EmptyServerRepository(),
+                playbackController = playback,
+                playbackSettingsRepository = playbackSettingsRepo,
+                uiPreferencesRepository = uiPrefs,
+                otherCacheRepository = otherCache,
+                songDao = unusedProxy(),
+                remoteCoverCacheBytesProvider = { 0L },
+                localPreviewCacheBytesProvider = { 0L },
+                clearRemoteCoverCacheAction = {},
+                scopeOverride = vmScope,
+                ioDispatcher = Dispatchers.Default,
+                streamClearSettleDelaysMs = listOf(1L),
+            )
+
+            vm.setLockscreenLyricsEnabled(true)
+            vm.setLockscreenLyricsEnabled(false)
+
+            assertEquals(listOf(true, false), playback.lockscreenLyricsCalls)
+            assertEquals(0, playbackSettingsRepo.lockscreenWriteCount)
+        } finally {
+            vmScope.cancel()
+        }
+    }
+
     private class FakeOtherCacheRepository(
         @Volatile var metadataBytes: Long,
         @Volatile var lyricsBytes: Long,
@@ -246,7 +285,11 @@ class DownloadsViewModelStorageTest {
         override fun deleteDownload(serverId: ServerId, songId: String) = Unit
         override fun deleteAllDownloads(serverId: ServerId) = Unit
         override fun triggerOfflineSync() = Unit
+        val lockscreenLyricsCalls = mutableListOf<Boolean>()
         override fun setStatusBarLyricsEnabled(enabled: Boolean) = Unit
+        override fun setLockscreenLyricsEnabled(enabled: Boolean) {
+            lockscreenLyricsCalls += enabled
+        }
         override fun updateLiveLyricLine(text: String?) = Unit
     }
 
@@ -275,7 +318,12 @@ class DownloadsViewModelStorageTest {
         override suspend fun updateOfflineDownloadQuality(quality: OfflineDownloadQuality) = state.update { it.copy(offlineDownloadQuality = quality) }
         override suspend fun updatePlaybackSpeed(speed: Float) = state.update { it.copy(playbackSpeed = speed) }
         override suspend fun updateLockPitch(lockPitch: Boolean) = state.update { it.copy(lockPitch = lockPitch) }
+        var lockscreenWriteCount = 0
         override suspend fun updateStatusBarLyricsEnabled(enabled: Boolean) = state.update { it.copy(statusBarLyricsEnabled = enabled) }
+        override suspend fun setLockscreenLyricsEnabled(enabled: Boolean) {
+            lockscreenWriteCount += 1
+            state.update { it.copy(lockscreenLyricsEnabled = enabled) }
+        }
         override suspend fun updateSettings(transform: (PlaybackSettings) -> PlaybackSettings) = state.update(transform)
     }
 

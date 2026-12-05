@@ -439,6 +439,10 @@ class DownloadsViewModel internal constructor(
         scope.launch { playbackSettingsRepository.updateStatusBarLyricsEnabled(enabled) }
     }
 
+    fun setLockscreenLyricsEnabled(enabled: Boolean) {
+        playbackController.setLockscreenLyricsEnabled(enabled)
+    }
+
     private data class MeasuredStorageStats(
         val streamCacheBytes: Long,
         val offlineDownloadsBytes: Long,

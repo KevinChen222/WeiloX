@@ -16,6 +16,7 @@ import com.amplayer.navidrome.core.model.TranscodeProfile
 import com.amplayer.navidrome.core.playback.PlaybackAudioSourceObservation
 import com.amplayer.navidrome.core.playback.cache.PlaybackStreamRequest
 import com.amplayer.navidrome.core.playback.cache.PlaybackStreamUri
+import com.amplayer.navidrome.core.playback.lyrics.ColorOsLyricInfoFormatter
 import com.amplayer.navidrome.core.playback.media.ape.LOCAL_APE_MIME
 import com.amplayer.navidrome.core.playback.media.ape.isLocalApe
 import com.amplayer.navidrome.core.subsonic.CoverArtUrlProvider
@@ -102,11 +103,15 @@ internal class MediaMetadataMapper(
         song: Song,
         artworkBytes: ByteArray? = null,
         artworkUri: String? = null,
+        lyricInfoJson: String? = null,
+        lyricInfoRevision: Int? = null,
+        artistOverride: String? = null,
     ): MediaMetadata {
         val normalizedTitle = song.title.trim().ifEmpty { "Unknown Track" }
         val normalizedArtist = song.displayArtist.trim().ifEmpty { "Unknown Artist" }
+        val effectiveArtist = resolveEffectiveArtist(song, artistOverride)
         val normalizedAlbum = song.albumTitle?.trim()?.ifEmpty { null } ?: normalizedArtist
-        val normalizedAlbumArtist = song.displayAlbumArtist?.trim()?.ifEmpty { null } ?: normalizedArtist
+        val effectiveAlbumArtist = resolveEffectiveAlbumArtist(song, artistOverride)
 
         val extras = Bundle().apply {
             putString(EXTRA_SONG_ID, song.id)
@@ -115,15 +120,18 @@ internal class MediaMetadataMapper(
             putBoolean(EXTRA_COLOROS_CAPSULE_READY, true)
             song.albumId?.let { putString(EXTRA_ALBUM_ID, it) }
             song.coverArtId?.let { putString(EXTRA_COVER_ART_ID, it) }
+            lyricInfoJson?.takeIf { it.isNotBlank() }?.let {
+                putString(EXTRA_COLOROS_LYRIC_INFO, it)
+            }
         }
 
         return MediaMetadata.Builder()
             .setTitle(normalizedTitle)
             .setDisplayTitle(normalizedTitle)
-            .setSubtitle(normalizedArtist)
-            .setArtist(normalizedArtist)
+            .setSubtitle(effectiveArtist)
+            .setArtist(effectiveArtist)
             .setAlbumTitle(normalizedAlbum)
-            .setAlbumArtist(normalizedAlbumArtist)
+            .setAlbumArtist(effectiveAlbumArtist)
             .setTrackNumber(song.trackNumber)
             .setDiscNumber(song.discNumber)
             .setReleaseYear(song.year)
@@ -138,6 +146,11 @@ internal class MediaMetadataMapper(
                 if (!artworkUri.isNullOrBlank()) {
                     setArtworkUri(Uri.parse(artworkUri))
                 }
+                // Media3 1.11.1's MediaMetadata.equals() ignores Bundle contents in `extras`.
+                // `totalDiscCount` participates in equals()/populate() while LegacyConversions
+                // omits it from platform MediaMetadata, triggering a single-IPC session refresh
+                // whenever `lyricInfo` updates or clears without altering any visible field.
+                lyricInfoRevision?.let { setTotalDiscCount(it) }
             }
             .setExtras(extras)
             .build()
@@ -316,6 +329,16 @@ internal class MediaMetadataMapper(
         const val EXTRA_COVER_ART_ID: String = "amplayer.cover_art_id"
         const val EXTRA_IS_STARRED: String = "amplayer.is_starred"
         const val EXTRA_COLOROS_CAPSULE_READY: String = "oplus.media.capsule.ready"
+        const val EXTRA_COLOROS_LYRIC_INFO: String = ColorOsLyricInfoFormatter.EXTRA_LYRIC_INFO_KEY
+
+        internal fun resolveEffectiveArtist(song: Song, artistOverride: String?): String =
+            artistOverride?.trim()?.ifEmpty { null }
+                ?: song.displayArtist.trim().ifEmpty { "Unknown Artist" }
+
+        internal fun resolveEffectiveAlbumArtist(song: Song, artistOverride: String?): String =
+            artistOverride?.trim()?.ifEmpty { null }
+                ?: song.displayAlbumArtist?.trim()?.ifEmpty { null }
+                ?: song.displayArtist.trim().ifEmpty { "Unknown Artist" }
     }
 }
 

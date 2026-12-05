@@ -513,6 +513,103 @@ class NowPlayingIconsAndMetricsTest {
     }
 
     @Test
+    fun `PendingScrubberSeek holds committed fraction across async seek and clears on arrival, song reset, or timeout`() {
+        val durationMs = 200_000L
+        val pending = PendingScrubberSeek(
+            fraction = 0.6f,
+            baselinePositionMs = 10_000L,
+            targetPositionMs = 120_000L,
+            epoch = 1,
+        )
+
+        // Active drag always takes precedence over any pending hold
+        assertEquals(
+            0.35f,
+            computeScrubberFraction(
+                durationMs = durationMs,
+                positionMs = 10_000L,
+                isScrubbing = true,
+                scrubFraction = 0.35f,
+                pendingSeek = pending,
+            ),
+            1e-6f,
+        )
+
+        // Immediately after release while paused (position still at baseline): holds 0.6f with zero snap-back
+        assertTrue(shouldKeepPendingScrubberSeek(pending, positionMs = 10_000L))
+        assertEquals(
+            0.6f,
+            computeScrubberFraction(
+                durationMs = durationMs,
+                positionMs = 10_000L,
+                isScrubbing = false,
+                scrubFraction = 0.6f,
+                pendingSeek = pending,
+            ),
+            1e-6f,
+        )
+        assertEquals(
+            DisplayedTimeSeconds(elapsedSeconds = 120L, remainingSeconds = 80L),
+            computeDisplayedTimeSeconds(
+                durationMs = durationMs,
+                positionMs = 10_000L,
+                isScrubbing = false,
+                scrubFraction = 0.6f,
+                pendingSeek = pending,
+            ),
+        )
+
+        // While playing during 150ms remote transcode coalesce, a small pre-seek ticker tick stays held
+        assertTrue(shouldKeepPendingScrubberSeek(pending, positionMs = 10_250L))
+        assertEquals(
+            0.6f,
+            computeScrubberFraction(
+                durationMs = durationMs,
+                positionMs = 10_250L,
+                isScrubbing = false,
+                scrubFraction = 0f,
+                pendingSeek = pending,
+            ),
+            1e-6f,
+        )
+
+        // Once authoritative position updates to the sought target (even for small paused seeks), clears immediately
+        assertFalse(shouldKeepPendingScrubberSeek(pending, positionMs = 120_000L))
+        assertEquals(
+            0.6f,
+            computeScrubberFraction(
+                durationMs = durationMs,
+                positionMs = 120_000L,
+                isScrubbing = false,
+                scrubFraction = 0f,
+                pendingSeek = pending,
+            ),
+            1e-6f,
+        )
+        val smallPausedPending = PendingScrubberSeek(
+            fraction = 10_500f / durationMs,
+            baselinePositionMs = 10_000L,
+            targetPositionMs = 10_500L,
+            epoch = 2,
+        )
+        assertFalse(shouldKeepPendingScrubberSeek(smallPausedPending, positionMs = 10_500L))
+
+        // Clearing pendingSeek (song change or timeout expiry) reverts cleanly to authoritative positionMs
+        assertFalse(shouldKeepPendingScrubberSeek(null, positionMs = 10_000L))
+        assertEquals(
+            0.05f,
+            computeScrubberFraction(
+                durationMs = durationMs,
+                positionMs = 10_000L,
+                isScrubbing = false,
+                scrubFraction = 0.6f,
+                pendingSeek = null,
+            ),
+            1e-6f,
+        )
+    }
+
+    @Test
     fun `sleep timer active slice emits only on on-off transitions despite 200ms countdown ticks`() = runBlocking {
         val rawFlow = MutableStateFlow(SleepTimerState())
         val source = SleepTimerSource(rawFlow)
@@ -650,12 +747,13 @@ class NowPlayingIconsAndMetricsTest {
     }
 
     @Test
-    fun `resolveNowPlayingArtistAlpha lowers standard contrast to 0_54 and lifts on bright backdrops`() {
-        assertEquals(0.54f, resolveNowPlayingArtistAlpha(0.05f), 1e-4f)
-        assertEquals(0.54f, resolveNowPlayingArtistAlpha(0.35f), 1e-4f)
-        assertEquals(0.54f, resolveNowPlayingArtistAlpha(Float.NaN), 1e-4f)
-        assertTrue(resolveNowPlayingArtistAlpha(0.50f) in 0.56f..0.60f)
-        assertEquals(0.62f, resolveNowPlayingArtistAlpha(0.80f), 1e-4f)
+    fun `resolveNowPlayingArtistAlpha uses 0_66 base contrast with Medium weight and lifts on bright backdrops`() {
+        assertEquals(androidx.compose.ui.text.font.FontWeight.Medium, NOW_PLAYING_ARTIST_FONT_WEIGHT)
+        assertEquals(0.66f, resolveNowPlayingArtistAlpha(0.05f), 1e-4f)
+        assertEquals(0.66f, resolveNowPlayingArtistAlpha(0.35f), 1e-4f)
+        assertEquals(0.66f, resolveNowPlayingArtistAlpha(Float.NaN), 1e-4f)
+        assertTrue(resolveNowPlayingArtistAlpha(0.50f) in 0.68f..0.72f)
+        assertEquals(0.74f, resolveNowPlayingArtistAlpha(0.80f), 1e-4f)
     }
 
     @Test

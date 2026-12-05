@@ -145,6 +145,7 @@ fun SettingsCenterScreen(
     onSetLyricsEnableAmllTtmlDb: (Boolean) -> Unit = {},
     onSetOfflineMode: (Boolean) -> Unit = {},
     onSetStatusBarLyricsEnabled: (Boolean) -> Unit = {},
+    onSetLockscreenLyricsEnabled: (Boolean) -> Unit = {},
     onOpenDownloads: () -> Unit = {},
     storageStats: StorageStatsSnapshot = StorageStatsSnapshot(),
     otherCacheLimitMb: Int = AppUiPrefsSnapshot.DEFAULT_OTHER_CACHE_LIMIT_MB,
@@ -405,11 +406,23 @@ fun SettingsCenterScreen(
                             AmHairlineDivider()
                             SettingsToggleRow(
                                 title = "状态栏歌词",
+                                subtitle = "ColorOS 流体云展开卡片原生歌词与第三方状态栏歌词接口",
                                 checked = playbackSettings.statusBarLyricsEnabled,
                                 testTag = "settings_statusbar_lyrics_switch",
                                 onCheckedChange = {
                                     DebugEventRecorder.log("SETTINGS", "StatusBarLyrics -> $it")
                                     onSetStatusBarLyricsEnabled(it)
+                                },
+                            )
+                            AmHairlineDivider()
+                            SettingsToggleRow(
+                                title = "锁屏歌词",
+                                subtitle = "锁屏亮屏播放时在系统锁屏媒体卡片副标题显示实时歌词，解锁或息屏自动恢复歌手名",
+                                checked = playbackSettings.lockscreenLyricsEnabled,
+                                testTag = "settings_lockscreen_lyrics_switch",
+                                onCheckedChange = {
+                                    DebugEventRecorder.log("SETTINGS", "LockscreenLyrics -> $it")
+                                    onSetLockscreenLyricsEnabled(it)
                                 },
                             )
                             AmHairlineDivider()

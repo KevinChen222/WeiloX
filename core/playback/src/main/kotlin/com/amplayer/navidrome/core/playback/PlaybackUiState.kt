@@ -38,6 +38,7 @@ data class PlaybackUiState(
     val eqState: EqualizerState = EqualizerState(),
     val offlineMode: Boolean = false,
     val statusBarLyricsEnabled: Boolean = false,
+    val lockscreenLyricsEnabled: Boolean = false,
     val audioTelemetry: PlaybackAudioTelemetry? = null,
     val directBypass: Boolean = false,
     val outputBackendPreference: AudioOutputBackendPreference = AudioOutputBackendPreference.AUTO,

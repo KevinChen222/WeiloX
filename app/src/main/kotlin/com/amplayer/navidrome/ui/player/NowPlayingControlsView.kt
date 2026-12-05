@@ -22,6 +22,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -31,6 +32,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -77,8 +79,11 @@ import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.playback.PlaybackUiState
 import com.amplayer.navidrome.ui.PlayerSheetMotionMath
 import com.kyant.capsule.ContinuousRoundedRectangle
+import kotlin.math.abs
 import kotlin.math.roundToLong
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Reference-stable Compose wrapper around the high-frequency playback position stream so
@@ -96,15 +101,66 @@ internal data class DisplayedTimeSeconds(
     val remainingSeconds: Long,
 )
 
+internal const val PENDING_SCRUB_SEEK_TIMEOUT_MS: Long = 400L
+private const val PENDING_SEEK_PRE_COMMIT_TICK_WINDOW_MS: Long = 1_000L
+private const val PENDING_SEEK_TARGET_ARRIVAL_TOLERANCE_MS: Long = 1_500L
+
+/**
+ * Optimistic committed-seek hold captured on finger release so the scrubber bar and timestamps
+ * never flash back to the pre-seek position while async `PlaybackEngine.seekTo` or 150ms remote
+ * transcode seek coalescing completes.
+ */
+@Immutable
+internal data class PendingScrubberSeek(
+    val fraction: Float,
+    val baselinePositionMs: Long,
+    val targetPositionMs: Long,
+    val epoch: Int,
+)
+
+internal fun shouldKeepPendingScrubberSeek(
+    pendingSeek: PendingScrubberSeek?,
+    positionMs: Long,
+): Boolean {
+    if (pendingSeek == null) return false
+    if (positionMs == pendingSeek.baselinePositionMs) return true
+    val movedSlightlyForwardFromBaseline =
+        positionMs > pendingSeek.baselinePositionMs &&
+            (positionMs - pendingSeek.baselinePositionMs) <= PENDING_SEEK_PRE_COMMIT_TICK_WINDOW_MS
+    val farFromTarget =
+        abs(positionMs - pendingSeek.targetPositionMs) > PENDING_SEEK_TARGET_ARRIVAL_TOLERANCE_MS
+    return movedSlightlyForwardFromBaseline && farFromTarget
+}
+
+internal fun resolveEffectiveScrubberOverrideFraction(
+    isScrubbing: Boolean,
+    scrubFraction: Float,
+    pendingSeek: PendingScrubberSeek?,
+    positionMs: Long,
+): Float? {
+    if (isScrubbing) {
+        return if (scrubFraction.isFinite()) scrubFraction.coerceIn(0f, 1f) else 0f
+    }
+    if (shouldKeepPendingScrubberSeek(pendingSeek, positionMs)) {
+        val pendingFraction = pendingSeek!!.fraction
+        return if (pendingFraction.isFinite()) pendingFraction.coerceIn(0f, 1f) else 0f
+    }
+    return null
+}
+
 internal fun computeScrubberFraction(
     durationMs: Long,
     positionMs: Long,
     isScrubbing: Boolean,
     scrubFraction: Float,
+    pendingSeek: PendingScrubberSeek? = null,
 ): Float {
-    if (isScrubbing) {
-        return if (scrubFraction.isFinite()) scrubFraction.coerceIn(0f, 1f) else 0f
-    }
+    resolveEffectiveScrubberOverrideFraction(
+        isScrubbing = isScrubbing,
+        scrubFraction = scrubFraction,
+        pendingSeek = pendingSeek,
+        positionMs = positionMs,
+    )?.let { return it }
     if (durationMs <= 0L) return 0f
     return (positionMs.coerceAtLeast(0L).toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
 }
@@ -114,11 +170,17 @@ internal fun computeDisplayedTimeSeconds(
     positionMs: Long,
     isScrubbing: Boolean,
     scrubFraction: Float,
+    pendingSeek: PendingScrubberSeek? = null,
 ): DisplayedTimeSeconds {
     val safeDurationMs = durationMs.coerceAtLeast(0L)
-    val displayedPositionMs = if (isScrubbing && safeDurationMs > 0L) {
-        val safeFraction = if (scrubFraction.isFinite()) scrubFraction.coerceIn(0f, 1f) else 0f
-        (safeFraction * safeDurationMs).roundToLong()
+    val overrideFraction = resolveEffectiveScrubberOverrideFraction(
+        isScrubbing = isScrubbing,
+        scrubFraction = scrubFraction,
+        pendingSeek = pendingSeek,
+        positionMs = positionMs,
+    )
+    val displayedPositionMs = if (overrideFraction != null && safeDurationMs > 0L) {
+        (overrideFraction * safeDurationMs).roundToLong()
     } else {
         positionMs.coerceAtLeast(0L)
     }
@@ -129,13 +191,14 @@ internal fun computeDisplayedTimeSeconds(
     )
 }
 
-internal const val NOW_PLAYING_ARTIST_BASE_ALPHA: Float = 0.54f
-internal const val NOW_PLAYING_ARTIST_BRIGHT_MAX_ALPHA: Float = 0.62f
+internal val NOW_PLAYING_ARTIST_FONT_WEIGHT: FontWeight = FontWeight.Medium
+internal const val NOW_PLAYING_ARTIST_BASE_ALPHA: Float = 0.66f
+internal const val NOW_PLAYING_ARTIST_BRIGHT_MAX_ALPHA: Float = 0.74f
 
 /**
- * Resolves the artist subtitle alpha on the Now Playing screen: uses a softer `0.54f` over
- * standard dark/saturated fluid backdrops to sharpen title/artist hierarchy while gently lifting
- * up to `0.62f` on high-luminance backdrops to preserve minimum legibility.
+ * Resolves the artist subtitle alpha on the Now Playing screen: uses a balanced `0.66f` over
+ * standard dark/saturated fluid backdrops to pair cleanly with [NOW_PLAYING_ARTIST_FONT_WEIGHT]
+ * while gently lifting up to `0.74f` on high-luminance backdrops to preserve minimum legibility.
  */
 internal fun resolveNowPlayingArtistAlpha(backdropShadowLuminance: Float): Float {
     if (!backdropShadowLuminance.isFinite()) return NOW_PLAYING_ARTIST_BASE_ALPHA
@@ -543,7 +606,7 @@ private fun NowPlayingTrackInfoRow(
                 text = currentSong?.displayArtist ?: "从资料库选择一首歌曲",
                 style = AmTheme.typography.body.copy(
                     fontSize = 17.sp,
-                    fontWeight = FontWeight.Normal,
+                    fontWeight = NOW_PLAYING_ARTIST_FONT_WEIGHT,
                 ),
                 color = Color.White.copy(alpha = artistAlpha),
                 edgeFadeWidth = 12.dp,
@@ -711,6 +774,21 @@ internal fun NowPlayingProgressSection(
         ?: rememberUpdatedState(playbackState.positionMs)
     val isScrubbingState = remember(currentSong?.id) { mutableStateOf(false) }
     val scrubFractionState = remember(currentSong?.id) { mutableFloatStateOf(0f) }
+    val pendingSeekState = remember(currentSong?.id) { mutableStateOf<PendingScrubberSeek?>(null) }
+    val pendingSeekEpochState = remember(currentSong?.id) { mutableIntStateOf(0) }
+
+    val activePendingSeek = pendingSeekState.value
+    LaunchedEffect(currentSong?.id, activePendingSeek?.epoch) {
+        if (activePendingSeek != null) {
+            withTimeoutOrNull(PENDING_SCRUB_SEEK_TIMEOUT_MS) {
+                snapshotFlow { positionMsState.value }
+                    .first { posMs -> !shouldKeepPendingScrubberSeek(activePendingSeek, posMs) }
+            }
+            if (pendingSeekState.value?.epoch == activePendingSeek.epoch) {
+                pendingSeekState.value = null
+            }
+        }
+    }
 
     var scrubberActive by remember { mutableStateOf(false) }
     val timeScaleState = animateFloatAsState(
@@ -733,10 +811,12 @@ internal fun NowPlayingProgressSection(
                     positionMs = positionMsState.value,
                     isScrubbing = isScrubbingState.value,
                     scrubFraction = scrubFractionState.floatValue,
+                    pendingSeek = pendingSeekState.value,
                 )
             },
             onValueChange = { frac ->
                 onScrubInteraction()
+                pendingSeekState.value = null
                 isScrubbingState.value = true
                 scrubFractionState.floatValue = frac
             },
@@ -744,7 +824,17 @@ internal fun NowPlayingProgressSection(
                 onScrubInteraction()
                 isScrubbingState.value = false
                 if (durationMs > 0L) {
-                    onSeekTo((frac.coerceIn(0f, 1f) * durationMs).roundToLong())
+                    val clamped = frac.coerceIn(0f, 1f)
+                    val targetMs = (clamped * durationMs).roundToLong()
+                    val nextEpoch = pendingSeekEpochState.intValue + 1
+                    pendingSeekEpochState.intValue = nextEpoch
+                    pendingSeekState.value = PendingScrubberSeek(
+                        fraction = clamped,
+                        baselinePositionMs = positionMsState.value,
+                        targetPositionMs = targetMs,
+                        epoch = nextEpoch,
+                    )
+                    onSeekTo(targetMs)
                 }
             },
             enabled = durationMs > 0L,
@@ -773,6 +863,7 @@ internal fun NowPlayingProgressSection(
                 positionMsState = positionMsState,
                 isScrubbingState = isScrubbingState,
                 scrubFractionState = scrubFractionState,
+                pendingSeekState = pendingSeekState,
                 timeScale = { timeScaleState.value },
                 timeAlpha = { timeAlphaState.value },
                 testTagPrefix = testTagPrefix,
@@ -855,17 +946,19 @@ private fun NowPlayingTimestampRow(
     positionMsState: State<Long>,
     isScrubbingState: State<Boolean>,
     scrubFractionState: State<Float>,
+    pendingSeekState: State<PendingScrubberSeek?>,
     timeScale: () -> Float,
     timeAlpha: () -> Float,
     testTagPrefix: String,
 ) {
-    val displayedSeconds by remember(durationMs, positionMsState, isScrubbingState, scrubFractionState) {
+    val displayedSeconds by remember(durationMs, positionMsState, isScrubbingState, scrubFractionState, pendingSeekState) {
         derivedStateOf {
             computeDisplayedTimeSeconds(
                 durationMs = durationMs,
                 positionMs = positionMsState.value,
                 isScrubbing = isScrubbingState.value,
                 scrubFraction = scrubFractionState.value,
+                pendingSeek = pendingSeekState.value,
             )
         }
     }

@@ -39,6 +39,7 @@ data class PlaybackSettings(
     val playbackSpeed: Float = PlaybackSpeedConfig.DEFAULT_SPEED,
     val lockPitch: Boolean = true,
     val statusBarLyricsEnabled: Boolean = false,
+    val lockscreenLyricsEnabled: Boolean = false,
     val directBypass: Boolean = false,
     val outputBackendPreference: AudioOutputBackendPreference = AudioOutputBackendPreference.AUTO,
     val bufferProfile: AudioBufferProfile = AudioBufferProfile.STANDARD,
@@ -115,6 +116,9 @@ interface PlaybackSettingsRepository {
     suspend fun updateLockPitch(lockPitch: Boolean)
 
     suspend fun updateStatusBarLyricsEnabled(enabled: Boolean)
+
+    suspend fun setLockscreenLyricsEnabled(enabled: Boolean) =
+        updateSettings { it.copy(lockscreenLyricsEnabled = enabled) }
 
     suspend fun setDirectBypass(enabled: Boolean) = updateSettings { it.copy(directBypass = enabled) }
 

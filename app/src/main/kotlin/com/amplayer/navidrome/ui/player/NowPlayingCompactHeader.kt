@@ -190,7 +190,9 @@ internal fun NowPlayingCompactHeader(
                 )
                 AmFadingMarqueeText(
                     text = currentSong?.displayArtist ?: "",
-                    style = AmTheme.typography.subhead,
+                    style = AmTheme.typography.subhead.copy(
+                        fontWeight = NOW_PLAYING_ARTIST_FONT_WEIGHT,
+                    ),
                     color = Color.White.copy(alpha = 0.72f),
                     edgeFadeWidth = 12.dp,
                 )
