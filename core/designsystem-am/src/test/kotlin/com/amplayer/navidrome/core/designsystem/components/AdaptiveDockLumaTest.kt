@@ -8,6 +8,9 @@ import androidx.compose.ui.unit.dp
 import com.amplayer.navidrome.core.designsystem.theme.AmDarkColors
 import com.amplayer.navidrome.core.designsystem.theme.AmLightColors
 import com.amplayer.navidrome.core.designsystem.theme.AmSpacing
+import com.amplayer.navidrome.core.liquidglass.optics.BackdropSampleRegion
+import com.amplayer.navidrome.core.liquidglass.optics.analyzeBackdropPixels
+import com.amplayer.navidrome.core.liquidglass.optics.analyzeSolidBackdropColor
 import com.amplayer.navidrome.core.liquidglass.tokens.ResolvedGlassEngine
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -377,6 +380,123 @@ class AdaptiveDockLumaTest {
             assertEquals("Unselected tab ink must match MiniPlayer/Search ink at darkness=$d", fg.primaryInk, unselectedTabInk)
             assertEquals("Selected tab ink must stay brand red at darkness=$d", brandRed, selectedTabInk)
         }
+    }
+
+    @Test
+    fun `resolveDockTextProbeRegions focuses on adaptive bottom-bar text and excludes rims, gaps, and artwork`() {
+        fun weightAt(regions: List<BackdropSampleRegion>, u: Float, v: Float): Float =
+            regions.filter { it.contains(u, v) }.sumOf { it.weight.toDouble() }.toFloat()
+
+        // 1. Expanded Home: unselected Library label (u=0.61, v=0.72) outweighs selected red Home (u=0.22, v=0.72);
+        //    top/bottom rims and 7dp inter-capsule gap (u=0.83) have zero weight.
+        val homeExpanded = resolveDockTextProbeRegions(selectedTab = AmTabDestination.LISTEN_NOW)
+        assertEquals(0f, weightAt(homeExpanded, u = 0.61f, v = 0.05f), 1e-5f)
+        assertEquals(0f, weightAt(homeExpanded, u = 0.61f, v = 0.95f), 1e-5f)
+        assertEquals(0f, weightAt(homeExpanded, u = 0.83f, v = 0.50f), 1e-5f)
+        assertTrue(
+            "Unselected Library label must carry strictly higher weight than selected red Home tab",
+            weightAt(homeExpanded, u = 0.61f, v = 0.72f) > weightAt(homeExpanded, u = 0.22f, v = 0.72f) * 5f,
+        )
+        assertTrue(
+            "Unselected label band must outweigh icon-only band",
+            weightAt(homeExpanded, u = 0.61f, v = 0.72f) > weightAt(homeExpanded, u = 0.61f, v = 0.35f),
+        )
+        assertTrue("Search icon center carries positive weight", weightAt(homeExpanded, u = 0.91f, v = 0.50f) > 0.5f)
+
+        // 2. Expanded Library: symmetric — unselected Home label outweighs selected red Library tab
+        val libraryExpanded = resolveDockTextProbeRegions(selectedTab = AmTabDestination.LIBRARY)
+        assertTrue(
+            "Unselected Home label must outweigh selected red Library tab",
+            weightAt(libraryExpanded, u = 0.22f, v = 0.72f) > weightAt(libraryExpanded, u = 0.61f, v = 0.72f) * 5f,
+        )
+
+        // 3. Compact inline mode: prioritizes MiniPlayer title/artist text [0.30..0.58], excludes opaque
+        //    artwork thumbnail (u=0.22), left red circle (u=0.08), and gaps (u=0.16, 0.84).
+        val compact = resolveDockTextProbeRegions(
+            selectedTab = AmTabDestination.LISTEN_NOW,
+            isCompactInline = true,
+        )
+        assertEquals(0f, weightAt(compact, u = 0.08f, v = 0.50f), 1e-5f)
+        assertEquals(0f, weightAt(compact, u = 0.22f, v = 0.50f), 1e-5f)
+        assertEquals(0f, weightAt(compact, u = 0.84f, v = 0.50f), 1e-5f)
+        assertTrue(
+            "MiniPlayer primary text strip must outweigh trailing play and search zones",
+            weightAt(compact, u = 0.44f, v = 0.50f) > weightAt(compact, u = 0.70f, v = 0.50f),
+        )
+        assertTrue(
+            "MiniPlayer primary text strip must outweigh search circle",
+            weightAt(compact, u = 0.44f, v = 0.50f) > weightAt(compact, u = 0.91f, v = 0.50f),
+        )
+
+        // 4. Search modes (Browse, Active, IME open)
+        val searchBrowse = resolveDockTextProbeRegions(
+            selectedTab = AmTabDestination.SEARCH,
+            isSearchMode = true,
+            isSearchActive = false,
+            isSearchImeOpen = false,
+        )
+        assertTrue(weightAt(searchBrowse, u = 0.50f, v = 0.50f) >= 3.0f)
+        assertTrue(weightAt(searchBrowse, u = 0.09f, v = 0.50f) > 0f)
+
+        val searchIme = resolveDockTextProbeRegions(
+            selectedTab = AmTabDestination.SEARCH,
+            isSearchMode = true,
+            isSearchActive = true,
+            isSearchImeOpen = true,
+        )
+        assertTrue(weightAt(searchIme, u = 0.40f, v = 0.50f) >= 3.0f)
+        assertTrue(weightAt(searchIme, u = 0.91f, v = 0.50f) > 0f)
+    }
+
+    @Test
+    fun `resolveDockProbeSurfaceVeil calibrates Light and Dark optical veils for real-world legibility`() {
+        val lightVeil = resolveDockProbeSurfaceVeil(isDarkSurface = false)
+        val darkVeil = resolveDockProbeSurfaceVeil(isDarkSurface = true)
+
+        assertTrue("Light veil uses bright pigment", lightVeil.overBright.luminance() > 0.80f)
+        assertTrue("Dark veil uses dark pigment", darkVeil.overBright.luminance() < 0.05f)
+        assertTrue("Dark veil alpha stays strictly stronger than Light optical wash", darkVeil.overBright.alpha > lightVeil.overBright.alpha)
+
+        // End-to-end check: crimson red album backdrop flips to DARK (white ink) in Light mode,
+        // while pure white and vivid teal stay LIGHT (dark ink) in both Light & Dark modes.
+        val crimson = Color(180, 71, 59)
+        assertTrue(
+            "Crimson album backdrop must flip to white ink under Light dock veil",
+            analyzeSolidBackdropColor(crimson, surfaceVeil = lightVeil)!!.effectiveBrightness <= 0.46f,
+        )
+        assertTrue(
+            "Pure white backdrop must flip to dark ink under Dark dock veil",
+            analyzeSolidBackdropColor(Color.White, surfaceVeil = darkVeil)!!.effectiveBrightness >= 0.55f,
+        )
+
+        // End-to-end compact dock check: white strip behind MiniPlayer text wins over dark sides
+        val w = 24
+        val h = 8
+        val pixels = IntArray(w * h) { idx ->
+            val u = (idx % w + 0.5f) / w
+            if (u in 0.30f..0.58f) 0xFFF6F6F6.toInt() else 0xFF18181C.toInt()
+        }
+        val compactRegions = resolveDockTextProbeRegions(
+            selectedTab = AmTabDestination.LISTEN_NOW,
+            isCompactInline = true,
+        )
+        val sample = analyzeBackdropPixels(pixels, w, h, compactRegions, lightVeil)!!
+        assertTrue(
+            "Compact dock must prioritize bright pixels behind MiniPlayer text (${sample.effectiveBrightness})",
+            sample.effectiveBrightness >= 0.55f,
+        )
+    }
+
+    @Test
+    fun `AmDockBackdropScrollSignal exposes zero-GPU-readback transition preview delegates`() {
+        val signal = AmDockBackdropScrollSignal()
+        signal.snapshotParentBackdrop()
+        signal.previewSolidBackdropColor(Color(180, 71, 59))
+        signal.restoreParentBackdropPreview()
+        signal.clearParentBackdropSnapshot()
+        // Transition preview commands never mutate scroll state or force extra sampleTriggerEpoch bumps
+        assertFalse(signal.isScrolling)
+        assertEquals(0, signal.sampleTriggerEpoch)
     }
 
     private fun collectPaths(group: VectorGroup): List<VectorPath> {

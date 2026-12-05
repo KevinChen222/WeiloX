@@ -36,6 +36,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -108,6 +109,7 @@ import com.amplayer.navidrome.core.designsystem.theme.AlbumBackdropPalette
 import com.amplayer.navidrome.core.designsystem.theme.AmShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.designsystem.theme.tabularNumbers
+import com.amplayer.navidrome.core.jelly.JellyZoomPhase
 import com.amplayer.navidrome.core.liquidglass.components.liquidInteractiveGlass
 import com.amplayer.navidrome.core.liquidglass.optics.LocalLiquidBackdrop
 import com.amplayer.navidrome.core.liquidglass.optics.liquidGlassSource
@@ -127,11 +129,14 @@ import com.amplayer.navidrome.ui.common.NativeArtworkViewerOverlay
 import com.amplayer.navidrome.ui.common.NativeArtworkViewerTarget
 import com.amplayer.navidrome.ui.common.ShareMediaHelper
 import com.amplayer.navidrome.ui.common.TrackSwipeActionRow
+import com.amplayer.navidrome.ui.navigation.ALBUM_BACKDROP_CROSSFADE_GATE_TIMEOUT_MS
+import com.amplayer.navidrome.ui.navigation.ALBUM_PALETTE_GATE_TIMEOUT_MS
 import com.amplayer.navidrome.ui.navigation.AlbumZoomController
 import com.amplayer.navidrome.ui.navigation.BindDockScrollMinimization
 import com.amplayer.navidrome.ui.navigation.LocalIsNavTransitioning
 import com.amplayer.navidrome.ui.navigation.albumCoverSwipeDismiss
 import com.amplayer.navidrome.ui.navigation.computeAlbumHeroShadowStrength
+import com.amplayer.navidrome.ui.navigation.shouldHoldColdAlbumBackdropGate
 import com.amplayer.navidrome.ui.player.NowPlayingIcons
 import com.amplayer.navidrome.ui.player.buildDolbyAtmosBadgeLabel
 import com.amplayer.navidrome.ui.playlists.LocalPlaylistActions
@@ -140,6 +145,7 @@ import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.ImmutableSet
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.persistentSetOf
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
@@ -287,6 +293,9 @@ fun AlbumDetailScreen(
         mutableStateOf(heroImageInitiallyCached)
     }
     val heroShadowPainter = remember { AmGaussianShadowPainter() }
+    val extractedAlbumBackdrop = ambient.palette.albumBackdrop?.takeIf { it != AlbumBackdropPalette.Default }
+    val hasCoverArt = !album?.coverArtId.isNullOrBlank()
+    val hasExtractedBackdrop = extractedAlbumBackdrop != null || (album != null && !hasCoverArt)
     val albumBackdrop = remember(ambient.palette, isDarkTheme, colors.bgCanvas) {
         resolveAlbumBackdropFallback(
             palette = ambient.palette,
@@ -296,16 +305,66 @@ fun AlbumDetailScreen(
     }
     val isLightBackdrop = albumBackdrop.isLightBackdrop
 
-    // Synchronize system status bar icon contrast with the album's true cover-driven backdrop
-    // (dark icons on white/matcha-green covers, light icons on dark covers) regardless of app theme.
+    // Synchronize system status bar contrast and zero-readback dock enter preview with the album's
+    // real cover-driven backdrop (never reporting temporary fallback canvases as extracted).
     val polarityRegistry = LocalAlbumBackdropPolarityRegistry.current
     val polarityToken = remember { Any() }
+    val extractedBackdropColor = if (hasExtractedBackdrop) albumBackdrop.backgroundColor else null
     SideEffect {
-        polarityRegistry?.update(polarityToken, isLightBackdrop)
+        polarityRegistry?.update(
+            token = polarityToken,
+            isLight = isLightBackdrop,
+            backgroundColor = extractedBackdropColor,
+            hasExtractedBackdrop = hasExtractedBackdrop,
+        )
     }
     DisposableEffect(polarityRegistry, polarityToken) {
         onDispose {
             polarityRegistry?.clear(polarityToken)
+        }
+    }
+
+    // Hold settled dock sampling while waiting for a cold cover palette or its 340ms solid-color
+    // crossfade so the sampler never captures a temporary fallback canvas and double-flips.
+    val paletteGateKey = remember { Any() }
+    val albumGateScopeKey = album?.let { "${it.serverId.value}:${it.id}" }
+    val isZoomClosing = zoomController?.phase == JellyZoomPhase.CLOSING
+    var paletteGateTimedOut by remember(albumGateScopeKey) { mutableStateOf(false) }
+    var lastBackdropColor by remember { mutableStateOf(albumBackdrop.backgroundColor) }
+    var isBackdropCrossfading by remember { mutableStateOf(false) }
+
+    if (albumBackdrop.backgroundColor != lastBackdropColor) {
+        lastBackdropColor = albumBackdrop.backgroundColor
+        isBackdropCrossfading = true
+    }
+
+    val awaitingColdPalette = (album == null && isLoading) || (album != null && hasCoverArt && !hasExtractedBackdrop)
+    LaunchedEffect(albumGateScopeKey, awaitingColdPalette) {
+        if (awaitingColdPalette && !paletteGateTimedOut) {
+            delay(ALBUM_PALETTE_GATE_TIMEOUT_MS)
+            paletteGateTimedOut = true
+        }
+    }
+    LaunchedEffect(isBackdropCrossfading, albumBackdrop.backgroundColor) {
+        if (isBackdropCrossfading) {
+            delay(ALBUM_BACKDROP_CROSSFADE_GATE_TIMEOUT_MS)
+            isBackdropCrossfading = false
+        }
+    }
+
+    val holdPaletteGate = shouldHoldColdAlbumBackdropGate(
+        isZoomClosing = isZoomClosing,
+        hasAlbum = album != null,
+        isLoadingAlbum = isLoading,
+        hasCoverArt = hasCoverArt,
+        hasExtractedBackdrop = hasExtractedBackdrop,
+        isBackdropCrossfading = isBackdropCrossfading,
+        paletteGateTimedOut = paletteGateTimedOut,
+    )
+    DisposableEffect(dockBackdropSignal, paletteGateKey, holdPaletteGate) {
+        dockBackdropSignal?.setSourceScrolling(paletteGateKey, holdPaletteGate)
+        onDispose {
+            dockBackdropSignal?.clearSource(paletteGateKey)
         }
     }
 
@@ -403,7 +462,12 @@ fun AlbumDetailScreen(
             AmImmersiveColorBackdrop(
                 palette = ambient.palette,
                 albumBackdrop = albumBackdrop,
-                onColorSettled = { dockBackdropSignal?.requestSettledSample() },
+                onColorSettled = {
+                    isBackdropCrossfading = false
+                    if (zoomController?.phase != JellyZoomPhase.CLOSING) {
+                        dockBackdropSignal?.requestSettledSample()
+                    }
+                },
                 isDarkTheme = isDarkTheme,
                 isOledMode = colors.isOled,
                 modifier = Modifier.fillMaxSize(),

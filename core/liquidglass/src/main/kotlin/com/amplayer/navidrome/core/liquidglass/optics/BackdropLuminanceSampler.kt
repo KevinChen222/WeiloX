@@ -44,6 +44,7 @@ import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.rememberGraphicsLayer
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -56,8 +57,10 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import com.amplayer.navidrome.core.liquidglass.tokens.LocalLiquidGlassPalette
 import kotlin.coroutines.resume
+import kotlin.math.cbrt
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.pow
 import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
@@ -118,27 +121,28 @@ val AdaptiveBackdropTransitionEasing: Easing = CubicBezierEasing(0.42f, 0.0f, 0.
  * Calibrated thresholds, settle delays, and transition constants for behind-dock luminance
  * classification.
  *
- * The Schmitt-trigger deadband (`[enterDarkThreshold, enterLightThreshold]` = `[0.50, 0.64]`)
- * prevents light/dark flickering across mixed album rows and card gutters, while event-driven
- * scroll-idle sampling avoids continuous GPU/CPU wakeups while scrolling or sitting static.
+ * The symmetric Schmitt-trigger deadband (`[enterDarkThreshold, enterLightThreshold]` = `[0.46, 0.55]`)
+ * over WCAG dark-vs-light ink contrast preference (`0.50` = equal contrast) prevents flickering
+ * across mixed album rows while switching promptly whenever the opposite ink gains a clear
+ * readability advantage. Event-driven scroll-idle sampling avoids continuous GPU/CPU wakeups.
  */
 @Immutable
 data class BackdropLuminanceConfig(
-    /** Effective brightness at or below which [AdaptiveBackdropTone.LIGHT_BACKDROP] switches to DARK. */
+    /** Effective contrast-preference score at or below which LIGHT switches to DARK. */
     val enterDarkThreshold: Float = DEFAULT_ENTER_DARK_THRESHOLD,
-    /** Effective brightness at or above which [AdaptiveBackdropTone.DARK_BACKDROP] switches to LIGHT. */
+    /** Effective contrast-preference score at or above which DARK switches to LIGHT. */
     val enterLightThreshold: Float = DEFAULT_ENTER_LIGHT_THRESHOLD,
-    /** Weight given to the 25th-percentile darker pixels so card gutters don't wash out artwork. */
+    /** Legacy lower-quartile weight kept for [computeEffectiveBackdropBrightness] compatibility. */
     val lowerQuartileWeight: Float = DEFAULT_LOWER_QUARTILE_WEIGHT,
-    /** Darkness penalty applied to vivid saturated artwork so colorful covers count as deep content. */
+    /** Legacy saturation penalty kept for [computeEffectiveBackdropBrightness] compatibility. */
     val saturationDarknessPenalty: Float = DEFAULT_SATURATION_DARKNESS_PENALTY,
     /** Temporal exponential moving average factor (`0 < emaAlpha <= 1`) for continuous update callers. */
     val emaAlpha: Float = DEFAULT_EMA_ALPHA,
     /** Minimum debounce interval (ms) floor for settled behind-dock samples. */
     val sampleIntervalMs: Long = DEFAULT_SAMPLE_INTERVAL_MS,
-    /** Unified crossfade duration (ms) when transitioning between light and dark backdrop regimes after scroll settle. */
+    /** Unified crossfade duration (ms) for scroll settle, route/tab switches, sheet close, and previews. */
     val transitionDurationMs: Int = DEFAULT_TRANSITION_DURATION_MS,
-    /** Faster crossfade duration (ms) on discrete route/tab/sheet switches to prevent white-on-white lag. */
+    /** Fast crossfade duration (ms) used only on initial cold-start layout settle. */
     val discreteTransitionDurationMs: Int = DEFAULT_DISCRETE_TRANSITION_DURATION_MS,
     /** Wait duration (ms) after scroll stops or player sheet closes before taking one settled sample. */
     val scrollSettleDelayMs: Long = DEFAULT_SCROLL_SETTLE_DELAY_MS,
@@ -146,10 +150,10 @@ data class BackdropLuminanceConfig(
     val discreteTriggerSettleDelayMs: Long = DEFAULT_DISCRETE_TRIGGER_SETTLE_DELAY_MS,
 ) {
     companion object {
-        const val DEFAULT_ENTER_DARK_THRESHOLD: Float = 0.50f
-        const val DEFAULT_ENTER_LIGHT_THRESHOLD: Float = 0.64f
-        const val DEFAULT_LOWER_QUARTILE_WEIGHT: Float = 0.30f
-        const val DEFAULT_SATURATION_DARKNESS_PENALTY: Float = 0.22f
+        const val DEFAULT_ENTER_DARK_THRESHOLD: Float = 0.46f
+        const val DEFAULT_ENTER_LIGHT_THRESHOLD: Float = 0.55f
+        const val DEFAULT_LOWER_QUARTILE_WEIGHT: Float = 0.0f
+        const val DEFAULT_SATURATION_DARKNESS_PENALTY: Float = 0.0f
         const val DEFAULT_EMA_ALPHA: Float = 0.42f
         const val DEFAULT_SAMPLE_INTERVAL_MS: Long = 140L
         const val DEFAULT_TRANSITION_DURATION_MS: Int = 760
@@ -158,6 +162,163 @@ data class BackdropLuminanceConfig(
         const val DEFAULT_DISCRETE_TRIGGER_SETTLE_DELAY_MS: Long = 32L
 
         val Default: BackdropLuminanceConfig = BackdropLuminanceConfig()
+    }
+}
+
+/**
+ * Normalized `[0f, 1f]` sub-rectangle inside the behind-dock probe bounds, weighted to focus
+ * luminance sampling directly on the regions where bottom-bar text and icons render.
+ */
+@Immutable
+data class BackdropSampleRegion(
+    val left: Float,
+    val top: Float,
+    val right: Float,
+    val bottom: Float,
+    val weight: Float = 1f,
+) {
+    fun contains(u: Float, v: Float): Boolean =
+        weight > 0f && u >= left && u <= right && v >= top && v <= bottom
+}
+
+/**
+ * Effective translucent glass veil composited between Layer 0 content and dock foreground ink in
+ * the two candidate polarity states:
+ * - [overBright]: veil active when dark ink (`#0A0A0C`) is rendered (`backdropDarkness = 0f`).
+ * - [overDark]: veil active when light ink (`#F7F7FA`) is rendered (`backdropDarkness = 1f`).
+ */
+@Immutable
+data class BackdropSurfaceVeil(
+    val overBright: Color,
+    val overDark: Color,
+) {
+    companion object {
+        val None: BackdropSurfaceVeil = BackdropSurfaceVeil(
+            overBright = Color.Transparent,
+            overDark = Color.Transparent,
+        )
+    }
+}
+
+/**
+ * Resolves the inversion crossfade duration (ms) for a given sample trigger.
+ *
+ * Route/tab switches (`DISCRETE_CHANGE`), sheet closes (`SHEET_CLOSED`), scroll settles
+ * (`SCROLL_SETTLE`), and transition previews (`null`) all share the same unhurried `760ms`
+ * glide; only cold startup (`INITIAL_SETTLE`) uses the shorter settle duration.
+ */
+fun resolveBackdropTransitionDurationMs(
+    reason: BackdropSampleTriggerReason?,
+    config: BackdropLuminanceConfig = BackdropLuminanceConfig.Default,
+): Int = when (reason) {
+    BackdropSampleTriggerReason.INITIAL_SETTLE ->
+        config.discreteTransitionDurationMs.coerceAtLeast(100)
+    else ->
+        config.transitionDurationMs.coerceAtLeast(120)
+}
+
+/**
+ * Snapshot-backed transition preview and parent-backdrop snapshot signal consumed by
+ * [rememberAdaptiveDockBackdropState] so route/zoom transitions can drive smooth `760ms`
+ * inversion crossfades in sync with motion using zero GPU readbacks.
+ */
+@Stable
+class BackdropTransitionPreviewState {
+    internal sealed interface Command {
+        data object SnapshotParent : Command
+        data class PreviewSolidColor(val color: Color) : Command
+        data object RestoreParent : Command
+        data object ClearParentSnapshot : Command
+    }
+
+    internal var commandVersion: Int by mutableIntStateOf(0)
+        private set
+
+    private val pendingCommands = ArrayDeque<Command>()
+
+    fun snapshotParentBackdrop() {
+        enqueue(Command.SnapshotParent)
+    }
+
+    fun previewSolidBackdropColor(color: Color) {
+        enqueue(Command.PreviewSolidColor(color))
+    }
+
+    fun restoreParentBackdropPreview() {
+        enqueue(Command.RestoreParent)
+    }
+
+    fun clearParentBackdropSnapshot() {
+        enqueue(Command.ClearParentSnapshot)
+    }
+
+    private fun enqueue(command: Command) {
+        if (pendingCommands.size >= MAX_PENDING_COMMANDS) {
+            pendingCommands.removeFirst()
+        }
+        pendingCommands.addLast(command)
+        commandVersion += 1
+    }
+
+    internal fun drainCommands(): List<Command> {
+        if (pendingCommands.isEmpty()) return emptyList()
+        val drained = pendingCommands.toList()
+        pendingCommands.clear()
+        return drained
+    }
+
+    companion object {
+        private const val MAX_PENDING_COMMANDS: Int = 16
+    }
+}
+
+/**
+ * Pure Kotlin state machine pairing settled real behind-dock samples with pre-detail parent
+ * snapshots so zoom enter, exit, cancellation, rapid reversal, and post-scroll settles remain
+ * consistent without leaking stale parent snapshots.
+ */
+class BackdropTransitionPreviewSession {
+    var lastSettledSample: BackdropLuminanceSample? = null
+        private set
+
+    var savedParentSample: BackdropLuminanceSample? = null
+        private set
+
+    fun onRealSample(
+        sample: BackdropLuminanceSample,
+        reason: BackdropSampleTriggerReason? = null,
+    ) {
+        @Suppress("UNUSED_VARIABLE")
+        val unusedReason = reason
+        lastSettledSample = sample
+    }
+
+    fun snapshotParent(): BackdropLuminanceSample? {
+        if (savedParentSample == null) {
+            savedParentSample = lastSettledSample
+        }
+        return savedParentSample
+    }
+
+    fun previewSolidColor(
+        color: Color,
+        surfaceVeil: BackdropSurfaceVeil = BackdropSurfaceVeil.None,
+        config: BackdropLuminanceConfig = BackdropLuminanceConfig.Default,
+    ): BackdropLuminanceSample? = analyzeSolidBackdropColor(
+        color = color,
+        surfaceVeil = surfaceVeil,
+        config = config,
+    )
+
+    fun restoreParent(): BackdropLuminanceSample? = savedParentSample
+
+    fun clearParentSnapshot() {
+        savedParentSample = null
+    }
+
+    fun reset() {
+        lastSettledSample = null
+        savedParentSample = null
     }
 }
 
@@ -319,89 +480,288 @@ internal fun computePixelCopyProbeRect(
 }
 
 /**
- * Computes perceptual brightness (`0f..1f`), lower-quartile luma, mean saturation, and effective
- * color-depth brightness from an ARGB pixel buffer in `O(N)` time using a fixed 32-bin histogram.
+ * Computes weighted WCAG contrast-preference brightness (`0f..1f`), raw perceptual luminance,
+ * interquartile spread, and content richness from a 2D ARGB pixel buffer in `O(N)` time using
+ * fixed 32-bin histograms.
+ *
+ * - [sampleRegions]: normalized `[0f, 1f]` text/icon ROIs weighted directly over where bottom-bar
+ *   text and icons render (empty or zero-weight fallback uses uniform pixel weights).
+ * - [surfaceVeil]: candidate glass tint veils composited behind dark ink (`overBright`) and light
+ *   ink (`overDark`) so [BackdropLuminanceSample.effectiveBrightness] reflects real WCAG contrast
+ *   preference `CR_dark / (CR_dark + CR_light)` (`0.50` = equal legibility; `> 0.50` prefers dark
+ *   ink; `< 0.50` prefers light ink).
  */
 fun analyzeBackdropPixels(
     argbPixels: IntArray,
+    width: Int,
+    height: Int,
+    sampleRegions: List<BackdropSampleRegion> = emptyList(),
+    surfaceVeil: BackdropSurfaceVeil = BackdropSurfaceVeil.None,
     config: BackdropLuminanceConfig = BackdropLuminanceConfig.Default,
 ): BackdropLuminanceSample? {
-    if (argbPixels.isEmpty()) return null
-    val hist = IntArray(LUMA_HISTOGRAM_BINS)
-    var count = 0
-    var sumLuma = 0f
+    if (argbPixels.isEmpty() || width <= 0 || height <= 0) return null
+    val pixelLimit = min(argbPixels.size, width * height)
+    if (pixelLimit <= 0) return null
+
+    val hasRegions = sampleRegions.isNotEmpty()
+    val rawHist = FloatArray(LUMA_HISTOGRAM_BINS)
+    val brightHist = FloatArray(LUMA_HISTOGRAM_BINS)
+    val sameVeil = surfaceVeil.overBright == surfaceVeil.overDark
+    val darkHist = if (sameVeil) brightHist else FloatArray(LUMA_HISTOGRAM_BINS)
+
+    val vbAlpha = surfaceVeil.overBright.alpha.coerceIn(0f, 1f)
+    val vbR = surfaceVeil.overBright.red
+    val vbG = surfaceVeil.overBright.green
+    val vbB = surfaceVeil.overBright.blue
+    val vdAlpha = surfaceVeil.overDark.alpha.coerceIn(0f, 1f)
+    val vdR = surfaceVeil.overDark.red
+    val vdG = surfaceVeil.overDark.green
+    val vdB = surfaceVeil.overDark.blue
+
+    var totalWeight = 0f
+    var sumRawLStar = 0f
+    var sumBrightLStar = 0f
+    var sumDarkLStar = 0f
     var sumSat = 0f
     var sumR = 0f
     var sumG = 0f
     var sumB = 0f
 
-    for (pixel in argbPixels) {
-        val alpha = (pixel ushr 24) and 0xFF
-        if (alpha < 16) continue
-        val r = ((pixel ushr 16) and 0xFF) / 255f
-        val g = ((pixel ushr 8) and 0xFF) / 255f
-        val b = (pixel and 0xFF) / 255f
-        val luma = (0.2126f * r + 0.7152f * g + 0.0722f * b).coerceIn(0f, 1f)
-        val cMax = max(r, max(g, b))
-        val cMin = min(r, min(g, b))
-        val sat = (cMax - cMin).coerceIn(0f, 1f)
-        val bin = (luma * (LUMA_HISTOGRAM_BINS - 1)).roundToInt().coerceIn(0, LUMA_HISTOGRAM_BINS - 1)
-        hist[bin]++
-        sumLuma += luma
-        sumSat += sat
-        sumR += r
-        sumG += g
-        sumB += b
-        count++
+    fun accumulatePass(useRegions: Boolean) {
+        totalWeight = 0f
+        sumRawLStar = 0f
+        sumBrightLStar = 0f
+        sumDarkLStar = 0f
+        sumSat = 0f
+        sumR = 0f
+        sumG = 0f
+        sumB = 0f
+        rawHist.fill(0f)
+        brightHist.fill(0f)
+        if (!sameVeil) darkHist.fill(0f)
+
+        val invW = 1f / width.toFloat()
+        val invH = 1f / height.toFloat()
+        val maxBin = LUMA_HISTOGRAM_BINS - 1
+
+        for (idx in 0 until pixelLimit) {
+            val pixel = argbPixels[idx]
+            val alpha = (pixel ushr 24) and 0xFF
+            if (alpha < 16) continue
+
+            val weight = if (useRegions) {
+                val x = idx % width
+                val y = idx / width
+                val u = (x + 0.5f) * invW
+                val v = (y + 0.5f) * invH
+                var w = 0f
+                for (i in sampleRegions.indices) {
+                    val region = sampleRegions[i]
+                    if (region.contains(u, v)) {
+                        w += region.weight
+                    }
+                }
+                if (w <= 0f) continue
+                w
+            } else {
+                1f
+            }
+
+            val r = ((pixel ushr 16) and 0xFF) / 255f
+            val g = ((pixel ushr 8) and 0xFF) / 255f
+            val b = (pixel and 0xFF) / 255f
+            val cMax = max(r, max(g, b))
+            val cMin = min(r, min(g, b))
+            val sat = (cMax - cMin).coerceIn(0f, 1f)
+
+            val rawLinear = srgbToLinearLuminance(r, g, b)
+            val rawLStar = linearLuminanceToCieLStar01(rawLinear)
+
+            val brightLStar = if (vbAlpha <= 0.001f) {
+                rawLStar
+            } else {
+                val invA = 1f - vbAlpha
+                val cr = r * invA + vbR * vbAlpha
+                val cg = g * invA + vbG * vbAlpha
+                val cb = b * invA + vbB * vbAlpha
+                linearLuminanceToCieLStar01(srgbToLinearLuminance(cr, cg, cb))
+            }
+
+            val darkLStar = if (sameVeil) {
+                brightLStar
+            } else if (vdAlpha <= 0.001f) {
+                rawLStar
+            } else {
+                val invA = 1f - vdAlpha
+                val cr = r * invA + vdR * vdAlpha
+                val cg = g * invA + vdG * vdAlpha
+                val cb = b * invA + vdB * vdAlpha
+                linearLuminanceToCieLStar01(srgbToLinearLuminance(cr, cg, cb))
+            }
+
+            rawHist[(rawLStar * maxBin).roundToInt().coerceIn(0, maxBin)] += weight
+            brightHist[(brightLStar * maxBin).roundToInt().coerceIn(0, maxBin)] += weight
+            if (!sameVeil) {
+                darkHist[(darkLStar * maxBin).roundToInt().coerceIn(0, maxBin)] += weight
+            }
+
+            sumRawLStar += rawLStar * weight
+            sumBrightLStar += brightLStar * weight
+            sumDarkLStar += darkLStar * weight
+            sumSat += sat * weight
+            sumR += r * weight
+            sumG += g * weight
+            sumB += b * weight
+            totalWeight += weight
+        }
     }
 
-    if (count == 0) return null
-    val invCount = 1f / count.toFloat()
-    val meanLuma = (sumLuma * invCount).coerceIn(0f, 1f)
-    val meanSat = (sumSat * invCount).coerceIn(0f, 1f)
-
-    // 25th & 75th-percentile luma from the fixed 32-bin histogram (O(32), zero allocations)
-    val targetP25Rank = max(1, (count * 0.25f).roundToInt())
-    val targetP75Rank = max(1, (count * 0.75f).roundToInt())
-    var cumulative = 0
-    var p25Bin = -1
-    var p75Bin = LUMA_HISTOGRAM_BINS - 1
-    for (bin in 0 until LUMA_HISTOGRAM_BINS) {
-        cumulative += hist[bin]
-        if (p25Bin < 0 && cumulative >= targetP25Rank) {
-            p25Bin = bin
-        }
-        if (cumulative >= targetP75Rank) {
-            p75Bin = bin
-            break
-        }
+    accumulatePass(useRegions = hasRegions)
+    if (totalWeight <= 1e-5f && hasRegions) {
+        accumulatePass(useRegions = false)
     }
-    val lowerQuartileLuma = p25Bin.coerceAtLeast(0).toFloat() / (LUMA_HISTOGRAM_BINS - 1).toFloat()
-    val upperQuartileLuma = p75Bin.coerceAtLeast(0).toFloat() / (LUMA_HISTOGRAM_BINS - 1).toFloat()
-    val effectiveBrightness = computeEffectiveBackdropBrightness(
-        meanLuma = meanLuma,
-        lowerQuartileLuma = lowerQuartileLuma,
-        meanSaturation = meanSat,
-        config = config,
-    )
+    if (totalWeight <= 1e-5f) return null
+
+    val invWeight = 1f / totalWeight
+    val meanRawLuma = (sumRawLStar * invWeight).coerceIn(0f, 1f)
+    val meanSat = (sumSat * invWeight).coerceIn(0f, 1f)
+
+    val lowerQuartileLuma = weightedHistogramPercentile(rawHist, totalWeight, 0.25f)
+    val upperQuartileLuma = weightedHistogramPercentile(rawHist, totalWeight, 0.75f)
+
+    val meanBrightLStar = (sumBrightLStar * invWeight).coerceIn(0f, 1f)
+    val medianBrightLStar = weightedHistogramPercentile(brightHist, totalWeight, 0.50f)
+    val effBrightLStar = (meanBrightLStar * 0.65f + medianBrightLStar * 0.35f).coerceIn(0f, 1f)
+
+    val effDarkLStar = if (sameVeil) {
+        effBrightLStar
+    } else {
+        val meanDarkLStar = (sumDarkLStar * invWeight).coerceIn(0f, 1f)
+        val medianDarkLStar = weightedHistogramPercentile(darkHist, totalWeight, 0.50f)
+        (meanDarkLStar * 0.65f + medianDarkLStar * 0.35f).coerceIn(0f, 1f)
+    }
+
+    val effBrightLinear = cieLStar01ToLinearLuminance(effBrightLStar)
+    val effDarkLinear = cieLStar01ToLinearLuminance(effDarkLStar)
+    val crDark = wcagContrastRatio(effBrightLinear, DARK_INK_LINEAR_LUMA)
+    val crLight = wcagContrastRatio(LIGHT_INK_LINEAR_LUMA, effDarkLinear)
+    val contrastPreference = (crDark / (crDark + crLight)).coerceIn(0f, 1f)
+    // Preserve optional caller-configured overrides when explicitly customized away from 0f defaults.
+    val effectiveBrightness = if (config.lowerQuartileWeight > 0f || config.saturationDarknessPenalty > 0f) {
+        val qWeight = config.lowerQuartileWeight.coerceIn(0f, 0.7f)
+        val satPenalty = config.saturationDarknessPenalty.coerceIn(0f, 0.5f)
+        (contrastPreference * (1f - qWeight) + lowerQuartileLuma * qWeight - meanSat * satPenalty)
+            .coerceIn(0f, 1f)
+    } else {
+        contrastPreference
+    }
+
     val contentRichness = computeBackdropContentRichness(
         lowerQuartileLuma = lowerQuartileLuma,
         upperQuartileLuma = upperQuartileLuma,
         meanSaturation = meanSat,
     )
     return BackdropLuminanceSample(
-        meanLuma = meanLuma,
+        meanLuma = meanRawLuma,
         lowerQuartileLuma = lowerQuartileLuma,
         meanSaturation = meanSat,
         effectiveBrightness = effectiveBrightness,
         averageColor = Color(
-            red = (sumR * invCount).coerceIn(0f, 1f),
-            green = (sumG * invCount).coerceIn(0f, 1f),
-            blue = (sumB * invCount).coerceIn(0f, 1f),
+            red = (sumR * invWeight).coerceIn(0f, 1f),
+            green = (sumG * invWeight).coerceIn(0f, 1f),
+            blue = (sumB * invWeight).coerceIn(0f, 1f),
             alpha = 1f,
         ),
         contentRichness = contentRichness,
     )
+}
+
+/**
+ * Legacy 1D overload delegating to the 2D WCAG analyzer with uniform pixel weights and no veil.
+ */
+fun analyzeBackdropPixels(
+    argbPixels: IntArray,
+    config: BackdropLuminanceConfig = BackdropLuminanceConfig.Default,
+): BackdropLuminanceSample? = analyzeBackdropPixels(
+    argbPixels = argbPixels,
+    width = argbPixels.size,
+    height = 1,
+    sampleRegions = emptyList(),
+    surfaceVeil = BackdropSurfaceVeil.None,
+    config = config,
+)
+
+/**
+ * Evaluates a single solid backdrop [color] through the exact same veil-composited WCAG analyzer
+ * as [analyzeBackdropPixels] with zero GPU readbacks, keeping route/zoom transition previews
+ * 100% consistent with settled hardware captures.
+ */
+fun analyzeSolidBackdropColor(
+    color: Color,
+    surfaceVeil: BackdropSurfaceVeil = BackdropSurfaceVeil.None,
+    config: BackdropLuminanceConfig = BackdropLuminanceConfig.Default,
+): BackdropLuminanceSample? = analyzeBackdropPixels(
+    argbPixels = IntArray(1) { color.toArgb() },
+    width = 1,
+    height = 1,
+    sampleRegions = emptyList(),
+    surfaceVeil = surfaceVeil,
+    config = config,
+)
+
+private fun srgbChannelToLinear(c: Float): Float {
+    val clamped = c.coerceIn(0f, 1f)
+    return if (clamped <= 0.04045f) {
+        clamped / 12.92f
+    } else {
+        ((clamped + 0.055f) / 1.055f).toDouble().pow(2.4).toFloat()
+    }
+}
+
+private fun srgbToLinearLuminance(r: Float, g: Float, b: Float): Float =
+    (0.2126f * srgbChannelToLinear(r) + 0.7152f * srgbChannelToLinear(g) + 0.0722f * srgbChannelToLinear(b))
+        .coerceIn(0f, 1f)
+
+private fun linearLuminanceToCieLStar01(linearL: Float): Float {
+    val y = linearL.coerceIn(0f, 1f)
+    val lStar = if (y <= 0.008856f) {
+        903.3f * y
+    } else {
+        116f * cbrt(y.toDouble()).toFloat() - 16f
+    }
+    return (lStar / 100f).coerceIn(0f, 1f)
+}
+
+private fun cieLStar01ToLinearLuminance(lStar01: Float): Float {
+    val lStar = lStar01.coerceIn(0f, 1f) * 100f
+    return if (lStar <= 8f) {
+        (lStar / 903.3f).coerceIn(0f, 1f)
+    } else {
+        val f = (lStar + 16f) / 116f
+        (f * f * f).coerceIn(0f, 1f)
+    }
+}
+
+private fun wcagContrastRatio(l1: Float, l2: Float): Float {
+    val lighter = max(l1, l2).coerceIn(0f, 1f)
+    val darker = min(l1, l2).coerceIn(0f, 1f)
+    return (lighter + 0.05f) / (darker + 0.05f)
+}
+
+private fun weightedHistogramPercentile(
+    hist: FloatArray,
+    totalWeight: Float,
+    fraction: Float,
+): Float {
+    val target = (totalWeight * fraction.coerceIn(0f, 1f)).coerceAtLeast(1e-6f)
+    var cumulative = 0f
+    for (bin in hist.indices) {
+        cumulative += hist[bin]
+        if (cumulative >= target) {
+            return bin.toFloat() / (hist.size - 1).toFloat()
+        }
+    }
+    return 1f
 }
 
 /**
@@ -640,7 +1000,7 @@ class BackdropSamplingGate {
  * Sampling strategy (in priority order):
  * 1. **API 33+ with [backdrop]**: downsamples the exact behind-dock rectangle from
  *    `backdrop.raw.graphicsLayer` (Layer 0 content strictly behind the dock — zero self-sampling
- *    feedback loop) into a tiny `16×6` offscreen probe.
+ *    feedback loop) into a tiny `24×8` offscreen probe weighted over [sampleRegions].
  * 2. **API 29-32 or missing [backdrop]**: uses asynchronous `PixelCopy` on a dedicated background
  *    `HandlerThread` into a single pre-allocated `24×6` bitmap over an unobstructed strip
  *    immediately above the dock bounds.
@@ -656,6 +1016,9 @@ fun rememberAdaptiveDockBackdropState(
     isScrolling: Boolean = false,
     sampleTriggerKey: Any = Unit,
     config: BackdropLuminanceConfig = BackdropLuminanceConfig.Default,
+    sampleRegions: List<BackdropSampleRegion> = emptyList(),
+    surfaceVeil: BackdropSurfaceVeil = BackdropSurfaceVeil.None,
+    transitionPreview: BackdropTransitionPreviewState? = null,
 ): AdaptiveDockBackdropState {
     val overrideDarkness = LocalAdaptiveBackdropDarknessOverride.current
     val dynamicPalette = LocalLiquidGlassPalette.current
@@ -669,6 +1032,8 @@ fun rememberAdaptiveDockBackdropState(
     val currentPalette by rememberUpdatedState(dynamicPalette)
     val currentIsDarkTheme by rememberUpdatedState(isDarkTheme)
     val currentIsScrolling by rememberUpdatedState(isScrolling)
+    val currentSampleRegions by rememberUpdatedState(sampleRegions)
+    val currentSurfaceVeil by rememberUpdatedState(surfaceVeil)
     val lastGpuSampleUptimeMs = remember { LongArray(1) { 0L } }
 
     val initialTone = if (isDarkTheme || dynamicPalette != null) {
@@ -688,11 +1053,12 @@ fun rememberAdaptiveDockBackdropState(
         )
     }
     val samplingGate = remember { BackdropSamplingGate() }
+    val previewSession = remember { BackdropTransitionPreviewSession() }
 
     var currentTone by remember { mutableStateOf(initialTone) }
     var targetBrightness by remember { mutableFloatStateOf(initialBrightness) }
     var targetRichness by remember { mutableFloatStateOf(if (dynamicPalette != null) 0.75f else 0f) }
-    var lastTriggerReason by remember { mutableStateOf<BackdropSampleTriggerReason?>(null) }
+    val lastTriggerReasonRef = remember { arrayOf<BackdropSampleTriggerReason?>(null) }
     val darknessAnim = remember { Animatable(initialDarkness) }
     val brightnessAnim = remember { Animatable(initialBrightness) }
     val richnessAnim = remember { Animatable(targetRichness) }
@@ -710,11 +1076,53 @@ fun rememberAdaptiveDockBackdropState(
             val baselineBrightness = currentPalette?.anchorColor?.luminance()
                 ?: if (isDarkTheme) 0.08f else 0.94f
             val baselineDarkness = if (baselineTone == AdaptiveBackdropTone.DARK_BACKDROP) 1f else 0f
+            previewSession.reset()
             tracker.reset(baselineTone, baselineBrightness)
             currentTone = tracker.tone
             targetBrightness = tracker.smoothedBrightness
             darknessAnim.snapTo(baselineDarkness)
             brightnessAnim.snapTo(baselineBrightness)
+        }
+    }
+
+    // Consume zero-GPU-readback transition preview & parent-snapshot commands in FIFO order.
+    val previewCommandVersion = transitionPreview?.commandVersion ?: 0
+    LaunchedEffect(transitionPreview, previewCommandVersion, overrideDarkness, config) {
+        val commands = transitionPreview?.drainCommands() ?: return@LaunchedEffect
+        if (overrideDarkness != null || commands.isEmpty()) return@LaunchedEffect
+        for (command in commands) {
+            when (command) {
+                BackdropTransitionPreviewState.Command.SnapshotParent -> {
+                    previewSession.snapshotParent()
+                }
+                is BackdropTransitionPreviewState.Command.PreviewSolidColor -> {
+                    val sample = previewSession.previewSolidColor(
+                        color = command.color,
+                        surfaceVeil = currentSurfaceVeil,
+                        config = config,
+                    )
+                    if (sample != null) {
+                        lastTriggerReasonRef[0] = null
+                        val nextTone = tracker.updateSettled(sample)
+                        currentTone = nextTone
+                        targetBrightness = tracker.smoothedBrightness
+                        targetRichness = sample.contentRichness
+                    }
+                }
+                BackdropTransitionPreviewState.Command.RestoreParent -> {
+                    val parentSample = previewSession.restoreParent()
+                    if (parentSample != null) {
+                        lastTriggerReasonRef[0] = null
+                        val nextTone = tracker.updateSettled(parentSample)
+                        currentTone = nextTone
+                        targetBrightness = tracker.smoothedBrightness
+                        targetRichness = parentSample.contentRichness
+                    }
+                }
+                BackdropTransitionPreviewState.Command.ClearParentSnapshot -> {
+                    previewSession.clearParentSnapshot()
+                }
+            }
         }
     }
 
@@ -775,7 +1183,7 @@ fun rememberAdaptiveDockBackdropState(
         if (!schedule.shouldSample) return@LaunchedEffect
 
         // Aggressive settle debounce & cooldown on scroll-settle so rapid up/down scroll
-        // reversals NEVER trigger repeated 16x6 ImageReader GPU readbacks.
+        // reversals NEVER trigger repeated 24x8 ImageReader GPU readbacks.
         val effectiveDelayMs = when (schedule.reason) {
             BackdropSampleTriggerReason.SCROLL_SETTLE ->
                 max(schedule.settleDelayMs, SCROLL_SETTLE_GPU_DEBOUNCE_MS)
@@ -809,15 +1217,18 @@ fun rememberAdaptiveDockBackdropState(
             probeBandHeightPx = probeBandHeightPx,
             density = density,
             layoutDirection = layoutDirection,
+            sampleRegions = currentSampleRegions,
+            surfaceVeil = currentSurfaceVeil,
             config = config,
             isScrollingProvider = { currentIsScrolling },
         )
         if (currentIsScrolling) return@LaunchedEffect
         lastGpuSampleUptimeMs[0] = SystemClock.uptimeMillis()
         samplingGate.onSampleCompleted()
-        lastTriggerReason = schedule.reason
+        lastTriggerReasonRef[0] = schedule.reason
 
         if (sample != null) {
+            previewSession.onRealSample(sample, schedule.reason)
             val nextTone = tracker.updateSettled(sample)
             currentTone = nextTone
             targetBrightness = tracker.smoothedBrightness
@@ -838,39 +1249,53 @@ fun rememberAdaptiveDockBackdropState(
         else -> 0f
     }
 
-    // Single unified smooth animation driving darknessFactor, smoothedBrightness, and contentRichness in lockstep.
-    // Discrete route/tab/sheet transitions use a snappier duration (220ms) so closing a dark album
-    // page back to a white Home screen never leaves white-on-white dock chrome, while scroll settles
-    // retain the unhurried 760ms glide.
+    // Drive darkness polarity independently from minor brightness/richness updates so a confirming
+    // settled GPU readback never interrupts or restarts an already-converging 760ms crossfade.
     LaunchedEffect(
         targetDarkness,
+        overrideDarkness,
+        config.transitionDurationMs,
+        config.discreteTransitionDurationMs,
+    ) {
+        if (overrideDarkness != null) {
+            darknessAnim.snapTo(overrideDarkness.coerceIn(0f, 1f))
+            return@LaunchedEffect
+        }
+        val effectiveDurationMs = resolveBackdropTransitionDurationMs(
+            reason = lastTriggerReasonRef[0],
+            config = config,
+        )
+        darknessAnim.animateTo(
+            targetValue = targetDarkness,
+            animationSpec = tween(
+                durationMillis = effectiveDurationMs,
+                easing = AdaptiveBackdropTransitionEasing,
+            ),
+        )
+    }
+
+    LaunchedEffect(
         targetBrightness,
         targetRichness,
         overrideDarkness,
-        lastTriggerReason,
         config.transitionDurationMs,
         config.discreteTransitionDurationMs,
     ) {
         if (overrideDarkness != null) {
             val clampedOverride = overrideDarkness.coerceIn(0f, 1f)
-            darknessAnim.snapTo(clampedOverride)
             brightnessAnim.snapTo(1f - clampedOverride)
             richnessAnim.snapTo(clampedOverride)
             return@LaunchedEffect
         }
-        val effectiveDurationMs = when (lastTriggerReason) {
-            BackdropSampleTriggerReason.DISCRETE_CHANGE,
-            BackdropSampleTriggerReason.SHEET_CLOSED,
-            BackdropSampleTriggerReason.INITIAL_SETTLE,
-            -> config.discreteTransitionDurationMs.coerceAtLeast(100)
-            else -> config.transitionDurationMs.coerceAtLeast(120)
-        }
+        val effectiveDurationMs = resolveBackdropTransitionDurationMs(
+            reason = lastTriggerReasonRef[0],
+            config = config,
+        )
         val animSpec = tween<Float>(
             durationMillis = effectiveDurationMs,
             easing = AdaptiveBackdropTransitionEasing,
         )
         coroutineScope {
-            launch { darknessAnim.animateTo(targetDarkness, animSpec) }
             launch { brightnessAnim.animateTo(targetBrightness, animSpec) }
             launch { richnessAnim.animateTo(targetRichness, animSpec) }
         }
@@ -909,6 +1334,8 @@ private suspend fun captureSettledBackdropSample(
     probeBandHeightPx: Float,
     density: Density,
     layoutDirection: LayoutDirection,
+    sampleRegions: List<BackdropSampleRegion>,
+    surfaceVeil: BackdropSurfaceVeil,
     config: BackdropLuminanceConfig,
     isScrollingProvider: () -> Boolean = { false },
 ): BackdropLuminanceSample? {
@@ -969,7 +1396,14 @@ private suspend fun captureSettledBackdropSample(
                                         LAYER_PROBE_WIDTH,
                                         LAYER_PROBE_HEIGHT,
                                     )
-                                    analyzeBackdropPixels(layerProbeBuffer, config)
+                                    analyzeBackdropPixels(
+                                        argbPixels = layerProbeBuffer,
+                                        width = LAYER_PROBE_WIDTH,
+                                        height = LAYER_PROBE_HEIGHT,
+                                        sampleRegions = sampleRegions,
+                                        surfaceVeil = surfaceVeil,
+                                        config = config,
+                                    )
                                 } else {
                                     null
                                 }
@@ -1002,7 +1436,26 @@ private suspend fun captureSettledBackdropSample(
             probeRect.bottom.roundToInt().coerceAtLeast(1),
         )
         if (srcRect.width() >= 8 && srcRect.height() >= 4) {
-            return pixelCopyResources.sampleWindowRect(window, srcRect, config)
+            val horizontalRegions = if (sampleRegions.isEmpty()) {
+                emptyList()
+            } else {
+                sampleRegions.map { r ->
+                    BackdropSampleRegion(
+                        left = r.left,
+                        top = 0f,
+                        right = r.right,
+                        bottom = 1f,
+                        weight = r.weight,
+                    )
+                }
+            }
+            return pixelCopyResources.sampleWindowRect(
+                window = window,
+                srcRect = srcRect,
+                sampleRegions = horizontalRegions,
+                surfaceVeil = surfaceVeil,
+                config = config,
+            )
         }
     }
     return null
@@ -1161,6 +1614,8 @@ private class PixelCopyProbeResources(
     suspend fun sampleWindowRect(
         window: Window,
         srcRect: AndroidRect,
+        sampleRegions: List<BackdropSampleRegion>,
+        surfaceVeil: BackdropSurfaceVeil,
         config: BackdropLuminanceConfig,
     ): BackdropLuminanceSample? {
         val bgHandler = ensureHandler() ?: return null
@@ -1201,7 +1656,14 @@ private class PixelCopyProbeResources(
         }
         val pixels = copiedPixels ?: return null
         return withContext(Dispatchers.Default) {
-            analyzeBackdropPixels(pixels, config)
+            analyzeBackdropPixels(
+                argbPixels = pixels,
+                width = width,
+                height = height,
+                sampleRegions = sampleRegions,
+                surfaceVeil = surfaceVeil,
+                config = config,
+            )
         }
     }
 
@@ -1220,9 +1682,11 @@ private tailrec fun Context.findHostWindow(): Window? = when (this) {
     else -> null
 }
 
+private const val DARK_INK_LINEAR_LUMA: Float = 0.00310f // #0A0A0C
+private const val LIGHT_INK_LINEAR_LUMA: Float = 0.93172f // #F7F7FA
 private const val LUMA_HISTOGRAM_BINS: Int = 32
-private const val LAYER_PROBE_WIDTH: Int = 16
-private const val LAYER_PROBE_HEIGHT: Int = 6
+private const val LAYER_PROBE_WIDTH: Int = 24
+private const val LAYER_PROBE_HEIGHT: Int = 8
 private const val PIXEL_COPY_PROBE_WIDTH: Int = 24
 private const val PIXEL_COPY_PROBE_HEIGHT: Int = 6
 private const val PIXEL_COPY_PROBE_BAND_DP: Float = 14f

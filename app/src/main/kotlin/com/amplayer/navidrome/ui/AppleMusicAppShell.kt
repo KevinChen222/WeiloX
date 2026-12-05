@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.ProvidableCompositionLocal
 import androidx.compose.runtime.Stable
@@ -19,12 +20,16 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.flow.distinctUntilChanged
 import com.amplayer.navidrome.R
 import com.amplayer.navidrome.core.contextmenu.AmContextMenuHost
 import com.amplayer.navidrome.core.contextmenu.rememberAmContextMenuState
@@ -50,12 +55,16 @@ import com.amplayer.navidrome.ui.common.LocalWritablePlaylistIdsObserver
 import com.amplayer.navidrome.ui.common.toStringRes
 import com.amplayer.navidrome.ui.downloads.DownloadsViewModel
 import com.amplayer.navidrome.ui.lyrics.LyricsViewModel
+import com.amplayer.navidrome.ui.navigation.AlbumDockBackdropCoordinator
+import com.amplayer.navidrome.ui.navigation.AlbumDockBackdropSnapshot
 import com.amplayer.navidrome.ui.navigation.AlbumZoomController
 import com.amplayer.navidrome.ui.navigation.BrowseRoute
+import com.amplayer.navidrome.ui.navigation.DockBackdropTransitionSink
 import com.amplayer.navidrome.ui.navigation.LocalAlbumZoomController
 import com.amplayer.navidrome.ui.navigation.rememberAlbumZoomController
 import com.amplayer.navidrome.ui.navigation.rememberAppShellNavigationState
 import com.amplayer.navidrome.ui.navigation.rememberPlayerMorphAnchorState
+import com.amplayer.navidrome.ui.navigation.resolveEffectiveDarkNavigationBar
 import com.amplayer.navidrome.ui.playlists.LocalPlaylistActions
 import com.amplayer.navidrome.ui.playlists.PlaylistEditorHost
 import com.amplayer.navidrome.ui.playlists.PlaylistEditorViewModel
@@ -77,6 +86,7 @@ fun AppleMusicAppShell(
     lyricsViewModel: LyricsViewModel,
     downloadsViewModel: DownloadsViewModel,
     onDarkModeResolved: (Boolean) -> Unit,
+    onSystemBarStylesResolved: ((darkStatusBar: Boolean, darkNavigationBar: Boolean) -> Unit)? = null,
     initialShortcutAction: String? = null,
     isWideLayout: Boolean = false,
 ) {
@@ -128,12 +138,16 @@ fun AppleMusicAppShell(
         playerSheetState = playerSheetState,
         albumZoomController = albumZoomController,
         albumBackdropPolarityRegistry = albumBackdropPolarityRegistry,
+        dockBackdropDarknessProvider = dockBackdropDarknessProvider,
         onDarkModeResolved = onDarkModeResolved,
+        onSystemBarStylesResolved = onSystemBarStylesResolved,
     )
 
     AppShellDockBackdropSignalEffect(
+        isSignedIn = isSignedIn,
         navState = navState,
         albumZoomController = albumZoomController,
+        albumBackdropPolarityRegistry = albumBackdropPolarityRegistry,
         signal = dockBackdropScrollSignal,
     )
 
@@ -319,64 +333,106 @@ fun AppleMusicAppShell(
 }
 
 /**
- * Isolated observer that triggers a single settled behind-dock luminance sample on discrete
- * tab, route, modal, or album-zoom changes without recomposing [AppleMusicAppShell].
+ * Isolated observer that coordinates zero-GPU-readback AlbumDetail enter/exit transition previews
+ * and triggers settled behind-dock luminance samples on discrete tab, route, modal, or album-zoom
+ * changes without recomposing [AppleMusicAppShell].
  * Deliberately excludes `isDockMinimized` so scroll-driven dock collapse/expand never triggers
  * GPU readbacks mid-scroll.
  */
 @Composable
 private fun AppShellDockBackdropSignalEffect(
+    isSignedIn: Boolean,
     navState: com.amplayer.navidrome.ui.navigation.AppShellNavigationState,
     albumZoomController: AlbumZoomController,
+    albumBackdropPolarityRegistry: AlbumBackdropPolarityRegistry,
     signal: AmDockBackdropScrollSignal,
 ) {
-    val selectedTab = navState.selectedTab
-    val entryId = navState.currentEntry.id
-    val isModalOpen = navState.isModalOpen
-    val isZoomActive = albumZoomController.isActive
     val zoomInFlight = albumZoomController.isTransitioning
     // Keep the pending route sample until Layer 0 contains the settled destination.
     DisposableEffect(signal, albumZoomController, zoomInFlight) {
         signal.setSourceScrolling(albumZoomController, zoomInFlight)
         onDispose { signal.clearSource(albumZoomController) }
     }
-    var initialized by remember { mutableStateOf(false) }
 
-    LaunchedEffect(selectedTab, entryId, isModalOpen, isZoomActive, signal) {
-        if (!initialized) {
-            initialized = true
-        } else if (!isModalOpen) {
-            signal.requestSettledSample()
+    val coordinator = remember { AlbumDockBackdropCoordinator() }
+    val sink = remember(signal) {
+        object : DockBackdropTransitionSink {
+            override fun snapshotParentBackdrop() = signal.snapshotParentBackdrop()
+            override fun previewSolidBackdropColor(color: Color) = signal.previewSolidBackdropColor(color)
+            override fun restoreParentBackdropPreview() = signal.restoreParentBackdropPreview()
+            override fun clearParentBackdropSnapshot() = signal.clearParentBackdropSnapshot()
+            override fun requestSettledSample() = signal.requestSettledSample()
         }
+    }
+    val snapshot = AlbumDockBackdropSnapshot(
+        isSignedIn = isSignedIn,
+        isModalOpen = navState.isModalOpen,
+        selectedTab = navState.selectedTab,
+        currentEntryId = navState.currentEntry.id,
+        isNavAlbumRoute = navState.currentRoute is BrowseRoute.AlbumDetail,
+        isForwardNav = navState.lastNavForward,
+        isZoomActive = albumZoomController.isActive,
+        zoomSessionId = albumZoomController.openSessionId,
+        zoomPhase = albumZoomController.phase,
+        isZoomHandingOffToNavPush = albumZoomController.isHandingOffToNavPush,
+        extractedAlbumColor = albumBackdropPolarityRegistry.currentExtractedBackgroundColor,
+    )
+
+    LaunchedEffect(snapshot, sink) {
+        coordinator.onStateChanged(snapshot, sink)
     }
 }
 
+@Immutable
+internal data class AlbumBackdropRegistryEntry(
+    val token: Any,
+    val isLight: Boolean,
+    val backgroundColor: Color? = null,
+    val hasExtractedBackdrop: Boolean = false,
+)
+
 /**
- * Stack-safe registry tracking whether the currently visible [AlbumDetailScreen] renders a light
- * solid backdrop (`true` -> dark status bar icons) or dark solid backdrop (`false` -> light icons).
+ * Stack-safe registry tracking the currently visible [AlbumDetailScreen]'s solid backdrop polarity
+ * (`isLight`: `true` -> dark status bar icons, `false` -> light icons) and extracted solid
+ * [Color] (non-null only once real cover palette extraction completes, never temporary fallback
+ * canvases).
  *
  * Keyed by per-screen tokens so overlapping parallax transitions never clobber the incoming screen.
  */
 @Stable
 internal class AlbumBackdropPolarityRegistry {
-    private val entries = mutableStateListOf<Pair<Any, Boolean>>()
+    private val entries = mutableStateListOf<AlbumBackdropRegistryEntry>()
 
     val currentIsLight: Boolean?
-        get() = entries.lastOrNull()?.second
+        get() = entries.lastOrNull()?.isLight
 
-    fun update(token: Any, isLight: Boolean) {
-        val existingIdx = entries.indexOfFirst { it.first === token }
+    val currentExtractedBackgroundColor: Color?
+        get() = entries.lastOrNull()?.takeIf { it.hasExtractedBackdrop }?.backgroundColor
+
+    fun update(
+        token: Any,
+        isLight: Boolean,
+        backgroundColor: Color? = null,
+        hasExtractedBackdrop: Boolean = false,
+    ) {
+        val next = AlbumBackdropRegistryEntry(
+            token = token,
+            isLight = isLight,
+            backgroundColor = backgroundColor,
+            hasExtractedBackdrop = hasExtractedBackdrop,
+        )
+        val existingIdx = entries.indexOfFirst { it.token === token }
         if (existingIdx >= 0) {
-            if (entries[existingIdx].second != isLight) {
-                entries[existingIdx] = token to isLight
+            if (entries[existingIdx] != next) {
+                entries[existingIdx] = next
             }
         } else {
-            entries.add(token to isLight)
+            entries.add(next)
         }
     }
 
     fun clear(token: Any) {
-        val existingIdx = entries.indexOfFirst { it.first === token }
+        val existingIdx = entries.indexOfFirst { it.token === token }
         if (existingIdx >= 0) {
             entries.removeAt(existingIdx)
         }
@@ -388,12 +444,12 @@ internal val LocalAlbumBackdropPolarityRegistry:
     staticCompositionLocalOf { null }
 
 /**
- * Isolated system-bar contrast controller that adapts status bar icon polarity to:
- * - Now Playing expanded: always light icons (atmospheric dark-mid fluid backdrop).
- * - Album Detail active: dynamically driven by the active album's cover-extracted solid backdrop
- *   luminance (`isLightBackdrop == true` -> dark icons; `false` -> light icons), independent of
- *   the global Light/Dark/OLED app theme.
- * - All other routes / modals: follows global app theme (`isDark`).
+ * Isolated system-bar contrast controller that adapts:
+ * - Top status bar icons: light on Now Playing expanded, cover-driven on active Album Detail,
+ *   and global app theme (`isDark`) elsewhere.
+ * - Bottom navigation bar (gesture pill): light on Now Playing expanded, global app theme on
+ *   onboarding/modals, and synchronized to the bottom dock's animated darkness midpoint (`>= 0.5f`)
+ *   elsewhere so it transitions in harmony with the dock rather than snapping at `t = 0ms`.
  */
 @Composable
 private fun AdaptiveAppShellSystemBarEffect(
@@ -403,7 +459,9 @@ private fun AdaptiveAppShellSystemBarEffect(
     playerSheetState: PlayerSheetState,
     albumZoomController: AlbumZoomController?,
     albumBackdropPolarityRegistry: AlbumBackdropPolarityRegistry,
+    dockBackdropDarknessProvider: () -> Float?,
     onDarkModeResolved: (Boolean) -> Unit,
+    onSystemBarStylesResolved: ((darkStatusBar: Boolean, darkNavigationBar: Boolean) -> Unit)? = null,
 ) {
     val isPlayerExpanded = playerSheetState.isExpanded
     val isZoomControllingStatusBar = albumZoomController?.isActive == true &&
@@ -412,14 +470,42 @@ private fun AdaptiveAppShellSystemBarEffect(
         (isZoomControllingStatusBar || navState.currentRoute is BrowseRoute.AlbumDetail)
     val albumBackdropIsLight = albumBackdropPolarityRegistry.currentIsLight
 
-    val effectiveDarkSystemBars = when {
+    val effectiveDarkStatusBar = when {
         isPlayerExpanded -> true
         isAlbumActive && albumBackdropIsLight != null -> !albumBackdropIsLight
         else -> isDark
     }
 
-    DisposableEffect(effectiveDarkSystemBars) {
-        onDarkModeResolved(effectiveDarkSystemBars)
+    var isDockBackdropDark by remember(isDark) { mutableStateOf(isDark) }
+    val currentDarknessProvider by rememberUpdatedState(dockBackdropDarknessProvider)
+    LaunchedEffect(isDark) {
+        snapshotFlow {
+            val darkness = currentDarknessProvider()
+            if (darkness != null && darkness.isFinite()) darkness >= 0.5f else isDark
+        }
+            .distinctUntilChanged()
+            .collect { dark ->
+                isDockBackdropDark = dark
+            }
+    }
+
+    val effectiveDarkNavBar = resolveEffectiveDarkNavigationBar(
+        isDarkTheme = isDark,
+        isSignedIn = isSignedIn,
+        isModalOpen = navState.isModalOpen,
+        isPlayerExpanded = isPlayerExpanded,
+        isDockBackdropDark = isDockBackdropDark,
+    )
+
+    val currentOnDarkModeResolved by rememberUpdatedState(onDarkModeResolved)
+    val currentOnSystemBarStylesResolved by rememberUpdatedState(onSystemBarStylesResolved)
+    DisposableEffect(effectiveDarkStatusBar, effectiveDarkNavBar) {
+        val splitCallback = currentOnSystemBarStylesResolved
+        if (splitCallback != null) {
+            splitCallback(effectiveDarkStatusBar, effectiveDarkNavBar)
+        } else {
+            currentOnDarkModeResolved(effectiveDarkStatusBar)
+        }
         onDispose {}
     }
 }

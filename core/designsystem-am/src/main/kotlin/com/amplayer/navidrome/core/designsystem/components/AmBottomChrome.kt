@@ -191,7 +191,17 @@ fun AmFloatingGlassTabBar(
     )
 
     val colors = AmTheme.colors
+    val scrollSignal = LocalAmDockBackdropScrollSignal.current
     val probeBounds = rememberDockBackdropProbeBounds()
+    val probeRegions = remember(selectedTab, isMinimizedOnScroll) {
+        resolveDockTextProbeRegions(
+            selectedTab = selectedTab,
+            isCompactInline = isMinimizedOnScroll,
+        )
+    }
+    val probeSurfaceVeil = remember(colors.isDark) {
+        resolveDockProbeSurfaceVeil(isDarkSurface = colors.isDark)
+    }
     val adaptiveBackdrop = rememberAdaptiveDockBackdropState(
         isDarkTheme = colors.isDark,
         backdrop = backdrop,
@@ -199,6 +209,9 @@ fun AmFloatingGlassTabBar(
         sheetExpandProgress = currentSheetExpandProgress,
         isScrolling = isScrolling,
         sampleTriggerKey = backdropSampleTriggerKey,
+        sampleRegions = probeRegions,
+        surfaceVeil = probeSurfaceVeil,
+        transitionPreview = scrollSignal?.transitionPreview,
     )
     val discreteTabBarDarkness = if (adaptiveBackdrop.tone == AdaptiveBackdropTone.DARK_BACKDROP) 1f else 0f
 
@@ -522,8 +535,27 @@ fun AmSplitGlassBottomDock(
     }
 
     val colors = AmTheme.colors
+    val scrollSignal = LocalAmDockBackdropScrollSignal.current
     val navBarBottomPx = WindowInsets.navigationBars.getBottom(density).toFloat()
     val probeBounds = rememberDockBackdropProbeBounds()
+    val probeRegions = remember(
+        selectedTab,
+        targetCompactMode,
+        isSearchDockMode,
+        isSearchActive,
+        isSearchImeOpen,
+    ) {
+        resolveDockTextProbeRegions(
+            selectedTab = selectedTab,
+            isCompactInline = targetCompactMode,
+            isSearchMode = isSearchDockMode,
+            isSearchActive = isSearchActive,
+            isSearchImeOpen = isSearchImeOpen,
+        )
+    }
+    val probeSurfaceVeil = remember(colors.isDark) {
+        resolveDockProbeSurfaceVeil(isDarkSurface = colors.isDark)
+    }
     val adaptiveBackdrop = rememberAdaptiveDockBackdropState(
         isDarkTheme = colors.isDark,
         backdrop = backdrop,
@@ -531,6 +563,9 @@ fun AmSplitGlassBottomDock(
         sheetExpandProgress = currentSheetExpandProgress,
         isScrolling = isScrolling,
         sampleTriggerKey = backdropSampleTriggerKey,
+        sampleRegions = probeRegions,
+        surfaceVeil = probeSurfaceVeil,
+        transitionPreview = scrollSignal?.transitionPreview,
     )
     val currentDarknessProvider by rememberUpdatedState(adaptiveBackdrop.darknessFactorProvider)
     val readBackdropDarkness: () -> Float = remember { { currentDarknessProvider() } }
