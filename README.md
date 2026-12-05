@@ -4,7 +4,7 @@
 
 <img src="docs/logo.png" width="120px" alt="WeiloX Logo" />
 
-### 原生 Android Navidrome / OpenSubsonic 与本地无损音乐客户端
+### 高仿 Apple Music 体验的原生 Android 音乐播放器（支持 Navidrome / OpenSubsonic 与本地无损）
 
 ![Platform](https://img.shields.io/badge/Platform-Android%2010%2B%20(API%2029%2B)-3DDC84?style=flat-square&logo=android&logoColor=white)
 ![Kotlin](https://img.shields.io/badge/Kotlin-2.3.21-7F52FF?style=flat-square&logo=kotlin&logoColor=white)
@@ -16,12 +16,12 @@
 
 ---
 
-**WeiloX** 是一款原生 Android 平台的 **Navidrome / OpenSubsonic** 与**本地无损音乐客户端**，采用 **Kotlin + Jetpack Compose + Material 3 + AndroidX Media3** 构建，面向 120Hz 高刷新率屏幕、Liquid Glass 液态玻璃动效交互与离线优先（Offline-First）日常主力听歌体验。
+**WeiloX** 是一款**高仿 Apple Music 视觉与交互体验**的原生 Android 音乐播放器，同时支持 **Navidrome / OpenSubsonic** 音乐服务器与**本地无损音频库**。项目采用 **Kotlin + Jetpack Compose + Material 3 + AndroidX Media3** 独立构建，专注于 120Hz 高刷新率手感、Apple Music 风格的 Liquid Glass 液态玻璃质感、流体背景逐字歌词与离线优先（Offline-First）日常主力听歌体验。
 
 > [!NOTE]
 > **项目说明与灵感来源**
-> - 本项目的视觉与交互灵感来源于 **MeiloX**，在此向 MeiloX 致敬。
-> - **WeiloX 仅是一个出于个人兴趣折腾的娱乐向作品（Just for fun）**，非商业产品，随缘更新、不提供任何 SLA 承诺，欢迎各位同好交流体验与二次探索。
+> - 本项目旨在原生 Android 平台上还原高质感、流畅细腻的 **Apple Music 风格**界面排版、转场动效与播放体验；部分视觉与交互细节灵感亦来源于 **MeiloX**，在此向 MeiloX 致敬。
+> - **WeiloX** 是完全独立的开源个人娱乐向作品（Just for fun），**与 Apple Inc. 或 Apple Music 无任何官方关联、授权或隶属关系**；非商业产品，随缘更新、不提供任何 SLA 承诺，欢迎各位同好交流体验与二次探索。
 
 ---
 
