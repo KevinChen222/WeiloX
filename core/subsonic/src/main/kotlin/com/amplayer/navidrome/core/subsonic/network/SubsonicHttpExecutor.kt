@@ -344,6 +344,7 @@ internal class SubsonicHttpExecutor(
         singleAttemptEndpoint: ResolvedServerEndpoint? = null,
         routeServerId: ServerId? = server.id,
         clientOverride: OkHttpClient? = null,
+        traffic: SubsonicTraffic = SubsonicTraffic.INTERACTIVE,
     ): SubsonicResponseDto {
         if (syncServerPin && clientOverride == null) {
             certificateRegistry.updateServer(server)
@@ -365,6 +366,7 @@ internal class SubsonicHttpExecutor(
             singleAttemptEndpoint = lockedSingleEndpoint,
             clientOverride = clientOverride,
             paramsProvider = { authenticatedParams(server, secret) + endpointParams },
+            traffic = traffic,
         )
     }
 
@@ -382,6 +384,7 @@ internal class SubsonicHttpExecutor(
         useFormPost: Boolean,
         singleAttemptEndpoint: ResolvedServerEndpoint? = null,
         clientOverride: OkHttpClient? = null,
+        traffic: SubsonicTraffic = SubsonicTraffic.INTERACTIVE,
         paramsProvider: () -> List<Pair<String, String>>,
     ): SubsonicResponseDto {
         val activeClient = clientOverride ?: okHttpClient
@@ -408,6 +411,7 @@ internal class SubsonicHttpExecutor(
                     endpoint = endpoint,
                     useFormPost = useFormPost,
                     params = paramsProvider(),
+                    traffic = traffic,
                 )
                 val bodyText = executeHttpCall(client, request)
                 val parsed = parseSubsonicResponse(bodyText)
@@ -486,6 +490,7 @@ internal class SubsonicHttpExecutor(
         endpoint: String,
         useFormPost: Boolean,
         params: List<Pair<String, String>>,
+        traffic: SubsonicTraffic = SubsonicTraffic.INTERACTIVE,
     ): Request {
         val endpointUrl = SubsonicUrlNormalizer.buildEndpointUrl(
             baseUrl = baseUrl,
@@ -499,6 +504,7 @@ internal class SubsonicHttpExecutor(
                 .url(endpointUrl)
                 .post(formBuilder.build())
                 .header("Accept", "application/json")
+                .tag(SubsonicTraffic::class.java, traffic)
                 .build()
         } else {
             val urlBuilder = endpointUrl.newBuilder()
@@ -507,6 +513,7 @@ internal class SubsonicHttpExecutor(
                 .url(urlBuilder.build())
                 .get()
                 .header("Accept", "application/json")
+                .tag(SubsonicTraffic::class.java, traffic)
                 .build()
         }
     }

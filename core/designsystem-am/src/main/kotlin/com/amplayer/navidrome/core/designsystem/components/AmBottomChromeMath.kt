@@ -388,8 +388,84 @@ const val DOCK_CAPSULE_EXPAND_STIFFNESS: Float = 145f
 const val DOCK_PRESS_RELEASE_DAMPING: Float = 1.0f
 const val DOCK_PRESS_RELEASE_STIFFNESS: Float = 220f
 
+/** Responsive spring attack for engaging the refractive dock tab lens on press down. */
+const val DOCK_LENS_ENGAGE_ATTACK_DAMPING: Float = 0.62f
+const val DOCK_LENS_ENGAGE_ATTACK_STIFFNESS: Float = 420f
+
+/**
+ * Short-tap bloom parameters ensuring brief finger taps (where `ACTION_UP` arrives before the
+ * press-down spring crosses full optical lens engagement) complete a crisp crystal-glass pulse
+ * before decaying monotonically back to the resting translucent capsule mask.
+ */
+const val DOCK_TAP_LENS_PULSE_THRESHOLD: Float = 0.72f
+const val DOCK_TAP_LENS_PULSE_PEAK: Float = 0.88f
+const val DOCK_TAP_LENS_PULSE_DURATION_MS: Int = 65
+
 /** Calibrated subtle outer dock capsule press swell (193/185 = 1.043x in reference video). */
 const val DOCK_CONTAINER_PRESS_SCALE: Float = 1.045f
+
+/**
+ * Returns `true` when pointer down on the primary dock capsule should immediately engage the
+ * refractive liquid-glass tab lens (expanded two-tab capsule only; collapsed single-icon states
+ * stay on their circular press highlight until expanded into live scrubbing).
+ */
+fun shouldEngageDockLensOnPointerDown(
+    startedMinimized: Boolean,
+    startedSearchCollapsed: Boolean,
+): Boolean = !startedMinimized && !startedSearchCollapsed
+
+/**
+ * Returns `true` when a clean non-dragged tap on the expanded primary dock capsule should run a
+ * brief liquid-glass bloom pulse before critically damped release so short clicks show the same
+ * refractive glass effect as press-and-drag scrubbing.
+ */
+fun shouldPulseDockTapLens(
+    releasedCleanly: Boolean,
+    hasDragged: Boolean,
+    startedMinimized: Boolean,
+    startedSearchCollapsed: Boolean,
+    currentEngageProgress: Float,
+    pulseThreshold: Float = DOCK_TAP_LENS_PULSE_THRESHOLD,
+): Boolean {
+    if (!releasedCleanly || hasDragged || startedMinimized || startedSearchCollapsed) return false
+    val safeThreshold = if (pulseThreshold.isFinite()) pulseThreshold.coerceIn(0f, 1f) else DOCK_TAP_LENS_PULSE_THRESHOLD
+    val safeProgress = if (currentEngageProgress.isFinite()) currentEngageProgress.coerceIn(0f, 1f) else 0f
+    return safeProgress < safeThreshold
+}
+
+/**
+ * Scales the short-tap liquid-glass bloom duration inversely with Motion Lab's [slowMotionFactor].
+ */
+fun computeDockTapPulseDurationMs(
+    slowMotionFactor: Float,
+    baseDurationMs: Int = DOCK_TAP_LENS_PULSE_DURATION_MS,
+): Int {
+    val safeBase = baseDurationMs.coerceAtLeast(16)
+    val safeFactor = if (slowMotionFactor.isFinite()) slowMotionFactor.coerceIn(0.15f, 2.0f) else 1f
+    return (safeBase / safeFactor).roundToInt().coerceIn(25, 450)
+}
+
+/**
+ * Decides whether releasing a primary dock capsule interaction should invoke `onSelectTab`.
+ *
+ * - Expanded dock taps/releases always dispatch `onSelectTab(targetTab)`, including taps on the
+ *   already-selected tab (enabling scroll-to-top / active-tab reselect actions).
+ * - Search-collapsed return circle taps always dispatch `onSelectTab(targetTab)`.
+ * - Minimized dock interactions expand the dock via `onExpandFromMinimized` without re-selecting
+ *   the already-active tab, dispatching `onSelectTab` only when switching to a different tab or
+ *   when no `onExpandFromMinimized` callback is provided.
+ */
+fun shouldDispatchPrimaryTabSelection(
+    targetTab: AmTabDestination,
+    selectedTab: AmTabDestination,
+    startedMinimized: Boolean,
+    startedSearchCollapsed: Boolean,
+    hasExpandFromMinimizedCallback: Boolean,
+): Boolean {
+    if (startedSearchCollapsed || !startedMinimized) return true
+    if (!hasExpandFromMinimizedCallback) return true
+    return targetTab != selectedTab
+}
 
 /**
  * Computes the optical liquid-lens intensity `[0f, 1f]` for the bottom dock indicator.

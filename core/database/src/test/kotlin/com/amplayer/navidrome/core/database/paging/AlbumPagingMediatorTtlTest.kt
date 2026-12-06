@@ -46,6 +46,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -617,6 +618,9 @@ class AlbumPagingMediatorTtlTest {
         override suspend fun getKey(serverId: String, listType: String, filterKey: String): RemoteKeyEntity? =
             keys[KeyId(serverId, listType, filterKey)]
 
+        override fun observeKey(serverId: String, listType: String, filterKey: String): Flow<RemoteKeyEntity?> =
+            flowOf(keys[KeyId(serverId, listType, filterKey)])
+
         override suspend fun deleteKey(serverId: String, listType: String, filterKey: String) {
             keys.remove(KeyId(serverId, listType, filterKey))
         }
@@ -764,6 +768,13 @@ class AlbumPagingMediatorTtlTest {
                 }
             }
         }
+
+        override fun observeCountByServer(serverId: String, musicFolderId: String?): Flow<Int> =
+            flowOf(
+                albums.values.count {
+                    it.serverId == serverId && (musicFolderId == null || it.musicFolderId == musicFolderId)
+                },
+            )
 
         override suspend fun countByServer(serverId: String): Int =
             albums.values.count { it.serverId == serverId }

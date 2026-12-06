@@ -259,6 +259,8 @@ class LibraryBrowseViewModel internal constructor(
     )
 
     private var activeRefreshJob: Job? = null
+    private var fullSongSyncJob: Job? = null
+    private var fullAlbumSyncJob: Job? = null
     private val onlineHomeRefreshLock = Mutex()
     private var unregisterIsolationListener: (() -> Unit)? = null
 
@@ -487,6 +489,24 @@ class LibraryBrowseViewModel internal constructor(
             initialValue = LibraryOverviewState(),
         )
 
+    val realAlbumCount: StateFlow<Int> = activeServer
+        .map { server -> server?.let { it.id to it.musicFolderId } }
+        .distinctUntilChanged()
+        .flatMapLatest { serverPair ->
+            if (serverPair == null) {
+                flowOf(0)
+            } else {
+                libraryRepository.observeAlbumCount(
+                    serverId = serverPair.first,
+                    musicFolderId = serverPair.second,
+                )
+            }
+        }
+        .stateIn(
+            scope = scope,
+            started = SharingStarted.WhileSubscribed(5_000L),
+            initialValue = 0,
+        )
     /**
      * Paged stream strictly pinned to [LibraryAlbumSortOrder.RECENTLY_ADDED] for Library Root's
      * "最近添加" grid and Listen Now fallback, completely isolated from the `ALL_ALBUMS` subpage sort.
@@ -693,6 +713,7 @@ class LibraryBrowseViewModel internal constructor(
                         onSameServerRefreshReset = {
                             if (server?.isLocalFolder == true) localFolderLibraryManager.stopWatching()
                             activeRefreshJob?.cancel()
+                            cancelFullCatalogSyncJobs()
                             cancelDetailRefreshJobs()
                             _listenNowSections.value = ListenNowSectionsState()
                         },
@@ -709,6 +730,7 @@ class LibraryBrowseViewModel internal constructor(
                         activateLocalFolderSession(server, epoch)
                     } else {
                         launchOnlineHomeRefresh(server, epoch, force = false)
+                        launchFullCatalogSync(server, epoch)
                     }
                 }
         }
@@ -719,6 +741,7 @@ class LibraryBrowseViewModel internal constructor(
         unregisterIsolationListener = null
         localFolderLibraryManager.stopWatching()
         activeRefreshJob?.cancel()
+        cancelFullCatalogSyncJobs()
         cancelDetailRefreshJobs()
         playIntentCoordinator.cancelAll()
         super.onCleared()
@@ -778,12 +801,17 @@ class LibraryBrowseViewModel internal constructor(
         if (!force && allSongs.value.isNotEmpty()) return
         if (_isRefreshingSongs.value) return
         val epoch = sessionCoordinator.currentEpoch()
+        if (force) {
+            fullSongSyncJob?.cancel()
+        }
         scope.launch {
             _isRefreshingSongs.value = true
             try {
                 libraryRepository.refreshAllSongs(
                     serverId = server.id,
                     musicFolderId = server.musicFolderId,
+                    maxSongs = Int.MAX_VALUE,
+                    resetProgress = force,
                 )
             } finally {
                 if (sessionCoordinator.isSessionCurrent(epoch, server.id)) {
@@ -1296,6 +1324,32 @@ class LibraryBrowseViewModel internal constructor(
         next.start()
     }
 
+    private fun launchFullCatalogSync(server: ServerConfig, epoch: Long) {
+        if (!sessionCoordinator.isSessionCurrent(epoch, server.id)) return
+        cancelFullCatalogSyncJobs()
+        fullSongSyncJob = scope.launch {
+            libraryRepository.refreshAllSongs(
+                serverId = server.id,
+                musicFolderId = server.musicFolderId,
+                maxSongs = Int.MAX_VALUE,
+            )
+        }
+        fullAlbumSyncJob = scope.launch {
+            libraryRepository.refreshAllAlbums(
+                serverId = server.id,
+                musicFolderId = server.musicFolderId,
+                maxAlbums = Int.MAX_VALUE,
+            )
+        }
+    }
+
+    private fun cancelFullCatalogSyncJobs() {
+        fullSongSyncJob?.cancel()
+        fullSongSyncJob = null
+        fullAlbumSyncJob?.cancel()
+        fullAlbumSyncJob = null
+    }
+
     fun onAppForegrounded() {
         val server = activeServer.value ?: return
         if (!server.isLocalFolder) return
@@ -1332,6 +1386,7 @@ class LibraryBrowseViewModel internal constructor(
         val active = activeServer.value
         if (active == null || !active.isLocalFolder) {
             activeRefreshJob?.cancel()
+            cancelFullCatalogSyncJobs()
             _isRefreshing.value = false
             _listenNowSections.value = ListenNowSectionsState()
             active?.id?.let { libraryRepository.invalidateSearch(it) }
@@ -1344,6 +1399,7 @@ class LibraryBrowseViewModel internal constructor(
 
     private fun clearSessionBrowseState() {
         activeRefreshJob?.cancel()
+        cancelFullCatalogSyncJobs()
         cancelDetailRefreshJobs()
         playIntentCoordinator.cancelAll()
 

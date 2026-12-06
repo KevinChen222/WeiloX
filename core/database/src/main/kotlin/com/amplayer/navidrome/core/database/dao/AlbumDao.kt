@@ -252,8 +252,18 @@ interface AlbumDao {
     )
     suspend fun clearStarredFlags(serverId: String)
 
+    @Query(
+        """
+        SELECT COUNT(*) FROM albums
+        WHERE serverId = :serverId
+          AND (:musicFolderId IS NULL OR musicFolderId = :musicFolderId)
+        """,
+    )
+    fun observeCountByServer(serverId: String, musicFolderId: String?): Flow<Int>
+
     @Query("SELECT COUNT(*) FROM albums WHERE serverId = :serverId")
     suspend fun countByServer(serverId: String): Int
+
 
     @Query("DELETE FROM albums WHERE serverId = :serverId")
     suspend fun deleteByServer(serverId: String)

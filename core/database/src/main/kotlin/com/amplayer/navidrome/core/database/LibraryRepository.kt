@@ -345,10 +345,15 @@ interface LibraryRepository {
         sortOrder: LibrarySongSortOrder = LibrarySongSortOrder.Default,
     ): Flow<PagingData<Song>> = flowOf(PagingData.empty())
 
-    /**
-     * Observes the total indexed song count for [serverId].
-     */
+    /** Observes the total indexed song count for [serverId]. */
     fun observeSongCount(serverId: ServerId): Flow<Int> = flowOf(0)
+
+    /** Observes the number of indexed albums in the selected folder scope. */
+    fun observeAlbumCount(
+        serverId: ServerId,
+        musicFolderId: String? = null,
+    ): Flow<Int> = flowOf(0)
+
 
     /**
      * On-demand catalog backfill for online servers to populate Room's `songs` table.
@@ -358,6 +363,14 @@ interface LibraryRepository {
         serverId: ServerId,
         musicFolderId: String? = null,
         maxSongs: Int = 500,
+        resetProgress: Boolean = false,
+    ): Result<Int> = Result.success(0)
+
+    /** Resumes the persisted full album-list cursor for the selected folder scope. */
+    suspend fun refreshAllAlbums(
+        serverId: ServerId,
+        musicFolderId: String? = null,
+        maxAlbums: Int = 500,
     ): Result<Int> = Result.success(0)
 }
 

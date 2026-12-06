@@ -18,6 +18,7 @@ import com.amplayer.navidrome.core.database.SCANNED_PLAYLIST_PREFIX
 import com.amplayer.navidrome.core.database.SearchUiResult
 import com.amplayer.navidrome.core.database.entity.AlbumListEntryEntity
 import com.amplayer.navidrome.core.database.entity.PlaylistSongCrossRef
+import com.amplayer.navidrome.core.database.entity.RemoteKeyEntity
 import com.amplayer.navidrome.core.database.isDevicePlaylistId
 import com.amplayer.navidrome.core.database.mapper.toArtistCrossRefs
 import com.amplayer.navidrome.core.database.mapper.toDomain
@@ -55,6 +56,7 @@ import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
@@ -62,6 +64,8 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -72,6 +76,9 @@ class OfflineFirstLibraryRepository internal constructor(
     private val apiClient: SubsonicApiClient,
     private val servers: Flow<ImmutableList<ServerConfig>>,
     private val otherCacheRepository: OtherCacheRepository = RoomOtherCacheRepository(database),
+    private val runInTransaction: suspend (suspend () -> Unit) -> Unit = { block ->
+        database.withTransaction { block() }
+    },
 ) : LibraryRepository {
     @Inject
     constructor(
@@ -112,6 +119,8 @@ class OfflineFirstLibraryRepository internal constructor(
     private val directoryRefreshes = FreshRequestCache<DirectoryKey, Unit>(ttlMs = 0L)
     private val starredRefreshes = FreshRequestCache<BrowseScope, Unit>(ttlMs = 0L)
     private val homeListRefreshes = FreshRequestCache<HomeListKey, Unit>(ttlMs = 0L)
+    private val fullSongSyncLocks = ConcurrentHashMap<BrowseScope, Mutex>()
+    private val fullAlbumSyncLocks = ConcurrentHashMap<BrowseScope, Mutex>()
     private val newestMediators = ConcurrentHashMap<BrowseScope, AlbumRemoteMediator>()
     private val searchCoordinator = SearchCoordinator(
         generationProvider = otherCacheRepository::currentGeneration,
@@ -1011,7 +1020,7 @@ class OfflineFirstLibraryRepository internal constructor(
 
     private suspend fun clearServerDataInRoom(serverId: ServerId) {
         val id = serverId.value
-        database.withTransaction {
+        runInTransaction {
             playbackPersistenceDao.deleteQueueItemsByServer(id)
             localFolderBrowseDao.deleteNodesByServer(id)
             database.localRootDao().deleteEntries(id)
@@ -1311,63 +1320,276 @@ class OfflineFirstLibraryRepository internal constructor(
     override fun observeSongCount(serverId: ServerId): Flow<Int> =
         songDao.observeSongCountByServer(serverId.value)
 
+    override fun observeAlbumCount(serverId: ServerId, musicFolderId: String?): Flow<Int> {
+        if (serverId.isLocalFolderId) return albumDao.observeCountByServer(serverId.value, null)
+        val folder = musicFolderId?.takeIf { it.isNotBlank() }.orEmpty()
+        return combine(
+            albumDao.observeCountByServer(serverId.value, folder.ifBlank { null }),
+            remoteKeyDao.observeKey(
+                serverId = serverId.value,
+                listType = FULL_ALBUM_SYNC_LIST_TYPE,
+                filterKey = folder,
+            ),
+        ) { count, key ->
+            if (key?.endOfPaginationReached == true) count else 0
+        }
+    }
+
     override suspend fun refreshAllSongs(
         serverId: ServerId,
         musicFolderId: String?,
         maxSongs: Int,
+        resetProgress: Boolean,
     ): Result<Int> = runSuspendCatching {
-        val isLocal = servers.first().firstOrNull { it.id == serverId }?.isLocalFolder == true
-        if (isLocal) {
+        if (serverId.isLocalFolderId) {
             return@runSuspendCatching songDao.countByServer(serverId.value)
         }
-        val targetLimit = maxSongs.coerceIn(50, 2_000)
-        val pageSize = 200
-        var offset = 0
-        val fetched = LinkedHashMap<String, Song>(minOf(targetLimit, 512))
-        val startGen = otherCacheRepository.currentGeneration()
-
-        while (offset < targetLimit) {
-            currentCoroutineContext().ensureActive()
-            val batchSize = minOf(pageSize, targetLimit - offset)
-            val result = runCatching {
-                apiClient.search3(
-                    serverId = serverId,
-                    query = "",
-                    artistCount = 0,
-                    albumCount = 0,
-                    songCount = batchSize,
-                    songOffset = offset,
-                    musicFolderId = musicFolderId,
+        val targetLimit = maxSongs.coerceAtLeast(1)
+        val folder = effectiveFolder(serverId, musicFolderId)
+        val filterKey = folder.orEmpty()
+        val syncLock = fullSongSyncLocks.computeIfAbsent(BrowseScope(serverId, folder)) { Mutex() }
+        syncLock.withLock {
+            if (resetProgress) {
+                remoteKeyDao.deleteKey(
+                    serverId = serverId.value,
+                    listType = FULL_SONG_SYNC_LIST_TYPE,
+                    filterKey = filterKey,
                 )
-            }.getOrNull()
-            val batch = result?.songs.orEmpty()
-            if (batch.isEmpty()) break
-            for (song in batch) {
-                fetched[song.id] = song
             }
-            if (batch.size < batchSize) break
-            offset += batch.size
-        }
-
-        if (fetched.isEmpty()) {
-            val fallbackSongs = apiClient.getRandomSongs(
-                serverId = serverId,
-                size = minOf(targetLimit, 500),
-                musicFolderId = musicFolderId,
+            val existingKey = remoteKeyDao.getKey(
+                serverId = serverId.value,
+                listType = FULL_SONG_SYNC_LIST_TYPE,
+                filterKey = filterKey,
             )
-            for (song in fallbackSongs) {
-                fetched[song.id] = song
+            if (existingKey?.endOfPaginationReached == true) {
+                return@withLock songDao.countByServer(serverId.value)
             }
-        }
 
-        if (fetched.isNotEmpty() && otherCacheRepository.currentGeneration() == startGen) {
-            database.withTransaction {
-                if (otherCacheRepository.currentGeneration() == startGen) {
-                    persistSongs(serverId = serverId, songs = fetched.values.toList())
+            val startGen = otherCacheRepository.currentGeneration()
+            var offset = existingKey?.nextOffset ?: 0
+            var processed = 0
+            var receivedAny = false
+            while (processed < targetLimit) {
+                currentCoroutineContext().ensureActive()
+                if (otherCacheRepository.currentGeneration() != startGen) break
+                val result = try {
+                    apiClient.search3Background(
+                        serverId = serverId,
+                        query = "",
+                        artistCount = 0,
+                        albumCount = 0,
+                        songCount = minOf(FULL_SYNC_PAGE_SIZE, targetLimit - processed),
+                        songOffset = offset,
+                        musicFolderId = folder,
+                    )
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Throwable) {
+                    if (!receivedAny && offset == 0) {
+                        val fallback = apiClient.getRandomSongs(
+                            serverId = serverId,
+                            size = minOf(targetLimit, FULL_SYNC_PAGE_SIZE),
+                            musicFolderId = folder,
+                        )
+                        check(fallback.all { it.serverId == serverId }) {
+                            "Fallback random songs belong to a different server"
+                        }
+                        persistSongsIfCurrent(serverId, normalizeSongsFolder(fallback, folder), startGen)
+                        return@withLock songDao.countByServer(serverId.value)
+                    }
+                    throw error
+                }
+                check(
+                    result.songs.all { it.serverId == serverId } &&
+                        result.albums.all { it.serverId == serverId } &&
+                        result.artists.all { it.serverId == serverId },
+                ) { "Full search results belong to a different server" }
+                val batch = result.songs
+                if (batch.isEmpty()) {
+                    if (!receivedAny && offset == 0) {
+                        val fallback = apiClient.getRandomSongs(
+                            serverId = serverId,
+                            size = minOf(targetLimit, FULL_SYNC_PAGE_SIZE),
+                            musicFolderId = folder,
+                        )
+                        check(fallback.all { it.serverId == serverId }) {
+                            "Fallback random songs belong to a different server"
+                        }
+                        persistSongsIfCurrent(serverId, normalizeSongsFolder(fallback, folder), startGen)
+                    } else {
+                        markFullSyncFinished(
+                            serverId = serverId,
+                            listType = FULL_SONG_SYNC_LIST_TYPE,
+                            filterKey = filterKey,
+                            nextOffset = offset,
+                            expectedGeneration = startGen,
+                        )
+                    }
+                    break
+                }
+
+                val nextOffset = offset + batch.size
+                val normalizedSongs = normalizeSongsFolder(batch, folder)
+                val normalizedAlbums = normalizeAlbumsFolder(result.albums.distinctBy { it.id }, folder)
+                var committed = false
+                runInTransaction {
+                    if (otherCacheRepository.currentGeneration() != startGen) return@runInTransaction
+                    if (result.artists.isNotEmpty()) {
+                        artistDao.upsertArtists(result.artists.map { it.toEntity() })
+                    }
+                    if (normalizedAlbums.isNotEmpty()) {
+                        persistAlbums(serverId, normalizedAlbums, preserveMissingCopyright = true)
+                    }
+                    persistSongs(serverId, normalizedSongs)
+                    remoteKeyDao.upsert(
+                        RemoteKeyEntity(
+                            serverId = serverId.value,
+                            listType = FULL_SONG_SYNC_LIST_TYPE,
+                            filterKey = filterKey,
+                            nextOffset = nextOffset,
+                            lastUpdatedEpochMs = System.currentTimeMillis(),
+                            endOfPaginationReached = false,
+                        ),
+                    )
+                    committed = true
+                }
+                if (!committed) break
+                receivedAny = true
+                offset = nextOffset
+                processed += batch.size
+                if (processed < targetLimit) {
+                    delay(FULL_SYNC_PAGE_DELAY_MS)
                 }
             }
+            songDao.countByServer(serverId.value)
         }
-        songDao.countByServer(serverId.value)
+    }
+
+    override suspend fun refreshAllAlbums(
+        serverId: ServerId,
+        musicFolderId: String?,
+        maxAlbums: Int,
+    ): Result<Int> = runSuspendCatching {
+        if (serverId.isLocalFolderId) {
+            return@runSuspendCatching albumDao.countByServer(serverId.value)
+        }
+        val targetLimit = maxAlbums.coerceAtLeast(1)
+        val folder = effectiveFolder(serverId, musicFolderId)
+        val filterKey = folder.orEmpty()
+        val syncLock = fullAlbumSyncLocks.computeIfAbsent(BrowseScope(serverId, folder)) { Mutex() }
+        syncLock.withLock {
+            val existingKey = remoteKeyDao.getKey(
+                serverId = serverId.value,
+                listType = FULL_ALBUM_SYNC_LIST_TYPE,
+                filterKey = filterKey,
+            )
+            if (existingKey?.endOfPaginationReached == true) {
+                return@withLock albumDao.countByServer(serverId.value)
+            }
+
+            val startGen = otherCacheRepository.currentGeneration()
+            var offset = existingKey?.nextOffset ?: 0
+            var processed = 0
+            while (processed < targetLimit) {
+                currentCoroutineContext().ensureActive()
+                if (otherCacheRepository.currentGeneration() != startGen) break
+                val batch = apiClient.getAlbumList2Background(
+                    serverId = serverId,
+                    type = AlbumListType.ALPHABETICAL_BY_NAME,
+                    size = minOf(FULL_SYNC_PAGE_SIZE, targetLimit - processed),
+                    offset = offset,
+                    musicFolderId = folder,
+                )
+                check(batch.all { it.serverId == serverId }) {
+                    "Full album results belong to a different server"
+                }
+                if (batch.isEmpty()) {
+                    markFullSyncFinished(
+                        serverId = serverId,
+                        listType = FULL_ALBUM_SYNC_LIST_TYPE,
+                        filterKey = filterKey,
+                        nextOffset = offset,
+                        expectedGeneration = startGen,
+                    )
+                    break
+                }
+                val nextOffset = offset + batch.size
+                val normalizedAlbums = normalizeAlbumsFolder(batch.distinctBy { it.id }, folder)
+                var committed = false
+                runInTransaction {
+                    if (otherCacheRepository.currentGeneration() != startGen) return@runInTransaction
+                    persistAlbums(serverId, normalizedAlbums, preserveMissingCopyright = true)
+                    remoteKeyDao.upsert(
+                        RemoteKeyEntity(
+                            serverId = serverId.value,
+                            listType = FULL_ALBUM_SYNC_LIST_TYPE,
+                            filterKey = filterKey,
+                            nextOffset = nextOffset,
+                            lastUpdatedEpochMs = System.currentTimeMillis(),
+                            endOfPaginationReached = false,
+                        ),
+                    )
+                    committed = true
+                }
+                if (!committed) break
+                offset = nextOffset
+                processed += batch.size
+                if (processed < targetLimit) {
+                    delay(FULL_SYNC_PAGE_DELAY_MS)
+                }
+            }
+            albumDao.countByServer(serverId.value)
+        }
+    }
+
+    private fun normalizeSongsFolder(songs: List<Song>, folder: String?): List<Song> =
+        if (folder == null) {
+            songs
+        } else {
+            songs.map { song -> if (song.musicFolderId == null) song.copy(musicFolderId = folder) else song }
+        }
+
+    private fun normalizeAlbumsFolder(albums: List<Album>, folder: String?): List<Album> =
+        if (folder == null) {
+            albums
+        } else {
+            albums.map { album -> if (album.musicFolderId == null) album.copy(musicFolderId = folder) else album }
+        }
+
+    private suspend fun persistSongsIfCurrent(
+        serverId: ServerId,
+        songs: List<Song>,
+        expectedGeneration: Long,
+    ) {
+        if (songs.isEmpty() || otherCacheRepository.currentGeneration() != expectedGeneration) return
+        runInTransaction {
+            if (otherCacheRepository.currentGeneration() == expectedGeneration) {
+                persistSongs(serverId, songs)
+            }
+        }
+    }
+
+    private suspend fun markFullSyncFinished(
+        serverId: ServerId,
+        listType: String,
+        filterKey: String,
+        nextOffset: Int,
+        expectedGeneration: Long,
+    ) {
+        runInTransaction {
+            if (otherCacheRepository.currentGeneration() == expectedGeneration) {
+                remoteKeyDao.upsert(
+                    RemoteKeyEntity(
+                        serverId = serverId.value,
+                        listType = listType,
+                        filterKey = filterKey,
+                        nextOffset = nextOffset,
+                        lastUpdatedEpochMs = System.currentTimeMillis(),
+                        endOfPaginationReached = true,
+                    ),
+                )
+            }
+        }
     }
 
     internal suspend fun searchOfflineLocal(
@@ -1542,5 +1764,9 @@ class OfflineFirstLibraryRepository internal constructor(
         const val DIRECTORY_PLAYLISTS_RESOURCE_ID = "directory:PLAYLISTS"
         const val DIRECTORY_ARTISTS_RESOURCE_ID = "directory:ARTISTS"
         const val STARRED_RESOURCE_ID = "starred"
+        const val FULL_SONG_SYNC_LIST_TYPE = "FULL_LIBRARY_SEARCH3_SONGS"
+        const val FULL_ALBUM_SYNC_LIST_TYPE = "FULL_LIBRARY_ALBUMS"
+        const val FULL_SYNC_PAGE_SIZE = 500
+        const val FULL_SYNC_PAGE_DELAY_MS = 75L
     }
 }

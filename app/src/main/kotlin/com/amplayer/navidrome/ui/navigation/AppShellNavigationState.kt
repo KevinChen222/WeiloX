@@ -21,6 +21,71 @@ import com.amplayer.navidrome.core.designsystem.components.AmTabDestination
 import com.amplayer.navidrome.core.model.ArtistAlbumSortOrder
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.debug.DebugEventRecorder
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
+
+enum class TabTapAction {
+    EXPAND_MINIMIZED_DOCK,
+    SWITCH_TAB,
+    POP_TO_TAB_ROOT,
+    RESELECT_TAB_ROOT,
+    NO_OP,
+}
+
+enum class RootTabReselectOutcome {
+    SCROLL_TO_TOP,
+    REFRESH_HOME,
+    NO_OP,
+}
+
+internal fun resolveTabTapAction(
+    targetTab: AmTabDestination,
+    currentTab: AmTabDestination,
+    isDockVisuallyMinimized: Boolean,
+    wasJustExpandedFromMinimized: Boolean,
+    canPopBrowseRoute: Boolean,
+    hasActiveZoomOverlay: Boolean,
+): TabTapAction = when {
+    targetTab != currentTab -> TabTapAction.SWITCH_TAB
+    isDockVisuallyMinimized || wasJustExpandedFromMinimized -> TabTapAction.EXPAND_MINIMIZED_DOCK
+    canPopBrowseRoute || hasActiveZoomOverlay -> TabTapAction.POP_TO_TAB_ROOT
+    targetTab == AmTabDestination.LISTEN_NOW || targetTab == AmTabDestination.LIBRARY ->
+        TabTapAction.RESELECT_TAB_ROOT
+    else -> TabTapAction.NO_OP
+}
+
+internal fun isScrollPositionAtTop(
+    firstVisibleItemIndex: Int,
+    firstVisibleItemScrollOffset: Int,
+    topEpsilonPx: Int = AppShellNavigationState.DEFAULT_SCROLL_TOP_EPSILON_PX,
+): Boolean = firstVisibleItemIndex == 0 && firstVisibleItemScrollOffset <= topEpsilonPx.coerceAtLeast(0)
+
+internal fun resolveRootTabReselectOutcome(
+    tab: AmTabDestination,
+    firstVisibleItemIndex: Int,
+    firstVisibleItemScrollOffset: Int,
+    isScrollToTopInProgress: Boolean,
+    isHomeRefreshing: Boolean,
+    isRefreshOnCooldown: Boolean = false,
+    topEpsilonPx: Int = AppShellNavigationState.DEFAULT_SCROLL_TOP_EPSILON_PX,
+): RootTabReselectOutcome {
+    if (tab != AmTabDestination.LISTEN_NOW && tab != AmTabDestination.LIBRARY) {
+        return RootTabReselectOutcome.NO_OP
+    }
+    if (isScrollToTopInProgress) {
+        return RootTabReselectOutcome.NO_OP
+    }
+    if (!isScrollPositionAtTop(firstVisibleItemIndex, firstVisibleItemScrollOffset, topEpsilonPx)) {
+        return RootTabReselectOutcome.SCROLL_TO_TOP
+    }
+    return if (tab == AmTabDestination.LISTEN_NOW && !isHomeRefreshing && !isRefreshOnCooldown) {
+        RootTabReselectOutcome.REFRESH_HOME
+    } else {
+        RootTabReselectOutcome.NO_OP
+    }
+}
 
 enum class AppShellModalOverlay {
     NONE,
@@ -127,6 +192,14 @@ class AppShellNavigationState(
 
     private var nextNavEntryId by mutableLongStateOf(1L)
     private var lastPushUptimeMs by mutableLongStateOf(0L)
+    private var lastExpandFromMinimizedUptimeMs: Long = Long.MIN_VALUE
+
+    private val _tabReselectEvents = MutableSharedFlow<AmTabDestination>(
+        replay = 0,
+        extraBufferCapacity = 4,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST,
+    )
+    val tabReselectEvents: SharedFlow<AmTabDestination> = _tabReselectEvents.asSharedFlow()
 
     var lastNavForward by mutableStateOf(true)
         private set
@@ -150,9 +223,79 @@ class AppShellNavigationState(
         get() = modalOverlay != AppShellModalOverlay.NONE
 
     fun updateDockMinimized(minimized: Boolean) {
+        if (minimized) {
+            lastExpandFromMinimizedUptimeMs = Long.MIN_VALUE
+        }
         if (isDockMinimized != minimized) {
             isDockMinimized = minimized
         }
+    }
+
+    fun expandDockFromMinimized() {
+        if (isDockMinimized) {
+            lastExpandFromMinimizedUptimeMs = uptimeMsProvider()
+            isDockMinimized = false
+        }
+    }
+
+    fun handleTabTap(
+        tab: AmTabDestination,
+        isDockVisuallyMinimized: Boolean,
+        hasActiveZoomOverlay: Boolean = false,
+        onClearSearchQuery: () -> Unit = {},
+        onSyncRoute: (BrowseRoute) -> Unit = {},
+    ): TabTapAction {
+        val nowMs = uptimeMsProvider()
+        val wasJustExpanded = lastExpandFromMinimizedUptimeMs != Long.MIN_VALUE &&
+            (nowMs - lastExpandFromMinimizedUptimeMs) in 0L..EXPAND_TAP_COALESCE_WINDOW_MS
+        val action = resolveTabTapAction(
+            targetTab = tab,
+            currentTab = selectedTab,
+            isDockVisuallyMinimized = isDockVisuallyMinimized,
+            wasJustExpandedFromMinimized = wasJustExpanded,
+            canPopBrowseRoute = canPopBrowseRoute,
+            hasActiveZoomOverlay = hasActiveZoomOverlay,
+        )
+        when (action) {
+            TabTapAction.EXPAND_MINIMIZED_DOCK -> {
+                if (isDockMinimized) {
+                    lastExpandFromMinimizedUptimeMs = nowMs
+                    isDockMinimized = false
+                }
+                eventLogger("TAB", "ExpandMinimizedDock (${tab.name})")
+            }
+
+            TabTapAction.SWITCH_TAB -> {
+                lastExpandFromMinimizedUptimeMs = Long.MIN_VALUE
+                selectTab(tab = tab, onClearSearchQuery = onClearSearchQuery)
+            }
+
+            TabTapAction.POP_TO_TAB_ROOT -> {
+                lastExpandFromMinimizedUptimeMs = Long.MIN_VALUE
+                isDockMinimized = false
+                if (canPopBrowseRoute) {
+                    pendingOutgoingOverride = null
+                    lastNavForward = false
+                    lastNavWasRootSwitch = false
+                    resetBackStackToRoot()
+                    onSyncRoute(BrowseRoute.TabRoot)
+                    eventLogger("TAB", "PopToRoot -> ${tab.name}")
+                } else {
+                    eventLogger("TAB", "DismissZoomOverlay -> ${tab.name}")
+                }
+            }
+
+            TabTapAction.RESELECT_TAB_ROOT -> {
+                isDockMinimized = false
+                eventLogger("TAB", "ReselectRoot -> ${tab.name}")
+                _tabReselectEvents.tryEmit(tab)
+            }
+
+            TabTapAction.NO_OP -> {
+                isDockMinimized = false
+            }
+        }
+        return action
     }
 
     fun onSearchQueryEdited() {
@@ -384,6 +527,9 @@ class AppShellNavigationState(
 
     companion object {
         const val DOUBLE_PUSH_DEBOUNCE_MS: Long = 280L
+        const val EXPAND_TAP_COALESCE_WINDOW_MS: Long = 32L
+        const val DEFAULT_SCROLL_TOP_EPSILON_PX: Int = 4
+        const val HOME_RESELECT_REFRESH_COOLDOWN_MS: Long = 450L
 
         val Saver: Saver<AppShellNavigationState, Any> = listSaver(
             save = { state ->

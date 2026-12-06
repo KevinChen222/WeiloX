@@ -114,6 +114,7 @@ import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlinx.collections.immutable.persistentListOf
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 /**
@@ -226,14 +227,15 @@ internal fun AmLiquidGlassPrimaryTabCapsule(
     val lensProgress = remember { Animatable(initialProgress) }
     val lensAlpha = remember { Animatable(if (selectedPrimaryIndex >= 0) 1f else 0f) }
     val pressProgress = remember { Animatable(0f) }
-    // Engaged exclusively during press-and-drag scrubbing (not pure tap switches) so tap
-    // transitions glide smoothly on the resting capsule mask without a mid-flight refractive flash.
+    // Drives active liquid-glass lens engagement across press-down, short-tap bloom, and drag
+    // scrubbing on the expanded dock while staying 0f at rest and on collapsed-circle taps.
     val lensEngageProgress = remember { Animatable(0f) }
     val dragVelocityAnim = remember { Animatable(0f) }
     val containerDragOffsetPx = remember { Animatable(0f) }
     val containerDragOffsetYPx = remember { Animatable(0f) }
 
     var isPointerActive by remember { mutableStateOf(false) }
+    var isLensSessionActive by remember { mutableStateOf(false) }
     var isActivelyDragging by remember { mutableStateOf(false) }
     var activeDragProgress by remember { mutableFloatStateOf(initialProgress) }
     var activeContainerDragDxPx by remember { mutableFloatStateOf(0f) }
@@ -244,6 +246,7 @@ internal fun AmLiquidGlassPrimaryTabCapsule(
     var fingerPointerY by remember { mutableFloatStateOf(0f) }
 
     val currentOnSelectTab by rememberUpdatedState(onSelectTab)
+    val currentSelectedTab by rememberUpdatedState(selectedTab)
     val currentSelectedPrimaryIndex by rememberUpdatedState(selectedPrimaryIndex)
     val currentMotion by rememberUpdatedState(motion)
     val currentIsMinimized by rememberUpdatedState(isMinimized)
@@ -344,10 +347,16 @@ internal fun AmLiquidGlassPrimaryTabCapsule(
                 slideExpandThresholdPx,
                 holdCancelVerticalPx,
             ) {
+                var pressAnimJob: Job? = null
+                var lensEngageJob: Job? = null
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
                     val startedSearchCollapsed = currentIsSearchCollapsedMode
                     val startedMinimized = currentIsMinimized && !startedSearchCollapsed
+                    val engageLensOnDown = shouldEngageDockLensOnPointerDown(
+                        startedMinimized = startedMinimized,
+                        startedSearchCollapsed = startedSearchCollapsed,
+                    )
                     val initialWidthPx = if (startedMinimized && currentExpandedWidthPx > 1f) {
                         currentExpandedWidthPx
                     } else {
@@ -394,6 +403,7 @@ internal fun AmLiquidGlassPrimaryTabCapsule(
                         expandedDuringThisGesture = true
                         hasDragged = true
                         hasPulledContainer = true
+                        isLensSessionActive = true
                         isActivelyDragging = true
                         haptics.tick()
                         currentOnExpandFromMinimized?.invoke()
@@ -411,23 +421,23 @@ internal fun AmLiquidGlassPrimaryTabCapsule(
                         dragPreviewIndex = previewIdx
                         lastPreviewIndex = previewIdx
                         scope.launch {
-                            launch {
-                                lensProgress.snapTo(liveProgress)
-                                lensAlpha.animateTo(1f, currentMotion.softFadeSpring())
-                            }
-                            launch {
-                                lensEngageProgress.animateTo(
-                                    targetValue = 1f,
-                                    animationSpec = spring(
-                                        dampingRatio = 0.60f,
-                                        stiffness = currentMotion.effectiveStiffness(340f),
-                                    ),
-                                )
-                            }
+                            lensProgress.snapTo(liveProgress)
+                            lensAlpha.animateTo(1f, currentMotion.softFadeSpring())
+                        }
+                        lensEngageJob?.cancel()
+                        lensEngageJob = scope.launch {
+                            lensEngageProgress.animateTo(
+                                targetValue = 1f,
+                                animationSpec = spring(
+                                    dampingRatio = DOCK_LENS_ENGAGE_ATTACK_DAMPING,
+                                    stiffness = currentMotion.effectiveStiffness(DOCK_LENS_ENGAGE_ATTACK_STIFFNESS),
+                                ),
+                            )
                         }
                     }
 
                     isPointerActive = true
+                    isLensSessionActive = engageLensOnDown
                     isActivelyDragging = false
                     activeDragProgress = lastProgress
                     activeContainerDragDxPx = 0f
@@ -442,6 +452,8 @@ internal fun AmLiquidGlassPrimaryTabCapsule(
                             lensAlpha.animateTo(1f, currentMotion.softFadeSpring())
                         }
                     }
+                    pressAnimJob?.cancel()
+                    lensEngageJob?.cancel()
                     scope.launch {
                         if (containerDragOffsetPx.value != 0f) {
                             launch {
@@ -465,12 +477,23 @@ internal fun AmLiquidGlassPrimaryTabCapsule(
                                 )
                             }
                         }
-                        launch {
-                            pressProgress.animateTo(
+                    }
+                    pressAnimJob = scope.launch {
+                        pressProgress.animateTo(
+                            targetValue = 1f,
+                            animationSpec = spring(
+                                dampingRatio = 0.54f,
+                                stiffness = currentMotion.effectiveStiffness(320f),
+                            ),
+                        )
+                    }
+                    if (engageLensOnDown) {
+                        lensEngageJob = scope.launch {
+                            lensEngageProgress.animateTo(
                                 targetValue = 1f,
                                 animationSpec = spring(
-                                    dampingRatio = 0.54f,
-                                    stiffness = currentMotion.effectiveStiffness(320f),
+                                    dampingRatio = DOCK_LENS_ENGAGE_ATTACK_DAMPING,
+                                    stiffness = currentMotion.effectiveStiffness(DOCK_LENS_ENGAGE_ATTACK_STIFFNESS),
                                 ),
                             )
                         }
@@ -560,15 +583,18 @@ internal fun AmLiquidGlassPrimaryTabCapsule(
                             val dxFromDown = abs(rawDragDx)
                             if (!hasDragged && dxFromDown >= dragSlopPx) {
                                 hasDragged = true
+                                isLensSessionActive = true
                                 isActivelyDragging = true
-                                scope.launch {
-                                    lensEngageProgress.animateTo(
-                                        targetValue = 1f,
-                                        animationSpec = spring(
-                                            dampingRatio = 0.60f,
-                                            stiffness = currentMotion.effectiveStiffness(340f),
-                                        ),
-                                    )
+                                if (lensEngageJob?.isActive != true && lensEngageProgress.value < 0.99f) {
+                                    lensEngageJob = scope.launch {
+                                        lensEngageProgress.animateTo(
+                                            targetValue = 1f,
+                                            animationSpec = spring(
+                                                dampingRatio = DOCK_LENS_ENGAGE_ATTACK_DAMPING,
+                                                stiffness = currentMotion.effectiveStiffness(DOCK_LENS_ENGAGE_ATTACK_STIFFNESS),
+                                            ),
+                                        )
+                                    }
                                 }
                             }
 
@@ -624,6 +650,7 @@ internal fun AmLiquidGlassPrimaryTabCapsule(
                     val finalIndex = AmTabLensMath.resolveTargetIndex(releaseProgress, primaryTabs.size)
 
                     isPointerActive = false
+                    isLensSessionActive = false
                     isActivelyDragging = false
                     activeContainerDragDxPx = 0f
                     activeContainerDragDyPx = 0f
@@ -634,25 +661,49 @@ internal fun AmLiquidGlassPrimaryTabCapsule(
                         dampingRatio = 0.58f,
                         stiffness = currentMotion.effectiveStiffness(260f),
                     )
-                    // Critically damped release ensures pressProgress settles monotonically 1f -> 0f
-                    // with zero negative undershoot and zero delayed positive bounce past restThreshold.
+                    // Critically damped release ensures pressProgress & lensEngageProgress settle
+                    // monotonically 1f -> 0f with zero negative undershoot and zero rebound flash.
                     val pressReleaseSpring = spring<Float>(
                         dampingRatio = DOCK_PRESS_RELEASE_DAMPING,
                         stiffness = currentMotion.effectiveStiffness(DOCK_PRESS_RELEASE_STIFFNESS),
                     )
-                    scope.launch {
-                        launch {
+                    val shouldPulseTap = shouldPulseDockTapLens(
+                        releasedCleanly = releasedCleanly,
+                        hasDragged = hasDragged,
+                        startedMinimized = startedMinimized,
+                        startedSearchCollapsed = startedSearchCollapsed,
+                        currentEngageProgress = lensEngageProgress.value,
+                    )
+                    val pulseDurationMs = computeDockTapPulseDurationMs(currentMotion.slowMotionFactor)
+                    pressAnimJob?.cancel()
+                    lensEngageJob?.cancel()
+                    pressAnimJob = scope.launch {
+                        if (shouldPulseTap && pressProgress.value < DOCK_TAP_LENS_PULSE_THRESHOLD) {
                             pressProgress.animateTo(
-                                targetValue = 0f,
-                                animationSpec = pressReleaseSpring,
+                                targetValue = DOCK_TAP_LENS_PULSE_PEAK,
+                                animationSpec = tween(durationMillis = pulseDurationMs),
                             )
                         }
-                        launch {
+                        pressProgress.animateTo(
+                            targetValue = 0f,
+                            animationSpec = pressReleaseSpring,
+                        )
+                    }
+                    if (shouldPulseTap || lensEngageProgress.value > 0.0001f) {
+                        lensEngageJob = scope.launch {
+                            if (shouldPulseTap) {
+                                lensEngageProgress.animateTo(
+                                    targetValue = DOCK_TAP_LENS_PULSE_PEAK,
+                                    animationSpec = tween(durationMillis = pulseDurationMs),
+                                )
+                            }
                             lensEngageProgress.animateTo(
                                 targetValue = 0f,
                                 animationSpec = pressReleaseSpring,
                             )
                         }
+                    }
+                    scope.launch {
                         launch {
                             dragVelocityAnim.animateTo(0f, currentMotion.tabLensSpring())
                         }
@@ -694,7 +745,17 @@ internal fun AmLiquidGlassPrimaryTabCapsule(
                                 currentOnExpandFromMinimized?.invoke()
                                 val targetTab = currentCollapsedTab
                                 val collapsedIdx = primaryTabs.indexOf(targetTab).coerceAtLeast(0)
-                                currentOnSelectTab(targetTab)
+                                if (
+                                    shouldDispatchPrimaryTabSelection(
+                                        targetTab = targetTab,
+                                        selectedTab = currentSelectedTab,
+                                        startedMinimized = true,
+                                        startedSearchCollapsed = false,
+                                        hasExpandFromMinimizedCallback = currentOnExpandFromMinimized != null,
+                                    )
+                                ) {
+                                    currentOnSelectTab(targetTab)
+                                }
                                 scope.launch {
                                     launch { lensAlpha.animateTo(1f, currentMotion.softFadeSpring()) }
                                     launch {
@@ -710,7 +771,17 @@ internal fun AmLiquidGlassPrimaryTabCapsule(
                                 haptics.tick()
                             }
                             val targetTab = primaryTabs[finalIndex]
-                            currentOnSelectTab(targetTab)
+                            if (
+                                shouldDispatchPrimaryTabSelection(
+                                    targetTab = targetTab,
+                                    selectedTab = currentSelectedTab,
+                                    startedMinimized = startedMinimized,
+                                    startedSearchCollapsed = false,
+                                    hasExpandFromMinimizedCallback = currentOnExpandFromMinimized != null,
+                                )
+                            ) {
+                                currentOnSelectTab(targetTab)
+                            }
                             val settleSpring = if (hasDragged) {
                                 spring<Float>(
                                     dampingRatio = 0.92f,
@@ -867,9 +938,6 @@ internal fun AmLiquidGlassPrimaryTabCapsule(
                 currentProgress: Float,
             ): Float {
                 val engage = lensEngageProgress.value.coerceIn(0f, 1f)
-                if (!isActivelyDragging && engage <= 0.001f) {
-                    return 0f
-                }
                 val targetIndex = if (dragPreviewIndex >= 0) {
                     dragPreviewIndex
                 } else {
@@ -877,9 +945,9 @@ internal fun AmLiquidGlassPrimaryTabCapsule(
                 }
                 return computeDockLensOpticalIntensity(
                     pressProgress = engage,
-                    velocityTabsPerSec = if (isActivelyDragging) velocityTabsPerSec else 0f,
+                    velocityTabsPerSec = velocityTabsPerSec,
                     distanceToTarget = abs(currentProgress - targetIndex.toFloat()),
-                    isPointerActive = isActivelyDragging,
+                    isPointerActive = isLensSessionActive,
                 )
             }
 
@@ -917,7 +985,7 @@ internal fun AmLiquidGlassPrimaryTabCapsule(
                         val deformation = AmTabLensMath.computeLiquidDeformation(
                             velocityTabsPerSec = activeVel,
                             pressFraction = max(lensEngageProgress.value.coerceIn(0f, 1.18f), liquid * 0.78f),
-                            maxStretch = if (isActivelyDragging) 0.18f else 0.09f,
+                            maxStretch = 0.18f,
                             pressScale = 1.16f,
                             pressScaleY = 1.34f,
                         )
@@ -944,7 +1012,7 @@ internal fun AmLiquidGlassPrimaryTabCapsule(
                         val deformation = AmTabLensMath.computeLiquidDeformation(
                             velocityTabsPerSec = activeVel,
                             pressFraction = liquidPress,
-                            maxStretch = if (isActivelyDragging) 0.18f else 0.09f,
+                            maxStretch = 0.18f,
                             pressScale = 1.16f,
                             pressScaleY = 1.34f,
                         )
@@ -1078,10 +1146,21 @@ internal fun AmLiquidGlassPrimaryTabCapsule(
                             this.role = Role.Tab
                             onClick(label = collapsedTab.label) {
                                 haptics.tick()
-                                if (!isSearchCollapsedMode) {
+                                val startedMinimized = !isSearchCollapsedMode
+                                if (startedMinimized) {
                                     onExpandFromMinimized?.invoke()
                                 }
-                                onSelectTab(collapsedTab)
+                                if (
+                                    shouldDispatchPrimaryTabSelection(
+                                        targetTab = collapsedTab,
+                                        selectedTab = selectedTab,
+                                        startedMinimized = startedMinimized,
+                                        startedSearchCollapsed = isSearchCollapsedMode,
+                                        hasExpandFromMinimizedCallback = onExpandFromMinimized != null,
+                                    )
+                                ) {
+                                    onSelectTab(collapsedTab)
+                                }
                                 true
                             }
                         }

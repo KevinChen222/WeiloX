@@ -89,6 +89,7 @@ import com.amplayer.navidrome.ui.navigation.AppShellNavigationState
 import com.amplayer.navidrome.ui.navigation.BrowseRoute
 import com.amplayer.navidrome.ui.navigation.IosParallaxNavHost
 import com.amplayer.navidrome.ui.navigation.PlayerMorphAnchorState
+import com.amplayer.navidrome.ui.navigation.TabTapAction
 import com.amplayer.navidrome.ui.player.NowPlayingFullScreen
 import com.amplayer.navidrome.ui.player.PlaybackPositionSource
 import com.amplayer.navidrome.ui.player.SleepTimerSource
@@ -453,16 +454,49 @@ internal fun BoxScope.AppShellBottomDockHost(
         },
     )
 
+    val isDockVisuallyMinimized = navState.isDockMinimized &&
+        currentMiniPlayerData != null &&
+        !isSearchDockMode
+    val syncRoute = remember(libraryBrowseViewModel) {
+        { route: BrowseRoute -> syncBrowseViewModelToRoute(libraryBrowseViewModel, route) }
+    }
+
     AmSplitGlassBottomDock(
         selectedTab = navState.selectedTab,
         onSelectTab = { tab ->
-            focusManager.clearFocus(force = false)
-            keyboardController?.hide()
-            albumZoomController?.dismissImmediately()
-            navState.selectTab(
+            val hadCanPopBrowseRoute = navState.canPopBrowseRoute
+            val hasActiveZoomOverlay = albumZoomController?.isActive == true &&
+                albumZoomController.phase != JellyZoomPhase.CLOSING
+            val action = navState.handleTabTap(
                 tab = tab,
+                isDockVisuallyMinimized = isDockVisuallyMinimized,
+                hasActiveZoomOverlay = hasActiveZoomOverlay,
                 onClearSearchQuery = { libraryBrowseViewModel.updateSearchQuery("") },
+                onSyncRoute = syncRoute,
             )
+            when (action) {
+                TabTapAction.EXPAND_MINIMIZED_DOCK -> Unit
+                TabTapAction.SWITCH_TAB -> {
+                    focusManager.clearFocus(force = false)
+                    keyboardController?.hide()
+                    albumZoomController?.dismissImmediately()
+                }
+                TabTapAction.POP_TO_TAB_ROOT -> {
+                    focusManager.clearFocus(force = false)
+                    keyboardController?.hide()
+                    if (hadCanPopBrowseRoute) {
+                        albumZoomController?.dismissImmediately()
+                    } else if (hasActiveZoomOverlay) {
+                        albumZoomController?.dismissWithSpring()
+                    }
+                }
+                TabTapAction.RESELECT_TAB_ROOT,
+                TabTapAction.NO_OP,
+                -> {
+                    focusManager.clearFocus(force = false)
+                    keyboardController?.hide()
+                }
+            }
         },
         searchConfig = searchConfig,
         miniPlayerSlot = currentMiniPlayerData?.let { data ->
@@ -518,7 +552,7 @@ internal fun BoxScope.AppShellBottomDockHost(
             }
         },
         isMinimizedOnScroll = navState.isDockMinimized,
-        onExpandFromMinimized = { navState.updateDockMinimized(false) },
+        onExpandFromMinimized = { navState.expandDockFromMinimized() },
         isDragging = false,
         glassTier = glassTier,
         backdrop = liquidBackdrop,

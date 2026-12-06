@@ -2,6 +2,8 @@ package com.amplayer.navidrome.core.database.search
 
 import com.amplayer.navidrome.core.database.SearchSource
 import com.amplayer.navidrome.core.database.SearchUiResult
+import com.amplayer.navidrome.core.model.Album
+import com.amplayer.navidrome.core.model.Artist
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.subsonic.model.SearchResults
@@ -35,6 +37,19 @@ class SearchCoordinatorTest {
         serverId = serverId,
         title = title,
         displayArtist = "Test Artist",
+    )
+
+    private fun album(id: String, title: String) = Album(
+        id = id,
+        serverId = serverId,
+        title = title,
+        displayArtist = "Test Artist",
+    )
+
+    private fun artist(id: String, name: String) = Artist(
+        id = id,
+        serverId = serverId,
+        name = name,
     )
 
     @Test
@@ -72,6 +87,98 @@ class SearchCoordinatorTest {
         assertEquals("Result for pink", emitted.last().results.songs.single().title)
 
         job.cancel()
+    }
+
+    @Test
+    fun `online results are merged with local FTS results without duplicate IDs`() = runTest {
+        val coordinator = SearchCoordinator(debounceMs = 0L)
+        val result = coordinator.search(
+            queryFlow = flowOf("pink"),
+            offlineOnly = false,
+            onlineSearch = {
+                SearchResults(
+                    artists = persistentListOf(artist("ar-same", "Remote Artist")),
+                    albums = persistentListOf(album("al-same", "Remote Album")),
+                    songs = persistentListOf(song("same", "Remote")),
+                )
+            },
+            offlineSearch = {
+                SearchResults(
+                    artists = persistentListOf(artist("ar-same", "Local Artist"), artist("ar-local", "Local Only Artist")),
+                    albums = persistentListOf(album("al-same", "Local Album"), album("al-local", "Local Only Album")),
+                    songs = persistentListOf(
+                        song("same", "Local"),
+                        song("local-only", "Local only"),
+                    ),
+                )
+            },
+        ).first { !it.isLoading }
+        assertEquals(SearchSource.ONLINE_SUBSONIC, result.source)
+        assertEquals(listOf("ar-same", "ar-local"), result.results.artists.map { it.id })
+        assertEquals("Remote Artist", result.results.artists.first().name)
+        assertEquals(listOf("al-same", "al-local"), result.results.albums.map { it.id })
+        assertEquals("Remote Album", result.results.albums.first().title)
+        assertEquals(listOf("same", "local-only"), result.results.songs.map { it.id })
+        assertEquals("Remote", result.results.songs.first().title)
+    }
+
+    @Test
+    fun `cached online results still fuse newly indexed local FTS results and tolerate local FTS failure`() = runTest {
+        var now = 0L
+        val coordinator = SearchCoordinator(debounceMs = 0L, ttlMs = 60_000L, clockMs = { now })
+        val scope = SearchCoordinator.Scope(serverId, null)
+        var onlineCalls = 0
+        var localSongs = persistentListOf(song("local-1", "Local 1"))
+        var failLocal = false
+
+        val first = coordinator.search(
+            queryFlow = flowOf("daft"),
+            offlineOnly = false,
+            onlineSearch = {
+                onlineCalls++
+                SearchResults(songs = persistentListOf(song("remote-1", "Remote 1")))
+            },
+            offlineSearch = {
+                if (failLocal) throw IllegalStateException("FTS busy")
+                SearchResults(songs = localSongs)
+            },
+            scope = scope,
+        ).first { !it.isLoading }
+        assertEquals(1, onlineCalls)
+        assertEquals(listOf("remote-1", "local-1"), first.results.songs.map { it.id })
+
+        // Background sync indexes a new song -> cached online hit merges fresh local FTS results
+        localSongs = persistentListOf(song("local-1", "Local 1"), song("local-2", "Local 2"))
+        val second = coordinator.search(
+            queryFlow = flowOf("daft"),
+            offlineOnly = false,
+            onlineSearch = {
+                onlineCalls++
+                error("should use cache")
+            },
+            offlineSearch = {
+                if (failLocal) throw IllegalStateException("FTS busy")
+                SearchResults(songs = localSongs)
+            },
+            scope = scope,
+        ).first { !it.isLoading }
+        assertEquals(1, onlineCalls)
+        assertEquals(listOf("remote-1", "local-1", "local-2"), second.results.songs.map { it.id })
+
+        // Local FTS failure degrades gracefully to pure online result
+        failLocal = true
+        val third = coordinator.search(
+            queryFlow = flowOf("daft"),
+            offlineOnly = false,
+            onlineSearch = { error("should use cache") },
+            offlineSearch = {
+                if (failLocal) throw IllegalStateException("FTS busy")
+                SearchResults(songs = localSongs)
+            },
+            scope = scope,
+        ).first { !it.isLoading }
+        assertEquals(SearchSource.ONLINE_SUBSONIC, third.source)
+        assertEquals(listOf("remote-1"), third.results.songs.map { it.id })
     }
 
     @Test

@@ -1,5 +1,6 @@
 package com.amplayer.navidrome.ui
 
+import android.os.SystemClock
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -31,9 +32,11 @@ import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.remember
@@ -71,6 +74,7 @@ import java.io.File
 import com.amplayer.navidrome.core.designsystem.components.AmLargeTitleCollapseState
 import com.amplayer.navidrome.core.designsystem.components.AmLargeTitleHeader
 import com.amplayer.navidrome.core.designsystem.components.AmPinnedGlassTopBar
+import com.amplayer.navidrome.core.designsystem.components.AmTabDestination
 import com.amplayer.navidrome.core.designsystem.components.LocalAmBottomChromePadding
 import com.amplayer.navidrome.core.designsystem.components.LocalAmBrowseBackdropAllowed
 import com.amplayer.navidrome.core.contextmenu.LocalAmContextMenuState
@@ -93,20 +97,27 @@ import com.amplayer.navidrome.ui.navigation.AlbumTileBoundsRef
 import com.amplayer.navidrome.ui.navigation.AlbumZoomAnchor
 import com.amplayer.navidrome.ui.navigation.AlbumZoomEditorialOverlay
 import com.amplayer.navidrome.ui.navigation.AlbumZoomTopChromeKey
+import com.amplayer.navidrome.ui.navigation.AppShellNavigationState
 import com.amplayer.navidrome.ui.navigation.BindDockScrollMinimization
 import com.amplayer.navidrome.ui.navigation.HERO_BOTTOM_BLUR_MASK_ONSET_LOCAL_FRACTION
 import com.amplayer.navidrome.ui.navigation.HERO_EDITORIAL_BLUR_RADIUS_DP
 import com.amplayer.navidrome.ui.navigation.LocalAlbumZoomController
 import com.amplayer.navidrome.ui.navigation.LocalAlbumZoomTopChromeKey
+import com.amplayer.navidrome.ui.navigation.RootTabReselectOutcome
 import com.amplayer.navidrome.ui.navigation.albumZoomSourceArtwork
 import com.amplayer.navidrome.ui.navigation.albumZoomSourceTopChrome
 import com.amplayer.navidrome.ui.navigation.computeHeroBottomBlurStripLayout
 import com.amplayer.navidrome.ui.navigation.resolvePreferredMemoryCacheKey
+import com.amplayer.navidrome.ui.navigation.resolveRootTabReselectOutcome
+import com.amplayer.navidrome.ui.navigation.smoothScrollToTop
 import com.amplayer.navidrome.ui.playlists.LocalPlaylistActions
 import com.kyant.capsule.ContinuousRoundedRectangle
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.launch
 
 /**
  * Hoisted scroll states for the Home ("主页") screen so returning from Album Detail preserves both
@@ -184,6 +195,7 @@ fun ListenNowScreen(
     onSelectServer: (ServerId) -> Unit = {},
     onAddLocalFolder: (String) -> Unit = {},
     onOpenServerManager: () -> Unit = {},
+    reselectEvents: Flow<AmTabDestination>? = null,
 ) {
     val colors = AmTheme.colors
     val bottomClearance = LocalAmBottomChromePadding.current
@@ -235,11 +247,60 @@ fun ListenNowScreen(
     }
     val collapseState = rememberLargeTitleCollapseState(listState)
     val pullRefreshState = rememberPullToRefreshState()
+    val scrollToTopActiveRef = remember { BooleanArray(1) }
+    val latestIsRefreshing by rememberUpdatedState(isRefreshing)
+    val latestOnRefresh by rememberUpdatedState(onRefresh)
+    val latestOnScrollMinimizedChanged by rememberUpdatedState(onScrollMinimizedChanged)
+    val viewportHeightFallbackPx = with(LocalDensity.current) { 800.dp.toPx() }
 
     BindDockScrollMinimization(
         listState = listState,
         onScrollMinimizedChanged = onScrollMinimizedChanged,
+        suppressMinimizationProvider = { scrollToTopActiveRef[0] },
     )
+
+    LaunchedEffect(reselectEvents, listState, viewportHeightFallbackPx) {
+        if (reselectEvents == null) return@LaunchedEffect
+        var scrollToTopJob: Job? = null
+        var lastRefreshTriggerMs = Long.MIN_VALUE
+        reselectEvents.collect { tab ->
+            if (tab != AmTabDestination.LISTEN_NOW) return@collect
+            val nowMs = SystemClock.uptimeMillis()
+            val isOnCooldown = lastRefreshTriggerMs != Long.MIN_VALUE &&
+                (nowMs - lastRefreshTriggerMs) in 0L..AppShellNavigationState.HOME_RESELECT_REFRESH_COOLDOWN_MS
+            when (
+                resolveRootTabReselectOutcome(
+                    tab = tab,
+                    firstVisibleItemIndex = listState.firstVisibleItemIndex,
+                    firstVisibleItemScrollOffset = listState.firstVisibleItemScrollOffset,
+                    isScrollToTopInProgress = scrollToTopActiveRef[0],
+                    isHomeRefreshing = latestIsRefreshing,
+                    isRefreshOnCooldown = isOnCooldown,
+                )
+            ) {
+                RootTabReselectOutcome.SCROLL_TO_TOP -> {
+                    scrollToTopActiveRef[0] = true
+                    latestOnScrollMinimizedChanged(false)
+                    scrollToTopJob?.cancel()
+                    scrollToTopJob = launch {
+                        try {
+                            listState.smoothScrollToTop(
+                                viewportHeightFallbackPx = viewportHeightFallbackPx,
+                            )
+                            latestOnScrollMinimizedChanged(false)
+                        } finally {
+                            scrollToTopActiveRef[0] = false
+                        }
+                    }
+                }
+                RootTabReselectOutcome.REFRESH_HOME -> {
+                    lastRefreshTriggerMs = nowMs
+                    latestOnRefresh()
+                }
+                RootTabReselectOutcome.NO_OP -> Unit
+            }
+        }
+    }
 
     val pagedSnapshot = remember(pagedAlbums.itemSnapshotList) {
         pagedAlbums.itemSnapshotList.items

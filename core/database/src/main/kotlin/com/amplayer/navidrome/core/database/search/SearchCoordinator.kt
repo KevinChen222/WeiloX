@@ -7,6 +7,7 @@ import com.amplayer.navidrome.core.model.CacheResourceKind
 import com.amplayer.navidrome.core.model.CacheRuntimePolicy
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.subsonic.model.SearchResults
+import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.FlowPreview
@@ -113,8 +114,18 @@ internal class SearchCoordinator(
                     results = results,
                     source = SearchSource.ONLINE_SUBSONIC,
                 )
+                suspend fun fusedOnlineResult(results: SearchResults): SearchUiResult {
+                    val local = try {
+                        offlineSearch(normalizedQuery)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        SearchResults()
+                    }
+                    return onlineResult(mergeSearchResults(results, local))
+                }
                 onlineResultsCache.peek(key)?.let { cached ->
-                    emit(onlineResult(cached))
+                    emit(fusedOnlineResult(cached))
                     return@flow
                 }
                 emit(
@@ -152,7 +163,7 @@ internal class SearchCoordinator(
                 }
 
                 if (onlineAttempt.isSuccess) {
-                    emit(onlineResult(onlineAttempt.getOrThrow()))
+                    emit(fusedOnlineResult(onlineAttempt.getOrThrow()))
                 } else {
                     val failure = onlineAttempt.exceptionOrNull()
                     val offlineResults = offlineSearch(normalizedQuery)
@@ -168,6 +179,23 @@ internal class SearchCoordinator(
                 }
             }
         }
+
+    private fun mergeSearchResults(primary: SearchResults, local: SearchResults): SearchResults = SearchResults(
+        artists = mergeById(primary.artists, local.artists) { it.id }.toImmutableList(),
+        albums = mergeById(primary.albums, local.albums) { it.id }.toImmutableList(),
+        songs = mergeById(primary.songs, local.songs) { it.id }.toImmutableList(),
+    )
+
+    private fun <T, K> mergeById(
+        primary: List<T>,
+        secondary: List<T>,
+        keySelector: (T) -> K,
+    ): List<T> {
+        val merged = LinkedHashMap<K, T>(primary.size + secondary.size)
+        primary.forEach { merged.putIfAbsent(keySelector(it), it) }
+        secondary.forEach { merged.putIfAbsent(keySelector(it), it) }
+        return merged.values.toList()
+    }
 
     companion object {
         const val DEFAULT_DEBOUNCE_MS: Long = 300L

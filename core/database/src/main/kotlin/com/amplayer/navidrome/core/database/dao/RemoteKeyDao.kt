@@ -4,6 +4,7 @@ import androidx.room.Dao
 import androidx.room.Query
 import androidx.room.Upsert
 import com.amplayer.navidrome.core.database.entity.RemoteKeyEntity
+import kotlinx.coroutines.flow.Flow
 
 @Dao
 interface RemoteKeyDao {
@@ -23,6 +24,15 @@ interface RemoteKeyDao {
         listType: String,
         filterKey: String,
     ): RemoteKeyEntity?
+
+    @Query(
+        """
+        SELECT * FROM remote_keys
+        WHERE serverId = :serverId AND listType = :listType AND filterKey = :filterKey
+        LIMIT 1
+        """,
+    )
+    fun observeKey(serverId: String, listType: String, filterKey: String): Flow<RemoteKeyEntity?>
 
     @Query(
         """

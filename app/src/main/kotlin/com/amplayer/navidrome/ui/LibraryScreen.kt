@@ -91,6 +91,7 @@ import com.amplayer.navidrome.core.designsystem.components.AmLargeTitleHeader
 import com.amplayer.navidrome.core.designsystem.components.AmNowPlayingEqualizerBars
 import com.amplayer.navidrome.core.designsystem.components.AmPillButton
 import com.amplayer.navidrome.core.designsystem.components.AmPinnedGlassTopBar
+import com.amplayer.navidrome.core.designsystem.components.AmTabDestination
 import com.amplayer.navidrome.core.designsystem.components.AmTopChromeMetrics
 import com.amplayer.navidrome.core.designsystem.components.AmTopProgressiveScrim
 import com.amplayer.navidrome.core.designsystem.components.LocalAmBottomChromePadding
@@ -149,7 +150,10 @@ import com.amplayer.navidrome.ui.navigation.BindDockScrollMinimization
 import com.amplayer.navidrome.ui.navigation.LocalAlbumZoomController
 import com.amplayer.navidrome.ui.navigation.LocalAlbumZoomTopChromeKey
 import com.amplayer.navidrome.ui.navigation.LocalIsNavTransitioning
+import com.amplayer.navidrome.ui.navigation.RootTabReselectOutcome
 import com.amplayer.navidrome.ui.navigation.albumZoomSourceTopChrome
+import com.amplayer.navidrome.ui.navigation.resolveRootTabReselectOutcome
+import com.amplayer.navidrome.ui.navigation.smoothScrollToTop
 import com.amplayer.navidrome.ui.playlists.LocalPlaylistActions
 import com.amplayer.navidrome.ui.playlists.storageLabel
 import com.amplayer.navidrome.ui.server.QuickSourceSwitcherOverlay
@@ -158,6 +162,8 @@ import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.ImmutableSet
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.launch
 
 enum class LibrarySubPage {
@@ -232,6 +238,7 @@ fun LibraryRootScreen(
     overview: LibraryOverviewState,
     pagedAlbums: LazyPagingItems<Album>,
     hiddenCategories: ImmutableSet<LibraryCategoryKey>,
+    realAlbumCount: Int = 0,
     categoryOrder: ImmutableList<LibraryCategoryKey> = LibraryCategoryKey.DefaultOrder,
     onReorderCategories: (List<LibraryCategoryKey>) -> Unit = {},
     onScrollMinimizedChanged: (Boolean) -> Unit = {},
@@ -252,6 +259,7 @@ fun LibraryRootScreen(
     routeRuntimeStates: Map<ServerId, ServerRouteRuntimeState> = emptyMap(),
     onSelectServer: (ServerId) -> Unit = {},
     onAddLocalFolder: (String) -> Unit = {},
+    reselectEvents: Flow<AmTabDestination>? = null,
 ) {
     val colors = AmTheme.colors
     val density = LocalDensity.current
@@ -274,11 +282,52 @@ fun LibraryRootScreen(
     val categoryRowHeightPx = with(density) { AmTheme.spacing.libraryCategoryRowHeight.toPx() }.coerceAtLeast(1f)
     val currentOnReorderCategories by rememberUpdatedState(onReorderCategories)
 
+    val scrollToTopActiveRef = remember { BooleanArray(1) }
+    val latestOnScrollMinimizedChanged by rememberUpdatedState(onScrollMinimizedChanged)
+    val viewportHeightFallbackPx = with(density) { 800.dp.toPx() }
+
     BindDockScrollMinimization(
         listState = listState,
         onScrollMinimizedChanged = onScrollMinimizedChanged,
         allowUpwardExpand = true,
+        suppressMinimizationProvider = { scrollToTopActiveRef[0] },
     )
+
+    LaunchedEffect(reselectEvents, listState, viewportHeightFallbackPx) {
+        if (reselectEvents == null) return@LaunchedEffect
+        var scrollToTopJob: Job? = null
+        reselectEvents.collect { tab ->
+            if (tab != AmTabDestination.LIBRARY) return@collect
+            when (
+                resolveRootTabReselectOutcome(
+                    tab = tab,
+                    firstVisibleItemIndex = listState.firstVisibleItemIndex,
+                    firstVisibleItemScrollOffset = listState.firstVisibleItemScrollOffset,
+                    isScrollToTopInProgress = scrollToTopActiveRef[0],
+                    isHomeRefreshing = false,
+                )
+            ) {
+                RootTabReselectOutcome.SCROLL_TO_TOP -> {
+                    scrollToTopActiveRef[0] = true
+                    latestOnScrollMinimizedChanged(false)
+                    scrollToTopJob?.cancel()
+                    scrollToTopJob = launch {
+                        try {
+                            listState.smoothScrollToTop(
+                                viewportHeightFallbackPx = viewportHeightFallbackPx,
+                            )
+                            latestOnScrollMinimizedChanged(false)
+                        } finally {
+                            scrollToTopActiveRef[0] = false
+                        }
+                    }
+                }
+                RootTabReselectOutcome.REFRESH_HOME,
+                RootTabReselectOutcome.NO_OP,
+                -> Unit
+            }
+        }
+    }
 
     val displayedCategories = (if (editMode) {
         workingCategoryOrder
@@ -431,7 +480,7 @@ fun LibraryRootScreen(
                         LibraryCategoryKey.DOWNLOADS -> downloadedCount.takeIf { it > 0 }?.toString().orEmpty()
                         LibraryCategoryKey.PLAYLISTS -> overview.playlists.size.toString()
                         LibraryCategoryKey.ARTISTS -> overview.artists.size.toString()
-                        LibraryCategoryKey.ALBUMS -> pagedAlbums.itemCount.takeIf { it > 0 }?.toString() ?: ""
+                        LibraryCategoryKey.ALBUMS -> realAlbumCount.takeIf { it > 0 }?.toString() ?: ""
                         LibraryCategoryKey.SONGS -> overview.songCount.takeIf { it > 0 }?.toString() ?: ""
                         LibraryCategoryKey.GENRES -> overview.genres.size.toString()
                         LibraryCategoryKey.STARRED -> (

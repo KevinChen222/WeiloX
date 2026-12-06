@@ -11,6 +11,8 @@ import com.amplayer.navidrome.core.designsystem.theme.AmSpacing
 import com.amplayer.navidrome.core.liquidglass.optics.BackdropSampleRegion
 import com.amplayer.navidrome.core.liquidglass.optics.analyzeBackdropPixels
 import com.amplayer.navidrome.core.liquidglass.optics.analyzeSolidBackdropColor
+import com.amplayer.navidrome.core.liquidglass.optics.computeSlidingLensActiveWeight
+import com.amplayer.navidrome.core.liquidglass.optics.computeSlidingLensBackdropAlpha
 import com.amplayer.navidrome.core.liquidglass.tokens.ResolvedGlassEngine
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -484,6 +486,212 @@ class AdaptiveDockLumaTest {
         assertTrue(
             "Compact dock must prioritize bright pixels behind MiniPlayer text (${sample.effectiveBrightness})",
             sample.effectiveBrightness >= 0.55f,
+        )
+    }
+
+    @Test
+    fun `dock press and click glass lens activation state machine engages on down, pulses brief taps, and keeps rest at zero`() {
+        // Expanded dock engages refractive lens immediately on finger down; collapsed circles do not
+        assertTrue(
+            shouldEngageDockLensOnPointerDown(
+                startedMinimized = false,
+                startedSearchCollapsed = false,
+            ),
+        )
+        assertFalse(
+            shouldEngageDockLensOnPointerDown(
+                startedMinimized = true,
+                startedSearchCollapsed = false,
+            ),
+        )
+        assertFalse(
+            shouldEngageDockLensOnPointerDown(
+                startedMinimized = false,
+                startedSearchCollapsed = true,
+            ),
+        )
+
+        // Short clean taps on expanded dock pulse up to full crystal-glass engagement before release
+        assertTrue(
+            shouldPulseDockTapLens(
+                releasedCleanly = true,
+                hasDragged = false,
+                startedMinimized = false,
+                startedSearchCollapsed = false,
+                currentEngageProgress = 0.05f,
+            ),
+        )
+        assertTrue(
+            shouldPulseDockTapLens(
+                releasedCleanly = true,
+                hasDragged = false,
+                startedMinimized = false,
+                startedSearchCollapsed = false,
+                currentEngageProgress = 0.50f,
+            ),
+        )
+        assertTrue(
+            shouldPulseDockTapLens(
+                releasedCleanly = true,
+                hasDragged = false,
+                startedMinimized = false,
+                startedSearchCollapsed = false,
+                currentEngageProgress = Float.NaN,
+            ),
+        )
+
+        // Already-engaged long press, horizontal drag, cancelled gesture, or collapsed states skip pulse
+        assertFalse(
+            shouldPulseDockTapLens(
+                releasedCleanly = true,
+                hasDragged = false,
+                startedMinimized = false,
+                startedSearchCollapsed = false,
+                currentEngageProgress = DOCK_TAP_LENS_PULSE_THRESHOLD,
+            ),
+        )
+        assertFalse(
+            shouldPulseDockTapLens(
+                releasedCleanly = true,
+                hasDragged = true,
+                startedMinimized = false,
+                startedSearchCollapsed = false,
+                currentEngageProgress = 0.20f,
+            ),
+        )
+        assertFalse(
+            shouldPulseDockTapLens(
+                releasedCleanly = false,
+                hasDragged = false,
+                startedMinimized = false,
+                startedSearchCollapsed = false,
+                currentEngageProgress = 0.10f,
+            ),
+        )
+        assertFalse(
+            shouldPulseDockTapLens(
+                releasedCleanly = true,
+                hasDragged = false,
+                startedMinimized = true,
+                startedSearchCollapsed = false,
+                currentEngageProgress = 0f,
+            ),
+        )
+        assertFalse(
+            shouldPulseDockTapLens(
+                releasedCleanly = true,
+                hasDragged = false,
+                startedMinimized = false,
+                startedSearchCollapsed = true,
+                currentEngageProgress = 0f,
+            ),
+        )
+
+        // Short-tap peak intensity reaches full 1.0 active optical lens weight & backdrop alpha
+        val peakIntensity = computeDockLensOpticalIntensity(
+            pressProgress = DOCK_TAP_LENS_PULSE_PEAK,
+            velocityTabsPerSec = 0f,
+            distanceToTarget = 0f,
+            isPointerActive = false,
+        )
+        val peakWeight = computeSlidingLensActiveWeight(
+            liquidIntensity = peakIntensity,
+            gateRestingLens = true,
+        )
+        assertEquals(1f, peakWeight, 1e-5f)
+        assertEquals(1f, computeSlidingLensBackdropAlpha(peakWeight), 1e-5f)
+
+        // Slow-motion scaling for short-tap pulse duration stays bounded and monotonic
+        val normalMs = computeDockTapPulseDurationMs(slowMotionFactor = 1.0f)
+        val halfSpeedMs = computeDockTapPulseDurationMs(slowMotionFactor = 0.5f)
+        val quarterSpeedMs = computeDockTapPulseDurationMs(slowMotionFactor = 0.25f)
+        assertEquals(DOCK_TAP_LENS_PULSE_DURATION_MS, normalMs)
+        assertEquals(DOCK_TAP_LENS_PULSE_DURATION_MS * 2, halfSpeedMs)
+        assertEquals(DOCK_TAP_LENS_PULSE_DURATION_MS * 4, quarterSpeedMs)
+        assertEquals(DOCK_TAP_LENS_PULSE_DURATION_MS, computeDockTapPulseDurationMs(Float.NaN))
+        assertTrue(computeDockTapPulseDurationMs(0.01f) in 25..450)
+    }
+
+    @Test
+    fun `shouldDispatchPrimaryTabSelection always fires on expanded active taps and avoids double-firing on minimized expand`() {
+        // Expanded dock: ALWAYS fires onSelectTab for both switching and re-tapping active tab
+        assertTrue(
+            shouldDispatchPrimaryTabSelection(
+                targetTab = AmTabDestination.LISTEN_NOW,
+                selectedTab = AmTabDestination.LISTEN_NOW,
+                startedMinimized = false,
+                startedSearchCollapsed = false,
+                hasExpandFromMinimizedCallback = true,
+            ),
+        )
+        assertTrue(
+            shouldDispatchPrimaryTabSelection(
+                targetTab = AmTabDestination.LIBRARY,
+                selectedTab = AmTabDestination.LIBRARY,
+                startedMinimized = false,
+                startedSearchCollapsed = false,
+                hasExpandFromMinimizedCallback = true,
+            ),
+        )
+        assertTrue(
+            shouldDispatchPrimaryTabSelection(
+                targetTab = AmTabDestination.LIBRARY,
+                selectedTab = AmTabDestination.LISTEN_NOW,
+                startedMinimized = false,
+                startedSearchCollapsed = false,
+                hasExpandFromMinimizedCallback = true,
+            ),
+        )
+
+        // Minimized dock with expand callback: 1st tap / same-tab scrub release expands ONLY
+        assertFalse(
+            shouldDispatchPrimaryTabSelection(
+                targetTab = AmTabDestination.LISTEN_NOW,
+                selectedTab = AmTabDestination.LISTEN_NOW,
+                startedMinimized = true,
+                startedSearchCollapsed = false,
+                hasExpandFromMinimizedCallback = true,
+            ),
+        )
+        assertFalse(
+            shouldDispatchPrimaryTabSelection(
+                targetTab = AmTabDestination.LIBRARY,
+                selectedTab = AmTabDestination.LIBRARY,
+                startedMinimized = true,
+                startedSearchCollapsed = false,
+                hasExpandFromMinimizedCallback = true,
+            ),
+        )
+        // Minimized dock scrubbed to a different tab DOES dispatch onSelectTab
+        assertTrue(
+            shouldDispatchPrimaryTabSelection(
+                targetTab = AmTabDestination.LIBRARY,
+                selectedTab = AmTabDestination.LISTEN_NOW,
+                startedMinimized = true,
+                startedSearchCollapsed = false,
+                hasExpandFromMinimizedCallback = true,
+            ),
+        )
+        // Minimized dock without expand callback preserves fallback dispatch
+        assertTrue(
+            shouldDispatchPrimaryTabSelection(
+                targetTab = AmTabDestination.LISTEN_NOW,
+                selectedTab = AmTabDestination.LISTEN_NOW,
+                startedMinimized = true,
+                startedSearchCollapsed = false,
+                hasExpandFromMinimizedCallback = false,
+            ),
+        )
+
+        // Search-collapsed return circle always dispatches
+        assertTrue(
+            shouldDispatchPrimaryTabSelection(
+                targetTab = AmTabDestination.LISTEN_NOW,
+                selectedTab = AmTabDestination.SEARCH,
+                startedMinimized = false,
+                startedSearchCollapsed = true,
+                hasExpandFromMinimizedCallback = true,
+            ),
         )
     }
 

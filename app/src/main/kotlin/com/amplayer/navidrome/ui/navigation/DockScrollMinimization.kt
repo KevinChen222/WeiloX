@@ -1,6 +1,7 @@
 package com.amplayer.navidrome.ui.navigation
 
 import android.os.SystemClock
+import androidx.compose.foundation.MutatePriority
 import androidx.compose.foundation.lazy.LazyListItemInfo
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.grid.LazyGridItemInfo
@@ -11,9 +12,13 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import com.amplayer.navidrome.core.designsystem.components.LocalAmDockBackdropScrollSignal
+import kotlin.math.abs
+import kotlin.math.exp
+import kotlin.math.max
 
 /**
  * Tracks scroll direction, cumulative upward distance, upward swipe velocity, and top-of-list
@@ -348,8 +353,10 @@ fun BindDockScrollMinimization(
     listState: LazyListState,
     onScrollMinimizedChanged: (Boolean) -> Unit,
     allowUpwardExpand: Boolean = true,
+    suppressMinimizationProvider: () -> Boolean = { false },
 ) {
     val latestCallback by rememberUpdatedState(onScrollMinimizedChanged)
+    val latestSuppressMinimization by rememberUpdatedState(suppressMinimizationProvider)
     val scrollSignal = LocalAmDockBackdropScrollSignal.current
     val density = LocalDensity.current
     val minimizeDistancePx = with(density) { 32.dp.toPx() }
@@ -411,11 +418,14 @@ fun BindDockScrollMinimization(
                     firstScrollOffset = offset,
                     visibleItems = listState.layoutInfo.visibleItemsInfo,
                 )
-                tracker.onScrollPosition(
+                val decision = tracker.onScrollPosition(
                     index = index,
                     offset = offset,
                     scrollDeltaPx = exactDeltaPx,
-                )?.let(latestCallback)
+                )
+                if (decision != null && !(decision && latestSuppressMinimization())) {
+                    latestCallback(decision)
+                }
             }
     }
 }
@@ -428,8 +438,10 @@ fun BindDockScrollMinimization(
     gridState: LazyGridState,
     onScrollMinimizedChanged: (Boolean) -> Unit,
     allowUpwardExpand: Boolean = true,
+    suppressMinimizationProvider: () -> Boolean = { false },
 ) {
     val latestCallback by rememberUpdatedState(onScrollMinimizedChanged)
+    val latestSuppressMinimization by rememberUpdatedState(suppressMinimizationProvider)
     val scrollSignal = LocalAmDockBackdropScrollSignal.current
     val density = LocalDensity.current
     val minimizeDistancePx = with(density) { 32.dp.toPx() }
@@ -491,11 +503,14 @@ fun BindDockScrollMinimization(
                     firstScrollOffset = offset,
                     visibleItems = gridState.layoutInfo.visibleItemsInfo,
                 )
-                tracker.onScrollPosition(
+                val decision = tracker.onScrollPosition(
                     index = index,
                     offset = offset,
                     scrollDeltaPx = exactDeltaPx,
-                )?.let(latestCallback)
+                )
+                if (decision != null && !(decision && latestSuppressMinimization())) {
+                    latestCallback(decision)
+                }
             }
     }
 }
@@ -506,3 +521,185 @@ private fun packScrollPosition(index: Int, offset: Int): Long =
 private fun unpackScrollIndex(packed: Long): Int = (packed ushr 32).toInt()
 
 private fun unpackScrollOffset(packed: Long): Int = packed.toInt()
+
+/**
+ * Pure frame-rate-independent velocity-filtered math for smooth, zero-teleport, zero-flicker
+ * scroll-to-top animations across variable-height `LazyColumn` feeds.
+ */
+internal object SmoothScrollToTopMath {
+    private const val ACCEL_TAU_SEC: Float = 0.042f
+    private const val DECEL_TAU_SEC: Float = 0.095f
+    private const val LANDING_MAX_STEP_TAU_SEC: Float = 0.058f
+    private const val MIN_FINISH_SPEED_PX_PER_SEC: Float = 220f
+    private const val MIN_DT_SEC: Float = 1f / 240f
+    private const val MAX_DT_SEC: Float = 1f / 30f
+    private const val LANDING_SNAP_PX: Float = 1.5f
+    private const val LANDING_CAP_MIN_REMAINING_PX: Float = 12f
+
+    data class StepResult(
+        val nextVelocityPxPerSec: Float,
+        val stepPx: Float,
+        val reachedTop: Boolean,
+    )
+
+    fun estimateRemainingPx(
+        firstVisibleItemIndex: Int,
+        firstVisibleItemScrollOffset: Int,
+        averageItemStepPx: Float,
+    ): Float {
+        val safeOffset = firstVisibleItemScrollOffset.coerceAtLeast(0).toFloat()
+        if (firstVisibleItemIndex <= 0) return safeOffset
+        val safeAvgStep = if (averageItemStepPx.isFinite() && averageItemStepPx > 1f) {
+            averageItemStepPx
+        } else {
+            480f
+        }
+        return firstVisibleItemIndex * safeAvgStep + safeOffset
+    }
+
+    fun computeNextStep(
+        remainingPx: Float,
+        isFirstItemVisible: Boolean,
+        currentVelocityPxPerSec: Float,
+        dtSec: Float,
+        viewportHeightPx: Float,
+    ): StepResult {
+        if (!remainingPx.isFinite() || remainingPx <= 0f) {
+            return StepResult(0f, 0f, reachedTop = true)
+        }
+        if (isFirstItemVisible && remainingPx <= LANDING_SNAP_PX) {
+            return StepResult(0f, remainingPx, reachedTop = true)
+        }
+        val safeDt = if (dtSec.isFinite()) dtSec.coerceIn(MIN_DT_SEC, MAX_DT_SEC) else 1f / 60f
+        val safeViewport = if (viewportHeightPx.isFinite()) viewportHeightPx.coerceAtLeast(600f) else 2000f
+        val maxSpeed = max(safeViewport * 8.5f, remainingPx * 2.6f)
+            .coerceAtMost(safeViewport * 26f)
+        val targetSpeed = (remainingPx / DECEL_TAU_SEC)
+            .coerceIn(MIN_FINISH_SPEED_PX_PER_SEC, maxSpeed)
+        val currentVel = if (currentVelocityPxPerSec.isFinite()) {
+            currentVelocityPxPerSec.coerceAtLeast(0f)
+        } else {
+            0f
+        }
+        val accelBlend = 1f - exp((-safeDt / ACCEL_TAU_SEC).toDouble()).toFloat()
+        var nextVel = currentVel + (targetSpeed - currentVel) * accelBlend
+        var stepPx = nextVel * safeDt
+
+        if (isFirstItemVisible) {
+            // Cap per-frame fraction on item 0 so transitioning from a tall section (e.g. 370dp
+            // Hero card) into the compact 80dp Large Title header always eases in smoothly without
+            // an abrupt final-frame snap.
+            if (remainingPx > LANDING_CAP_MIN_REMAINING_PX) {
+                val maxLandingFraction = 1f - exp((-safeDt / LANDING_MAX_STEP_TAU_SEC).toDouble()).toFloat()
+                val maxLandingStep = (remainingPx * maxLandingFraction).coerceAtLeast(MIN_FINISH_SPEED_PX_PER_SEC * safeDt)
+                if (stepPx > maxLandingStep) {
+                    stepPx = maxLandingStep
+                    nextVel = stepPx / safeDt
+                }
+            }
+            if (stepPx >= remainingPx - LANDING_SNAP_PX) {
+                return StepResult(
+                    nextVelocityPxPerSec = 0f,
+                    stepPx = remainingPx,
+                    reachedTop = true,
+                )
+            }
+        }
+
+        stepPx = stepPx.coerceAtLeast(0.5f)
+        return StepResult(
+            nextVelocityPxPerSec = nextVel,
+            stepPx = stepPx,
+            reachedTop = false,
+        )
+    }
+}
+
+/**
+ * Smoothly glides this [LazyListState] back to item `0`, offset `0` with C1 ease-in and
+ * exponential deceleration tail, avoiding `animateScrollToItem`'s teleport snaps and mid-flight
+ * restart hitches on variable-height feeds. Yields immediately if the user touches the list.
+ */
+internal suspend fun LazyListState.smoothScrollToTop(
+    viewportHeightFallbackPx: Float = 2000f,
+) {
+    if (isScrollPositionAtTop(firstVisibleItemIndex, firstVisibleItemScrollOffset)) {
+        if (firstVisibleItemIndex == 0 && firstVisibleItemScrollOffset > 0) {
+            scroll(MutatePriority.Default) {
+                scrollBy(-firstVisibleItemScrollOffset.toFloat())
+            }
+        }
+        return
+    }
+    scroll(MutatePriority.Default) {
+        var velocityPxPerSec = 0f
+        var prevFrameNanos = 0L
+        var stalledFrames = 0
+        var smoothedAvgStepPx = 0f
+        while (true) {
+            val frameNanos = withFrameNanos { it }
+            val dtSec = if (prevFrameNanos == 0L) {
+                1f / 120f
+            } else {
+                (frameNanos - prevFrameNanos) / 1_000_000_000f
+            }
+            prevFrameNanos = frameNanos
+
+            val firstIndex = firstVisibleItemIndex
+            val firstOffset = firstVisibleItemScrollOffset
+            if (firstIndex == 0 && firstOffset <= 0) break
+
+            val layout = layoutInfo
+            val visibleItems = layout.visibleItemsInfo
+            val rawAvgStepPx = if (visibleItems.isNotEmpty()) {
+                var sum = 0
+                for (i in visibleItems.indices) {
+                    sum += visibleItems[i].size + layout.mainAxisItemSpacing
+                }
+                (sum.toFloat() / visibleItems.size.toFloat()).coerceAtLeast(48f)
+            } else {
+                480f
+            }
+            smoothedAvgStepPx = if (smoothedAvgStepPx <= 0f) {
+                rawAvgStepPx
+            } else {
+                smoothedAvgStepPx + (rawAvgStepPx - smoothedAvgStepPx) * 0.2f
+            }
+
+            val viewportHeight = (layout.viewportEndOffset - layout.viewportStartOffset)
+                .toFloat()
+                .takeIf { it > 100f } ?: viewportHeightFallbackPx
+
+            val remainingPx = SmoothScrollToTopMath.estimateRemainingPx(
+                firstVisibleItemIndex = firstIndex,
+                firstVisibleItemScrollOffset = firstOffset,
+                averageItemStepPx = smoothedAvgStepPx,
+            )
+            val step = SmoothScrollToTopMath.computeNextStep(
+                remainingPx = remainingPx,
+                isFirstItemVisible = firstIndex == 0,
+                currentVelocityPxPerSec = velocityPxPerSec,
+                dtSec = dtSec,
+                viewportHeightPx = viewportHeight,
+            )
+            if (step.stepPx <= 0f) break
+
+            val scrollDelta = if (step.reachedTop && firstIndex == 0) {
+                -(step.stepPx + 1f)
+            } else {
+                -step.stepPx
+            }
+            val consumed = scrollBy(scrollDelta)
+            velocityPxPerSec = step.nextVelocityPxPerSec
+            if (step.reachedTop && firstVisibleItemIndex == 0 && firstVisibleItemScrollOffset == 0) {
+                break
+            }
+            if (abs(consumed) < 0.05f) {
+                stalledFrames += 1
+                if (stalledFrames >= 2) break
+            } else {
+                stalledFrames = 0
+            }
+        }
+    }
+}

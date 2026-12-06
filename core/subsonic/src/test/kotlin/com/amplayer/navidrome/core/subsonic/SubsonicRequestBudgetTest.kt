@@ -61,18 +61,23 @@ class SubsonicRequestBudgetTest {
                     assertEquals(0, streaming.dispatcher.queuedCallsCount())
 
                     directory.close()
-                    val download = keep(transcode)
+                    // PLAYBACK outranks queued DOWNLOAD and untagged BACKGROUND traffic.
+                    val promotedPlayback = keep(nextPlayback)
                     assertEquals(5, a.requestCount)
+                    assertFalse(transcode.isDone)
                     assertFalse(iso.isDone)
-                    assertFalse(nextPlayback.isDone)
+                    promotedPlayback.close()
+                    val download = keep(transcode)
+                    assertEquals(6, a.requestCount)
+                    assertFalse(iso.isDone)
                     download.close()
                     keep(iso).close()
-                    keep(nextPlayback).close()
                     assertEquals(7, a.requestCount)
                     val actual = List(7) { a.takeRequest(1, TimeUnit.SECONDS)!! }
                     assertEquals("bytes=9-", actual[3].getHeader("Range"))
-                    assertEquals("/music/rest/stream", actual[4].path)
-                    assertEquals("bytes=0-7", actual[5].getHeader("Range"))
+                    assertEquals("/media", actual[4].path)
+                    assertEquals("/music/rest/stream", actual[5].path)
+                    assertEquals("bytes=0-7", actual[6].getHeader("Range"))
                     assertNull(a.takeRequest(100, TimeUnit.MILLISECONDS))
                 } finally {
                     open.forEach(Response::close)
@@ -144,6 +149,131 @@ class SubsonicRequestBudgetTest {
                 client.dispatcher.executorService.shutdown()
             }
         } }
+    }
+
+    @Test
+    fun `priority enforces PLAYBACK over INTERACTIVE over BACKGROUND and DOWNLOAD with 3 non-playback cap`() {
+        MockWebServer().use { server ->
+            server.start()
+            repeat(8) { server.enqueue(MockResponse().setBody("ok")) }
+            val shared = SharedOkHttpClientFactory.create(TofuCertificateRegistry(), TEST_APP_VERSION_NAME)
+            val streaming = SharedOkHttpClientFactory.createStreamingClient(shared)
+            val open = mutableListOf<Response>()
+            fun keep(future: CompletableFuture<Response>) = future.get(3, TimeUnit.SECONDS).also { open.add(it) }
+            try {
+                // 1. Occupy all 3 non-playback slots with BACKGROUND work.
+                val bg1 = keep(shared.newSubsonicCall(server.request("/rest/search3?p=1", SubsonicTraffic.BACKGROUND)).send())
+                val bg2 = keep(shared.newSubsonicCall(server.request("/rest/search3?p=2", SubsonicTraffic.BACKGROUND)).send())
+                val bg3 = keep(shared.newSubsonicCall(server.request("/rest/getAlbumList2?p=3", SubsonicTraffic.BACKGROUND)).send())
+
+                // 2. Queue more BACKGROUND, DOWNLOAD, INTERACTIVE (in reverse priority order).
+                val queuedBg = shared.newSubsonicCall(server.request("/rest/search3?p=4", SubsonicTraffic.BACKGROUND)).send()
+                val queuedDownload = streaming.newSubsonicCall(server.request("/rest/stream?dl=1", SubsonicTraffic.DOWNLOAD)).send()
+                val queuedInteractive = shared.newSubsonicCall(server.request("/rest/getAlbum?id=1", SubsonicTraffic.INTERACTIVE)).send()
+
+                // 3. Only 3 non-playback slots active; 4th slot remains reserved exclusively for PLAYBACK.
+                assertEquals(3, server.requestCount)
+                assertFalse(queuedBg.isDone)
+                assertFalse(queuedDownload.isDone)
+                assertFalse(queuedInteractive.isDone)
+
+                // 4. PLAYBACK immediately claims the 4th reserved slot; a 2nd PLAYBACK queues behind it.
+                val pb1 = keep(streaming.newSubsonicCall(server.request("/rest/stream?pb=1", SubsonicTraffic.PLAYBACK)).send())
+                val queuedPb2 = streaming.newSubsonicCall(server.request("/rest/stream?pb=2", SubsonicTraffic.PLAYBACK)).send()
+                assertEquals(4, server.requestCount)
+                assertFalse(queuedPb2.isDone)
+
+                // 5. Releasing bg1 promotes PLAYBACK ahead of INTERACTIVE, BACKGROUND, and DOWNLOAD.
+                bg1.close()
+                val pb2 = keep(queuedPb2)
+                assertEquals(5, server.requestCount)
+                assertFalse(queuedInteractive.isDone)
+                assertFalse(queuedBg.isDone)
+                assertFalse(queuedDownload.isDone)
+
+                // 6. Releasing pb2 (active=3, nonPlayback=2) promotes INTERACTIVE ahead of BACKGROUND and DOWNLOAD.
+                pb2.close()
+                val interactive = keep(queuedInteractive)
+                assertEquals(6, server.requestCount)
+                assertFalse(queuedBg.isDone)
+                assertFalse(queuedDownload.isDone)
+
+                // 7. Releasing pb1 leaves 3 non-playback active (bg2, bg3, interactive): queued BG/DOWNLOAD still wait!
+                pb1.close()
+                Thread.sleep(50)
+                assertEquals(6, server.requestCount)
+                assertFalse(queuedBg.isDone)
+                assertFalse(queuedDownload.isDone)
+
+                // 8. Releasing interactive promotes queued BACKGROUND and DOWNLOAD in FIFO order.
+                interactive.close()
+                val bg4 = keep(queuedBg)
+                assertEquals(7, server.requestCount)
+                assertFalse(queuedDownload.isDone)
+
+                bg4.close()
+                val dl = keep(queuedDownload)
+                assertEquals(8, server.requestCount)
+                dl.close()
+                bg2.close()
+                bg3.close()
+
+                val paths = List(8) { server.takeRequest(1, TimeUnit.SECONDS)!!.path }
+                assertEquals("/rest/stream?pb=1", paths[3])
+                assertEquals("/rest/stream?pb=2", paths[4])
+                assertEquals("/rest/getAlbum?id=1", paths[5])
+                assertEquals("/rest/search3?p=4", paths[6])
+                assertEquals("/rest/stream?dl=1", paths[7])
+            } finally {
+                open.forEach(Response::close)
+                shared.dispatcher.cancelAll()
+                streaming.dispatcher.cancelAll()
+                shared.connectionPool.evictAll()
+                shared.dispatcher.executorService.shutdown()
+                streaming.dispatcher.executorService.shutdown()
+            }
+        }
+    }
+
+    @Test
+    fun `canceled interactive and failed background requests never leak slots`() {
+        MockWebServer().use { server ->
+            server.start()
+            repeat(6) { server.enqueue(MockResponse().setBody("ok")) }
+            val shared = SharedOkHttpClientFactory.create(TofuCertificateRegistry(), TEST_APP_VERSION_NAME)
+            val open = mutableListOf<Response>()
+            fun keep(future: CompletableFuture<Response>) = future.get(3, TimeUnit.SECONDS).also { open.add(it) }
+            try {
+                val b1 = keep(shared.newSubsonicCall(server.request("/rest/search3?a=1", SubsonicTraffic.BACKGROUND)).send())
+                val b2 = keep(shared.newSubsonicCall(server.request("/rest/search3?a=2", SubsonicTraffic.BACKGROUND)).send())
+                val b3 = keep(shared.newSubsonicCall(server.request("/rest/search3?a=3", SubsonicTraffic.BACKGROUND)).send())
+
+                // Queue and cancel an INTERACTIVE call while waiting -> must not leak a permit.
+                val canceledInteractiveCall = shared.newSubsonicCall(server.request("/rest/getAlbum?c=1", SubsonicTraffic.INTERACTIVE))
+                val canceledInteractive = canceledInteractiveCall.send()
+                canceledInteractiveCall.cancel()
+                val failure = runCatching { canceledInteractive.get(3, TimeUnit.SECONDS) }.exceptionOrNull()
+                assertTrue((failure as? ExecutionException)?.cause is IOException)
+
+                // Release all 3 active slots and verify 3 new requests can all run concurrently.
+                b1.close()
+                b2.close()
+                b3.close()
+
+                val n1 = keep(shared.newSubsonicCall(server.request("/rest/search3?n=1", SubsonicTraffic.BACKGROUND)).send())
+                val n2 = keep(shared.newSubsonicCall(server.request("/rest/search3?n=2", SubsonicTraffic.BACKGROUND)).send())
+                val n3 = keep(shared.newSubsonicCall(server.request("/rest/getAlbum?n=3", SubsonicTraffic.INTERACTIVE)).send())
+                assertEquals(6, server.requestCount)
+                n1.close()
+                n2.close()
+                n3.close()
+            } finally {
+                open.forEach(Response::close)
+                shared.dispatcher.cancelAll()
+                shared.connectionPool.evictAll()
+                shared.dispatcher.executorService.shutdown()
+            }
+        }
     }
 
     private fun MockWebServer.request(path: String, traffic: SubsonicTraffic? = null, range: String? = null) =

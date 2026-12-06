@@ -21,6 +21,10 @@ import java.util.concurrent.atomic.AtomicReference
 enum class SubsonicTraffic {
     PLAYBACK,
     DOWNLOAD,
+    /** A resumable catalog request that yields to user-visible work. */
+    BACKGROUND,
+    /** User-visible metadata or search work. */
+    INTERACTIVE,
 }
 
 /** Asynchronous calls enqueue with the shared budget before entering the OkHttp dispatcher. */
@@ -52,14 +56,18 @@ internal class SubsonicRequestBudget : Interceptor {
 
     private class Slot(request: Request) {
         var authority = Authority(request.url.host, request.url.port)
-        val playback = when (request.tag(SubsonicTraffic::class.java)) {
-            SubsonicTraffic.PLAYBACK -> true
-            SubsonicTraffic.DOWNLOAD -> false
-            null -> request.url.pathSegments.let { segments ->
-                segments.getOrNull(segments.lastIndex - 1) == "rest" &&
-                    segments.last().removeSuffix(".view") == "stream"
+        private val traffic = request.tag(SubsonicTraffic::class.java) ?: request.url.pathSegments.let { segments ->
+            if (segments.getOrNull(segments.lastIndex - 1) == "rest" &&
+                segments.last().removeSuffix(".view") == "stream"
+            ) {
+                SubsonicTraffic.PLAYBACK
+            } else {
+                SubsonicTraffic.BACKGROUND
             }
         }
+        val playback = traffic == SubsonicTraffic.PLAYBACK
+        val interactive = traffic == SubsonicTraffic.INTERACTIVE
+        val background = traffic == SubsonicTraffic.BACKGROUND || traffic == SubsonicTraffic.DOWNLOAD
         var state = State.NEW
         var cancelQueued: (() -> Unit)? = null
     }
@@ -279,17 +287,25 @@ internal class SubsonicRequestBudget : Interceptor {
     }
 
     private fun promote(server: ServerBudget): List<() -> Unit> = buildList {
-        val iterator = server.waiting.iterator()
-        // Preserve arrival order among eligible calls. Playback may use the reserved slot.
-        while (server.active < MAX_REQUESTS && iterator.hasNext()) {
-            val (slot, start) = iterator.next()
-            if (!slot.playback && server.background >= MAX_BACKGROUND_REQUESTS) continue
-            iterator.remove()
+        // Priority order: PLAYBACK > INTERACTIVE > BACKGROUND/DOWNLOAD (FIFO within each tier).
+        // Non-playback work is capped at three active requests so one slot always remains
+        // reserved for audio streaming playback.
+        while (server.active < MAX_REQUESTS) {
+            val candidate = server.waiting.entries.firstOrNull { it.key.playback }
+                ?: if (server.background < MAX_BACKGROUND_REQUESTS) {
+                    server.waiting.entries.firstOrNull { it.key.interactive }
+                        ?: server.waiting.entries.firstOrNull { !it.key.playback }
+                } else {
+                    null
+                }
+                ?: break
+            server.waiting.remove(candidate.key)
+            val slot = candidate.key
             slot.state = State.ACTIVE
             slot.cancelQueued = null
             server.active++
             if (!slot.playback) server.background++
-            add(start)
+            add(candidate.value)
         }
     }
 

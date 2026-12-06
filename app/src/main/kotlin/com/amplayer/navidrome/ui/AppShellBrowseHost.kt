@@ -593,6 +593,7 @@ private fun ListenNowTabHost(
         onSelectServer = serverSessionViewModel::selectServer,
         onAddLocalFolder = { folderUri -> serverSessionViewModel.addOrUpdateLocalFolder(folderUri = folderUri) },
         onOpenServerManager = { navState.openServersFrom(AppShellModalOverlay.NONE) },
+        reselectEvents = navState.tabReselectEvents,
     )
 }
 
@@ -611,6 +612,7 @@ private fun LibraryTabHost(
     onGoToArtists: (ServerId, ImmutableList<ArtistRef>) -> Unit,
 ) {
     val libraryOverview by libraryBrowseViewModel.libraryOverview.collectAsStateWithLifecycle()
+    val realAlbumCount by libraryBrowseViewModel.realAlbumCount.collectAsStateWithLifecycle()
     val hiddenCategories by uiSettingsViewModel.hiddenLibraryCategories.collectAsStateWithLifecycle()
     val categoryOrder by uiSettingsViewModel.libraryCategoryOrder.collectAsStateWithLifecycle()
     val offlineMode by uiSettingsViewModel.offlineMode.collectAsStateWithLifecycle()
@@ -622,6 +624,7 @@ private fun LibraryTabHost(
         activeServer = activeServer,
         overview = libraryOverview,
         pagedAlbums = pagedAlbums,
+        realAlbumCount = realAlbumCount,
         hiddenCategories = hiddenCategories,
         categoryOrder = categoryOrder,
         onReorderCategories = uiSettingsViewModel::setLibraryCategoryOrder,
@@ -670,6 +673,7 @@ private fun LibraryTabHost(
         routeRuntimeStates = routeRuntimeStates,
         onSelectServer = serverSessionViewModel::selectServer,
         onAddLocalFolder = { folderUri -> serverSessionViewModel.addOrUpdateLocalFolder(folderUri = folderUri) },
+        reselectEvents = navState.tabReselectEvents,
     )
 }
 

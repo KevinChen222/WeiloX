@@ -78,6 +78,49 @@ internal class DefaultSubsonicApiClient(
         musicFolderId: String?,
         fromYear: Int?,
         toYear: Int?,
+    ): ImmutableList<Album> = getAlbumList2Internal(
+        serverId = serverId,
+        type = type,
+        size = size,
+        offset = offset,
+        genre = genre,
+        musicFolderId = musicFolderId,
+        fromYear = fromYear,
+        toYear = toYear,
+        traffic = SubsonicTraffic.INTERACTIVE,
+    )
+
+    override suspend fun getAlbumList2Background(
+        serverId: ServerId,
+        type: AlbumListType,
+        size: Int,
+        offset: Int,
+        genre: String?,
+        musicFolderId: String?,
+        fromYear: Int?,
+        toYear: Int?,
+    ): ImmutableList<Album> = getAlbumList2Internal(
+        serverId = serverId,
+        type = type,
+        size = size,
+        offset = offset,
+        genre = genre,
+        musicFolderId = musicFolderId,
+        fromYear = fromYear,
+        toYear = toYear,
+        traffic = SubsonicTraffic.BACKGROUND,
+    )
+
+    private suspend fun getAlbumList2Internal(
+        serverId: ServerId,
+        type: AlbumListType,
+        size: Int,
+        offset: Int,
+        genre: String?,
+        musicFolderId: String?,
+        fromYear: Int?,
+        toYear: Int?,
+        traffic: SubsonicTraffic,
     ): ImmutableList<Album> {
         val (server, secret) = requireServerAndSecret(serverId)
         val params = buildList {
@@ -95,6 +138,7 @@ internal class DefaultSubsonicApiClient(
             secret = secret,
             endpoint = "getAlbumList2",
             endpointParams = params,
+            traffic = traffic,
         )
         return response.albumList2?.album.orEmpty()
             .mapNotNull { SubsonicMappers.toAlbum(it, serverId) }
@@ -406,6 +450,53 @@ internal class DefaultSubsonicApiClient(
         songCount: Int,
         songOffset: Int,
         musicFolderId: String?,
+    ): SearchResults = search3Internal(
+        serverId = serverId,
+        query = query,
+        artistCount = artistCount,
+        artistOffset = artistOffset,
+        albumCount = albumCount,
+        albumOffset = albumOffset,
+        songCount = songCount,
+        songOffset = songOffset,
+        musicFolderId = musicFolderId,
+        traffic = SubsonicTraffic.INTERACTIVE,
+    )
+
+    override suspend fun search3Background(
+        serverId: ServerId,
+        query: String,
+        artistCount: Int,
+        artistOffset: Int,
+        albumCount: Int,
+        albumOffset: Int,
+        songCount: Int,
+        songOffset: Int,
+        musicFolderId: String?,
+    ): SearchResults = search3Internal(
+        serverId = serverId,
+        query = query,
+        artistCount = artistCount,
+        artistOffset = artistOffset,
+        albumCount = albumCount,
+        albumOffset = albumOffset,
+        songCount = songCount,
+        songOffset = songOffset,
+        musicFolderId = musicFolderId,
+        traffic = SubsonicTraffic.BACKGROUND,
+    )
+
+    private suspend fun search3Internal(
+        serverId: ServerId,
+        query: String,
+        artistCount: Int,
+        artistOffset: Int,
+        albumCount: Int,
+        albumOffset: Int,
+        songCount: Int,
+        songOffset: Int,
+        musicFolderId: String?,
+        traffic: SubsonicTraffic,
     ): SearchResults {
         val (server, secret) = requireServerAndSecret(serverId)
         val params = buildList {
@@ -424,6 +515,7 @@ internal class DefaultSubsonicApiClient(
             secret = secret,
             endpoint = "search3",
             endpointParams = params,
+            traffic = traffic,
         )
         return SubsonicMappers.toSearchResults(response.searchResult3, serverId)
     }

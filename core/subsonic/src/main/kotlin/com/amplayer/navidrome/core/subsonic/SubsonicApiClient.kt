@@ -52,11 +52,30 @@ interface SubsonicApiClient {
         toYear: Int? = null,
     ): ImmutableList<Album>
 
+    suspend fun getAlbumList2Background(
+        serverId: ServerId,
+        type: AlbumListType,
+        size: Int = 50,
+        offset: Int = 0,
+        genre: String? = null,
+        musicFolderId: String? = null,
+        fromYear: Int? = null,
+        toYear: Int? = null,
+    ): ImmutableList<Album> = getAlbumList2(
+        serverId = serverId,
+        type = type,
+        size = size,
+        offset = offset,
+        genre = genre,
+        musicFolderId = musicFolderId,
+        fromYear = fromYear,
+        toYear = toYear,
+    )
+
     suspend fun getAlbum(
         serverId: ServerId,
         albumId: String,
     ): AlbumWithSongs
-
     suspend fun getArtists(
         serverId: ServerId,
         musicFolderId: String? = null,
@@ -144,12 +163,33 @@ interface SubsonicApiClient {
         musicFolderId: String? = null,
     ): SearchResults
 
+    /** Same endpoint as [search3], explicitly classified as resumable background work. */
+    suspend fun search3Background(
+        serverId: ServerId,
+        query: String = "",
+        artistCount: Int = 0,
+        artistOffset: Int = 0,
+        albumCount: Int = 0,
+        albumOffset: Int = 0,
+        songCount: Int = 500,
+        songOffset: Int = 0,
+        musicFolderId: String? = null,
+    ): SearchResults = search3(
+        serverId = serverId,
+        query = query,
+        artistCount = artistCount,
+        artistOffset = artistOffset,
+        albumCount = albumCount,
+        albumOffset = albumOffset,
+        songCount = songCount,
+        songOffset = songOffset,
+        musicFolderId = musicFolderId,
+    )
     suspend fun getSimilarSongs2(
         serverId: ServerId,
         songId: String,
         count: Int = 20,
     ): ImmutableList<Song>
-
     suspend fun getRandomSongs(
         serverId: ServerId,
         size: Int = 20,

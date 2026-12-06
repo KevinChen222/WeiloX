@@ -509,6 +509,13 @@ class RoomOfflineDownloadAndSyncRepositoryTest {
             albums.values.filter { it.serverId == serverId }
         override fun observeStarredAlbums(serverId: String): Flow<List<AlbumWithRelations>> = error("Not used")
         override suspend fun clearStarredFlags(serverId: String) = Unit
+        override fun observeCountByServer(serverId: String, musicFolderId: String?): Flow<Int> =
+            kotlinx.coroutines.flow.flowOf(
+                albums.values.count {
+                    it.serverId == serverId && (musicFolderId == null || it.musicFolderId == musicFolderId)
+                },
+            )
+
         override suspend fun countByServer(serverId: String): Int = 0
         override suspend fun deleteByServer(serverId: String) = Unit
     }
