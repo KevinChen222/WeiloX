@@ -64,6 +64,9 @@ interface PlaylistDao {
     @Query("DELETE FROM playlists WHERE serverId = :serverId AND id GLOB '$SCANNED_PLAYLIST_PREFIX*'")
     suspend fun deleteScannedPlaylists(serverId: String)
 
+    @Query("SELECT COUNT(*) FROM playlists WHERE serverId = :serverId")
+    fun observeCountByServer(serverId: String): Flow<Int>
+
     @Query("DELETE FROM playlists WHERE serverId = :serverId")
     suspend fun deleteByServer(serverId: String)
 }

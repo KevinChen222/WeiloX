@@ -488,6 +488,14 @@ class RoomOfflineDownloadAndSyncRepositoryTest {
                     com.amplayer.navidrome.core.database.dao.AlbumCopyrightRow(id, it)
                 }
             }
+        override suspend fun getAlbumEntitiesByIds(serverId: String, albumIds: List<String>): List<AlbumEntity> =
+            albumIds.mapNotNull { id -> albums[serverId to id] }
+        override suspend fun getExistingListEntryAlbumIds(
+            serverId: String,
+            listType: String,
+            filterKey: String,
+            albumIds: List<String>,
+        ): List<String> = emptyList()
         override suspend fun deleteArtistCrossRefsForAlbums(serverId: String, albumIds: List<String>) = Unit
         override suspend fun upsertArtistCrossRefs(refs: List<AlbumArtistCrossRef>) = Unit
         override suspend fun upsertListEntries(entries: List<AlbumListEntryEntity>) = Unit
@@ -509,6 +517,9 @@ class RoomOfflineDownloadAndSyncRepositoryTest {
             albums.values.filter { it.serverId == serverId }
         override fun observeStarredAlbums(serverId: String): Flow<List<AlbumWithRelations>> = error("Not used")
         override suspend fun clearStarredFlags(serverId: String) = Unit
+        override suspend fun clearStarredFlagsForFolder(serverId: String, musicFolderId: String) = Unit
+        override fun observeStarredCountByServer(serverId: String): Flow<Int> =
+            kotlinx.coroutines.flow.flowOf(albums.values.count { it.serverId == serverId && it.isStarred })
         override fun observeCountByServer(serverId: String, musicFolderId: String?): Flow<Int> =
             kotlinx.coroutines.flow.flowOf(
                 albums.values.count {
@@ -547,6 +558,17 @@ class RoomOfflineDownloadAndSyncRepositoryTest {
         override suspend fun getArtist(serverId: String, artistId: String): ArtistEntity? = artists[serverId to artistId]
         override suspend fun getAllByServer(serverId: String): List<ArtistEntity> =
             artists.values.filter { it.serverId == serverId }
+        override suspend fun getArtistsByIds(serverId: String, artistIds: List<String>): List<ArtistEntity> =
+            artistIds.mapNotNull { artists[serverId to it] }
+        override suspend fun getAllIdsByServer(serverId: String): List<String> =
+            artists.values.filter { it.serverId == serverId }.map { it.id }
+        override suspend fun deleteByIds(serverId: String, artistIds: List<String>) {
+            artistIds.forEach { artists.remove(serverId to it) }
+        }
+        override fun observeCountByServer(serverId: String): Flow<Int> =
+            kotlinx.coroutines.flow.flowOf(artists.values.count { it.serverId == serverId })
+        override fun observeStarredCountByServer(serverId: String): Flow<Int> =
+            kotlinx.coroutines.flow.flowOf(artists.values.count { it.serverId == serverId && it.isStarred })
         override fun observeArtists(serverId: String): Flow<List<ArtistEntity>> = error("Not used")
         override fun observeArtist(serverId: String, artistId: String): Flow<ArtistEntity?> = error("Not used")
         override fun observeStarredArtists(serverId: String): Flow<List<ArtistEntity>> = error("Not used")

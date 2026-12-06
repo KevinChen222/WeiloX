@@ -113,8 +113,10 @@ class AlbumReleaseYearSortSqlTest {
             val actualIds = buildList {
                 connection.prepareStatement(sql).use { stmt ->
                     stmt.setString(1, serverA.value)
-                    stmt.setString(2, artistId)
+                    stmt.setString(2, serverA.value)
                     stmt.setString(3, artistId)
+                    stmt.setString(4, serverA.value)
+                    stmt.setString(5, artistId)
                     stmt.executeQuery().use { rs ->
                         while (rs.next()) {
                             add(rs.getString("id"))

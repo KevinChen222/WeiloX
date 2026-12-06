@@ -21,7 +21,10 @@ import com.amplayer.navidrome.core.subsonic.model.StarredItems
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 
 /**
  * Offline-first SSOT repository coordinating Room storage, Paging 3 incremental sync,
@@ -70,6 +73,12 @@ interface LibraryRepository {
         albumId: String,
     ): Flow<AlbumWithSongs?>
 
+    /** One-shot Room read of cached album detail without registering an InvalidationTracker observer. */
+    suspend fun getAlbumDetail(
+        serverId: ServerId,
+        albumId: String,
+    ): AlbumWithSongs? = observeAlbumDetail(serverId, albumId).firstOrNull()
+
     suspend fun refreshAlbumDetail(
         serverId: ServerId,
         albumId: String,
@@ -92,6 +101,12 @@ interface LibraryRepository {
         artistId: String,
     ): Flow<ArtistWithAlbums?>
 
+    /** One-shot Room read of cached artist detail without registering an InvalidationTracker observer. */
+    suspend fun getArtistDetail(
+        serverId: ServerId,
+        artistId: String,
+    ): ArtistWithAlbums? = observeArtistDetail(serverId, artistId).firstOrNull()
+
     suspend fun refreshArtistDetail(
         serverId: ServerId,
         artistId: String,
@@ -110,6 +125,12 @@ interface LibraryRepository {
         serverId: ServerId,
         playlistId: String,
     ): Flow<PlaylistWithSongs?>
+
+    /** One-shot Room read of cached playlist detail without registering an InvalidationTracker observer. */
+    suspend fun getPlaylistDetail(
+        serverId: ServerId,
+        playlistId: String,
+    ): PlaylistWithSongs? = observePlaylistDetail(serverId, playlistId).firstOrNull()
 
     suspend fun refreshPlaylistDetail(
         serverId: ServerId,
@@ -361,6 +382,26 @@ interface LibraryRepository {
         serverId: ServerId,
         musicFolderId: String? = null,
     ): Flow<Int> = flowOf(0)
+
+    /** Lightweight SQLite COUNT(*) observer for indexed artists. */
+    fun observeArtistCount(serverId: ServerId): Flow<Int> =
+        observeArtists(serverId).map { it.size }.distinctUntilChanged()
+
+    /** Lightweight SQLite COUNT(*) observer for playlists. */
+    fun observePlaylistCount(serverId: ServerId): Flow<Int> =
+        observePlaylists(serverId).map { it.size }.distinctUntilChanged()
+
+    /** Lightweight SQLite COUNT(*) observer for genres. */
+    fun observeGenreCount(serverId: ServerId): Flow<Int> =
+        observeGenres(serverId).map { it.size }.distinctUntilChanged()
+
+    /** Lightweight SQLite COUNT(*) observer for total starred artists + albums + songs. */
+    fun observeStarredCount(serverId: ServerId): Flow<Int> =
+        observeStarred(serverId).map { it.artists.size + it.albums.size + it.songs.size }.distinctUntilChanged()
+
+    /** Lightweight SQLite COUNT(*) observer for music folders. */
+    fun observeMusicFolderCount(serverId: ServerId): Flow<Int> =
+        observeMusicFolders(serverId).map { it.size }.distinctUntilChanged()
 
 
     /**

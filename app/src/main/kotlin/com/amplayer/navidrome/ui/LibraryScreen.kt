@@ -235,9 +235,10 @@ private val AzLetters: List<Char> = ('A'..'Z').toList() + '#'
 @Composable
 fun LibraryRootScreen(
     activeServer: ServerConfig?,
-    overview: LibraryOverviewState,
+    overview: LibraryOverviewState = LibraryOverviewState(),
     pagedAlbums: LazyPagingItems<Album>,
     hiddenCategories: ImmutableSet<LibraryCategoryKey>,
+    counts: LibraryCountsState? = null,
     realAlbumCount: Int = 0,
     categoryOrder: ImmutableList<LibraryCategoryKey> = LibraryCategoryKey.DefaultOrder,
     onReorderCategories: (List<LibraryCategoryKey>) -> Unit = {},
@@ -476,24 +477,14 @@ fun LibraryRootScreen(
                     } else {
                         category.label
                     }
-                    val countLabel = when (category) {
-                        LibraryCategoryKey.DOWNLOADS -> downloadedCount.takeIf { it > 0 }?.toString().orEmpty()
-                        LibraryCategoryKey.PLAYLISTS -> overview.playlists.size.toString()
-                        LibraryCategoryKey.ARTISTS -> overview.artists.size.toString()
-                        LibraryCategoryKey.ALBUMS -> realAlbumCount.takeIf { it > 0 }?.toString() ?: ""
-                        LibraryCategoryKey.SONGS -> overview.songCount.takeIf { it > 0 }?.toString() ?: ""
-                        LibraryCategoryKey.GENRES -> overview.genres.size.toString()
-                        LibraryCategoryKey.STARRED -> (
-                            overview.starred.albums.size +
-                                overview.starred.artists.size +
-                                overview.starred.songs.size
-                            ).toString()
-                        LibraryCategoryKey.MUSIC_FOLDERS -> if (activeServer.isLocalFolder) {
-                            LocalFolderManifestCodec.decode(activeServer.primaryUrl).size.toString()
-                        } else {
-                            overview.musicFolders.size.toString()
-                        }
-                    }
+                    val countLabel = resolveLibraryCategoryCountLabel(
+                        category = category,
+                        counts = counts,
+                        overview = overview,
+                        realAlbumCount = realAlbumCount,
+                        downloadedCount = downloadedCount,
+                        activeServer = activeServer,
+                    )
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1795,6 +1786,53 @@ private fun resolveClosestIndex(map: Map<Char, Int>, letter: Char): Int? {
         map[AzLetters[i]]?.let { return it }
     }
     return null
+}
+
+internal fun resolveLibraryCategoryCountLabel(
+    category: LibraryCategoryKey,
+    counts: LibraryCountsState?,
+    overview: LibraryOverviewState,
+    realAlbumCount: Int,
+    downloadedCount: Int,
+    activeServer: ServerConfig,
+): String {
+    val effectiveAlbumCount = if (realAlbumCount > 0) realAlbumCount else (counts?.albumCount ?: 0)
+    return when (category) {
+        LibraryCategoryKey.DOWNLOADS -> downloadedCount.takeIf { it > 0 }?.toString().orEmpty()
+        LibraryCategoryKey.PLAYLISTS -> (counts?.playlistCount ?: overview.playlists.size).toString()
+        LibraryCategoryKey.ARTISTS -> (counts?.artistCount ?: overview.artists.size).toString()
+        LibraryCategoryKey.ALBUMS -> effectiveAlbumCount.takeIf { it > 0 }?.toString().orEmpty()
+        LibraryCategoryKey.SONGS -> (counts?.songCount ?: overview.songCount).takeIf { it > 0 }?.toString().orEmpty()
+        LibraryCategoryKey.GENRES -> (counts?.genreCount ?: overview.genres.size).toString()
+        LibraryCategoryKey.STARRED -> (
+            counts?.starredCount ?: (
+                overview.starred.albums.size +
+                    overview.starred.artists.size +
+                    overview.starred.songs.size
+                )
+            ).toString()
+        LibraryCategoryKey.MUSIC_FOLDERS -> if (activeServer.isLocalFolder) {
+            LocalFolderManifestCodec.decode(activeServer.primaryUrl).size.toString()
+        } else {
+            (counts?.musicFolderCount ?: overview.musicFolders.size).toString()
+        }
+    }
+}
+
+internal fun shouldCollectFullLibraryOverview(
+    subPage: LibrarySubPage,
+    isLocalFolder: Boolean,
+): Boolean = when (subPage) {
+    LibrarySubPage.ALL_ARTISTS,
+    LibrarySubPage.ALL_PLAYLISTS,
+    LibrarySubPage.STARRED,
+    -> true
+    LibrarySubPage.MUSIC_FOLDERS -> !isLocalFolder
+    LibrarySubPage.ALL_ALBUMS,
+    LibrarySubPage.ALL_SONGS,
+    LibrarySubPage.ALL_GENRES,
+    LibrarySubPage.GENRE_ALBUMS,
+    -> false
 }
 
 internal fun <T : Any> LazyPagingItems<T>.safeGet(index: Int): T? =

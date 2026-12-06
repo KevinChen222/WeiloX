@@ -111,6 +111,7 @@ internal class JdbcDevicePlaylistDao(private val connection: Connection) : Playl
     override suspend fun getRemoteIds(serverId: String) = error("Unused")
     override suspend fun deleteRemoteByIds(serverId: String, ids: List<String>) = error("Unused")
     override suspend fun deleteScannedPlaylists(serverId: String) = error("Unused")
+    override fun observeCountByServer(serverId: String) = error("Unused")
     override suspend fun deleteByServer(serverId: String) = error("Unused")
 }
 

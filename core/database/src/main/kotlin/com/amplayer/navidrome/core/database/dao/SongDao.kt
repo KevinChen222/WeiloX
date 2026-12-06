@@ -53,16 +53,60 @@ interface SongDao {
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertGenreCrossRefsIgnore(refs: List<SongGenreCrossRef>)
 
+    @Query(
+        """
+        SELECT * FROM songs
+        WHERE serverId = :serverId AND id IN (:songIds)
+        """,
+    )
+    suspend fun getSongEntitiesByIds(serverId: String, songIds: List<String>): List<SongEntity>
+
     @Transaction
     suspend fun upsertSongsWithRefs(
         serverId: String,
         songs: List<SongEntity>,
         artistRefs: List<SongArtistCrossRef>,
         genreRefs: List<SongGenreCrossRef>,
+        preserveExistingMetadata: Boolean = false,
     ) {
         if (songs.isEmpty()) return
-        upsertSongs(songs)
-        songs.map { it.id }.chunked(SQLITE_BIND_CHUNK_SIZE).forEach { chunk ->
+        val effectiveSongs = if (preserveExistingMetadata) {
+            val existingById = HashMap<String, SongEntity>(songs.size)
+            songs.map { it.id }.chunked(SQLITE_BIND_CHUNK_SIZE).forEach { chunk ->
+                getSongEntitiesByIds(serverId = serverId, songIds = chunk).forEach { row ->
+                    existingById[row.id] = row
+                }
+            }
+            if (existingById.isEmpty()) {
+                songs
+            } else {
+                songs.map { entity ->
+                    val existing = existingById[entity.id] ?: return@map entity
+                    val mergedStarred = entity.isStarred || existing.isStarred
+                    entity.copy(
+                        replayGain = entity.replayGain ?: existing.replayGain,
+                        composers = entity.composers.ifEmpty { existing.composers },
+                        recordLabel = entity.recordLabel?.takeIf { it.isNotBlank() } ?: existing.recordLabel,
+                        catalogNumber = entity.catalogNumber?.takeIf { it.isNotBlank() } ?: existing.catalogNumber,
+                        releaseVersion = entity.releaseVersion?.takeIf { it.isNotBlank() } ?: existing.releaseVersion,
+                        originalReleaseDate = entity.originalReleaseDate?.takeIf { it.isNotBlank() }
+                            ?: existing.originalReleaseDate,
+                        musicBrainzId = entity.musicBrainzId?.takeIf { it.isNotBlank() } ?: existing.musicBrainzId,
+                        dynamicRangeDr = entity.dynamicRangeDr ?: existing.dynamicRangeDr,
+                        dynamicRangeSource = entity.dynamicRangeSource?.takeIf { it.isNotBlank() }
+                            ?: existing.dynamicRangeSource,
+                        musicFolderId = entity.musicFolderId ?: existing.musicFolderId,
+                        isStarred = mergedStarred,
+                        starredAtEpochMs = entity.starredAtEpochMs
+                            ?: if (mergedStarred) existing.starredAtEpochMs else null,
+                    )
+                }
+            }
+        } else {
+            songs
+        }
+        upsertSongs(effectiveSongs)
+        effectiveSongs.map { it.id }.chunked(SQLITE_BIND_CHUNK_SIZE).forEach { chunk ->
             deleteArtistCrossRefsForSongs(serverId = serverId, songIds = chunk)
             deleteGenreCrossRefsForSongs(serverId = serverId, songIds = chunk)
         }
@@ -174,12 +218,16 @@ interface SongDao {
     @Transaction
     @Query(
         """
-        SELECT DISTINCT songs.* FROM songs
-        LEFT JOIN song_artist_cross_ref AS ref
-            ON songs.serverId = ref.serverId AND songs.id = ref.songId
-        WHERE songs.serverId = :serverId
-          AND (songs.artistId = :artistId OR ref.artistId = :artistId)
-        ORDER BY songs.playCount DESC, songs.title COLLATE NOCASE ASC
+        SELECT * FROM songs
+        WHERE serverId = :serverId
+          AND id IN (
+              SELECT id FROM songs
+              WHERE serverId = :serverId AND artistId = :artistId
+              UNION
+              SELECT songId FROM song_artist_cross_ref
+              WHERE serverId = :serverId AND artistId = :artistId
+          )
+        ORDER BY playCount DESC, title COLLATE NOCASE ASC
         """,
     )
     fun observeSongsByArtist(serverId: String, artistId: String): Flow<List<SongWithRelations>>
@@ -238,6 +286,18 @@ interface SongDao {
         """,
     )
     suspend fun clearStarredFlags(serverId: String)
+
+    @Query(
+        """
+        UPDATE songs
+        SET isStarred = 0, starredAtEpochMs = NULL
+        WHERE serverId = :serverId AND isStarred = 1 AND musicFolderId = :musicFolderId
+        """,
+    )
+    suspend fun clearStarredFlagsForFolder(serverId: String, musicFolderId: String)
+
+    @Query("SELECT COUNT(*) FROM songs WHERE serverId = :serverId AND isStarred = 1")
+    fun observeStarredCountByServer(serverId: String): Flow<Int>
 
     @Query("SELECT COUNT(*) FROM songs WHERE serverId = :serverId")
     suspend fun countByServer(serverId: String): Int

@@ -611,7 +611,7 @@ private fun LibraryTabHost(
     onOpenAlbumWithZoom: (Album, AlbumZoomAnchor) -> Unit,
     onGoToArtists: (ServerId, ImmutableList<ArtistRef>) -> Unit,
 ) {
-    val libraryOverview by libraryBrowseViewModel.libraryOverview.collectAsStateWithLifecycle()
+    val libraryCounts by libraryBrowseViewModel.libraryCounts.collectAsStateWithLifecycle()
     val realAlbumCount by libraryBrowseViewModel.realAlbumCount.collectAsStateWithLifecycle()
     val hiddenCategories by uiSettingsViewModel.hiddenLibraryCategories.collectAsStateWithLifecycle()
     val categoryOrder by uiSettingsViewModel.libraryCategoryOrder.collectAsStateWithLifecycle()
@@ -622,7 +622,7 @@ private fun LibraryTabHost(
 
     LibraryRootScreen(
         activeServer = activeServer,
-        overview = libraryOverview,
+        counts = libraryCounts,
         pagedAlbums = pagedAlbums,
         realAlbumCount = realAlbumCount,
         hiddenCategories = hiddenCategories,
@@ -691,7 +691,7 @@ private fun SearchTabHost(
     val searchQuery by libraryBrowseViewModel.searchQuery.collectAsStateWithLifecycle()
     val searchState by libraryBrowseViewModel.searchState.collectAsStateWithLifecycle()
     val recentSearches by uiSettingsViewModel.recentSearches.collectAsStateWithLifecycle()
-    val libraryOverview by libraryBrowseViewModel.libraryOverview.collectAsStateWithLifecycle()
+    val libraryGenres by libraryBrowseViewModel.libraryGenres.collectAsStateWithLifecycle()
     val listenNowSections by libraryBrowseViewModel.listenNowSections.collectAsStateWithLifecycle()
     val trackIndicator by libraryBrowseViewModel.activeTrackIndicator.collectAsStateWithLifecycle()
 
@@ -713,7 +713,7 @@ private fun SearchTabHost(
         recentSearches = recentSearches,
         onClearRecentSearches = uiSettingsViewModel::clearRecentSearches,
         searchState = searchState,
-        genres = libraryOverview.genres,
+        genres = libraryGenres,
         sampleAlbums = listenNowSections.newestAlbums,
         currentPlayingSongId = trackIndicator.songId,
         isPlaying = trackIndicator.isPlaying,
@@ -779,7 +779,8 @@ private fun LibrarySubRouteHost(
     onGoToArtists: (ServerId, ImmutableList<ArtistRef>) -> Unit,
 ) {
     if (subPage == LibrarySubPage.ALL_SONGS) {
-        val allSongs by libraryBrowseViewModel.allSongs.collectAsStateWithLifecycle()
+        val pagedSongs = libraryBrowseViewModel.pagedAllSongs.collectAsLazyPagingItems()
+        val libraryCounts by libraryBrowseViewModel.libraryCounts.collectAsStateWithLifecycle()
         val selectedSongSortOrder by libraryBrowseViewModel.selectedSongSortOrder.collectAsStateWithLifecycle()
         val isRefreshingSongs by libraryBrowseViewModel.isRefreshingSongs.collectAsStateWithLifecycle()
         val trackIndicator by libraryBrowseViewModel.activeTrackIndicator.collectAsStateWithLifecycle()
@@ -792,7 +793,8 @@ private fun LibrarySubRouteHost(
 
         LibrarySongsScreen(
             activeServer = activeServer,
-            songs = allSongs,
+            pagedSongs = pagedSongs,
+            totalSongCount = libraryCounts.songCount,
             selectedSortOrder = selectedSongSortOrder,
             isRefreshing = isRefreshingSongs,
             currentPlayingSongId = trackIndicator.songId,
@@ -824,7 +826,15 @@ private fun LibrarySubRouteHost(
         return
     }
 
-    val libraryOverview by libraryBrowseViewModel.libraryOverview.collectAsStateWithLifecycle()
+    val libraryOverview = when {
+        shouldCollectFullLibraryOverview(subPage, activeServer.isLocalFolder) ->
+            libraryBrowseViewModel.libraryOverview.collectAsStateWithLifecycle().value
+        subPage == LibrarySubPage.ALL_GENRES ->
+            LibraryOverviewState(
+                genres = libraryBrowseViewModel.libraryGenres.collectAsStateWithLifecycle().value,
+            )
+        else -> LibraryOverviewState()
+    }
     val selectedGenre = if (subPage == LibrarySubPage.GENRE_ALBUMS) {
         libraryBrowseViewModel.selectedGenre.collectAsStateWithLifecycle().value
     } else {

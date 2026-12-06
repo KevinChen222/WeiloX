@@ -46,7 +46,7 @@ internal class RoomPlaylistStore(private val database: AmPlayerDatabase) {
     }
 
     internal suspend fun replaceRemoteDetailInTx(detail: PlaylistWithSongs) {
-        songDao.persistSongs(detail.playlist.serverId, detail.songs)
+        songDao.persistSongs(detail.playlist.serverId, detail.songs, preserveExistingMetadata = true)
         details.replaceDetail(detail)
     }
 
@@ -69,12 +69,17 @@ internal suspend fun PlaylistDao.replaceRemotePlaylistList(serverId: ServerId, p
     }
 }
 
-internal suspend fun SongDao.persistSongs(serverId: ServerId, songs: List<Song>) {
+internal suspend fun SongDao.persistSongs(
+    serverId: ServerId,
+    songs: List<Song>,
+    preserveExistingMetadata: Boolean = false,
+) {
     if (songs.isEmpty()) return
     upsertSongsWithRefs(
         serverId = serverId.value,
         songs = songs.map { it.toEntity() },
         artistRefs = songs.flatMap { it.toArtistCrossRefs() },
         genreRefs = songs.flatMap { it.toGenreCrossRefs() },
+        preserveExistingMetadata = preserveExistingMetadata,
     )
 }

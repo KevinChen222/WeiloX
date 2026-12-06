@@ -1,5 +1,7 @@
 package com.amplayer.navidrome.core.database.repository
 
+import androidx.room.withTransaction
+import com.amplayer.navidrome.core.database.AmPlayerDatabase
 import com.amplayer.navidrome.core.database.CachedLyricsRecord
 import com.amplayer.navidrome.core.database.LyricsCacheRepository
 import com.amplayer.navidrome.core.database.dao.LyricsCacheDao
@@ -18,16 +20,19 @@ class RoomLyricsCacheRepository internal constructor(
     private val lyricsCacheDao: LyricsCacheDao,
     private val userOffsetDao: SongLyricsUserOffsetDao,
     private val clockMs: () -> Long = System::currentTimeMillis,
+    private val runInTransaction: suspend (suspend () -> Unit) -> Unit = { block -> block() },
 ) : LyricsCacheRepository {
 
     @Inject
     constructor(
+        database: AmPlayerDatabase,
         lyricsCacheDao: LyricsCacheDao,
         userOffsetDao: SongLyricsUserOffsetDao,
     ) : this(
         lyricsCacheDao = lyricsCacheDao,
         userOffsetDao = userOffsetDao,
         clockMs = System::currentTimeMillis,
+        runInTransaction = { block -> database.withTransaction { block() } },
     )
 
     override fun observeCachedLyrics(
@@ -57,23 +62,25 @@ class RoomLyricsCacheRepository internal constructor(
 
     override suspend fun saveCachedLyrics(record: CachedLyricsRecord) {
         val clampedInputOffset = CachedLyricsRecord.clampUserOffsetMs(record.userOffsetMs)
-        val existingOffset = userOffsetDao.getBySongId(
-            serverId = record.serverId.value,
-            songId = record.songId,
-        )
-        if (existingOffset == null && clampedInputOffset != 0L) {
-            userOffsetDao.upsert(
-                SongLyricsUserOffsetEntity(
-                    serverId = record.serverId.value,
-                    songId = record.songId,
-                    userOffsetMs = clampedInputOffset,
-                    updatedAtEpochMs = clockMs(),
-                ),
+        runInTransaction {
+            val existingOffset = userOffsetDao.getBySongId(
+                serverId = record.serverId.value,
+                songId = record.songId,
             )
+            if (existingOffset == null && clampedInputOffset != 0L) {
+                userOffsetDao.upsert(
+                    SongLyricsUserOffsetEntity(
+                        serverId = record.serverId.value,
+                        songId = record.songId,
+                        userOffsetMs = clampedInputOffset,
+                        updatedAtEpochMs = clockMs(),
+                    ),
+                )
+            }
+            val effectiveOffset = existingOffset?.let { CachedLyricsRecord.clampUserOffsetMs(it.userOffsetMs) }
+                ?: clampedInputOffset
+            lyricsCacheDao.upsert(record.copy(userOffsetMs = effectiveOffset).toEntity())
         }
-        val effectiveOffset = existingOffset?.let { CachedLyricsRecord.clampUserOffsetMs(it.userOffsetMs) }
-            ?: clampedInputOffset
-        lyricsCacheDao.upsert(record.copy(userOffsetMs = effectiveOffset).toEntity())
     }
 
     override suspend fun updateUserOffsetMs(
@@ -81,18 +88,20 @@ class RoomLyricsCacheRepository internal constructor(
         songId: String,
         userOffsetMs: Long,
     ) {
-        val clamped = userOffsetDao.setUserOffsetMs(
-            serverId = serverId.value,
-            songId = songId,
-            userOffsetMs = userOffsetMs,
-            nowEpochMs = clockMs(),
-        )
-        // Mirror onto an existing cache row when present without ever inserting a placeholder row.
-        lyricsCacheDao.updateUserOffsetMs(
-            serverId = serverId.value,
-            songId = songId,
-            userOffsetMs = clamped,
-        )
+        runInTransaction {
+            val clamped = userOffsetDao.setUserOffsetMs(
+                serverId = serverId.value,
+                songId = songId,
+                userOffsetMs = userOffsetMs,
+                nowEpochMs = clockMs(),
+            )
+            // Mirror onto an existing cache row when present without ever inserting a placeholder row.
+            lyricsCacheDao.updateUserOffsetMs(
+                serverId = serverId.value,
+                songId = songId,
+                userOffsetMs = clamped,
+            )
+        }
     }
 
     override suspend fun adjustUserOffsetMs(
@@ -100,17 +109,20 @@ class RoomLyricsCacheRepository internal constructor(
         songId: String,
         deltaMs: Long,
     ): Long {
-        val clamped = userOffsetDao.adjustUserOffsetMs(
-            serverId = serverId.value,
-            songId = songId,
-            deltaMs = deltaMs,
-            nowEpochMs = clockMs(),
-        )
-        lyricsCacheDao.updateUserOffsetMs(
-            serverId = serverId.value,
-            songId = songId,
-            userOffsetMs = clamped,
-        )
+        var clamped = 0L
+        runInTransaction {
+            clamped = userOffsetDao.adjustUserOffsetMs(
+                serverId = serverId.value,
+                songId = songId,
+                deltaMs = deltaMs,
+                nowEpochMs = clockMs(),
+            )
+            lyricsCacheDao.updateUserOffsetMs(
+                serverId = serverId.value,
+                songId = songId,
+                userOffsetMs = clamped,
+            )
+        }
         return clamped
     }
 

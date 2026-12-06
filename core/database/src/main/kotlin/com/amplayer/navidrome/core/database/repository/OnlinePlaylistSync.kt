@@ -21,8 +21,9 @@ internal class OnlinePlaylistSync(
     private val replaceList: suspend (ServerId, List<Playlist>) -> Unit,
     private val replaceDetail: suspend (PlaylistWithSongs) -> Unit,
     private val currentGeneration: () -> Long = { 0L },
-    private val commitListWithGeneration: (suspend (ServerId, List<Playlist>, Long) -> Unit)? = null,
-    private val commitDetailWithGeneration: (suspend (PlaylistWithSongs, Long) -> Unit)? = null,
+    private val currentCatalogGeneration: (ServerId) -> Long = { 0L },
+    private val commitListWithGeneration: (suspend (ServerId, List<Playlist>, Long, Long) -> Unit)? = null,
+    private val commitDetailWithGeneration: (suspend (PlaylistWithSongs, Long, Long) -> Unit)? = null,
 ) {
     private val serverLocks = ConcurrentHashMap<ServerId, Mutex>()
 
@@ -32,17 +33,19 @@ internal class OnlinePlaylistSync(
 
     suspend fun refreshList(serverId: ServerId) = withServerLock(serverId) {
         val startGen = currentGeneration()
+        val startCatalogGen = currentCatalogGeneration(serverId)
         val playlists = loadPlaylists(serverId)
         check(playlists.all { it.serverId == serverId }) { "Playlist list belongs to a different server" }
         val remote = playlists.filterNot { it.id.isDevicePlaylistId() }
-        commitListWithGeneration?.invoke(serverId, remote, startGen) ?: replaceList(serverId, remote)
+        commitListWithGeneration?.invoke(serverId, remote, startGen, startCatalogGen) ?: replaceList(serverId, remote)
     }
 
     suspend fun refreshDetail(serverId: ServerId, playlistId: String): PlaylistWithSongs =
         withServerLock(serverId) {
             val startGen = currentGeneration()
+            val startCatalogGen = currentCatalogGeneration(serverId)
             readDetail(serverId, playlistId).also { detail ->
-                commitDetailWithGeneration?.invoke(detail, startGen) ?: replaceDetail(detail)
+                commitDetailWithGeneration?.invoke(detail, startGen, startCatalogGen) ?: replaceDetail(detail)
             }
         }
 
@@ -91,14 +94,31 @@ internal class OnlinePlaylistSync(
 
     private suspend fun readDetail(serverId: ServerId, playlistId: String): PlaylistWithSongs {
         requireOnlinePlaylistId(playlistId)
-        return loadPlaylist(serverId, playlistId).also { validateDetail(serverId, playlistId, it) }
+        val raw = loadPlaylist(serverId, playlistId)
+        return normalizeAndValidateDetail(serverId, playlistId, raw)
     }
 
     private fun validateDetail(serverId: ServerId, playlistId: String, detail: PlaylistWithSongs) {
+        normalizeAndValidateDetail(serverId, playlistId, detail)
+    }
+
+    private fun normalizeAndValidateDetail(
+        serverId: ServerId,
+        playlistId: String,
+        detail: PlaylistWithSongs,
+    ): PlaylistWithSongs {
         requireOnlinePlaylistId(playlistId)
-        check(detail.playlist.id == playlistId && detail.playlist.serverId == serverId &&
-            detail.songs.all { it.serverId == serverId }
+        val normalizedId = detail.playlist.id.trim()
+        check(
+            (normalizedId == playlistId.trim() || normalizedId.equals(playlistId.trim(), ignoreCase = true)) &&
+                detail.playlist.serverId == serverId &&
+                detail.songs.all { it.serverId == serverId },
         ) { "Playlist detail does not match the requested server and ID" }
+        return if (detail.playlist.id == playlistId) {
+            detail
+        } else {
+            detail.copy(playlist = detail.playlist.copy(id = playlistId))
+        }
     }
 
     private inline fun <T> syncAfterWrite(playlistId: String, block: () -> T): T = try {

@@ -67,6 +67,7 @@ internal class SearchCoordinator(
         offlineSearch: suspend (query: String) -> SearchResults,
         onOnlineResultsPersisted: suspend (SearchResults) -> Unit = {},
         scope: Scope? = null,
+        onlineFusionSearch: (suspend (query: String) -> SearchResults)? = null,
     ): Flow<SearchUiResult> = queryFlow
         .map { it.trim() }
         .debounce(debounceMs)
@@ -116,7 +117,7 @@ internal class SearchCoordinator(
                 )
                 suspend fun fusedOnlineResult(results: SearchResults): SearchUiResult {
                     val local = try {
-                        offlineSearch(normalizedQuery)
+                        (onlineFusionSearch ?: offlineSearch)(normalizedQuery)
                     } catch (e: CancellationException) {
                         throw e
                     } catch (_: Exception) {

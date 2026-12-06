@@ -36,17 +36,21 @@ internal const val SELECT_ALBUMS_BY_RELEASE_YEAR_ASC_SQL = """
 """
 
 internal const val SELECT_ALBUMS_BY_ARTIST_SQL = """
-    SELECT DISTINCT albums.* FROM albums
-    LEFT JOIN album_artist_cross_ref AS ref
-        ON albums.serverId = ref.serverId AND albums.id = ref.albumId
-    WHERE albums.serverId = :serverId
-      AND (albums.artistId = :artistId OR ref.artistId = :artistId)
+    SELECT * FROM albums
+    WHERE serverId = :serverId
+      AND id IN (
+          SELECT id FROM albums
+          WHERE serverId = :serverId AND artistId = :artistId
+          UNION
+          SELECT albumId FROM album_artist_cross_ref
+          WHERE serverId = :serverId AND artistId = :artistId
+      )
     ORDER BY
-      CASE WHEN albums.year IS NULL OR albums.year <= 0 THEN 1 ELSE 0 END ASC,
-      CASE WHEN albums.year IS NULL OR albums.year <= 0 THEN 0 ELSE albums.year END DESC,
-      COALESCE(NULLIF(albums.sortName, ''), albums.title) COLLATE NOCASE ASC,
-      albums.title COLLATE NOCASE ASC,
-      albums.id ASC
+      CASE WHEN year IS NULL OR year <= 0 THEN 1 ELSE 0 END ASC,
+      CASE WHEN year IS NULL OR year <= 0 THEN 0 ELSE year END DESC,
+      COALESCE(NULLIF(sortName, ''), title) COLLATE NOCASE ASC,
+      title COLLATE NOCASE ASC,
+      id ASC
 """
 
 data class AlbumCopyrightRow(
@@ -73,6 +77,30 @@ interface AlbumDao {
 
     @Query(
         """
+        SELECT * FROM albums
+        WHERE serverId = :serverId AND id IN (:albumIds)
+        """,
+    )
+    suspend fun getAlbumEntitiesByIds(serverId: String, albumIds: List<String>): List<AlbumEntity>
+
+    @Query(
+        """
+        SELECT albumId FROM album_list_entries
+        WHERE serverId = :serverId
+          AND listType = :listType
+          AND filterKey = :filterKey
+          AND albumId IN (:albumIds)
+        """,
+    )
+    suspend fun getExistingListEntryAlbumIds(
+        serverId: String,
+        listType: String,
+        filterKey: String,
+        albumIds: List<String>,
+    ): List<String>
+
+    @Query(
+        """
         DELETE FROM album_artist_cross_ref
         WHERE serverId = :serverId AND albumId IN (:albumIds)
         """,
@@ -90,23 +118,33 @@ interface AlbumDao {
         preserveMissingCopyright: Boolean = false,
     ) {
         if (albums.isEmpty()) return
-        val effectiveAlbums = if (preserveMissingCopyright && albums.any { it.copyright == null }) {
-            val missingIds = albums.filter { it.copyright == null }.map { it.id }
-            val preserved = HashMap<String, String>()
-            missingIds.chunked(SQLITE_BIND_CHUNK_SIZE).forEach { chunk ->
-                getCopyrightByIds(serverId = serverId, albumIds = chunk).forEach { row ->
-                    row.copyright?.takeIf { it.isNotBlank() }?.let { preserved[row.id] = it }
+        val effectiveAlbums = if (preserveMissingCopyright) {
+            val existingById = HashMap<String, AlbumEntity>(albums.size)
+            albums.map { it.id }.chunked(SQLITE_BIND_CHUNK_SIZE).forEach { chunk ->
+                getAlbumEntitiesByIds(serverId = serverId, albumIds = chunk).forEach { row ->
+                    existingById[row.id] = row
                 }
             }
-            if (preserved.isEmpty()) {
+            if (existingById.isEmpty()) {
                 albums
             } else {
                 albums.map { entity ->
-                    if (entity.copyright == null) {
-                        preserved[entity.id]?.let { entity.copy(copyright = it) } ?: entity
-                    } else {
-                        entity
-                    }
+                    val existing = existingById[entity.id] ?: return@map entity
+                    val mergedStarred = entity.isStarred || existing.isStarred
+                    entity.copy(
+                        copyright = entity.copyright?.takeIf { it.isNotBlank() } ?: existing.copyright,
+                        discTitles = entity.discTitles.ifEmpty { existing.discTitles },
+                        recordLabel = entity.recordLabel?.takeIf { it.isNotBlank() } ?: existing.recordLabel,
+                        catalogNumber = entity.catalogNumber?.takeIf { it.isNotBlank() } ?: existing.catalogNumber,
+                        releaseVersion = entity.releaseVersion?.takeIf { it.isNotBlank() } ?: existing.releaseVersion,
+                        originalReleaseDate = entity.originalReleaseDate?.takeIf { it.isNotBlank() }
+                            ?: existing.originalReleaseDate,
+                        musicBrainzId = entity.musicBrainzId?.takeIf { it.isNotBlank() } ?: existing.musicBrainzId,
+                        musicFolderId = entity.musicFolderId ?: existing.musicFolderId,
+                        isStarred = mergedStarred,
+                        starredAtEpochMs = entity.starredAtEpochMs
+                            ?: if (mergedStarred) existing.starredAtEpochMs else null,
+                    )
                 }
             }
         } else {
@@ -251,6 +289,18 @@ interface AlbumDao {
         """,
     )
     suspend fun clearStarredFlags(serverId: String)
+
+    @Query(
+        """
+        UPDATE albums
+        SET isStarred = 0, starredAtEpochMs = NULL
+        WHERE serverId = :serverId AND isStarred = 1 AND musicFolderId = :musicFolderId
+        """,
+    )
+    suspend fun clearStarredFlagsForFolder(serverId: String, musicFolderId: String)
+
+    @Query("SELECT COUNT(*) FROM albums WHERE serverId = :serverId AND isStarred = 1")
+    fun observeStarredCountByServer(serverId: String): Flow<Int>
 
     @Query(
         """

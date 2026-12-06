@@ -117,6 +117,7 @@ class PlaylistRefreshSqlTest {
         override suspend fun clearPlaylistSongs(serverId: String, playlistId: String) = error("Unused")
         override suspend fun upsertPlaylistSongs(refs: List<PlaylistSongCrossRef>) = error("Unused")
         override suspend fun deleteScannedPlaylists(serverId: String) = error("Unused")
+        override fun observeCountByServer(serverId: String) = error("Unused")
         override suspend fun deleteByServer(serverId: String) = error("Unused")
     }
 }

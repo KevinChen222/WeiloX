@@ -44,12 +44,14 @@ import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.subsonic.ServerRepository
 import com.amplayer.navidrome.core.subsonic.SubsonicApiClient
+import com.amplayer.navidrome.core.subsonic.SubsonicApiException
 import com.amplayer.navidrome.core.subsonic.model.AlbumListType
 import com.amplayer.navidrome.core.subsonic.model.AlbumWithSongs
 import com.amplayer.navidrome.core.subsonic.model.ArtistWithAlbums
 import com.amplayer.navidrome.core.subsonic.model.PlaylistWithSongs
 import com.amplayer.navidrome.core.subsonic.model.SearchResults
 import com.amplayer.navidrome.core.subsonic.model.StarredItems
+import com.amplayer.navidrome.core.subsonic.network.SubsonicHttpStatusException
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
@@ -137,17 +139,27 @@ class OfflineFirstLibraryRepository internal constructor(
         createPlaylist = apiClient::createPlaylist,
         appendMissingSongs = apiClient::appendMissingPlaylistSongs,
         replaceList = { serverId, playlists ->
-            commitRemotePlaylistList(serverId, playlists, expectedGeneration = null)
+            commitRemotePlaylistList(serverId, playlists, expectedGeneration = null, expectedCatalogGeneration = null)
         },
         replaceDetail = { detail ->
-            commitRemotePlaylistDetail(detail, expectedGeneration = null)
+            commitRemotePlaylistDetail(detail, expectedGeneration = null, expectedCatalogGeneration = null)
         },
         currentGeneration = otherCacheRepository::currentGeneration,
-        commitListWithGeneration = { serverId, playlists, startGen ->
-            commitRemotePlaylistList(serverId, playlists, expectedGeneration = startGen)
+        currentCatalogGeneration = ::catalogGeneration,
+        commitListWithGeneration = { serverId, playlists, startGen, startCatalogGen ->
+            commitRemotePlaylistList(
+                serverId = serverId,
+                playlists = playlists,
+                expectedGeneration = startGen,
+                expectedCatalogGeneration = startCatalogGen,
+            )
         },
-        commitDetailWithGeneration = { detail, startGen ->
-            commitRemotePlaylistDetail(detail, expectedGeneration = startGen)
+        commitDetailWithGeneration = { detail, startGen, startCatalogGen ->
+            commitRemotePlaylistDetail(
+                detail = detail,
+                expectedGeneration = startGen,
+                expectedCatalogGeneration = startCatalogGen,
+            )
         },
     )
 
@@ -155,9 +167,13 @@ class OfflineFirstLibraryRepository internal constructor(
         serverId: ServerId,
         playlists: List<Playlist>,
         expectedGeneration: Long?,
+        expectedCatalogGeneration: Long?,
     ) {
         database.withTransaction {
             if (expectedGeneration != null && otherCacheRepository.currentGeneration() != expectedGeneration) {
+                return@withTransaction
+            }
+            if (expectedCatalogGeneration != null && catalogGeneration(serverId) != expectedCatalogGeneration) {
                 return@withTransaction
             }
             playlistDao.replaceRemotePlaylistList(serverId, playlists)
@@ -174,9 +190,15 @@ class OfflineFirstLibraryRepository internal constructor(
     private suspend fun commitRemotePlaylistDetail(
         detail: PlaylistWithSongs,
         expectedGeneration: Long?,
+        expectedCatalogGeneration: Long?,
     ) {
         database.withTransaction {
             if (expectedGeneration != null && otherCacheRepository.currentGeneration() != expectedGeneration) {
+                return@withTransaction
+            }
+            if (expectedCatalogGeneration != null &&
+                catalogGeneration(detail.playlist.serverId) != expectedCatalogGeneration
+            ) {
                 return@withTransaction
             }
             playlistStore.replaceRemoteDetailInTx(detail)
@@ -200,6 +222,7 @@ class OfflineFirstLibraryRepository internal constructor(
             database = database,
             apiClient = apiClient,
             currentGeneration = otherCacheRepository::currentGeneration,
+            currentCatalogGeneration = { catalogGeneration(scope.serverId) },
             onRefreshCommitted = { startGen, isEmpty ->
                 otherCacheRepository.markValidated(
                     serverId = scope.serverId,
@@ -283,6 +306,7 @@ class OfflineFirstLibraryRepository internal constructor(
             } else {
                 homeListRefreshes.load(HomeListKey(serverId, type, folder), force = true) {
                     val startGen = otherCacheRepository.currentGeneration()
+                    val startCatalogGen = catalogGeneration(serverId)
                     val remoteAlbums = apiClient.getAlbumList2(
                         serverId = serverId,
                         type = type,
@@ -313,7 +337,11 @@ class OfflineFirstLibraryRepository internal constructor(
                         )
                     }
                     database.withTransaction {
-                        if (otherCacheRepository.currentGeneration() != startGen) return@withTransaction
+                        if (otherCacheRepository.currentGeneration() != startGen ||
+                            catalogGeneration(serverId) != startCatalogGen
+                        ) {
+                            return@withTransaction
+                        }
                         albumDao.clearListEntries(serverId.value, type.name, filterKey)
                         if (normalized.isNotEmpty()) {
                             persistAlbums(serverId = serverId, albums = normalized, preserveMissingCopyright = true)
@@ -433,6 +461,7 @@ class OfflineFirstLibraryRepository internal constructor(
                     database = database,
                     apiClient = apiClient,
                     currentGeneration = otherCacheRepository::currentGeneration,
+                    currentCatalogGeneration = { catalogGeneration(serverId) },
                     onRefreshCommitted = { startGen, isEmpty ->
                         val completeness = if (isEmpty) CacheCompleteness.EMPTY_CONFIRMED else CacheCompleteness.FULL
                         val kind = type.cacheResourceKind()
@@ -483,6 +512,7 @@ class OfflineFirstLibraryRepository internal constructor(
                     database = database,
                     apiClient = apiClient,
                     currentGeneration = otherCacheRepository::currentGeneration,
+                    currentCatalogGeneration = { catalogGeneration(serverId) },
                     onRefreshCommitted = { startGen, isEmpty ->
                         otherCacheRepository.markValidated(
                             serverId = serverId,
@@ -526,6 +556,18 @@ class OfflineFirstLibraryRepository internal constructor(
                 songs = songRelations.map { song -> song.toDomain() }.toImmutableList(),
             )
         }
+    }
+
+    override suspend fun getAlbumDetail(
+        serverId: ServerId,
+        albumId: String,
+    ): AlbumWithSongs? {
+        val albumWithRelations = albumDao.getAlbum(serverId = serverId.value, albumId = albumId) ?: return null
+        val songRelations = songDao.getSongsByAlbum(serverId = serverId.value, albumId = albumId)
+        return AlbumWithSongs(
+            album = albumWithRelations.toDomain(),
+            songs = songRelations.map { it.toDomain() }.toImmutableList(),
+        )
     }
 
     override suspend fun isAlbumDetailFresh(
@@ -595,7 +637,13 @@ class OfflineFirstLibraryRepository internal constructor(
             persistAlbums(serverId = serverId, albums = listOf(normalizedAlbum))
             persistSongs(serverId = serverId, songs = normalizedSongs)
             // Safely prune unprotected songs that were removed from this album on the server.
-            val staleSongIds = previousSongIds.filterNot { it in incomingSongIds }
+            // Never wipe previously cached tracks on a transiently empty song list unless the server
+            // explicitly confirmed songCount == 0.
+            val staleSongIds = if (incomingSongIds.isNotEmpty() || rawDetail.album.songCount == 0) {
+                previousSongIds.filterNot { it in incomingSongIds }
+            } else {
+                emptyList()
+            }
             if (staleSongIds.isNotEmpty()) {
                 staleSongIds.chunked(SQLITE_SAFE_IN_CLAUSE_LIMIT).forEach { chunk ->
                     ledgerDao.deleteUnprotectedSongsByIds(serverId.value, chunk)
@@ -626,16 +674,43 @@ class OfflineFirstLibraryRepository internal constructor(
         if (serverId.isLocalFolderId) return@runSuspendCatching
         val normalizedFolder = musicFolderId?.takeIf { it.isNotBlank() }
         val startGen = otherCacheRepository.currentGeneration()
+        val startCatalogGen = catalogGeneration(serverId)
         val artists = apiClient.getArtists(serverId = serverId, musicFolderId = normalizedFolder)
         currentCoroutineContext().ensureActive()
         check(artists.all { it.serverId == serverId }) { "Artists belong to a different server" }
         database.withTransaction {
-            if (otherCacheRepository.currentGeneration() != startGen) return@withTransaction
-            if (normalizedFolder == null) {
-                artistDao.deleteByServer(serverId.value)
+            if (otherCacheRepository.currentGeneration() != startGen ||
+                catalogGeneration(serverId) != startCatalogGen
+            ) {
+                return@withTransaction
             }
             if (artists.isNotEmpty()) {
-                artistDao.upsertArtists(artists.map { it.toEntity() })
+                val existingById = HashMap<String, com.amplayer.navidrome.core.database.entity.ArtistEntity>(artists.size)
+                artists.map { it.id }.chunked(SQLITE_SAFE_IN_CLAUSE_LIMIT).forEach { chunk ->
+                    artistDao.getArtistsByIds(serverId.value, chunk).forEach { existing ->
+                        existingById[existing.id] = existing
+                    }
+                }
+                val mergedEntities = artists.map { incoming ->
+                    val entity = incoming.toEntity()
+                    val existing = existingById[entity.id] ?: return@map entity
+                    val mergedStarred = entity.isStarred || existing.isStarred
+                    entity.copy(
+                        isStarred = mergedStarred,
+                        starredAtEpochMs = entity.starredAtEpochMs
+                            ?: if (mergedStarred) existing.starredAtEpochMs else null,
+                        artistImageUrl = entity.artistImageUrl?.takeIf { it.isNotBlank() }
+                            ?: existing.artistImageUrl,
+                    )
+                }
+                artistDao.upsertArtists(mergedEntities)
+                if (normalizedFolder == null) {
+                    val incomingIds = artists.mapTo(HashSet(artists.size)) { it.id }
+                    val staleIds = artistDao.getAllIdsByServer(serverId.value).filterNot { it in incomingIds }
+                    staleIds.chunked(SQLITE_SAFE_IN_CLAUSE_LIMIT).forEach { chunk ->
+                        artistDao.deleteByIds(serverId.value, chunk)
+                    }
+                }
             }
             otherCacheRepository.markValidated(
                 serverId = serverId,
@@ -661,6 +736,18 @@ class OfflineFirstLibraryRepository internal constructor(
                 albums = albumRelations.map { album -> album.toDomain() }.toImmutableList(),
             )
         }
+    }
+
+    override suspend fun getArtistDetail(
+        serverId: ServerId,
+        artistId: String,
+    ): ArtistWithAlbums? {
+        val artistEntity = artistDao.getArtist(serverId = serverId.value, artistId = artistId) ?: return null
+        val albumRelations = albumDao.getAlbumsByArtist(serverId = serverId.value, artistId = artistId)
+        return ArtistWithAlbums(
+            artist = artistEntity.toDomain(),
+            albums = albumRelations.map { it.toDomain() }.toImmutableList(),
+        )
     }
 
     override suspend fun isArtistDetailFresh(
@@ -696,14 +783,40 @@ class OfflineFirstLibraryRepository internal constructor(
             return@runSuspendCatching ArtistWithAlbums(artist = artist, albums = albums)
         }
         val startGen = otherCacheRepository.currentGeneration()
-        val detail = apiClient.getArtist(serverId = serverId, artistId = artistId)
+        val startCatalogGen = catalogGeneration(serverId)
+        val rawDetail = apiClient.getArtist(serverId = serverId, artistId = artistId)
         currentCoroutineContext().ensureActive()
-        check(detail.artist.serverId == serverId && detail.artist.id == artistId && detail.albums.all { it.serverId == serverId }) {
-            "Artist detail does not match the requested server and ID"
+        check(rawDetail.artist.serverId == serverId && rawDetail.albums.all { it.serverId == serverId }) {
+            "Artist detail does not match the requested server"
         }
+        val normalizedArtist = if (rawDetail.artist.id == artistId) {
+            rawDetail.artist
+        } else {
+            rawDetail.artist.copy(id = artistId)
+        }
+        val detail = rawDetail.copy(artist = normalizedArtist)
         database.withTransaction {
-            if (otherCacheRepository.currentGeneration() != startGen) return@withTransaction
-            artistDao.upsertArtist(detail.artist.toEntity())
+            if (otherCacheRepository.currentGeneration() != startGen ||
+                catalogGeneration(serverId) != startCatalogGen
+            ) {
+                return@withTransaction
+            }
+            val existingArtist = artistDao.getArtist(serverId = serverId.value, artistId = artistId)
+            val entityToUpsert = normalizedArtist.toEntity().let { incoming ->
+                if (existingArtist == null) {
+                    incoming
+                } else {
+                    val mergedStarred = incoming.isStarred || existingArtist.isStarred
+                    incoming.copy(
+                        isStarred = mergedStarred,
+                        starredAtEpochMs = incoming.starredAtEpochMs
+                            ?: if (mergedStarred) existingArtist.starredAtEpochMs else null,
+                        artistImageUrl = incoming.artistImageUrl?.takeIf { it.isNotBlank() }
+                            ?: existingArtist.artistImageUrl,
+                    )
+                }
+            }
+            artistDao.upsertArtist(entityToUpsert)
             persistAlbums(serverId = serverId, albums = detail.albums, preserveMissingCopyright = true)
             otherCacheRepository.markValidated(
                 serverId = serverId,
@@ -733,6 +846,11 @@ class OfflineFirstLibraryRepository internal constructor(
         serverId: ServerId,
         playlistId: String,
     ): Flow<PlaylistWithSongs?> = playlistStore.observeDetail(serverId, playlistId)
+
+    override suspend fun getPlaylistDetail(
+        serverId: ServerId,
+        playlistId: String,
+    ): PlaylistWithSongs? = playlistStore.getDetail(serverId, playlistId)
 
     override suspend fun isPlaylistDetailFresh(
         serverId: ServerId,
@@ -798,13 +916,18 @@ class OfflineFirstLibraryRepository internal constructor(
     override suspend fun refreshGenres(serverId: ServerId): Result<Unit> = runSuspendCatching {
         if (serverId.isLocalFolderId) return@runSuspendCatching
         val startGen = otherCacheRepository.currentGeneration()
+        val startCatalogGen = catalogGeneration(serverId)
         val genres = apiClient.getGenres(serverId = serverId)
         currentCoroutineContext().ensureActive()
         check(genres.all { it.serverId == serverId }) { "Genres belong to a different server" }
         database.withTransaction {
-            if (otherCacheRepository.currentGeneration() != startGen) return@withTransaction
-            genreDao.deleteByServer(serverId.value)
+            if (otherCacheRepository.currentGeneration() != startGen ||
+                catalogGeneration(serverId) != startCatalogGen
+            ) {
+                return@withTransaction
+            }
             if (genres.isNotEmpty()) {
+                genreDao.deleteByServer(serverId.value)
                 genreDao.upsertGenres(genres.map { it.toEntity() })
             }
             otherCacheRepository.markValidated(
@@ -896,6 +1019,7 @@ class OfflineFirstLibraryRepository internal constructor(
             throw StarReconciliationDeferred()
         }
         val startGen = otherCacheRepository.currentGeneration()
+        val startCatalogGen = catalogGeneration(serverId)
         // The HTTP client treats null as “use the configured folder”. Pin the already resolved scope.
         val starred = apiClient.getStarred2(serverId = serverId, musicFolderId = musicFolderId.orEmpty())
         currentCoroutineContext().ensureActive()
@@ -908,26 +1032,42 @@ class OfflineFirstLibraryRepository internal constructor(
             if (syncMutationDao.getPendingStarMutations(serverId.value, limit = 1).isNotEmpty() || !isCurrent()) {
                 throw StarReconciliationDeferred()
             }
-            if (otherCacheRepository.currentGeneration() != startGen) return@withTransaction
+            if (otherCacheRepository.currentGeneration() != startGen ||
+                catalogGeneration(serverId) != startCatalogGen
+            ) {
+                return@withTransaction
+            }
             if (musicFolderId == null) {
                 artistDao.clearStarredFlags(serverId.value)
                 albumDao.clearStarredFlags(serverId.value)
                 songDao.clearStarredFlags(serverId.value)
+            } else {
+                albumDao.clearStarredFlagsForFolder(serverId.value, musicFolderId)
+                songDao.clearStarredFlagsForFolder(serverId.value, musicFolderId)
             }
             if (starred.artists.isNotEmpty()) {
                 artistDao.upsertArtists(starred.artists.map { it.copy(isStarred = true).toEntity() })
             }
             if (starred.albums.isNotEmpty()) {
+                val starredAlbums = normalizeAlbumsFolder(
+                    starred.albums.map { it.copy(isStarred = true) },
+                    musicFolderId,
+                )
                 persistAlbums(
                     serverId = serverId,
-                    albums = starred.albums.map { it.copy(isStarred = true) },
+                    albums = starredAlbums,
                     preserveMissingCopyright = true,
                 )
             }
             if (starred.songs.isNotEmpty()) {
+                val starredSongs = normalizeSongsFolder(
+                    starred.songs.map { it.copy(isStarred = true) },
+                    musicFolderId,
+                )
                 persistSongs(
                     serverId = serverId,
-                    songs = starred.songs.map { it.copy(isStarred = true) },
+                    songs = starredSongs,
+                    preserveExistingMetadata = true,
                 )
             }
             if (!isCurrent()) throw StarReconciliationDeferred()
@@ -950,13 +1090,18 @@ class OfflineFirstLibraryRepository internal constructor(
     override suspend fun refreshMusicFolders(serverId: ServerId): Result<Unit> = runSuspendCatching {
         if (serverId.isLocalFolderId) return@runSuspendCatching
         val startGen = otherCacheRepository.currentGeneration()
+        val startCatalogGen = catalogGeneration(serverId)
         val folders = apiClient.getMusicFolders(serverId = serverId)
         currentCoroutineContext().ensureActive()
         check(folders.all { it.serverId == serverId }) { "Music folders belong to a different server" }
         database.withTransaction {
-            if (otherCacheRepository.currentGeneration() != startGen) return@withTransaction
-            musicFolderDao.deleteByServer(serverId.value)
+            if (otherCacheRepository.currentGeneration() != startGen ||
+                catalogGeneration(serverId) != startCatalogGen
+            ) {
+                return@withTransaction
+            }
             if (folders.isNotEmpty()) {
+                musicFolderDao.deleteByServer(serverId.value)
                 musicFolderDao.upsertMusicFolders(folders.map { it.toEntity() })
             }
             otherCacheRepository.markValidated(
@@ -999,6 +1144,15 @@ class OfflineFirstLibraryRepository internal constructor(
                 serverId = serverId,
                 rawQuery = query,
                 musicFolderId = if (serverId.isLocalFolderId) null else musicFolderId,
+                allowLikeFallback = true,
+            )
+        },
+        onlineFusionSearch = { query ->
+            searchOfflineLocal(
+                serverId = serverId,
+                rawQuery = query,
+                musicFolderId = if (serverId.isLocalFolderId) null else musicFolderId,
+                allowLikeFallback = false,
             )
         },
         onOnlineResultsPersisted = { onlineResults ->
@@ -1372,6 +1526,24 @@ class OfflineFirstLibraryRepository internal constructor(
     override fun observeSongCount(serverId: ServerId): Flow<Int> =
         songDao.observeSongCountByServer(serverId.value)
 
+    override fun observeArtistCount(serverId: ServerId): Flow<Int> =
+        artistDao.observeCountByServer(serverId.value)
+
+    override fun observePlaylistCount(serverId: ServerId): Flow<Int> =
+        playlistDao.observeCountByServer(serverId.value)
+
+    override fun observeGenreCount(serverId: ServerId): Flow<Int> =
+        genreDao.observeCountByServer(serverId.value)
+
+    override fun observeStarredCount(serverId: ServerId): Flow<Int> = combine(
+        artistDao.observeStarredCountByServer(serverId.value),
+        albumDao.observeStarredCountByServer(serverId.value),
+        songDao.observeStarredCountByServer(serverId.value),
+    ) { artists, albums, songs -> artists + albums + songs }.distinctUntilChanged()
+
+    override fun observeMusicFolderCount(serverId: ServerId): Flow<Int> =
+        musicFolderDao.observeCountByServer(serverId.value)
+
     @OptIn(ExperimentalCoroutinesApi::class)
     override fun observeAlbumCount(serverId: ServerId, musicFolderId: String?): Flow<Int> {
         if (serverId.isLocalFolderId) return albumDao.observeCountByServer(serverId.value, null)
@@ -1433,15 +1605,17 @@ class OfflineFirstLibraryRepository internal constructor(
                 currentCoroutineContext().ensureActive()
                 if (catalogGeneration(serverId) != startCatalogGen) break
                 val result = try {
-                    apiClient.search3Background(
-                        serverId = serverId,
-                        query = "",
-                        artistCount = 0,
-                        albumCount = 0,
-                        songCount = minOf(FULL_SYNC_PAGE_SIZE, targetLimit - processed),
-                        songOffset = offset,
-                        musicFolderId = folder,
-                    )
+                    withRateLimitRetry {
+                        apiClient.search3Background(
+                            serverId = serverId,
+                            query = "",
+                            artistCount = 0,
+                            albumCount = 0,
+                            songCount = minOf(FULL_SYNC_PAGE_SIZE, targetLimit - processed),
+                            songOffset = offset,
+                            musicFolderId = folder,
+                        )
+                    }
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (error: Throwable) {
@@ -1455,6 +1629,13 @@ class OfflineFirstLibraryRepository internal constructor(
                             "Fallback random songs belong to a different server"
                         }
                         persistSongsIfCatalogCurrent(serverId, normalizeSongsFolder(fallback, folder), startCatalogGen)
+                        markFullSyncFinished(
+                            serverId = serverId,
+                            listType = FULL_SONG_SYNC_LIST_TYPE,
+                            filterKey = filterKey,
+                            nextOffset = fallback.size,
+                            expectedCatalogGeneration = startCatalogGen,
+                        )
                         return@withLock songDao.countByServer(serverId.value)
                     }
                     throw error
@@ -1476,6 +1657,13 @@ class OfflineFirstLibraryRepository internal constructor(
                             "Fallback random songs belong to a different server"
                         }
                         persistSongsIfCatalogCurrent(serverId, normalizeSongsFolder(fallback, folder), startCatalogGen)
+                        markFullSyncFinished(
+                            serverId = serverId,
+                            listType = FULL_SONG_SYNC_LIST_TYPE,
+                            filterKey = filterKey,
+                            nextOffset = fallback.size,
+                            expectedCatalogGeneration = startCatalogGen,
+                        )
                     } else {
                         markFullSyncFinished(
                             serverId = serverId,
@@ -1518,7 +1706,7 @@ class OfflineFirstLibraryRepository internal constructor(
                     if (normalizedAlbums.isNotEmpty()) {
                         persistAlbums(serverId, normalizedAlbums, preserveMissingCopyright = true)
                     }
-                    persistSongs(serverId, normalizedSongs)
+                    persistSongs(serverId, normalizedSongs, preserveExistingMetadata = true)
                     remoteKeyDao.upsert(
                         RemoteKeyEntity(
                             serverId = serverId.value,
@@ -1573,13 +1761,15 @@ class OfflineFirstLibraryRepository internal constructor(
             while (processed < targetLimit && offset <= Int.MAX_VALUE - FULL_SYNC_PAGE_SIZE) {
                 currentCoroutineContext().ensureActive()
                 if (catalogGeneration(serverId) != startCatalogGen) break
-                val batch = apiClient.getAlbumList2Background(
-                    serverId = serverId,
-                    type = AlbumListType.ALPHABETICAL_BY_NAME,
-                    size = minOf(FULL_SYNC_PAGE_SIZE, targetLimit - processed),
-                    offset = offset,
-                    musicFolderId = folder,
-                )
+                val batch = withRateLimitRetry {
+                    apiClient.getAlbumList2Background(
+                        serverId = serverId,
+                        type = AlbumListType.ALPHABETICAL_BY_NAME,
+                        size = minOf(FULL_SYNC_PAGE_SIZE, targetLimit - processed),
+                        offset = offset,
+                        musicFolderId = folder,
+                    )
+                }
                 check(batch.all { it.serverId == serverId }) {
                     "Full album results belong to a different server"
                 }
@@ -1667,7 +1857,7 @@ class OfflineFirstLibraryRepository internal constructor(
         if (songs.isEmpty() || catalogGeneration(serverId) != expectedCatalogGeneration) return
         runInTransaction {
             if (catalogGeneration(serverId) == expectedCatalogGeneration) {
-                persistSongs(serverId, songs)
+                persistSongs(serverId, songs, preserveExistingMetadata = true)
             }
         }
     }
@@ -1699,10 +1889,11 @@ class OfflineFirstLibraryRepository internal constructor(
         serverId: ServerId,
         rawQuery: String,
         musicFolderId: String? = null,
+        allowLikeFallback: Boolean = true,
     ): SearchResults {
         val ftsQuery = FtsQuerySanitizer.toFtsMatchQuery(rawQuery)
-        val likePattern = FtsQuerySanitizer.toLikePattern(rawQuery)
-        val needsLikeAugmentation = ftsQuery == null || FtsQuerySanitizer.containsCjk(rawQuery)
+        val likePattern = if (allowLikeFallback) FtsQuerySanitizer.toLikePattern(rawQuery) else null
+        val needsLikeAugmentation = allowLikeFallback && (ftsQuery == null || FtsQuerySanitizer.containsCjk(rawQuery))
         val srv = serverId.value
 
         val ftsArtists = if (ftsQuery != null) {
@@ -1782,8 +1973,13 @@ class OfflineFirstLibraryRepository internal constructor(
     private suspend fun persistSearchResults(serverId: ServerId, results: SearchResults) {
         if (results.isEmpty) return
         val startGen = otherCacheRepository.currentGeneration()
+        val startCatalogGen = catalogGeneration(serverId)
         database.withTransaction {
-            if (otherCacheRepository.currentGeneration() != startGen) return@withTransaction
+            if (otherCacheRepository.currentGeneration() != startGen ||
+                catalogGeneration(serverId) != startCatalogGen
+            ) {
+                return@withTransaction
+            }
             if (results.artists.isNotEmpty()) {
                 artistDao.upsertArtists(results.artists.map { it.toEntity() })
             }
@@ -1791,7 +1987,7 @@ class OfflineFirstLibraryRepository internal constructor(
                 persistAlbums(serverId = serverId, albums = results.albums, preserveMissingCopyright = true)
             }
             if (results.songs.isNotEmpty()) {
-                persistSongs(serverId = serverId, songs = results.songs)
+                persistSongs(serverId = serverId, songs = results.songs, preserveExistingMetadata = true)
             }
         }
     }
@@ -1810,7 +2006,49 @@ class OfflineFirstLibraryRepository internal constructor(
         )
     }
 
-    private suspend fun persistSongs(serverId: ServerId, songs: List<Song>) = songDao.persistSongs(serverId, songs)
+    private suspend fun persistSongs(
+        serverId: ServerId,
+        songs: List<Song>,
+        preserveExistingMetadata: Boolean = false,
+    ) = songDao.persistSongs(serverId, songs, preserveExistingMetadata = preserveExistingMetadata)
+
+    private suspend fun <T> withRateLimitRetry(block: suspend () -> T): T {
+        var attempt = 0
+        while (true) {
+            try {
+                return block()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Throwable) {
+                val retryAfterMs = extractRateLimitRetryAfterMs(error)
+                if (retryAfterMs == null || attempt >= MAX_RATE_LIMIT_RETRIES) {
+                    throw error
+                }
+                attempt++
+                delay(retryAfterMs.coerceIn(MIN_RATE_LIMIT_BACKOFF_MS, MAX_RATE_LIMIT_BACKOFF_MS))
+            }
+        }
+    }
+
+    private fun extractRateLimitRetryAfterMs(error: Throwable): Long? {
+        var current: Throwable? = error
+        while (current != null) {
+            when (current) {
+                is SubsonicApiException -> {
+                    if (current.httpStatusCode == 429) {
+                        return current.retryAfterMs ?: DEFAULT_RATE_LIMIT_BACKOFF_MS
+                    }
+                }
+                is SubsonicHttpStatusException -> {
+                    if (current.statusCode == 429) {
+                        return current.retryAfterMs ?: DEFAULT_RATE_LIMIT_BACKOFF_MS
+                    }
+                }
+            }
+            current = current.cause
+        }
+        return null
+    }
 
     private inline fun <T, K> mergeWithFallback(
         primary: List<T>,
@@ -1870,6 +2108,10 @@ class OfflineFirstLibraryRepository internal constructor(
         const val FULL_SONG_SYNC_LIST_TYPE = "FULL_LIBRARY_SEARCH3_SONGS"
         const val FULL_ALBUM_SYNC_LIST_TYPE = "FULL_LIBRARY_ALBUMS"
         const val FULL_SYNC_PAGE_SIZE = 500
-        const val FULL_SYNC_PAGE_DELAY_MS = 300L
+        const val FULL_SYNC_PAGE_DELAY_MS = 350L
+        const val MAX_RATE_LIMIT_RETRIES = 3
+        const val MIN_RATE_LIMIT_BACKOFF_MS = 500L
+        const val DEFAULT_RATE_LIMIT_BACKOFF_MS = 2_000L
+        const val MAX_RATE_LIMIT_BACKOFF_MS = 60_000L
     }
 }

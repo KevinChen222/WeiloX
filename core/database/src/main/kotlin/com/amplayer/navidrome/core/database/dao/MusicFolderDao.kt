@@ -21,6 +21,9 @@ interface MusicFolderDao {
     )
     fun observeMusicFolders(serverId: String): Flow<List<MusicFolderEntity>>
 
+    @Query("SELECT COUNT(*) FROM music_folders WHERE serverId = :serverId")
+    fun observeCountByServer(serverId: String): Flow<Int>
+
     @Query("DELETE FROM music_folders WHERE serverId = :serverId")
     suspend fun deleteByServer(serverId: String)
 }

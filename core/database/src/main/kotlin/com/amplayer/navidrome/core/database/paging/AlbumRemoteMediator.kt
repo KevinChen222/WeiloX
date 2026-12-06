@@ -42,6 +42,7 @@ class AlbumRemoteMediator internal constructor(
     private val cacheTimeoutMs: Long? = null,
     private val clockMs: () -> Long = System::currentTimeMillis,
     private val currentGeneration: () -> Long = { 0L },
+    private val currentCatalogGeneration: () -> Long = { 0L },
     private val onRefreshCommitted: (suspend (startGen: Long, isEmpty: Boolean) -> Unit)? = null,
 ) : RemoteMediator<Int, AlbumWithRelations>() {
 
@@ -56,6 +57,7 @@ class AlbumRemoteMediator internal constructor(
         cacheTimeoutMs: Long? = null,
         clockMs: () -> Long = System::currentTimeMillis,
         currentGeneration: () -> Long = { 0L },
+        currentCatalogGeneration: () -> Long = { 0L },
         onRefreshCommitted: (suspend (startGen: Long, isEmpty: Boolean) -> Unit)? = null,
     ) : this(
         serverId = serverId,
@@ -70,6 +72,7 @@ class AlbumRemoteMediator internal constructor(
         cacheTimeoutMs = cacheTimeoutMs,
         clockMs = clockMs,
         currentGeneration = currentGeneration,
+        currentCatalogGeneration = currentCatalogGeneration,
         onRefreshCommitted = onRefreshCommitted,
     )
 
@@ -155,6 +158,7 @@ class AlbumRemoteMediator internal constructor(
         }
 
         val startGen = currentGeneration()
+        val startCatalogGen = currentCatalogGeneration()
         return try {
             val remoteAlbums = apiClient.getAlbumList2(
                 serverId = serverId,
@@ -193,7 +197,9 @@ class AlbumRemoteMediator internal constructor(
             }
 
             runInTransaction {
-                if (currentGeneration() != startGen) return@runInTransaction
+                if (currentGeneration() != startGen || currentCatalogGeneration() != startCatalogGen) {
+                    return@runInTransaction
+                }
                 if (loadType == LoadType.REFRESH) {
                     remoteKeyDao.deleteKey(
                         serverId = serverId.value,
@@ -214,7 +220,25 @@ class AlbumRemoteMediator internal constructor(
                         artistRefs = artistRefs,
                         preserveMissingCopyright = true,
                     )
-                    albumDao.upsertListEntries(listEntries)
+                    val entriesToUpsert = if (loadType == LoadType.APPEND) {
+                        val existingIds = HashSet<String>()
+                        listEntries.map { it.albumId }.chunked(SQLITE_BIND_CHUNK_SIZE).forEach { chunk ->
+                            existingIds.addAll(
+                                albumDao.getExistingListEntryAlbumIds(
+                                    serverId = serverId.value,
+                                    listType = listType.name,
+                                    filterKey = filterKey,
+                                    albumIds = chunk,
+                                ),
+                            )
+                        }
+                        if (existingIds.isEmpty()) listEntries else listEntries.filterNot { it.albumId in existingIds }
+                    } else {
+                        listEntries
+                    }
+                    if (entriesToUpsert.isNotEmpty()) {
+                        albumDao.upsertListEntries(entriesToUpsert)
+                    }
                 }
 
                 remoteKeyDao.upsert(
@@ -247,6 +271,7 @@ class AlbumRemoteMediator internal constructor(
     companion object {
         const val DEFAULT_PAGE_SIZE: Int = 50
         const val DEFAULT_CACHE_TIMEOUT_MS: Long = 5 * 60 * 1_000L
+        private const val SQLITE_BIND_CHUNK_SIZE = 500
 
         fun buildFilterKey(genre: String?, musicFolderId: String?): String =
             "genre=${genre.orEmpty()}|folder=${musicFolderId.orEmpty()}"

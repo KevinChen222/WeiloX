@@ -103,6 +103,17 @@ enum class AlbumQuickPlayMode {
 }
 
 @Immutable
+data class LibraryCountsState(
+    val playlistCount: Int = 0,
+    val artistCount: Int = 0,
+    val albumCount: Int = 0,
+    val songCount: Int = 0,
+    val genreCount: Int = 0,
+    val starredCount: Int = 0,
+    val musicFolderCount: Int = 0,
+)
+
+@Immutable
 data class LibraryOverviewState(
     val artists: ImmutableList<Artist> = persistentListOf(),
     val playlists: ImmutableList<Playlist> = persistentListOf(),
@@ -445,6 +456,7 @@ class LibraryBrowseViewModel internal constructor(
     private class DetailRefreshLane {
         val mutex = Mutex()
         var latest: DetailRefreshJob? = null
+        var latestGeneration: Long = 0L
         var users = 0
     }
     private data class FreshDetail(val epoch: Long, val loadedAtMs: Long)
@@ -522,6 +534,79 @@ class LibraryBrowseViewModel internal constructor(
             started = SharingStarted.WhileSubscribed(5_000L),
             initialValue = 0,
         )
+
+    /**
+     * Lightweight SQLite COUNT(*)-backed category badge counts for Library Root & subpage headers.
+     * Avoids collecting 10k+ artist rows or `@Transaction` starred lists on every sync batch.
+     */
+    val libraryCounts: StateFlow<LibraryCountsState> = activeServer
+        .map { server -> server?.let { it.id to it.musicFolderId } }
+        .distinctUntilChanged()
+        .flatMapLatest { serverPair ->
+            if (serverPair == null) {
+                flowOf(LibraryCountsState())
+            } else {
+                val (serverId, musicFolderId) = serverPair
+                combine(
+                    libraryRepository.observePlaylistCount(serverId),
+                    libraryRepository.observeArtistCount(serverId),
+                    libraryRepository.observeAlbumCount(serverId, musicFolderId),
+                    libraryRepository.observeSongCount(serverId),
+                    libraryRepository.observeGenreCount(serverId),
+                ) { playlists, artists, albums, songs, genres ->
+                    LibraryCountsState(
+                        playlistCount = playlists,
+                        artistCount = artists,
+                        albumCount = albums,
+                        songCount = songs,
+                        genreCount = genres,
+                    )
+                }.combine(
+                    combine(
+                        libraryRepository.observeStarredCount(serverId),
+                        libraryRepository.observeMusicFolderCount(serverId),
+                    ) { starred, folders -> starred to folders },
+                ) { base, (starred, folders) ->
+                    base.copy(
+                        starredCount = starred,
+                        musicFolderCount = folders,
+                    )
+                }.distinctUntilChanged()
+            }
+        }
+        .stateIn(
+            scope = scope,
+            started = SharingStarted.WhileSubscribed(5_000L),
+            initialValue = LibraryCountsState(),
+        )
+
+    /** Focused genre list observer so Search & Genres screens do not pull in full [libraryOverview]. */
+    val libraryGenres: StateFlow<ImmutableList<Genre>> = activeServer
+        .map { it?.id }
+        .distinctUntilChanged()
+        .flatMapLatest { serverId ->
+            if (serverId == null) flowOf(persistentListOf())
+            else libraryRepository.observeGenres(serverId)
+        }
+        .stateIn(
+            scope = scope,
+            started = SharingStarted.WhileSubscribed(5_000L),
+            initialValue = persistentListOf(),
+        )
+
+    /** Paging 3 stream over all indexed songs for [LibrarySongsScreen] without loading 400k rows into RAM. */
+    val pagedAllSongs: Flow<PagingData<Song>> = combine(
+        activeServer.map { it?.id }.distinctUntilChanged(),
+        _selectedSongSortOrder,
+    ) { serverId, sortOrder ->
+        serverId to sortOrder
+    }.flatMapLatest { (serverId, sortOrder) ->
+        if (serverId == null) {
+            flowOf(PagingData.empty())
+        } else {
+            libraryRepository.pagedAllSongs(serverId = serverId, sortOrder = sortOrder)
+        }
+    }.cachedIn(scope)
     /**
      * Paged stream strictly pinned to [LibraryAlbumSortOrder.RECENTLY_ADDED] for Library Root's
      * "最近添加" grid and Listen Now fallback, completely isolated from the `ALL_ALBUMS` subpage sort.
@@ -855,13 +940,19 @@ class LibraryBrowseViewModel internal constructor(
     fun refreshAllSongs(force: Boolean = false) {
         val server = activeServer.value ?: return
         if (server.isLocalFolder) return
-        if (!force && allSongs.value.isNotEmpty()) return
+        if (!force && (libraryCounts.value.songCount > 0 || allSongs.value.isNotEmpty())) return
         if (_isRefreshingSongs.value) return
         val epoch = sessionCoordinator.currentEpoch()
         if (force) {
             fullSongSyncJob?.cancel()
         }
         scope.launch {
+            if (!force) {
+                val existingCount = libraryRepository.observeSongCount(server.id).firstOrNull() ?: 0
+                if (existingCount > 0 || !sessionCoordinator.isSessionCurrent(epoch, server.id)) {
+                    return@launch
+                }
+            }
             _isRefreshingSongs.value = true
             try {
                 libraryRepository.refreshAllSongs(
@@ -1643,7 +1734,7 @@ class LibraryBrowseViewModel internal constructor(
         key = key,
         force = force,
         cache = albumDetailCache,
-        observe = libraryRepository::observeAlbumDetail,
+        readCached = libraryRepository::getAlbumDetail,
         refresh = libraryRepository::refreshAlbumDetail,
         isFreshInLedger = libraryRepository::isAlbumDetailFresh,
         isDetailComplete = { detail ->
@@ -1674,7 +1765,7 @@ class LibraryBrowseViewModel internal constructor(
         key = key,
         force = force,
         cache = artistDetailCache,
-        observe = libraryRepository::observeArtistDetail,
+        readCached = libraryRepository::getArtistDetail,
         refresh = libraryRepository::refreshArtistDetail,
         isFreshInLedger = libraryRepository::isArtistDetailFresh,
         isDetailComplete = { detail ->
@@ -1695,7 +1786,7 @@ class LibraryBrowseViewModel internal constructor(
         key = key,
         force = force,
         cache = playlistDetailCache,
-        observe = libraryRepository::observePlaylistDetail,
+        readCached = libraryRepository::getPlaylistDetail,
         refresh = libraryRepository::refreshPlaylistDetail,
         isFreshInLedger = libraryRepository::isPlaylistDetailFresh,
         isDetailComplete = { detail ->
@@ -1714,7 +1805,7 @@ class LibraryBrowseViewModel internal constructor(
         key: DetailRouteKey,
         force: Boolean,
         cache: RouteDetailStateCache<S, D>,
-        observe: (ServerId, String) -> Flow<D?>,
+        readCached: suspend (ServerId, String) -> D?,
         refresh: suspend (ServerId, String) -> Result<D>,
         isFreshInLedger: suspend (ServerId, String) -> Boolean,
         isDetailComplete: (D) -> Boolean,
@@ -1737,20 +1828,34 @@ class LibraryBrowseViewModel internal constructor(
 
             val lane = detailRefreshLanes.getOrPut(refreshKey) { DetailRefreshLane() }
             lane.users++
+            val generation = detailLoadGeneration.incrementAndGet()
+            lane.latestGeneration = generation
+            val initialCached = cache.snapshot(key, summary).detail
+            val initialHasContent = initialCached != null && hasDisplayableContent(initialCached)
+            // Mark loading synchronously BEFORE any Room read when content is missing or on
+            // explicit retry so the UI never flashes or stalls on "该专辑暂无曲目" while Room is busy.
+            val preMarkedLoading = !initialHasContent || force
+            if (preMarkedLoading) {
+                cache.markLoading(key, generation)
+            }
             val next = scope.launch(start = CoroutineStart.LAZY) {
-                lane.mutex.withLock {
-                    if (!sessionCoordinator.isSessionCurrent(epoch, key.serverId)) return@withLock
-                    val generation = detailLoadGeneration.incrementAndGet()
+                suspend fun executeRefreshBody() {
+                    if (!sessionCoordinator.isSessionCurrent(epoch, key.serverId)) return
                     val starRefreshHandle = starOverlay?.beginRefresh(key)
-                    var markedLoading = false
+                    var markedLoading = preMarkedLoading
                     try {
                         var cachedDetail = cache.snapshot(key, summary).detail
-                        if (cachedDetail == null) {
-                            val observed = observe(key.serverId, key.entityId).firstOrNull()
+                        // On explicit forced retry ("重新拉取"), skip Room read completely so a busy
+                        // SQLite executor can never delay or block the interactive network fetch.
+                        if (!force && cachedDetail == null) {
+                            val observed = runCancellableCatching {
+                                readCached(key.serverId, key.entityId)
+                            }.getOrNull()
                             coroutineContext.ensureActive()
                             if (observed != null) {
                                 synchronized(detailRefreshJobsLock) {
-                                    if (matchesRoute(summary(observed)) &&
+                                    if (lane.latestGeneration == generation &&
+                                        matchesRoute(summary(observed)) &&
                                         sessionCoordinator.isSessionCurrent(epoch, key.serverId)
                                     ) {
                                         val reconciled = reconcileDetailStar(
@@ -1772,9 +1877,15 @@ class LibraryBrowseViewModel internal constructor(
                         val hasContent = cachedDetail != null && hasDisplayableContent(cachedDetail)
                         if (!key.serverId.isLocalFolderId && playbackState.value.offlineMode) {
                             if (!hasContent) {
-                                cache.markError(key, "当前处于离线模式，无法加载在线曲目")
+                                synchronized(detailRefreshJobsLock) {
+                                    if (lane.latestGeneration == generation &&
+                                        sessionCoordinator.isSessionCurrent(epoch, key.serverId)
+                                    ) {
+                                        cache.markError(key, "当前处于离线模式，无法加载在线曲目")
+                                    }
+                                }
                             }
-                            return@withLock
+                            return
                         }
 
                         // Persistent lazy-TTL gate: if Room already has complete data and the
@@ -1788,7 +1899,9 @@ class LibraryBrowseViewModel internal constructor(
                             coroutineContext.ensureActive()
                             if (freshInLedger) {
                                 synchronized(detailRefreshJobsLock) {
-                                    if (sessionCoordinator.isSessionCurrent(epoch, key.serverId)) {
+                                    if (lane.latestGeneration == generation &&
+                                        sessionCoordinator.isSessionCurrent(epoch, key.serverId)
+                                    ) {
                                         cache.clearError(key)
                                         freshDetails[refreshKey] = FreshDetail(epoch, detailClockMs())
                                         if (freshDetails.size > DETAIL_CACHE_LIMIT * DetailType.entries.size) {
@@ -1796,27 +1909,40 @@ class LibraryBrowseViewModel internal constructor(
                                         }
                                     }
                                 }
-                                return@withLock
+                                return
                             }
                         }
 
-                        // Stale-While-Revalidate: keep displaying cached Room data when tracks/items
-                        // are already visible; mark loading whenever content is empty (even if an
-                        // AlbumEntity header row exists in Room with 0 songs) or on forced retry.
+                        // Stale-While-Revalidate: if Room already had displayable content on a non-forced
+                        // refresh, clear the provisional loading indicator while revalidating silently;
+                        // otherwise ensure loading is marked before the network call.
                         if (!hasContent || force) {
-                            cache.markLoading(key, generation)
-                            markedLoading = true
+                            if (!markedLoading) {
+                                cache.markLoading(key, generation)
+                                markedLoading = true
+                            }
+                        } else if (markedLoading) {
+                            cache.clearLoading(key, generation)
+                            markedLoading = false
                         }
                         val refreshResult = refresh(key.serverId, key.entityId)
                         coroutineContext.ensureActive()
                         val detail = refreshResult.getOrElse { error ->
-                            if (sessionCoordinator.isSessionCurrent(epoch, key.serverId) && !hasContent) {
-                                cache.markError(key, formatDetailLoadError(error))
+                            synchronized(detailRefreshJobsLock) {
+                                if (lane.latestGeneration == generation &&
+                                    sessionCoordinator.isSessionCurrent(epoch, key.serverId) &&
+                                    !hasContent
+                                ) {
+                                    cache.markError(key, formatDetailLoadError(error))
+                                }
                             }
-                            return@withLock
+                            return
                         }
                         synchronized(detailRefreshJobsLock) {
-                            if (matchesRoute(summary(detail)) && sessionCoordinator.isSessionCurrent(epoch, key.serverId)) {
+                            if (lane.latestGeneration == generation &&
+                                matchesRoute(summary(detail)) &&
+                                sessionCoordinator.isSessionCurrent(epoch, key.serverId)
+                            ) {
                                 val reconciled = reconcileDetailStar(
                                     key = key,
                                     detail = detail,
@@ -1843,9 +1969,23 @@ class LibraryBrowseViewModel internal constructor(
                         }
                     }
                 }
+
+                // Forced retry ("重新拉取") bypasses lane.mutex so it can never be stalled behind a
+                // cancelled previous attempt still blocked inside a non-interruptible SQLite query;
+                // commit ordering is fenced by lane.latestGeneration under detailRefreshJobsLock.
+                if (force) {
+                    executeRefreshBody()
+                } else {
+                    lane.mutex.withLock {
+                        executeRefreshBody()
+                    }
+                }
             }
             lane.latest = DetailRefreshJob(epoch, next)
             next.invokeOnCompletion {
+                if (preMarkedLoading) {
+                    cache.clearLoading(key, generation)
+                }
                 synchronized(detailRefreshJobsLock) {
                     if (lane.latest?.job === next) lane.latest = null
                     if (--lane.users == 0) detailRefreshLanes.remove(refreshKey)

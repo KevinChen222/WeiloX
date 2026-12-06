@@ -43,6 +43,7 @@ class AlbumReleaseYearRemoteMediator internal constructor(
     private val cacheTimeoutMs: Long? = null,
     private val clockMs: () -> Long = System::currentTimeMillis,
     private val currentGeneration: () -> Long = { 0L },
+    private val currentCatalogGeneration: () -> Long = { 0L },
     private val onRefreshCommitted: (suspend (startGen: Long, isEmpty: Boolean) -> Unit)? = null,
 ) : RemoteMediator<Int, AlbumWithRelations>() {
 
@@ -55,6 +56,7 @@ class AlbumReleaseYearRemoteMediator internal constructor(
         cacheTimeoutMs: Long? = null,
         clockMs: () -> Long = System::currentTimeMillis,
         currentGeneration: () -> Long = { 0L },
+        currentCatalogGeneration: () -> Long = { 0L },
         onRefreshCommitted: (suspend (startGen: Long, isEmpty: Boolean) -> Unit)? = null,
     ) : this(
         serverId = serverId,
@@ -67,6 +69,7 @@ class AlbumReleaseYearRemoteMediator internal constructor(
         cacheTimeoutMs = cacheTimeoutMs,
         clockMs = clockMs,
         currentGeneration = currentGeneration,
+        currentCatalogGeneration = currentCatalogGeneration,
         onRefreshCommitted = onRefreshCommitted,
     )
 
@@ -128,6 +131,7 @@ class AlbumReleaseYearRemoteMediator internal constructor(
         }
 
         val startGen = currentGeneration()
+        val startCatalogGen = currentCatalogGeneration()
         val requestedSize = releaseYearRequestSize(offset, pageSize)
         return try {
             val remoteAlbums = apiClient.getAlbumList2(
@@ -159,7 +163,9 @@ class AlbumReleaseYearRemoteMediator internal constructor(
             val artistRefs = normalizedAlbums.flatMap { it.toArtistCrossRefs() }
 
             runInTransaction {
-                if (currentGeneration() != startGen) return@runInTransaction
+                if (currentGeneration() != startGen || currentCatalogGeneration() != startCatalogGen) {
+                    return@runInTransaction
+                }
                 if (albumEntities.isNotEmpty()) {
                     albumDao.upsertAlbumsWithRefs(
                         serverId = serverId.value,

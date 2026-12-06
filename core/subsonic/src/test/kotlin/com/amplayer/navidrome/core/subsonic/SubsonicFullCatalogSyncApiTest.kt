@@ -245,4 +245,75 @@ class SubsonicFullCatalogSyncApiTest {
         assertEquals("500", formParams["songCount"])
         assertEquals("250", formParams["songOffset"])
     }
+
+    @Test
+    fun `getAlbum getMusicDirectory fallback recurses 1 level into multi-disc subdirectories`() = runTest {
+        val registry = TofuCertificateRegistry()
+        val client = SharedOkHttpClientFactory.create(registry, TEST_APP_VERSION_NAME)
+        val resolver = ServerEndpointResolver()
+        val executor = SubsonicHttpExecutor(client, json, registry, resolver)
+        val dataStore = PreferenceDataStoreFactory.create(
+            scope = backgroundScope,
+            produceFile = { tempFolder.newFile("sync_multidisc.preferences_pb") },
+        )
+        val repository = DataStoreServerRepository(
+            dataStore = dataStore,
+            credentialCipher = AesGcmJvmCredentialCipher(),
+            json = json,
+            certificateRegistry = registry,
+            endpointResolver = resolver,
+            httpExecutor = executor,
+        )
+        val apiClient = DefaultSubsonicApiClient(repository, executor)
+
+        server.enqueue(
+            MockResponse().setBody(
+                """{"subsonic-response":{"status":"ok","version":"1.16.1","openSubsonic":true,"openSubsonicExtensions":[]}}""",
+            ),
+        )
+        server.enqueue(
+            MockResponse().setBody(
+                """{"subsonic-response":{"status":"ok","version":"1.16.1"}}""",
+            ),
+        )
+        val saved = repository.testAndSaveServer(
+            ServerDraft(
+                name = "Folder Album Server",
+                primaryUrl = server.url("/").toString(),
+                username = "listener",
+                secret = "top-secret",
+                allowInsecureHttp = true,
+            ),
+        ).getOrThrow()
+        repeat(2) { server.takeRequest(2, TimeUnit.SECONDS) }
+
+        // 1) getAlbum returns 0 songs
+        server.enqueue(
+            MockResponse().setBody(
+                """{"subsonic-response":{"status":"ok","version":"1.16.1","album":{"id":"alb-box","name":"Box Set","artist":"Composer","song":[]}}}""",
+            ),
+        )
+        // 2) getMusicDirectory(alb-box) returns 2 disc folders
+        server.enqueue(
+            MockResponse().setBody(
+                """{"subsonic-response":{"status":"ok","version":"1.16.1","directory":{"id":"alb-box","name":"Box Set","child":[{"id":"disc-1","title":"Disc 1","isDir":true},{"id":"disc-2","title":"Disc 2","isDir":true}]}}}""",
+            ),
+        )
+        // 3) getMusicDirectory(disc-1) & getMusicDirectory(disc-2) return tracks
+        server.enqueue(
+            MockResponse().setBody(
+                """{"subsonic-response":{"status":"ok","version":"1.16.1","directory":{"id":"disc-1","name":"Disc 1","child":[{"id":"trk-1","title":"Track 1","artist":"Composer","discNumber":1,"track":1,"isDir":false}]}}}""",
+            ),
+        )
+        server.enqueue(
+            MockResponse().setBody(
+                """{"subsonic-response":{"status":"ok","version":"1.16.1","directory":{"id":"disc-2","name":"Disc 2","child":[{"id":"trk-2","title":"Track 2","artist":"Composer","discNumber":2,"track":1,"isDir":false}]}}}""",
+            ),
+        )
+
+        val detail = apiClient.getAlbum(serverId = saved.id, albumId = "alb-box")
+        assertEquals("alb-box", detail.album.id)
+        assertEquals(listOf("trk-1", "trk-2"), detail.songs.map { it.id })
+        assertEquals(listOf("alb-box", "alb-box"), detail.songs.map { it.albumId })
+    }
 }

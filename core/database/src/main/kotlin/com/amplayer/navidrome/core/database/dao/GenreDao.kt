@@ -24,6 +24,9 @@ interface GenreDao {
     @Query("SELECT * FROM genres WHERE serverId = :serverId")
     suspend fun getAllByServer(serverId: String): List<GenreEntity>
 
+    @Query("SELECT COUNT(*) FROM genres WHERE serverId = :serverId")
+    fun observeCountByServer(serverId: String): Flow<Int>
+
     @Query("DELETE FROM genres WHERE serverId = :serverId")
     suspend fun deleteByServer(serverId: String)
 }

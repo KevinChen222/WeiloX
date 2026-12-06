@@ -104,8 +104,8 @@ class OfflineFirstLibraryFullSyncTest {
         assertTrue(result.isSuccess)
         assertEquals(720, result.getOrThrow())
         assertEquals(listOf(0, 500, 680, 720), api.search3BgOffsets)
-        // 3 non-empty pages -> 3 * 300ms throttle delays
-        assertEquals(900L, testScheduler.currentTime)
+        // 3 non-empty pages -> 3 * 350ms throttle delays
+        assertEquals(1_050L, testScheduler.currentTime)
 
         val key = db.remoteKeys.getKey(srv.value, "FULL_LIBRARY_SEARCH3_SONGS", "")
         assertEquals(720, key?.nextOffset)
@@ -176,8 +176,8 @@ class OfflineFirstLibraryFullSyncTest {
         assertEquals(1, api1.randomSongsCalls)
         // Folder normalized on persisted fallback songs
         assertTrue(db1.songs.allFor(srv.value).all { it.musicFolderId == "f1" })
-        // Fallback does not mark full sync completed
-        assertNull(db1.remoteKeys.getKey(srv.value, "FULL_LIBRARY_SEARCH3_SONGS", "f1"))
+        // Fallback marks full sync completed so legacy servers do not repeat getRandomSongs on every launch
+        assertEquals(true, db1.remoteKeys.getKey(srv.value, "FULL_LIBRARY_SEARCH3_SONGS", "f1")?.endOfPaginationReached)
 
         // Case 2: search3 returns empty on page 0
         val db2 = FakeAmPlayerDatabase()
@@ -396,6 +396,131 @@ class OfflineFirstLibraryFullSyncTest {
         assertEquals(500, repo.observeAlbumCount(srv, null).first())
     }
 
+    @Test
+    fun `refreshAlbumDetail preserves cached tracks on transiently empty response when songCount is positive`() = runTest {
+        val db = FakeAmPlayerDatabase()
+        val albumId = "alb-transient-empty"
+        db.songs.upsertSongs(
+            listOf(
+                SongEntity(
+                    serverId = srv.value,
+                    id = "cached-track-1",
+                    title = "Cached Track",
+                    albumId = albumId,
+                    displayArtist = "Artist",
+                ),
+            ),
+        )
+        val deletedByIds = mutableListOf<List<String>>()
+        val api = RecordingSubsonicApiClient(
+            onGetAlbum = { _, id ->
+                AlbumWithSongs(
+                    album = Album(
+                        id = id,
+                        serverId = srv,
+                        title = "Transient Empty",
+                        displayArtist = "Artist",
+                        songCount = 10,
+                    ),
+                    songs = persistentListOf(),
+                )
+            },
+        )
+        val repo = createRepo(db, api)
+
+        repo.refreshAlbumDetail(srv, albumId).getOrThrow()
+        assertTrue(
+            "Transiently empty remote response with songCount>0 must not prune cached songs",
+            db.ledgerDeletes.none { it.startsWith("unprotectedSongsByIds:") },
+        )
+        assertEquals(0, deletedByIds.size)
+    }
+
+    @Test
+    fun `refreshAllSongs marks getRandomSongs fallback done and retries HTTP 429 retryAfterMs`() = runTest {
+        val db = FakeAmPlayerDatabase()
+        var attempts = 0
+        val api = RecordingSubsonicApiClient(
+            onSearch3Bg = { _, _, _, _, _, offset, _ ->
+                attempts++
+                if (attempts == 1) {
+                    throw com.amplayer.navidrome.core.subsonic.SubsonicApiException(
+                        code = 0,
+                        message = "Too Many Requests",
+                        httpStatusCode = 429,
+                        retryAfterMs = 500L,
+                    )
+                }
+                if (offset == 0) SearchResults() else SearchResults()
+            },
+            onRandomSongs = { serverId, _, _ -> makeSongs(serverId, 0, 12) },
+        )
+        val repo = createRepo(db, api)
+
+        val first = repo.refreshAllSongs(serverId = srv, maxSongs = Int.MAX_VALUE)
+        assertTrue(first.isSuccess)
+        assertEquals(12, first.getOrThrow())
+        assertEquals(2, attempts) // 1st hit 429, 2nd retried and returned empty -> getRandomSongs fallback
+        assertEquals(1, api.randomSongsCalls)
+        assertEquals(true, db.remoteKeys.getKey(srv.value, "FULL_LIBRARY_SEARCH3_SONGS", "")?.endOfPaginationReached)
+
+        // Second call must short-circuit cleanly instead of repeating getRandomSongs on every launch.
+        val second = repo.refreshAllSongs(serverId = srv, maxSongs = Int.MAX_VALUE)
+        assertTrue(second.isSuccess)
+        assertEquals(1, api.randomSongsCalls)
+    }
+
+    @Test
+    fun `upsertAlbumsWithRefs preserves richer detail metadata and starred state when summary DTO omits them`() = runTest {
+        val dao = ReactiveInMemoryAlbumDao()
+        dao.upsertAlbum(
+            AlbumEntity(
+                serverId = srv.value,
+                id = "alb-rich",
+                title = "Rich Album",
+                displayArtist = "Artist",
+                copyright = "(P) 2026 Label",
+                discTitles = mapOf(1 to "Side A"),
+                recordLabel = "Blue Note",
+                catalogNumber = "BN-001",
+                releaseVersion = "Deluxe",
+                originalReleaseDate = "1964-01-01",
+                musicBrainzId = "mbid-123",
+                musicFolderId = "folder-jazz",
+                isStarred = true,
+                starredAtEpochMs = 123456L,
+            ),
+        )
+
+        // Summary DTO from getAlbumList2/search3 omits detail fields and starred flag.
+        dao.upsertAlbumsWithRefs(
+            serverId = srv.value,
+            albums = listOf(
+                AlbumEntity(
+                    serverId = srv.value,
+                    id = "alb-rich",
+                    title = "Rich Album",
+                    displayArtist = "Artist",
+                    isStarred = false,
+                ),
+            ),
+            artistRefs = emptyList(),
+            preserveMissingCopyright = true,
+        )
+
+        val stored = dao.getAllByServer(srv.value).single()
+        assertEquals("(P) 2026 Label", stored.copyright)
+        assertEquals(mapOf(1 to "Side A"), stored.discTitles)
+        assertEquals("Blue Note", stored.recordLabel)
+        assertEquals("BN-001", stored.catalogNumber)
+        assertEquals("Deluxe", stored.releaseVersion)
+        assertEquals("1964-01-01", stored.originalReleaseDate)
+        assertEquals("mbid-123", stored.musicBrainzId)
+        assertEquals("folder-jazz", stored.musicFolderId)
+        assertTrue(stored.isStarred)
+        assertEquals(123456L, stored.starredAtEpochMs)
+    }
+
     private fun createRepo(
         db: FakeAmPlayerDatabase,
         api: SubsonicApiClient,
@@ -541,6 +666,11 @@ class OfflineFirstLibraryFullSyncTest {
                     ledgerDeletes += "remoteKeys:$srv"
                     Unit
                 }
+                "deleteUnprotectedSongsByIds" -> {
+                    val srv = args?.getOrNull(0) as? String
+                    ledgerDeletes += "unprotectedSongsByIds:$srv"
+                    Unit
+                }
                 "deleteUnprotectedRemoteSongs" -> {
                     val srv = args?.getOrNull(0) as? String
                     ledgerDeletes += "unprotectedSongs:$srv"
@@ -638,6 +768,16 @@ class OfflineFirstLibraryFullSyncTest {
         }
 
         override suspend fun getCopyrightByIds(serverId: String, albumIds: List<String>): List<AlbumCopyrightRow> = emptyList()
+        override suspend fun getAlbumEntitiesByIds(serverId: String, albumIds: List<String>): List<AlbumEntity> {
+            val idSet = albumIds.toSet()
+            return state.value.values.filter { it.serverId == serverId && it.id in idSet }
+        }
+        override suspend fun getExistingListEntryAlbumIds(
+            serverId: String,
+            listType: String,
+            filterKey: String,
+            albumIds: List<String>,
+        ): List<String> = emptyList()
         override suspend fun deleteArtistCrossRefsForAlbums(serverId: String, albumIds: List<String>) = Unit
         override suspend fun upsertArtistCrossRefs(refs: List<AlbumArtistCrossRef>) = Unit
         override suspend fun upsertListEntries(entries: List<AlbumListEntryEntity>) = Unit
@@ -655,6 +795,9 @@ class OfflineFirstLibraryFullSyncTest {
         override fun observeStarredAlbums(serverId: String) = flowOf(emptyList<AlbumWithRelations>())
         override suspend fun setAlbumStarred(serverId: String, albumId: String, isStarred: Boolean, starredAtEpochMs: Long?) = Unit
         override suspend fun clearStarredFlags(serverId: String) = Unit
+        override suspend fun clearStarredFlagsForFolder(serverId: String, musicFolderId: String) = Unit
+        override fun observeStarredCountByServer(serverId: String): Flow<Int> =
+            state.map { map -> map.values.count { it.serverId == serverId && it.isStarred } }
 
         override fun observeCountByServer(serverId: String, musicFolderId: String?): Flow<Int> =
             state.map { map ->
@@ -681,8 +824,14 @@ class OfflineFirstLibraryFullSyncTest {
             songs: List<SongEntity>,
             artistRefs: List<SongArtistCrossRef>,
             genreRefs: List<SongGenreCrossRef>,
+            preserveExistingMetadata: Boolean,
         ) {
             upsertSongs(songs)
+        }
+
+        override suspend fun getSongEntitiesByIds(serverId: String, songIds: List<String>): List<SongEntity> {
+            val idSet = songIds.toSet()
+            return state.value.values.filter { it.serverId == serverId && it.id in idSet }
         }
 
         override suspend fun upsertSongs(songs: List<SongEntity>) {

@@ -171,8 +171,8 @@ interface LocalFolderBrowseDao {
         """
         SELECT * FROM songs
         WHERE serverId = :serverId
-          AND (:minSampleRateHz IS NULL OR COALESCE(samplingRateHz, 0) >= :minSampleRateHz)
-          AND (:minBitDepth IS NULL OR COALESCE(bitDepth, 0) >= :minBitDepth)
+          AND (:minSampleRateHz IS NULL OR samplingRateHz >= :minSampleRateHz)
+          AND (:minBitDepth IS NULL OR bitDepth >= :minBitDepth)
           AND (:channels IS NULL OR channelCount = :channels)
         ORDER BY COALESCE(albumTitle, '') COLLATE NOCASE ASC,
                  discNumber ASC,
@@ -189,7 +189,7 @@ interface LocalFolderBrowseDao {
 
     @Query(
         """
-        SELECT suffix, contentType, samplingRateHz, bitDepth, channelCount, isHiRes
+        SELECT DISTINCT suffix, contentType, samplingRateHz, bitDepth, channelCount, isHiRes
         FROM songs
         WHERE serverId = :serverId
         """,

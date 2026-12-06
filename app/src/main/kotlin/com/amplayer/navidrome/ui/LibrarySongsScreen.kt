@@ -21,12 +21,12 @@ import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
+import androidx.paging.LoadState
+import androidx.paging.compose.LazyPagingItems
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -126,10 +126,41 @@ internal fun resolveLibrarySongSortOrderFromMenuAction(actionId: String): Librar
     return LibrarySongSortOrder.entries.firstOrNull { it.name == enumName }
 }
 
+internal const val PAGED_SONGS_PLAYBACK_WINDOW_MAX: Int = 200
+
+internal data class PagedSongPlaybackWindow(
+    val songs: List<Song>,
+    val startIndex: Int,
+)
+
+internal fun buildPagedSongPlaybackWindow(
+    loadedSongs: List<Song>,
+    targetIndex: Int,
+    maxWindowSize: Int = PAGED_SONGS_PLAYBACK_WINDOW_MAX,
+): PagedSongPlaybackWindow? {
+    if (loadedSongs.isEmpty()) return null
+    val clampedTarget = targetIndex.coerceIn(0, loadedSongs.lastIndex)
+    val limit = maxWindowSize.coerceAtLeast(1)
+    if (loadedSongs.size <= limit) {
+        return PagedSongPlaybackWindow(songs = loadedSongs, startIndex = clampedTarget)
+    }
+    val leadingContext = minOf(clampedTarget, limit / 4)
+    var windowStart = (clampedTarget - leadingContext).coerceAtLeast(0)
+    val windowEndExclusive = (windowStart + limit).coerceAtMost(loadedSongs.size)
+    if (windowEndExclusive - windowStart < limit) {
+        windowStart = (windowEndExclusive - limit).coerceAtLeast(0)
+    }
+    return PagedSongPlaybackWindow(
+        songs = loadedSongs.subList(windowStart, windowEndExclusive),
+        startIndex = clampedTarget - windowStart,
+    )
+}
+
 @Composable
 fun LibrarySongsScreen(
     activeServer: ServerConfig?,
-    songs: ImmutableList<Song>,
+    pagedSongs: LazyPagingItems<Song>,
+    totalSongCount: Int,
     selectedSortOrder: LibrarySongSortOrder,
     isRefreshing: Boolean,
     currentPlayingSongId: String?,
@@ -189,6 +220,34 @@ fun LibrarySongsScreen(
     }
 
     val canRefreshOnline = activeServer != null && !activeServer.isLocalFolder
+    val loadedCount = pagedSongs.itemCount
+    val displaySongCount = maxOf(totalSongCount, loadedCount)
+    val isInitialPagingLoad = loadedCount == 0 && pagedSongs.loadState.refresh is LoadState.Loading
+    val showLoadingIndicator = isRefreshing || isInitialPagingLoad
+
+    fun launchPlaybackWindow(targetIndex: Int, targetSong: Song?, shuffle: Boolean) {
+        val loadedItems = pagedSongs.itemSnapshotList.items
+        if (loadedItems.isEmpty()) {
+            if (targetSong != null) {
+                onPlaySongsAtIndex(listOf(targetSong), 0, shuffle)
+            }
+            return
+        }
+        val resolvedIndex = if (
+            targetSong != null &&
+            loadedItems.getOrNull(targetIndex)?.id != targetSong.id
+        ) {
+            loadedItems.indexOfFirst { it.id == targetSong.id }.takeIf { it >= 0 } ?: targetIndex
+        } else {
+            targetIndex
+        }
+        val window = buildPagedSongPlaybackWindow(
+            loadedSongs = loadedItems,
+            targetIndex = resolvedIndex,
+        ) ?: return
+        onPlaySongsAtIndex(window.songs, window.startIndex, shuffle)
+    }
+
     val openSortMenu: (Float, Rect) -> Unit = { anchorY, bounds ->
         haptics.tick()
         contextMenu?.show(
@@ -262,12 +321,12 @@ fun LibrarySongsScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
                         Text(
-                            text = "${songs.size} 首单曲 · ${selectedSortOrder.compactLabel}",
+                            text = "$displaySongCount 首单曲 · ${selectedSortOrder.compactLabel}",
                             style = AmTheme.typography.subhead.tabularNumbers,
                             color = colors.labelSecondary,
                             modifier = Modifier.testTag("library_songs_summary"),
                         )
-                        if (isRefreshing) {
+                        if (showLoadingIndicator) {
                             CircularProgressIndicator(
                                 modifier = Modifier.size(16.dp),
                                 strokeWidth = 2.dp,
@@ -283,22 +342,22 @@ fun LibrarySongsScreen(
                         LibrarySongsActionButton(
                             label = "播放全部",
                             icon = AmIcons.Play,
-                            enabled = songs.isNotEmpty(),
+                            enabled = loadedCount > 0,
                             testTag = "library_songs_play_all",
                             onClick = {
                                 haptics.tick()
-                                onPlaySongsAtIndex(songs, 0, false)
+                                launchPlaybackWindow(targetIndex = 0, targetSong = null, shuffle = false)
                             },
                             modifier = Modifier.weight(1f),
                         )
                         LibrarySongsActionButton(
                             label = "随机播放",
                             icon = AmIcons.Shuffle,
-                            enabled = songs.isNotEmpty(),
+                            enabled = loadedCount > 0,
                             testTag = "library_songs_shuffle_all",
                             onClick = {
                                 haptics.tick()
-                                onPlaySongsAtIndex(songs, 0, true)
+                                launchPlaybackWindow(targetIndex = 0, targetSong = null, shuffle = true)
                             },
                             modifier = Modifier.weight(1f),
                         )
@@ -306,7 +365,7 @@ fun LibrarySongsScreen(
                 }
             }
 
-            if (songs.isEmpty()) {
+            if (loadedCount == 0) {
                 item(key = "library_songs_empty") {
                     Column(
                         modifier = Modifier
@@ -315,7 +374,7 @@ fun LibrarySongsScreen(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        if (isRefreshing) {
+                        if (showLoadingIndicator) {
                             CircularProgressIndicator(
                                 modifier = Modifier.size(22.dp),
                                 strokeWidth = 2.dp,
@@ -348,16 +407,24 @@ fun LibrarySongsScreen(
                     }
                 }
             } else {
-                itemsIndexed(
-                    items = songs,
-                    key = { _, song -> "${song.serverId.value}_${song.id}" },
-                ) { index, song ->
+                items(
+                    count = loadedCount,
+                    key = { index ->
+                        if (index in 0 until pagedSongs.itemCount) {
+                            pagedSongs.peek(index)?.let { "${it.serverId.value}_${it.id}" }
+                                ?: "song_placeholder_$index"
+                        } else {
+                            "song_oob_$index"
+                        }
+                    },
+                    contentType = { "library_song_row" },
+                ) { index ->
+                    val song = pagedSongs.safeGet(index) ?: return@items
                     val isCurrent = song.id == currentPlayingSongId
                     val subtitle = remember(song.displayArtist, song.albumTitle) {
                         val album = song.albumTitle?.takeIf { it.isNotBlank() }
                         if (album != null) "${song.displayArtist} · $album" else song.displayArtist
                     }
-                    var moreBounds by remember { mutableStateOf<Rect?>(null) }
                     val openSongMenu: (Float, Rect?) -> Unit = { anchorY, anchorBounds ->
                         contextMenu?.showSongMenu(
                             song = song,
@@ -383,7 +450,11 @@ fun LibrarySongsScreen(
                             .amContextMenuAnchorTrigger(
                                 onTap = {
                                     haptics.tick()
-                                    onPlaySongsAtIndex(songs, index, false)
+                                    launchPlaybackWindow(
+                                        targetIndex = index,
+                                        targetSong = song,
+                                        shuffle = false,
+                                    )
                                 },
                                 onOpenMenu = { anchorY, anchorBounds -> openSongMenu(anchorY, anchorBounds) },
                             )
@@ -449,8 +520,24 @@ fun LibrarySongsScreen(
                             )
                         }
                     }
-                    if (index < songs.lastIndex) {
+                    if (index < loadedCount - 1) {
                         AmHairlineDivider(startIndent = 54.dp)
+                    }
+                }
+                if (pagedSongs.loadState.append is LoadState.Loading) {
+                    item(key = "library_songs_append_loading") {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 16.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(20.dp),
+                                strokeWidth = 2.dp,
+                                color = colors.brandPrimary,
+                            )
+                        }
                     }
                 }
             }

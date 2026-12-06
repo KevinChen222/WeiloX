@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import com.amplayer.navidrome.core.database.AmPlayerDatabase
 import com.amplayer.navidrome.core.database.DatabaseModuleContract
 import com.amplayer.navidrome.core.database.LibraryRepository
@@ -56,7 +57,16 @@ object DatabaseModule {
         context,
         AmPlayerDatabase::class.java,
         name,
-    ).addMigrations(*migrations)
+    )
+        .addMigrations(*migrations)
+        .addCallback(
+            object : RoomDatabase.Callback() {
+                override fun onOpen(db: SupportSQLiteDatabase) {
+                    super.onOpen(db)
+                    db.query("PRAGMA busy_timeout = 10000").use { it.moveToFirst() }
+                }
+            },
+        )
 
     @Provides
     @Singleton

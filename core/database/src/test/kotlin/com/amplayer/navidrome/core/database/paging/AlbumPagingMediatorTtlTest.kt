@@ -663,6 +663,28 @@ class AlbumPagingMediatorTtlTest {
                 .map { AlbumCopyrightRow(id = it.id, copyright = it.copyright) }
         }
 
+        override suspend fun getAlbumEntitiesByIds(serverId: String, albumIds: List<String>): List<AlbumEntity> {
+            val idSet = albumIds.toSet()
+            return albums.values.filter { it.serverId == serverId && it.id in idSet }
+        }
+
+        override suspend fun getExistingListEntryAlbumIds(
+            serverId: String,
+            listType: String,
+            filterKey: String,
+            albumIds: List<String>,
+        ): List<String> {
+            val idSet = albumIds.toSet()
+            return listEntries.values
+                .filter {
+                    it.serverId == serverId &&
+                        it.listType == listType &&
+                        it.filterKey == filterKey &&
+                        it.albumId in idSet
+                }
+                .map { it.albumId }
+        }
+
         override suspend fun deleteArtistCrossRefsForAlbums(serverId: String, albumIds: List<String>) {
             val idSet = albumIds.toSet()
             artistRefs.removeAll { it.serverId == serverId && it.albumId in idSet }
@@ -768,6 +790,17 @@ class AlbumPagingMediatorTtlTest {
                 }
             }
         }
+
+        override suspend fun clearStarredFlagsForFolder(serverId: String, musicFolderId: String) {
+            albums.entries.forEach { (key, entity) ->
+                if (key.serverId == serverId && entity.isStarred && entity.musicFolderId == musicFolderId) {
+                    albums[key] = entity.copy(isStarred = false, starredAtEpochMs = null)
+                }
+            }
+        }
+
+        override fun observeStarredCountByServer(serverId: String): Flow<Int> =
+            flowOf(albums.values.count { it.serverId == serverId && it.isStarred })
 
         override fun observeCountByServer(serverId: String, musicFolderId: String?): Flow<Int> =
             flowOf(

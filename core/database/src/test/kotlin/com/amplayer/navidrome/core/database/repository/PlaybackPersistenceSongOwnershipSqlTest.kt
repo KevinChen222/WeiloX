@@ -769,6 +769,8 @@ class PlaybackPersistenceSongOwnershipSqlTest {
             }
         }
 
+        override suspend fun getSongEntitiesByIds(serverId: String, songIds: List<String>): List<SongEntity> =
+            getSongsByIds(serverId, songIds).map { it.song }
         override suspend fun setSongStarred(serverId: String, songId: String, isStarred: Boolean, starredAtEpochMs: Long?) = error("Unused")
         override fun observeSongsByAlbum(serverId: String, albumId: String): Flow<List<SongWithRelations>> = error("Unused")
         override suspend fun getSongsByAlbum(serverId: String, albumId: String): List<SongWithRelations> = error("Unused")
@@ -779,6 +781,8 @@ class PlaybackPersistenceSongOwnershipSqlTest {
         override suspend fun getSongsByPlaylist(serverId: String, playlistId: String): List<SongWithRelations> = error("Unused")
         override fun observeStarredSongs(serverId: String): Flow<List<SongWithRelations>> = error("Unused")
         override suspend fun clearStarredFlags(serverId: String) = error("Unused")
+        override suspend fun clearStarredFlagsForFolder(serverId: String, musicFolderId: String) = error("Unused")
+        override fun observeStarredCountByServer(serverId: String): Flow<Int> = error("Unused")
         override fun observeSongCountByServer(serverId: String): Flow<Int> = error("Unused")
         override fun observeAllSongsByTitle(serverId: String): Flow<List<SongWithRelations>> = error("Unused")
         override fun observeAllSongsByArtist(serverId: String): Flow<List<SongWithRelations>> = error("Unused")

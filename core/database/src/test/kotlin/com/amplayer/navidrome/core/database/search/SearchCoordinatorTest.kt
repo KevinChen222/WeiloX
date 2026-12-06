@@ -366,4 +366,46 @@ class SearchCoordinatorTest {
 
         job.cancel()
     }
+
+    @Test
+    fun `online search uses fast onlineFusionSearch without invoking full offlineSearch LIKE fallback`() = runTest {
+        val coordinator = SearchCoordinator(debounceMs = 0L)
+        var fullOfflineCalls = 0
+        var ftsOnlyFusionCalls = 0
+
+        val onlineResult = coordinator.search(
+            queryFlow = flowOf("周杰伦"),
+            offlineOnly = false,
+            onlineSearch = { SearchResults(songs = persistentListOf(song("remote-1", "晴天"))) },
+            offlineSearch = {
+                fullOfflineCalls++
+                SearchResults(songs = persistentListOf(song("like-1", "Slow Like Match")))
+            },
+            onlineFusionSearch = {
+                ftsOnlyFusionCalls++
+                SearchResults(songs = persistentListOf(song("fts-1", "Fast FTS Match")))
+            },
+        ).first { !it.isLoading }
+
+        assertEquals(SearchSource.ONLINE_SUBSONIC, onlineResult.source)
+        assertEquals(0, fullOfflineCalls)
+        assertEquals(1, ftsOnlyFusionCalls)
+        assertEquals(listOf("remote-1", "fts-1"), onlineResult.results.songs.map { it.id })
+
+        // On online failure, full offlineSearch (including LIKE fallback) IS still used.
+        val offlineFallback = coordinator.search(
+            queryFlow = flowOf("林俊杰"),
+            offlineOnly = false,
+            onlineSearch = { throw IOException("Offline") },
+            offlineSearch = {
+                fullOfflineCalls++
+                SearchResults(songs = persistentListOf(song("like-2", "Offline Like Match")))
+            },
+            onlineFusionSearch = { error("Should not call onlineFusionSearch on failure") },
+        ).first { !it.isLoading }
+
+        assertEquals(SearchSource.OFFLINE_FTS, offlineFallback.source)
+        assertEquals(1, fullOfflineCalls)
+        assertEquals(listOf("like-2"), offlineFallback.results.songs.map { it.id })
+    }
 }

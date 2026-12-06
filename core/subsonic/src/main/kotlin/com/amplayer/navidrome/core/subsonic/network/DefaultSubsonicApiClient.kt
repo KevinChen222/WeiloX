@@ -195,15 +195,53 @@ internal class DefaultSubsonicApiClient(
         albumId: String,
         fallbackAlbum: Album?,
     ): AlbumWithSongs? = try {
-        val response = httpExecutor.executeAuthenticated(
+        val rootResponse = httpExecutor.executeAuthenticated(
             server = server,
             secret = secret,
             endpoint = "getMusicDirectory",
             endpointParams = listOf("id" to albumId),
         )
-        val directoryDto = response.directory ?: return null
+        val rootDirectory = rootResponse.directory ?: return null
+        val visitedDirs = HashSet<String>().apply { add(albumId) }
+        val collectedTracks = ArrayList<com.amplayer.navidrome.core.subsonic.dto.ChildDto>()
+        val subDirs = ArrayList<String>()
+        rootDirectory.child.forEach { child ->
+            if (child.isDir == true) {
+                val childId = child.id?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+                if (childId != null && visitedDirs.add(childId)) {
+                    subDirs.add(childId)
+                }
+            } else {
+                collectedTracks.add(child)
+            }
+        }
+        // Recurse 1 level into disc subdirectories (bounded total requests <= MAX_DIRECTORY_FALLBACK_REQUESTS)
+        // so multi-disc folder albums (e.g. Disc 1 / Disc 2) still yield tracks.
+        if (subDirs.isNotEmpty()) {
+            var remainingBudget = MAX_DIRECTORY_FALLBACK_REQUESTS - 1
+            for (subDirId in subDirs) {
+                if (remainingBudget <= 0) break
+                remainingBudget--
+                val subResponse = try {
+                    httpExecutor.executeAuthenticated(
+                        server = server,
+                        secret = secret,
+                        endpoint = "getMusicDirectory",
+                        endpointParams = listOf("id" to subDirId),
+                    )
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Throwable) {
+                    continue
+                }
+                subResponse.directory?.child.orEmpty()
+                    .filter { it.isDir != true }
+                    .forEach { collectedTracks.add(it) }
+            }
+        }
+        val combinedDirectory = rootDirectory.copy(child = collectedTracks)
         SubsonicMappers.toAlbumWithSongsFromDirectory(
-            dto = directoryDto,
+            dto = combinedDirectory,
             serverId = server.id,
             requestedAlbumId = albumId,
             fallbackAlbum = fallbackAlbum,
@@ -827,4 +865,8 @@ internal class DefaultSubsonicApiClient(
     private suspend fun requireSecret(serverId: ServerId): String =
         serverRepository.getDecryptedSecret(serverId)
             ?: throw IllegalStateException("Missing credentials for server: ${serverId.value}")
+
+    private companion object {
+        const val MAX_DIRECTORY_FALLBACK_REQUESTS = 8
+    }
 }
