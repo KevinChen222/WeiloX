@@ -71,6 +71,11 @@ import com.amplayer.navidrome.core.designsystem.components.AmTabDestination
 import com.amplayer.navidrome.core.designsystem.components.AmTintedPillButton
 import com.amplayer.navidrome.core.designsystem.components.amTrackRowPressIndication
 import com.amplayer.navidrome.core.designsystem.cover.AmCoverArtwork
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiActivityIndicator
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiButton
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcon
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcons
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiSwitch
 import com.amplayer.navidrome.core.designsystem.theme.AmDarkColors
 import com.amplayer.navidrome.core.designsystem.theme.AmLightColors
 import com.amplayer.navidrome.core.designsystem.theme.AmShapes
@@ -103,6 +108,12 @@ import com.amplayer.navidrome.ui.showAlbumMenu
 import com.amplayer.navidrome.ui.showSongMenu
 import com.kyant.capsule.ContinuousRoundedRectangle
 import kotlinx.collections.immutable.persistentListOf
+import ui.feice.mochi.basic.MochiButtonStyle
+import ui.feice.mochi.effect.glass.MochiGlassSurface
+import ui.feice.mochi.effect.glass.mochiBackdropSource
+import ui.feice.mochi.effect.glass.rememberMochiBackdrop
+import ui.feice.mochi.shape.MochiRoundedRectangle
+import ui.feice.mochi.theme.MochiGlassDefaults
 
 internal object ComponentConsistencyLabTags {
     const val SCENE_ROOT: String = "motion_lab_consistency_scene"
@@ -116,6 +127,11 @@ internal object ComponentConsistencyLabTags {
     const val GROUP_BOTTOM_CHROME: String = "consistency_group_bottom_chrome"
     const val GROUP_CONTEXT_MENU: String = "consistency_group_context_menu"
     const val GROUP_TRACK_ROWS: String = "consistency_group_track_rows"
+    const val GROUP_MOCHI_IOS26: String = "consistency_group_mochi_ios26"
+    const val MOCHI_SWITCH: String = "consistency_mochi_switch"
+    const val MOCHI_BUTTON_FILLED: String = "consistency_mochi_button_filled"
+    const val MOCHI_BUTTON_TONAL: String = "consistency_mochi_button_tonal"
+    const val MOCHI_GLASS_SURFACE: String = "consistency_mochi_glass_surface"
     const val DETAIL_BACK: String = "consistency_detail_back"
     const val DETAIL_PRIMARY_ACTION: String = "consistency_detail_star"
     const val DETAIL_MORE: String = "consistency_detail_more"
@@ -225,6 +241,7 @@ internal fun ComponentConsistencyLabScene() {
     var selectedTab by remember { mutableStateOf(AmTabDestination.LISTEN_NOW) }
     var miniIsPlaying by remember { mutableStateOf(true) }
     var detailStarred by remember { mutableStateOf(SampleAlbum.isStarred) }
+    var mochiSwitchChecked by remember { mutableStateOf(true) }
     var lastAction by remember { mutableStateOf("就绪：可切换上方开关或触发组件交互") }
 
     val menuState = rememberAmContextMenuState()
@@ -443,6 +460,19 @@ internal fun ComponentConsistencyLabScene() {
                                     TrackRowsSampleGroup(
                                         onRowClick = { label -> lastAction = "曲目行点击：$label" },
                                         onOpenSongMenu = openSongMenu,
+                                    )
+
+                                    // Group 5: Mochi Compose iOS 26 Day 1 live parity showcase
+                                    MochiIos26SampleGroup(
+                                        isDarkMode = isDarkMode,
+                                        useLiveBackdrop = useLiveBackdrop,
+                                        switchChecked = mochiSwitchChecked,
+                                        onSwitchCheckedChange = { checked ->
+                                            mochiSwitchChecked = checked
+                                            lastAction = if (checked) "Mochi 开关：已开启" else "Mochi 开关：已关闭"
+                                        },
+                                        onFilledClick = { lastAction = "Mochi 主按钮：已点击" },
+                                        onTonalClick = { lastAction = "Mochi 柔和按钮：已点击" },
                                     )
 
                                     Spacer(modifier = Modifier.height(12.dp))
@@ -1207,5 +1237,187 @@ private fun CalibrationBackdropCanvas(
             end = Offset(halfW, size.height),
             strokeWidth = 1.dp.toPx(),
         )
+    }
+}
+
+@Composable
+private fun MochiIos26SampleGroup(
+    isDarkMode: Boolean,
+    useLiveBackdrop: Boolean,
+    switchChecked: Boolean,
+    onSwitchCheckedChange: (Boolean) -> Unit,
+    onFilledClick: () -> Unit,
+    onTonalClick: () -> Unit,
+) {
+    val colors = AmTheme.colors
+    val cardShape = remember { MochiRoundedRectangle(26.dp) }
+    val glassPreviewShape = remember { MochiRoundedRectangle(20.dp) }
+    val mochiBackdrop = rememberMochiBackdrop(background = colors.surfaceCard)
+    val glassInteraction = remember { MutableInteractionSource() }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag(ComponentConsistencyLabTags.GROUP_MOCHI_IOS26),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        SectionBadge(title = "5. Mochi iOS 26 样品", subtitle = "WeiloMochiSwitch · Button · Glass")
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(cardShape)
+                .background(colors.surfaceCard.copy(alpha = 0.94f), cardShape)
+                .border(0.5.dp, colors.artworkBorder, cardShape)
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    WeiloMochiIcon(
+                        spec = WeiloMochiIcons.Settings,
+                        selected = switchChecked,
+                        tint = colors.brandPrimary,
+                        size = 20.dp,
+                    )
+                    Text(
+                        text = if (switchChecked) "Mochi iOS 26 开关 · 开" else "Mochi iOS 26 开关 · 关",
+                        style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.Medium),
+                        color = colors.labelPrimary,
+                    )
+                }
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    WeiloMochiActivityIndicator(size = 18.dp)
+                    WeiloMochiSwitch(
+                        checked = switchChecked,
+                        onCheckedChange = onSwitchCheckedChange,
+                        modifier = Modifier.testTag(ComponentConsistencyLabTags.MOCHI_SWITCH),
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                WeiloMochiButton(
+                    onClick = onFilledClick,
+                    style = MochiButtonStyle.Filled,
+                    yieldToScroll = true,
+                    hapticOnClick = true,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag(ComponentConsistencyLabTags.MOCHI_BUTTON_FILLED),
+                ) {
+                    WeiloMochiIcon(
+                        spec = WeiloMochiIcons.Star,
+                        selected = true,
+                        tint = colors.onBrandPrimary,
+                        size = 18.dp,
+                    )
+                    Text(
+                        text = "品牌主钮",
+                        style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.SemiBold),
+                        color = colors.onBrandPrimary,
+                        maxLines = 1,
+                    )
+                }
+
+                WeiloMochiButton(
+                    onClick = onTonalClick,
+                    style = MochiButtonStyle.Tonal,
+                    yieldToScroll = true,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag(ComponentConsistencyLabTags.MOCHI_BUTTON_TONAL),
+                ) {
+                    Text(
+                        text = "柔和胶囊",
+                        style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.SemiBold),
+                        color = colors.labelPrimary,
+                        maxLines = 1,
+                    )
+                }
+            }
+
+            // Isolated local backdrop source so MochiGlassSurface never double-records the full-screen Layer-0 backdrop.
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(72.dp)
+                    .clip(glassPreviewShape),
+                contentAlignment = Alignment.Center,
+            ) {
+                Canvas(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .mochiBackdropSource(if (useLiveBackdrop) mochiBackdrop else null),
+                ) {
+                    val bands = if (isDarkMode) {
+                        listOf(
+                            Color(0xFFFA233B),
+                            Color(0xFF1F2B4D),
+                            Color(0xFF0A84FF),
+                            Color(0xFF30D158),
+                        )
+                    } else {
+                        listOf(
+                            Color(0xFFFF6B81),
+                            Color(0xFF64D2FF),
+                            Color(0xFFFFD60A),
+                            Color(0xFF34C759),
+                        )
+                    }
+                    val bandW = size.width / bands.size
+                    bands.forEachIndexed { index, color ->
+                        drawRect(
+                            color = color,
+                            topLeft = Offset(index * bandW, 0f),
+                            size = Size(bandW + 1f, size.height),
+                        )
+                    }
+                }
+
+                MochiGlassSurface(
+                    modifier = Modifier
+                        .testTag(ComponentConsistencyLabTags.MOCHI_GLASS_SURFACE)
+                        .padding(horizontal = 12.dp),
+                    material = MochiGlassDefaults.Regular,
+                    backdrop = if (useLiveBackdrop) mochiBackdrop else null,
+                    cornerRadius = null,
+                    interactionSource = glassInteraction,
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        WeiloMochiIcon(
+                            spec = WeiloMochiIcons.Palette,
+                            selected = true,
+                            tint = colors.brandPrimary,
+                            size = 18.dp,
+                        )
+                        Text(
+                            text = if (useLiveBackdrop) "MochiGlassSurface · 实时折射" else "MochiGlassSurface · 静态降级",
+                            style = AmTheme.typography.caption1.copy(fontWeight = FontWeight.SemiBold),
+                            color = colors.labelPrimary,
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
+        }
     }
 }

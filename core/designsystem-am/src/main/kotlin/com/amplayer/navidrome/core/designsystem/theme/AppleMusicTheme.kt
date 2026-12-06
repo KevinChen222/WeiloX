@@ -15,6 +15,7 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontFamily
 import com.amplayer.navidrome.core.designsystem.components.AmHaptics
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiThemeBridge
 import com.amplayer.navidrome.core.jelly.LocalJellyTimeScale
 import com.amplayer.navidrome.core.liquidglass.tokens.LiquidGlassEnvironment
 import com.amplayer.navidrome.core.liquidglass.tokens.LocalLiquidGlassEnvironment
@@ -110,11 +111,17 @@ fun AppleMusicTheme(
         LocalJellyTimeScale provides motionTimeScale,
         LocalLiquidGlassEnvironment provides liquidGlassEnv,
     ) {
-        MaterialTheme(
-            colorScheme = m3ColorScheme,
-            typography = m3Typography,
-            content = content,
-        )
+        WeiloMochiThemeBridge(
+            amColors = colors,
+            customFontFamily = customFontFamily,
+            motionTimeScale = motionTimeScale,
+        ) {
+            MaterialTheme(
+                colorScheme = m3ColorScheme,
+                typography = m3Typography,
+                content = content,
+            )
+        }
     }
 }
 

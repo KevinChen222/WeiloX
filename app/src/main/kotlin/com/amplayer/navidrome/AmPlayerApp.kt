@@ -11,10 +11,17 @@ import com.amplayer.navidrome.data.AppUiPreferencesRepository
 import com.amplayer.navidrome.debug.DebugEventRecorder
 import com.amplayer.navidrome.ui.settings.LauncherIconSwitcher
 import dagger.hilt.android.HiltAndroidApp
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import ui.feice.mochi.icons.MochiIonicons
 import javax.inject.Inject
 
 @HiltAndroidApp
 class AmPlayerApp : Application(), SingletonImageLoader.Factory {
+
+    private val appIoScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     @Inject
     lateinit var imageLoaderFactory: AmImageLoaderFactory
@@ -28,6 +35,9 @@ class AmPlayerApp : Application(), SingletonImageLoader.Factory {
         DebugEventRecorder.install(this)
         LauncherIconSwitcher.reconcileAliasesIfNeeded(this)
         offlineSyncScheduler.startRecovery()
+        appIoScope.launch {
+            runCatching { MochiIonicons.preload(this@AmPlayerApp) }
+        }
     }
 
     override fun newImageLoader(context: PlatformContext): ImageLoader =

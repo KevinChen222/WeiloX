@@ -18,6 +18,14 @@ dependencyResolutionManagement {
 rootProject.name = "AmPlayerNavidrome"
 enableFeaturePreview("TYPESAFE_PROJECT_ACCESSORS")
 
+includeBuild("third-party/mochi-compose") {
+    dependencySubstitution {
+        substitute(module("io.github.feice11:mochi-compose")).using(project(":mochi-compose"))
+        substitute(module("io.github.feice11:mochi-ios")).using(project(":mochi-ios"))
+        substitute(module("io.github.feice11:mochi-icons")).using(project(":mochi-icons"))
+    }
+}
+
 include(":app")
 include(":core:model")
 include(":core:media-container")
