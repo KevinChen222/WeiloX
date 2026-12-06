@@ -6,7 +6,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -25,6 +24,8 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicText
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
@@ -43,26 +44,33 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.geometry.isSpecified
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.RenderEffect
-import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.layer.CompositingStrategy as LayerCompositingStrategy
+import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.painter.Painter
+import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.ScaleFactor
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.paging.compose.LazyPagingItems
@@ -100,6 +108,7 @@ import com.amplayer.navidrome.ui.navigation.AlbumZoomTopChromeKey
 import com.amplayer.navidrome.ui.navigation.AppShellNavigationState
 import com.amplayer.navidrome.ui.navigation.BindDockScrollMinimization
 import com.amplayer.navidrome.ui.navigation.HERO_BOTTOM_BLUR_MASK_ONSET_LOCAL_FRACTION
+import com.amplayer.navidrome.ui.navigation.HERO_EDITORIAL_BLUR_DOWNSCALE
 import com.amplayer.navidrome.ui.navigation.HERO_EDITORIAL_BLUR_RADIUS_DP
 import com.amplayer.navidrome.ui.navigation.LocalAlbumZoomController
 import com.amplayer.navidrome.ui.navigation.LocalAlbumZoomTopChromeKey
@@ -107,11 +116,10 @@ import com.amplayer.navidrome.ui.navigation.RootTabReselectOutcome
 import com.amplayer.navidrome.ui.navigation.albumZoomSourceArtwork
 import com.amplayer.navidrome.ui.navigation.albumZoomSourceTopChrome
 import com.amplayer.navidrome.ui.navigation.computeHeroBottomBlurStripLayout
-import com.amplayer.navidrome.ui.navigation.resolvePreferredMemoryCacheKey
 import com.amplayer.navidrome.ui.navigation.resolveRootTabReselectOutcome
 import com.amplayer.navidrome.ui.navigation.smoothScrollToTop
 import com.amplayer.navidrome.ui.playlists.LocalPlaylistActions
-import com.kyant.capsule.ContinuousRoundedRectangle
+import kotlin.math.roundToInt
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
@@ -394,7 +402,9 @@ fun ListenNowScreen(
                     val heroBlurPool = rememberQuantizedBlurEffectPool(maxEntries = 4, stepPx = 2f)
                     val heroBottomBlurEffect = remember(heroBlurPool, heroDensity) {
                         heroBlurPool.getOrNullForRadiusPx(
-                            with(heroDensity) { HERO_EDITORIAL_BLUR_RADIUS_DP.toPx() },
+                            with(heroDensity) {
+                                (HERO_EDITORIAL_BLUR_RADIUS_DP * HERO_EDITORIAL_BLUR_DOWNSCALE).toPx()
+                            },
                         )
                     }
                     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -432,13 +442,15 @@ fun ListenNowScreen(
                                         },
                                     )
                                 }
-                                HeroAlbumCard(
-                                    album = album,
-                                    editorialOverlay = editorialOverlay,
-                                    bottomBlurEffect = heroBottomBlurEffect,
-                                    sourceKey = sourceKey,
-                                    boundsRef = boundsRef,
-                                    onClick = {
+                                val onHeroClick = remember(
+                                    album,
+                                    sourceKey,
+                                    boundsRef,
+                                    editorialOverlay,
+                                    onOpenAlbumWithAnchor,
+                                    onOpenAlbum,
+                                ) {
+                                    {
                                         val anchor = boundsRef.toAnchor(
                                             sourceKey = sourceKey,
                                             cornerRadiusDp = 16f,
@@ -449,9 +461,23 @@ fun ListenNowScreen(
                                         } else {
                                             onOpenAlbum(album)
                                         }
-                                    },
-                                    onPlayClick = { onPlayAlbumQuick(album, AlbumQuickPlayMode.PLAY_NOW) },
-                                    onLongPress = { anchorY, anchorBounds -> openAlbumMenu(album, anchorY, anchorBounds) },
+                                    }
+                                }
+                                val onHeroPlay = remember(album, onPlayAlbumQuick) {
+                                    { onPlayAlbumQuick(album, AlbumQuickPlayMode.PLAY_NOW) }
+                                }
+                                val onHeroLongPress = remember(album, openAlbumMenu) {
+                                    { anchorY: Float, anchorBounds: Rect -> openAlbumMenu(album, anchorY, anchorBounds) }
+                                }
+                                HeroAlbumCard(
+                                    album = album,
+                                    editorialOverlay = editorialOverlay,
+                                    bottomBlurEffect = heroBottomBlurEffect,
+                                    sourceKey = sourceKey,
+                                    boundsRef = boundsRef,
+                                    onClick = onHeroClick,
+                                    onPlayClick = onHeroPlay,
+                                    onLongPress = onHeroLongPress,
                                 )
                             }
                         }
@@ -622,7 +648,8 @@ internal fun UserAvatarButton(
     }
 }
 
-private val HeroCardShape = ContinuousRoundedRectangle(16.dp)
+private val HeroCardShape = RoundedCornerShape(16.dp)
+private val HomeArtworkCardShape = RoundedCornerShape(10.dp)
 
 /**
  * Strip-local `BlendMode.DstIn` feather mask for [HeroAlbumCardBottomBlurBackdrop].
@@ -651,10 +678,26 @@ private val HeroEditorialScrimBrushNoBlur = Brush.verticalGradient(
     1.0f to Color.Black.copy(alpha = 0.86f),
 )
 
+private class HeroBlurStripCacheState {
+    var widthPx: Int = 0
+    var heightPx: Int = 0
+    var painter: Painter? = null
+    var blurEffect: RenderEffect? = null
+    var intrinsicSize: Size = Size.Unspecified
+    var halfWidthPx: Int = 0
+    var halfStripHeightPx: Int = 0
+    var stripHeightPx: Int = 0
+    var isValid: Boolean = false
+}
+
 /**
  * Shared pixel-identical bottom editorial Gaussian blur strip used by both resting [HeroAlbumCard]
- * and `AlbumZoomTransitionHost` Sub-layer C3 so open Frame-0 and close landing handoff exhibit
- * zero pixel delta, zero horizontal clamp seam, and hardware-cached 120Hz scrolling.
+ * and `AlbumZoomTransitionHost` Sub-layer C3.
+ *
+ * Pre-renders the `0.5x` Nyquist-exact blurred + `DstIn`-feathered bottom strip ONCE per cover
+ * load into a hardware-cached offscreen [androidx.compose.ui.graphics.layer.GraphicsLayer] (with
+ * zero `BoxWithConstraints` subcomposition), so every 120Hz horizontal/vertical scroll frame blits
+ * a single cached GPU texture with zero live blur or `DstIn` shader overhead.
  */
 @Composable
 internal fun HeroAlbumCardBottomBlurBackdrop(
@@ -663,55 +706,101 @@ internal fun HeroAlbumCardBottomBlurBackdrop(
     modifier: Modifier = Modifier,
 ) {
     if (blurEffect == null) return
-    BoxWithConstraints(
-        modifier = modifier.fillMaxSize(),
-        contentAlignment = Alignment.BottomCenter,
-    ) {
-        val fullWidthPx = constraints.maxWidth.coerceAtLeast(1)
-        val fullHeightPx = constraints.maxHeight.coerceAtLeast(1)
-        val stripLayout = computeHeroBottomBlurStripLayout(fullHeightPx = fullHeightPx)
-        val density = LocalDensity.current
-        val stripWidthDp = with(density) { fullWidthPx.toDp() }
-        val stripHeightDp = with(density) { stripLayout.stripHeightPx.toDp() }
+    val blurSourceLayer = rememberGraphicsLayer()
+    val maskedStripLayer = rememberGraphicsLayer()
+    val cacheState = remember { HeroBlurStripCacheState() }
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .drawBehind {
+                val fullWidthPx = size.width.roundToInt()
+                val fullHeightPx = size.height.roundToInt()
+                if (fullWidthPx <= 0 || fullHeightPx <= 0) return@drawBehind
+                val intrinsic = painter.intrinsicSize
+                if (
+                    !cacheState.isValid ||
+                    cacheState.widthPx != fullWidthPx ||
+                    cacheState.heightPx != fullHeightPx ||
+                    cacheState.painter !== painter ||
+                    cacheState.blurEffect !== blurEffect ||
+                    cacheState.intrinsicSize != intrinsic
+                ) {
+                    val stripLayout = computeHeroBottomBlurStripLayout(fullHeightPx = fullHeightPx)
+                    val halfW = (fullWidthPx * HERO_EDITORIAL_BLUR_DOWNSCALE)
+                        .roundToInt()
+                        .coerceAtLeast(1)
+                    val halfFullH = (fullHeightPx * HERO_EDITORIAL_BLUR_DOWNSCALE)
+                        .roundToInt()
+                        .coerceAtLeast(1)
+                    val halfStripH = (stripLayout.stripHeightPx * HERO_EDITORIAL_BLUR_DOWNSCALE)
+                        .roundToInt()
+                        .coerceAtLeast(1)
+                    val halfChildOffsetY = stripLayout.childOffsetYPx * HERO_EDITORIAL_BLUR_DOWNSCALE
 
-        Box(
-            modifier = Modifier
-                .size(width = stripWidthDp, height = stripHeightDp)
-                .graphicsLayer {
-                    compositingStrategy = CompositingStrategy.Offscreen
-                }
-                .drawWithContent {
-                    drawContent()
-                    drawRect(
-                        brush = HeroEditorialBottomBlurMaskBrush,
-                        blendMode = BlendMode.DstIn,
-                    )
-                },
-        ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .clipToBounds()
-                    .graphicsLayer {
-                        renderEffect = blurEffect
-                    },
-            ) {
-                Image(
-                    painter = painter,
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.layout { measurable, _ ->
-                        val placeable = measurable.measure(
-                            Constraints.fixed(fullWidthPx, fullHeightPx),
-                        )
-                        layout(fullWidthPx, stripLayout.stripHeightPx) {
-                            placeable.place(x = 0, y = stripLayout.childOffsetYPx)
+                    val dstSize = Size(halfW.toFloat(), halfFullH.toFloat())
+                    val scaleFactor = if (intrinsic.isSpecified && intrinsic.width > 0f && intrinsic.height > 0f) {
+                        ContentScale.Crop.computeScaleFactor(intrinsic, dstSize)
+                    } else {
+                        ScaleFactor(1f, 1f)
+                    }
+                    val drawW = if (intrinsic.isSpecified && intrinsic.width > 0f) {
+                        intrinsic.width * scaleFactor.scaleX
+                    } else {
+                        dstSize.width
+                    }
+                    val drawH = if (intrinsic.isSpecified && intrinsic.height > 0f) {
+                        intrinsic.height * scaleFactor.scaleY
+                    } else {
+                        dstSize.height
+                    }
+                    val dx = (dstSize.width - drawW) * 0.5f
+                    val dy = halfChildOffsetY + (dstSize.height - drawH) * 0.5f
+
+                    blurSourceLayer.compositingStrategy = LayerCompositingStrategy.Offscreen
+                    blurSourceLayer.clip = true
+                    blurSourceLayer.renderEffect = blurEffect
+                    blurSourceLayer.record(size = IntSize(halfW, halfStripH)) {
+                        with(painter) {
+                            translate(left = dx, top = dy) {
+                                draw(size = Size(drawW, drawH))
+                            }
                         }
-                    },
-                )
-            }
-        }
-    }
+                    }
+
+                    maskedStripLayer.compositingStrategy = LayerCompositingStrategy.Offscreen
+                    maskedStripLayer.record(size = IntSize(halfW, halfStripH)) {
+                        drawLayer(blurSourceLayer)
+                        drawRect(
+                            brush = HeroEditorialBottomBlurMaskBrush,
+                            blendMode = BlendMode.DstIn,
+                        )
+                    }
+
+                    cacheState.widthPx = fullWidthPx
+                    cacheState.heightPx = fullHeightPx
+                    cacheState.painter = painter
+                    cacheState.blurEffect = blurEffect
+                    cacheState.intrinsicSize = intrinsic
+                    cacheState.halfWidthPx = halfW
+                    cacheState.halfStripHeightPx = halfStripH
+                    cacheState.stripHeightPx = stripLayout.stripHeightPx
+                    cacheState.isValid = true
+                }
+
+                if (cacheState.isValid && cacheState.halfWidthPx > 0 && cacheState.halfStripHeightPx > 0) {
+                    val topY = (size.height - cacheState.stripHeightPx.toFloat()).coerceAtLeast(0f)
+                    translate(left = 0f, top = topY) {
+                        scale(
+                            scaleX = size.width / cacheState.halfWidthPx.toFloat(),
+                            scaleY = cacheState.stripHeightPx.toFloat() / cacheState.halfStripHeightPx.toFloat(),
+                            pivot = Offset.Zero,
+                        ) {
+                            drawLayer(maskedStripLayer)
+                        }
+                    }
+                }
+            },
+    )
 }
 
 @Composable
@@ -736,19 +825,8 @@ private fun HeroAlbumCard(
             false
         } else {
             runCatching {
-                val memCache = SingletonImageLoader.get(context).memoryCache ?: return@remember false
-                val targetKey = coverRequest.stableCacheKey
-                memCache[MemoryCache.Key(targetKey)] != null ||
-                    resolvePreferredMemoryCacheKey(
-                        candidateKeys = listOf(targetKey),
-                        availableKeys = memCache.keys,
-                        keyNameOf = { it.key },
-                        isExactEmptyExtras = { it.extras.isEmpty() },
-                        pixelAreaOf = { key ->
-                            val img = memCache[key]?.image
-                            if (img != null) img.width.toLong() * img.height.toLong() else -1L
-                        },
-                    ) != null
+                SingletonImageLoader.get(context).memoryCache
+                    ?.get(MemoryCache.Key(coverRequest.stableCacheKey)) != null
             }.getOrDefault(false)
         }
     }
@@ -759,15 +837,18 @@ private fun HeroAlbumCard(
         )
     }
     var isCoverLoaded by remember(coverRequest) { mutableStateOf(isMemoryCached) }
+    var loadedCoverPainter by remember(coverRequest) { mutableStateOf<Painter?>(null) }
     val coverPainter = rememberAsyncImagePainter(
         model = imageRequest,
         contentScale = ContentScale.Crop,
         onSuccess = { state ->
             isCoverLoaded = true
+            loadedCoverPainter = state.painter
             zoomController?.registerSourceCoverPainter(sourceKey, state.painter)
         },
         onError = {
             isCoverLoaded = false
+            loadedCoverPainter = null
             zoomController?.registerSourceCoverPainter(sourceKey, null)
         },
     )
@@ -786,30 +867,38 @@ private fun HeroAlbumCard(
     ) {
         if (!isCoverLoaded) {
             Box(
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clearAndSetSemantics {},
                 contentAlignment = Alignment.Center,
             ) {
-                Text(text = "♫", fontSize = 54.sp, color = colors.labelTertiary)
+                BasicText(
+                    text = "♫",
+                    style = TextStyle(fontSize = 54.sp, color = colors.labelTertiary),
+                )
             }
         }
+        val blurBackdropPainter = loadedCoverPainter ?: coverPainter.takeIf { isMemoryCached }
         if (imageRequest != null) {
             Image(
                 painter = coverPainter,
-                contentDescription = album.title,
+                contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize(),
             )
-            HeroAlbumCardBottomBlurBackdrop(
-                painter = coverPainter,
-                blurEffect = bottomBlurEffect,
-                modifier = Modifier.fillMaxSize(),
-            )
+            if (blurBackdropPainter != null) {
+                HeroAlbumCardBottomBlurBackdrop(
+                    painter = blurBackdropPainter,
+                    blurEffect = bottomBlurEffect,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
         }
 
         HeroAlbumCardEditorialOverlay(
             overlay = editorialOverlay,
             onPlayClick = onPlayClick,
-            hasBlurBackdrop = bottomBlurEffect != null && imageRequest != null,
+            hasBlurBackdrop = bottomBlurEffect != null && blurBackdropPainter != null,
             modifier = Modifier.align(Alignment.BottomCenter),
         )
     }
@@ -822,6 +911,17 @@ internal fun HeroAlbumCardEditorialOverlay(
     onPlayClick: (() -> Unit)? = null,
     hasBlurBackdrop: Boolean = false,
 ) {
+    val typography = AmTheme.typography
+    val genreStyle = remember(typography) {
+        typography.badgeMicro.copy(color = Color.White.copy(alpha = 0.72f))
+    }
+    val titleStyle = remember(typography) {
+        typography.title3.copy(color = Color.White)
+    }
+    val subtitleStyle = remember(typography) {
+        typography.subhead.copy(color = Color.White.copy(alpha = 0.78f))
+    }
+    val playIconStyle = remember { TextStyle(fontSize = 14.sp, color = Color.White) }
     val scrimBrush = if (hasBlurBackdrop) {
         HeroEditorialScrimBrushWithBlur
     } else {
@@ -838,24 +938,25 @@ internal fun HeroAlbumCardEditorialOverlay(
             horizontalArrangement = Arrangement.SpaceBetween,
             modifier = Modifier.fillMaxWidth(),
         ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .semantics(mergeDescendants = true) {},
+            ) {
+                BasicText(
                     text = overlay.genreLabel,
-                    style = AmTheme.typography.badgeMicro,
-                    color = Color.White.copy(alpha = 0.72f),
+                    style = genreStyle,
                 )
                 Spacer(modifier = Modifier.height(2.dp))
-                Text(
+                BasicText(
                     text = overlay.title,
-                    style = AmTheme.typography.title3,
-                    color = Color.White,
+                    style = titleStyle,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                Text(
+                BasicText(
                     text = overlay.subtitle,
-                    style = AmTheme.typography.subhead,
-                    color = Color.White.copy(alpha = 0.78f),
+                    style = subtitleStyle,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -871,10 +972,9 @@ internal fun HeroAlbumCardEditorialOverlay(
                     ),
                 contentAlignment = Alignment.Center,
             ) {
-                Text(
+                BasicText(
                     text = "▶",
-                    fontSize = 14.sp,
-                    color = Color.White,
+                    style = playIconStyle,
                 )
             }
         }
@@ -892,11 +992,32 @@ private fun AlbumHorizontalCarousel(
     onAlbumLongPress: (Album, Float, Rect) -> Unit,
 ) {
     val colors = AmTheme.colors
+    val typography = AmTheme.typography
+    val sectionTitleStyle = remember(typography, colors.labelPrimary) {
+        typography.title2.copy(color = colors.labelPrimary)
+    }
+    val cardTitleStyle = remember(typography, colors.labelPrimary) {
+        typography.subhead.copy(fontWeight = FontWeight.Medium, color = colors.labelPrimary)
+    }
+    val cardArtistStyle = remember(typography, colors.labelSecondary) {
+        typography.caption1.copy(color = colors.labelSecondary)
+    }
+    val placeholderStyle = remember(colors.labelTertiary) {
+        TextStyle(fontSize = 28.sp, color = colors.labelTertiary)
+    }
+    val cardPlaceholder: @Composable () -> Unit = remember(placeholderStyle) {
+        {
+            BasicText(
+                text = "♫",
+                style = placeholderStyle,
+                modifier = Modifier.clearAndSetSemantics {},
+            )
+        }
+    }
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Text(
+        BasicText(
             text = title,
-            style = AmTheme.typography.title2,
-            color = colors.labelPrimary,
+            style = sectionTitleStyle,
             modifier = Modifier.padding(horizontal = 20.dp),
         )
         LazyRow(
@@ -909,25 +1030,32 @@ private fun AlbumHorizontalCarousel(
                 key = { "${testTagPrefix}${it.id}" },
                 contentType = { "album_card" },
             ) { album ->
-                val sourceKey = "${testTagPrefix}${album.id}"
+                val sourceKey = remember(testTagPrefix, album.id) { "${testTagPrefix}${album.id}" }
                 val boundsRef = remember(sourceKey) { AlbumTileBoundsRef() }
+                val onTapCard = remember(album, sourceKey, boundsRef, onOpenAlbumWithAnchor, onOpenAlbum) {
+                    {
+                        val anchor = boundsRef.toAnchor(
+                            sourceKey = sourceKey,
+                            cornerRadiusDp = 10f,
+                        )
+                        if (onOpenAlbumWithAnchor != null && anchor != null) {
+                            onOpenAlbumWithAnchor(album, anchor)
+                        } else {
+                            onOpenAlbum(album)
+                        }
+                    }
+                }
+                val onOpenCardMenu = remember(album, onAlbumLongPress) {
+                    { anchorY: Float, anchorBounds: Rect -> onAlbumLongPress(album, anchorY, anchorBounds) }
+                }
                 Column(
                     modifier = Modifier
                         .width(156.dp)
                         .testTag(sourceKey)
                         .amContextMenuAnchorTrigger(
-                            onTap = {
-                                val anchor = boundsRef.toAnchor(
-                                    sourceKey = sourceKey,
-                                    cornerRadiusDp = 10f,
-                                )
-                                if (onOpenAlbumWithAnchor != null && anchor != null) {
-                                    onOpenAlbumWithAnchor(album, anchor)
-                                } else {
-                                    onOpenAlbum(album)
-                                }
-                            },
-                            onOpenMenu = { anchorY, anchorBounds -> onAlbumLongPress(album, anchorY, anchorBounds) },
+                            onTap = onTapCard,
+                            mergeDescendants = true,
+                            onOpenMenu = onOpenCardMenu,
                         ),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
@@ -936,26 +1064,22 @@ private fun AlbumHorizontalCarousel(
                     }
                     AmCoverArtwork(
                         request = albumCoverRequest,
-                        contentDescription = album.title,
-                        shape = AmShapes.ArtworkCard,
+                        contentDescription = null,
+                        shape = HomeArtworkCardShape,
                         modifier = Modifier
                             .size(156.dp)
                             .albumZoomSourceArtwork(sourceKey = sourceKey, boundsRef = boundsRef),
-                        placeholderContent = {
-                            Text(text = "♫", fontSize = 28.sp, color = colors.labelTertiary)
-                        },
+                        placeholderContent = cardPlaceholder,
                     )
-                    Text(
+                    BasicText(
                         text = album.title,
-                        style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.Medium),
-                        color = colors.labelPrimary,
+                        style = cardTitleStyle,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    Text(
+                    BasicText(
                         text = album.displayArtist,
-                        style = AmTheme.typography.caption1,
-                        color = colors.labelSecondary,
+                        style = cardArtistStyle,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -973,11 +1097,32 @@ private fun RecentSongsCarousel(
     onSongLongPress: (Song, Float, Rect) -> Unit,
 ) {
     val colors = AmTheme.colors
+    val typography = AmTheme.typography
+    val sectionTitleStyle = remember(typography, colors.labelPrimary) {
+        typography.title2.copy(color = colors.labelPrimary)
+    }
+    val cardTitleStyle = remember(typography, colors.labelPrimary) {
+        typography.subhead.copy(fontWeight = FontWeight.Medium, color = colors.labelPrimary)
+    }
+    val cardArtistStyle = remember(typography, colors.labelSecondary) {
+        typography.caption1.copy(color = colors.labelSecondary)
+    }
+    val placeholderStyle = remember(colors.labelTertiary) {
+        TextStyle(fontSize = 24.sp, color = colors.labelTertiary)
+    }
+    val cardPlaceholder: @Composable () -> Unit = remember(placeholderStyle) {
+        {
+            BasicText(
+                text = "♫",
+                style = placeholderStyle,
+                modifier = Modifier.clearAndSetSemantics {},
+            )
+        }
+    }
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Text(
+        BasicText(
             text = "最近播放",
-            style = AmTheme.typography.title2,
-            color = colors.labelPrimary,
+            style = sectionTitleStyle,
             modifier = Modifier.padding(horizontal = 20.dp),
         )
         val uniqueRecentSongs = remember(songs) { songs.distinctBy { it.id }.take(12) }
@@ -991,12 +1136,17 @@ private fun RecentSongsCarousel(
                 key = { "hist_${it.id}" },
                 contentType = { "recent_song_card" },
             ) { song ->
+                val onTapSong = remember(song, onPlaySong) { { onPlaySong(song) } }
+                val onOpenSongMenu = remember(song, onSongLongPress) {
+                    { anchorY: Float, anchorBounds: Rect -> onSongLongPress(song, anchorY, anchorBounds) }
+                }
                 Column(
                     modifier = Modifier
                         .width(136.dp)
                         .amContextMenuAnchorTrigger(
-                            onTap = { onPlaySong(song) },
-                            onOpenMenu = { anchorY, anchorBounds -> onSongLongPress(song, anchorY, anchorBounds) },
+                            onTap = onTapSong,
+                            mergeDescendants = true,
+                            onOpenMenu = onOpenSongMenu,
                         ),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
@@ -1005,24 +1155,20 @@ private fun RecentSongsCarousel(
                     }
                     AmCoverArtwork(
                         request = songCoverRequest,
-                        contentDescription = song.title,
-                        shape = AmShapes.ArtworkCard,
+                        contentDescription = null,
+                        shape = HomeArtworkCardShape,
                         modifier = Modifier.size(136.dp),
-                        placeholderContent = {
-                            Text(text = "♫", fontSize = 24.sp, color = colors.labelTertiary)
-                        },
+                        placeholderContent = cardPlaceholder,
                     )
-                    Text(
+                    BasicText(
                         text = song.title,
-                        style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.Medium),
-                        color = colors.labelPrimary,
+                        style = cardTitleStyle,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    Text(
+                    BasicText(
                         text = song.displayArtist,
-                        style = AmTheme.typography.caption1,
-                        color = colors.labelSecondary,
+                        style = cardArtistStyle,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )

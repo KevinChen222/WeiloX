@@ -27,6 +27,7 @@ import com.amplayer.navidrome.core.liquidglass.tuning.LiquidPressHighlightTuning
 import com.kyant.capsule.ContinuousCapsule
 import kotlin.math.PI
 import kotlin.math.cos
+import kotlin.math.roundToInt
 import kotlin.math.sin
 
 private val ReusableHighlightClipPath: ThreadLocal<Path> = object : ThreadLocal<Path>() {
@@ -50,6 +51,129 @@ class LiquidGlassOutlineCache {
     private var cachedInsetPx: Float = Float.NaN
     private var cachedInsetSize: Size = Size.Unspecified
     private var cachedInsetOutline: Outline? = null
+
+    private var cachedVeilTint: Color = Color.Unspecified
+    private var cachedVeilInsetBucket: Int = Int.MIN_VALUE
+    private var cachedVeilHeightPx: Int = Int.MIN_VALUE
+    private var cachedVeilBrush: Brush? = null
+
+    private var cachedOuterWidthPx: Int = Int.MIN_VALUE
+    private var cachedOuterHeightPx: Int = Int.MIN_VALUE
+    private var cachedOuterPeakBucket: Int = Int.MIN_VALUE
+    private var cachedOuterMidBucket: Int = Int.MIN_VALUE
+    private var cachedOuterReflectBucket: Int = Int.MIN_VALUE
+    private var cachedOuterBrush: Brush? = null
+
+    private var cachedInnerWidthPx: Int = Int.MIN_VALUE
+    private var cachedInnerHeightPx: Int = Int.MIN_VALUE
+    private var cachedInnerPeakBucket: Int = Int.MIN_VALUE
+    private var cachedInnerReflectBucket: Int = Int.MIN_VALUE
+    private var cachedInnerBrush: Brush? = null
+
+    fun getFeatheredVeilBrush(
+        bodyColor: Color,
+        insetFrac: Float,
+        heightPx: Float,
+    ): Brush {
+        val insetBucket = (insetFrac * 256f).roundToInt()
+        val hPx = heightPx.roundToInt()
+        val existing = cachedVeilBrush
+        if (
+            existing != null &&
+            cachedVeilTint == bodyColor &&
+            cachedVeilInsetBucket == insetBucket &&
+            cachedVeilHeightPx == hPx
+        ) {
+            return existing
+        }
+        val created = Brush.verticalGradient(
+            0.0f to Color.Transparent,
+            insetFrac to bodyColor,
+            1f - insetFrac to bodyColor,
+            1.0f to Color.Transparent,
+        )
+        cachedVeilTint = bodyColor
+        cachedVeilInsetBucket = insetBucket
+        cachedVeilHeightPx = hPx
+        cachedVeilBrush = created
+        return created
+    }
+
+    fun getOuterFresnelBrush(
+        widthPx: Float,
+        heightPx: Float,
+        outerPeak: Float,
+        outerMid: Float,
+        outerReflected: Float,
+    ): Brush {
+        val wPx = widthPx.roundToInt()
+        val hPx = heightPx.roundToInt()
+        val peakBucket = (outerPeak * 255f).roundToInt()
+        val midBucket = (outerMid * 255f).roundToInt()
+        val reflectBucket = (outerReflected * 255f).roundToInt()
+        val existing = cachedOuterBrush
+        if (
+            existing != null &&
+            cachedOuterWidthPx == wPx &&
+            cachedOuterHeightPx == hPx &&
+            cachedOuterPeakBucket == peakBucket &&
+            cachedOuterMidBucket == midBucket &&
+            cachedOuterReflectBucket == reflectBucket
+        ) {
+            return existing
+        }
+        val created = Brush.linearGradient(
+            0.00f to Color.White.copy(alpha = outerPeak),
+            0.38f to Color.White.copy(alpha = outerMid),
+            0.62f to Color.White.copy(alpha = outerMid),
+            1.00f to Color.White.copy(alpha = outerReflected),
+            start = Offset.Zero,
+            end = Offset(widthPx, heightPx),
+        )
+        cachedOuterWidthPx = wPx
+        cachedOuterHeightPx = hPx
+        cachedOuterPeakBucket = peakBucket
+        cachedOuterMidBucket = midBucket
+        cachedOuterReflectBucket = reflectBucket
+        cachedOuterBrush = created
+        return created
+    }
+
+    fun getInnerBevelBrush(
+        widthPx: Float,
+        heightPx: Float,
+        innerPeak: Float,
+        innerReflect: Float,
+    ): Brush {
+        val wPx = widthPx.roundToInt()
+        val hPx = heightPx.roundToInt()
+        val peakBucket = (innerPeak * 255f).roundToInt()
+        val reflectBucket = (innerReflect * 255f).roundToInt()
+        val existing = cachedInnerBrush
+        if (
+            existing != null &&
+            cachedInnerWidthPx == wPx &&
+            cachedInnerHeightPx == hPx &&
+            cachedInnerPeakBucket == peakBucket &&
+            cachedInnerReflectBucket == reflectBucket
+        ) {
+            return existing
+        }
+        val created = Brush.linearGradient(
+            0.00f to Color.White.copy(alpha = innerPeak),
+            0.45f to Color.Transparent,
+            0.68f to Color.Transparent,
+            1.00f to Color.White.copy(alpha = innerReflect),
+            start = Offset.Zero,
+            end = Offset(widthPx, heightPx),
+        )
+        cachedInnerWidthPx = wPx
+        cachedInnerHeightPx = hPx
+        cachedInnerPeakBucket = peakBucket
+        cachedInnerReflectBucket = reflectBucket
+        cachedInnerBrush = created
+        return created
+    }
 
     fun getOuterOutline(
         shape: Shape,
@@ -299,6 +423,7 @@ fun DrawScope.drawLiquidInteractiveHighlight(
 fun DrawScope.drawInsetFeatheredGlassVeil(
     tintColor: Color,
     edgeRimFraction: Float = 0.64f,
+    outlineCache: LiquidGlassOutlineCache? = null,
 ) {
     if (size.width <= 1f || size.height <= 1f || tintColor.alpha <= 0.001f) return
     val clampedRim = edgeRimFraction.coerceIn(0.35f, 1f)
@@ -308,14 +433,17 @@ fun DrawScope.drawInsetFeatheredGlassVeil(
     if (deltaAlpha <= 0.002f) return
     val insetFrac = (3.dp.toPx() / size.height.coerceAtLeast(1f)).coerceIn(0.04f, 0.24f)
     val bodyColor = tintColor.copy(alpha = deltaAlpha)
-    drawRect(
-        brush = Brush.verticalGradient(
-            0.0f to Color.Transparent,
-            insetFrac to bodyColor,
-            1f - insetFrac to bodyColor,
-            1.0f to Color.Transparent,
-        ),
+    val veilBrush = outlineCache?.getFeatheredVeilBrush(
+        bodyColor = bodyColor,
+        insetFrac = insetFrac,
+        heightPx = size.height,
+    ) ?: Brush.verticalGradient(
+        0.0f to Color.Transparent,
+        insetFrac to bodyColor,
+        1f - insetFrac to bodyColor,
+        1.0f to Color.Transparent,
     )
+    drawRect(brush = veilBrush)
 }
 
 /**
@@ -333,6 +461,7 @@ fun DrawScope.drawDualContrastGlassContour(
     tuning: LiquidPressHighlightTuning = LiquidPressHighlightTuning.Default,
     outlineCache: LiquidGlassOutlineCache? = null,
     useFastRoundRect: Boolean = false,
+    includeSpecularHighlight: Boolean = false,
 ) {
     if (size.width <= 1f || size.height <= 1f) return
     val clampedBoost = edgeBoost.coerceIn(0f, 1f)
@@ -352,8 +481,9 @@ fun DrawScope.drawDualContrastGlassContour(
             clampedBoost,
         ),
     )
+    val specularLift = if (includeSpecularHighlight) 0.08f else 0f
 
-    // Hardware analytic drawRoundRect fast-path for pills/circles during active morphs (0 Path allocs).
+    // Hardware analytic drawRoundRect fast-path for pills/circles (0 Path allocs, 0 Path strokes).
     if (useFastRoundRect && isPillOrCircleShape(shape)) {
         val outerRadius = size.minDimension * 0.5f
         val outerCorner = CornerRadius(outerRadius, outerRadius)
@@ -362,19 +492,26 @@ fun DrawScope.drawDualContrastGlassContour(
             cornerRadius = outerCorner,
             style = Stroke(width = 0.75.dp.toPx()),
         )
-        if (topWhiteAlpha > 0.001f || bottomWhiteAlpha > 0.001f) {
-            val outerPeak = (topWhiteAlpha * 1.25f).coerceIn(0f, 0.72f)
-            val outerReflected = (bottomWhiteAlpha * 1.35f).coerceIn(0f, 0.50f)
+        if (topWhiteAlpha > 0.001f || bottomWhiteAlpha > 0.001f || specularLift > 0.001f) {
+            val outerPeak = (topWhiteAlpha * 1.25f + specularLift).coerceIn(0f, 0.72f)
+            val outerReflected = (bottomWhiteAlpha * 1.35f + specularLift * 0.65f).coerceIn(0f, 0.50f)
             val outerMid = (outerPeak * 0.16f).coerceIn(0f, 0.14f)
+            val outerBrush = outlineCache?.getOuterFresnelBrush(
+                widthPx = size.width,
+                heightPx = size.height,
+                outerPeak = outerPeak,
+                outerMid = outerMid,
+                outerReflected = outerReflected,
+            ) ?: Brush.linearGradient(
+                0.00f to Color.White.copy(alpha = outerPeak),
+                0.38f to Color.White.copy(alpha = outerMid),
+                0.62f to Color.White.copy(alpha = outerMid),
+                1.00f to Color.White.copy(alpha = outerReflected),
+                start = Offset.Zero,
+                end = Offset(size.width, size.height),
+            )
             drawRoundRect(
-                brush = Brush.linearGradient(
-                    0.00f to Color.White.copy(alpha = outerPeak),
-                    0.38f to Color.White.copy(alpha = outerMid),
-                    0.62f to Color.White.copy(alpha = outerMid),
-                    1.00f to Color.White.copy(alpha = outerReflected),
-                    start = Offset.Zero,
-                    end = Offset(size.width, size.height),
-                ),
+                brush = outerBrush,
                 cornerRadius = outerCorner,
                 style = Stroke(width = lerp(0.85.dp.toPx(), 1.30.dp.toPx(), clampedBoost)),
             )
@@ -387,15 +524,21 @@ fun DrawScope.drawDualContrastGlassContour(
                     val innerPeak = (topWhiteAlpha * 0.58f).coerceIn(0f, 0.34f)
                     val innerReflect = (bottomWhiteAlpha * 0.65f).coerceIn(0f, 0.24f)
                     if (innerPeak > 0.002f) {
+                        val innerBrush = outlineCache?.getInnerBevelBrush(
+                            widthPx = size.width,
+                            heightPx = size.height,
+                            innerPeak = innerPeak,
+                            innerReflect = innerReflect,
+                        ) ?: Brush.linearGradient(
+                            0.00f to Color.White.copy(alpha = innerPeak),
+                            0.45f to Color.Transparent,
+                            0.68f to Color.Transparent,
+                            1.00f to Color.White.copy(alpha = innerReflect),
+                            start = Offset.Zero,
+                            end = Offset(size.width, size.height),
+                        )
                         drawRoundRect(
-                            brush = Brush.linearGradient(
-                                0.00f to Color.White.copy(alpha = innerPeak),
-                                0.45f to Color.Transparent,
-                                0.68f to Color.Transparent,
-                                1.00f to Color.White.copy(alpha = innerReflect),
-                                start = Offset.Zero,
-                                end = Offset(size.width, size.height),
-                            ),
+                            brush = innerBrush,
                             cornerRadius = innerCorner,
                             style = Stroke(width = 0.85.dp.toPx()),
                         )
@@ -421,21 +564,28 @@ fun DrawScope.drawDualContrastGlassContour(
         style = Stroke(width = 0.75.dp.toPx()),
     )
 
-    if (topWhiteAlpha > 0.001f || bottomWhiteAlpha > 0.001f) {
+    if (topWhiteAlpha > 0.001f || bottomWhiteAlpha > 0.001f || specularLift > 0.001f) {
         // Outer diagonal Fresnel specular ring (top-left primary arc + bottom-right reflection)
-        val outerPeak = (topWhiteAlpha * 1.25f).coerceIn(0f, 0.72f)
-        val outerReflected = (bottomWhiteAlpha * 1.35f).coerceIn(0f, 0.50f)
+        val outerPeak = (topWhiteAlpha * 1.25f + specularLift).coerceIn(0f, 0.72f)
+        val outerReflected = (bottomWhiteAlpha * 1.35f + specularLift * 0.65f).coerceIn(0f, 0.50f)
         val outerMid = (outerPeak * 0.16f).coerceIn(0f, 0.14f)
+        val outerBrush = outlineCache?.getOuterFresnelBrush(
+            widthPx = size.width,
+            heightPx = size.height,
+            outerPeak = outerPeak,
+            outerMid = outerMid,
+            outerReflected = outerReflected,
+        ) ?: Brush.linearGradient(
+            0.00f to Color.White.copy(alpha = outerPeak),
+            0.38f to Color.White.copy(alpha = outerMid),
+            0.62f to Color.White.copy(alpha = outerMid),
+            1.00f to Color.White.copy(alpha = outerReflected),
+            start = Offset.Zero,
+            end = Offset(size.width, size.height),
+        )
         drawOutline(
             outline = outline,
-            brush = Brush.linearGradient(
-                0.00f to Color.White.copy(alpha = outerPeak),
-                0.38f to Color.White.copy(alpha = outerMid),
-                0.62f to Color.White.copy(alpha = outerMid),
-                1.00f to Color.White.copy(alpha = outerReflected),
-                start = Offset.Zero,
-                end = Offset(size.width, size.height),
-            ),
+            brush = outerBrush,
             style = Stroke(width = lerp(0.85.dp.toPx(), 1.30.dp.toPx(), clampedBoost)),
         )
 
@@ -453,16 +603,22 @@ fun DrawScope.drawDualContrastGlassContour(
                 val innerPeak = (topWhiteAlpha * 0.58f).coerceIn(0f, 0.34f)
                 val innerReflect = (bottomWhiteAlpha * 0.65f).coerceIn(0f, 0.24f)
                 if (innerPeak > 0.002f) {
+                    val innerBrush = outlineCache?.getInnerBevelBrush(
+                        widthPx = size.width,
+                        heightPx = size.height,
+                        innerPeak = innerPeak,
+                        innerReflect = innerReflect,
+                    ) ?: Brush.linearGradient(
+                        0.00f to Color.White.copy(alpha = innerPeak),
+                        0.45f to Color.Transparent,
+                        0.68f to Color.Transparent,
+                        1.00f to Color.White.copy(alpha = innerReflect),
+                        start = Offset.Zero,
+                        end = Offset(size.width, size.height),
+                    )
                     drawOutline(
                         outline = insetOutline,
-                        brush = Brush.linearGradient(
-                            0.00f to Color.White.copy(alpha = innerPeak),
-                            0.45f to Color.Transparent,
-                            0.68f to Color.Transparent,
-                            1.00f to Color.White.copy(alpha = innerReflect),
-                            start = Offset.Zero,
-                            end = Offset(size.width, size.height),
-                        ),
+                        brush = innerBrush,
                         style = Stroke(width = 0.85.dp.toPx()),
                     )
                 }

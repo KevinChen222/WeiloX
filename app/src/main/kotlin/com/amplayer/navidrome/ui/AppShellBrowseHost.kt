@@ -117,7 +117,7 @@ internal fun AppShellBrowseHost(
         }
         object : NestedScrollConnection {
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
-                if (available.x != 0f || available.y != 0f) {
+                if (available.y != 0f) {
                     markScrollingActive()
                 }
                 return Offset.Zero
@@ -128,7 +128,7 @@ internal fun AppShellBrowseHost(
                 available: Offset,
                 source: NestedScrollSource,
             ): Offset {
-                if (consumed.x != 0f || consumed.y != 0f) {
+                if (consumed.y != 0f || available.y != 0f) {
                     markScrollingActive()
                 }
                 return Offset.Zero

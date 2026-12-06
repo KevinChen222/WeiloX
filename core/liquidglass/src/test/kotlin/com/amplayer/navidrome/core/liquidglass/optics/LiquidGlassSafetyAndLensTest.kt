@@ -18,6 +18,7 @@ import com.amplayer.navidrome.core.liquidglass.components.resolveDynamicButtonTi
 import com.amplayer.navidrome.core.liquidglass.components.resolveLiquidGlassSurfaceAppearance
 import com.amplayer.navidrome.core.liquidglass.components.resolveStaticFallbackButtonTints
 import com.amplayer.navidrome.core.liquidglass.components.resolveStaticFallbackGlassMaxAlpha
+import com.amplayer.navidrome.core.liquidglass.physics.LiquidGlassOutlineCache
 import com.amplayer.navidrome.core.liquidglass.tokens.GlassSurfaceRole
 import com.amplayer.navidrome.core.liquidglass.tokens.LiquidGlassPalette
 import org.junit.Assert.assertEquals
@@ -533,5 +534,406 @@ class LiquidGlassSafetyAndLensTest {
         assertFalse(
             shouldSkipBackdropRecord(isFrozen = true, hasRecorded = true, isReleased = true),
         )
+    }
+
+    @Test
+    fun `shouldUseSinglePassBackdropRecord eliminates double drawContent traversal when unfrozen and overlay-free`() {
+        assertTrue(
+            shouldUseSinglePassBackdropRecord(isFrozen = false, hasOverlay = false, isReleased = false),
+        )
+        assertFalse(
+            shouldUseSinglePassBackdropRecord(isFrozen = true, hasOverlay = false, isReleased = false),
+        )
+        assertFalse(
+            shouldUseSinglePassBackdropRecord(isFrozen = false, hasOverlay = true, isReleased = false),
+        )
+        assertFalse(
+            shouldUseSinglePassBackdropRecord(isFrozen = false, hasOverlay = false, isReleased = true),
+        )
+    }
+
+    @Test
+    fun `resolveBackdropSamplingScale selects 0_5x Nyquist half-res at or above 8px blur and 1x otherwise`() {
+        assertEquals(0.5f, resolveBackdropSamplingScale(blurRadiusPx = 15f), 1e-5f) // 4dp @ QHD+ 3.75x
+        assertEquals(0.5f, resolveBackdropSamplingScale(blurRadiusPx = 12f), 1e-5f) // 4dp @ FHD+ 3x
+        assertEquals(0.5f, resolveBackdropSamplingScale(blurRadiusPx = HALF_RES_BACKDROP_MIN_BLUR_PX), 1e-5f)
+        assertEquals(1f, resolveBackdropSamplingScale(blurRadiusPx = 7.9f), 1e-5f)
+        assertEquals(1f, resolveBackdropSamplingScale(blurRadiusPx = 0f), 1e-5f)
+        assertEquals(1f, resolveBackdropSamplingScale(blurRadiusPx = Float.NaN), 1e-5f)
+        assertEquals(1f, resolveBackdropSamplingScale(blurRadiusPx = 15f, chromaticAberration = true), 1e-5f)
+        assertEquals(1f, resolveBackdropSamplingScale(blurRadiusPx = 15f, allowHalfRes = false), 1e-5f)
+    }
+
+    @Test
+    fun `half-res refraction and exterior shadow AGSL shaders comply with strict Android SkSL rules`() {
+        listOf(
+            "refraction" to LIQUID_GLASS_ROUNDED_REFRACTION_AGSL,
+            "exterior_shadow" to LIQUID_GLASS_EXTERIOR_SHADOW_AGSL,
+        ).forEach { (name, src) ->
+            assertFalse(
+                "$name AGSL must not declare helper functions with shader parameters",
+                Regex("""\([^)]*\bshader\b[^)]*\)""").containsMatchIn(src),
+            )
+            assertFalse(
+                "$name AGSL must not use illegal half literal suffixes",
+                Regex("""\b\d+\.\d+h\b""").containsMatchIn(src),
+            )
+            assertTrue("$name AGSL must expose half4 main(float2 coord)", src.contains("half4 main(float2 coord)"))
+        }
+        assertTrue(LIQUID_GLASS_ROUNDED_REFRACTION_AGSL.contains("content.eval("))
+        assertTrue(LIQUID_GLASS_ROUNDED_REFRACTION_AGSL.contains("uniform float uVibrancy"))
+        assertTrue(LIQUID_GLASS_EXTERIOR_SHADOW_AGSL.contains("erfApprox("))
+        assertTrue(LIQUID_GLASS_EXTERIOR_SHADOW_AGSL.contains("smoothstep(-0.75, 0.5, sdf)"))
+    }
+
+    @Test
+    fun `canUseSharedBlurredBackdrop gates bounds, blur tolerance, chromatic aberration, and layer lifecycle`() {
+        // Happy path: capsule inside shared bottom dock strip + extra margin, matching 15px blur
+        assertTrue(
+            canUseSharedBlurredBackdrop(
+                sameSource = true,
+                hasRecorded = true,
+                isLayerReleased = false,
+                requestedBlurPx = 15f,
+                stripBlurPx = 15f,
+                chromaticAberration = false,
+                relLeft = 10f,
+                relTop = 10f,
+                relRight = 1080f,
+                relBottom = 210f,
+                stripWidth = 1320f,
+                stripHeight = 390f,
+                extraMarginPx = 67.5f,
+            ),
+        )
+        // Press swell / drag pull extending slightly outside strip bounds within extraMarginPx still qualifies
+        assertTrue(
+            canUseSharedBlurredBackdrop(
+                sameSource = true,
+                hasRecorded = true,
+                isLayerReleased = false,
+                requestedBlurPx = 15f,
+                stripBlurPx = 15f,
+                chromaticAberration = false,
+                relLeft = -30f,
+                relTop = -20f,
+                relRight = 1340f,
+                relBottom = 410f,
+                stripWidth = 1320f,
+                stripHeight = 390f,
+                extraMarginPx = 67.5f,
+            ),
+        )
+        // Pushed outside strip margin (e.g. sheet expand push-down) falls back cleanly
+        assertFalse(
+            canUseSharedBlurredBackdrop(
+                sameSource = true,
+                hasRecorded = true,
+                isLayerReleased = false,
+                requestedBlurPx = 15f,
+                stripBlurPx = 15f,
+                chromaticAberration = false,
+                relLeft = 10f,
+                relTop = 420f,
+                relRight = 1080f,
+                relBottom = 620f,
+                stripWidth = 1320f,
+                stripHeight = 390f,
+                extraMarginPx = 67.5f,
+            ),
+        )
+        // Mismatched blur radius, different source, unreleased/unrecorded, or chromatic aberration rejected
+        assertFalse(
+            canUseSharedBlurredBackdrop(
+                sameSource = true,
+                hasRecorded = true,
+                isLayerReleased = false,
+                requestedBlurPx = 10f,
+                stripBlurPx = 15f,
+                chromaticAberration = false,
+                relLeft = 10f,
+                relTop = 10f,
+                relRight = 200f,
+                relBottom = 200f,
+                stripWidth = 1320f,
+                stripHeight = 390f,
+                extraMarginPx = 67.5f,
+            ),
+        )
+        assertFalse(
+            canUseSharedBlurredBackdrop(
+                sameSource = false,
+                hasRecorded = true,
+                isLayerReleased = false,
+                requestedBlurPx = 15f,
+                stripBlurPx = 15f,
+                chromaticAberration = false,
+                relLeft = 10f,
+                relTop = 10f,
+                relRight = 200f,
+                relBottom = 200f,
+                stripWidth = 1320f,
+                stripHeight = 390f,
+                extraMarginPx = 67.5f,
+            ),
+        )
+        assertFalse(
+            canUseSharedBlurredBackdrop(
+                sameSource = true,
+                hasRecorded = false,
+                isLayerReleased = false,
+                requestedBlurPx = 15f,
+                stripBlurPx = 15f,
+                chromaticAberration = false,
+                relLeft = 10f,
+                relTop = 10f,
+                relRight = 200f,
+                relBottom = 200f,
+                stripWidth = 1320f,
+                stripHeight = 390f,
+                extraMarginPx = 67.5f,
+            ),
+        )
+        assertFalse(
+            canUseSharedBlurredBackdrop(
+                sameSource = true,
+                hasRecorded = true,
+                isLayerReleased = false,
+                requestedBlurPx = 15f,
+                stripBlurPx = 15f,
+                chromaticAberration = true,
+                relLeft = 10f,
+                relTop = 10f,
+                relRight = 200f,
+                relBottom = 200f,
+                stripWidth = 1320f,
+                stripHeight = 390f,
+                extraMarginPx = 67.5f,
+            ),
+        )
+    }
+
+    @Test
+    fun `LiquidGlassOutlineCache reuses cached veil and contour gradient brushes across identical frames`() {
+        val cache = LiquidGlassOutlineCache()
+        val tint = Color.White.copy(alpha = 0.25f)
+
+        val veil1 = cache.getFeatheredVeilBrush(bodyColor = tint, insetFrac = 0.08f, heightPx = 180f)
+        val veil2 = cache.getFeatheredVeilBrush(bodyColor = tint, insetFrac = 0.08f, heightPx = 180f)
+        val veil3 = cache.getFeatheredVeilBrush(bodyColor = tint, insetFrac = 0.08f, heightPx = 220f)
+        assertTrue("Identical veil parameters must reuse exact Brush instance", veil1 === veil2)
+        assertFalse("Changed height must refresh cached veil Brush", veil1 === veil3)
+
+        val outer1 = cache.getOuterFresnelBrush(1000f, 200f, 0.24f, 0.04f, 0.14f)
+        val outer2 = cache.getOuterFresnelBrush(1000f, 200f, 0.24f, 0.04f, 0.14f)
+        val outer3 = cache.getOuterFresnelBrush(1000f, 200f, 0.36f, 0.06f, 0.20f)
+        assertTrue("Identical outer contour parameters must reuse exact Brush instance", outer1 === outer2)
+        assertFalse("Changed alpha must refresh cached outer contour Brush", outer1 === outer3)
+
+        val inner1 = cache.getInnerBevelBrush(980f, 180f, 0.12f, 0.08f)
+        val inner2 = cache.getInnerBevelBrush(980f, 180f, 0.12f, 0.08f)
+        val inner3 = cache.getInnerBevelBrush(800f, 180f, 0.12f, 0.08f)
+        assertTrue("Identical inner bevel parameters must reuse exact Brush instance", inner1 === inner2)
+        assertFalse("Changed width must refresh cached inner bevel Brush", inner1 === inner3)
+    }
+
+    @Test
+    fun `SharedBlurredBackdrop multi-capsule slot registry accepts disjoint dock capsules and rejects overlap or overflow`() {
+        assertTrue(canBakeCapsuleIntoSharedStrip(relScaleX = 1f, relScaleY = 1f))
+        assertTrue(canBakeCapsuleIntoSharedStrip(relScaleX = 1.045f, relScaleY = 1.045f))
+        assertFalse(canBakeCapsuleIntoSharedStrip(relScaleX = 1.18f, relScaleY = 0.94f))
+        assertFalse(canBakeCapsuleIntoSharedStrip(relScaleX = Float.NaN, relScaleY = 1f))
+
+        assertFalse(
+            "Dock capsules separated by >= 7dp gap must not overlap",
+            sharedBackdropRectsOverlap(
+                leftA = 42f,
+                topA = 42f,
+                widthA = 649f,
+                heightA = 83f,
+                leftB = 42f,
+                topB = 138f,
+                widthB = 535f,
+                heightB = 102f,
+            ),
+        )
+        assertTrue(
+            "Overlapping capsules or colliding bilinear aprons must be rejected",
+            sharedBackdropRectsOverlap(
+                leftA = 42f,
+                topA = 138f,
+                widthA = 535f,
+                heightA = 102f,
+                leftB = 576f,
+                topB = 138f,
+                widthB = 102f,
+                heightB = 102f,
+            ),
+        )
+
+        val shared = SharedBlurredBackdrop()
+        var changeNotifications = 0
+        shared.onSlotsChanged = { changeNotifications++ }
+
+        val miniOwner = Any()
+        val tabOwner = Any()
+        val searchOwner = Any()
+        val auxOwner = Any()
+        val fifthOwner = Any()
+        val overlappingOwner = Any()
+
+        assertTrue(
+            shared.registerOrUpdateCapsule(
+                owner = miniOwner,
+                rectLeft = 42f,
+                rectTop = 42f,
+                rectWidth = 649f,
+                rectHeight = 83f,
+                c0 = 41.5f,
+                c1 = 41.5f,
+                c2 = 41.5f,
+                c3 = 41.5f,
+                refrH = 22.5f,
+                refrAmtSigned = -45f,
+                depthEffect = 1f,
+                applyVibrancy = 1f,
+            ),
+        )
+        assertTrue(
+            shared.registerOrUpdateCapsule(
+                owner = tabOwner,
+                rectLeft = 42f,
+                rectTop = 138f,
+                rectWidth = 535f,
+                rectHeight = 102f,
+                c0 = 51f,
+                c1 = 51f,
+                c2 = 51f,
+                c3 = 51f,
+                refrH = 22.5f,
+                refrAmtSigned = -45f,
+                depthEffect = 1f,
+                applyVibrancy = 1f,
+            ),
+        )
+        assertTrue(
+            shared.registerOrUpdateCapsule(
+                owner = searchOwner,
+                rectLeft = 592f,
+                rectTop = 138f,
+                rectWidth = 102f,
+                rectHeight = 102f,
+                c0 = 51f,
+                c1 = 51f,
+                c2 = 51f,
+                c3 = 51f,
+                refrH = 22.5f,
+                refrAmtSigned = -45f,
+                depthEffect = 1f,
+                applyVibrancy = 1f,
+            ),
+        )
+        assertEquals("Initial 3 distinct capsules should notify 3 times", 3, changeNotifications)
+
+        // Re-registering identical steady-scroll geometry must NOT trigger effect re-bake
+        assertTrue(
+            shared.registerOrUpdateCapsule(
+                owner = miniOwner,
+                rectLeft = 42f,
+                rectTop = 42f,
+                rectWidth = 649f,
+                rectHeight = 83f,
+                c0 = 41.5f,
+                c1 = 41.5f,
+                c2 = 41.5f,
+                c3 = 41.5f,
+                refrH = 22.5f,
+                refrAmtSigned = -45f,
+                depthEffect = 1f,
+                applyVibrancy = 1f,
+            ),
+        )
+        assertEquals("Unchanged geometry must not fire redundant onSlotsChanged", 3, changeNotifications)
+
+        // Overlapping capsule rejected cleanly without disturbing existing slots
+        assertFalse(
+            shared.registerOrUpdateCapsule(
+                owner = overlappingOwner,
+                rectLeft = 100f,
+                rectTop = 150f,
+                rectWidth = 100f,
+                rectHeight = 80f,
+                c0 = 20f,
+                c1 = 20f,
+                c2 = 20f,
+                c3 = 20f,
+                refrH = 10f,
+                refrAmtSigned = -20f,
+                depthEffect = 1f,
+                applyVibrancy = 1f,
+            ),
+        )
+
+        // 4th disjoint slot fits, 5th exceeds MAX_SHARED_BACKDROP_CAPSULES and falls back
+        assertTrue(
+            shared.registerOrUpdateCapsule(
+                owner = auxOwner,
+                rectLeft = 710f,
+                rectTop = 138f,
+                rectWidth = 60f,
+                rectHeight = 60f,
+                c0 = 30f,
+                c1 = 30f,
+                c2 = 30f,
+                c3 = 30f,
+                refrH = 12f,
+                refrAmtSigned = -24f,
+                depthEffect = 1f,
+                applyVibrancy = 1f,
+            ),
+        )
+        assertFalse(
+            shared.registerOrUpdateCapsule(
+                owner = fifthOwner,
+                rectLeft = 800f,
+                rectTop = 138f,
+                rectWidth = 60f,
+                rectHeight = 60f,
+                c0 = 30f,
+                c1 = 30f,
+                c2 = 30f,
+                c3 = 30f,
+                refrH = 12f,
+                refrAmtSigned = -24f,
+                depthEffect = 1f,
+                applyVibrancy = 1f,
+            ),
+        )
+
+        // Unregistering frees the slot cleanly
+        shared.unregisterCapsule(auxOwner)
+        assertTrue(
+            shared.registerOrUpdateCapsule(
+                owner = fifthOwner,
+                rectLeft = 800f,
+                rectTop = 138f,
+                rectWidth = 60f,
+                rectHeight = 60f,
+                c0 = 30f,
+                c1 = 30f,
+                c2 = 30f,
+                c3 = 30f,
+                refrH = 12f,
+                refrAmtSigned = -24f,
+                depthEffect = 1f,
+                applyVibrancy = 1f,
+            ),
+        )
+
+        assertTrue(LIQUID_GLASS_MULTI_CAPSULE_REFRACTION_AGSL.contains("uniform float uCount;"))
+        assertTrue(LIQUID_GLASS_MULTI_CAPSULE_REFRACTION_AGSL.contains("uniform float4 uRect3;"))
+        assertTrue(LIQUID_GLASS_MULTI_CAPSULE_REFRACTION_AGSL.contains("uniform float4 uRadii3;"))
+        assertTrue(LIQUID_GLASS_MULTI_CAPSULE_REFRACTION_AGSL.contains("uniform float4 uParams3;"))
+        assertTrue(LIQUID_GLASS_MULTI_CAPSULE_REFRACTION_AGSL.contains("half3(0.213, 0.715, 0.072)"))
     }
 }

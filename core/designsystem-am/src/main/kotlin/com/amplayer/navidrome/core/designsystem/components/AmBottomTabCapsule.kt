@@ -901,7 +901,7 @@ internal fun AmLiquidGlassPrimaryTabCapsule(
                     },
                     useFastRoundRect = useFastRoundRectProvider,
                 )
-                .clip(AmShapes.Pill)
+                .clip(CircleShape)
                 .drawWithContent {
                     drawContent()
                     val pressLift = pressProgress.value.coerceIn(0f, 1f)
@@ -1100,7 +1100,7 @@ internal fun AmLiquidGlassPrimaryTabCapsule(
                                 scaleY = deformation.scaleY * presenceScale
                                 alpha = (currentAlpha * maskAlpha).coerceIn(0f, 1f)
                             }
-                            .clip(AmShapes.Pill)
+                            .clip(CircleShape)
                             .drawBehind {
                                 val liveRestingFill = resolveTabLensSurfaceTokens(
                                     isDark = colors.isDark,
@@ -1339,7 +1339,7 @@ internal fun AmCircularGlassTabButton(
                     scaleY = s
                     alpha = p.coerceIn(0f, 1f)
                 }
-                .clip(AmShapes.Pill)
+                .clip(CircleShape)
                 .drawBehind {
                     val activeCircleFill = resolveTabLensSurfaceTokens(
                         isDark = colors.isDark,
@@ -1636,7 +1636,7 @@ internal fun AmLiquidGlassSearchCapsule(
                     },
                     useFastRoundRect = useFastRoundRectProvider,
                 )
-                .clip(AmShapes.Pill)
+                .clip(CircleShape)
                 .drawWithContent {
                     drawContent()
                     if (buttonState.pressProgress > 0.002f) {

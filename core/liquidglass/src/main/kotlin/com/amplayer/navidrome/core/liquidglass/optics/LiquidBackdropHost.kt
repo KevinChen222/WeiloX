@@ -56,6 +56,17 @@ internal fun shouldSkipBackdropRecord(
 ): Boolean = isFrozen && hasRecorded && !isReleased
 
 /**
+ * Returns `true` when [FreezableLayerBackdropNode] can record its child tree into the backdrop
+ * `GraphicsLayer` once and replay that `RenderNode` onto the main screen, avoiding a duplicate
+ * UI-thread `drawContent()` traversal on every scrolled frame.
+ */
+internal fun shouldUseSinglePassBackdropRecord(
+    isFrozen: Boolean,
+    hasOverlay: Boolean,
+    isReleased: Boolean,
+): Boolean = !isFrozen && !hasOverlay && !isReleased
+
+/**
  * [Backdrop] implementation matching `kyant0:backdrop`'s `LayerBackdrop` coordinate & inverse-layer
  * transform semantics while allowing callers to freeze [graphicsLayer] recording on demand without
  * detaching [layerCoordinates] or wiping the existing RenderNode.
@@ -232,7 +243,6 @@ private class FreezableLayerBackdropNode(
 ) : Modifier.Node(), DrawModifierNode, GlobalPositionAwareModifierNode {
 
     override fun ContentDrawScope.draw() {
-        drawContent()
         val isFrozen = freezeRecording?.invoke() == true
         if (
             shouldSkipBackdropRecord(
@@ -241,13 +251,40 @@ private class FreezableLayerBackdropNode(
                 isReleased = backdrop.graphicsLayer.isReleased,
             )
         ) {
+            drawContent()
             return
         }
         val widthPx = size.width.roundToInt()
         val heightPx = size.height.roundToInt()
-        if (widthPx <= 0 || heightPx <= 0) return
+        if (widthPx <= 0 || heightPx <= 0 || backdrop.graphicsLayer.isReleased) {
+            drawContent()
+            return
+        }
         val density = requireDensity()
         val overlay = onDrawOverlay
+        if (
+            shouldUseSinglePassBackdropRecord(
+                isFrozen = isFrozen,
+                hasOverlay = overlay != null,
+                isReleased = backdrop.graphicsLayer.isReleased,
+            )
+        ) {
+            backdrop.graphicsLayer.record(size = IntSize(widthPx, heightPx)) {
+                val prevDensity = drawContext.density
+                drawContext.density = density
+                try {
+                    LiquidBackdropRecordingGuard.whileRecording(backdrop.recordingToken) {
+                        this@draw.drawContent()
+                    }
+                } finally {
+                    drawContext.density = prevDensity
+                }
+            }
+            backdrop.hasRecorded = true
+            drawLayer(backdrop.graphicsLayer)
+            return
+        }
+        drawContent()
         val backdropOrigin = if (overlay != null) {
             backdrop.layerCoordinates?.takeIf { it.isAttached }?.positionInRoot() ?: Offset.Zero
         } else {

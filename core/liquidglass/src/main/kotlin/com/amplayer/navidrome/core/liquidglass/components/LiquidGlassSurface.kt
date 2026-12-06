@@ -22,8 +22,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.lerp
 import com.amplayer.navidrome.core.liquidglass.optics.LiquidBackdrop
 import com.amplayer.navidrome.core.liquidglass.optics.LiquidBackdropEffects
-import com.amplayer.navidrome.core.liquidglass.optics.LiquidBackdropHighlight
 import com.amplayer.navidrome.core.liquidglass.optics.LiquidBackdropShadow
+import com.amplayer.navidrome.core.liquidglass.optics.LiquidGlassExteriorShadowPainter
 import com.amplayer.navidrome.core.liquidglass.optics.LocalLiquidBackdrop
 import com.amplayer.navidrome.core.liquidglass.optics.isLiquidGlassLensSupportedShape
 import com.amplayer.navidrome.core.liquidglass.optics.liquidBackdropSurface
@@ -76,6 +76,9 @@ fun Modifier.liquidGlassSurface(
     val optics = tuning.optics
     val highlightTuning = tuning.pressHighlight
     val outlineCache = remember { LiquidGlassOutlineCache() }
+    val exteriorShadowPainter = remember(elevationShadow != null) {
+        if (elevationShadow != null) LiquidGlassExteriorShadowPainter() else null
+    }
     val roleOptics = when (dynamicRole) {
         GlassSurfaceRole.BOTTOM_DOCK -> optics.dockCapsule
         GlassSurfaceRole.MINI_PLAYER -> optics.miniPlayerCapsule
@@ -99,10 +102,11 @@ fun Modifier.liquidGlassSurface(
         hasBackdrop = backdrop != null,
     )
     val lensShapeSupported = isLiquidGlassLensSupportedShape(shape)
-    val useBackdropHighlight =
+    val useInlineContour =
         engine == ResolvedGlassEngine.LIQUID_GLASS_BACKDROP && showBorder && lensShapeSupported
     val hasOuterContactStroke = outerContactStrokeColorProvider != null ||
         (outerContactStrokeColor.isSpecified && outerContactStrokeColor.alpha > 0.001f)
+    val isPillShape = isPillOrCircleShape(shape)
 
     val glassLayer = this.liquidBackdropSurface(
         backdrop = backdrop,
@@ -123,39 +127,37 @@ fun Modifier.liquidGlassSurface(
                 )
             }
         },
-        highlight = {
-            if (useBackdropHighlight && canSampleBackdrop?.invoke() != false) {
-                LiquidBackdropHighlight(
-                    width = optics.surfaceHighlightWidth,
-                    blurRadius = optics.surfaceHighlightBlur,
-                    alpha = optics.surfaceHighlightAlpha,
-                    color = Color.White.copy(alpha = optics.surfaceHighlightColorAlpha),
-                    angle = 45f,
-                    falloff = optics.surfaceHighlightFalloff,
-                )
-            } else {
-                null
-            }
-        },
-        shadow = elevationShadow?.let { provider ->
-            {
-                if (canSampleBackdrop?.invoke() == false) null else provider()
-            }
-        },
         layerBlock = layerBlock,
         canSampleBackdrop = canSampleBackdrop?.let { gate -> { gate() } },
+        onDrawBehind = if (elevationShadow != null && exteriorShadowPainter != null) {
+            {
+                if (canSampleBackdrop?.invoke() != false) {
+                    val spec = elevationShadow()
+                    if (spec != null) {
+                        exteriorShadowPainter.draw(
+                            drawScope = this,
+                            shape = shape,
+                            shadow = spec,
+                        )
+                    }
+                }
+            }
+        } else {
+            null
+        },
         onDrawSurface = {
             if (canSampleBackdrop?.invoke() != false) {
                 val resolvedTint = tintColorProvider?.invoke() ?: appearance.tintColor
                 drawInsetFeatheredGlassVeil(
                     tintColor = resolvedTint,
+                    outlineCache = outlineCache,
                 )
             }
         },
         onDrawFront = if (showBorder || hasOuterContactStroke) {
             {
                 if (canSampleBackdrop?.invoke() != false) {
-                    val fastRoundRect = useFastRoundRect?.invoke() == true
+                    val fastRoundRect = isPillShape || useFastRoundRect?.invoke() == true
                     if (showBorder && lensShapeSupported) {
                         drawDualContrastGlassContour(
                             shape = shape,
@@ -164,11 +166,12 @@ fun Modifier.liquidGlassSurface(
                             tuning = highlightTuning,
                             outlineCache = outlineCache,
                             useFastRoundRect = fastRoundRect,
+                            includeSpecularHighlight = useInlineContour,
                         )
                     }
                     val contactColor = outerContactStrokeColorProvider?.invoke() ?: outerContactStrokeColor
                     if (contactColor.isSpecified && contactColor.alpha > 0.001f) {
-                        if (fastRoundRect && isPillOrCircleShape(shape)) {
+                        if (fastRoundRect && isPillShape) {
                             val r = size.minDimension * 0.5f
                             drawRoundRect(
                                 color = contactColor,
@@ -189,6 +192,7 @@ fun Modifier.liquidGlassSurface(
         } else {
             null
         },
+        allowHalfResBackdrop = true,
         fallback = {
             val resolvedFallbackTint = tintColorProvider?.invoke() ?: appearance.tintColor
             val clearVeil = resolvedFallbackTint.copy(
@@ -223,7 +227,7 @@ fun Modifier.liquidGlassSurface(
         },
     )
 
-    if (!showBorder || useBackdropHighlight) {
+    if (!showBorder || useInlineContour) {
         return glassLayer
     }
 

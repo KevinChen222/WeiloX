@@ -29,6 +29,7 @@ import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.geometry.isSpecified
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.ContentDrawScope
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.translate
@@ -41,6 +42,12 @@ import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.node.CompositionLocalConsumerModifierNode
+import androidx.compose.ui.node.DrawModifierNode
+import androidx.compose.ui.node.LayoutAwareModifierNode
+import androidx.compose.ui.node.ModifierNodeElement
+import androidx.compose.ui.node.currentValueOf
+import androidx.compose.ui.platform.InspectorInfo
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.lerp
@@ -323,6 +330,7 @@ internal fun computeAlbumDetailContentAlpha(
 }
 
 internal val HERO_EDITORIAL_BLUR_RADIUS_DP = 10.dp
+internal const val HERO_EDITORIAL_BLUR_DOWNSCALE: Float = 0.5f
 internal const val HERO_BOTTOM_BLUR_STRIP_FRACTION: Float = 0.54f
 internal const val HERO_BOTTOM_BLUR_MASK_ONSET_LOCAL_FRACTION: Float = 0.22f
 internal const val HERO_SOURCE_OVERLAY_FADE_END_PROGRESS: Float = 0.44f
@@ -1698,56 +1706,134 @@ fun rememberAlbumZoomController(): AlbumZoomController {
 }
 
 /**
- * Tracks a Home / Library / Artist album card's unclipped root-space artwork bounds (plus its
- * ancestor-clipped visible rect) in [boundsRef] and hides ONLY the artwork (`alpha = 0f` in GPU
- * draw phase, zero recompositions) while [LocalAlbumZoomController] owns the shared zoom transition
- * for [sourceKey].
+ * Tracks a Home / Library / Artist album card's root-space coordinates passively in [boundsRef]
+ * via a zero-`composed {}` [Modifier.Node] (`LayoutAwareModifierNode` + `DrawModifierNode`) and
+ * suppresses ONLY the source card's draw while [LocalAlbumZoomController] owns the shared zoom
+ * transition for [sourceKey] — eliminating per-card `composed {}`, `DisposableEffect`,
+ * `onGloballyPositioned`, and idle `graphicsLayer` allocations during 120Hz scrolling.
  */
 fun Modifier.albumZoomSourceArtwork(
     sourceKey: String,
     boundsRef: AlbumTileBoundsRef,
-): Modifier = composed {
-    val zoomController = LocalAlbumZoomController.current
-    val topOcclusionProvider = LocalAlbumZoomTopOcclusionPx.current
-    val topChromeKey = LocalAlbumZoomTopChromeKey.current
-    boundsRef.topOcclusionPxProvider = topOcclusionProvider
-    boundsRef.topChromeKey = topChromeKey
-    DisposableEffect(zoomController, sourceKey) {
-        zoomController?.onSourceArtworkComposed(sourceKey)
-        onDispose {
-            boundsRef.coordinates = null
-            boundsRef.topChromeKey = null
-            zoomController?.onSourceArtworkDisposed(sourceKey)
+): Modifier = this then AlbumZoomSourceArtworkElement(
+    sourceKey = sourceKey,
+    boundsRef = boundsRef,
+)
+
+private data class AlbumZoomSourceArtworkElement(
+    val sourceKey: String,
+    val boundsRef: AlbumTileBoundsRef,
+) : ModifierNodeElement<AlbumZoomSourceArtworkNode>() {
+    override fun create(): AlbumZoomSourceArtworkNode = AlbumZoomSourceArtworkNode(
+        sourceKey = sourceKey,
+        boundsRef = boundsRef,
+    )
+
+    override fun update(node: AlbumZoomSourceArtworkNode) {
+        node.update(sourceKey = sourceKey, boundsRef = boundsRef)
+    }
+
+    override fun InspectorInfo.inspectableProperties() {
+        name = "albumZoomSourceArtwork"
+        properties["sourceKey"] = sourceKey
+    }
+}
+
+private class AlbumZoomSourceArtworkNode(
+    private var sourceKey: String,
+    private var boundsRef: AlbumTileBoundsRef,
+) : Modifier.Node(),
+    CompositionLocalConsumerModifierNode,
+    LayoutAwareModifierNode,
+    DrawModifierNode {
+
+    private var registeredKey: String? = null
+    private var registeredController: AlbumZoomController? = null
+
+    override fun onAttach() {
+        syncBinding()
+    }
+
+    override fun onDetach() {
+        boundsRef.coordinates = null
+        boundsRef.topChromeKey = null
+        registeredKey?.let { key ->
+            registeredController?.onSourceArtworkDisposed(key)
+        }
+        registeredKey = null
+        registeredController = null
+    }
+
+    fun update(sourceKey: String, boundsRef: AlbumTileBoundsRef) {
+        val oldBoundsRef = this.boundsRef
+        this.sourceKey = sourceKey
+        this.boundsRef = boundsRef
+        if (oldBoundsRef !== boundsRef) {
+            oldBoundsRef.coordinates = null
+            oldBoundsRef.topChromeKey = null
+        }
+        if (isAttached) {
+            syncBinding()
         }
     }
-    this
-        .onGloballyPositioned { coords ->
-            if (coords.isAttached) {
-                boundsRef.coordinates = coords
-                if (zoomController != null && zoomController.isActive && zoomController.activeAnchor?.sourceKey == sourceKey) {
-                    val unclipped = coords.unclippedBoundsInRoot()
-                    val rawVisible = coords.boundsInRoot().takeIf { !it.isEmpty }
-                    if (!unclipped.isEmpty) {
-                        val effectiveVisible = applyTopOcclusionToVisibleRect(
-                            unclippedBoundsInRoot = unclipped,
-                            visibleBoundsInRoot = rawVisible,
-                            topOcclusionBottomPx = topOcclusionProvider(),
-                        )
-                        boundsRef.boundsInRoot = unclipped
-                        boundsRef.rawVisibleBoundsInRoot = rawVisible
-                        boundsRef.visibleBoundsInRoot = effectiveVisible
-                        zoomController.updateLiveSourceBounds(
-                            sourceKey = sourceKey,
-                            boundsInRoot = unclipped,
-                            visibleBoundsInRoot = effectiveVisible,
-                        )
-                    }
-                }
+
+    private fun syncBinding(): AlbumZoomController? {
+        val controller = currentValueOf(LocalAlbumZoomController)
+        boundsRef.topOcclusionPxProvider = currentValueOf(LocalAlbumZoomTopOcclusionPx)
+        boundsRef.topChromeKey = currentValueOf(LocalAlbumZoomTopChromeKey)
+        if (registeredKey != sourceKey || registeredController !== controller) {
+            registeredKey?.let { oldKey ->
+                registeredController?.onSourceArtworkDisposed(oldKey)
             }
+            registeredKey = sourceKey
+            registeredController = controller
+            controller?.onSourceArtworkComposed(sourceKey)
         }
-        .graphicsLayer {
-            alpha = if (zoomController?.hiddenSourceKey == sourceKey) 0f else 1f
+        return controller
+    }
+
+    private fun updateLiveZoomBoundsIfActive(
+        controller: AlbumZoomController?,
+        coordinates: LayoutCoordinates?,
+    ) {
+        if (controller == null || !controller.isActive) return
+        if (controller.activeAnchor?.sourceKey != sourceKey) return
+        val coords = coordinates?.takeIf { it.isAttached } ?: return
+        val unclipped = coords.unclippedBoundsInRoot()
+        val rawVisible = coords.boundsInRoot().takeIf { !it.isEmpty }
+        if (!unclipped.isEmpty) {
+            val effectiveVisible = applyTopOcclusionToVisibleRect(
+                unclippedBoundsInRoot = unclipped,
+                visibleBoundsInRoot = rawVisible,
+                topOcclusionBottomPx = boundsRef.topOcclusionPxProvider?.invoke() ?: 0f,
+            )
+            boundsRef.boundsInRoot = unclipped
+            boundsRef.rawVisibleBoundsInRoot = rawVisible
+            boundsRef.visibleBoundsInRoot = effectiveVisible
+            controller.updateLiveSourceBounds(
+                sourceKey = sourceKey,
+                boundsInRoot = unclipped,
+                visibleBoundsInRoot = effectiveVisible,
+            )
         }
+    }
+
+    override fun onPlaced(coordinates: LayoutCoordinates) {
+        if (!coordinates.isAttached) return
+        boundsRef.coordinates = coordinates
+        val controller = syncBinding()
+        updateLiveZoomBoundsIfActive(controller, coordinates)
+    }
+
+    override fun ContentDrawScope.draw() {
+        val controller = registeredController ?: currentValueOf(LocalAlbumZoomController)
+        if (controller != null && controller.isActive) {
+            updateLiveZoomBoundsIfActive(controller, boundsRef.coordinates)
+        }
+        if (controller?.hiddenSourceKey != sourceKey) {
+            drawContent()
+        }
+    }
 }
 
 /**

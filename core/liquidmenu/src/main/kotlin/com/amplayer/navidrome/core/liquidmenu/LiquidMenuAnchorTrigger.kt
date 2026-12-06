@@ -37,14 +37,25 @@ import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.SuspendingPointerInputModifierNode
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.findRootCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.node.CompositionLocalConsumerModifierNode
+import androidx.compose.ui.node.DelegatingNode
+import androidx.compose.ui.node.LayoutAwareModifierNode
+import androidx.compose.ui.node.ModifierNodeElement
+import androidx.compose.ui.node.SemanticsModifierNode
+import androidx.compose.ui.node.currentValueOf
+import androidx.compose.ui.node.invalidateSemantics
+import androidx.compose.ui.node.requireDensity
+import androidx.compose.ui.platform.InspectorInfo
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.SemanticsPropertyReceiver
 import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.onLongClick
@@ -1313,7 +1324,9 @@ fun Modifier.liquidMenuLongPressTrigger(
 
 /**
  * Variant of [liquidMenuLongPressTrigger] that also supplies the root layout height (`px`) lazily
- * at open time, allowing adapters to compute vertical screen fractions without an outer `composed {}`.
+ * at open time using a zero-`composed {}` [ModifierNodeElement] (`LayoutAwareModifierNode` +
+ * `SemanticsModifierNode` + delegated `SuspendingPointerInputModifierNode`) so scrolling cards
+ * and list rows incur zero `composed {}` materialization and zero per-item `MutableState` slots.
  */
 fun Modifier.liquidMenuLongPressTriggerWithRootHeight(
     onTap: (() -> Unit)? = null,
@@ -1323,73 +1336,151 @@ fun Modifier.liquidMenuLongPressTriggerWithRootHeight(
     anchorId: String? = null,
     onTapLabel: String? = null,
     onOpenMenuLabel: String? = null,
+    mergeDescendants: Boolean = false,
     onOpenMenu: (anchorBoundsInRoot: Rect, rootHeightPx: Int) -> Unit,
-): Modifier = composed {
-    val resolvedSession = session ?: LocalLiquidMenuDragSession.current
-    val density = LocalDensity.current
-    val hapticFeedback = LocalHapticFeedback.current
+): Modifier = this then LiquidMenuLongPressTriggerElement(
+    onTap = onTap,
+    enabled = enabled,
+    isInScrollableContainer = isInScrollableContainer,
+    session = session,
+    anchorId = anchorId,
+    onTapLabel = onTapLabel,
+    onOpenMenuLabel = onOpenMenuLabel,
+    mergeDescendants = mergeDescendants,
+    onOpenMenu = onOpenMenu,
+)
 
-    val currentOnTap by rememberUpdatedState(onTap)
-    val currentOnOpenMenu by rememberUpdatedState(onOpenMenu)
-    val currentSession by rememberUpdatedState(resolvedSession)
-    val currentEnabled by rememberUpdatedState(enabled)
-    val currentInScrollable by rememberUpdatedState(isInScrollableContainer)
-    val currentAnchorId by rememberUpdatedState(anchorId)
+private data class LiquidMenuLongPressTriggerElement(
+    val onTap: (() -> Unit)?,
+    val enabled: Boolean,
+    val isInScrollableContainer: Boolean,
+    val session: LiquidMenuDragSession?,
+    val anchorId: String?,
+    val onTapLabel: String?,
+    val onOpenMenuLabel: String?,
+    val mergeDescendants: Boolean,
+    val onOpenMenu: (anchorBoundsInRoot: Rect, rootHeightPx: Int) -> Unit,
+) : ModifierNodeElement<LiquidMenuLongPressTriggerNode>() {
+    override fun create(): LiquidMenuLongPressTriggerNode = LiquidMenuLongPressTriggerNode(
+        onTap = onTap,
+        enabled = enabled,
+        isInScrollableContainer = isInScrollableContainer,
+        session = session,
+        anchorId = anchorId,
+        onTapLabel = onTapLabel,
+        onOpenMenuLabel = onOpenMenuLabel,
+        mergeDescendants = mergeDescendants,
+        onOpenMenu = onOpenMenu,
+    )
 
-    val triggerToken = remember { Any() }
-    val coordsHolder = remember { TriggerCoordsHolder() }
+    override fun update(node: LiquidMenuLongPressTriggerNode) {
+        node.update(
+            onTap = onTap,
+            enabled = enabled,
+            isInScrollableContainer = isInScrollableContainer,
+            session = session,
+            anchorId = anchorId,
+            onTapLabel = onTapLabel,
+            onOpenMenuLabel = onOpenMenuLabel,
+            mergeDescendants = mergeDescendants,
+            onOpenMenu = onOpenMenu,
+        )
+    }
 
-    val dragCommitThresholdPx = with(density) { 6.dp.toPx() }
-    val holdPostOpenWideDragPx = with(density) { LiquidMenuTriggerGesturePolicy.HOLD_POST_OPEN_WIDE_DRAG_DP.dp.toPx() }
+    override fun InspectorInfo.inspectableProperties() {
+        name = "liquidMenuLongPressTriggerWithRootHeight"
+        properties["enabled"] = enabled
+        properties["isInScrollableContainer"] = isInScrollableContainer
+        properties["anchorId"] = anchorId
+        properties["mergeDescendants"] = mergeDescendants
+    }
+}
 
-    this
-        .onPlaced { coords ->
-            if (coords.isAttached) {
-                coordsHolder.coordinates = coords
-            }
+private class LiquidMenuLongPressTriggerNode(
+    private var onTap: (() -> Unit)?,
+    private var enabled: Boolean,
+    private var isInScrollableContainer: Boolean,
+    private var session: LiquidMenuDragSession?,
+    private var anchorId: String?,
+    private var onTapLabel: String?,
+    private var onOpenMenuLabel: String?,
+    private var mergeDescendants: Boolean,
+    private var onOpenMenu: (anchorBoundsInRoot: Rect, rootHeightPx: Int) -> Unit,
+) : DelegatingNode(),
+    CompositionLocalConsumerModifierNode,
+    LayoutAwareModifierNode,
+    SemanticsModifierNode {
+
+    private val triggerToken = Any()
+    private val coordsHolder = TriggerCoordsHolder()
+
+    override val shouldMergeDescendantSemantics: Boolean
+        get() = mergeDescendants
+
+    private fun activeDragSession(): LiquidMenuDragSession? =
+        session ?: currentValueOf(LocalLiquidMenuDragSession)
+
+    override fun onPlaced(coordinates: LayoutCoordinates) {
+        if (coordinates.isAttached) {
+            coordsHolder.coordinates = coordinates
         }
-        .semantics {
-            if (currentEnabled) {
-                if (currentOnTap != null) {
-                    onClick(label = onTapLabel) {
-                        val bounds = coordsHolder.currentBoundsInRoot()
-                        val downAction = LiquidMenuTapPolicy.evaluateTriggerDown(
-                            isAnchorCurrentlyOpen = currentSession?.isAnchorCurrentlyOpen(
-                                anchorId = currentAnchorId,
-                                triggerToken = triggerToken,
-                                triggerBoundsInRoot = bounds,
-                            ) == true,
-                            isReopenSuppressed = currentSession?.isReopenSuppressed(
-                                anchorId = currentAnchorId,
-                                triggerToken = triggerToken,
-                                triggerBoundsInRoot = bounds,
-                            ) == true,
-                        )
-                        when (downAction) {
-                            TriggerDownAction.DISMISS_OPEN_MENU -> {
-                                currentSession?.dismissActiveMenu(
-                                    anchorId = currentAnchorId,
-                                    anchorBoundsInRoot = bounds,
-                                    invokeCallback = true,
-                                )
-                            }
+    }
 
-                            TriggerDownAction.SUPPRESS_REOPEN -> Unit
-                            TriggerDownAction.ALLOW_OPEN -> currentOnTap?.invoke()
-                        }
-                        true
-                    }
-                }
-                onLongClick(label = onOpenMenuLabel) {
+    override fun onDetach() {
+        coordsHolder.coordinates = null
+    }
+
+    fun update(
+        onTap: (() -> Unit)?,
+        enabled: Boolean,
+        isInScrollableContainer: Boolean,
+        session: LiquidMenuDragSession?,
+        anchorId: String?,
+        onTapLabel: String?,
+        onOpenMenuLabel: String?,
+        mergeDescendants: Boolean,
+        onOpenMenu: (anchorBoundsInRoot: Rect, rootHeightPx: Int) -> Unit,
+    ) {
+        val pointerConfigChanged = this.enabled != enabled ||
+            this.isInScrollableContainer != isInScrollableContainer
+        val semanticsChanged = this.enabled != enabled ||
+            (this.onTap == null) != (onTap == null) ||
+            this.onTapLabel != onTapLabel ||
+            this.onOpenMenuLabel != onOpenMenuLabel ||
+            this.mergeDescendants != mergeDescendants
+
+        this.onTap = onTap
+        this.enabled = enabled
+        this.isInScrollableContainer = isInScrollableContainer
+        this.session = session
+        this.anchorId = anchorId
+        this.onTapLabel = onTapLabel
+        this.onOpenMenuLabel = onOpenMenuLabel
+        this.mergeDescendants = mergeDescendants
+        this.onOpenMenu = onOpenMenu
+
+        if (semanticsChanged) {
+            invalidateSemantics()
+        }
+        if (pointerConfigChanged) {
+            pointerInputNode.resetPointerInputHandler()
+        }
+    }
+
+    override fun SemanticsPropertyReceiver.applySemantics() {
+        if (enabled) {
+            if (onTap != null) {
+                onClick(label = onTapLabel) {
+                    val currentSession = activeDragSession()
                     val bounds = coordsHolder.currentBoundsInRoot()
                     val downAction = LiquidMenuTapPolicy.evaluateTriggerDown(
                         isAnchorCurrentlyOpen = currentSession?.isAnchorCurrentlyOpen(
-                            anchorId = currentAnchorId,
+                            anchorId = anchorId,
                             triggerToken = triggerToken,
                             triggerBoundsInRoot = bounds,
                         ) == true,
                         isReopenSuppressed = currentSession?.isReopenSuppressed(
-                            anchorId = currentAnchorId,
+                            anchorId = anchorId,
                             triggerToken = triggerToken,
                             triggerBoundsInRoot = bounds,
                         ) == true,
@@ -1397,53 +1488,86 @@ fun Modifier.liquidMenuLongPressTriggerWithRootHeight(
                     when (downAction) {
                         TriggerDownAction.DISMISS_OPEN_MENU -> {
                             currentSession?.dismissActiveMenu(
-                                anchorId = currentAnchorId,
+                                anchorId = anchorId,
                                 anchorBoundsInRoot = bounds,
                                 invokeCallback = true,
                             )
                         }
 
                         TriggerDownAction.SUPPRESS_REOPEN -> Unit
-                        TriggerDownAction.ALLOW_OPEN -> {
-                            currentSession?.notifyTriggerOpening(
-                                triggerToken = triggerToken,
-                                anchorId = currentAnchorId,
-                                anchorBoundsInRoot = bounds,
-                                triggerButtonBoundsInRoot = bounds,
-                            )
-                            currentOnOpenMenu(bounds, coordsHolder.currentRootHeightPx())
-                        }
+                        TriggerDownAction.ALLOW_OPEN -> onTap?.invoke()
                     }
                     true
                 }
-            } else {
-                disabled()
             }
+            onLongClick(label = onOpenMenuLabel) {
+                val currentSession = activeDragSession()
+                val bounds = coordsHolder.currentBoundsInRoot()
+                val downAction = LiquidMenuTapPolicy.evaluateTriggerDown(
+                    isAnchorCurrentlyOpen = currentSession?.isAnchorCurrentlyOpen(
+                        anchorId = anchorId,
+                        triggerToken = triggerToken,
+                        triggerBoundsInRoot = bounds,
+                    ) == true,
+                    isReopenSuppressed = currentSession?.isReopenSuppressed(
+                        anchorId = anchorId,
+                        triggerToken = triggerToken,
+                        triggerBoundsInRoot = bounds,
+                    ) == true,
+                )
+                when (downAction) {
+                    TriggerDownAction.DISMISS_OPEN_MENU -> {
+                        currentSession?.dismissActiveMenu(
+                            anchorId = anchorId,
+                            anchorBoundsInRoot = bounds,
+                            invokeCallback = true,
+                        )
+                    }
+
+                    TriggerDownAction.SUPPRESS_REOPEN -> Unit
+                    TriggerDownAction.ALLOW_OPEN -> {
+                        currentSession?.notifyTriggerOpening(
+                            triggerToken = triggerToken,
+                            anchorId = anchorId,
+                            anchorBoundsInRoot = bounds,
+                            triggerButtonBoundsInRoot = bounds,
+                        )
+                        onOpenMenu(bounds, coordsHolder.currentRootHeightPx())
+                    }
+                }
+                true
+            }
+        } else {
+            disabled()
         }
-        .pointerInput(enabled, isInScrollableContainer) {
-            if (!enabled) return@pointerInput
+    }
+
+    private val pointerInputNode = delegate(
+        SuspendingPointerInputModifierNode {
+            if (!enabled) return@SuspendingPointerInputModifierNode
 
             awaitEachGesture {
                 val down = awaitFirstDown(
                     requireUnconsumed = false,
                     pass = PointerEventPass.Initial,
                 )
-                if (!currentEnabled) return@awaitEachGesture
+                if (!enabled) return@awaitEachGesture
 
                 val pointerId = down.id
                 val downLocal = down.position
                 val downRoot = coordsHolder.localToRoot(downLocal)
                 val touchSlop = viewConfiguration.touchSlop
                 val anchorBoundsAtDown = coordsHolder.currentBoundsInRoot()
+                val currentSession = activeDragSession()
 
                 val triggerDownAction = LiquidMenuTapPolicy.evaluateTriggerDown(
                     isAnchorCurrentlyOpen = currentSession?.isAnchorCurrentlyOpen(
-                        anchorId = currentAnchorId,
+                        anchorId = anchorId,
                         triggerToken = triggerToken,
                         triggerBoundsInRoot = anchorBoundsAtDown,
                     ) == true,
                     isReopenSuppressed = currentSession?.isReopenSuppressed(
-                        anchorId = currentAnchorId,
+                        anchorId = anchorId,
                         triggerToken = triggerToken,
                         triggerBoundsInRoot = anchorBoundsAtDown,
                     ) == true,
@@ -1453,7 +1577,7 @@ fun Modifier.liquidMenuLongPressTriggerWithRootHeight(
                     down.consume()
                     if (triggerDownAction == TriggerDownAction.DISMISS_OPEN_MENU) {
                         currentSession?.dismissActiveMenu(
-                            anchorId = currentAnchorId,
+                            anchorId = anchorId,
                             anchorBoundsInRoot = anchorBoundsAtDown,
                             invokeCallback = true,
                         )
@@ -1476,7 +1600,7 @@ fun Modifier.liquidMenuLongPressTriggerWithRootHeight(
                 var lastRoot = downRoot
                 var lastConsumed = false
                 val holdDelayMs = LiquidMenuTriggerGesturePolicy.resolveHoldAutoOpenDelayMs(
-                    isInScrollableContainer = currentInScrollable,
+                    isInScrollableContainer = isInScrollableContainer,
                 )
                 val holdResult = withTimeoutOrNull<TriggerGestureDecision>(holdDelayMs) {
                     var outcome = TriggerGestureDecision.CANCEL
@@ -1495,7 +1619,7 @@ fun Modifier.liquidMenuLongPressTriggerWithRootHeight(
 
                         if (!change.pressed) {
                             if (moved <= touchSlop) {
-                                if (currentOnTap != null) {
+                                if (onTap != null) {
                                     change.consume()
                                     outcome = TriggerGestureDecision.QUICK_TAP_OPEN
                                 } else {
@@ -1523,23 +1647,28 @@ fun Modifier.liquidMenuLongPressTriggerWithRootHeight(
 
                 when (decision) {
                     TriggerGestureDecision.QUICK_TAP_OPEN -> {
-                        currentOnTap?.invoke()
+                        onTap?.invoke()
                     }
 
                     TriggerGestureDecision.HOLD_AUTO_OPEN -> {
-                        hapticFeedback.performHapticFeedback(HapticFeedbackType.LongPress)
+                        currentValueOf(LocalHapticFeedback).performHapticFeedback(HapticFeedbackType.LongPress)
                         val anchorBounds = coordsHolder.currentBoundsInRoot()
                         val holdAnchorRoot = lastRoot
                         val dragToken = Any()
-                        val activeSession = currentSession
+                        val activeSession = activeDragSession()
+                        val density = requireDensity()
+                        val dragCommitThresholdPx = with(density) { 6.dp.toPx() }
+                        val holdPostOpenWideDragPx = with(density) {
+                            LiquidMenuTriggerGesturePolicy.HOLD_POST_OPEN_WIDE_DRAG_DP.dp.toPx()
+                        }
 
                         activeSession?.notifyTriggerOpening(
                             triggerToken = triggerToken,
-                            anchorId = currentAnchorId,
+                            anchorId = anchorId,
                             anchorBoundsInRoot = anchorBounds,
                             triggerButtonBoundsInRoot = anchorBounds,
                         )
-                        currentOnOpenMenu(anchorBounds, coordsHolder.currentRootHeightPx())
+                        onOpenMenu(anchorBounds, coordsHolder.currentRootHeightPx())
 
                         var hasEnteredDragSelect = false
                         var completedNormally = false
@@ -1602,7 +1731,8 @@ fun Modifier.liquidMenuLongPressTriggerWithRootHeight(
                     else -> Unit
                 }
             }
-        }
+        },
+    )
 }
 
 /**

@@ -48,12 +48,16 @@ import com.amplayer.navidrome.core.designsystem.theme.LocalAmMotionConfig
 import com.amplayer.navidrome.core.liquidglass.optics.AdaptiveBackdropTone
 import com.amplayer.navidrome.core.liquidglass.optics.LiquidBackdrop
 import com.amplayer.navidrome.core.liquidglass.optics.LocalLiquidBackdrop
+import com.amplayer.navidrome.core.liquidglass.optics.LocalSharedBlurredBackdrop
 import com.amplayer.navidrome.core.liquidglass.optics.dockBackdropOuterExclusionBounds
 import com.amplayer.navidrome.core.liquidglass.optics.dockBackdropProbeTarget
 import com.amplayer.navidrome.core.liquidglass.optics.rememberAdaptiveDockBackdropState
 import com.amplayer.navidrome.core.liquidglass.optics.rememberDockBackdropProbeBounds
+import com.amplayer.navidrome.core.liquidglass.optics.rememberSharedBlurredBackdrop
+import com.amplayer.navidrome.core.liquidglass.optics.sharedBlurredBackdropHost
 import com.amplayer.navidrome.core.liquidglass.tokens.LiquidGlassTier
 import com.amplayer.navidrome.core.liquidglass.tokens.LocalLiquidGlassTier
+import com.amplayer.navidrome.core.liquidglass.tuning.LocalLiquidGlassTuning
 import kotlin.math.roundToInt
 
 /**
@@ -584,12 +588,25 @@ fun AmSplitGlassBottomDock(
         }
     }
     val edgeScrimBrushCache = remember { BottomEdgeScrimBrushCache() }
+    val dockBlurRadius = LocalLiquidGlassTuning.current.optics.dockCapsule.blurRadius
+    val sharedDockBlurredBackdrop = rememberSharedBlurredBackdrop()
+    val dockBackdropVisible: () -> Boolean = remember(currentSheetExpandProgress) {
+        { currentSheetExpandProgress() < 0.58f }
+    }
 
+    CompositionLocalProvider(LocalSharedBlurredBackdrop provides sharedDockBlurredBackdrop) {
     BoxWithConstraints(
         modifier = modifier
             .fillMaxWidth()
             .height(maxTotalHeight)
             .dockBackdropOuterExclusionBounds(probeBounds)
+            .sharedBlurredBackdropHost(
+                sharedBackdrop = sharedDockBlurredBackdrop,
+                sourceBackdrop = backdrop,
+                blurRadius = dockBlurRadius,
+                enabled = blurEnabled && backdrop != null,
+                canSampleBackdrop = dockBackdropVisible,
+            )
             .drawWithCache {
                 val horizontalBleedPx = 32.dp.toPx()
                 val extraBottomBleedPx = 16.dp.toPx()
@@ -650,10 +667,6 @@ fun AmSplitGlassBottomDock(
         val compactRowHeightPx = with(density) { compactRowHeight.toPx() }
         val regularTabHeightPx = with(density) { regularTabHeight.toPx() }
         val targetBarRowHeightPx = with(density) { targetBarRowHeight.toPx() }
-
-        val dockBackdropVisible: () -> Boolean = remember(currentSheetExpandProgress) {
-            { currentSheetExpandProgress() < 0.58f }
-        }
 
         if (!isSearchDockMode && !isSearchMorphActive) {
             // Fast zero-recomposition, zero-VkImage-thrash scroll collapse/expand path:
@@ -955,5 +968,6 @@ fun AmSplitGlassBottomDock(
                 miniPlayerSlot(isMiniPlayerCompactMode, slotModifier)
             }
         }
+    }
     }
 }

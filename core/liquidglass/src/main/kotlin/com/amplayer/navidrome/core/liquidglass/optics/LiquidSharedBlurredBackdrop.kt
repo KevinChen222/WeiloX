@@ -1,0 +1,912 @@
+package com.amplayer.navidrome.core.liquidglass.optics
+
+import android.graphics.RenderEffect as AndroidRenderEffect
+import android.graphics.RuntimeShader
+import android.graphics.Shader
+import android.os.Build
+import android.view.View
+import android.view.ViewTreeObserver
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.ProvidableCompositionLocal
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.RenderEffect
+import androidx.compose.ui.graphics.asComposeRenderEffect
+import androidx.compose.ui.graphics.drawscope.ContentDrawScope
+import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.ui.graphics.layer.CompositingStrategy as LayerCompositingStrategy
+import androidx.compose.ui.graphics.layer.GraphicsLayer
+import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.positionInWindow
+import androidx.compose.ui.node.CompositionLocalConsumerModifierNode
+import androidx.compose.ui.node.DrawModifierNode
+import androidx.compose.ui.node.GlobalPositionAwareModifierNode
+import androidx.compose.ui.node.ModifierNodeElement
+import androidx.compose.ui.node.currentValueOf
+import androidx.compose.ui.node.invalidateDraw
+import androidx.compose.ui.node.requireDensity
+import androidx.compose.ui.node.requireGraphicsContext
+import androidx.compose.ui.node.requireLayoutDirection
+import androidx.compose.ui.platform.InspectorInfo
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.dp
+import kotlin.math.abs
+import kotlin.math.ceil
+import kotlin.math.roundToInt
+
+internal const val MAX_SHARED_BACKDROP_CAPSULES: Int = 4
+private const val SHARED_CAPSULE_APRON_PX: Float = 2.0f
+
+internal class SharedBackdropCapsuleSlot {
+    var owner: Any? = null
+    var active: Boolean = false
+    var rectLeft: Float = 0f
+    var rectTop: Float = 0f
+    var rectWidth: Float = 0f
+    var rectHeight: Float = 0f
+    var c0: Float = 0f
+    var c1: Float = 0f
+    var c2: Float = 0f
+    var c3: Float = 0f
+    var refrH: Float = 0f
+    var refrAmtSigned: Float = 0f
+    var depthEffect: Float = 0f
+    var applyVibrancy: Float = 0f
+}
+
+/**
+ * Pure overlap check (with bilinear apron padding) ensuring two sibling capsules baked into the
+ * same [SharedBlurredBackdrop] strip never collide in the single-pass multi-capsule lens shader.
+ */
+internal fun sharedBackdropRectsOverlap(
+    leftA: Float,
+    topA: Float,
+    widthA: Float,
+    heightA: Float,
+    leftB: Float,
+    topB: Float,
+    widthB: Float,
+    heightB: Float,
+    apronPx: Float = SHARED_CAPSULE_APRON_PX,
+): Boolean {
+    val pad = apronPx.coerceAtLeast(0f)
+    val aRight = leftA + widthA + pad
+    val aBottom = topA + heightA + pad
+    val bRight = leftB + widthB + pad
+    val bBottom = topB + heightB + pad
+    return (leftA - pad) < bRight &&
+        aRight > (leftB - pad) &&
+        (topA - pad) < bBottom &&
+        aBottom > (topB - pad)
+}
+
+/**
+ * Shared pre-blurred + pre-refracted half-resolution backdrop strip hosted by a multi-capsule
+ * container (such as `AmSplitGlassBottomDock`).
+ *
+ * Sibling Liquid Glass surfaces (MiniPlayer, TabBar capsule, Search circle) register their optical
+ * rounded-rect slots into this strip so HWUI executes **ONE** shared `0.5x` offscreen layer flush
+ * (`1` clipped replay of `rawSource` + `2` Gaussian blur passes + `1` fused multi-capsule
+ * `lens + vibrancy` AGSL pass) and every registered capsule blits directly from [blurredLayer] onto
+ * the main framebuffer with **zero** per-capsule offscreen `GraphicsLayer` or `RenderEffect`.
+ */
+@Stable
+class SharedBlurredBackdrop internal constructor() {
+    internal var sourceBackdrop: LiquidBackdrop? = null
+    internal var blurredLayer: GraphicsLayer? = null
+    internal var stripCoordinates: LayoutCoordinates? by mutableStateOf(null)
+    internal var stripSize: Size = Size.Zero
+    internal var samplingScale: Float = 1f
+    internal var blurRadiusPx: Float = 0f
+    internal var extraMarginPx: Float = 0f
+    internal var scaledPadPx: Int = 0
+    internal var hasRecorded: Boolean = false
+    internal var multiCapsuleShaderAvailable: Boolean = true
+
+    internal val slots: Array<SharedBackdropCapsuleSlot> =
+        Array(MAX_SHARED_BACKDROP_CAPSULES) { SharedBackdropCapsuleSlot() }
+    internal var onSlotsChanged: (() -> Unit)? = null
+
+    /**
+     * Registers or updates a capsule's optical lens/vibrancy parameters in [blurredLayer] pixel
+     * space. Returns `true` when the capsule fits cleanly without overlapping any sibling slot and
+     * can blit directly from [blurredLayer] (zero per-capsule offscreen layer).
+     */
+    internal fun registerOrUpdateCapsule(
+        owner: Any,
+        rectLeft: Float,
+        rectTop: Float,
+        rectWidth: Float,
+        rectHeight: Float,
+        c0: Float,
+        c1: Float,
+        c2: Float,
+        c3: Float,
+        refrH: Float,
+        refrAmtSigned: Float,
+        depthEffect: Float,
+        applyVibrancy: Float,
+    ): Boolean {
+        if (
+            !multiCapsuleShaderAvailable ||
+            !rectLeft.isFinite() || !rectTop.isFinite() ||
+            !rectWidth.isFinite() || !rectHeight.isFinite() ||
+            rectWidth <= 1f || rectHeight <= 1f
+        ) {
+            unregisterCapsule(owner)
+            return false
+        }
+
+        var existingIdx = -1
+        var freeIdx = -1
+        for (i in 0 until MAX_SHARED_BACKDROP_CAPSULES) {
+            val slot = slots[i]
+            if (slot.active && slot.owner === owner) {
+                existingIdx = i
+            } else if (slot.active) {
+                if (
+                    sharedBackdropRectsOverlap(
+                        leftA = rectLeft,
+                        topA = rectTop,
+                        widthA = rectWidth,
+                        heightA = rectHeight,
+                        leftB = slot.rectLeft,
+                        topB = slot.rectTop,
+                        widthB = slot.rectWidth,
+                        heightB = slot.rectHeight,
+                    )
+                ) {
+                    unregisterCapsule(owner)
+                    return false
+                }
+            } else if (freeIdx == -1) {
+                freeIdx = i
+            }
+        }
+
+        val targetIdx = if (existingIdx != -1) existingIdx else freeIdx
+        if (targetIdx == -1) {
+            return false
+        }
+
+        val slot = slots[targetIdx]
+        val changed = !slot.active ||
+            slot.owner !== owner ||
+            quantizeQuarterPx(slot.rectLeft) != quantizeQuarterPx(rectLeft) ||
+            quantizeQuarterPx(slot.rectTop) != quantizeQuarterPx(rectTop) ||
+            quantizeQuarterPx(slot.rectWidth) != quantizeQuarterPx(rectWidth) ||
+            quantizeQuarterPx(slot.rectHeight) != quantizeQuarterPx(rectHeight) ||
+            quantizeQuarterPx(slot.c0) != quantizeQuarterPx(c0) ||
+            quantizeQuarterPx(slot.c1) != quantizeQuarterPx(c1) ||
+            quantizeQuarterPx(slot.c2) != quantizeQuarterPx(c2) ||
+            quantizeQuarterPx(slot.c3) != quantizeQuarterPx(c3) ||
+            quantizeQuarterPx(slot.refrH) != quantizeQuarterPx(refrH) ||
+            quantizeQuarterPx(slot.refrAmtSigned) != quantizeQuarterPx(refrAmtSigned) ||
+            slot.depthEffect != depthEffect ||
+            slot.applyVibrancy != applyVibrancy
+
+        slot.owner = owner
+        slot.active = true
+        slot.rectLeft = rectLeft
+        slot.rectTop = rectTop
+        slot.rectWidth = rectWidth
+        slot.rectHeight = rectHeight
+        slot.c0 = c0
+        slot.c1 = c1
+        slot.c2 = c2
+        slot.c3 = c3
+        slot.refrH = refrH
+        slot.refrAmtSigned = refrAmtSigned
+        slot.depthEffect = depthEffect
+        slot.applyVibrancy = applyVibrancy
+
+        if (changed) {
+            onSlotsChanged?.invoke()
+        }
+        return true
+    }
+
+    internal fun unregisterCapsule(owner: Any) {
+        var removed = false
+        for (i in 0 until MAX_SHARED_BACKDROP_CAPSULES) {
+            val slot = slots[i]
+            if (slot.active && slot.owner === owner) {
+                slot.active = false
+                slot.owner = null
+                removed = true
+            }
+        }
+        if (removed) {
+            onSlotsChanged?.invoke()
+        }
+    }
+
+    internal fun clearSlots() {
+        for (i in 0 until MAX_SHARED_BACKDROP_CAPSULES) {
+            slots[i].active = false
+            slots[i].owner = null
+        }
+    }
+}
+
+private fun quantizeQuarterPx(value: Float): Int = (value * 4f).roundToInt()
+
+val LocalSharedBlurredBackdrop: ProvidableCompositionLocal<SharedBlurredBackdrop?> =
+    staticCompositionLocalOf { null }
+
+@Composable
+fun rememberSharedBlurredBackdrop(): SharedBlurredBackdrop = remember {
+    SharedBlurredBackdrop()
+}
+
+/**
+ * Pure gate deciding whether a consumer capsule at [relLeft]..[relBottom] (in shared strip local
+ * coordinates) can sample directly from a [SharedBlurredBackdrop] strip without falling back to
+ * per-capsule full-screen sampling and blur.
+ */
+internal fun canUseSharedBlurredBackdrop(
+    sameSource: Boolean,
+    hasRecorded: Boolean,
+    isLayerReleased: Boolean,
+    requestedBlurPx: Float,
+    stripBlurPx: Float,
+    chromaticAberration: Boolean,
+    relLeft: Float,
+    relTop: Float,
+    relRight: Float,
+    relBottom: Float,
+    stripWidth: Float,
+    stripHeight: Float,
+    extraMarginPx: Float,
+): Boolean {
+    if (!sameSource || !hasRecorded || isLayerReleased || chromaticAberration) return false
+    if (!requestedBlurPx.isFinite() || !stripBlurPx.isFinite() || stripBlurPx < HALF_RES_BACKDROP_MIN_BLUR_PX) {
+        return false
+    }
+    if (abs(requestedBlurPx - stripBlurPx) > 1.5f) return false
+    if (
+        !relLeft.isFinite() || !relTop.isFinite() ||
+        !relRight.isFinite() || !relBottom.isFinite() ||
+        !stripWidth.isFinite() || !stripHeight.isFinite() ||
+        !extraMarginPx.isFinite()
+    ) {
+        return false
+    }
+    val margin = extraMarginPx.coerceAtLeast(0f)
+    return relLeft >= -margin &&
+        relTop >= -margin &&
+        relRight <= stripWidth + margin &&
+        relBottom <= stripHeight + margin
+}
+
+/**
+ * Pure gate deciding whether a capsule consuming [SharedBlurredBackdrop] has uniform enough
+ * local-to-strip scale (`|scaleX - scaleY| <= 0.02`) to bake its rounded-rect SDF lens directly
+ * into the shared strip's single-pass multi-capsule shader (zero per-capsule offscreen layer).
+ */
+internal fun canBakeCapsuleIntoSharedStrip(
+    relScaleX: Float,
+    relScaleY: Float,
+): Boolean {
+    if (!relScaleX.isFinite() || !relScaleY.isFinite()) return false
+    if (relScaleX <= 0.1f || relScaleY <= 0.1f) return false
+    return abs(relScaleX - relScaleY) <= 0.02f
+}
+
+/**
+ * Records a single shared `0.5x` blurred + multi-capsule refracted backdrop strip covering this
+ * container's bounds plus [extraMargin] on every side (accommodating press swell and
+ * omnidirectional elastic drag pull) BEFORE child capsules draw.
+ */
+fun Modifier.sharedBlurredBackdropHost(
+    sharedBackdrop: SharedBlurredBackdrop,
+    sourceBackdrop: LiquidBackdrop?,
+    blurRadius: Dp,
+    enabled: Boolean = true,
+    extraMargin: Dp = 18.dp,
+    canSampleBackdrop: (() -> Boolean)? = null,
+): Modifier =
+    if (enabled && sourceBackdrop != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        this.then(
+            SharedBlurredBackdropElement(
+                sharedBackdrop = sharedBackdrop,
+                sourceBackdrop = sourceBackdrop,
+                blurRadius = blurRadius,
+                extraMargin = extraMargin,
+                canSampleBackdrop = canSampleBackdrop,
+            ),
+        )
+    } else {
+        this
+    }
+
+private class SharedBlurredBackdropElement(
+    val sharedBackdrop: SharedBlurredBackdrop,
+    val sourceBackdrop: LiquidBackdrop,
+    val blurRadius: Dp,
+    val extraMargin: Dp,
+    val canSampleBackdrop: (() -> Boolean)?,
+) : ModifierNodeElement<SharedBlurredBackdropNode>() {
+    override fun create(): SharedBlurredBackdropNode = SharedBlurredBackdropNode(
+        sharedBackdrop = sharedBackdrop,
+        sourceBackdrop = sourceBackdrop,
+        blurRadius = blurRadius,
+        extraMargin = extraMargin,
+        canSampleBackdrop = canSampleBackdrop,
+    )
+
+    override fun update(node: SharedBlurredBackdropNode) {
+        val changed = node.sharedBackdrop !== sharedBackdrop ||
+            node.sourceBackdrop !== sourceBackdrop ||
+            node.blurRadius != blurRadius ||
+            node.extraMargin != extraMargin
+        if (node.sharedBackdrop !== sharedBackdrop) {
+            node.rebindSharedBackdrop(sharedBackdrop)
+        }
+        node.sourceBackdrop = sourceBackdrop
+        node.blurRadius = blurRadius
+        node.extraMargin = extraMargin
+        node.canSampleBackdrop = canSampleBackdrop
+        if (changed) {
+            node.markPendingFullRecord()
+            node.invalidateDraw()
+        }
+    }
+
+    override fun InspectorInfo.inspectableProperties() {
+        name = "sharedBlurredBackdropHost"
+    }
+
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is SharedBlurredBackdropElement) return false
+        return sharedBackdrop === other.sharedBackdrop &&
+            sourceBackdrop === other.sourceBackdrop &&
+            blurRadius == other.blurRadius &&
+            extraMargin == other.extraMargin &&
+            canSampleBackdrop == other.canSampleBackdrop
+    }
+
+    override fun hashCode(): Int {
+        var result = System.identityHashCode(sharedBackdrop)
+        result = 31 * result + System.identityHashCode(sourceBackdrop)
+        result = 31 * result + blurRadius.hashCode()
+        result = 31 * result + extraMargin.hashCode()
+        result = 31 * result + (canSampleBackdrop?.hashCode() ?: 0)
+        return result
+    }
+}
+
+private class SharedBlurredBackdropNode(
+    var sharedBackdrop: SharedBlurredBackdrop,
+    var sourceBackdrop: LiquidBackdrop,
+    var blurRadius: Dp,
+    var extraMargin: Dp,
+    var canSampleBackdrop: (() -> Boolean)?,
+) : Modifier.Node(),
+    DrawModifierNode,
+    GlobalPositionAwareModifierNode,
+    CompositionLocalConsumerModifierNode {
+
+    private var blurSourceLayer: GraphicsLayer? = null
+    private var bakedBlurredLayer: GraphicsLayer? = null
+    private var attachedView: View? = null
+    private var stripCoords: LayoutCoordinates? = null
+    private var lastPosInWindow: Offset = Offset.Unspecified
+    private var lastCoordSize: IntSize = IntSize.Zero
+    private var lastLayerSize: IntSize = IntSize.Zero
+    private var lastScaledBlur: Float = 0f
+    private var pendingFullRecord: Boolean = true
+    private var cachedBlurKey: Int = -1
+    private var cachedBlurEffect: AndroidRenderEffect? = null
+    private var multiLensShader: RuntimeShader? = null
+    private var cachedComposedEffect: RenderEffect? = null
+    private var cachedEffectValid: Boolean = false
+    private val slotEffectKeyBuf: IntArray = IntArray(2 + MAX_SHARED_BACKDROP_CAPSULES * 12)
+    private val cachedSlotEffectKey: IntArray = IntArray(2 + MAX_SHARED_BACKDROP_CAPSULES * 12)
+
+    private val slotsChangedCallback: () -> Unit = {
+        syncMultiCapsuleEffectAndRebake()
+    }
+
+    /**
+     * Re-marks [bakedBlurredLayer] dirty right before `performDraw()` on frames where the window
+     * actually draws (e.g., vertical/horizontal scroll frames whose child `LazyColumn`/`LazyRow`
+     * already flushed `rawSource` during Layer 0's `prepareTreeImpl`). Calling `GraphicsLayer.record`
+     * updates only this `RenderNode`'s DisplayList without invalidating the host `View`, so idle
+     * frames stay at 0Hz while active scroll frames update the single shared `VkImage` exactly once.
+     */
+    private val preDrawListener = ViewTreeObserver.OnPreDrawListener {
+        if (
+            isAttached &&
+            !pendingFullRecord &&
+            sharedBackdrop.hasRecorded &&
+            lastLayerSize.width > 0 &&
+            lastLayerSize.height > 0 &&
+            (canSampleBackdrop?.invoke() != false) &&
+            !LiquidBackdropRecordingGuard.isRecording(sourceBackdrop.recordingToken)
+        ) {
+            val baked = bakedBlurredLayer
+            val blurSrc = blurSourceLayer
+            val rawSource = sourceBackdrop.raw
+            if (
+                baked != null &&
+                !baked.isReleased &&
+                blurSrc != null &&
+                !blurSrc.isReleased &&
+                rawSource.hasRecorded &&
+                !rawSource.graphicsLayer.isReleased
+            ) {
+                baked.record(
+                    density = requireDensity(),
+                    layoutDirection = requireLayoutDirection(),
+                    size = lastLayerSize,
+                ) {
+                    drawLayer(blurSrc)
+                }
+            }
+        }
+        true
+    }
+
+    internal fun rebindSharedBackdrop(next: SharedBlurredBackdrop) {
+        if (sharedBackdrop.onSlotsChanged === slotsChangedCallback) {
+            sharedBackdrop.onSlotsChanged = null
+        }
+        sharedBackdrop = next
+        if (isAttached) {
+            sharedBackdrop.blurredLayer = bakedBlurredLayer
+            sharedBackdrop.sourceBackdrop = sourceBackdrop
+            sharedBackdrop.onSlotsChanged = slotsChangedCallback
+            cachedEffectValid = false
+        }
+    }
+
+    internal fun markPendingFullRecord() {
+        pendingFullRecord = true
+    }
+
+    override fun onAttach() {
+        val graphicsContext = requireGraphicsContext()
+        val blurSrc = graphicsContext.createGraphicsLayer().apply {
+            compositingStrategy = LayerCompositingStrategy.Auto
+        }
+        val baked = graphicsContext.createGraphicsLayer().apply {
+            compositingStrategy = LayerCompositingStrategy.Offscreen
+        }
+        blurSourceLayer = blurSrc
+        bakedBlurredLayer = baked
+        sharedBackdrop.blurredLayer = baked
+        sharedBackdrop.sourceBackdrop = sourceBackdrop
+        sharedBackdrop.onSlotsChanged = slotsChangedCallback
+        pendingFullRecord = true
+        cachedEffectValid = false
+        val view = runCatching { currentValueOf(LocalView) }.getOrNull()
+        attachedView = view
+        val vto = view?.viewTreeObserver
+        if (vto != null && vto.isAlive) {
+            vto.addOnPreDrawListener(preDrawListener)
+        }
+    }
+
+    override fun onDetach() {
+        val vto = attachedView?.viewTreeObserver
+        if (vto != null && vto.isAlive) {
+            vto.removeOnPreDrawListener(preDrawListener)
+        }
+        attachedView = null
+        if (sharedBackdrop.onSlotsChanged === slotsChangedCallback) {
+            sharedBackdrop.onSlotsChanged = null
+        }
+        sharedBackdrop.hasRecorded = false
+        sharedBackdrop.stripCoordinates = null
+        sharedBackdrop.clearSlots()
+        if (sharedBackdrop.blurredLayer === bakedBlurredLayer) {
+            sharedBackdrop.blurredLayer = null
+        }
+        val graphicsContext = requireGraphicsContext()
+        bakedBlurredLayer?.let { graphicsContext.releaseGraphicsLayer(it) }
+        blurSourceLayer?.let { graphicsContext.releaseGraphicsLayer(it) }
+        bakedBlurredLayer = null
+        blurSourceLayer = null
+        stripCoords = null
+        lastPosInWindow = Offset.Unspecified
+        lastCoordSize = IntSize.Zero
+        lastLayerSize = IntSize.Zero
+        lastScaledBlur = 0f
+        pendingFullRecord = true
+        cachedBlurEffect = null
+        cachedBlurKey = -1
+        multiLensShader = null
+        cachedComposedEffect = null
+        cachedEffectValid = false
+    }
+
+    override fun onGloballyPositioned(coordinates: LayoutCoordinates) {
+        if (!coordinates.isAttached) {
+            stripCoords = null
+            sharedBackdrop.stripCoordinates = null
+            return
+        }
+        stripCoords = coordinates
+        sharedBackdrop.stripCoordinates = coordinates
+        val pos = coordinates.positionInWindow()
+        val sz = coordinates.size
+        if (pos != lastPosInWindow || sz != lastCoordSize) {
+            lastPosInWindow = pos
+            lastCoordSize = sz
+            pendingFullRecord = true
+            invalidateDraw()
+        }
+    }
+
+    override fun ContentDrawScope.draw() {
+        val blurSrc = blurSourceLayer
+        val baked = bakedBlurredLayer
+        val targetCoords = stripCoords
+        val rawSource = sourceBackdrop.raw
+        val sourceCoords = rawSource.layerCoordinates
+        val width = size.width
+        val height = size.height
+        val blurPx = blurRadius.toPx()
+        val samplingScale = resolveBackdropSamplingScale(
+            blurRadiusPx = blurPx,
+            chromaticAberration = false,
+            allowHalfRes = true,
+        )
+        val canRecord = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            blurSrc != null &&
+            !blurSrc.isReleased &&
+            baked != null &&
+            !baked.isReleased &&
+            targetCoords != null &&
+            targetCoords.isAttached &&
+            sourceCoords != null &&
+            sourceCoords.isAttached &&
+            rawSource.hasRecorded &&
+            !rawSource.graphicsLayer.isReleased &&
+            !LiquidBackdropRecordingGuard.isRecording(sourceBackdrop.recordingToken) &&
+            width.isFinite() && height.isFinite() && width >= 4f && height >= 4f &&
+            blurPx >= HALF_RES_BACKDROP_MIN_BLUR_PX &&
+            (canSampleBackdrop?.invoke() != false)
+
+        if (canRecord) {
+            val marginPx = extraMargin.toPx().coerceAtLeast(0f)
+            val scaledW = ceil(width * samplingScale).toInt().coerceAtLeast(1)
+            val scaledH = ceil(height * samplingScale).toInt().coerceAtLeast(1)
+            val scaledBlur = blurPx * samplingScale
+            // Include both elastic drag/press margin and Gaussian kernel bleed inside the shared strip.
+            val scaledPad = ceil((marginPx + blurPx) * samplingScale).toInt().coerceAtLeast(1)
+            val layerW = scaledW + scaledPad * 2
+            val layerH = scaledH + scaledPad * 2
+            val layerSize = IntSize(layerW, layerH)
+
+            lastScaledBlur = scaledBlur
+            val composedEffect = obtainComposedStripEffect(scaledBlur)
+            if (blurSrc.renderEffect !== composedEffect) {
+                blurSrc.renderEffect = composedEffect
+            }
+            if (baked.renderEffect != null) {
+                baked.renderEffect = null
+            }
+
+            val topLeft = try {
+                sourceCoords.localPositionOf(targetCoords, Offset.Zero)
+            } catch (_: Exception) {
+                targetCoords.positionInWindow() - sourceCoords.positionInWindow()
+            }
+            val bottomRight = try {
+                sourceCoords.localPositionOf(targetCoords, Offset(width, height))
+            } catch (_: Exception) {
+                topLeft + Offset(width, height)
+            }
+            val spanX = bottomRight.x - topLeft.x
+            val spanY = bottomRight.y - topLeft.y
+            val liveScaleX = if (spanX.isFinite() && abs(spanX) > 1f) spanX / width else 1f
+            val liveScaleY = if (spanY.isFinite() && abs(spanY) > 1f) spanY / height else 1f
+
+            blurSrc.record(size = layerSize) {
+                val invSx = samplingScale / liveScaleX
+                val invSy = samplingScale / liveScaleY
+                withTransform({
+                    translate(left = scaledPad.toFloat(), top = scaledPad.toFloat())
+                    scale(scaleX = invSx, scaleY = invSy, pivot = Offset.Zero)
+                    translate(left = -topLeft.x, top = -topLeft.y)
+                }) {
+                    drawLayer(rawSource.graphicsLayer)
+                }
+            }
+            baked.record(size = layerSize) {
+                drawLayer(blurSrc)
+            }
+
+            lastLayerSize = layerSize
+            pendingFullRecord = false
+            sharedBackdrop.sourceBackdrop = sourceBackdrop
+            sharedBackdrop.blurredLayer = baked
+            sharedBackdrop.stripSize = size
+            sharedBackdrop.samplingScale = samplingScale
+            sharedBackdrop.blurRadiusPx = blurPx
+            sharedBackdrop.extraMarginPx = marginPx
+            sharedBackdrop.scaledPadPx = scaledPad
+            sharedBackdrop.hasRecorded = true
+        } else {
+            lastLayerSize = IntSize.Zero
+            pendingFullRecord = false
+            sharedBackdrop.hasRecorded = false
+        }
+
+        drawContent()
+    }
+
+    /**
+     * Called synchronously during child capsule `draw()` whenever a capsule registers, updates its
+     * geometry/optics, or detaches. Updates [blurSourceLayer]'s chained multi-capsule shader and
+     * re-records [bakedBlurredLayer]'s 1-op DisplayList before RenderThread sync, guaranteeing
+     * zero 1-frame lag on initial mount and across every spring-morph frame.
+     */
+    private fun syncMultiCapsuleEffectAndRebake() {
+        if (
+            !isAttached ||
+            !sharedBackdrop.hasRecorded ||
+            lastLayerSize.width <= 0 ||
+            lastLayerSize.height <= 0 ||
+            lastScaledBlur <= 0.05f
+        ) {
+            return
+        }
+        val blurSrc = blurSourceLayer ?: return
+        val baked = bakedBlurredLayer ?: return
+        if (blurSrc.isReleased || baked.isReleased) return
+
+        val composedEffect = obtainComposedStripEffect(lastScaledBlur)
+        if (blurSrc.renderEffect !== composedEffect) {
+            blurSrc.renderEffect = composedEffect
+        }
+        baked.record(
+            density = requireDensity(),
+            layoutDirection = requireLayoutDirection(),
+            size = lastLayerSize,
+        ) {
+            drawLayer(blurSrc)
+        }
+    }
+
+    private fun obtainComposedStripEffect(scaledBlur: Float): RenderEffect? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return null
+        val blurKey = quantizeQuarterPx(scaledBlur)
+        val slots = sharedBackdrop.slots
+        var activeCount = 0
+        var k = 0
+        slotEffectKeyBuf[k++] = blurKey
+        val countSlotIdx = k++
+        for (i in 0 until MAX_SHARED_BACKDROP_CAPSULES) {
+            val s = slots[i]
+            if (s.active) {
+                activeCount++
+                slotEffectKeyBuf[k++] = quantizeQuarterPx(s.rectLeft)
+                slotEffectKeyBuf[k++] = quantizeQuarterPx(s.rectTop)
+                slotEffectKeyBuf[k++] = quantizeQuarterPx(s.rectWidth)
+                slotEffectKeyBuf[k++] = quantizeQuarterPx(s.rectHeight)
+                slotEffectKeyBuf[k++] = quantizeQuarterPx(s.c0)
+                slotEffectKeyBuf[k++] = quantizeQuarterPx(s.c1)
+                slotEffectKeyBuf[k++] = quantizeQuarterPx(s.c2)
+                slotEffectKeyBuf[k++] = quantizeQuarterPx(s.c3)
+                slotEffectKeyBuf[k++] = quantizeQuarterPx(s.refrH)
+                slotEffectKeyBuf[k++] = quantizeQuarterPx(s.refrAmtSigned)
+                slotEffectKeyBuf[k++] = if (s.depthEffect > 0.5f) 1 else 0
+                slotEffectKeyBuf[k++] = if (s.applyVibrancy > 0.5f) 1 else 0
+            }
+        }
+        slotEffectKeyBuf[countSlotIdx] = activeCount
+        while (k < slotEffectKeyBuf.size) {
+            slotEffectKeyBuf[k++] = 0
+        }
+
+        if (cachedEffectValid && slotEffectKeyBuf.contentEquals(cachedSlotEffectKey)) {
+            return cachedComposedEffect
+        }
+
+        val blurEffect = if (blurKey == cachedBlurKey && cachedBlurEffect != null) {
+            cachedBlurEffect!!
+        } else {
+            AndroidRenderEffect.createBlurEffect(
+                scaledBlur,
+                scaledBlur,
+                Shader.TileMode.CLAMP,
+            ).also {
+                cachedBlurKey = blurKey
+                cachedBlurEffect = it
+            }
+        }
+
+        val finalAndroidEffect = if (activeCount == 0) {
+            blurEffect
+        } else {
+            val shader = multiLensShader ?: runCatching {
+                RuntimeShader(LIQUID_GLASS_MULTI_CAPSULE_REFRACTION_AGSL)
+            }.getOrNull()?.also { multiLensShader = it }
+            if (shader != null) {
+                shader.setFloatUniform("uCount", activeCount.toFloat())
+                var packedIdx = 0
+                for (i in 0 until MAX_SHARED_BACKDROP_CAPSULES) {
+                    val s = slots[i]
+                    if (s.active) {
+                        setPackedSlotUniforms(shader, packedIdx, s)
+                        packedIdx++
+                    }
+                }
+                while (packedIdx < MAX_SHARED_BACKDROP_CAPSULES) {
+                    clearPackedSlotUniforms(shader, packedIdx)
+                    packedIdx++
+                }
+                val lensEffect = AndroidRenderEffect.createRuntimeShaderEffect(shader, "content")
+                AndroidRenderEffect.createChainEffect(lensEffect, blurEffect)
+            } else {
+                sharedBackdrop.multiCapsuleShaderAvailable = false
+                blurEffect
+            }
+        }
+
+        val composed = finalAndroidEffect.asComposeRenderEffect()
+        slotEffectKeyBuf.copyInto(cachedSlotEffectKey)
+        cachedComposedEffect = composed
+        cachedEffectValid = true
+        return composed
+    }
+
+    private fun setPackedSlotUniforms(
+        shader: RuntimeShader,
+        index: Int,
+        slot: SharedBackdropCapsuleSlot,
+    ) {
+        when (index) {
+            0 -> {
+                shader.setFloatUniform("uRect0", slot.rectLeft, slot.rectTop, slot.rectWidth, slot.rectHeight)
+                shader.setFloatUniform("uRadii0", slot.c0, slot.c1, slot.c2, slot.c3)
+                shader.setFloatUniform("uParams0", slot.refrH, slot.refrAmtSigned, slot.depthEffect, slot.applyVibrancy)
+            }
+            1 -> {
+                shader.setFloatUniform("uRect1", slot.rectLeft, slot.rectTop, slot.rectWidth, slot.rectHeight)
+                shader.setFloatUniform("uRadii1", slot.c0, slot.c1, slot.c2, slot.c3)
+                shader.setFloatUniform("uParams1", slot.refrH, slot.refrAmtSigned, slot.depthEffect, slot.applyVibrancy)
+            }
+            2 -> {
+                shader.setFloatUniform("uRect2", slot.rectLeft, slot.rectTop, slot.rectWidth, slot.rectHeight)
+                shader.setFloatUniform("uRadii2", slot.c0, slot.c1, slot.c2, slot.c3)
+                shader.setFloatUniform("uParams2", slot.refrH, slot.refrAmtSigned, slot.depthEffect, slot.applyVibrancy)
+            }
+            3 -> {
+                shader.setFloatUniform("uRect3", slot.rectLeft, slot.rectTop, slot.rectWidth, slot.rectHeight)
+                shader.setFloatUniform("uRadii3", slot.c0, slot.c1, slot.c2, slot.c3)
+                shader.setFloatUniform("uParams3", slot.refrH, slot.refrAmtSigned, slot.depthEffect, slot.applyVibrancy)
+            }
+        }
+    }
+
+    private fun clearPackedSlotUniforms(shader: RuntimeShader, index: Int) {
+        when (index) {
+            0 -> {
+                shader.setFloatUniform("uRect0", 0f, 0f, 0f, 0f)
+                shader.setFloatUniform("uRadii0", 0f, 0f, 0f, 0f)
+                shader.setFloatUniform("uParams0", 0f, 0f, 0f, 0f)
+            }
+            1 -> {
+                shader.setFloatUniform("uRect1", 0f, 0f, 0f, 0f)
+                shader.setFloatUniform("uRadii1", 0f, 0f, 0f, 0f)
+                shader.setFloatUniform("uParams1", 0f, 0f, 0f, 0f)
+            }
+            2 -> {
+                shader.setFloatUniform("uRect2", 0f, 0f, 0f, 0f)
+                shader.setFloatUniform("uRadii2", 0f, 0f, 0f, 0f)
+                shader.setFloatUniform("uParams2", 0f, 0f, 0f, 0f)
+            }
+            3 -> {
+                shader.setFloatUniform("uRect3", 0f, 0f, 0f, 0f)
+                shader.setFloatUniform("uRadii3", 0f, 0f, 0f, 0f)
+                shader.setFloatUniform("uParams3", 0f, 0f, 0f, 0f)
+            }
+        }
+    }
+}
+
+/**
+ * Single-pass multi-capsule AGSL refraction + Rec.709 `1.5x` vibrancy shader executed directly
+ * inside [SharedBlurredBackdropNode]'s single shared `0.5x` offscreen layer. Evaluates up to 4
+ * disjoint rounded-rect capsules (with a `2px` bilinear boundary apron) so every dock capsule
+ * blits directly from the baked `VkImage` with zero per-capsule offscreen layers.
+ */
+internal const val LIQUID_GLASS_MULTI_CAPSULE_REFRACTION_AGSL: String = """
+uniform shader content;
+uniform float uCount;
+uniform float4 uRect0;
+uniform float4 uRadii0;
+uniform float4 uParams0;
+uniform float4 uRect1;
+uniform float4 uRadii1;
+uniform float4 uParams1;
+uniform float4 uRect2;
+uniform float4 uRadii2;
+uniform float4 uParams2;
+uniform float4 uRect3;
+uniform float4 uRadii3;
+uniform float4 uParams3;
+
+float sdRoundedRect(float2 p, float2 b, float r) {
+    float2 q = abs(p) - b + r;
+    return min(max(q.x, q.y), 0.0) + length(max(q, 0.0)) - r;
+}
+
+float2 gradSdRoundedRect(float2 p, float2 b, float r) {
+    float2 s = float2(p.x >= 0.0 ? 1.0 : -1.0, p.y >= 0.0 ? 1.0 : -1.0);
+    float2 q = abs(p) - b + r;
+    if (q.x > 0.0 || q.y > 0.0) {
+        float2 mq = max(q, 0.0);
+        float l = length(mq);
+        return s * (l > 0.0001 ? mq / l : float2(0.0));
+    }
+    return q.x > q.y ? float2(s.x, 0.0) : float2(0.0, s.y);
+}
+
+bool inExpandedRect(float2 coord, float4 rect) {
+    return rect.z > 1.0 && rect.w > 1.0 &&
+        coord.x >= rect.x - 2.0 && coord.x <= rect.x + rect.z + 2.0 &&
+        coord.y >= rect.y - 2.0 && coord.y <= rect.y + rect.w + 2.0;
+}
+
+half4 evalCapsule(float2 coord, float4 rect, float4 radii, float4 params) {
+    float2 local = coord - rect.xy;
+    float2 halfSize = rect.zw * 0.5;
+    float2 centered = local - halfSize;
+    float r = centered.x < 0.0
+        ? (centered.y < 0.0 ? radii.x : radii.w)
+        : (centered.y < 0.0 ? radii.y : radii.z);
+    r = min(r, min(halfSize.x, halfSize.y));
+    float sd = sdRoundedRect(centered, halfSize, r);
+    float2 sampleCoord = coord;
+    if (params.x > 0.5 && abs(params.y) > 0.5 && sd < 0.0 && -sd < params.x) {
+        float h = max(params.x, 1.0);
+        float circleH = h + sd;
+        float d = (1.0 - sqrt(max(0.0, 1.0 - (circleH * circleH) / (h * h)))) * params.y;
+        float2 g = gradSdRoundedRect(centered, halfSize, r);
+        float cLen = length(centered);
+        float2 depthDir = cLen > 0.0001 ? (centered / cLen) : float2(0.0);
+        float2 dir = g + params.z * depthDir;
+        float dirLen = length(dir);
+        float2 unitDir = dirLen > 0.0001 ? (dir / dirLen) : float2(0.0);
+        sampleCoord = coord + d * unitDir;
+    }
+    half4 sampled = content.eval(sampleCoord);
+    if (params.w > 0.5) {
+        half luma = dot(sampled.rgb, half3(0.213, 0.715, 0.072));
+        sampled.rgb = clamp(mix(half3(luma), sampled.rgb, 1.5), half3(0.0), half3(sampled.a));
+    }
+    return sampled;
+}
+
+half4 main(float2 coord) {
+    if (uCount > 0.5 && inExpandedRect(coord, uRect0)) {
+        return evalCapsule(coord, uRect0, uRadii0, uParams0);
+    }
+    if (uCount > 1.5 && inExpandedRect(coord, uRect1)) {
+        return evalCapsule(coord, uRect1, uRadii1, uParams1);
+    }
+    if (uCount > 2.5 && inExpandedRect(coord, uRect2)) {
+        return evalCapsule(coord, uRect2, uRadii2, uParams2);
+    }
+    if (uCount > 3.5 && inExpandedRect(coord, uRect3)) {
+        return evalCapsule(coord, uRect3, uRadii3, uParams3);
+    }
+    return half4(0.0);
+}
+"""

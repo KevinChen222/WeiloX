@@ -1058,7 +1058,9 @@ internal fun BoxWithConstraintsScope.AlbumZoomTransitionHost(
                     val overlayBlurPool = rememberQuantizedBlurEffectPool(maxEntries = 4, stepPx = 2f)
                     val overlayBottomBlurEffect = remember(overlayBlurPool, density) {
                         overlayBlurPool.getOrNullForRadiusPx(
-                            with(density) { HERO_EDITORIAL_BLUR_RADIUS_DP.toPx() },
+                            with(density) {
+                                (HERO_EDITORIAL_BLUR_RADIUS_DP * HERO_EDITORIAL_BLUR_DOWNSCALE).toPx()
+                            },
                         )
                     }
                     val overlayBlurPainter = sharedCoverPainter

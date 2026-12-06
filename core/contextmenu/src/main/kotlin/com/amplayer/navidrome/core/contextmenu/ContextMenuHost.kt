@@ -676,6 +676,7 @@ fun Modifier.amContextMenuAnchorTrigger(
     anchorId: String? = null,
     onTapLabel: String? = null,
     onOpenMenuLabel: String? = null,
+    mergeDescendants: Boolean = false,
     onOpenMenu: (anchorYFraction: Float, anchorBoundsInRoot: Rect) -> Unit,
 ): Modifier = if (onTap == null) {
     this.liquidMenuTriggerWithRootHeight(
@@ -699,6 +700,7 @@ fun Modifier.amContextMenuAnchorTrigger(
         anchorId = anchorId,
         onTapLabel = onTapLabel,
         onOpenMenuLabel = onOpenMenuLabel,
+        mergeDescendants = mergeDescendants,
         onOpenMenu = { boundsInRoot, rootHeightPx ->
             val rootHeight = rootHeightPx.coerceAtLeast(1).toFloat()
             val centerYFraction = if (boundsInRoot.isEmpty || !boundsInRoot.center.y.isFinite()) {

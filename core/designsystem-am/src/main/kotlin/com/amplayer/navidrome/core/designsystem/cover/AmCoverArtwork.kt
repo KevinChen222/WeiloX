@@ -73,14 +73,18 @@ fun AmCoverArtwork(
         }
     }
 
+    val clipShape = remember(shape) {
+        resolveHardwareArtworkShape(shape)
+    }
+
     Box(
         modifier = (if (enforceSquare) modifier.aspectRatio(1f) else modifier)
-            .clip(shape)
+            .clip(clipShape)
             .background(placeholderColor)
             .drawWithCache {
                 val stroke = Stroke(width = 1.dp.toPx())
-                if (shape is RoundedCornerShape) {
-                    val crPx = shape.topStart.toPx(size, this)
+                if (clipShape is RoundedCornerShape) {
+                    val crPx = clipShape.topStart.toPx(size, this)
                         .coerceIn(0f, size.minDimension * 0.5f)
                     val corner = CornerRadius(crPx, crPx)
                     onDrawWithContent {
@@ -92,7 +96,7 @@ fun AmCoverArtwork(
                         )
                     }
                 } else {
-                    val outline = shape.createOutline(size, layoutDirection, this)
+                    val outline = clipShape.createOutline(size, layoutDirection, this)
                     onDrawWithContent {
                         drawContent()
                         drawOutline(
@@ -118,3 +122,20 @@ fun AmCoverArtwork(
         }
     }
 }
+
+/**
+ * Converts [ContinuousRoundedRectangle] into a matching hardware [RoundedCornerShape] so scrolling
+ * cover tiles use GPU `RenderNode.setClipToOutline` + analytic `drawRoundRect` borders instead of
+ * per-card Skia stencil `Path` masks.
+ */
+internal fun resolveHardwareArtworkShape(shape: Shape): Shape =
+    if (shape is ContinuousRoundedRectangle) {
+        RoundedCornerShape(
+            topStart = shape.topStart,
+            topEnd = shape.topEnd,
+            bottomEnd = shape.bottomEnd,
+            bottomStart = shape.bottomStart,
+        )
+    } else {
+        shape
+    }

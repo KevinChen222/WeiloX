@@ -9,6 +9,26 @@ import kotlin.math.min
 const val LIQUID_GLASS_MIN_DIMENSION_PX: Float = 4f
 const val LIQUID_GLASS_MIN_LENS_DIMENSION_PX: Float = 8f
 const val LIQUID_GLASS_MIN_BLUR_PX: Float = 0.05f
+const val HALF_RES_BACKDROP_MIN_BLUR_PX: Float = 8f
+
+/**
+ * Resolves the Nyquist-lossless offscreen sampling scale for a blurred Liquid Glass backdrop:
+ * - When [blurRadiusPx] >= [HALF_RES_BACKDROP_MIN_BLUR_PX] (e.g. unified `4dp` = `10..16px` on
+ *   FHD+/QHD+ displays) and [chromaticAberration] is disabled, `0.5f` sampling with half blur and
+ *   refraction radii + `2x` hardware bilinear upsample matches full-resolution optics while
+ *   reducing GPU fill-rate and Gaussian blur work by ~4–8x.
+ * - Below `8px` blur (e.g. crystal-clear active sliding lenses) or when chromatic dispersion is
+ *   requested, stays at `1.0f` full resolution.
+ */
+fun resolveBackdropSamplingScale(
+    blurRadiusPx: Float,
+    chromaticAberration: Boolean = false,
+    allowHalfRes: Boolean = true,
+): Float {
+    if (!allowHalfRes || chromaticAberration) return 1f
+    if (!blurRadiusPx.isFinite() || blurRadiusPx < HALF_RES_BACKDROP_MIN_BLUR_PX) return 1f
+    return 0.5f
+}
 
 /**
  * Validated, bounds-clamped optical parameters passed into `kyant0:backdrop`'s `blur()` and
