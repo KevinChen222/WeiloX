@@ -32,6 +32,7 @@ internal data class SubsonicResponseDto(
     val starred2: Starred2Dto? = null,
     val musicFolders: MusicFoldersDto? = null,
     val indexes: IndexesDto? = null,
+    val directory: MusicDirectoryDto? = null,
     val searchResult3: SearchResult3Dto? = null,
     val similarSongs2: SongsListDto? = null,
     val randomSongs: SongsListDto? = null,
@@ -95,6 +96,14 @@ internal data class AlbumList2Dto(
 )
 
 @Serializable
+internal data class MusicDirectoryDto(
+    val id: JsonPrimitive? = null,
+    val parent: JsonPrimitive? = null,
+    val name: String? = null,
+    val child: List<ChildDto> = emptyList(),
+)
+
+@Serializable
 internal data class AlbumId3Dto(
     val id: JsonPrimitive? = null,
     val name: String? = null,
@@ -125,6 +134,7 @@ internal data class AlbumId3Dto(
 @Serializable
 internal data class ChildDto(
     val id: JsonPrimitive? = null,
+    val isDir: Boolean? = null,
     val title: String? = null,
     val album: String? = null,
     val albumId: JsonPrimitive? = null,

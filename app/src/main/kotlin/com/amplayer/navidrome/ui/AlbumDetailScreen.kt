@@ -8,6 +8,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -149,6 +150,7 @@ import com.amplayer.navidrome.ui.player.NowPlayingIcons
 import com.amplayer.navidrome.ui.player.buildDolbyAtmosBadgeLabel
 import com.amplayer.navidrome.ui.playlists.LocalPlaylistActions
 import com.kyant.capsule.ContinuousCapsule
+import com.kyant.capsule.ContinuousRoundedRectangle
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.ImmutableSet
 import kotlinx.collections.immutable.persistentListOf
@@ -174,6 +176,8 @@ fun AlbumDetailScreen(
     albumSummary: Album?,
     albumDetail: AlbumWithSongs?,
     isLoading: Boolean,
+    errorMessage: String? = null,
+    onRetry: (() -> Unit)? = null,
     currentPlayingSongId: String?,
     isPlaying: Boolean,
     onBack: () -> Unit,
@@ -1065,38 +1069,111 @@ fun AlbumDetailScreen(
                     }
                 }
 
-                if (isLoading && songs.isEmpty()) {
-                    item(key = "album_loading") {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = ALBUM_CONTENT_HORIZONTAL_PADDING, vertical = 24.dp),
-                            horizontalArrangement = Arrangement.Center,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(18.dp),
-                                strokeWidth = 2.dp,
-                                color = primaryInk,
-                            )
-                            Spacer(modifier = Modifier.width(10.dp))
-                            Text(
-                                text = "正在加载专辑曲目…",
-                                style = AmTheme.typography.subhead,
-                                color = secondaryInk,
+                val trackListState = resolveAlbumDetailTrackListState(
+                    hasSongs = songs.isNotEmpty(),
+                    isLoading = isLoading,
+                    errorMessage = errorMessage,
+                    offlineMode = offlineMode,
+                )
+                when (trackListState) {
+                    AlbumDetailTrackListState.LOADING -> {
+                        item(key = "album_loading") {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("album_detail_loading")
+                                    .padding(horizontal = ALBUM_CONTENT_HORIZONTAL_PADDING, vertical = 28.dp),
+                                horizontalArrangement = Arrangement.Center,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(18.dp),
+                                    strokeWidth = 2.dp,
+                                    color = primaryInk,
+                                )
+                                Spacer(modifier = Modifier.width(10.dp))
+                                Text(
+                                    text = "正在加载专辑曲目…",
+                                    style = AmTheme.typography.subhead,
+                                    color = secondaryInk,
+                                )
+                            }
+                        }
+                    }
+
+                    AlbumDetailTrackListState.EMPTY_ERROR -> {
+                        item(key = "album_error") {
+                            AlbumDetailEmptyStatusBlock(
+                                title = "专辑曲目加载失败",
+                                message = errorMessage.orEmpty(),
+                                actionLabel = if (onRetry != null) "重试" else null,
+                                onAction = onRetry,
+                                primaryInk = primaryInk,
+                                secondaryInk = secondaryInk,
+                                buttonFill = actionCircleFill,
+                                buttonBorder = actionCircleBorder,
+                                containerTestTag = "album_detail_error_state",
+                                actionTestTag = "album_detail_retry_button",
                             )
                         }
                     }
-                } else if (songs.isNotEmpty() && album != null) {
-                    if (!hasMultipleDiscs) {
-                        item(key = "track_list_top_divider") {
-                            AmHairlineDivider(
-                                startIndent = ALBUM_CONTENT_HORIZONTAL_PADDING,
-                                endIndent = ALBUM_CONTENT_HORIZONTAL_PADDING,
-                                color = hairlineDivider,
+
+                    AlbumDetailTrackListState.EMPTY_OFFLINE -> {
+                        item(key = "album_offline_empty") {
+                            AlbumDetailEmptyStatusBlock(
+                                title = null,
+                                message = "离线模式：该专辑尚未缓存曲目",
+                                actionLabel = null,
+                                onAction = null,
+                                primaryInk = primaryInk,
+                                secondaryInk = secondaryInk,
+                                buttonFill = actionCircleFill,
+                                buttonBorder = actionCircleBorder,
+                                containerTestTag = "album_detail_offline_empty",
+                                actionTestTag = "",
                             )
                         }
                     }
+
+                    AlbumDetailTrackListState.EMPTY_NO_TRACKS -> {
+                        item(key = "album_empty") {
+                            AlbumDetailEmptyStatusBlock(
+                                title = null,
+                                message = "该专辑暂无曲目",
+                                actionLabel = if (onRetry != null) "重新拉取" else null,
+                                onAction = onRetry,
+                                primaryInk = primaryInk,
+                                secondaryInk = secondaryInk,
+                                buttonFill = actionCircleFill,
+                                buttonBorder = actionCircleBorder,
+                                containerTestTag = "album_detail_empty_state",
+                                actionTestTag = "album_detail_refetch_button",
+                            )
+                        }
+                    }
+
+                    AlbumDetailTrackListState.CONTENT -> if (album != null) {
+                        if (!errorMessage.isNullOrBlank() && !isLoading && onRetry != null) {
+                            item(key = "album_refresh_error_banner") {
+                                AlbumDetailRefreshErrorBanner(
+                                    errorMessage = errorMessage,
+                                    onRetry = onRetry,
+                                    primaryInk = primaryInk,
+                                    secondaryInk = secondaryInk,
+                                    bannerFill = actionCircleFill,
+                                    bannerBorder = actionCircleBorder,
+                                )
+                            }
+                        }
+                        if (!hasMultipleDiscs) {
+                            item(key = "track_list_top_divider") {
+                                AmHairlineDivider(
+                                    startIndent = ALBUM_CONTENT_HORIZONTAL_PADDING,
+                                    endIndent = ALBUM_CONTENT_HORIZONTAL_PADDING,
+                                    color = hairlineDivider,
+                                )
+                            }
+                        }
                     var flatIndex = 0
                     discGroups.forEach { (discNum, discSongs) ->
                         if (hasMultipleDiscs) {
@@ -1275,6 +1352,7 @@ fun AlbumDetailScreen(
                                 }
                             }
                         }
+                    }
                     }
                 }
             }
@@ -1853,6 +1931,147 @@ private object AlbumDetailIcons {
         lineTo(baseX + r * 1.45f, cy + halfH - r * 0.25f)
         arcTo(r, r, 0f, false, true, baseX, cy + halfH - r)
         close()
+    }
+}
+
+internal enum class AlbumDetailTrackListState {
+    LOADING,
+    EMPTY_ERROR,
+    EMPTY_OFFLINE,
+    EMPTY_NO_TRACKS,
+    CONTENT,
+}
+
+internal fun resolveAlbumDetailTrackListState(
+    hasSongs: Boolean,
+    isLoading: Boolean,
+    errorMessage: String?,
+    offlineMode: Boolean,
+): AlbumDetailTrackListState = when {
+    hasSongs -> AlbumDetailTrackListState.CONTENT
+    isLoading -> AlbumDetailTrackListState.LOADING
+    !errorMessage.isNullOrBlank() -> AlbumDetailTrackListState.EMPTY_ERROR
+    offlineMode -> AlbumDetailTrackListState.EMPTY_OFFLINE
+    else -> AlbumDetailTrackListState.EMPTY_NO_TRACKS
+}
+
+@Composable
+private fun AlbumDetailEmptyStatusBlock(
+    title: String?,
+    message: String,
+    actionLabel: String?,
+    onAction: (() -> Unit)?,
+    primaryInk: Color,
+    secondaryInk: Color,
+    buttonFill: Color,
+    buttonBorder: Color,
+    containerTestTag: String,
+    actionTestTag: String,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag(containerTestTag)
+            .padding(horizontal = ALBUM_CONTENT_HORIZONTAL_PADDING, vertical = 28.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        if (!title.isNullOrBlank()) {
+            Text(
+                text = title,
+                style = AmTheme.typography.headline,
+                color = primaryInk,
+                textAlign = TextAlign.Center,
+            )
+        }
+        if (message.isNotBlank()) {
+            Text(
+                text = message,
+                style = AmTheme.typography.subhead,
+                color = secondaryInk,
+                textAlign = TextAlign.Center,
+            )
+        }
+        if (!actionLabel.isNullOrBlank() && onAction != null) {
+            Spacer(modifier = Modifier.height(6.dp))
+            Box(
+                modifier = Modifier
+                    .heightIn(min = 40.dp)
+                    .clip(ContinuousCapsule)
+                    .background(buttonFill, ContinuousCapsule)
+                    .border(0.75.dp, buttonBorder, ContinuousCapsule)
+                    .clickable(role = Role.Button, onClick = onAction)
+                    .then(if (actionTestTag.isNotEmpty()) Modifier.testTag(actionTestTag) else Modifier)
+                    .padding(horizontal = 24.dp, vertical = 10.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = actionLabel,
+                    style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.SemiBold),
+                    color = primaryInk,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun AlbumDetailRefreshErrorBanner(
+    errorMessage: String,
+    onRetry: () -> Unit,
+    primaryInk: Color,
+    secondaryInk: Color,
+    bannerFill: Color,
+    bannerBorder: Color,
+) {
+    val bannerShape = remember { ContinuousRoundedRectangle(14.dp) }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = ALBUM_CONTENT_HORIZONTAL_PADDING, vertical = 8.dp)
+            .clip(bannerShape)
+            .background(bannerFill, bannerShape)
+            .border(0.75.dp, bannerBorder, bannerShape)
+            .testTag("album_detail_refresh_error_banner")
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Text(
+                text = "刷新失败，当前显示已缓存曲目",
+                style = AmTheme.typography.caption1.copy(fontWeight = FontWeight.SemiBold),
+                color = primaryInk,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = errorMessage,
+                style = AmTheme.typography.caption1,
+                color = secondaryInk,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Box(
+            modifier = Modifier
+                .clip(ContinuousCapsule)
+                .background(bannerFill, ContinuousCapsule)
+                .border(0.75.dp, bannerBorder, ContinuousCapsule)
+                .clickable(role = Role.Button, onClick = onRetry)
+                .testTag("album_detail_refresh_retry_button")
+                .padding(horizontal = 14.dp, vertical = 6.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = "重试",
+                style = AmTheme.typography.caption1.copy(fontWeight = FontWeight.SemiBold),
+                color = primaryInk,
+            )
+        }
     }
 }
 

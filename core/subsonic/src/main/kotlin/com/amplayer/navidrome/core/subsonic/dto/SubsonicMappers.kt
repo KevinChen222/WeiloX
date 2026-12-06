@@ -143,11 +143,82 @@ internal object SubsonicMappers {
         )
     }
 
-    fun toAlbumWithSongs(dto: AlbumId3Dto, serverId: ServerId): AlbumWithSongs {
-        val album = toAlbum(dto, serverId)
+    fun toAlbumWithSongs(
+        dto: AlbumId3Dto,
+        serverId: ServerId,
+        requestedAlbumId: String? = null,
+    ): AlbumWithSongs {
+        val rawAlbum = toAlbum(dto, serverId)
             ?: throw IllegalStateException("Album response missing required id")
-        val songs = dto.song.mapNotNull { toSong(it, serverId) }.toImmutableList()
-        return AlbumWithSongs(album = album, songs = songs)
+        val targetAlbumId = requestedAlbumId?.takeIf { it.isNotBlank() } ?: rawAlbum.id
+        val normalizedSongs = dto.song.mapNotNull { toSong(it, serverId) }
+            .map { song ->
+                val resolvedAlbumId = targetAlbumId
+                val resolvedAlbumTitle = song.albumTitle ?: rawAlbum.title
+                if (song.albumId == resolvedAlbumId && song.albumTitle == resolvedAlbumTitle) {
+                    song
+                } else {
+                    song.copy(albumId = resolvedAlbumId, albumTitle = resolvedAlbumTitle)
+                }
+            }
+            .toImmutableList()
+        val resolvedAlbum = rawAlbum.copy(
+            id = targetAlbumId,
+            songCount = maxOf(rawAlbum.songCount, normalizedSongs.size),
+        )
+        return AlbumWithSongs(album = resolvedAlbum, songs = normalizedSongs)
+    }
+
+    fun toAlbumWithSongsFromDirectory(
+        dto: MusicDirectoryDto,
+        serverId: ServerId,
+        requestedAlbumId: String,
+        fallbackAlbum: Album? = null,
+    ): AlbumWithSongs? {
+        val tracks = dto.child
+            .filter { it.isDir != true }
+            .mapNotNull { toSong(it, serverId) }
+        if (tracks.isEmpty()) return null
+        val firstTrack = tracks.first()
+        val albumTitle = fallbackAlbum?.title?.takeIf { it.isNotBlank() && it != "Unknown Album" }
+            ?: dto.name?.takeIf { it.isNotBlank() }
+            ?: firstTrack.albumTitle?.takeIf { it.isNotBlank() }
+            ?: "Unknown Album"
+        val normalizedSongs = tracks.map { song ->
+            val resolvedAlbumTitle = song.albumTitle ?: albumTitle
+            if (song.albumId == requestedAlbumId && song.albumTitle == resolvedAlbumTitle) {
+                song
+            } else {
+                song.copy(albumId = requestedAlbumId, albumTitle = resolvedAlbumTitle)
+            }
+        }.toImmutableList()
+        val album = if (fallbackAlbum != null) {
+            fallbackAlbum.copy(
+                id = requestedAlbumId,
+                title = albumTitle,
+                songCount = maxOf(fallbackAlbum.songCount, normalizedSongs.size),
+                durationSec = fallbackAlbum.durationSec.takeIf { it > 0 }
+                    ?: (normalizedSongs.sumOf { it.durationMs } / 1_000L).toInt(),
+            )
+        } else {
+            Album(
+                id = requestedAlbumId,
+                serverId = serverId,
+                title = albumTitle,
+                displayArtist = firstTrack.displayAlbumArtist?.takeIf { it.isNotBlank() }
+                    ?: firstTrack.displayArtist,
+                artistId = firstTrack.artistId,
+                artists = firstTrack.artists,
+                albumArtists = firstTrack.albumArtists,
+                coverArtId = firstTrack.coverArtId,
+                year = firstTrack.year,
+                genres = firstTrack.genres,
+                songCount = normalizedSongs.size,
+                durationSec = (normalizedSongs.sumOf { it.durationMs } / 1_000L).toInt(),
+                musicFolderId = firstTrack.musicFolderId,
+            )
+        }
+        return AlbumWithSongs(album = album, songs = normalizedSongs)
     }
 
     fun toSong(dto: ChildDto, serverId: ServerId): Song? {

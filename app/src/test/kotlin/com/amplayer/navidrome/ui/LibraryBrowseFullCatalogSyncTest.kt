@@ -64,6 +64,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.concurrent.CopyOnWriteArrayList
@@ -90,7 +91,7 @@ class LibraryBrowseFullCatalogSyncTest {
     )
 
     @Test
-    fun `online session runs album sync then song sync sequentially, exposes realAlbumCount, and cancels sync on cache clear`(): Unit = runBlocking {
+    fun `online session runs album sync then song sync sequentially, preserves sync on Other Cache clear, and rebuilds on explicit rebuildActiveServerCatalogIndex`(): Unit = runBlocking {
         val vmScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         try {
             val albumSyncStarted = CompletableDeferred<Unit>()
@@ -98,6 +99,7 @@ class LibraryBrowseFullCatalogSyncTest {
             val songSyncStarted = CompletableDeferred<Unit>()
             val songSyncCancelled = CompletableDeferred<Unit>()
             val holdSongSync = CompletableDeferred<Unit>()
+            val rebuildCalled = CompletableDeferred<ServerId>()
 
             val order = CopyOnWriteArrayList<String>()
             val songCalls = CopyOnWriteArrayList<Triple<ServerId, Int, Boolean>>()
@@ -130,6 +132,10 @@ class LibraryBrowseFullCatalogSyncTest {
                     releaseAlbumSync.await()
                     Result.success(412)
                 },
+                onRebuildCatalogIndex = { serverId ->
+                    rebuildCalled.complete(serverId)
+                    Result.success(Unit)
+                },
             )
             val otherCache = FakeOtherCacheRepository()
             val serverRepo = MutableServerRepository(onlineServer, listOf(onlineServer, localServer))
@@ -154,11 +160,19 @@ class LibraryBrowseFullCatalogSyncTest {
                 albumCounts.value = albumCounts.value + ((onlineServer.id to "folder-1") to 412)
                 withTimeout(3_000L) { vm.realAlbumCount.first { it == 412 } }
 
-                // 3. Clearing "Other Cache" cancels in-flight background song sync job
+                // 3. Routine "Clear Other Cache" MUST NOT cancel in-flight background catalog sync!
                 otherCache.clearRemoteOtherCache(null)
-                withTimeout(3_000L) { songSyncCancelled.await() }
+                kotlinx.coroutines.delay(50L)
+                assertFalse("Routine Other Cache clear must preserve running catalog sync", songSyncCancelled.isCompleted)
 
-                // 4. Switching to local server updates realAlbumCount to local count without calling online full sync
+                // 4. Explicit rebuildActiveServerCatalogIndex cancels running sync and invokes repository rebuild
+                vm.rebuildActiveServerCatalogIndex()
+                withTimeout(3_000L) {
+                    songSyncCancelled.await()
+                    assertEquals(onlineServer.id, rebuildCalled.await())
+                }
+
+                // 5. Switching to local server updates realAlbumCount to local count without calling online full sync
                 val songCallCountBeforeLocal = songCalls.size
                 val albumCallCountBeforeLocal = albumCalls.size
                 serverRepo.setActive(localServer)
@@ -168,6 +182,85 @@ class LibraryBrowseFullCatalogSyncTest {
             } finally {
                 countCollector.cancel()
             }
+        } finally {
+            vmScope.cancel()
+        }
+    }
+
+    @Test
+    fun `backgroundCatalogSyncEnabled false skips auto sync, and toggling dynamically starts or cancels sync without resetting session`(): Unit = runBlocking {
+        val vmScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val disabledServer = onlineServer.copy(backgroundCatalogSyncEnabled = false)
+            val albumStarted = CompletableDeferred<Unit>()
+            val albumCancelled = CompletableDeferred<Unit>()
+            val holdAlbum = CompletableDeferred<Unit>()
+            val albumCalls = CopyOnWriteArrayList<ServerId>()
+            val songCalls = CopyOnWriteArrayList<ServerId>()
+
+            val repo = SyncTrackingLibraryRepository(
+                albumCounts = MutableStateFlow(emptyMap()),
+                onRefreshAllSongs = { serverId, _, _, _ ->
+                    songCalls += serverId
+                    Result.success(0)
+                },
+                onRefreshAllAlbums = { serverId, _, _ ->
+                    albumCalls += serverId
+                    albumStarted.complete(Unit)
+                    try {
+                        holdAlbum.await()
+                    } catch (ce: CancellationException) {
+                        albumCancelled.complete(Unit)
+                        throw ce
+                    }
+                    Result.success(0)
+                },
+            )
+            val serverRepo = MutableServerRepository(disabledServer, listOf(disabledServer))
+            val localBridge = NoOpLocalBridge()
+            val playback = NoOpPlaybackController()
+            val coordinator = ServerSessionCoordinator(
+                disconnectAllConnections = serverRepo::disconnectAllConnections,
+                stopLocalWatching = localBridge::stopWatching,
+                currentPlaybackServerId = { null },
+                stopAndClearPlaybackQueue = playback::stopAndClearQueue,
+            )
+            val vm = LibraryBrowseViewModel(
+                serverRepository = serverRepo,
+                subsonicApiClient = NoOpSubsonicApiClient(),
+                libraryRepository = repo,
+                playbackPersistenceRepository = NoOpPlaybackPersistence(),
+                playbackController = playback,
+                localFolderLibraryManager = localBridge,
+                sessionCoordinator = coordinator,
+                scopeOverride = vmScope,
+                otherCacheRepository = FakeOtherCacheRepository(),
+                fullCatalogSyncStartupDelayMs = 0L,
+            )
+
+            // Wait for session activation
+            withTimeout(3_000L) {
+                while (!coordinator.isActiveServer(disabledServer.id)) kotlinx.coroutines.delay(10L)
+                vm.awaitActiveHomeRefresh()
+            }
+            kotlinx.coroutines.delay(50L)
+
+            // 1. Disabled on startup -> zero background sync calls, realAlbumCount remains 0
+            assertTrue("Background album sync must not start when disabled", albumCalls.isEmpty())
+            assertTrue("Background song sync must not start when disabled", songCalls.isEmpty())
+            assertEquals(0, vm.realAlbumCount.value)
+            val epochBeforeToggle = coordinator.currentEpoch()
+
+            // 2. Toggle false -> true: starts background sync immediately WITHOUT advancing session epoch!
+            serverRepo.setActive(disabledServer.copy(backgroundCatalogSyncEnabled = true))
+            withTimeout(3_000L) { albumStarted.await() }
+            assertEquals(listOf(disabledServer.id), albumCalls.toList())
+            assertEquals("Toggling background sync must not reset session epoch", epochBeforeToggle, coordinator.currentEpoch())
+
+            // 3. Toggle true -> false: cancels in-flight sync immediately WITHOUT advancing session epoch!
+            serverRepo.setActive(disabledServer.copy(backgroundCatalogSyncEnabled = false))
+            withTimeout(3_000L) { albumCancelled.await() }
+            assertEquals("Disabling background sync must not reset session epoch", epochBeforeToggle, coordinator.currentEpoch())
         } finally {
             vmScope.cancel()
         }
@@ -265,7 +358,10 @@ class LibraryBrowseFullCatalogSyncTest {
         private val albumCounts: MutableStateFlow<Map<Pair<ServerId, String?>, Int>>,
         private val onRefreshAllSongs: suspend (ServerId, String?, Int, Boolean) -> Result<Int>,
         private val onRefreshAllAlbums: suspend (ServerId, String?, Int) -> Result<Int>,
+        private val onRebuildCatalogIndex: suspend (ServerId) -> Result<Unit> = { Result.success(Unit) },
     ) : LibraryRepository {
+        override suspend fun rebuildServerCatalogIndex(serverId: ServerId): Result<Unit> =
+            onRebuildCatalogIndex(serverId)
         override fun observeAlbumCount(serverId: ServerId, musicFolderId: String?): Flow<Int> =
             albumCounts.map { it[serverId to musicFolderId] ?: 0 }
 

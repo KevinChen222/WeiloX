@@ -156,11 +156,15 @@ class OtherCacheProtectionTest {
             conn.seedProbe("srv-a", "song-cache-only", "fp-1", """[{"codec":"ALAC"}]""", true, 10_000L, 10_000L, 512L)
             harness.repo.markValidated(serverA, CacheResourceKind.ALBUM_TRACKS, resourceId = "alb-cache")
 
-            // Estimate before clear should count ONLY clearable remote data (not local/protected).
+            // Estimate before clear should count ONLY clearable ephemeral caches (ledger, lyrics, probe),
+            // while estimateLibraryIndexBytes accounts separately for persistent synced catalog tables.
             val before = harness.repo.estimateDatabaseOtherCacheBytes()
-            assertTrue("Expected positive metadata bytes", before.metadataBytes > 0L)
+            val libraryIndexBefore = harness.repo.estimateLibraryIndexBytes(serverA)
+            assertTrue("Expected positive ledger metadata bytes", before.metadataBytes > 0L)
             assertTrue("Expected positive lyrics bytes", before.lyricsBytes > 0L)
             assertTrue("Expected positive probe bytes", before.probeBytes > 0L)
+            assertTrue("Expected positive persistent library index bytes", libraryIndexBefore > 0L)
+            assertEquals(0L, harness.repo.estimateLibraryIndexBytes(localServer))
 
             val genBefore = harness.repo.currentGeneration()
             val freed = harness.repo.clearRemoteOtherCache(null)
@@ -172,18 +176,21 @@ class OtherCacheProtectionTest {
             assertEquals(0L, after.lyricsBytes)
             assertEquals(0L, after.probeBytes)
 
-            // Verify clearable remote rows are gone:
-            assertEquals(emptyList<String>(), conn.strings("SELECT id FROM songs WHERE serverId = 'srv-a' AND id = 'song-cache-only'"))
-            assertEquals(emptyList<String>(), conn.strings("SELECT id FROM albums WHERE serverId = 'srv-a' AND id = 'alb-cache'"))
-            assertEquals(emptyList<String>(), conn.strings("SELECT id FROM artists WHERE serverId = 'srv-a' AND id = 'art-cache'"))
-            assertEquals(emptyList<String>(), conn.strings("SELECT id FROM playlists WHERE serverId = 'srv-a' AND id = 'remote-pl-1'"))
-            assertEquals(0, conn.count("SELECT COUNT(*) FROM album_list_entries WHERE serverId = 'srv-a'"))
-            assertEquals(0, conn.count("SELECT COUNT(*) FROM remote_keys WHERE serverId = 'srv-a'"))
-            assertEquals(0, conn.count("SELECT COUNT(*) FROM genres WHERE serverId = 'srv-a'"))
-            assertEquals(0, conn.count("SELECT COUNT(*) FROM music_folders WHERE serverId = 'srv-a'"))
+            // Verify ONLY ephemeral remote caches (lyrics, probe, freshness ledger) were cleared:
             assertEquals(0, conn.count("SELECT COUNT(*) FROM song_lyrics_cache WHERE serverId = 'srv-a'"))
             assertEquals(0, conn.count("SELECT COUNT(*) FROM remote_track_probe_cache WHERE serverId = 'srv-a'"))
             assertEquals(0, conn.count("SELECT COUNT(*) FROM cache_freshness_ledger WHERE serverId = 'srv-a'"))
+
+            // Verify 100% of persistent synced remote catalog index survived routine "Other Cache" clear:
+            assertEquals(listOf("song-cache-only"), conn.strings("SELECT id FROM songs WHERE serverId = 'srv-a' AND id = 'song-cache-only'"))
+            assertEquals(listOf("alb-cache"), conn.strings("SELECT id FROM albums WHERE serverId = 'srv-a' AND id = 'alb-cache'"))
+            assertEquals(listOf("art-cache"), conn.strings("SELECT id FROM artists WHERE serverId = 'srv-a' AND id = 'art-cache'"))
+            assertEquals(listOf("remote-pl-1"), conn.strings("SELECT id FROM playlists WHERE serverId = 'srv-a' AND id = 'remote-pl-1'"))
+            assertEquals(1, conn.count("SELECT COUNT(*) FROM album_list_entries WHERE serverId = 'srv-a'"))
+            assertEquals(1, conn.count("SELECT COUNT(*) FROM remote_keys WHERE serverId = 'srv-a'"))
+            assertEquals(1, conn.count("SELECT COUNT(*) FROM genres WHERE serverId = 'srv-a'"))
+            assertEquals(1, conn.count("SELECT COUNT(*) FROM music_folders WHERE serverId = 'srv-a'"))
+            assertEquals(libraryIndexBefore, harness.repo.estimateLibraryIndexBytes(serverA))
 
             // Verify 100% of local library & local lyrics survived:
             assertEquals(listOf("loc-song-1"), conn.strings("SELECT id FROM songs WHERE serverId = 'local:music'"))
@@ -194,20 +201,20 @@ class OtherCacheProtectionTest {
 
             // Verify 100% of protected remote songs, albums, artists, ordered device playlist, queue, history, pending sync, and offsets survived:
             assertEquals(
-                setOf("song-dl", "song-dp-1", "song-dp-2", "song-q", "song-hist", "song-scrob", "song-star"),
+                setOf("song-dl", "song-dp-1", "song-dp-2", "song-q", "song-hist", "song-scrob", "song-star", "song-cache-only"),
                 conn.strings("SELECT id FROM songs WHERE serverId = 'srv-a'").toSet(),
             )
             assertEquals(
-                setOf("alb-dl", "alb-dp", "alb-q", "alb-hist", "alb-scrob", "alb-star"),
+                setOf("alb-dl", "alb-dp", "alb-q", "alb-hist", "alb-scrob", "alb-star", "alb-cache"),
                 conn.strings("SELECT id FROM albums WHERE serverId = 'srv-a'").toSet(),
             )
             assertEquals(
-                setOf("art-dl", "art-dl-feat", "art-dp", "art-q", "art-hist", "art-scrob", "art-star"),
+                setOf("art-dl", "art-dl-feat", "art-dp", "art-q", "art-hist", "art-scrob", "art-star", "art-cache"),
                 conn.strings("SELECT id FROM artists WHERE serverId = 'srv-a'").toSet(),
             )
             assertEquals(
-                listOf("device-playlist:roadtrip"),
-                conn.strings("SELECT id FROM playlists WHERE serverId = 'srv-a'"),
+                setOf("device-playlist:roadtrip", "remote-pl-1"),
+                conn.strings("SELECT id FROM playlists WHERE serverId = 'srv-a'").toSet(),
             )
             assertEquals(
                 listOf("song-dp-2", "song-dp-1"),
@@ -347,11 +354,15 @@ class OtherCacheProtectionTest {
             conn.seedProbe("srv-a", "prb-mid", "fp2", """[{"codec":"ALAC"}]""", true, 2_000L, 2_000L, 1_000L)
             conn.seedProbe("srv-a", "prb-new", "fp3", """[{"codec":"ALAC"}]""", true, 3_000L, 3_000L, 1_000L)
 
-            // Seed 2 unprotected remote albums with different access times via ledger.
+            // Seed 2 synced remote albums + 3 freshness ledger entries with distinct access times.
             conn.seedAlbum("srv-a", "alb-old", "Old Album ".repeat(40), null)
             conn.seedSong("srv-a", "s-old", "Old Song ".repeat(40), "alb-old", null)
             now = 1_000L
             harness.repo.markValidated(serverA, CacheResourceKind.ALBUM_TRACKS, resourceId = "alb-old")
+
+            conn.seedAlbum("srv-a", "alb-mid", "Mid Album ".repeat(40), null)
+            now = 3_000L
+            harness.repo.markValidated(serverA, CacheResourceKind.ALBUM_TRACKS, resourceId = "alb-mid")
 
             conn.seedAlbum("srv-a", "alb-new", "New Album ".repeat(40), null)
             conn.seedSong("srv-a", "s-new", "New Song ".repeat(40), "alb-new", null)
@@ -361,7 +372,7 @@ class OtherCacheProtectionTest {
             val tightAllocation = OtherCacheQuotaAllocation(
                 totalLimitBytes = 10_000L,
                 remoteArtworkBytes = 5_000L,
-                metadataBytes = 1_800L, // 90% = 1_620 -> evicts alb-old, keeps alb-new
+                metadataBytes = 200L, // 3 ledger rows = 480B; 90% of 200 = 180B -> evicts old & mid ledger rows, keeps alb-new ledger
                 lyricsBytes = 1_400L, // 90% = 1_260 -> evicts lyr-old & lyr-mid, keeps lyr-new
                 probeBytes = 1_200L, // 90% = 1_080 -> evicts prb-old & prb-mid, keeps prb-new
                 localPreviewBytes = 1_000L,
@@ -373,13 +384,18 @@ class OtherCacheProtectionTest {
             val after = harness.repo.estimateDatabaseOtherCacheBytes()
             assertTrue("Lyrics bytes (${after.lyricsBytes}) should be <= 90% target", after.lyricsBytes <= 1_260L)
             assertTrue("Probe bytes (${after.probeBytes}) should be <= 90% target", after.probeBytes <= 1_080L)
-            assertTrue("Metadata bytes (${after.metadataBytes}) should be <= 90% target", after.metadataBytes <= 1_620L)
+            assertTrue("Metadata ledger bytes (${after.metadataBytes}) should be <= 90% target", after.metadataBytes <= 180L)
 
-            // Most recently accessed remote entries survived while oldest were evicted.
+            // Most recently accessed ephemeral entries survived while oldest were evicted.
             assertEquals(listOf("lyr-new"), conn.strings("SELECT songId FROM song_lyrics_cache WHERE serverId = 'srv-a'"))
             assertEquals(listOf("prb-new"), conn.strings("SELECT songId FROM remote_track_probe_cache WHERE serverId = 'srv-a'"))
-            assertTrue("alb-new should survive LRU metadata eviction", "alb-new" in conn.strings("SELECT id FROM albums WHERE serverId = 'srv-a'"))
-            assertFalse("alb-old should be evicted first", "alb-old" in conn.strings("SELECT id FROM albums WHERE serverId = 'srv-a'"))
+            assertEquals(listOf("alb-new"), conn.strings("SELECT resourceId FROM cache_freshness_ledger WHERE serverId = 'srv-a'"))
+
+            // Persistent synced catalog rows (songs & albums) MUST NEVER be evicted by evictToQuota!
+            assertTrue("alb-old must remain in persistent catalog", "alb-old" in conn.strings("SELECT id FROM albums WHERE serverId = 'srv-a'"))
+            assertTrue("s-old must remain in persistent catalog", "s-old" in conn.strings("SELECT id FROM songs WHERE serverId = 'srv-a'"))
+            assertTrue("alb-new must remain in persistent catalog", "alb-new" in conn.strings("SELECT id FROM albums WHERE serverId = 'srv-a'"))
+            assertTrue("s-new must remain in persistent catalog", "s-new" in conn.strings("SELECT id FROM songs WHERE serverId = 'srv-a'"))
 
             // All protected rows remained untouched.
             assertTrue("song-dl must be protected", "song-dl" in conn.strings("SELECT id FROM songs WHERE serverId = 'srv-a'"))
@@ -532,18 +548,29 @@ class OtherCacheProtectionTest {
                 conn.autoCommit = true
             }
 
-            // Warm-up + timed estimation must finish well under 500ms (previous O(N^3) SQL hung for >6 minutes!).
+            // Warm-up + timed library index & other-cache estimation must finish well under 500ms.
             val startNs = System.nanoTime()
+            val indexBytes = harness.repo.estimateLibraryIndexBytes(null)
             val estimated = harness.repo.estimateDatabaseOtherCacheBytes(null)
             val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
-            assertTrue("Expected positive metadata bytes", estimated.metadataBytes > 0L)
+            assertTrue("Expected positive persistent library index bytes", indexBytes > 0L)
+            assertEquals(0L, estimated.metadataBytes)
             assertTrue("Large-catalog estimation took ${elapsedMs}ms (must be < 500ms)", elapsedMs < 500L)
 
-            // Clear must also finish rapidly and protect all 350 referenced songs/albums/artists.
-            val clearStartNs = System.nanoTime()
+            // Routine clearRemoteOtherCache preserves all 20,000 synced songs, 4,000 albums, 2,000 artists.
             harness.repo.clearRemoteOtherCache(null)
-            val clearElapsedMs = (System.nanoTime() - clearStartNs) / 1_000_000L
-            assertTrue("Large-catalog clear took ${clearElapsedMs}ms (must be < 2000ms)", clearElapsedMs < 2_000L)
+            assertEquals(20_000, conn.count("SELECT COUNT(*) FROM songs WHERE serverId = 'srv-a'"))
+            assertEquals(4_000, conn.count("SELECT COUNT(*) FROM albums WHERE serverId = 'srv-a'"))
+            assertEquals(2_000, conn.count("SELECT COUNT(*) FROM artists WHERE serverId = 'srv-a'"))
+
+            // Explicit catalog rebuild SQL (used by rebuildServerCatalogIndex) deletes unprotected catalog
+            // rapidly in linear time while protecting all 350 referenced songs/albums/artists.
+            val rebuildStartNs = System.nanoTime()
+            harness.ledgerDao.deleteUnprotectedRemoteSongs("srv-a")
+            harness.ledgerDao.deleteUnprotectedRemoteAlbums("srv-a")
+            harness.ledgerDao.deleteUnprotectedRemoteArtists("srv-a")
+            val rebuildElapsedMs = (System.nanoTime() - rebuildStartNs) / 1_000_000L
+            assertTrue("Large-catalog rebuild delete took ${rebuildElapsedMs}ms (must be < 2000ms)", rebuildElapsedMs < 2_000L)
             assertEquals(350, conn.count("SELECT COUNT(*) FROM songs WHERE serverId = 'srv-a'"))
             assertEquals(350, conn.count("SELECT COUNT(*) FROM albums WHERE serverId = 'srv-a'"))
             assertEquals(350, conn.count("SELECT COUNT(*) FROM artists WHERE serverId = 'srv-a'"))
@@ -553,17 +580,33 @@ class OtherCacheProtectionTest {
     @Test
     fun `concurrent estimateDatabaseOtherCacheBytes calls coalesce into a single in-flight query`() = runTest {
         openV8Sqlite().use { conn ->
-            conn.seedArtist("srv-a", "art-1", "Artist 1")
+            val baseLedger = JdbcCacheFreshnessLedgerDao(conn)
+            baseLedger.upsert(
+                CacheFreshnessLedgerEntity(
+                    serverId = "srv-a",
+                    folderScope = "",
+                    resourceKind = CacheResourceKind.ALBUM_TRACKS.name,
+                    resourceId = "alb-1",
+                    variant = "",
+                    lastValidatedAtEpochMs = 100_000L,
+                    lastAccessedAtEpochMs = 100_000L,
+                    lastAttemptAtEpochMs = 100_000L,
+                    retryNotBeforeEpochMs = 0L,
+                    completeness = CacheCompleteness.FULL.name,
+                    etag = null,
+                    approxBytes = 160L,
+                    generation = 0L,
+                ),
+            )
             val entered = CompletableDeferred<Unit>()
             val release = CompletableDeferred<Unit>()
             var queryRuns = 0
-            val baseLedger = JdbcCacheFreshnessLedgerDao(conn)
             val gatedLedger = object : CacheFreshnessLedgerDao by baseLedger {
-                override suspend fun estimateClearableArtistsBytes(serverId: String?): Long {
+                override suspend fun estimateRemoteMetadataLedgerBytes(serverId: String?): Long {
                     queryRuns++
                     entered.complete(Unit)
                     release.await()
-                    return baseLedger.estimateClearableArtistsBytes(serverId)
+                    return baseLedger.estimateRemoteMetadataLedgerBytes(serverId)
                 }
             }
             val repo = RoomOtherCacheRepository(
@@ -853,6 +896,9 @@ class OtherCacheProtectionTest {
 
         override suspend fun estimateRemoteMetadataLedgerBytes(serverId: String?): Long =
             conn.queryLongNamed(OtherCacheSql.ESTIMATE_REMOTE_METADATA_LEDGER_BYTES_SQL, mapOf("serverId" to serverId))
+
+        override suspend fun estimateRemoteLibraryIndexBytes(serverId: String?): Long =
+            conn.queryLongNamed(OtherCacheSql.ESTIMATE_REMOTE_LIBRARY_INDEX_BYTES_SQL, mapOf("serverId" to serverId))
 
         override suspend fun getOldestRemoteLyricsForEviction(limit: Int): List<EvictableLyricsRow> =
             conn.queryListNamed(OtherCacheSql.SELECT_OLDEST_REMOTE_LYRICS_FOR_EVICTION_SQL, mapOf("limit" to limit)) { rs ->

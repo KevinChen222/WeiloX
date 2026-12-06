@@ -150,15 +150,68 @@ internal class DefaultSubsonicApiClient(
         albumId: String,
     ): AlbumWithSongs {
         val (server, secret) = requireServerAndSecret(serverId)
+        val primaryDetail = try {
+            val response = httpExecutor.executeAuthenticated(
+                server = server,
+                secret = secret,
+                endpoint = "getAlbum",
+                endpointParams = listOf("id" to albumId),
+            )
+            val albumDto = response.album
+                ?: throw IllegalStateException("Subsonic getAlbum response missing 'album' payload")
+            SubsonicMappers.toAlbumWithSongs(
+                dto = albumDto,
+                serverId = serverId,
+                requestedAlbumId = albumId,
+            )
+        } catch (error: SubsonicApiException) {
+            if (error.code == SubsonicApiException.ERROR_NOT_FOUND) {
+                val directoryFallback = tryGetAlbumFromMusicDirectory(
+                    server = server,
+                    secret = secret,
+                    albumId = albumId,
+                    fallbackAlbum = null,
+                )
+                if (directoryFallback != null) return directoryFallback
+            }
+            throw error
+        }
+
+        if (primaryDetail.songs.isEmpty()) {
+            val directoryFallback = tryGetAlbumFromMusicDirectory(
+                server = server,
+                secret = secret,
+                albumId = albumId,
+                fallbackAlbum = primaryDetail.album,
+            )
+            if (directoryFallback != null) return directoryFallback
+        }
+        return primaryDetail
+    }
+
+    private suspend fun tryGetAlbumFromMusicDirectory(
+        server: ServerConfig,
+        secret: String,
+        albumId: String,
+        fallbackAlbum: Album?,
+    ): AlbumWithSongs? = try {
         val response = httpExecutor.executeAuthenticated(
             server = server,
             secret = secret,
-            endpoint = "getAlbum",
+            endpoint = "getMusicDirectory",
             endpointParams = listOf("id" to albumId),
         )
-        val albumDto = response.album
-            ?: throw IllegalStateException("Subsonic getAlbum response missing 'album' payload")
-        return SubsonicMappers.toAlbumWithSongs(albumDto, serverId)
+        val directoryDto = response.directory ?: return null
+        SubsonicMappers.toAlbumWithSongsFromDirectory(
+            dto = directoryDto,
+            serverId = server.id,
+            requestedAlbumId = albumId,
+            fallbackAlbum = fallbackAlbum,
+        )
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Throwable) {
+        null
     }
 
     override suspend fun getArtists(

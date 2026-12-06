@@ -77,6 +77,15 @@ interface OtherCacheRepository {
         serverId: ServerId? = null,
     ): DatabaseOtherCacheBytes
 
+    /**
+     * Fast `COUNT(*)`-based estimate of persistent synced remote catalog index bytes
+     * (`songs`, `albums`, `artists`, `genres`, `remote_keys`). Excluded from "Other Cache"
+     * quota eviction and routine clearing.
+     */
+    suspend fun estimateLibraryIndexBytes(
+        serverId: ServerId? = null,
+    ): Long = 0L
+
     suspend fun clearRemoteOtherCache(
         serverId: ServerId? = null,
     ): Long

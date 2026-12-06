@@ -119,6 +119,15 @@ interface ServerRepository {
 
     suspend fun deleteServer(serverId: ServerId)
 
+    /**
+     * Updates whether gentle background full-catalog sync runs automatically for [serverId].
+     * Leaves credentials, active server selection, and active playback untouched.
+     */
+    suspend fun updateBackgroundCatalogSyncEnabled(
+        serverId: ServerId,
+        enabled: Boolean,
+    ) {}
+
     suspend fun updateMusicFolder(serverId: ServerId, folderId: String?)
 
     suspend fun updateCapabilities(

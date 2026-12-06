@@ -623,6 +623,31 @@ class BackupManagerTest {
         assertEquals("https://legacy.example.com/sub", restoredLegacy.primaryUrl)
         assertEquals("https://legacy.example.com:443/sub", restoredLegacy.fallbackUrl)
         assertEquals(listOf("https://legacy.example.com:443/sub"), restoredLegacy.fallbackUrls)
+        // Legacy backups omitting backgroundCatalogSyncEnabled default to true
+        assertTrue(restored443.backgroundCatalogSyncEnabled)
+        assertTrue(restoredLegacy.backgroundCatalogSyncEnabled)
+    }
+
+    @Test
+    fun roundTripPreservesBackgroundCatalogSyncDisabledFlag() = runBlocking {
+        val server = ServerConfig(
+            id = ServerId("srv-no-bg"),
+            name = "Low Bandwidth NAS",
+            primaryUrl = "https://music.example.com",
+            username = "listener",
+            isActive = true,
+            backgroundCatalogSyncEnabled = false,
+        )
+        val payload = BackupManager.withServers(
+            AmPlayerBackupPayload(exportedAtEpochMs = 1_735_000_000_000L),
+            TestServerRepository(listOf(ServerBackupEntry(server, "pw"))),
+        )
+        val decoded = BackupManager.decode(BackupManager.encode(payload)).getOrThrow()
+        assertFalse(decoded.servers.single().backgroundCatalogSyncEnabled)
+
+        val target = TestServerRepository()
+        BackupManager.restoreServers(decoded, target)
+        assertFalse(target.restored.single().config.backgroundCatalogSyncEnabled)
     }
 
     private class TestServerRepository(private val entries: List<ServerBackupEntry> = emptyList()) : ServerRepository {

@@ -78,7 +78,7 @@ internal fun formatCacheQuotaStatusText(
 }
 
 internal fun formatProtectedStorageNote(offlineDownloadsBytes: Long): String =
-    "永久离线下载（已用 ${cacheUsageLabel(offlineDownloadsBytes)}）、本地曲库、设备歌单与歌词手调偏移不受清理影响"
+    "已同步的曲库索引、永久离线下载（已用 ${cacheUsageLabel(offlineDownloadsBytes)}）、本地曲库、设备歌单与歌词手调偏移不受清理影响"
 
 @Composable
 internal fun SettingsCacheQuotaBlock(
@@ -201,7 +201,7 @@ internal fun OtherCacheBreakdownExpandable(
                     bytes = breakdown.remoteArtworkBytes,
                 )
                 OtherCacheBreakdownRow(
-                    label = OtherCacheCategory.METADATA.displayName,
+                    label = "刷新校验记录",
                     bytes = breakdown.metadataBytes,
                 )
                 OtherCacheBreakdownRow(

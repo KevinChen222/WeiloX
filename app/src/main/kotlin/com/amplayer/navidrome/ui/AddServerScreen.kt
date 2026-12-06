@@ -79,6 +79,7 @@ internal fun AddServerScreen(
     onProbeDraftEndpoints: (ServerDraft, String?) -> Unit = { _, _ -> },
     onPromptEndpointTofu: (ServerDraft, String, String, EndpointHealthSnapshot, ServerId?) -> Unit = { _, _, _, _, _ -> },
     onRequestServerRemoval: ((ServerId) -> Unit)? = null,
+    onSetBackgroundCatalogSyncEnabled: (ServerId, Boolean) -> Unit = { _, _ -> },
 ) {
     val colors = AmTheme.colors
     val focus = LocalFocusManager.current
@@ -111,11 +112,19 @@ internal fun AddServerScreen(
     var secret by remember(serverKey) { mutableStateOf("") }
     var authMode by rememberSaveable(serverKey) { mutableStateOf(server?.authMode ?: AuthMode.SUBSONIC_TOKEN_SALT) }
     var folderId by rememberSaveable(serverKey) { mutableStateOf(server?.musicFolderId) }
+    var backgroundCatalogSyncEnabled by rememberSaveable(serverKey) {
+        mutableStateOf(server?.backgroundCatalogSyncEnabled ?: true)
+    }
     var showMinEnabledHint by remember(serverKey) { mutableStateOf(false) }
     var pendingEndpointRemoval by rememberSaveable { mutableStateOf<Int?>(null) }
     var pendingServerRemoval by rememberSaveable { mutableStateOf(false) }
 
     // Keep pinned endpoints synced when a saved server's per-endpoint TOFU pin is updated externally.
+    LaunchedEffect(server?.backgroundCatalogSyncEnabled) {
+        if (server != null) {
+            backgroundCatalogSyncEnabled = server.backgroundCatalogSyncEnabled
+        }
+    }
     LaunchedEffect(server?.endpoints, server?.routeMode, server?.preferredEndpointId) {
         if (server != null) {
             val savedById = server.resolvedEndpoints().associateBy { it.id }
@@ -171,6 +180,7 @@ internal fun AddServerScreen(
         authMode = authMode,
         acceptedTestPin = formState.acceptedTestPin,
         acceptedTestPinEndpointId = formState.acceptedTestPinEndpointId,
+        backgroundCatalogSyncEnabled = backgroundCatalogSyncEnabled,
     )
 
     fun hasUnsavedRouteOrCredEdits(): Boolean {
@@ -440,6 +450,23 @@ internal fun AddServerScreen(
                     },
                     onAnyInputEdited = { errorVisibility.dismiss() },
                 )
+
+                // 4b. Background catalog sync preference (online servers)
+                ServerFormCard {
+                    SettingsToggleRow(
+                        title = "后台曲库同步",
+                        subtitle = "登录后温和分页补全曲库与专辑总数；限流严格的共享服可关闭改用按需拉取",
+                        checked = backgroundCatalogSyncEnabled,
+                        enabled = enabled,
+                        testTag = "server_background_catalog_sync_switch",
+                        onCheckedChange = { next ->
+                            backgroundCatalogSyncEnabled = next
+                            if (server != null && !hasUnsavedRouteOrCredEdits()) {
+                                onSetBackgroundCatalogSyncEnabled(server.id, next)
+                            }
+                        },
+                    )
+                }
 
                 // 5. Music Folder section (existing server only)
                 if (server != null) {

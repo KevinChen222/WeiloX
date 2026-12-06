@@ -163,6 +163,7 @@ fun ServerManagementScreen(
     confirmedLocalFolderRemoval: ConfirmedLocalFolderRemoval? = null,
     onImportBackup: (() -> Unit)? = null,
     backupStatusContent: (@Composable () -> Unit)? = null,
+    onSetBackgroundCatalogSyncEnabled: (ServerId, Boolean) -> Unit = { _, _ -> },
 ) {
     var showAddServer by rememberSaveable { mutableStateOf(false) }
     var showAddSourceMenu by rememberSaveable { mutableStateOf(false) }
@@ -272,6 +273,7 @@ fun ServerManagementScreen(
                 onProbeDraftEndpoints = onProbeDraftEndpoints,
                 onPromptEndpointTofu = onPromptEndpointTofu,
                 onRequestServerRemoval = onRequestServerRemoval,
+                onSetBackgroundCatalogSyncEnabled = onSetBackgroundCatalogSyncEnabled,
             )
         }
         return

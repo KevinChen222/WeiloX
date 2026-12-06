@@ -103,6 +103,7 @@ data class BackupServerProfile(
     val endpoints: List<BackupServerEndpoint> = emptyList(),
     val routeModeName: String = EndpointRouteMode.AUTO.name,
     val preferredEndpointId: String? = null,
+    val backgroundCatalogSyncEnabled: Boolean = true,
 ) {
     override fun toString(): String = "BackupServerProfile(id=$id, credential=<redacted>)"
 }
@@ -456,6 +457,7 @@ private fun ServerBackupEntry.toProfile(): BackupServerProfile {
         endpoints = backupEndpoints,
         routeModeName = encodeBackupRouteMode(config.routeMode),
         preferredEndpointId = config.preferredEndpointId,
+        backgroundCatalogSyncEnabled = config.backgroundCatalogSyncEnabled,
     )
 }
 
@@ -526,6 +528,7 @@ private fun BackupServerProfile.toEntry(schemaVersion: Int): ServerBackupEntry {
                 pinnedCertSha256 = pinnedCertSha256,
                 musicFolderId = musicFolderId,
                 capabilities = capabilities.toDomain(),
+                backgroundCatalogSyncEnabled = backgroundCatalogSyncEnabled,
             ),
             credential = credential,
         )
@@ -610,6 +613,7 @@ private fun BackupServerProfile.toEntry(schemaVersion: Int): ServerBackupEntry {
                 endpoints = normalizedEndpoints,
                 routeMode = routeMode,
                 preferredEndpointId = cleanPreferredId,
+                backgroundCatalogSyncEnabled = backgroundCatalogSyncEnabled,
             ),
             credential = credential,
         )
@@ -633,6 +637,7 @@ private fun BackupServerProfile.toEntry(schemaVersion: Int): ServerBackupEntry {
             capabilities = capabilities.toDomain(),
             routeMode = routeMode,
             preferredEndpointId = preferredEndpointId?.trim()?.takeIf { it.isNotEmpty() },
+            backgroundCatalogSyncEnabled = backgroundCatalogSyncEnabled,
         ),
         credential = credential,
     )

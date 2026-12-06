@@ -102,6 +102,7 @@ private data class PersistedServerRecord(
     val endpoints: List<PersistedEndpointRecord>? = null,
     val routeMode: String = EndpointRouteMode.AUTO.name,
     val preferredEndpointId: String? = null,
+    val backgroundCatalogSyncEnabled: Boolean = true,
 )
 
 internal class DataStoreServerRepository(
@@ -617,6 +618,7 @@ internal class DataStoreServerRepository(
             endpoints = normalizedEndpoints,
             routeMode = draft.routeMode,
             preferredEndpointId = effectivePreferred,
+            backgroundCatalogSyncEnabled = draft.backgroundCatalogSyncEnabled,
         )
     }
 
@@ -808,6 +810,24 @@ internal class DataStoreServerRepository(
         }
     }
 
+    override suspend fun updateBackgroundCatalogSyncEnabled(
+        serverId: ServerId,
+        enabled: Boolean,
+    ) {
+        dataStore.edit { prefs ->
+            val current = decodeServers(prefs[SERVERS_KEY])
+            if (current.none { it.id == serverId }) return@edit
+            val updated = current.map { config ->
+                if (config.id == serverId) {
+                    config.copy(backgroundCatalogSyncEnabled = enabled)
+                } else {
+                    config
+                }
+            }
+            prefs[SERVERS_KEY] = encodeServers(updated)
+        }
+    }
+
     override suspend fun updateCapabilities(
         serverId: ServerId,
         capabilities: OpenSubsonicCapabilities,
@@ -960,6 +980,7 @@ internal class DataStoreServerRepository(
             endpoints = domainEndpoints,
             routeMode = runCatching { EndpointRouteMode.valueOf(routeMode) }.getOrDefault(EndpointRouteMode.AUTO),
             preferredEndpointId = preferredEndpointId,
+            backgroundCatalogSyncEnabled = backgroundCatalogSyncEnabled,
             capabilities = OpenSubsonicCapabilities(
                 isOpenSubsonic = capabilities.isOpenSubsonic,
                 serverType = capabilities.serverType,
@@ -992,6 +1013,7 @@ internal class DataStoreServerRepository(
         endpoints = endpoints.takeIf { it.isNotEmpty() }?.map { it.toPersistedRecord() },
         routeMode = routeMode.name,
         preferredEndpointId = preferredEndpointId,
+        backgroundCatalogSyncEnabled = backgroundCatalogSyncEnabled,
         capabilities = PersistedCapabilitiesRecord(
             isOpenSubsonic = capabilities.isOpenSubsonic,
             serverType = capabilities.serverType,

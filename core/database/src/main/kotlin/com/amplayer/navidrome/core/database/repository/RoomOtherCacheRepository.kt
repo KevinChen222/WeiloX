@@ -8,7 +8,6 @@ import com.amplayer.navidrome.core.database.dao.CacheFreshnessLedgerDao
 import com.amplayer.navidrome.core.database.dao.LyricsCacheDao
 import com.amplayer.navidrome.core.database.dao.RemoteTrackProbeDao
 import com.amplayer.navidrome.core.database.entity.CacheFreshnessLedgerEntity
-import com.amplayer.navidrome.core.database.isDevicePlaylistId
 import com.amplayer.navidrome.core.model.CacheCompleteness
 import com.amplayer.navidrome.core.model.CacheResourceKind
 import com.amplayer.navidrome.core.model.CacheRuntimePolicy
@@ -196,6 +195,13 @@ class RoomOtherCacheRepository internal constructor(
         }
     }
 
+    override suspend fun estimateLibraryIndexBytes(
+        serverId: ServerId?,
+    ): Long {
+        if (serverId != null && serverId.isLocalFolderId) return 0L
+        return ledgerDao.estimateRemoteLibraryIndexBytes(serverId?.value).coerceAtLeast(0L)
+    }
+
     override suspend fun clearRemoteOtherCache(
         serverId: ServerId?,
     ): Long {
@@ -203,7 +209,9 @@ class RoomOtherCacheRepository internal constructor(
         val targetServer = serverId?.value
         return maintenanceLock.withLock {
             // Increment generation atomically BEFORE entering the Room transaction so any in-flight
-            // remote write that started before this clear rejects committing stale data back to Room.
+            // ephemeral cache write (lyrics, probe, freshness ledger) that started before this clear
+            // rejects committing stale data back to Room. Synced catalog tables (songs, albums,
+            // artists, genres, remote_keys) are persistent library index and are never wiped here.
             _clearGeneration.update { it + 1L }
             var freedBytes = 0L
             runInTransaction {
@@ -211,14 +219,6 @@ class RoomOtherCacheRepository internal constructor(
                 ledgerDao.deleteRemote(targetServer)
                 probeDao.deleteRemote(targetServer)
                 ledgerDao.deleteRemoteLyricsCache(targetServer)
-                ledgerDao.deleteRemoteKeys(targetServer)
-                ledgerDao.deleteRemoteAlbumListEntries(targetServer)
-                ledgerDao.deleteRemoteGenres(targetServer)
-                ledgerDao.deleteRemoteMusicFolders(targetServer)
-                ledgerDao.deleteRemoteNonDevicePlaylists(targetServer)
-                ledgerDao.deleteUnprotectedRemoteSongs(targetServer)
-                ledgerDao.deleteUnprotectedRemoteAlbums(targetServer)
-                ledgerDao.deleteUnprotectedRemoteArtists(targetServer)
                 val after = estimateBytesInternal(targetServer)
                 freedBytes = (before.totalBytes - after.totalBytes).coerceAtLeast(0L)
             }
@@ -304,37 +304,14 @@ class RoomOtherCacheRepository internal constructor(
         val targetBytes = (limitBytes * EVICT_TARGET_PERCENT) / 100L
         var remaining = currentBytes
 
-        // Phase 1: LRU eviction driven by cache_freshness_ledger.lastAccessedAtEpochMs.
-        var phase1Pass = 0
-        while (phase1Pass++ < MAX_EVICTION_PASSES && remaining > targetBytes) {
+        // Evict only stale/oldest freshness ledger entries. Persistent synced catalog tables
+        // (songs, albums, artists, genres, remote_keys) are never evicted under "Other Cache".
+        var pass = 0
+        while (pass++ < MAX_EVICTION_PASSES && remaining > targetBytes) {
             val entries = ledgerDao.getOldestRemoteEntries(METADATA_LEDGER_KINDS, EVICT_BATCH_SIZE)
             if (entries.isEmpty()) break
             for (entry in entries) {
                 if (remaining <= targetBytes) return
-                when (entry.resourceKind) {
-                    CacheResourceKind.ALBUM_TRACKS.name -> if (entry.resourceId.isNotBlank()) {
-                        ledgerDao.deleteUnprotectedSongsForAlbum(entry.serverId, entry.resourceId)
-                        ledgerDao.deleteUnprotectedAlbumById(entry.serverId, entry.resourceId)
-                    }
-
-                    CacheResourceKind.FAVORITES_AND_PLAYLISTS.name -> {
-                        val id = entry.resourceId
-                        if (id.isNotBlank() &&
-                            !id.isDevicePlaylistId() &&
-                            !id.startsWith("directory:") &&
-                            id != "starred" &&
-                            !id.startsWith("home:")
-                        ) {
-                            ledgerDao.deleteRemoteNonDevicePlaylistById(entry.serverId, id)
-                        }
-                    }
-
-                    CacheResourceKind.HOME_DYNAMIC_FEED.name,
-                    CacheResourceKind.CATALOG_PAGED_LIST.name -> {
-                        ledgerDao.deleteRemoteAlbumListEntries(entry.serverId)
-                        ledgerDao.deleteRemoteKeys(entry.serverId)
-                    }
-                }
                 ledgerDao.deleteEntry(
                     serverId = entry.serverId,
                     folderScope = entry.folderScope,
@@ -342,51 +319,9 @@ class RoomOtherCacheRepository internal constructor(
                     resourceId = entry.resourceId,
                     variant = entry.variant,
                 )
-                remaining = estimateMetadataBytesInternal(null)
+                remaining = (remaining - LEDGER_ENTRY_ESTIMATE_BYTES).coerceAtLeast(0L)
             }
-        }
-
-        // Phase 2: If still above target, sweep remaining oldest unprotected remote catalog rows.
-        repeat(MAX_EVICTION_PASSES) {
-            if (remaining <= targetBytes) return
-            var progressed = false
-
-            val playlists = ledgerDao.getOldestRemoteNonDevicePlaylists(EVICT_BATCH_SIZE)
-            if (playlists.isNotEmpty()) {
-                playlists.forEach { ledgerDao.deleteRemoteNonDevicePlaylistById(it.serverId, it.id) }
-                progressed = true
-                remaining = estimateMetadataBytesInternal(null)
-                if (remaining <= targetBytes) return
-            }
-
-            val songs = ledgerDao.getOldestUnprotectedRemoteSongs(EVICT_BATCH_SIZE)
-            if (songs.isNotEmpty()) {
-                songs.groupBy { it.serverId }.forEach { (srv, rows) ->
-                    rows.map { it.id }.chunked(SQLITE_BIND_CHUNK_SIZE).forEach { chunk ->
-                        ledgerDao.deleteUnprotectedSongsByIds(srv, chunk)
-                    }
-                }
-                progressed = true
-                remaining = estimateMetadataBytesInternal(null)
-                if (remaining <= targetBytes) return
-            }
-
-            val albums = ledgerDao.getOldestUnprotectedRemoteAlbums(EVICT_BATCH_SIZE)
-            if (albums.isNotEmpty()) {
-                albums.forEach { ledgerDao.deleteUnprotectedAlbumById(it.serverId, it.id) }
-                progressed = true
-                remaining = estimateMetadataBytesInternal(null)
-                if (remaining <= targetBytes) return
-            }
-
-            if (!progressed) {
-                ledgerDao.deleteRemoteAlbumListEntries(null)
-                ledgerDao.deleteRemoteKeys(null)
-                ledgerDao.deleteRemoteGenres(null)
-                ledgerDao.deleteRemoteMusicFolders(null)
-                ledgerDao.deleteUnprotectedRemoteArtists(null)
-                return
-            }
+            remaining = estimateMetadataBytesInternal(null)
         }
     }
 
@@ -401,25 +336,15 @@ class RoomOtherCacheRepository internal constructor(
         )
     }
 
-    private suspend fun estimateMetadataBytesInternal(serverId: String?): Long = (
-        ledgerDao.estimateClearableSongsBytes(serverId) +
-            ledgerDao.estimateClearableAlbumsBytes(serverId) +
-            ledgerDao.estimateClearableArtistsBytes(serverId) +
-            ledgerDao.estimateClearablePlaylistsBytes(serverId) +
-            ledgerDao.estimateClearablePlaylistRefsBytes(serverId) +
-            ledgerDao.estimateRemoteListEntriesBytes(serverId) +
-            ledgerDao.estimateRemoteKeysBytes(serverId) +
-            ledgerDao.estimateRemoteGenresBytes(serverId) +
-            ledgerDao.estimateRemoteMusicFoldersBytes(serverId) +
-            ledgerDao.estimateRemoteMetadataLedgerBytes(serverId)
-        ).coerceAtLeast(0L)
+    private suspend fun estimateMetadataBytesInternal(serverId: String?): Long =
+        ledgerDao.estimateRemoteMetadataLedgerBytes(serverId).coerceAtLeast(0L)
 
     private companion object {
         const val ALL_SERVERS_ESTIMATE_KEY = "__all__"
         const val EVICT_TARGET_PERCENT = 90L
         const val EVICT_BATCH_SIZE = 64
         const val MAX_EVICTION_PASSES = 32
-        const val SQLITE_BIND_CHUNK_SIZE = 500
+        const val LEDGER_ENTRY_ESTIMATE_BYTES = 160L
 
         val METADATA_LEDGER_KINDS = listOf(
             CacheResourceKind.ALBUM_TRACKS.name,

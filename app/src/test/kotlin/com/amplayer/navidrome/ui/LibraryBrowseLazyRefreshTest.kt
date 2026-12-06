@@ -67,9 +67,11 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.IOException
 
 /**
  * Pure JVM tests verifying persistent lazy-TTL refresh behavior and clear-generation invalidation
@@ -373,6 +375,110 @@ class LibraryBrowseLazyRefreshTest {
         }
     }
 
+    @Test
+    fun `empty cached album always fetches with isLoading true, surfaces errorMessage on failure, and recovers on refreshAlbumRoute retry`() = runBlocking {
+        val vmScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val alb = album("alb-empty", songCount = 0)
+            // Room already has AlbumEntity header row with 0 tracks (common from Library/Home browse!)
+            val emptyShell = AlbumWithSongs(alb, persistentListOf())
+            val loadedTracks = AlbumWithSongs(
+                alb.copy(songCount = 2),
+                persistentListOf(song("t1", "alb-empty"), song("t2", "alb-empty")),
+            )
+
+            val firstFetchStarted = CompletableDeferred<Unit>()
+            val releaseFirstFetch = CompletableDeferred<Unit>()
+            var failNext = true
+            val repo = FakeLazyLibraryRepository(
+                albumDetail = emptyShell,
+                albumFresh = true, // Even if ledger claims fresh, 0-song remote album MUST fetch!
+                nextAlbumRefreshResult = {
+                    if (failNext) {
+                        firstFetchStarted.complete(Unit)
+                        releaseFirstFetch.await()
+                        Result.failure(IOException("timeout"))
+                    } else {
+                        Result.success(loadedTracks)
+                    }
+                },
+            )
+            val otherCache = FakeOtherCacheRepository()
+            val (browseVm, coordinator) = createViewModel(vmScope, repo, otherCache)
+            awaitSessionActivated(coordinator, browseVm)
+
+            val albState = browseVm.observeAlbumRouteState(srv.id, alb.id)
+            val collector = vmScope.launch(start = CoroutineStart.UNDISPATCHED) { albState.collect {} }
+            try {
+                // 1. Opening 0-song album MUST fetch and show isLoading == true while in flight!
+                browseVm.openAlbum(alb)
+                withTimeout(3_000L) {
+                    firstFetchStarted.await()
+                    albState.first { it.isLoading }
+                }
+                assertTrue("0-song cached album must set isLoading=true while fetching", albState.value.isLoading)
+                assertNull(albState.value.errorMessage)
+
+                // 2. Failure surfaces human-readable errorMessage instead of silently swallowing!
+                releaseFirstFetch.complete(Unit)
+                withTimeout(3_000L) {
+                    browseVm.awaitPendingDetailRefreshes()
+                    albState.first { !it.isLoading && it.errorMessage != null }
+                }
+                assertEquals(1, repo.albumRefreshCalls.get())
+                assertNotNull(albState.value.errorMessage)
+                assertTrue(albState.value.detail?.songs.isNullOrEmpty())
+
+                // 3. Explicit retry via refreshAlbumRoute clears error, re-fetches, and populates tracks!
+                failNext = false
+                browseVm.refreshAlbumRoute(srv.id, alb.id)
+                withTimeout(3_000L) {
+                    browseVm.awaitPendingDetailRefreshes()
+                    albState.first { !it.isLoading && it.detail?.songs?.size == 2 && it.errorMessage == null }
+                }
+                assertEquals(2, repo.albumRefreshCalls.get())
+                assertNull(albState.value.errorMessage)
+                assertEquals(2, albState.value.detail?.songs?.size)
+            } finally {
+                collector.cancel()
+            }
+        } finally {
+            vmScope.cancel()
+        }
+    }
+
+    @Test
+    fun `offline mode with 0 cached album songs surfaces offline error without hitting network`() = runBlocking {
+        val vmScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val alb = album("alb-offline", songCount = 5)
+            val repo = FakeLazyLibraryRepository(
+                albumDetail = AlbumWithSongs(alb, persistentListOf()),
+                albumFresh = false,
+            )
+            val otherCache = FakeOtherCacheRepository()
+            val (browseVm, coordinator) = createViewModel(vmScope, repo, otherCache, offlineMode = true)
+            awaitSessionActivated(coordinator, browseVm)
+
+            val albState = browseVm.observeAlbumRouteState(srv.id, alb.id)
+            val collector = vmScope.launch(start = CoroutineStart.UNDISPATCHED) { albState.collect {} }
+            try {
+                browseVm.openAlbum(alb)
+                withTimeout(3_000L) {
+                    browseVm.awaitPendingDetailRefreshes()
+                    albState.first { it.errorMessage != null }
+                }
+                assertEquals(0, repo.albumRefreshCalls.get())
+                assertFalse(albState.value.isLoading)
+                assertTrue(albState.value.errorMessage.orEmpty().contains("离线"))
+            } finally {
+                collector.cancel()
+            }
+        } finally {
+            vmScope.cancel()
+        }
+    }
+
     private suspend fun awaitSessionActivated(
         coordinator: ServerSessionCoordinator,
         browseVm: LibraryBrowseViewModel,
@@ -390,10 +496,11 @@ class LibraryBrowseLazyRefreshTest {
         libraryRepo: LibraryRepository,
         otherCache: OtherCacheRepository,
         apiClient: SubsonicApiClient = CountingApiClient(),
+        offlineMode: Boolean = false,
     ): Pair<LibraryBrowseViewModel, ServerSessionCoordinator> {
         val serverRepo = StaticServerRepository(srv)
         val localBridge = NoOpLocalBridge()
-        val playback = NoOpPlaybackController()
+        val playback = NoOpPlaybackController(offlineMode = offlineMode)
         val coordinator = ServerSessionCoordinator(
             disconnectAllConnections = serverRepo::disconnectAllConnections,
             stopLocalWatching = localBridge::stopWatching,
@@ -442,6 +549,7 @@ class LibraryBrowseLazyRefreshTest {
         @Volatile var homeSectionsFresh: Boolean = true,
         private val refreshedNewest: ImmutableList<Album> = persistentListOf(),
         private val nextAlbumRefresh: suspend () -> AlbumWithSongs = { error("unexpected album refresh") },
+        private val nextAlbumRefreshResult: (suspend () -> Result<AlbumWithSongs>)? = null,
         private val nextArtistRefresh: suspend () -> ArtistWithAlbums = { error("unexpected artist refresh") },
         private val nextPlaylistRefresh: suspend () -> PlaylistWithSongs = { error("unexpected playlist refresh") },
     ) : LibraryRepository {
@@ -479,10 +587,12 @@ class LibraryBrowseLazyRefreshTest {
         override suspend fun isAlbumDetailFresh(serverId: ServerId, albumId: String): Boolean = albumFresh
         override suspend fun refreshAlbumDetail(serverId: ServerId, albumId: String): Result<AlbumWithSongs> {
             albumRefreshCalls.incrementAndGet()
-            val fresh = nextAlbumRefresh()
-            albumDetailFlow.value = fresh
-            albumFresh = true
-            return Result.success(fresh)
+            val result = nextAlbumRefreshResult?.invoke() ?: Result.success(nextAlbumRefresh())
+            result.onSuccess { fresh ->
+                albumDetailFlow.value = fresh
+                albumFresh = true
+            }
+            return result
         }
 
         override fun observeArtistDetail(serverId: ServerId, artistId: String): Flow<ArtistWithAlbums?> = artistDetailFlow
@@ -653,8 +763,11 @@ class LibraryBrowseLazyRefreshTest {
         override fun releaseSingleFolderPermission(folderUri: String) = Unit
     }
 
-    private class NoOpPlaybackController : PlaybackController {
-        override val playbackState: StateFlow<PlaybackUiState> = MutableStateFlow(PlaybackUiState())
+    private class NoOpPlaybackController(
+        offlineMode: Boolean = false,
+    ) : PlaybackController {
+        override val playbackState: StateFlow<PlaybackUiState> =
+            MutableStateFlow(PlaybackUiState(offlineMode = offlineMode))
         override val sleepTimerState: StateFlow<SleepTimerState> = MutableStateFlow(SleepTimerState())
         override val eqState: StateFlow<EqualizerState> = MutableStateFlow(EqualizerState())
         override fun connect() = Unit

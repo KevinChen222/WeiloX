@@ -549,4 +549,110 @@ class SubsonicDtoAndApiClientTest {
         assertEquals("audio/mp4", com.amplayer.navidrome.core.subsonic.dto.SubsonicMappers.resolveContentType("audio/mp4", null))
         assertEquals("audio/flac", com.amplayer.navidrome.core.subsonic.dto.SubsonicMappers.resolveContentType("audio/flac", "aac"))
     }
+
+    @Test
+    fun `getAlbum normalizes missing song albumId and falls back to getMusicDirectory on empty or code 70`() = runTest {
+        val registry = TofuCertificateRegistry()
+        val client = SharedOkHttpClientFactory.create(registry, TEST_APP_VERSION_NAME)
+        val resolver = ServerEndpointResolver()
+        val executor = SubsonicHttpExecutor(client, json, registry, resolver)
+        val dataStore = PreferenceDataStoreFactory.create(
+            scope = backgroundScope,
+            produceFile = { tempFolder.newFile("album_fallback.preferences_pb") },
+        )
+        val repository = DataStoreServerRepository(
+            dataStore = dataStore,
+            credentialCipher = AesGcmJvmCredentialCipher(),
+            json = json,
+            certificateRegistry = registry,
+            endpointResolver = resolver,
+            httpExecutor = executor,
+        )
+        val apiClient = DefaultSubsonicApiClient(repository, executor)
+
+        server.enqueue(MockResponse().setBody("""{"subsonic-response":{"status":"ok","version":"1.16.1"}}"""))
+        server.enqueue(MockResponse().setBody("""{"subsonic-response":{"status":"ok","version":"1.16.1"}}"""))
+        val saved = repository.testAndSaveServer(
+            ServerDraft(
+                name = "Fallback Test",
+                primaryUrl = server.url("/sub").toString(),
+                username = "u",
+                secret = "p",
+                allowInsecureHttp = true,
+                backgroundCatalogSyncEnabled = false,
+            ),
+        ).getOrThrow()
+        assertEquals(false, saved.backgroundCatalogSyncEnabled)
+        assertEquals(false, repository.activeServer.first()?.backgroundCatalogSyncEnabled)
+        repository.updateBackgroundCatalogSyncEnabled(saved.id, true)
+        assertEquals(true, repository.activeServer.first()?.backgroundCatalogSyncEnabled)
+        repository.updateBackgroundCatalogSyncEnabled(saved.id, false)
+        assertEquals(false, repository.activeServer.first()?.backgroundCatalogSyncEnabled)
+
+        // Drain handshake requests
+        server.takeRequest()
+        server.takeRequest()
+
+        // 1. getAlbum returns alias album ID and songs missing/mismatched albumId -> normalized to requested albumId
+        server.enqueue(
+            MockResponse().setBody(
+                """
+                {
+                  "subsonic-response": {
+                    "status": "ok",
+                    "version": "1.16.1",
+                    "album": {
+                      "id": "al-alias",
+                      "name": "Kind of Blue",
+                      "artist": "Miles Davis",
+                      "songCount": 0,
+                      "song": [
+                        {"id": "s1", "title": "So What", "artist": "Miles Davis", "duration": 562},
+                        {"id": "s2", "title": "Freddie Freeloader", "albumId": "other-id", "artist": "Miles Davis", "duration": 586}
+                      ]
+                    }
+                  }
+                }
+                """.trimIndent(),
+            ),
+        )
+        val normalized = apiClient.getAlbum(saved.id, "al-requested")
+        assertEquals("al-requested", normalized.album.id)
+        assertEquals(2, normalized.album.songCount)
+        assertEquals(listOf("al-requested", "al-requested"), normalized.songs.map { it.albumId })
+        assertEquals(listOf("Kind of Blue", "Kind of Blue"), normalized.songs.map { it.albumTitle })
+
+        // 2. getAlbum returns code 70 -> falls back to getMusicDirectory and ignores isDir=true children
+        server.enqueue(
+            MockResponse().setBody(
+                """{"subsonic-response":{"status":"failed","version":"1.16.1","error":{"code":70,"message":"Album not found"}}}""",
+            ),
+        )
+        server.enqueue(
+            MockResponse().setBody(
+                """
+                {
+                  "subsonic-response": {
+                    "status": "ok",
+                    "version": "1.16.1",
+                    "directory": {
+                      "id": "dir-42",
+                      "name": "Directory Album",
+                      "child": [
+                        {"id": "sub-1", "isDir": true, "title": "Artwork"},
+                        {"id": "t-1", "isDir": false, "title": "Track One", "artist": "Dir Artist", "duration": 200}
+                      ]
+                    }
+                  }
+                }
+                """.trimIndent(),
+            ),
+        )
+        val fromDir = apiClient.getAlbum(saved.id, "dir-42")
+        assertEquals("dir-42", fromDir.album.id)
+        assertEquals("Directory Album", fromDir.album.title)
+        assertEquals(1, fromDir.songs.size)
+        assertEquals("t-1", fromDir.songs.single().id)
+        assertEquals("dir-42", fromDir.songs.single().albumId)
+    }
 }

@@ -26,6 +26,7 @@ data class RouteScopedDetailState<Summary, Detail>(
     val summary: Summary? = null,
     val detail: Detail? = null,
     val isLoading: Boolean = false,
+    val errorMessage: String? = null,
 )
 
 /**
@@ -38,6 +39,7 @@ internal class RouteDetailStateCache<Summary, Detail>(
     private val summaries = MutableStateFlow<Map<DetailRouteKey, Summary>>(emptyMap())
     private val details = MutableStateFlow<Map<DetailRouteKey, Detail>>(emptyMap())
     private val loadingGenerations = MutableStateFlow<Map<DetailRouteKey, Long>>(emptyMap())
+    private val errors = MutableStateFlow<Map<DetailRouteKey, String>>(emptyMap())
 
     private val flowLock = Any()
     private val observedFlows =
@@ -91,6 +93,7 @@ internal class RouteDetailStateCache<Summary, Detail>(
     }
 
     fun markLoading(key: DetailRouteKey, generation: Long) {
+        errors.update { current -> if (key in current) current - key else current }
         loadingGenerations.update { current -> current + (key to generation) }
     }
 
@@ -98,6 +101,14 @@ internal class RouteDetailStateCache<Summary, Detail>(
         loadingGenerations.update { current ->
             if (current[key] == generation) current - key else current
         }
+    }
+
+    fun markError(key: DetailRouteKey, message: String) {
+        errors.update { current -> putBounded(current, key, message, maxEntries) }
+    }
+
+    fun clearError(key: DetailRouteKey) {
+        errors.update { current -> if (key in current) current - key else current }
     }
 
     fun hasDetail(key: DetailRouteKey): Boolean = details.value.containsKey(key)
@@ -111,10 +122,12 @@ internal class RouteDetailStateCache<Summary, Detail>(
         val detail = details.value[key]
         val summary = summaries.value[key] ?: detail?.let(extractSummary)
         val loading = loadingGenerations.value.containsKey(key)
+        val error = errors.value[key]
         return RouteScopedDetailState(
             summary = summary,
             detail = detail,
             isLoading = loading,
+            errorMessage = error,
         )
     }
 
@@ -143,12 +156,14 @@ internal class RouteDetailStateCache<Summary, Detail>(
             summaries.map { it[key] }.distinctUntilChanged(),
             details.map { it[key] }.distinctUntilChanged(),
             loadingGenerations.map { key in it }.distinctUntilChanged(),
+            errors.map { it[key] }.distinctUntilChanged(),
             upstreamMirror,
-        ) { summary, detail, loading, _ ->
+        ) { summary, detail, loading, error, _ ->
             RouteScopedDetailState(
                 summary = summary ?: detail?.let(extractSummary),
                 detail = detail,
                 isLoading = loading,
+                errorMessage = error,
             )
         }
             .distinctUntilChanged()
@@ -175,6 +190,7 @@ internal class RouteDetailStateCache<Summary, Detail>(
         summaries.value = emptyMap()
         details.value = emptyMap()
         loadingGenerations.value = emptyMap()
+        errors.value = emptyMap()
     }
 
     companion object {

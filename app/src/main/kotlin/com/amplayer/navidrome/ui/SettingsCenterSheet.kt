@@ -30,10 +30,12 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -87,6 +89,7 @@ import com.amplayer.navidrome.core.model.DspSettings
 import com.amplayer.navidrome.core.model.PerDeviceAudioProfile
 import com.amplayer.navidrome.core.model.ReplayGainMode
 import com.amplayer.navidrome.core.model.ServerConfig
+import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.ServerRouteRuntimeState
 import com.amplayer.navidrome.core.model.TranscodeProfile
 import com.amplayer.navidrome.core.playback.PlaybackSettings
@@ -178,6 +181,8 @@ fun SettingsCenterScreen(
     onUpdateDspSettings: (DspSettings) -> Unit = {},
     onSetPerDeviceProfilesEnabled: (Boolean) -> Unit = {},
     onUpdatePerDeviceProfile: (PerDeviceAudioProfile) -> Unit = {},
+    onSetBackgroundCatalogSyncEnabled: (ServerId, Boolean) -> Unit = { _, _ -> },
+    onRebuildCatalogIndex: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
@@ -193,6 +198,7 @@ fun SettingsCenterScreen(
     }
     val backup = backupSection ?: rememberSettingsBackupSection()
     var showHifiDspSheet by remember { mutableStateOf(false) }
+    var showRebuildIndexConfirm by remember { mutableStateOf(false) }
     val settingsContextMenuState = rememberAmContextMenuState()
     val settingsMenuBackdrop = rememberLiquidBackdrop()
     val sheetHeaderBackdrop = rememberLiquidBackdrop()
@@ -286,6 +292,7 @@ fun SettingsCenterScreen(
                     activeRouteRuntime = activeRouteRuntime,
                     serverCount = serverCount,
                     onOpenServerManager = onOpenServerManager,
+                    onSetBackgroundCatalogSyncEnabled = onSetBackgroundCatalogSyncEnabled,
                 )
             }
             item(key = "settings_backup") { backup() }
@@ -488,7 +495,7 @@ fun SettingsCenterScreen(
                                 clearTestTag = "setting_other_cache_clear",
                                 isClearing = storageStats.isClearingOtherCache,
                                 lastFreedBytes = storageStats.lastOtherCacheFreedBytes,
-                                usageSummarySuffix = "含封面、目录、歌词与探测",
+                                usageSummarySuffix = "远程封面、远程歌词与音轨规格探测（清理不会删除已同步的曲库索引、离线下载与本地曲库）",
                                 onSelectQuotaMb = { quotaMb ->
                                     DebugEventRecorder.log("SETTINGS", "OtherCacheQuotaMb -> $quotaMb")
                                     onUpdateOtherCacheQuotaMb(quotaMb)
@@ -520,6 +527,15 @@ fun SettingsCenterScreen(
                                 testTag = "settings_open_downloads",
                                 onClick = onOpenDownloads,
                             )
+                            if (activeServer != null && !activeServer.isLocalFolder) {
+                                AmHairlineDivider()
+                                SettingsNavigationRow(
+                                    title = "重建当前服务器曲库索引",
+                                    titleColor = colors.labelPrimary,
+                                    testTag = "settings_rebuild_catalog_index",
+                                    onClick = { showRebuildIndexConfirm = true },
+                                )
+                            }
                         }
                     }
                 }
@@ -673,6 +689,48 @@ fun SettingsCenterScreen(
         }
     }
 
+    if (showRebuildIndexConfirm && activeServer != null && !activeServer.isLocalFolder) {
+        AlertDialog(
+            onDismissRequest = { showRebuildIndexConfirm = false },
+            containerColor = colors.surfaceElevated,
+            titleContentColor = colors.labelPrimary,
+            textContentColor = colors.labelSecondary,
+            title = {
+                Text(
+                    text = "重建曲库索引",
+                    style = AmTheme.typography.headline,
+                )
+            },
+            text = {
+                Text(
+                    text = "将清除「${activeServer.name}」的本地曲库索引并重新从服务器同步，不会删除离线下载、收藏、设备歌单与本地曲库。",
+                    style = AmTheme.typography.subhead,
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    modifier = Modifier.testTag("settings_rebuild_catalog_confirm"),
+                    onClick = {
+                        showRebuildIndexConfirm = false
+                        DebugEventRecorder.log("SETTINGS", "RebuildCatalogIndex -> ${activeServer.id.value}")
+                        onRebuildCatalogIndex()
+                        Toast.makeText(context, "正在重建曲库索引…", Toast.LENGTH_SHORT).show()
+                    },
+                ) {
+                    Text(text = "重建", color = colors.brandText, fontWeight = FontWeight.SemiBold)
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    modifier = Modifier.testTag("settings_rebuild_catalog_cancel"),
+                    onClick = { showRebuildIndexConfirm = false },
+                ) {
+                    Text(text = "取消", color = colors.labelSecondary)
+                }
+            },
+        )
+    }
+
     if (showHifiDspSheet) {
         HifiDspSheet(
             dspSettings = playbackSettings.dspSettings,
@@ -693,6 +751,7 @@ private fun SettingsMusicSources(
     activeRouteRuntime: ServerRouteRuntimeState?,
     serverCount: Int,
     onOpenServerManager: () -> Unit,
+    onSetBackgroundCatalogSyncEnabled: (ServerId, Boolean) -> Unit,
 ) {
     val colors = AmTheme.colors
     val sourceSummary = when {
@@ -718,54 +777,73 @@ private fun SettingsMusicSources(
         SettingsSectionHeader("音乐来源与线路")
         AmCard(
             shape = AmShapes.ContextMenu,
-            onClick = onOpenServerManager,
-            modifier = Modifier
-                .fillMaxWidth()
-                .testTag("settings_manage_servers"),
+            modifier = Modifier.fillMaxWidth(),
         ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Box(
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Row(
                     modifier = Modifier
-                        .size(36.dp)
-                        .background(colors.brandContainer, AmShapes.SearchField),
-                    contentAlignment = Alignment.Center,
+                        .fillMaxWidth()
+                        .testTag("settings_manage_servers")
+                        .clickable(onClick = onOpenServerManager)
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
+                    Box(
+                        modifier = Modifier
+                            .size(36.dp)
+                            .background(colors.brandContainer, AmShapes.SearchField),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = AmIcons.Library,
+                            contentDescription = null,
+                            tint = colors.brandPrimary,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Text(
+                            text = "管理音乐来源与线路",
+                            style = AmTheme.typography.headline,
+                            color = colors.labelPrimary,
+                        )
+                        Text(
+                            text = sourceSummary,
+                            style = AmTheme.typography.caption1.tabularNumbers,
+                            color = colors.labelSecondary,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                     Icon(
-                        imageVector = AmIcons.Library,
+                        imageVector = AmIcons.ChevronRight,
                         contentDescription = null,
-                        tint = colors.brandPrimary,
-                        modifier = Modifier.size(20.dp),
+                        tint = colors.labelTertiary,
+                        modifier = Modifier.size(16.dp),
                     )
                 }
-                Column(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(2.dp),
-                ) {
-                    Text(
-                        text = "管理音乐来源与线路",
-                        style = AmTheme.typography.headline,
-                        color = colors.labelPrimary,
-                    )
-                    Text(
-                        text = sourceSummary,
-                        style = AmTheme.typography.caption1.tabularNumbers,
-                        color = colors.labelSecondary,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                if (activeServer != null && !activeServer.isLocalFolder) {
+                    AmHairlineDivider(startIndent = 16.dp, endIndent = 16.dp)
+                    Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
+                        SettingsToggleRow(
+                            title = "后台曲库同步",
+                            subtitle = "登录后温和分页补全曲库与专辑总数；限流严格的共享服可关闭改用按需拉取",
+                            checked = activeServer.backgroundCatalogSyncEnabled,
+                            testTag = "settings_background_catalog_sync_switch",
+                            onCheckedChange = { enabled ->
+                                DebugEventRecorder.log(
+                                    "SETTINGS",
+                                    "BackgroundCatalogSync(${activeServer.id.value}) -> $enabled",
+                                )
+                                onSetBackgroundCatalogSyncEnabled(activeServer.id, enabled)
+                            },
+                        )
+                    }
                 }
-                Icon(
-                    imageVector = AmIcons.ChevronRight,
-                    contentDescription = null,
-                    tint = colors.labelTertiary,
-                    modifier = Modifier.size(16.dp),
-                )
             }
         }
     }

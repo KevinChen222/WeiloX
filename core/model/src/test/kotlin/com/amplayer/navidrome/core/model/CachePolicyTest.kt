@@ -73,7 +73,7 @@ class CachePolicyTest {
     }
 
     @Test
-    fun `OtherCacheQuotaAllocation clamps limit and splits buckets with 70-20-8-2 shares`() {
+    fun `OtherCacheQuotaAllocation clamps limit and splits buckets with 85-10-2-3 shares`() {
         val minAlloc = OtherCacheQuotaAllocation.forLimitMb(16)
         assertEquals(64L * OtherCacheQuotaAllocation.BYTES_PER_MB, minAlloc.totalLimitBytes)
         assertEquals(16L * OtherCacheQuotaAllocation.BYTES_PER_MB, minAlloc.localPreviewBytes)
@@ -85,9 +85,10 @@ class CachePolicyTest {
         val std = OtherCacheQuotaAllocation.forLimitMb(256)
         val total = 256L * OtherCacheQuotaAllocation.BYTES_PER_MB
         assertEquals(total, std.totalLimitBytes)
-        assertEquals((total * 70L) / 100L, std.remoteArtworkBytes)
-        assertEquals((total * 20L) / 100L, std.metadataBytes)
-        assertEquals((total * 8L) / 100L, std.lyricsBytes)
+        assertEquals((total * 85L) / 100L, std.remoteArtworkBytes)
+        assertEquals((total * 10L) / 100L, std.lyricsBytes)
+        assertEquals((total * 2L) / 100L, std.metadataBytes)
+        assertEquals(total - std.remoteArtworkBytes - std.lyricsBytes - std.metadataBytes, std.probeBytes)
         assertEquals(total, std.remoteArtworkBytes + std.metadataBytes + std.lyricsBytes + std.probeBytes)
 
         val breakdown = OtherCacheUsageBreakdown(

@@ -492,6 +492,18 @@ class ServerSessionViewModel internal constructor(
     }
 
     /**
+     * Toggles gentle background full-catalog sync for a remote server without altering active
+     * playback, credentials, or session epoch.
+     */
+    fun setBackgroundCatalogSyncEnabled(serverId: ServerId, enabled: Boolean) {
+        val target = servers.value.firstOrNull { it.id == serverId } ?: return
+        if (target.isLocalFolder || target.backgroundCatalogSyncEnabled == enabled) return
+        scope.launch {
+            serverRepository.updateBackgroundCatalogSyncEnabled(serverId, enabled)
+        }
+    }
+
+    /**
      * Gathers exact local data counts (offline downloads, device-only playlists, pending sync items)
      * that would be affected by removing [serverId].
      */

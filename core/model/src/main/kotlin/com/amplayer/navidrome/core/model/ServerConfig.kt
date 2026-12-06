@@ -203,6 +203,7 @@ data class ServerConfig(
     val endpoints: List<ServerEndpoint> = emptyList(),
     val routeMode: EndpointRouteMode = EndpointRouteMode.AUTO,
     val preferredEndpointId: String? = null,
+    val backgroundCatalogSyncEnabled: Boolean = true,
 ) {
     init {
         require(name.isNotBlank()) { "Server name must not be blank" }

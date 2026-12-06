@@ -26,6 +26,7 @@ data class ServerDraft(
     val endpoints: List<ServerEndpoint> = emptyList(),
     val routeMode: EndpointRouteMode = EndpointRouteMode.AUTO,
     val preferredEndpointId: String? = null,
+    val backgroundCatalogSyncEnabled: Boolean = true,
 ) {
     override fun toString(): String = buildString {
         append("ServerDraft(")
@@ -36,6 +37,7 @@ data class ServerDraft(
         append(", endpoints=").append(endpoints)
         append(", routeMode=").append(routeMode)
         append(", preferredEndpointId=").append(preferredEndpointId)
+        append(", backgroundCatalogSyncEnabled=").append(backgroundCatalogSyncEnabled)
         append(", username=").append(username)
         append(", secret=<redacted>")
         append(", authMode=").append(authMode)

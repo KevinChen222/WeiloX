@@ -1008,6 +1008,8 @@ private fun AlbumDetailRouteHost(
         albumSummary = albumRouteState.summary,
         albumDetail = albumRouteState.detail,
         isLoading = albumRouteState.isLoading,
+        errorMessage = albumRouteState.errorMessage,
+        onRetry = { libraryBrowseViewModel.refreshAlbumRoute(serverId, albumId) },
         currentPlayingSongId = trackIndicator.songId,
         isPlaying = trackIndicator.isPlaying,
         onBack = onBack,

@@ -231,6 +231,14 @@ interface LibraryRepository {
     suspend fun clearServerData(serverId: ServerId)
 
     /**
+     * Opt-in catalog index rebuild for a remote server: safely clears unprotected synced catalog
+     * rows (`songs`, `albums`, `artists`, cross-refs, `genres`, `remote_keys`, `album_list_entries`,
+     * remote playlists, and freshness ledger) while preserving offline downloads, device playlists,
+     * queues, history, pending scrobbles/stars, and local libraries.
+     */
+    suspend fun rebuildServerCatalogIndex(serverId: ServerId): Result<Unit> = Result.success(Unit)
+
+    /**
      * Atomically replaces the indexed catalog for an on-device local music folder server while
      * preserving existing user favorites (`isStarred`/`starredAtEpochMs`) and `playCount` on
      * matching IDs, and populates `album_list_entries` across standard & genre lists.

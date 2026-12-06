@@ -170,6 +170,7 @@ internal object ServerEndpointDraftLogic {
         authMode: AuthMode,
         acceptedTestPin: String? = null,
         acceptedTestPinEndpointId: String? = null,
+        backgroundCatalogSyncEnabled: Boolean = existingServer?.backgroundCatalogSyncEnabled ?: true,
     ): ServerDraft {
         val domainEndpoints = endpoints.map { draftEp ->
             val trimmedUrl = draftEp.url.trim()
@@ -229,6 +230,7 @@ internal object ServerEndpointDraftLogic {
             endpoints = domainEndpoints,
             routeMode = routeMode,
             preferredEndpointId = effectivePreferred,
+            backgroundCatalogSyncEnabled = backgroundCatalogSyncEnabled,
         )
     }
 }

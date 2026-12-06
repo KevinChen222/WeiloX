@@ -275,24 +275,36 @@ class OfflineFirstLibraryFullSyncTest {
     }
 
     @Test
-    fun `cache clear generation bump halts sync loop immediately and clearServerData wipes cursors`() = runTest {
+    fun `routine Other Cache clear does not abort sync while rebuildServerCatalogIndex and clearServerData halt sync and wipe cursors`() = runTest {
         val db = FakeAmPlayerDatabase()
         val otherCache = FakeOtherCacheRepository()
+        lateinit var repo: OfflineFirstLibraryRepository
         val api = RecordingSubsonicApiClient(
             onAlbumList2Bg = { _, _, _, offset, _ ->
-                if (offset == 500) {
-                    // Simulate "Clear Other Cache" mid-sync before page 2 commits
-                    otherCache.bumpGeneration()
+                when (offset) {
+                    0 -> {
+                        // Routine "Clear Other Cache" bumps clearGeneration mid-sync: catalog sync MUST continue!
+                        otherCache.bumpGeneration()
+                        makeAlbums(srv, 0, 500)
+                    }
+                    500 -> {
+                        // Explicit rebuildServerCatalogIndex bumps catalog generation: sync MUST halt cleanly!
+                        repo.rebuildServerCatalogIndex(srv)
+                        makeAlbums(srv, 500, 500)
+                    }
+                    else -> makeAlbums(srv, offset, 500)
                 }
-                makeAlbums(srv, offset, 500)
             },
         )
-        val repo = createRepo(db, api, otherCache)
+        repo = createRepo(db, api, otherCache)
 
         repo.refreshAllAlbums(serverId = srv, maxAlbums = Int.MAX_VALUE)
-        // Must stop immediately after page 2 saw generation mismatch (does NOT loop to offset 1000, 1500, ...)
+        // Page 0 survived Other Cache clear and committed; page 1 saw rebuildServerCatalogIndex and halted immediately.
         assertEquals(listOf(0, 500), api.albumList2BgOffsets)
-        assertEquals(500, db.albums.countByServer(srv.value))
+        assertTrue(db.ledgerDeletes.contains("remoteKeys:${srv.value}"))
+        assertTrue(db.ledgerDeletes.contains("unprotectedSongs:${srv.value}"))
+        assertTrue(db.ledgerDeletes.contains("unprotectedAlbums:${srv.value}"))
+        assertTrue(db.ledgerDeletes.contains("unprotectedArtists:${srv.value}"))
 
         // clearServerData wipes both full-sync cursors cleanly
         db.remoteKeys.upsert(
@@ -302,6 +314,59 @@ class OfflineFirstLibraryFullSyncTest {
         assertNull(db.remoteKeys.getKey(srv.value, "FULL_LIBRARY_ALBUMS", ""))
         assertNull(db.remoteKeys.getKey(srv.value, "FULL_LIBRARY_SEARCH3_SONGS", ""))
         assertEquals(0, db.albums.countByServer(srv.value))
+    }
+
+    @Test
+    fun `refreshAlbumDetail normalizes blank or mismatched song albumId and album id, and isAlbumDetailFresh rejects 0-song remote albums`() = runTest {
+        val db = FakeAmPlayerDatabase()
+        val otherCache = FakeOtherCacheRepository(alwaysFresh = true)
+        val requestedAlbumId = "al-requested"
+        val api = RecordingSubsonicApiClient(
+            onGetAlbum = { serverId, _ ->
+                AlbumWithSongs(
+                    album = Album(
+                        id = " al-alias ", // alias/whitespace mismatch from server
+                        serverId = serverId,
+                        title = "Normalized Album",
+                        displayArtist = "Artist",
+                        songCount = 0, // server omitted songCount
+                    ),
+                    songs = persistentListOf(
+                        Song(
+                            id = "s-null-album",
+                            serverId = serverId,
+                            title = "Track 1",
+                            displayArtist = "Artist",
+                            albumId = null, // missing albumId
+                            albumTitle = null,
+                        ),
+                        Song(
+                            id = "s-wrong-album",
+                            serverId = serverId,
+                            title = "Track 2",
+                            displayArtist = "Artist",
+                            albumId = "different-id", // mismatched alias albumId
+                            albumTitle = "Normalized Album",
+                        ),
+                    ),
+                )
+            },
+        )
+        val repo = createRepo(db, api, otherCache)
+
+        // Before songs exist in Room, isAlbumDetailFresh MUST return false even when ledger says fresh!
+        assertFalse(repo.isAlbumDetailFresh(srv, requestedAlbumId))
+
+        // refreshAlbumDetail must NOT crash on mismatched album.id and must normalize all songs to requestedAlbumId.
+        val refreshed = repo.refreshAlbumDetail(srv, requestedAlbumId).getOrThrow()
+        assertEquals(requestedAlbumId, refreshed.album.id)
+        assertEquals(2, refreshed.album.songCount)
+        assertEquals(listOf(requestedAlbumId, requestedAlbumId), refreshed.songs.map { it.albumId })
+        assertEquals(listOf("Normalized Album", "Normalized Album"), refreshed.songs.map { it.albumTitle })
+
+        // Room songs are now queryable by requestedAlbumId, so isAlbumDetailFresh becomes true!
+        assertEquals(2, db.songs.getSongsByAlbum(srv.value, requestedAlbumId).size)
+        assertTrue(repo.isAlbumDetailFresh(srv, requestedAlbumId))
     }
 
     @Test
@@ -373,12 +438,14 @@ class OfflineFirstLibraryFullSyncTest {
         musicFolderId = musicFolderId,
     )
 
-    private class FakeOtherCacheRepository : OtherCacheRepository {
+    private class FakeOtherCacheRepository(
+        private val alwaysFresh: Boolean = false,
+    ) : OtherCacheRepository {
         private val _clearGeneration = MutableStateFlow(0L)
         override val clearGeneration: StateFlow<Long> = _clearGeneration.asStateFlow()
         override fun currentGeneration(): Long = _clearGeneration.value
         fun bumpGeneration() { _clearGeneration.value += 1L }
-        override suspend fun isFresh(serverId: ServerId, kind: CacheResourceKind, resourceId: String, folderScope: String, variant: String) = false
+        override suspend fun isFresh(serverId: ServerId, kind: CacheResourceKind, resourceId: String, folderScope: String, variant: String) = alwaysFresh
         override suspend fun markValidated(serverId: ServerId, kind: CacheResourceKind, resourceId: String, folderScope: String, variant: String, completeness: CacheCompleteness, etag: String?, approxBytes: Long, expectedGeneration: Long?) = Unit
         override suspend fun markAttemptFailed(serverId: ServerId, kind: CacheResourceKind, resourceId: String, folderScope: String, variant: String, retryAfterMs: Long) = Unit
         override suspend fun touchAccessed(serverId: ServerId, kind: CacheResourceKind, resourceId: String, folderScope: String, variant: String) = Unit
@@ -392,6 +459,7 @@ class OfflineFirstLibraryFullSyncTest {
         private val onSearch3Bg: (suspend (ServerId, String, Int, Int, Int, Int, String?) -> SearchResults)? = null,
         private val onAlbumList2Bg: (suspend (ServerId, AlbumListType, Int, Int, String?) -> ImmutableList<Album>)? = null,
         private val onRandomSongs: (suspend (ServerId, Int, String?) -> ImmutableList<Song>)? = null,
+        private val onGetAlbum: (suspend (ServerId, String) -> AlbumWithSongs)? = null,
     ) : SubsonicApiClient {
         val search3BgOffsets = mutableListOf<Int>()
         val albumList2BgOffsets = mutableListOf<Int>()
@@ -441,7 +509,8 @@ class OfflineFirstLibraryFullSyncTest {
         override suspend fun ping(server: ServerConfig, secret: String) = PingResult()
         override suspend fun ping(serverId: ServerId) = PingResult()
         override suspend fun getAlbumList2(serverId: ServerId, type: AlbumListType, size: Int, offset: Int, genre: String?, musicFolderId: String?, fromYear: Int?, toYear: Int?): ImmutableList<Album> = persistentListOf()
-        override suspend fun getAlbum(serverId: ServerId, albumId: String): AlbumWithSongs = error("unused")
+        override suspend fun getAlbum(serverId: ServerId, albumId: String): AlbumWithSongs =
+            onGetAlbum?.invoke(serverId, albumId) ?: error("unused")
         override suspend fun getArtists(serverId: ServerId, musicFolderId: String?): ImmutableList<Artist> = persistentListOf()
         override suspend fun getArtist(serverId: ServerId, artistId: String): ArtistWithAlbums = error("unused")
         override suspend fun getPlaylists(serverId: ServerId, username: String?): ImmutableList<Playlist> = persistentListOf()
@@ -460,6 +529,42 @@ class OfflineFirstLibraryFullSyncTest {
         val albums = ReactiveInMemoryAlbumDao()
         val songs = ReactiveInMemorySongDao()
         val remoteKeys = ReactiveInMemoryRemoteKeyDao()
+        val ledgerDeletes = mutableListOf<String>()
+
+        private val trackingLedgerDao: CacheFreshnessLedgerDao = Proxy.newProxyInstance(
+            CacheFreshnessLedgerDao::class.java.classLoader,
+            arrayOf(CacheFreshnessLedgerDao::class.java),
+        ) { _, method, args ->
+            when (method.name) {
+                "deleteRemoteKeys" -> {
+                    val srv = args?.getOrNull(0) as? String
+                    ledgerDeletes += "remoteKeys:$srv"
+                    Unit
+                }
+                "deleteUnprotectedRemoteSongs" -> {
+                    val srv = args?.getOrNull(0) as? String
+                    ledgerDeletes += "unprotectedSongs:$srv"
+                    Unit
+                }
+                "deleteUnprotectedRemoteAlbums" -> {
+                    val srv = args?.getOrNull(0) as? String
+                    ledgerDeletes += "unprotectedAlbums:$srv"
+                    Unit
+                }
+                "deleteUnprotectedRemoteArtists" -> {
+                    val srv = args?.getOrNull(0) as? String
+                    ledgerDeletes += "unprotectedArtists:$srv"
+                    Unit
+                }
+                else -> when (method.returnType) {
+                    java.lang.Boolean.TYPE -> false
+                    java.lang.Integer.TYPE -> 0
+                    java.lang.Long.TYPE -> 0L
+                    List::class.java -> emptyList<Any>()
+                    else -> Unit
+                }
+            }
+        } as CacheFreshnessLedgerDao
 
         private inline fun <reified T : Any> noOpDao(): T =
             Proxy.newProxyInstance(T::class.java.classLoader, arrayOf(T::class.java)) { _, method, _ ->
@@ -484,7 +589,7 @@ class OfflineFirstLibraryFullSyncTest {
         override fun playbackPersistenceDao(): PlaybackPersistenceDao = noOpDao()
         override fun offlineDownloadDao(): OfflineDownloadDao = noOpDao()
         override fun syncMutationDao(): SyncMutationDao = noOpDao()
-        override fun cacheFreshnessLedgerDao(): CacheFreshnessLedgerDao = noOpDao()
+        override fun cacheFreshnessLedgerDao(): CacheFreshnessLedgerDao = trackingLedgerDao
         override fun songLyricsUserOffsetDao(): SongLyricsUserOffsetDao = noOpDao()
         override fun remoteTrackProbeDao(): RemoteTrackProbeDao = noOpDao()
         override fun localRootDao(): LocalRootDao = noOpDao()
@@ -590,6 +695,11 @@ class OfflineFirstLibraryFullSyncTest {
         override suspend fun upsertArtistCrossRefs(refs: List<SongArtistCrossRef>) = Unit
         override suspend fun deleteGenreCrossRefsForSongs(serverId: String, songIds: List<String>) = Unit
         override suspend fun upsertGenreCrossRefs(refs: List<SongGenreCrossRef>) = Unit
+
+        override suspend fun getSongsByAlbum(serverId: String, albumId: String): List<SongWithRelations> =
+            state.value.values
+                .filter { it.serverId == serverId && it.albumId == albumId }
+                .map { SongWithRelations(song = it, artistRefs = emptyList(), genreRefs = emptyList()) }
 
         override suspend fun countByServer(serverId: String): Int =
             state.value.values.count { it.serverId == serverId }

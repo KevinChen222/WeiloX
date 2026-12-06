@@ -232,7 +232,8 @@ data class OtherCacheUsageBreakdown(
 
 /**
  * Soft sub-quotas derived from the single user-configured "Other Cache" limit.
- * Remote artwork gets 70%, Room catalog/details 20%, remote lyrics 8%, probes 2%.
+ * Remote artwork gets 85%, remote lyrics 10%, freshness ledger 2%, and track probes 3%
+ * (5% combined for ledger + probe). Persistent synced catalog tables are never evicted.
  */
 data class OtherCacheQuotaAllocation(
     val totalLimitBytes: Long,
@@ -252,11 +253,11 @@ data class OtherCacheQuotaAllocation(
 
         fun forLimitMb(limitMb: Int): OtherCacheQuotaAllocation {
             val totalBytes = clampLimitMb(limitMb).toLong() * BYTES_PER_MB
-            val artwork = (totalBytes * 70L) / 100L
-            val metadata = (totalBytes * 20L) / 100L
-            val lyrics = (totalBytes * 8L) / 100L
+            val artwork = (totalBytes * 85L) / 100L
+            val lyrics = (totalBytes * 10L) / 100L
+            val metadata = (totalBytes * 2L) / 100L
             val probe = (totalBytes - artwork - metadata - lyrics).coerceAtLeast(BYTES_PER_MB)
-            // Keep Coil's local/generic preview cache bounded separately without shrinking remote artwork below 70%.
+            // Keep Coil's local/generic preview cache bounded separately without shrinking remote artwork below 85%.
             val localPreview = (totalBytes / 8L).coerceIn(16L * BYTES_PER_MB, 128L * BYTES_PER_MB)
             return OtherCacheQuotaAllocation(
                 totalLimitBytes = totalBytes,

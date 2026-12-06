@@ -874,6 +874,8 @@ private fun SettingsModalHost(
         onUpdateDspSettings = uiSettingsViewModel::updateDspSettings,
         onSetPerDeviceProfilesEnabled = uiSettingsViewModel::setPerDeviceProfilesEnabled,
         onUpdatePerDeviceProfile = uiSettingsViewModel::updatePerDeviceProfile,
+        onSetBackgroundCatalogSyncEnabled = serverSessionViewModel::setBackgroundCatalogSyncEnabled,
+        onRebuildCatalogIndex = libraryBrowseViewModel::rebuildActiveServerCatalogIndex,
     )
 }
 
@@ -1056,6 +1058,7 @@ private fun ServersModalHost(
         confirmedLocalFolderRemoval = confirmedLocalFolderRemoval,
         onImportBackup = triggerBackupImport,
         backupStatusContent = backupStatusContent,
+        onSetBackgroundCatalogSyncEnabled = serverSessionViewModel::setBackgroundCatalogSyncEnabled,
     )
 }
 

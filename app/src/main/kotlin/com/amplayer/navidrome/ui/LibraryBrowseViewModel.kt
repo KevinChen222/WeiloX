@@ -37,6 +37,7 @@ import com.amplayer.navidrome.core.playback.timer.SleepTimerState
 import com.amplayer.navidrome.core.subsonic.CoverArtworkAlbum
 import com.amplayer.navidrome.core.subsonic.ServerRepository
 import com.amplayer.navidrome.core.subsonic.SubsonicApiClient
+import com.amplayer.navidrome.core.subsonic.SubsonicApiException
 import com.amplayer.navidrome.core.subsonic.model.AlbumListType
 import com.amplayer.navidrome.core.subsonic.model.AlbumWithSongs
 import com.amplayer.navidrome.core.subsonic.model.ArtistWithAlbums
@@ -48,8 +49,13 @@ import com.amplayer.navidrome.ui.local.LocalDirectorySortMode
 import com.amplayer.navidrome.ui.local.LocalFolderBrowserLogic
 import com.amplayer.navidrome.ui.local.LocalFolderNavLocation
 import dagger.hilt.android.lifecycle.HiltViewModel
+import java.io.IOException
+import java.net.ConnectException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
 import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
+import javax.net.ssl.SSLException
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.ImmutableMap
 import kotlinx.collections.immutable.persistentListOf
@@ -258,6 +264,13 @@ class LibraryBrowseViewModel internal constructor(
         val musicFolderId: String?,
         val localManifest: String,
         val kind: ServerKind,
+    )
+
+    private data class FullCatalogSyncToggleKey(
+        val id: ServerId,
+        val musicFolderId: String?,
+        val isLocalFolder: Boolean,
+        val enabled: Boolean,
     )
 
     private var activeRefreshJob: Job? = null
@@ -738,7 +751,43 @@ class LibraryBrowseViewModel internal constructor(
                         activateLocalFolderSession(server, epoch)
                     } else {
                         launchOnlineHomeRefresh(server, epoch, force = false)
-                        launchFullCatalogSync(server, epoch)
+                        if (server.backgroundCatalogSyncEnabled) {
+                            launchFullCatalogSync(server, epoch)
+                        }
+                    }
+                }
+        }
+
+        scope.launch {
+            var previous: FullCatalogSyncToggleKey? = null
+            serverRepository.activeServer
+                .map { server ->
+                    server?.let {
+                        FullCatalogSyncToggleKey(
+                            id = it.id,
+                            musicFolderId = it.musicFolderId,
+                            isLocalFolder = it.isLocalFolder,
+                            enabled = it.backgroundCatalogSyncEnabled,
+                        ) to it
+                    }
+                }
+                .distinctUntilChangedBy { it?.first }
+                .collect { pair ->
+                    val prev = previous
+                    val next = pair?.first
+                    previous = next
+                    if (prev != null &&
+                        next != null &&
+                        prev.id == next.id &&
+                        prev.musicFolderId == next.musicFolderId &&
+                        !next.isLocalFolder &&
+                        prev.enabled != next.enabled
+                    ) {
+                        if (next.enabled) {
+                            launchFullCatalogSync(pair.second, sessionCoordinator.currentEpoch())
+                        } else {
+                            cancelFullCatalogSyncJobs()
+                        }
                     }
                 }
         }
@@ -862,6 +911,9 @@ class LibraryBrowseViewModel internal constructor(
                     } else {
                         observed.copy(album = observed.album.copy(isStarred = effectiveStarred))
                     }
+                    if (reconciled.songs.isNotEmpty()) {
+                        albumDetailCache.clearError(key)
+                    }
                     albumDetailCache.putDetail(key, reconciled, AlbumWithSongs::album)
                 }
             },
@@ -886,6 +938,9 @@ class LibraryBrowseViewModel internal constructor(
                     } else {
                         observed.copy(artist = observed.artist.copy(isStarred = effectiveStarred))
                     }
+                    if (reconciled.albums.isNotEmpty()) {
+                        artistDetailCache.clearError(key)
+                    }
                     artistDetailCache.putDetail(key, reconciled, ArtistWithAlbums::artist)
                 }
             },
@@ -902,6 +957,12 @@ class LibraryBrowseViewModel internal constructor(
             scope = scope,
             upstreamDetail = { libraryRepository.observePlaylistDetail(serverId, playlistId) },
             extractSummary = { it.playlist },
+            commitUpstreamDetail = { observed ->
+                if (observed.songs.isNotEmpty()) {
+                    playlistDetailCache.clearError(key)
+                }
+                playlistDetailCache.putDetail(key, observed, PlaylistWithSongs::playlist)
+            },
         )
     }
 
@@ -1397,11 +1458,54 @@ class LibraryBrowseViewModel internal constructor(
         }
     }
 
+    /**
+     * Explicit opt-in rebuild of the active remote server's persistent catalog index.
+     * Cancels active sync/refresh jobs, wipes unprotected remote catalog index rows while
+     * preserving offline downloads, device playlists, queues, history, pending sync mutations,
+     * and local libraries, and immediately starts a fresh refresh (plus background catalog sync
+     * when enabled for this server).
+     */
+    fun rebuildActiveServerCatalogIndex() {
+        val server = activeServer.value ?: return
+        if (server.isLocalFolder) return
+        val epoch = sessionCoordinator.currentEpoch()
+        activeRefreshJob?.cancel()
+        cancelFullCatalogSyncJobs()
+        cancelDetailRefreshJobs()
+        _listenNowSections.value = ListenNowSectionsState()
+        albumDetailCache.clear()
+        artistDetailCache.clear()
+        playlistDetailCache.clear()
+        libraryRepository.invalidateSearch(server.id)
+        activeRefreshJob = scope.launch {
+            _isRefreshing.value = true
+            try {
+                libraryRepository.rebuildServerCatalogIndex(server.id)
+                if (!sessionCoordinator.isSessionCurrent(epoch, server.id)) return@launch
+                onlineHomeRefreshLock.withLock {
+                    refreshMetadataAndListenNow(server.id, server.musicFolderId, epoch, force = true)
+                }
+                val current = activeServer.value
+                if (current != null &&
+                    current.id == server.id &&
+                    !current.isLocalFolder &&
+                    current.backgroundCatalogSyncEnabled &&
+                    sessionCoordinator.isSessionCurrent(epoch, server.id)
+                ) {
+                    launchFullCatalogSync(current, epoch)
+                }
+            } finally {
+                if (sessionCoordinator.isSessionCurrent(epoch, server.id)) {
+                    _isRefreshing.value = false
+                }
+            }
+        }
+    }
+
     private fun clearRemoteOtherCacheMemoryState() {
         val active = activeServer.value
         if (active == null || !active.isLocalFolder) {
             activeRefreshJob?.cancel()
-            cancelFullCatalogSyncJobs()
             _isRefreshing.value = false
             _listenNowSections.value = ListenNowSectionsState()
             active?.id?.let { libraryRepository.invalidateSearch(it) }
@@ -1543,16 +1647,21 @@ class LibraryBrowseViewModel internal constructor(
         refresh = libraryRepository::refreshAlbumDetail,
         isFreshInLedger = libraryRepository::isAlbumDetailFresh,
         isDetailComplete = { detail ->
-            val summaryAlbum = albumDetailCache.snapshot(key, AlbumWithSongs::album).summary ?: detail.album
-            when (classifyAlbumCacheCompleteness(summaryAlbum, detail)) {
-                is AlbumCacheCompleteness.Complete,
-                is AlbumCacheCompleteness.UnknownCompleteness,
-                -> true
-                is AlbumCacheCompleteness.Partial,
-                AlbumCacheCompleteness.Empty,
-                -> false
+            if (!detail.album.serverId.isLocalFolderId && detail.songs.isEmpty()) {
+                false
+            } else {
+                val summaryAlbum = albumDetailCache.snapshot(key, AlbumWithSongs::album).summary ?: detail.album
+                when (classifyAlbumCacheCompleteness(summaryAlbum, detail)) {
+                    is AlbumCacheCompleteness.Complete,
+                    is AlbumCacheCompleteness.UnknownCompleteness,
+                    -> true
+                    is AlbumCacheCompleteness.Partial,
+                    AlbumCacheCompleteness.Empty,
+                    -> false
+                }
             }
         },
+        hasDisplayableContent = { it.songs.isNotEmpty() },
         summary = AlbumWithSongs::album,
         matchesRoute = { it.serverId == key.serverId && it.id == key.entityId },
         starOverlay = albumStarOverlay,
@@ -1573,6 +1682,7 @@ class LibraryBrowseViewModel internal constructor(
                 detail.albums.isNotEmpty() ||
                 detail.artist.albumCount == 0
         },
+        hasDisplayableContent = { it.albums.isNotEmpty() },
         summary = ArtistWithAlbums::artist,
         matchesRoute = { it.serverId == key.serverId && it.id == key.entityId },
         starOverlay = artistStarOverlay,
@@ -1594,6 +1704,7 @@ class LibraryBrowseViewModel internal constructor(
                 detail.playlist.songCount == 0 ||
                 (detail.songs.isNotEmpty() && detail.songs.size >= detail.playlist.songCount)
         },
+        hasDisplayableContent = { it.songs.isNotEmpty() },
         summary = PlaylistWithSongs::playlist,
         matchesRoute = { it.serverId == key.serverId && it.id == key.entityId },
     )
@@ -1607,6 +1718,7 @@ class LibraryBrowseViewModel internal constructor(
         refresh: suspend (ServerId, String) -> Result<D>,
         isFreshInLedger: suspend (ServerId, String) -> Boolean,
         isDetailComplete: (D) -> Boolean,
+        hasDisplayableContent: (D) -> Boolean = { true },
         summary: (D) -> S,
         matchesRoute: (S) -> Boolean,
         starOverlay: DetailRouteStarOverlay? = null,
@@ -1620,6 +1732,7 @@ class LibraryBrowseViewModel internal constructor(
             val latest = detailRefreshLanes[refreshKey]?.latest
             if (latest?.epoch == epoch && !latest.job.isCompleted && !latest.job.isCancelled) {
                 if (!force) return
+                latest.job.cancel()
             }
 
             val lane = detailRefreshLanes.getOrPut(refreshKey) { DetailRefreshLane() }
@@ -1656,6 +1769,14 @@ class LibraryBrowseViewModel internal constructor(
                             }
                         }
 
+                        val hasContent = cachedDetail != null && hasDisplayableContent(cachedDetail)
+                        if (!key.serverId.isLocalFolderId && playbackState.value.offlineMode) {
+                            if (!hasContent) {
+                                cache.markError(key, "当前处于离线模式，无法加载在线曲目")
+                            }
+                            return@withLock
+                        }
+
                         // Persistent lazy-TTL gate: if Room already has complete data and the
                         // ledger entry is still fresh (including across app restarts), serve
                         // directly with 0 network requests.
@@ -1668,6 +1789,7 @@ class LibraryBrowseViewModel internal constructor(
                             if (freshInLedger) {
                                 synchronized(detailRefreshJobsLock) {
                                     if (sessionCoordinator.isSessionCurrent(epoch, key.serverId)) {
+                                        cache.clearError(key)
                                         freshDetails[refreshKey] = FreshDetail(epoch, detailClockMs())
                                         if (freshDetails.size > DETAIL_CACHE_LIMIT * DetailType.entries.size) {
                                             freshDetails.remove(freshDetails.keys.first())
@@ -1678,15 +1800,21 @@ class LibraryBrowseViewModel internal constructor(
                             }
                         }
 
-                        // Stale-While-Revalidate: keep displaying cached Room data without
-                        // clearing or showing a blocking spinner; only mark loading when no
-                        // cached detail exists yet or the user requested a forced refresh.
-                        if (cachedDetail == null || force) {
+                        // Stale-While-Revalidate: keep displaying cached Room data when tracks/items
+                        // are already visible; mark loading whenever content is empty (even if an
+                        // AlbumEntity header row exists in Room with 0 songs) or on forced retry.
+                        if (!hasContent || force) {
                             cache.markLoading(key, generation)
                             markedLoading = true
                         }
-                        val detail = refresh(key.serverId, key.entityId).getOrNull() ?: return@withLock
+                        val refreshResult = refresh(key.serverId, key.entityId)
                         coroutineContext.ensureActive()
+                        val detail = refreshResult.getOrElse { error ->
+                            if (sessionCoordinator.isSessionCurrent(epoch, key.serverId) && !hasContent) {
+                                cache.markError(key, formatDetailLoadError(error))
+                            }
+                            return@withLock
+                        }
                         synchronized(detailRefreshJobsLock) {
                             if (matchesRoute(summary(detail)) && sessionCoordinator.isSessionCurrent(epoch, key.serverId)) {
                                 val reconciled = reconcileDetailStar(
@@ -1698,6 +1826,7 @@ class LibraryBrowseViewModel internal constructor(
                                     withStarred = withStarred,
                                     isAuthoritativeServerRefresh = true,
                                 )
+                                cache.clearError(key)
                                 cache.putDetail(key, reconciled, summary)
                                 freshDetails[refreshKey] = FreshDetail(epoch, detailClockMs())
                                 if (freshDetails.size > DETAIL_CACHE_LIMIT * DetailType.entries.size) {
@@ -1725,6 +1854,34 @@ class LibraryBrowseViewModel internal constructor(
             next
         }
         job.start()
+    }
+
+    private fun formatDetailLoadError(error: Throwable): String {
+        val apiError = findCause<SubsonicApiException>(error)
+        return when {
+            apiError?.isAuthenticationError == true -> "服务器认证失败（错误 ${apiError.code}），请检查账号凭据"
+            apiError?.code == SubsonicApiException.ERROR_NOT_FOUND -> "服务器上未找到该内容"
+            apiError != null -> {
+                val detailMsg = apiError.message?.trim()?.takeIf { it.isNotEmpty() }
+                if (detailMsg != null) "服务器返回错误（${apiError.code}）：$detailMsg"
+                else "服务器返回错误（${apiError.code}）"
+            }
+            findCause<SocketTimeoutException>(error) != null -> "请求超时，请检查网络或服务器连接后重试"
+            findCause<UnknownHostException>(error) != null || findCause<ConnectException>(error) != null ->
+                "无法连接到服务器，请检查网络或线路设置"
+            findCause<SSLException>(error) != null -> "安全连接验证失败，请检查服务器证书设置"
+            findCause<IOException>(error) != null -> "网络请求失败，请稍后重试"
+            else -> "加载失败，请重试"
+        }
+    }
+
+    private inline fun <reified T : Throwable> findCause(throwable: Throwable): T? {
+        var current: Throwable? = throwable
+        while (current != null) {
+            if (current is T) return current
+            current = current.cause
+        }
+        return null
     }
 
     private fun <D> reconcileDetailStar(

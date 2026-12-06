@@ -208,6 +208,9 @@ interface CacheFreshnessLedgerDao {
     @Query(OtherCacheSql.ESTIMATE_REMOTE_METADATA_LEDGER_BYTES_SQL)
     suspend fun estimateRemoteMetadataLedgerBytes(serverId: String? = null): Long
 
+    @Query(OtherCacheSql.ESTIMATE_REMOTE_LIBRARY_INDEX_BYTES_SQL)
+    suspend fun estimateRemoteLibraryIndexBytes(serverId: String? = null): Long
+
     @Query(OtherCacheSql.SELECT_OLDEST_REMOTE_LYRICS_FOR_EVICTION_SQL)
     suspend fun getOldestRemoteLyricsForEviction(limit: Int): List<EvictableLyricsRow>
 

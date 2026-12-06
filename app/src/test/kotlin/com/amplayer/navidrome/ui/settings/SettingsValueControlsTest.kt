@@ -72,7 +72,7 @@ class SettingsValueControlsTest {
             ),
         )
         assertEquals(
-            "永久离线下载（已用 42.0 MB）、本地曲库、设备歌单与歌词手调偏移不受清理影响",
+            "已同步的曲库索引、永久离线下载（已用 42.0 MB）、本地曲库、设备歌单与歌词手调偏移不受清理影响",
             formatProtectedStorageNote(42L * 1024L * 1024L),
         )
     }
