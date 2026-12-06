@@ -60,6 +60,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
@@ -1320,19 +1321,25 @@ class OfflineFirstLibraryRepository internal constructor(
     override fun observeSongCount(serverId: ServerId): Flow<Int> =
         songDao.observeSongCountByServer(serverId.value)
 
+    @OptIn(ExperimentalCoroutinesApi::class)
     override fun observeAlbumCount(serverId: ServerId, musicFolderId: String?): Flow<Int> {
         if (serverId.isLocalFolderId) return albumDao.observeCountByServer(serverId.value, null)
         val folder = musicFolderId?.takeIf { it.isNotBlank() }.orEmpty()
-        return combine(
-            albumDao.observeCountByServer(serverId.value, folder.ifBlank { null }),
-            remoteKeyDao.observeKey(
-                serverId = serverId.value,
-                listType = FULL_ALBUM_SYNC_LIST_TYPE,
-                filterKey = folder,
-            ),
-        ) { count, key ->
-            if (key?.endOfPaginationReached == true) count else 0
-        }
+        return remoteKeyDao.observeKey(
+            serverId = serverId.value,
+            listType = FULL_ALBUM_SYNC_LIST_TYPE,
+            filterKey = folder,
+        )
+            .map { it?.endOfPaginationReached == true }
+            .distinctUntilChanged()
+            .flatMapLatest { isComplete ->
+                if (isComplete) {
+                    albumDao.observeCountByServer(serverId.value, folder.ifBlank { null })
+                } else {
+                    flowOf(0)
+                }
+            }
+            .distinctUntilChanged()
     }
 
     override suspend fun refreshAllSongs(
@@ -1369,7 +1376,9 @@ class OfflineFirstLibraryRepository internal constructor(
             var offset = existingKey?.nextOffset ?: 0
             var processed = 0
             var receivedAny = false
-            while (processed < targetLimit) {
+            var previousPageIds: Set<String>? = null
+            val seenPageBounds = HashSet<Pair<String, String>>()
+            while (processed < targetLimit && offset <= Int.MAX_VALUE - FULL_SYNC_PAGE_SIZE) {
                 currentCoroutineContext().ensureActive()
                 if (otherCacheRepository.currentGeneration() != startGen) break
                 val result = try {
@@ -1427,6 +1436,24 @@ class OfflineFirstLibraryRepository internal constructor(
                     }
                     break
                 }
+
+                // Infinite-loop guard: if a server ignores/wraps songOffset and repeats a prior
+                // page (same ID set or previously seen page bounds), finish cleanly instead of looping.
+                val pageIds = batch.mapTo(HashSet(batch.size)) { it.id }
+                val pageBounds = batch.first().id to batch.last().id
+                val repeatedPage = (previousPageIds != null && pageIds.all { it in previousPageIds }) ||
+                    !seenPageBounds.add(pageBounds)
+                if (repeatedPage) {
+                    markFullSyncFinished(
+                        serverId = serverId,
+                        listType = FULL_SONG_SYNC_LIST_TYPE,
+                        filterKey = filterKey,
+                        nextOffset = offset,
+                        expectedGeneration = startGen,
+                    )
+                    break
+                }
+                previousPageIds = pageIds
 
                 val nextOffset = offset + batch.size
                 val normalizedSongs = normalizeSongsFolder(batch, folder)
@@ -1490,7 +1517,9 @@ class OfflineFirstLibraryRepository internal constructor(
             val startGen = otherCacheRepository.currentGeneration()
             var offset = existingKey?.nextOffset ?: 0
             var processed = 0
-            while (processed < targetLimit) {
+            var previousPageIds: Set<String>? = null
+            val seenPageBounds = HashSet<Pair<String, String>>()
+            while (processed < targetLimit && offset <= Int.MAX_VALUE - FULL_SYNC_PAGE_SIZE) {
                 currentCoroutineContext().ensureActive()
                 if (otherCacheRepository.currentGeneration() != startGen) break
                 val batch = apiClient.getAlbumList2Background(
@@ -1513,6 +1542,23 @@ class OfflineFirstLibraryRepository internal constructor(
                     )
                     break
                 }
+                // Infinite-loop guard for servers that ignore/wrap getAlbumList2 offset.
+                val pageIds = batch.mapTo(HashSet(batch.size)) { it.id }
+                val pageBounds = batch.first().id to batch.last().id
+                val repeatedPage = (previousPageIds != null && pageIds.all { it in previousPageIds }) ||
+                    !seenPageBounds.add(pageBounds)
+                if (repeatedPage) {
+                    markFullSyncFinished(
+                        serverId = serverId,
+                        listType = FULL_ALBUM_SYNC_LIST_TYPE,
+                        filterKey = filterKey,
+                        nextOffset = offset,
+                        expectedGeneration = startGen,
+                    )
+                    break
+                }
+                previousPageIds = pageIds
+
                 val nextOffset = offset + batch.size
                 val normalizedAlbums = normalizeAlbumsFolder(batch.distinctBy { it.id }, folder)
                 var committed = false
@@ -1767,6 +1813,6 @@ class OfflineFirstLibraryRepository internal constructor(
         const val FULL_SONG_SYNC_LIST_TYPE = "FULL_LIBRARY_SEARCH3_SONGS"
         const val FULL_ALBUM_SYNC_LIST_TYPE = "FULL_LIBRARY_ALBUMS"
         const val FULL_SYNC_PAGE_SIZE = 500
-        const val FULL_SYNC_PAGE_DELAY_MS = 75L
+        const val FULL_SYNC_PAGE_DELAY_MS = 300L
     }
 }

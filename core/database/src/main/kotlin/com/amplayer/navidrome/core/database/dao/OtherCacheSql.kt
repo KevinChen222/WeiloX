@@ -6,6 +6,10 @@ import com.amplayer.navidrome.core.model.LOCAL_SERVER_ID_PREFIX
 /**
  * Shared SQL predicates and statements for "Other Cache" estimation, clearing, and quota eviction.
  *
+ * Uses bottom-up `WITH` CTEs (`protected_songs`, `protected_albums`, `protected_artists`) so every
+ * query executes in linear time with primary-key lookups instead of correlated nested loops across
+ * `artists × albums × songs × 6` tables.
+ *
  * Strictly protects:
  * 1. All `local:%` local folder libraries and locally scanned lyrics.
  * 2. `offline_downloads` and referenced songs / albums / artists.
@@ -18,162 +22,133 @@ internal object OtherCacheSql {
     private const val REMOTE_SERVER_FILTER = "serverId NOT GLOB '$LOCAL_SERVER_ID_PREFIX*'"
     private const val OPTIONAL_SERVER_FILTER = "(:serverId IS NULL OR serverId = :serverId)"
 
-    private const val PROTECTED_SONG_FOR_SONGS_TABLE = """
-        (
-            EXISTS (
-                SELECT 1 FROM offline_downloads AS d
-                WHERE d.serverId = songs.serverId AND d.songId = songs.id
-            )
-            OR EXISTS (
-                SELECT 1 FROM playlist_song_cross_ref AS p
-                WHERE p.serverId = songs.serverId
-                  AND p.songId = songs.id
-                  AND p.playlistId GLOB '$DEVICE_PLAYLIST_PREFIX*'
-            )
-            OR EXISTS (
-                SELECT 1 FROM playback_queue_items AS q
-                WHERE q.serverId = songs.serverId AND q.songId = songs.id
-            )
-            OR EXISTS (
-                SELECT 1 FROM listening_history AS h
-                WHERE h.serverId = songs.serverId AND h.songId = songs.id
-            )
-            OR EXISTS (
-                SELECT 1 FROM pending_scrobbles AS ps
-                WHERE ps.serverId = songs.serverId AND ps.songId = songs.id
-            )
-            OR EXISTS (
-                SELECT 1 FROM pending_star_mutations AS pm
-                WHERE pm.serverId = songs.serverId
-                  AND pm.targetType = 'SONG'
-                  AND pm.targetId = songs.id
-            )
+    private const val PROTECTED_SONGS_CTE = """
+        protected_songs(serverId, songId) AS (
+            SELECT serverId, songId FROM offline_downloads
+            WHERE serverId NOT GLOB '$LOCAL_SERVER_ID_PREFIX*'
+            UNION
+            SELECT serverId, songId FROM playlist_song_cross_ref
+            WHERE serverId NOT GLOB '$LOCAL_SERVER_ID_PREFIX*'
+              AND playlistId GLOB '$DEVICE_PLAYLIST_PREFIX*'
+            UNION
+            SELECT serverId, songId FROM playback_queue_items
+            WHERE serverId NOT GLOB '$LOCAL_SERVER_ID_PREFIX*'
+            UNION
+            SELECT serverId, songId FROM listening_history
+            WHERE serverId NOT GLOB '$LOCAL_SERVER_ID_PREFIX*'
+            UNION
+            SELECT serverId, songId FROM pending_scrobbles
+            WHERE serverId NOT GLOB '$LOCAL_SERVER_ID_PREFIX*'
+            UNION
+            SELECT serverId, targetId FROM pending_star_mutations
+            WHERE serverId NOT GLOB '$LOCAL_SERVER_ID_PREFIX*'
+              AND targetType = 'SONG'
         )
     """
 
-    private const val PROTECTED_SONG_FOR_ALIAS_S = """
-        (
-            EXISTS (
-                SELECT 1 FROM offline_downloads AS d
-                WHERE d.serverId = s.serverId AND d.songId = s.id
-            )
-            OR EXISTS (
-                SELECT 1 FROM playlist_song_cross_ref AS p
-                WHERE p.serverId = s.serverId
-                  AND p.songId = s.id
-                  AND p.playlistId GLOB '$DEVICE_PLAYLIST_PREFIX*'
-            )
-            OR EXISTS (
-                SELECT 1 FROM playback_queue_items AS q
-                WHERE q.serverId = s.serverId AND q.songId = s.id
-            )
-            OR EXISTS (
-                SELECT 1 FROM listening_history AS h
-                WHERE h.serverId = s.serverId AND h.songId = s.id
-            )
-            OR EXISTS (
-                SELECT 1 FROM pending_scrobbles AS ps
-                WHERE ps.serverId = s.serverId AND ps.songId = s.id
-            )
-            OR EXISTS (
-                SELECT 1 FROM pending_star_mutations AS pm
-                WHERE pm.serverId = s.serverId
-                  AND pm.targetType = 'SONG'
-                  AND pm.targetId = s.id
-            )
+    private const val PROTECTED_ALBUMS_CTE = """
+        protected_albums(serverId, albumId) AS (
+            SELECT serverId, albumId FROM offline_downloads
+            WHERE serverId NOT GLOB '$LOCAL_SERVER_ID_PREFIX*'
+              AND albumId IS NOT NULL
+            UNION
+            SELECT s.serverId, s.albumId
+            FROM protected_songs AS ps
+            INNER JOIN songs AS s
+                ON s.serverId = ps.serverId AND s.id = ps.songId
+            WHERE s.albumId IS NOT NULL
+            UNION
+            SELECT serverId, sourceId FROM playback_queue_state
+            WHERE serverId NOT GLOB '$LOCAL_SERVER_ID_PREFIX*'
+              AND sourceId IS NOT NULL
+            UNION
+            SELECT serverId, targetId FROM pending_star_mutations
+            WHERE serverId NOT GLOB '$LOCAL_SERVER_ID_PREFIX*'
+              AND targetType = 'ALBUM'
         )
     """
 
-    private const val PROTECTED_ALBUM_FOR_ALBUMS_TABLE = """
-        (
-            EXISTS (
-                SELECT 1 FROM offline_downloads AS d
-                WHERE d.serverId = albums.serverId AND d.albumId = albums.id
-            )
-            OR EXISTS (
-                SELECT 1 FROM songs AS s
-                WHERE s.serverId = albums.serverId
-                  AND s.albumId = albums.id
-                  AND $PROTECTED_SONG_FOR_ALIAS_S
-            )
-            OR EXISTS (
-                SELECT 1 FROM playback_queue_state AS qs
-                WHERE qs.serverId = albums.serverId AND qs.sourceId = albums.id
-            )
-            OR EXISTS (
-                SELECT 1 FROM pending_star_mutations AS pm
-                WHERE pm.serverId = albums.serverId
-                  AND pm.targetType = 'ALBUM'
-                  AND pm.targetId = albums.id
-            )
+    private const val PROTECTED_ARTISTS_CTE = """
+        protected_artists(serverId, artistId) AS (
+            SELECT s.serverId, s.artistId
+            FROM protected_songs AS ps
+            INNER JOIN songs AS s
+                ON s.serverId = ps.serverId AND s.id = ps.songId
+            WHERE s.artistId IS NOT NULL
+            UNION
+            SELECT sar.serverId, sar.artistId
+            FROM protected_songs AS ps
+            INNER JOIN songs AS s
+                ON s.serverId = ps.serverId AND s.id = ps.songId
+            INNER JOIN song_artist_cross_ref AS sar
+                ON sar.serverId = s.serverId AND sar.songId = s.id
+            UNION
+            SELECT a.serverId, a.artistId
+            FROM protected_albums AS pa
+            INNER JOIN albums AS a
+                ON a.serverId = pa.serverId AND a.id = pa.albumId
+            WHERE a.artistId IS NOT NULL
+            UNION
+            SELECT aar.serverId, aar.artistId
+            FROM protected_albums AS pa
+            INNER JOIN albums AS a
+                ON a.serverId = pa.serverId AND a.id = pa.albumId
+            INNER JOIN album_artist_cross_ref AS aar
+                ON aar.serverId = a.serverId AND aar.albumId = a.id
+            UNION
+            SELECT serverId, sourceId FROM playback_queue_state
+            WHERE serverId NOT GLOB '$LOCAL_SERVER_ID_PREFIX*'
+              AND sourceId IS NOT NULL
+            UNION
+            SELECT serverId, targetId FROM pending_star_mutations
+            WHERE serverId NOT GLOB '$LOCAL_SERVER_ID_PREFIX*'
+              AND targetType = 'ARTIST'
         )
     """
 
-    private const val PROTECTED_ALBUM_FOR_ALIAS_A = """
-        (
-            EXISTS (
-                SELECT 1 FROM offline_downloads AS d
-                WHERE d.serverId = a.serverId AND d.albumId = a.id
-            )
-            OR EXISTS (
-                SELECT 1 FROM songs AS s
-                WHERE s.serverId = a.serverId
-                  AND s.albumId = a.id
-                  AND $PROTECTED_SONG_FOR_ALIAS_S
-            )
-            OR EXISTS (
-                SELECT 1 FROM playback_queue_state AS qs
-                WHERE qs.serverId = a.serverId AND qs.sourceId = a.id
-            )
-            OR EXISTS (
-                SELECT 1 FROM pending_star_mutations AS pm
-                WHERE pm.serverId = a.serverId
-                  AND pm.targetType = 'ALBUM'
-                  AND pm.targetId = a.id
-            )
+    private const val PROTECTED_SONGS_BY_SERVER_CTE = """
+        protected_songs(serverId, songId) AS (
+            SELECT serverId, songId FROM offline_downloads
+            WHERE serverId = :serverId
+            UNION
+            SELECT serverId, songId FROM playlist_song_cross_ref
+            WHERE serverId = :serverId
+              AND playlistId GLOB '$DEVICE_PLAYLIST_PREFIX*'
+            UNION
+            SELECT serverId, songId FROM playback_queue_items
+            WHERE serverId = :serverId
+            UNION
+            SELECT serverId, songId FROM listening_history
+            WHERE serverId = :serverId
+            UNION
+            SELECT serverId, songId FROM pending_scrobbles
+            WHERE serverId = :serverId
+            UNION
+            SELECT serverId, targetId FROM pending_star_mutations
+            WHERE serverId = :serverId
+              AND targetType = 'SONG'
         )
     """
 
-    private const val PROTECTED_ARTIST_FOR_ARTISTS_TABLE = """
-        (
-            EXISTS (
-                SELECT 1 FROM songs AS s
-                WHERE s.serverId = artists.serverId
-                  AND s.artistId = artists.id
-                  AND $PROTECTED_SONG_FOR_ALIAS_S
-            )
-            OR EXISTS (
-                SELECT 1 FROM song_artist_cross_ref AS sar
-                INNER JOIN songs AS s
-                    ON s.serverId = sar.serverId AND s.id = sar.songId
-                WHERE sar.serverId = artists.serverId
-                  AND sar.artistId = artists.id
-                  AND $PROTECTED_SONG_FOR_ALIAS_S
-            )
-            OR EXISTS (
-                SELECT 1 FROM albums AS a
-                WHERE a.serverId = artists.serverId
-                  AND a.artistId = artists.id
-                  AND $PROTECTED_ALBUM_FOR_ALIAS_A
-            )
-            OR EXISTS (
-                SELECT 1 FROM album_artist_cross_ref AS aar
-                INNER JOIN albums AS a
-                    ON a.serverId = aar.serverId AND a.id = aar.albumId
-                WHERE aar.serverId = artists.serverId
-                  AND aar.artistId = artists.id
-                  AND $PROTECTED_ALBUM_FOR_ALIAS_A
-            )
-            OR EXISTS (
-                SELECT 1 FROM playback_queue_state AS qs
-                WHERE qs.serverId = artists.serverId AND qs.sourceId = artists.id
-            )
-            OR EXISTS (
-                SELECT 1 FROM pending_star_mutations AS pm
-                WHERE pm.serverId = artists.serverId
-                  AND pm.targetType = 'ARTIST'
-                  AND pm.targetId = artists.id
-            )
+    private const val PROTECTED_ALBUMS_BY_SERVER_CTE = """
+        protected_albums(serverId, albumId) AS (
+            SELECT serverId, albumId FROM offline_downloads
+            WHERE serverId = :serverId
+              AND albumId IS NOT NULL
+            UNION
+            SELECT s.serverId, s.albumId
+            FROM protected_songs AS ps
+            INNER JOIN songs AS s
+                ON s.serverId = ps.serverId AND s.id = ps.songId
+            WHERE s.albumId IS NOT NULL
+            UNION
+            SELECT serverId, sourceId FROM playback_queue_state
+            WHERE serverId = :serverId
+              AND sourceId IS NOT NULL
+            UNION
+            SELECT serverId, targetId FROM pending_star_mutations
+            WHERE serverId = :serverId
+              AND targetType = 'ALBUM'
         )
     """
 
@@ -210,48 +185,64 @@ internal object OtherCacheSql {
     """
 
     const val DELETE_UNPROTECTED_REMOTE_SONGS_SQL = """
+        WITH
+        $PROTECTED_SONGS_CTE
         DELETE FROM songs
         WHERE $REMOTE_SERVER_FILTER
           AND $OPTIONAL_SERVER_FILTER
-          AND NOT $PROTECTED_SONG_FOR_SONGS_TABLE
+          AND (serverId, id) NOT IN (SELECT serverId, songId FROM protected_songs)
     """
 
     const val DELETE_UNPROTECTED_REMOTE_ALBUMS_SQL = """
+        WITH
+        $PROTECTED_SONGS_CTE,
+        $PROTECTED_ALBUMS_CTE
         DELETE FROM albums
         WHERE $REMOTE_SERVER_FILTER
           AND $OPTIONAL_SERVER_FILTER
-          AND NOT $PROTECTED_ALBUM_FOR_ALBUMS_TABLE
+          AND (serverId, id) NOT IN (SELECT serverId, albumId FROM protected_albums)
     """
 
     const val DELETE_UNPROTECTED_REMOTE_ARTISTS_SQL = """
+        WITH
+        $PROTECTED_SONGS_CTE,
+        $PROTECTED_ALBUMS_CTE,
+        $PROTECTED_ARTISTS_CTE
         DELETE FROM artists
         WHERE $REMOTE_SERVER_FILTER
           AND $OPTIONAL_SERVER_FILTER
-          AND NOT $PROTECTED_ARTIST_FOR_ARTISTS_TABLE
+          AND (serverId, id) NOT IN (SELECT serverId, artistId FROM protected_artists)
     """
 
     const val DELETE_UNPROTECTED_SONGS_BY_IDS_SQL = """
+        WITH
+        $PROTECTED_SONGS_BY_SERVER_CTE
         DELETE FROM songs
         WHERE serverId = :serverId
           AND $REMOTE_SERVER_FILTER
           AND id IN (:songIds)
-          AND NOT $PROTECTED_SONG_FOR_SONGS_TABLE
+          AND id NOT IN (SELECT songId FROM protected_songs)
     """
 
     const val DELETE_UNPROTECTED_SONGS_FOR_ALBUM_SQL = """
+        WITH
+        $PROTECTED_SONGS_BY_SERVER_CTE
         DELETE FROM songs
         WHERE serverId = :serverId
           AND $REMOTE_SERVER_FILTER
           AND albumId = :albumId
-          AND NOT $PROTECTED_SONG_FOR_SONGS_TABLE
+          AND id NOT IN (SELECT songId FROM protected_songs)
     """
 
     const val DELETE_UNPROTECTED_ALBUM_BY_ID_SQL = """
+        WITH
+        $PROTECTED_SONGS_BY_SERVER_CTE,
+        $PROTECTED_ALBUMS_BY_SERVER_CTE
         DELETE FROM albums
         WHERE serverId = :serverId
           AND $REMOTE_SERVER_FILTER
           AND id = :albumId
-          AND NOT $PROTECTED_ALBUM_FOR_ALBUMS_TABLE
+          AND id NOT IN (SELECT albumId FROM protected_albums)
     """
 
     const val DELETE_REMOTE_NON_DEVICE_PLAYLIST_BY_ID_SQL = """
@@ -269,54 +260,69 @@ internal object OtherCacheSql {
     """
 
     const val ESTIMATE_CLEARABLE_SONGS_BYTES_SQL = """
+        WITH
+        $PROTECTED_SONGS_CTE
         SELECT COALESCE(
             SUM(
-                LENGTH(CAST(title AS BLOB)) +
-                LENGTH(CAST(displayArtist AS BLOB)) +
-                COALESCE(LENGTH(CAST(albumTitle AS BLOB)), 0) +
-                LENGTH(CAST(composers AS BLOB)) +
+                LENGTH(CAST(songs.title AS BLOB)) +
+                LENGTH(CAST(songs.displayArtist AS BLOB)) +
+                COALESCE(LENGTH(CAST(songs.albumTitle AS BLOB)), 0) +
+                LENGTH(CAST(songs.composers AS BLOB)) +
                 280
             ),
             0
         )
         FROM songs
-        WHERE $REMOTE_SERVER_FILTER
-          AND $OPTIONAL_SERVER_FILTER
-          AND NOT $PROTECTED_SONG_FOR_SONGS_TABLE
+        LEFT JOIN protected_songs AS ps
+            ON ps.serverId = songs.serverId AND ps.songId = songs.id
+        WHERE songs.serverId NOT GLOB '$LOCAL_SERVER_ID_PREFIX*'
+          AND (:serverId IS NULL OR songs.serverId = :serverId)
+          AND ps.songId IS NULL
     """
 
     const val ESTIMATE_CLEARABLE_ALBUMS_BYTES_SQL = """
+        WITH
+        $PROTECTED_SONGS_CTE,
+        $PROTECTED_ALBUMS_CTE
         SELECT COALESCE(
             SUM(
-                LENGTH(CAST(title AS BLOB)) +
-                LENGTH(CAST(displayArtist AS BLOB)) +
-                LENGTH(CAST(genres AS BLOB)) +
-                LENGTH(CAST(discTitles AS BLOB)) +
-                COALESCE(LENGTH(CAST(copyright AS BLOB)), 0) +
+                LENGTH(CAST(albums.title AS BLOB)) +
+                LENGTH(CAST(albums.displayArtist AS BLOB)) +
+                LENGTH(CAST(albums.genres AS BLOB)) +
+                LENGTH(CAST(albums.discTitles AS BLOB)) +
+                COALESCE(LENGTH(CAST(albums.copyright AS BLOB)), 0) +
                 256
             ),
             0
         )
         FROM albums
-        WHERE $REMOTE_SERVER_FILTER
-          AND $OPTIONAL_SERVER_FILTER
-          AND NOT $PROTECTED_ALBUM_FOR_ALBUMS_TABLE
+        LEFT JOIN protected_albums AS pa
+            ON pa.serverId = albums.serverId AND pa.albumId = albums.id
+        WHERE albums.serverId NOT GLOB '$LOCAL_SERVER_ID_PREFIX*'
+          AND (:serverId IS NULL OR albums.serverId = :serverId)
+          AND pa.albumId IS NULL
     """
 
     const val ESTIMATE_CLEARABLE_ARTISTS_BYTES_SQL = """
+        WITH
+        $PROTECTED_SONGS_CTE,
+        $PROTECTED_ALBUMS_CTE,
+        $PROTECTED_ARTISTS_CTE
         SELECT COALESCE(
             SUM(
-                LENGTH(CAST(name AS BLOB)) +
-                LENGTH(CAST(roles AS BLOB)) +
-                COALESCE(LENGTH(CAST(artistImageUrl AS BLOB)), 0) +
+                LENGTH(CAST(artists.name AS BLOB)) +
+                LENGTH(CAST(artists.roles AS BLOB)) +
+                COALESCE(LENGTH(CAST(artists.artistImageUrl AS BLOB)), 0) +
                 180
             ),
             0
         )
         FROM artists
-        WHERE $REMOTE_SERVER_FILTER
-          AND $OPTIONAL_SERVER_FILTER
-          AND NOT $PROTECTED_ARTIST_FOR_ARTISTS_TABLE
+        LEFT JOIN protected_artists AS pa
+            ON pa.serverId = artists.serverId AND pa.artistId = artists.id
+        WHERE artists.serverId NOT GLOB '$LOCAL_SERVER_ID_PREFIX*'
+          AND (:serverId IS NULL OR artists.serverId = :serverId)
+          AND pa.artistId IS NULL
     """
 
     const val ESTIMATE_CLEARABLE_PLAYLISTS_BYTES_SQL = """
@@ -398,20 +404,29 @@ internal object OtherCacheSql {
     """
 
     const val SELECT_OLDEST_UNPROTECTED_REMOTE_SONGS_SQL = """
-        SELECT serverId, id
+        WITH
+        $PROTECTED_SONGS_CTE
+        SELECT songs.serverId, songs.id
         FROM songs
-        WHERE $REMOTE_SERVER_FILTER
-          AND NOT $PROTECTED_SONG_FOR_SONGS_TABLE
-        ORDER BY COALESCE(createdAtEpochMs, 0) ASC, id ASC
+        LEFT JOIN protected_songs AS ps
+            ON ps.serverId = songs.serverId AND ps.songId = songs.id
+        WHERE songs.serverId NOT GLOB '$LOCAL_SERVER_ID_PREFIX*'
+          AND ps.songId IS NULL
+        ORDER BY COALESCE(songs.createdAtEpochMs, 0) ASC, songs.id ASC
         LIMIT :limit
     """
 
     const val SELECT_OLDEST_UNPROTECTED_REMOTE_ALBUMS_SQL = """
-        SELECT serverId, id
+        WITH
+        $PROTECTED_SONGS_CTE,
+        $PROTECTED_ALBUMS_CTE
+        SELECT albums.serverId, albums.id
         FROM albums
-        WHERE $REMOTE_SERVER_FILTER
-          AND NOT $PROTECTED_ALBUM_FOR_ALBUMS_TABLE
-        ORDER BY COALESCE(createdAtEpochMs, 0) ASC, id ASC
+        LEFT JOIN protected_albums AS pa
+            ON pa.serverId = albums.serverId AND pa.albumId = albums.id
+        WHERE albums.serverId NOT GLOB '$LOCAL_SERVER_ID_PREFIX*'
+          AND pa.albumId IS NULL
+        ORDER BY COALESCE(albums.createdAtEpochMs, 0) ASC, albums.id ASC
         LIMIT :limit
     """
 

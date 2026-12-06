@@ -104,8 +104,8 @@ class OfflineFirstLibraryFullSyncTest {
         assertTrue(result.isSuccess)
         assertEquals(720, result.getOrThrow())
         assertEquals(listOf(0, 500, 680, 720), api.search3BgOffsets)
-        // 3 non-empty pages -> 3 * 75ms throttle delays
-        assertEquals(225L, testScheduler.currentTime)
+        // 3 non-empty pages -> 3 * 300ms throttle delays
+        assertEquals(900L, testScheduler.currentTime)
 
         val key = db.remoteKeys.getKey(srv.value, "FULL_LIBRARY_SEARCH3_SONGS", "")
         assertEquals(720, key?.nextOffset)
@@ -302,6 +302,33 @@ class OfflineFirstLibraryFullSyncTest {
         assertNull(db.remoteKeys.getKey(srv.value, "FULL_LIBRARY_ALBUMS", ""))
         assertNull(db.remoteKeys.getKey(srv.value, "FULL_LIBRARY_SEARCH3_SONGS", ""))
         assertEquals(0, db.albums.countByServer(srv.value))
+    }
+
+    @Test
+    fun `refreshAllSongs and refreshAllAlbums stop cleanly when server ignores or wraps offset`() = runTest {
+        val db = FakeAmPlayerDatabase()
+        val repeatedSongs = makeSongs(srv, 0, 500)
+        val repeatedAlbums = makeAlbums(srv, 0, 500)
+        val api = RecordingSubsonicApiClient(
+            // Server ignores offset and always returns the exact same 500 items!
+            onSearch3Bg = { _, _, _, _, _, _, _ -> SearchResults(songs = repeatedSongs) },
+            onAlbumList2Bg = { _, _, _, _, _ -> repeatedAlbums },
+        )
+        val repo = createRepo(db, api)
+
+        val songResult = repo.refreshAllSongs(serverId = srv, maxSongs = Int.MAX_VALUE)
+        assertTrue(songResult.isSuccess)
+        assertEquals(500, songResult.getOrThrow())
+        // Must detect repeated page on offset=500 and stop immediately instead of looping infinitely!
+        assertEquals(listOf(0, 500), api.search3BgOffsets)
+        assertEquals(true, db.remoteKeys.getKey(srv.value, "FULL_LIBRARY_SEARCH3_SONGS", "")?.endOfPaginationReached)
+
+        val albumResult = repo.refreshAllAlbums(serverId = srv, maxAlbums = Int.MAX_VALUE)
+        assertTrue(albumResult.isSuccess)
+        assertEquals(500, albumResult.getOrThrow())
+        assertEquals(listOf(0, 500), api.albumList2BgOffsets)
+        assertEquals(true, db.remoteKeys.getKey(srv.value, "FULL_LIBRARY_ALBUMS", "")?.endOfPaginationReached)
+        assertEquals(500, repo.observeAlbumCount(srv, null).first())
     }
 
     private fun createRepo(

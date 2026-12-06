@@ -15,6 +15,10 @@ import com.amplayer.navidrome.core.model.CacheCompleteness
 import com.amplayer.navidrome.core.model.CacheResourceKind
 import com.amplayer.navidrome.core.model.OtherCacheQuotaAllocation
 import com.amplayer.navidrome.core.model.ServerId
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
@@ -417,6 +421,171 @@ class OtherCacheProtectionTest {
         DatabaseMigrations.MIGRATION_7_8.migrate(supportDb)
         conn.execute("PRAGMA foreign_keys = ON")
         return conn
+    }
+
+    @Test
+    fun `large catalog estimation and deletion execute in linear time without correlated nested loops`() = runTest {
+        openV8Sqlite().use { conn ->
+            val harness = SqliteOtherCacheHarness(conn, clockMs = { 100_000L })
+
+            // Verify SQLite query plans use materialized CTEs with ZERO correlated subqueries.
+            for (sql in listOf(
+                OtherCacheSql.ESTIMATE_CLEARABLE_SONGS_BYTES_SQL,
+                OtherCacheSql.ESTIMATE_CLEARABLE_ALBUMS_BYTES_SQL,
+                OtherCacheSql.ESTIMATE_CLEARABLE_ARTISTS_BYTES_SQL,
+            )) {
+                val planLines = conn.queryListNamed("EXPLAIN QUERY PLAN $sql", mapOf("serverId" to null)) { rs ->
+                    rs.getString(4)
+                }
+                assertFalse(
+                    "Query plan must not contain CORRELATED subqueries:\n${planLines.joinToString("\n")}",
+                    planLines.any { it.contains("CORRELATED", ignoreCase = true) },
+                )
+            }
+
+            // Seed a large realistic catalog (2,000 artists, 4,000 albums, 20,000 songs + history/queue/downloads).
+            conn.autoCommit = false
+            try {
+                conn.prepareStatement(
+                    "INSERT INTO artists (serverId, id, name, albumCount, isStarred, roles) VALUES ('srv-a', ?, ?, 2, 0, '[]')",
+                ).use { st ->
+                    for (i in 0 until 2_000) {
+                        st.setString(1, "art-$i")
+                        st.setString(2, "Artist $i")
+                        st.addBatch()
+                    }
+                    st.executeBatch()
+                }
+                conn.prepareStatement(
+                    """
+                    INSERT INTO albums (
+                        serverId, id, title, displayArtist, artistId, genres, songCount, durationSec,
+                        playCount, isStarred, isCompilation, discTitles
+                    ) VALUES ('srv-a', ?, ?, 'Artist', ?, '[]', 5, 900, 0, 0, 0, '{}')
+                    """.trimIndent(),
+                ).use { st ->
+                    for (i in 0 until 4_000) {
+                        st.setString(1, "alb-$i")
+                        st.setString(2, "Album $i")
+                        st.setString(3, "art-${i % 2_000}")
+                        st.addBatch()
+                    }
+                    st.executeBatch()
+                }
+                conn.prepareStatement(
+                    """
+                    INSERT INTO songs (
+                        serverId, id, title, albumId, displayArtist, artistId, discNumber, durationMs,
+                        sizeBytes, playCount, isStarred, isExplicit, composers
+                    ) VALUES ('srv-a', ?, ?, ?, 'Artist', ?, 1, 180000, 1024, 0, 0, 0, '[]')
+                    """.trimIndent(),
+                ).use { st ->
+                    for (i in 0 until 20_000) {
+                        val alb = i % 4_000
+                        st.setString(1, "song-$i")
+                        st.setString(2, "Song $i")
+                        st.setString(3, "alb-$alb")
+                        st.setString(4, "art-${alb % 2_000}")
+                        st.addBatch()
+                    }
+                    st.executeBatch()
+                }
+                conn.prepareStatement(
+                    "INSERT INTO listening_history (serverId, songId, playedAtEpochMs, durationPlayedMs) VALUES ('srv-a', ?, ?, 120000)",
+                ).use { st ->
+                    for (i in 0 until 200) {
+                        st.setString(1, "song-$i")
+                        st.setLong(2, 1_000L + i)
+                        st.addBatch()
+                    }
+                    st.executeBatch()
+                }
+                conn.prepareStatement(
+                    """
+                    INSERT INTO playback_queue_items (
+                        serverId, orderIndex, queueItemId, originalIndex, section, songId, addedAtEpochMs
+                    ) VALUES ('srv-a', ?, ?, ?, 'PRIMARY', ?, 500)
+                    """.trimIndent(),
+                ).use { st ->
+                    for (i in 0 until 100) {
+                        st.setInt(1, i)
+                        st.setString(2, "q-$i")
+                        st.setInt(3, i)
+                        st.setString(4, "song-${200 + i}")
+                        st.addBatch()
+                    }
+                    st.executeBatch()
+                }
+                conn.seedPlaylist("srv-a", "device-playlist:favs", "Favs")
+                conn.prepareStatement(
+                    "INSERT INTO playlist_song_cross_ref (serverId, playlistId, songId, position) VALUES ('srv-a', 'device-playlist:favs', ?, ?)",
+                ).use { st ->
+                    for (i in 0 until 50) {
+                        st.setString(1, "song-${300 + i}")
+                        st.setInt(2, i)
+                        st.addBatch()
+                    }
+                    st.executeBatch()
+                }
+                conn.commit()
+            } finally {
+                conn.autoCommit = true
+            }
+
+            // Warm-up + timed estimation must finish well under 500ms (previous O(N^3) SQL hung for >6 minutes!).
+            val startNs = System.nanoTime()
+            val estimated = harness.repo.estimateDatabaseOtherCacheBytes(null)
+            val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
+            assertTrue("Expected positive metadata bytes", estimated.metadataBytes > 0L)
+            assertTrue("Large-catalog estimation took ${elapsedMs}ms (must be < 500ms)", elapsedMs < 500L)
+
+            // Clear must also finish rapidly and protect all 350 referenced songs/albums/artists.
+            val clearStartNs = System.nanoTime()
+            harness.repo.clearRemoteOtherCache(null)
+            val clearElapsedMs = (System.nanoTime() - clearStartNs) / 1_000_000L
+            assertTrue("Large-catalog clear took ${clearElapsedMs}ms (must be < 2000ms)", clearElapsedMs < 2_000L)
+            assertEquals(350, conn.count("SELECT COUNT(*) FROM songs WHERE serverId = 'srv-a'"))
+            assertEquals(350, conn.count("SELECT COUNT(*) FROM albums WHERE serverId = 'srv-a'"))
+            assertEquals(350, conn.count("SELECT COUNT(*) FROM artists WHERE serverId = 'srv-a'"))
+        }
+    }
+
+    @Test
+    fun `concurrent estimateDatabaseOtherCacheBytes calls coalesce into a single in-flight query`() = runTest {
+        openV8Sqlite().use { conn ->
+            conn.seedArtist("srv-a", "art-1", "Artist 1")
+            val entered = CompletableDeferred<Unit>()
+            val release = CompletableDeferred<Unit>()
+            var queryRuns = 0
+            val baseLedger = JdbcCacheFreshnessLedgerDao(conn)
+            val gatedLedger = object : CacheFreshnessLedgerDao by baseLedger {
+                override suspend fun estimateClearableArtistsBytes(serverId: String?): Long {
+                    queryRuns++
+                    entered.complete(Unit)
+                    release.await()
+                    return baseLedger.estimateClearableArtistsBytes(serverId)
+                }
+            }
+            val repo = RoomOtherCacheRepository(
+                ledgerDao = gatedLedger,
+                lyricsCacheDao = JdbcLyricsCacheDao(conn),
+                probeDao = JdbcRemoteTrackProbeDao(conn),
+                runInTransaction = { it() },
+                clockMs = { 100_000L },
+            )
+
+            val callers = List(5) {
+                async(start = CoroutineStart.UNDISPATCHED) {
+                    repo.estimateDatabaseOtherCacheBytes(null)
+                }
+            }
+            entered.await()
+            release.complete(Unit)
+            val results = callers.awaitAll()
+            assertEquals(1, queryRuns)
+            assertEquals(1, results.distinct().size)
+            assertTrue(results.first().metadataBytes > 0L)
+        }
     }
 
     private class SqliteOtherCacheHarness(

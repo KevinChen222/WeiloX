@@ -9,15 +9,14 @@
 > - 若仓库根目录存在本地未入库的 `DEVELOPER_GUIDE.local.md`（受 `.gitignore` 忽略），本机开发与 AI 协作时请**一并读取并遵守**其中的本机交付、设备调试与子代理协作约定；切勿将本机路径、端口、密钥或私有工作流写回本公开文档。
 > - **文档保鲜与防截断纪律（硬性）**：**每次功能/架构/配置更新都必须同步更新本文档**；更新时必须顺手排查并**删去已过时、被替代或重复的旧条目**，用现行架构与结论替换历史过程，控制全文精炼紧凑（目标保持在 **300 行以内**），避免文档无限膨胀导致后续会话读取截断。
 
-1. **当前版本与自动递增**：当前版本 **`1.52`**（`versionCode = 53`，`app/build.gradle.kts`）。每次代码/功能/动效更新交付时，自动递增 `versionName` **`+0.01`**（固定两位小数 `X.YY`）并同步 `versionCode` **`+1`**，且必须同步更新并精简本文档。
+1. **当前版本与自动递增**：当前版本 **`1.53`**（`versionCode = 54`，`app/build.gradle.kts`）。每次代码/功能/动效更新交付时，自动递增 `versionName` **`+0.01`**（固定两位小数 `X.YY`）并同步 `versionCode` **`+1`**，且必须同步更新并精简本文档。
 2. **标准构建与发布顺序**：
    - ① 本地运行全模块/相关模块 JVM 单测，编译 `arm64-v8a` Debug + Release APK（含 `:app:lintVitalRelease`）；本地存在未入库的 `keystore.properties`（或对应 `SIGNING_KEYSTORE_*` 环境变量）时，`:app:assembleRelease` 自动使用正式发布 Keystore（v2+v3）签名，与 GitHub Release 保持同签；未配置时回退 `debug` 签名，CI 侧由仓库 `SIGNING_KEYSTORE_*` Secrets 重签；
-   - ② 同步更新 `DEVELOPER_GUIDE.md`（删除过期旧述，已实现功能直接融入主体架构章节），提交时在 commit 信息中简要说明本次更新内容，并推送至 `origin/main`（https://github.com/KevinChen222/WeiloX）；
-   - ③ 手动触发 GitHub Actions `Build APK`（`workflow_dispatch`，`publish_release=true`）构建并发布 GitHub Release：`publish_release=true` 强制执行 `:app:lintVitalRelease`、必须校验正式签名与证书 SHA-256（拒签 Debug 证书）、防覆盖既有 tag 并走草稿→校验→发布流，**每次发布均须附带简要更新说明**（通过 `-f release_notes="..."` 传入或自动复用本次 commit 说明；仅展示带版本号的 Release APK + `SHA256SUMS.txt`，绝不混入 Debug 包；CI 严格仅保留 `workflow_dispatch`，严禁添加 `push`/`pull_request` 自动触发）。
-3. **无头模拟器验收纪律**：
-   - 多设备并存时**严禁执行裸 `adb`**，所有模拟器操作必须显式带 `-s emulator-5554`（或 `ADB_SERIAL=emulator-5554`）；[scripts/run-emulator-test.sh](scripts/run-emulator-test.sh) 强制严格绑定目标 `emulator-*` 序列号、不跨模拟器回退且不触碰物理机。
-   - 启动模拟器**必须带 `-no-window` 后台无头运行**，优先复用脚本中的启动参数与 `pm_ready` / `wm dismiss-keyguard` 逻辑；用守护进程启动避免 shell 退出被回收。
-   - 日常验收聚焦：**安装启动 + 新增核心功能生效 + 主页流畅滑动 + 0 崩溃/0 ANR**，不做冗长逐帧录屏（逻辑由 JVM 单测覆盖，高刷手感留真机）。
+   - ② 同步更新 `DEVELOPER_GUIDE.md`（删除过期旧述，已实现功能直接融入主体架构章节），提交时在 commit 信息中简要说明本次更新内容，并**默认仅推送至 `origin/main`**（https://github.com/KevinChen222/WeiloX），**不自动或默认触发 `gh workflow run "Build APK"`**；
+   - ③ **仅在用户明确要求发布 GitHub Release 时**，再手动触发 GitHub Actions `Build APK`（`workflow_dispatch`，`publish_release=true`）：强制执行 `:app:lintVitalRelease`、校验正式签名与证书 SHA-256（拒签 Debug 证书）、防覆盖既有 tag 并走草稿→校验→发布流，附简要更新说明（`-f release_notes="..."` 或复用 commit 说明；仅附 Release APK + `SHA256SUMS.txt`；CI 严禁添加 `push`/`pull_request` 自动触发）。
+3. **模拟器与真机性能/功耗验收纪律**：
+   - 多设备并存时**严禁执行裸 `adb`**，所有操作必须显式带 `-s <serial>`（模拟器如 `-s emulator-5554`）；[scripts/run-emulator-test.sh](scripts/run-emulator-test.sh) 强制严格绑定目标 `emulator-*` 序列号、不跨设备回退。启动模拟器**必须带 `-no-window` 后台无头运行**并用守护进程启动避免回收。
+   - **必跑性能与功耗红线核查**：安装启动 + 新增功能生效 + 主页上下/左右滑动 `framestats` + **前台静置 3–5s `gfxinfo`（`≈0` 帧）与 `top -H` 逐线程 CPU 归零** + `logcat` **`0` 崩溃 / `0` ANR / `0` 条 `SQLiteConnectionPool` 阻塞警告** + `dumpsys meminfo` 内存水位核查。
 4. **视觉/动效与净室安全纪律**：
    - WeiloX 拥有独立成熟的自有视觉与动效体系，不设第三方应用标杆。凡视觉、交互或动效细节未明确，**先向用户索要短参考视频逐帧对齐再动手**，严禁臆测。
    - 全部功能净室独立 Kotlin/Compose 编写；严禁将真实服务器密码、API Key、本机路径、本机端口、keystore 凭据或私网/Tailscale IP 写入仓库。
@@ -124,7 +123,7 @@ flowchart TD
 
 ### 3.3 `:core:database`（`com.amplayer.navidrome.core.database`）
 - `AmPlayerDatabase.kt` & `di/DatabaseModule.kt`（v10，28 表 / 17 DAO，显式迁移）、`migration/DatabaseMigrations.kt`（`MIGRATION_1_2`..`9_10`，含 `local_folder_nodes`、`cache_freshness_ledger`、`song_lyrics_user_offsets` 与 `remote_track_probe_cache`）、`schemas/.../1.json..10.json`。
-- `dao/SongDao.kt`（含全库单曲 5 路排序观察/分页）、`dao/AlbumDao.kt`（含按文件夹筛选的 `observeCountByServer`）、`dao/LocalFolderBrowseDao.kt`、`LocalFolderNodeBuilder.kt`、`OtherCacheRepository.kt` & `repository/RoomOtherCacheRepository.kt`、`LibraryRepository.kt`（含纯 Room 本地目录直览/递归查询、全库单曲与技术规格筛选、`observeAlbumCount` 与 `refreshAllAlbums`）、`paging/AlbumRemoteMediator.kt` & `AlbumReleaseYearRemoteMediator.kt`、`repository/OfflineFirstLibraryRepository.kt`（含 `search3` 空查询 500 条分页 + `getAlbumList2` 500 条分页渐进后台同步、`FULL_LIBRARY_SEARCH3_SONGS`/`FULL_LIBRARY_ALBUMS` 断点续传游标、75ms 节流、首页失败回退 `getRandomSongs` 与 `clearServerData` 全清理）、`search/FtsQuerySanitizer.kt` & `SearchCoordinator.kt`（在线结果与本地 FTS4 融合去重，远端优先 + 本地补充）、`OfflineDownloadStore.kt`、`RoomLyricsCacheRepository.kt`、`RoomSyncMutationRepository.kt`。
+- `dao/SongDao.kt`（含全库单曲 5 路排序观察/分页）、`dao/AlbumDao.kt`（含按文件夹筛选的 `observeCountByServer`）、`dao/LocalFolderBrowseDao.kt`、`LocalFolderNodeBuilder.kt`、`dao/OtherCacheSql.kt`（自底向上 `WITH` CTE `protected_songs`/`protected_albums`/`protected_artists` 主键联接线性估算与清理，零相关嵌套子查询）、`OtherCacheRepository.kt` & `repository/RoomOtherCacheRepository.kt`（`FreshRequestCache` 单飞合并并发估算 + `maintenanceLock` 串行清理/淘汰）、`LibraryRepository.kt`（含纯 Room 本地目录直览/递归查询、全库单曲与技术规格筛选、`observeAlbumCount` 与 `refreshAllAlbums`）、`paging/AlbumRemoteMediator.kt` & `AlbumReleaseYearRemoteMediator.kt`、`repository/OfflineFirstLibraryRepository.kt`（含 `search3` 空查询 500 条分页 + `getAlbumList2` 500 条分页渐进后台同步、`FULL_LIBRARY_SEARCH3_SONGS`/`FULL_LIBRARY_ALBUMS` 断点续传游标、300ms 温和节流、重复页/回绕防死循环守卫、`observeAlbumCount` 完成后再订阅计数防刷库、首页失败回退 `getRandomSongs` 与 `clearServerData` 全清理）、`search/FtsQuerySanitizer.kt` & `SearchCoordinator.kt`（在线结果与本地 FTS4 融合去重，远端优先 + 本地补充）、`OfflineDownloadStore.kt`、`RoomLyricsCacheRepository.kt`、`RoomSyncMutationRepository.kt`。
 
 ### 3.4 `:core:playback`（`com.amplayer.navidrome.core.playback`，0 Compose）
 - **服务、时钟、原生歌词与低功耗后台**：`PlaybackService.kt`（前景 `MediaLibraryService`，主副播放器独立 DSP，监听亮/息屏与 `ACTION_USER_PRESENT` 同步锁屏态；副播放器 `WAKE_MODE_NONE` 且暂停时释放）、`PlaybackEngine.kt`（会话与队列代次校验 + 队列项 ID 增量同步防切歌竞态，息屏 5s 合并轮询，含 `playSingleSongOnly`；统一 `@MainThread` `CurrentTrackMetadataOverlay` 合并封面、`lyricInfo` 与锁屏副标题覆写防互覆；任一开启状态栏/锁屏歌词时按需订阅 `ExternalLyricsSource`，状态栏歌词经 `ColorOsLyricInfoFormatter` 单次写入 `MediaMetadata["lyricInfo"]`（含预算优先级、`totalDiscCount` 修订位与关闭清缓存 `noLyric: true`，ColorOS 15+ 跳过 1s 后台轮询）；`LockscreenLyricsTimeline.kt` 驱动锁屏歌词 5 条件门控〔`lockscreenLyricsEnabled && isInteractive && isKeyguardLocked && isPlaying && syncedTrack`〕事件定时切换副标题，解锁/息屏/暂停/切歌/关开关即刻取消并恢复歌手名，0 息屏定时、默认关闭 0 IPC）、`PlaybackPositionInterpolator.kt`（单调锁相插值时钟，250ms 轮询零回跳 60/120Hz 歌词消费）、`DefaultPlaybackController.kt`、`PlaybackUiState.kt`（按 period 透传 `audioTelemetry`）、`PlaybackSettings.kt` & `DataStorePlaybackSettingsRepository.kt`。
@@ -145,7 +144,7 @@ flowchart TD
 ### 3.8 `:core:liquidglass`（`com.amplayer.navidrome.core.liquidglass`）
 - `tuning/`：`LiquidGlassTuning.kt`（`masterBrightnessScale = 0.45f` / `lensSheenBrightnessScale = 0.50f`、`gateDockRestingLens = true`、全局默认 `chromaticAberration = false` 去彩虹色散仅保留 `vibrancy` 提亮/加饱和；全仓统一 `UNIFIED_BLUR_RADIUS = 4.dp`，覆盖 `surfaceDefault`/`buttonDefault`/`circleButtonDefault`/`onArtworkButton`/`dockCapsule`/`miniPlayerCapsule`/`contextMenuPanel` 与无折射 `pinnedTopBar(4,0,0)`）、`BottomBarBlurDefaults.kt`（固定 `4.dp` 基准并提供 `1.2dp → 0dp` 连续无跳变小透镜曲线）。
 - `tokens/`：`LiquidGlassEnvironment.kt`、`LiquidGlassTier.kt`（统一路由 API 33+ `LIQUID_GLASS_BACKDROP` 与 API 29–32 `FEATHER_STATIC`）、`DynamicGlassTint.kt`（弹出菜单以 `isDarkSurface` 为第一极性判断：浅色磨砂 `0.76/0.72` + 深墨水，深色磨砂 `0.72–0.76` + 白墨水，API 29–32 回退 `0.88–0.90`）。
-- `optics/`：`LiquidGlassSafety.kt`（尺寸/SDF 钳位、`LIQUID_GLASS_MIN_BLUR_PX = 0.05f` 连续模糊下限、`resolveBackdropSamplingScale` 0.5x 半分辨率阈值 + per-backdrop identity token 嵌套防递归守卫）、`LiquidBackdropHost.kt`（不透明 `LiquidBackdrop`、`liquidGlassSource` 与单 Pass 录制回放的 `FreezableLayerBackdrop`）、`LiquidSharedBlurredBackdrop.kt`（共享底栏单条 `0.5x` 离屏模糊带 + `LocalSharedBlurredBackdrop` 4 槽不相交胶囊注册与单 Pass `LIQUID_GLASS_MULTI_CAPSULE_REFRACTION_AGSL` 融合折射/提亮，将底栏多胶囊离屏层从 4 降至 1）、`BackdropLuminanceSampler.kt`（事件驱动 0 滚动采样，滚动停 320ms 去抖 + 650ms 冷却防高频回读；单次 `24×8` 离线探针 + `Dispatchers.Default` 2D 文字区 ROI 加权与玻璃面罩合成 WCAG 对比度优选 + 32 桶加权中位/均值直方图 + `[0.46, 0.55]` 对称迟滞 + 统一 `760ms` 柔和反色渐变与 `BackdropTransitionPreviewSession` 零回读进退页预览 + draw 阶段 lambda 提供器零组合重组）、`LiquidGlassLensPrimitive.kt`（全仓唯一 `drawBackdrop` 封装，含 `HalfResLiquidBackdropNode`、共享带直绘与形态切换自动回退、单 Pass 解析式 `erfc()` 外阴影 `LiquidGlassExteriorShadowPainter`、`liquidProgressiveTopBlur`、内缩羽化缓冲与定向镜面/同心折光立体环）、`LiquidSlidingLens.kt`（去彩边中性高光）、`QuantizedBlurEffectPool.kt`（共享单 Pass 量化模糊池）。
+- `optics/`：`LiquidGlassSafety.kt`（尺寸/SDF 钳位、`LIQUID_GLASS_MIN_BLUR_PX = 0.05f` 连续模糊下限、`resolveBackdropSamplingScale` 0.5x 半分辨率阈值 + per-backdrop identity token 嵌套防递归守卫）、`LiquidBackdropHost.kt`（不透明 `LiquidBackdrop`、`liquidGlassSource` 与单 Pass 录制回放 + Layer-0 绘制/滚动/触控活跃门控 `layer0DrawEpoch`/`layer0ActiveUntilNs` 的 `FreezableLayerBackdrop`）、`LiquidSharedBlurredBackdrop.kt`（共享底栏单条 `0.5x` 离屏模糊带 + `LocalSharedBlurredBackdrop` 4 槽不相交胶囊注册与单 Pass `LIQUID_GLASS_MULTI_CAPSULE_REFRACTION_AGSL` 融合折射/提亮，将底栏多胶囊离屏层从 4 降至 1，并由 Layer-0 活跃门控在静置/仅 Layer-1 播控动画时跳过重烘焙）、`BackdropLuminanceSampler.kt`（事件驱动 0 滚动采样，滚动停 320ms 去抖 + 650ms 冷却防高频回读；单次 `24×8` 离线探针 + `Dispatchers.Default` 2D 文字区 ROI 加权与玻璃面罩合成 WCAG 对比度优选 + 32 桶加权中位/均值直方图 + `[0.46, 0.55]` 对称迟滞 + 统一 `760ms` 柔和反色渐变与 `BackdropTransitionPreviewSession` 零回读进退页预览 + draw 阶段 lambda 提供器零组合重组）、`LiquidGlassLensPrimitive.kt`（全仓唯一 `drawBackdrop` 封装，含 `HalfResLiquidBackdropNode`、共享带直绘与形态切换自动回退、单 Pass 解析式 `erfc()` 外阴影 `LiquidGlassExteriorShadowPainter`、`liquidProgressiveTopBlur`、内缩羽化缓冲与定向镜面/同心折光立体环）、`LiquidSlidingLens.kt`（去彩边中性高光）、`QuantizedBlurEffectPool.kt`（共享单 Pass 量化模糊池）。
 - `physics/` & `components/`：`LiquidTouchMath.kt`、`LiquidButtonState.kt`、`LiquidButtonGesture.kt`、`LiquidInteractiveHighlight.kt`（`LiquidGlassOutlineCache` 缓存内外轮廓与渐变 `Brush` + 胶囊硬件 `drawRoundRect` 快路径）、`LiquidGlassSurface.kt`（默认启用 `0.5x` 半分辨率背景 + 解析式 `erfc()` 外阴影，支持 draw 阶段 `tintColorProvider`/`outerContactStrokeColorProvider`/`layerBlock`/`useFastRoundRect`）、`LiquidGlassButton.kt`（`LiquidGlassButton` / `LiquidGlassCircleButton` / `liquidInteractiveGlass`，按角色读 `optics`）。
 
 ### 3.9 `:core:liquidmenu` & `:core:contextmenu`
@@ -167,7 +166,7 @@ flowchart TD
 ### 3.12 `:app`（`com.amplayer.navidrome`）
 - **入口与壳层**：`AmPlayerApp.kt`、`MainActivity.kt`（状态栏与底部导航手势条极性解耦）、`ui/AppleMusicAppShell.kt`（`AdaptiveAppShellSystemBarEffect` 独立观察底栏明暗驱动底部手势条、`AlbumBackdropPolarityRegistry` 透传实提专辑底色）、`ui/AppShellBrowseHost.kt`（`browseNestedScrollConnection` 仅对纵向位移门控底栏亮度重采，横滑零多余回读）、`ui/AppShellOverlayHosts.kt`（含 `rememberMiniPlayerLongPressMenuCallbacks` 接入 MiniPlayer 长按滑选快捷菜单：收藏/分享/状态栏歌词/查看专辑与队列、模态宿主、`ServerRemovalOverlayHost` 与全屏播放页宿主）、`ui/AmbientArtworkLoader.kt`。
 - **导航与状态 (`ui/navigation/`)**：`AppShellNavigationState.kt`（含 `PlayerMorphAnchorState.openQueueRequestEpoch` 与底栏复点状态机 `handleTabTap`/`tabReselectEvents`：滚缩首击仅展开底栏、子页/缩放态回退至 Tab 根页、根页复点按位置触发平滑回顶或主页顶刷/资料库无操作）、`BrowseBackStack.kt`、`IosParallaxNavTransition.kt`（双层 `Animatable` 视差导航，`POP_STIFFNESS_SCALE = 0.98f`）、`DockScrollMinimization.kt`（含 C1 缓入 + 指数落位无瞬移 `SmoothScrollToTopMath`/`smoothScrollToTop` 与回顶期防滚缩保护）、`AlbumDockBackdropCoordinator.kt`（专辑进/退/打断回弹/艺人交接与冷启动取色期零闪动同步底栏 `760ms` 反色预览与父页快照）、`AlbumZoomTransitionState.kt`（零 `composed{}`/零空闲 `graphicsLayer` 的 `Modifier.Node` `albumZoomSourceArtwork`、`dragSnapJob` 统一追踪与严格阶段守卫确保打断/取消回弹终态 100% 归位，`isZoomActive` 关闭落地联动底栏重采）& `AlbumZoomTransitionHost.kt`（`Layer D` 预录顶栏代理 + `FreezableLayerBackdrop` 离屏补丁消除开合首帧黑闪与白洞折射跳变）。
-- **领域 ViewModel 与数据**：`ServerSessionViewModel.kt` & `ServerSessionCoordinator.kt`、`LibraryBrowseViewModel.kt`（含在线会话自动拉起全库单曲/专辑后台同步与 `realAlbumCount: StateFlow<Int>`）+ `LibraryPlayIntentCoordinator.kt` + `DetailRouteStarOverlay.kt` & `AlbumCacheCompleteness.kt`、`UiSettingsViewModel.kt`、`downloads/DownloadsViewModel.kt`、`lyrics/LyricsViewModel.kt` & `lyrics/AppExternalLyricsSource.kt`（应用级 Hilt 桥接 `:core:lyrics` → `:core:playback` `ExternalLyricsSource`，保持两核心模块 0 交叉依赖）、`playlists/PlaylistEditor*.kt`、`settings/BackupViewModel.kt`、`data/AppUiPreferences.kt`（持久化专辑/艺人/本地目录/单曲排序、`library_album_view_mode` 网格/列表视图及含 `DOWNLOADS`「已下载与缓存」的可编辑 `library_category_order` 与隐藏集合，旧数据自动前置补全）、`data/CustomFontManager.kt`、`data/CustomAvatarManager.kt`、`data/CustomArtworkManager.kt`。
+- **领域 ViewModel 与数据**：`ServerSessionViewModel.kt` & `ServerSessionCoordinator.kt`、`LibraryBrowseViewModel.kt`（含在线会话延迟 2s 后先专辑后单曲串行全库后台同步、`realAlbumCount: StateFlow<Int>` 与离页即释堆内存的 `allSongs` `WhileSubscribed(1000ms, 0ms)`）+ `LibraryPlayIntentCoordinator.kt` + `DetailRouteStarOverlay.kt` & `AlbumCacheCompleteness.kt`、`UiSettingsViewModel.kt`、`downloads/DownloadsViewModel.kt`、`lyrics/LyricsViewModel.kt` & `lyrics/AppExternalLyricsSource.kt`（应用级 Hilt 桥接 `:core:lyrics` → `:core:playback` `ExternalLyricsSource`，保持两核心模块 0 交叉依赖）、`playlists/PlaylistEditor*.kt`、`settings/BackupViewModel.kt`、`data/AppUiPreferences.kt`（持久化专辑/艺人/本地目录/单曲排序、`library_album_view_mode` 网格/列表视图及含 `DOWNLOADS`「已下载与缓存」的可编辑 `library_category_order` 与隐藏集合，旧数据自动前置补全）、`data/CustomFontManager.kt`、`data/CustomAvatarManager.kt`、`data/CustomArtworkManager.kt`。
 - **核心页面**：
   - `ListenNowScreen.kt`（隔离 `ListenNowPinnedTopBar` 读 `isPinned` + 零模糊 `AmPinnedGlassTopBar(useProgressiveScrim = true)` 无双层全屏录制、`HeroAlbumCard` 零 `BoxWithConstraints` 单图绘制 + 按封面加载一次烘焙的 `0.5x` 离屏缓存底部高斯模糊条〔与 `AlbumZoomTransitionHost` Sub-layer C3 像素一致，O(1) 内存缓存键直查零灰闪〕、横滑卡片 `mergeDescendants` 合并语义与 `BasicText` 提升、全列表 `contentType` 复用与按需延迟 `boundsInRoot()`、响应主页底栏复点平滑回顶与顶态 450ms 防抖刷新）、`LibraryScreen.kt` & `LibraryAlbumBrowseSection.kt`（首页保留紧凑限宽数据源胶囊与头像、专辑分类徽章直连 `realAlbumCount`、响应资料库底栏复点平滑回顶且顶态严格无操作、全部子页统一 `DetailCornerTopBar` + 独立 `backdrop` `AmTopProgressiveScrim`、专辑页右上角液态排序菜单集成带勾选态的网格/列表视图切换与排序、对称边距 + 常驻极窄贴边 `AlphabetFastIndexBar`）、`LibrarySongsScreen.kt`（液态悬浮顶栏 + 统一品牌红播放/随机按钮）、`ui/local/LocalFolderBrowserScreen.kt`、`SearchScreen.kt`（无冗标题、`86dp` 紧凑分类卡）。
   - `DetailCornerGlassControls.kt`（对齐 `AmTopChromeMetrics`）、`AlbumDetailScreen.kt`（硬件圆角投影解耦 G2 封面、极浅底柔和播放胶囊、曲风 `weight(1f, fill=false)` 优先截断防挤年份、`TrackSwipeActionRow.kt`）、`ArtistDetailScreen.kt`（沉浸式多阶融合封面、居中大标题与圆形三键操作组、最新发布质感卡片）、`PlaylistDetailScreen.kt`、`ServerManagementSheet.kt`、`SettingsCenterSheet.kt`（iOS 表单卡片式悬浮 Sheet + 下拉关闭 + 液态圆钮）& `ui/settings/`、`ui/downloads/DownloadsScreen.kt`（全面屏液态悬浮顶栏）、`AppleMusicContextMenus.kt`（含 `showMiniPlayerQuickMenu`）、`ui/common/AmTrackMoreButton.kt`、`ui/common/CustomArtworkComponents.kt`（G2 连续曲率缓存描边）。
@@ -182,7 +181,7 @@ flowchart TD
 ## 4. 五条核心端到端数据流
 
 1. **认证、TOFU、多备用容灾与统一 4 并发预算**：`OnboardingServerScreen` / `AddServerScreen` → `SubsonicUrlNormalizer` 保留子路径 → `TofuTlsManager` 主备全链路指纹钉扎 → `getOpenSubsonicExtensions` 探活 → 动态盐/API Key + AES-GCM 持久化 → `ServerEndpointResolver` 按序主备容灾；全链路 REST/封面/流/下载/歌词经 `SubsonicRequestBudget` 跨主备线路共享按服 **4 并发**与 `HttpRetryAfter` 退避。
-2. **Room v10 SSOT + 全库后台渐进同步 + 分层惰性 TTL**：UI 仅观察 Room `Flow`/`PagingData`；在线服激活后以 `BACKGROUND` 低优先级分页同步全库单曲（`search3` 空查询 500 条/页 + 75ms 节流 + `remote_keys` 断点续传 + 首页回退 `getRandomSongs`）与全库专辑（`getAlbumList2` 500 条/页，完成后 `realAlbumCount` 展示准确总数）；歌曲缓存与「其他缓存（远程封面 SWR 304/200 条件校验 + 目录/主页/详情/远程歌词/音轨探测分层惰性 TTL + 较快/标准/省流三档刷新预设）」分离治理，清理或限容时 100% 保护永久离线下载、设备歌单、本地曲库与歌词手调偏移；在线搜索与本地 FTS4 融合去重（远端优先 + 本地补充，离线/超时无感回退 FTS4）；封面按 `(serverId, albumId)` 及归一化标签复用，列表四档缩略图解码（`240/400/640/64`）与详情/播放页原图档（`CoverArtTier.ORIGINAL`，`3072px` 安全上限）缓存隔离。
+2. **Room v10 SSOT + 全库后台渐进同步 + 分层惰性 TTL**：UI 仅观察 Room `Flow`/`PagingData`；在线服激活 2s 后以 `BACKGROUND` 低优先级先专辑（`getAlbumList2` 500 条/页，完成后 `realAlbumCount` 展示准确总数）后单曲（`search3` 空查询 500 条/页 + 首页回退 `getRandomSongs`）串行分页同步（300ms 温和节流 + `remote_keys` 断点续传 + 重复页/回绕防死循环守卫）；歌曲缓存与「其他缓存（`OtherCacheSql` 线性 CTE 估算/清理 + 单飞合并 + 远程封面 SWR 304/200 + 分层惰性 TTL + 三档刷新预设）」分离治理，清理或限容时 100% 保护永久离线下载、设备歌单、本地曲库与歌词手调偏移；在线搜索与本地 FTS4 融合去重（远端优先 + 本地补充，离线/超时无感回退 FTS4）；封面按 `(serverId, albumId)` 及归一化标签复用，列表四档缩略图解码（`240/400/640/64`）与详情/播放页原图档（`CoverArtTier.ORIGINAL`，`3072px` 安全上限）缓存隔离。
 3. **Media3 三级音频路由、离线 206 校验与按需探测**：
 ```mermaid
 flowchart LR
@@ -227,9 +226,9 @@ flowchart LR
 ### 5.2 120Hz 零掉帧与低发热红线（不可违背）
 
 1. **零高频顶层重组、零 `composed{}` 热点修饰符与零滚动期坐标树遍历**：播放毫秒进度、弹簧值、亮度自适应与 IME 高度等高频变化一律经稳定 lambda（`() -> Float` / `() -> Int`）延迟到 `graphicsLayer` / `offset { }` / `drawBehind` 阶段读取；滚动列表卡片使用 `Modifier.Node`（`albumZoomSourceArtwork`、`LiquidMenuAnchorTrigger`）零空闲 `graphicsLayer` 与合并语义 + `BasicText`，仅缓存 `LayoutCoordinates` 引用并按需在点击/长按/激活转场时延迟计算 `boundsInRoot()`。
-2. **单 Pass 录制、共享 `0.5x` 融合玻璃带与硬件解析圆角**：Layer 0 `FreezableLayerBackdropNode` 单 Pass 录制回放并保持 `scale = 1.0f` 静止；底栏三胶囊共用 `LocalSharedBlurredBackdrop` 单条 `0.5x` 离屏模糊+4 槽融合折射带（离屏层 4→1），形变锁定静止尺寸纯靠 GPU `layerBlock` / `offset` 驱动；`LiquidGlassOutlineCache` 缓存描边轮廓与渐变画刷，外阴影走单 Pass 解析式 `erfc()` AGSL 着色器，卡片/胶囊裁切统一采用硬件 `RoundedCornerShape`/`CircleShape` + `drawRoundRect`（禁止帧内分配 G2 Path）。
+2. **单 Pass 录制、共享 `0.5x` 融合玻璃带与硬件解析圆角**：Layer 0 `FreezableLayerBackdropNode` 单 Pass 录制回放并保持 `scale = 1.0f` 静止；底栏三胶囊共用 `LocalSharedBlurredBackdrop` 单条 `0.5x` 离屏模糊+4 槽融合折射带（离屏层 4→1），由 Layer-0 活跃门控在静置/仅 Layer-1 动画时跳过重烘焙；形变锁定静止尺寸纯靠 GPU `layerBlock` / `offset` 驱动；`LiquidGlassOutlineCache` 缓存描边轮廓与渐变画刷，外阴影走单 Pass 解析式 `erfc()` AGSL 着色器，卡片/胶囊裁切统一采用硬件 `RoundedCornerShape`/`CircleShape` + `drawRoundRect`（禁止帧内分配 G2 Path）。
 3. **重型底栏跨 IME 常驻挂载、纵向门控与遮挡停采**：`AmSplitGlassBottomDock` 在键盘弹起期间保持挂载，仅靠布局偏移与透明度切换；`browseNestedScrollConnection` 仅对纵向滚动触发底栏亮度采样门控（横滑零回读），全屏播放页遮挡后经 `canSampleBackdrop` 暂停背景采样。
-4. **单 Pass GPU 模糊与时钟门控**：统一复用 `rememberQuantizedBlurEffectPool()`，退场归零 `renderEffect = null`；AGSL 流体背景与歌词绘制时钟在不可见/暂停/被遮挡时立刻停转。
+4. **单 Pass GPU 模糊、零 SQLite 嵌套循环与时钟门控**：统一复用 `rememberQuantizedBlurEffectPool()`，退场归零 `renderEffect = null`；AGSL 流体背景与歌词绘制时钟在不可见/暂停/被遮挡时立刻停转；Room 大库估算与清理禁止相关嵌套 `EXISTS`（统一走线性 `WITH` CTE + 单飞合并），后台同步串行温和节流并防重复页死循环，大型列表 `StateFlow` 离页即清缓存防常驻堆膨胀。
 5. **不降级玻璃白闪**：形变与转场期间保持连续液态玻璃，依靠安全钳位与递归守卫防崩溃。
 6. **APK 体积与并发预算**：Release `arm64-v8a` 预算 `< 30 MB`（含 FFmpeg `.so` 与 Baseline Profile，独立可选解码器另计）；单服跨通道网络并发严格 **`<= 4`**（`SubsonicRequestBudget`）。
 
@@ -249,18 +248,21 @@ JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64 bash ./gradlew \
 "$ANDROID_HOME/emulator/emulator" -avd amplayer_api35 -port 5554 \
   -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -no-snapshot
 
-# 4. 模拟器精简验收（严禁裸 adb，必带 -s emulator-5554）
+# 4. 模拟器/真机必跑性能与功耗验收（严禁裸 adb，必带 -s <serial>）
 adb -s emulator-5554 install -r app/build/outputs/apk/release/app-x86_64-release.apk
 adb -s emulator-5554 shell am start -W -n com.amplayer.navidrome/.Launcher8ManW
-# 验证核心功能、主页滑动与 0 崩溃/0 ANR：
-adb -s emulator-5554 logcat -d | grep -cE 'FATAL EXCEPTION|Fatal signal|ANR in com\.amplayer\.navidrome'
+# 验证前台静置 3s ≈0 帧、逐线程 CPU 归零、内存水位、以及 0 崩溃/0 ANR/0 SQLiteConnectionPool 阻塞：
+adb -s emulator-5554 shell "dumpsys gfxinfo com.amplayer.navidrome reset && sleep 3 && dumpsys gfxinfo com.amplayer.navidrome | head -n 30"
+adb -s emulator-5554 shell "PID=\$(pidof com.amplayer.navidrome); top -b -n 2 -d 1 -H -p \$PID | head -n 20; dumpsys meminfo com.amplayer.navidrome | head -n 25"
+adb -s emulator-5554 logcat -d | grep -cE 'FATAL EXCEPTION|Fatal signal|ANR in com\.amplayer\.navidrome|SQLiteConnectionPool'
 
-# 5. 推送后手动触发 GitHub Actions 构建并发布 Release（严禁靠 push 自动触发；附简要更新说明，省略则复用 commit 说明）
+# 5. 默认仅 git push origin main；仅在用户明确要求发布 GitHub Release 时再手动触发（严禁靠 push 自动触发）：
 gh workflow run "Build APK" --ref main -f build_variant=release -f run_unit_tests=true -f publish_release=true -f release_notes="<简要更新说明>"
 
 # 6. 校验纯引擎 0 Compose 依赖
 JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64 bash ./gradlew \
   :core:playback:dependencies :core:lyrics:dependencies :core:local-scanner:dependencies \
+  :core:subsonic:dependencies :core:database:dependencies \
   --configuration releaseRuntimeClasspath --no-daemon | grep -i compose || echo "ZERO_COMPOSE_VERIFIED"
 ```
 
@@ -287,4 +289,4 @@ JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64 bash ./gradlew \
 - **新增 `@IntoSet` 歌词源**：在 `:core:lyrics/provider/` 实现 `LyricsProvider` 并在 `LyricsModule.kt` 用 `@IntoSet` 绑定，外部在线源须受用户开关门控。
 - **新增状态栏歌词 Sink**：在 `:core:playback/lyrics/StatusBarLyricsSinks.kt` 实现 `StatusBarLyricsSink`，所有系统 IPC 包裹 `runCatching` 并保持默认关闭 0 IPC。
 - **新增 Jelly + LiquidGlass 浮层动效**：实现 Layer-0 `JellyOverlayTransition`（输出几何帧 + `glassOpticsWeight` / `backdropBlurFraction`）并通过 `CompositionLocal` 或参数插槽注入，统一消费 `LocalJellyTimeScale` 与 `rememberReducedMotion()`，复用 `rememberQuantizedBlurEffectPool()`。
-- **交付闭环**：纯 JVM 单测全绿 → 架构边界与 `lintVitalRelease` 通过 → 本地编译 `arm64-v8a` APK → 无头模拟器核验 0 崩溃/0 ANR → 同步本文档 → 推送并按需手动触发 GitHub Release。
+- **交付闭环**：纯 JVM 单测全绿 → 架构边界与 `lintVitalRelease` 通过 → 本地编译 `arm64-v8a` APK → 性能/功耗/0 崩溃验收 → 同步本文档 → 默认仅推送 `origin/main`（仅用户明确要求时手动触发 GitHub Release）。

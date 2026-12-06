@@ -406,6 +406,7 @@ private class SharedBlurredBackdropNode(
     private var lastCoordSize: IntSize = IntSize.Zero
     private var lastLayerSize: IntSize = IntSize.Zero
     private var lastScaledBlur: Float = 0f
+    private var lastBakedLayer0DrawEpoch: Long = -1L
     private var pendingFullRecord: Boolean = true
     private var cachedBlurKey: Int = -1
     private var cachedBlurEffect: AndroidRenderEffect? = null
@@ -445,7 +446,13 @@ private class SharedBlurredBackdropNode(
                 blurSrc != null &&
                 !blurSrc.isReleased &&
                 rawSource.hasRecorded &&
-                !rawSource.graphicsLayer.isReleased
+                !rawSource.graphicsLayer.isReleased &&
+                shouldRefreshSharedBackdropOnPreDraw(
+                    layer0DrawEpoch = rawSource.layer0DrawEpoch,
+                    lastBakedDrawEpoch = lastBakedLayer0DrawEpoch,
+                    nowNs = System.nanoTime(),
+                    layer0ActiveUntilNs = rawSource.layer0ActiveUntilNs,
+                )
             ) {
                 baked.record(
                     density = requireDensity(),
@@ -454,6 +461,7 @@ private class SharedBlurredBackdropNode(
                 ) {
                     drawLayer(blurSrc)
                 }
+                lastBakedLayer0DrawEpoch = rawSource.layer0DrawEpoch
             }
         }
         true
@@ -524,6 +532,7 @@ private class SharedBlurredBackdropNode(
         lastCoordSize = IntSize.Zero
         lastLayerSize = IntSize.Zero
         lastScaledBlur = 0f
+        lastBakedLayer0DrawEpoch = -1L
         pendingFullRecord = true
         cachedBlurEffect = null
         cachedBlurKey = -1
@@ -631,6 +640,7 @@ private class SharedBlurredBackdropNode(
             }
 
             lastLayerSize = layerSize
+            lastBakedLayer0DrawEpoch = rawSource.layer0DrawEpoch
             pendingFullRecord = false
             sharedBackdrop.sourceBackdrop = sourceBackdrop
             sharedBackdrop.blurredLayer = baked

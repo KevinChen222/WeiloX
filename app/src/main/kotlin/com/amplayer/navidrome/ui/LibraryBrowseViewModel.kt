@@ -65,6 +65,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -223,6 +224,7 @@ class LibraryBrowseViewModel internal constructor(
     scopeOverride: CoroutineScope?,
     private val otherCacheRepository: OtherCacheRepository? = null,
     private val uiPreferencesRepository: AppUiPreferencesRepository? = null,
+    private val fullCatalogSyncStartupDelayMs: Long = FULL_CATALOG_SYNC_STARTUP_DELAY_MS,
 ) : ViewModel() {
 
     @Inject
@@ -557,7 +559,10 @@ class LibraryBrowseViewModel internal constructor(
         }
     }.stateIn(
         scope = scope,
-        started = SharingStarted.WhileSubscribed(5_000L),
+        started = SharingStarted.WhileSubscribed(
+            stopTimeoutMillis = 1_000L,
+            replayExpirationMillis = 0L,
+        ),
         initialValue = persistentListOf(),
     )
 
@@ -664,7 +669,10 @@ class LibraryBrowseViewModel internal constructor(
         }
     }.stateIn(
         scope = scope,
-        started = SharingStarted.WhileSubscribed(5_000L),
+        started = SharingStarted.WhileSubscribed(
+            stopTimeoutMillis = 1_000L,
+            replayExpirationMillis = 0L,
+        ),
         initialValue = persistentListOf(),
     )
 
@@ -1327,18 +1335,25 @@ class LibraryBrowseViewModel internal constructor(
     private fun launchFullCatalogSync(server: ServerConfig, epoch: Long) {
         if (!sessionCoordinator.isSessionCurrent(epoch, server.id)) return
         cancelFullCatalogSyncJobs()
-        fullSongSyncJob = scope.launch {
-            libraryRepository.refreshAllSongs(
-                serverId = server.id,
-                musicFolderId = server.musicFolderId,
-                maxSongs = Int.MAX_VALUE,
-            )
-        }
-        fullAlbumSyncJob = scope.launch {
+        val albumJob = scope.launch {
+            if (fullCatalogSyncStartupDelayMs > 0L) {
+                delay(fullCatalogSyncStartupDelayMs)
+            }
+            if (!sessionCoordinator.isSessionCurrent(epoch, server.id)) return@launch
             libraryRepository.refreshAllAlbums(
                 serverId = server.id,
                 musicFolderId = server.musicFolderId,
                 maxAlbums = Int.MAX_VALUE,
+            )
+        }
+        fullAlbumSyncJob = albumJob
+        fullSongSyncJob = scope.launch {
+            albumJob.join()
+            if (!sessionCoordinator.isSessionCurrent(epoch, server.id)) return@launch
+            libraryRepository.refreshAllSongs(
+                serverId = server.id,
+                musicFolderId = server.musicFolderId,
+                maxSongs = Int.MAX_VALUE,
             )
         }
     }
@@ -2090,6 +2105,7 @@ class LibraryBrowseViewModel internal constructor(
         const val HOME_SECTION_PAGE_SIZE: Int = 12
         const val HOME_HERO_LIMIT: Int = 6
         private const val DETAIL_CACHE_LIMIT: Int = 16
+        internal const val FULL_CATALOG_SYNC_STARTUP_DELAY_MS: Long = 2_000L
 
         internal fun mergeStage1ListenNow(
             current: ListenNowSectionsState,

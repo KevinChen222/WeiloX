@@ -90,15 +90,16 @@ class LibraryBrowseFullCatalogSyncTest {
     )
 
     @Test
-    fun `online session starts full song and album sync, exposes realAlbumCount, and cancels sync on cache clear`(): Unit = runBlocking {
+    fun `online session runs album sync then song sync sequentially, exposes realAlbumCount, and cancels sync on cache clear`(): Unit = runBlocking {
         val vmScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         try {
-            val songSyncStarted = CompletableDeferred<Unit>()
             val albumSyncStarted = CompletableDeferred<Unit>()
+            val releaseAlbumSync = CompletableDeferred<Unit>()
+            val songSyncStarted = CompletableDeferred<Unit>()
             val songSyncCancelled = CompletableDeferred<Unit>()
-            val albumSyncCancelled = CompletableDeferred<Unit>()
-            val holdSync = CompletableDeferred<Unit>()
+            val holdSongSync = CompletableDeferred<Unit>()
 
+            val order = CopyOnWriteArrayList<String>()
             val songCalls = CopyOnWriteArrayList<Triple<ServerId, Int, Boolean>>()
             val albumCalls = CopyOnWriteArrayList<Triple<ServerId, String?, Int>>()
             val albumCounts = MutableStateFlow<Map<Pair<ServerId, String?>, Int>>(
@@ -111,10 +112,11 @@ class LibraryBrowseFullCatalogSyncTest {
             val repo = SyncTrackingLibraryRepository(
                 albumCounts = albumCounts,
                 onRefreshAllSongs = { serverId, _, maxSongs, resetProgress ->
+                    order += "songs"
                     songCalls += Triple(serverId, maxSongs, resetProgress)
                     songSyncStarted.complete(Unit)
                     try {
-                        holdSync.await()
+                        holdSongSync.await()
                     } catch (ce: CancellationException) {
                         songSyncCancelled.complete(Unit)
                         throw ce
@@ -122,15 +124,11 @@ class LibraryBrowseFullCatalogSyncTest {
                     Result.success(0)
                 },
                 onRefreshAllAlbums = { serverId, folder, maxAlbums ->
+                    order += "albums"
                     albumCalls += Triple(serverId, folder, maxAlbums)
                     albumSyncStarted.complete(Unit)
-                    try {
-                        holdSync.await()
-                    } catch (ce: CancellationException) {
-                        albumSyncCancelled.complete(Unit)
-                        throw ce
-                    }
-                    Result.success(0)
+                    releaseAlbumSync.await()
+                    Result.success(412)
                 },
             )
             val otherCache = FakeOtherCacheRepository()
@@ -141,25 +139,24 @@ class LibraryBrowseFullCatalogSyncTest {
                 vm.realAlbumCount.collect {}
             }
             try {
-                // 1. Online server activation starts both full catalog syncs with Int.MAX_VALUE
-                withTimeout(3_000L) {
-                    songSyncStarted.await()
-                    albumSyncStarted.await()
-                }
-                assertEquals(listOf(Triple(onlineServer.id, Int.MAX_VALUE, false)), songCalls.toList())
+                // 1. Online server activation runs albums FIRST, and songs waits until albums completes
+                withTimeout(3_000L) { albumSyncStarted.await() }
+                assertTrue("Songs must wait for album sync to finish first", !songSyncStarted.isCompleted)
                 assertEquals(listOf(Triple(onlineServer.id, "folder-1", Int.MAX_VALUE)), albumCalls.toList())
+
+                releaseAlbumSync.complete(Unit)
+                withTimeout(3_000L) { songSyncStarted.await() }
+                assertEquals(listOf("albums", "songs"), order.toList())
+                assertEquals(listOf(Triple(onlineServer.id, Int.MAX_VALUE, false)), songCalls.toList())
 
                 // 2. realAlbumCount updates reactively when album count changes
                 assertEquals(0, vm.realAlbumCount.value)
                 albumCounts.value = albumCounts.value + ((onlineServer.id to "folder-1") to 412)
                 withTimeout(3_000L) { vm.realAlbumCount.first { it == 412 } }
 
-                // 3. Clearing "Other Cache" cancels in-flight background song & album sync jobs
+                // 3. Clearing "Other Cache" cancels in-flight background song sync job
                 otherCache.clearRemoteOtherCache(null)
-                withTimeout(3_000L) {
-                    songSyncCancelled.await()
-                    albumSyncCancelled.await()
-                }
+                withTimeout(3_000L) { songSyncCancelled.await() }
 
                 // 4. Switching to local server updates realAlbumCount to local count without calling online full sync
                 val songCallCountBeforeLocal = songCalls.size
@@ -219,20 +216,18 @@ class LibraryBrowseFullCatalogSyncTest {
             val serverRepo = MutableServerRepository(onlineServer, listOf(onlineServer))
             val vm = createViewModel(vmScope, serverRepo, repo, FakeOtherCacheRepository())
 
-            withTimeout(3_000L) {
-                bgSongStarted.await()
-                bgAlbumStarted.await()
-            }
+            // Album sync starts first while song sync is waiting on albumJob.join()
+            withTimeout(3_000L) { bgAlbumStarted.await() }
 
+            // Forced song refresh cancels background song sync without cancelling album sync!
             vm.refreshAllSongs(force = true)
-            withTimeout(3_000L) {
-                bgSongCancelled.await()
-                forcedSongDone.await()
-            }
+            withTimeout(3_000L) { forcedSongDone.await() }
 
             assertTrue(recordedSongCalls.contains(Int.MAX_VALUE to true))
             assertTrue("Album sync must stay running during forced song refresh", !albumCancelled)
             holdAlbum.complete(Unit)
+            // Background song sync was cancelled so it must not start after album sync finishes
+            assertTrue(!bgSongStarted.isCompleted)
         } finally {
             vmScope.cancel()
         }
@@ -262,6 +257,7 @@ class LibraryBrowseFullCatalogSyncTest {
             sessionCoordinator = coordinator,
             scopeOverride = vmScope,
             otherCacheRepository = otherCache,
+            fullCatalogSyncStartupDelayMs = 0L,
         )
     }
 

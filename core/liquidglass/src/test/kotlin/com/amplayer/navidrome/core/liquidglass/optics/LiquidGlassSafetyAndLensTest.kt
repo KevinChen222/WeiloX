@@ -936,4 +936,57 @@ class LiquidGlassSafetyAndLensTest {
         assertTrue(LIQUID_GLASS_MULTI_CAPSULE_REFRACTION_AGSL.contains("uniform float4 uParams3;"))
         assertTrue(LIQUID_GLASS_MULTI_CAPSULE_REFRACTION_AGSL.contains("half3(0.213, 0.715, 0.072)"))
     }
+
+    @Test
+    fun `shouldRefreshSharedBackdropOnPreDraw skips Layer-1-only ticks while preserving Layer-0 scroll and draw updates`() {
+        val t0 = 10_000_000_000L
+        val activeUntil = t0 + LAYER0_SCROLL_ACTIVITY_GRACE_NS
+
+        // New Layer-0 draw epoch always forces refresh even if grace window expired
+        assertTrue(
+            shouldRefreshSharedBackdropOnPreDraw(
+                layer0DrawEpoch = 5L,
+                lastBakedDrawEpoch = 4L,
+                nowNs = activeUntil + 1_000_000_000L,
+                layer0ActiveUntilNs = activeUntil,
+            ),
+        )
+
+        // Active Layer-0 scroll/fling grace window refreshes every frame even without root draw epoch bump
+        assertTrue(
+            shouldRefreshSharedBackdropOnPreDraw(
+                layer0DrawEpoch = 5L,
+                lastBakedDrawEpoch = 5L,
+                nowNs = t0 + 16_000_000L,
+                layer0ActiveUntilNs = activeUntil,
+            ),
+        )
+        assertTrue(
+            shouldRefreshSharedBackdropOnPreDraw(
+                layer0DrawEpoch = 5L,
+                lastBakedDrawEpoch = 5L,
+                nowNs = activeUntil,
+                layer0ActiveUntilNs = activeUntil,
+            ),
+        )
+
+        // Once Layer-0 is static past grace window, Layer-1-only ticks (marquee / buffering spinner)
+        // must NOT re-bake the shared blurred strip
+        assertFalse(
+            shouldRefreshSharedBackdropOnPreDraw(
+                layer0DrawEpoch = 5L,
+                lastBakedDrawEpoch = 5L,
+                nowNs = activeUntil + 1L,
+                layer0ActiveUntilNs = activeUntil,
+            ),
+        )
+        assertFalse(
+            shouldRefreshSharedBackdropOnPreDraw(
+                layer0DrawEpoch = 0L,
+                lastBakedDrawEpoch = 0L,
+                nowNs = t0,
+                layer0ActiveUntilNs = 0L,
+            ),
+        )
+    }
 }

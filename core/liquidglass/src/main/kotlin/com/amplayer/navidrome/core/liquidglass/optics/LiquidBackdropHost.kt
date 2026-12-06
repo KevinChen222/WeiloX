@@ -29,19 +29,28 @@ import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.rememberGraphicsLayer
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScrollModifierNode
+import androidx.compose.ui.input.pointer.PointerEvent
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.layout.positionInWindow
+import androidx.compose.ui.node.DelegatingNode
 import androidx.compose.ui.node.DrawModifierNode
 import androidx.compose.ui.node.GlobalPositionAwareModifierNode
 import androidx.compose.ui.node.ModifierNodeElement
+import androidx.compose.ui.node.PointerInputModifierNode
 import androidx.compose.ui.node.invalidateDraw
 import androidx.compose.ui.node.requireDensity
 import androidx.compose.ui.platform.InspectorInfo
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.Velocity
 import com.kyant.backdrop.Backdrop
 import kotlin.math.abs
+import kotlin.math.max
 import kotlin.math.roundToInt
 
 /**
@@ -66,6 +75,28 @@ internal fun shouldUseSinglePassBackdropRecord(
     isReleased: Boolean,
 ): Boolean = !isFrozen && !hasOverlay && !isReleased
 
+internal const val LAYER0_DRAW_ACTIVITY_GRACE_NS: Long = 650_000_000L
+internal const val LAYER0_SCROLL_ACTIVITY_GRACE_NS: Long = 450_000_000L
+internal const val LAYER0_INITIAL_WARMUP_GRACE_NS: Long = 2_500_000_000L
+
+/**
+ * Pure gate deciding whether [SharedBlurredBackdropNode]'s `OnPreDrawListener` should re-bake the
+ * shared offscreen blurred strip on the current frame.
+ *
+ * Returns `true` only when Layer 0 recorded a new draw epoch since the last bake OR is within an
+ * active Layer-0 scroll / fling / touch / transition grace window, so Layer-1-only animations above
+ * the dock (such as `MiniPlayerBar` marquee scrolling or buffering spinners) do not unnecessarily
+ * re-run Layer-0 replay, Gaussian blur, and multi-capsule AGSL refraction while Layer 0 is static.
+ */
+internal fun shouldRefreshSharedBackdropOnPreDraw(
+    layer0DrawEpoch: Long,
+    lastBakedDrawEpoch: Long,
+    nowNs: Long,
+    layer0ActiveUntilNs: Long,
+): Boolean =
+    layer0DrawEpoch != lastBakedDrawEpoch ||
+        (layer0ActiveUntilNs > 0L && nowNs <= layer0ActiveUntilNs)
+
 /**
  * [Backdrop] implementation matching `kyant0:backdrop`'s `LayerBackdrop` coordinate & inverse-layer
  * transform semantics while allowing callers to freeze [graphicsLayer] recording on demand without
@@ -80,7 +111,22 @@ internal class FreezableLayerBackdrop(
 
     internal var layerCoordinates: LayoutCoordinates? by mutableStateOf(null)
     internal var hasRecorded: Boolean = false
+    internal var layer0DrawEpoch: Long = 0L
+    internal var layer0ActiveUntilNs: Long = 0L
     private var inverseLayerScope: BackdropInverseLayerScope? = null
+
+    internal fun markLayer0Draw(nowNs: Long = System.nanoTime()) {
+        layer0DrawEpoch += 1L
+        layer0ActiveUntilNs = max(layer0ActiveUntilNs, nowNs + LAYER0_DRAW_ACTIVITY_GRACE_NS)
+    }
+
+    internal fun markLayer0Active(
+        graceNs: Long,
+        nowNs: Long = System.nanoTime(),
+    ) {
+        if (graceNs <= 0L) return
+        layer0ActiveUntilNs = max(layer0ActiveUntilNs, nowNs + graceNs)
+    }
 
     override fun DrawScope.drawBackdrop(
         density: Density,
@@ -240,7 +286,71 @@ private class FreezableLayerBackdropNode(
     var backdrop: FreezableLayerBackdrop,
     var freezeRecording: (() -> Boolean)?,
     var onDrawOverlay: (DrawScope.(backdropOriginInRoot: Offset) -> Unit)?,
-) : Modifier.Node(), DrawModifierNode, GlobalPositionAwareModifierNode {
+) : DelegatingNode(),
+    DrawModifierNode,
+    GlobalPositionAwareModifierNode,
+    PointerInputModifierNode {
+
+    /**
+     * Pure passive scroll/fling observer on Layer 0: never consumes scroll deltas or velocity,
+     * only extends [FreezableLayerBackdrop.layer0ActiveUntilNs] so descendant `LazyColumn` and
+     * `LazyRow` drags/flings keep the shared dock blurred strip updating at native 120Hz.
+     */
+    private val layer0ScrollObserver = object : NestedScrollConnection {
+        override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+            if (available != Offset.Zero) {
+                backdrop.markLayer0Active(LAYER0_SCROLL_ACTIVITY_GRACE_NS)
+            }
+            return Offset.Zero
+        }
+
+        override fun onPostScroll(
+            consumed: Offset,
+            available: Offset,
+            source: NestedScrollSource,
+        ): Offset {
+            if (consumed != Offset.Zero || available != Offset.Zero) {
+                backdrop.markLayer0Active(LAYER0_SCROLL_ACTIVITY_GRACE_NS)
+            }
+            return Offset.Zero
+        }
+
+        override suspend fun onPreFling(available: Velocity): Velocity {
+            if (available != Velocity.Zero) {
+                backdrop.markLayer0Active(LAYER0_DRAW_ACTIVITY_GRACE_NS)
+            }
+            return Velocity.Zero
+        }
+
+        override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
+            if (consumed != Velocity.Zero || available != Velocity.Zero) {
+                backdrop.markLayer0Active(LAYER0_DRAW_ACTIVITY_GRACE_NS)
+            }
+            return Velocity.Zero
+        }
+    }
+
+    init {
+        delegate(nestedScrollModifierNode(layer0ScrollObserver, dispatcher = null))
+    }
+
+    override fun onAttach() {
+        backdrop.markLayer0Active(LAYER0_INITIAL_WARMUP_GRACE_NS)
+    }
+
+    override fun onPointerEvent(
+        pointerEvent: PointerEvent,
+        pass: PointerEventPass,
+        bounds: IntSize,
+    ) {
+        if (pass == PointerEventPass.Initial) {
+            backdrop.markLayer0Active(LAYER0_DRAW_ACTIVITY_GRACE_NS)
+        }
+    }
+
+    override fun onCancelPointerInput() {
+        // Passive observer; no gesture state to cancel.
+    }
 
     override fun ContentDrawScope.draw() {
         val isFrozen = freezeRecording?.invoke() == true
@@ -281,6 +391,7 @@ private class FreezableLayerBackdropNode(
                 }
             }
             backdrop.hasRecorded = true
+            backdrop.markLayer0Draw()
             drawLayer(backdrop.graphicsLayer)
             return
         }
@@ -303,6 +414,7 @@ private class FreezableLayerBackdropNode(
             }
         }
         backdrop.hasRecorded = true
+        backdrop.markLayer0Draw()
     }
 
     override fun onGloballyPositioned(coordinates: LayoutCoordinates) {

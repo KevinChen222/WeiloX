@@ -19,6 +19,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -46,6 +48,11 @@ class RoomOtherCacheRepository internal constructor(
 
     private val _clearGeneration = MutableStateFlow(0L)
     override val clearGeneration: StateFlow<Long> = _clearGeneration.asStateFlow()
+
+    // Single-flight coalescing so concurrent callers share one estimation query instead of
+    // piling up on SQLiteConnectionPool; maintenanceLock serializes clear/evict mutations.
+    private val estimateCoalescer = FreshRequestCache<String, DatabaseOtherCacheBytes>(ttlMs = 0L)
+    private val maintenanceLock = Mutex()
 
     override fun currentGeneration(): Long = _clearGeneration.value
 
@@ -183,7 +190,10 @@ class RoomOtherCacheRepository internal constructor(
         if (serverId != null && serverId.isLocalFolderId) {
             return DatabaseOtherCacheBytes()
         }
-        return estimateBytesInternal(serverId?.value)
+        val key = serverId?.value ?: ALL_SERVERS_ESTIMATE_KEY
+        return estimateCoalescer.load(key, force = true) {
+            estimateBytesInternal(serverId?.value)
+        }
     }
 
     override suspend fun clearRemoteOtherCache(
@@ -191,32 +201,35 @@ class RoomOtherCacheRepository internal constructor(
     ): Long {
         if (serverId != null && serverId.isLocalFolderId) return 0L
         val targetServer = serverId?.value
-        // Increment generation atomically BEFORE entering the Room transaction so any in-flight
-        // remote write that started before this clear rejects committing stale data back to Room.
-        _clearGeneration.update { it + 1L }
-        var freedBytes = 0L
-        runInTransaction {
-            val before = estimateBytesInternal(targetServer)
-            ledgerDao.deleteRemote(targetServer)
-            probeDao.deleteRemote(targetServer)
-            ledgerDao.deleteRemoteLyricsCache(targetServer)
-            ledgerDao.deleteRemoteKeys(targetServer)
-            ledgerDao.deleteRemoteAlbumListEntries(targetServer)
-            ledgerDao.deleteRemoteGenres(targetServer)
-            ledgerDao.deleteRemoteMusicFolders(targetServer)
-            ledgerDao.deleteRemoteNonDevicePlaylists(targetServer)
-            ledgerDao.deleteUnprotectedRemoteSongs(targetServer)
-            ledgerDao.deleteUnprotectedRemoteAlbums(targetServer)
-            ledgerDao.deleteUnprotectedRemoteArtists(targetServer)
-            val after = estimateBytesInternal(targetServer)
-            freedBytes = (before.totalBytes - after.totalBytes).coerceAtLeast(0L)
+        return maintenanceLock.withLock {
+            // Increment generation atomically BEFORE entering the Room transaction so any in-flight
+            // remote write that started before this clear rejects committing stale data back to Room.
+            _clearGeneration.update { it + 1L }
+            var freedBytes = 0L
+            runInTransaction {
+                val before = estimateBytesInternal(targetServer)
+                ledgerDao.deleteRemote(targetServer)
+                probeDao.deleteRemote(targetServer)
+                ledgerDao.deleteRemoteLyricsCache(targetServer)
+                ledgerDao.deleteRemoteKeys(targetServer)
+                ledgerDao.deleteRemoteAlbumListEntries(targetServer)
+                ledgerDao.deleteRemoteGenres(targetServer)
+                ledgerDao.deleteRemoteMusicFolders(targetServer)
+                ledgerDao.deleteRemoteNonDevicePlaylists(targetServer)
+                ledgerDao.deleteUnprotectedRemoteSongs(targetServer)
+                ledgerDao.deleteUnprotectedRemoteAlbums(targetServer)
+                ledgerDao.deleteUnprotectedRemoteArtists(targetServer)
+                val after = estimateBytesInternal(targetServer)
+                freedBytes = (before.totalBytes - after.totalBytes).coerceAtLeast(0L)
+            }
+            estimateCoalescer.invalidateAll()
+            freedBytes
         }
-        return freedBytes
     }
 
     override suspend fun evictToQuota(
         allocation: OtherCacheQuotaAllocation,
-    ): Long {
+    ): Long = maintenanceLock.withLock {
         var freedBytes = 0L
         runInTransaction {
             val before = estimateBytesInternal(null)
@@ -226,7 +239,8 @@ class RoomOtherCacheRepository internal constructor(
             val after = estimateBytesInternal(null)
             freedBytes = (before.totalBytes - after.totalBytes).coerceAtLeast(0L)
         }
-        return freedBytes
+        estimateCoalescer.invalidateAll()
+        freedBytes
     }
 
     private suspend fun evictProbesToQuota(currentBytes: Long, limitBytes: Long) {
@@ -401,6 +415,7 @@ class RoomOtherCacheRepository internal constructor(
         ).coerceAtLeast(0L)
 
     private companion object {
+        const val ALL_SERVERS_ESTIMATE_KEY = "__all__"
         const val EVICT_TARGET_PERCENT = 90L
         const val EVICT_BATCH_SIZE = 64
         const val MAX_EVICTION_PASSES = 32
