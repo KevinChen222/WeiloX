@@ -1,10 +1,12 @@
 package com.amplayer.navidrome.ui.settings
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -13,6 +15,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -23,6 +26,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
@@ -32,8 +38,11 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.amplayer.navidrome.core.designsystem.components.AmHairlineDivider
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcons
+import com.amplayer.navidrome.core.designsystem.theme.AmMotion
 import com.amplayer.navidrome.core.designsystem.theme.AmShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
+import com.amplayer.navidrome.core.designsystem.theme.rememberScaledMochiSpring
 import com.amplayer.navidrome.core.designsystem.theme.tabularNumbers
 import com.amplayer.navidrome.core.model.CacheRefreshPreset
 import com.amplayer.navidrome.core.model.CacheResourceKind
@@ -174,11 +183,29 @@ internal fun OtherCacheBreakdownExpandable(
                 style = AmTheme.typography.caption1.copy(fontWeight = FontWeight.Medium),
                 color = colors.brandText,
             )
-            Text(
-                text = if (expanded) "收起 ▴" else "展开 ▾",
-                style = AmTheme.typography.caption1,
-                color = colors.labelSecondary,
+            val chevronRotation by animateFloatAsState(
+                targetValue = if (expanded) 180f else 0f,
+                animationSpec = rememberScaledMochiSpring(AmMotion.Settle),
+                label = "other_cache_breakdown_chevron",
             )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(3.dp),
+            ) {
+                Text(
+                    text = if (expanded) "收起" else "展开",
+                    style = AmTheme.typography.caption1,
+                    color = colors.labelSecondary,
+                )
+                Image(
+                    painter = rememberVectorPainter(WeiloMochiIcons.chevronDown()),
+                    contentDescription = null,
+                    colorFilter = ColorFilter.tint(colors.labelSecondary),
+                    modifier = Modifier
+                        .size(12.dp)
+                        .graphicsLayer { rotationZ = chevronRotation },
+                )
+            }
         }
 
         AnimatedVisibility(
@@ -291,11 +318,29 @@ internal fun SettingsCacheRefreshPolicyBlock(
                 style = AmTheme.typography.caption1.copy(fontWeight = FontWeight.Medium),
                 color = colors.brandText,
             )
-            Text(
-                text = if (expanded) "收起 ▴" else "展开 ▾",
-                style = AmTheme.typography.caption1,
-                color = colors.labelSecondary,
+            val chevronRotation by animateFloatAsState(
+                targetValue = if (expanded) 180f else 0f,
+                animationSpec = rememberScaledMochiSpring(AmMotion.Settle),
+                label = "other_cache_breakdown_chevron",
             )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(3.dp),
+            ) {
+                Text(
+                    text = if (expanded) "收起" else "展开",
+                    style = AmTheme.typography.caption1,
+                    color = colors.labelSecondary,
+                )
+                Image(
+                    painter = rememberVectorPainter(WeiloMochiIcons.chevronDown()),
+                    contentDescription = null,
+                    colorFilter = ColorFilter.tint(colors.labelSecondary),
+                    modifier = Modifier
+                        .size(12.dp)
+                        .graphicsLayer { rotationZ = chevronRotation },
+                )
+            }
         }
 
         AnimatedVisibility(

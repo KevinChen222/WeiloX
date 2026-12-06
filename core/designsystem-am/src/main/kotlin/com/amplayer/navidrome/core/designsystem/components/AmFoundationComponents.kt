@@ -1,13 +1,11 @@
 package com.amplayer.navidrome.core.designsystem.components
 
 import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -48,6 +46,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.Image
+import com.amplayer.navidrome.core.designsystem.mochi.weiloCardPressFeedback
 import com.amplayer.navidrome.core.designsystem.theme.AmMotion
 import com.amplayer.navidrome.core.designsystem.theme.AmShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
@@ -56,12 +55,18 @@ import com.amplayer.navidrome.core.liquidglass.physics.liquidButtonGesture
 import com.amplayer.navidrome.core.liquidglass.physics.rememberLiquidButtonState
 import com.amplayer.navidrome.core.liquidglass.physics.rememberReducedMotion
 import com.amplayer.navidrome.core.liquidglass.tuning.LocalLiquidGlassTuning
-import com.kyant.capsule.ContinuousRoundedRectangle
 import kotlinx.collections.immutable.ImmutableList
+import ui.feice.mochi.anim.mochiReduceMotion
+import ui.feice.mochi.effect.glow.mochiPressGlow
+import ui.feice.mochi.effect.glow.rememberMochiGlowState
+import ui.feice.mochi.shape.MochiRoundedRectangle
 
 /**
- * Apple Music card surface using G2 continuous corners (`AmShapes.ArtworkCard` by default)
- * and a 0.5dp subtle hairline border. Supports optional spring press feedback when clickable.
+ * Apple Music card surface using G2 continuous `MochiRoundedRectangle` corners
+ * (`AmShapes.ArtworkCard` by default) and a 0.5dp subtle hairline border.
+ *
+ * When [onClick] is provided, attaches zero-layer-at-rest Mochi press deformation and fingertip
+ * glow respecting [ui.feice.mochi.anim.LocalMochiReduceMotion].
  */
 @Composable
 fun AmCard(
@@ -72,15 +77,24 @@ fun AmCard(
     onClick: (() -> Unit)? = null,
     content: @Composable BoxScope.() -> Unit,
 ) {
-    val interactionSource = remember { MutableInteractionSource() }
-    val pressed by interactionSource.collectIsPressedAsState()
-    val scale by animateFloatAsState(
-        targetValue = if (onClick != null && pressed) 0.98f else 1f,
-        animationSpec = AmMotion.TactilePressSpring,
-        label = "am_card_press_scale",
-    )
+    val reduceMotion = mochiReduceMotion()
+    val deformModifier = if (onClick != null) {
+        Modifier.weiloCardPressFeedback(
+            shape = shape,
+            scale = 0.98f,
+            enableGlow = false,
+        )
+    } else {
+        Modifier
+    }
+    val glowModifier = if (onClick != null && !reduceMotion) {
+        Modifier.mochiPressGlow(state = rememberMochiGlowState(), shape = shape)
+    } else {
+        Modifier
+    }
 
     val clickableModifier = if (onClick != null) {
+        val interactionSource = remember { MutableInteractionSource() }
         Modifier.clickable(
             interactionSource = interactionSource,
             indication = null,
@@ -93,12 +107,10 @@ fun AmCard(
 
     Box(
         modifier = modifier
-            .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
-            }
+            .then(deformModifier)
             .clip(shape)
             .background(containerColor, shape)
+            .then(glowModifier)
             .border(0.5.dp, borderColor, shape)
             .then(clickableModifier),
         content = content,
@@ -251,8 +263,8 @@ private fun AmPillButtonBase(
     }
 }
 
-private val SegmentedTrackShape = ContinuousRoundedRectangle(10.dp)
-private val SegmentedThumbShape = ContinuousRoundedRectangle(8.dp)
+private val SegmentedTrackShape = MochiRoundedRectangle(10.dp)
+private val SegmentedThumbShape = MochiRoundedRectangle(8.dp)
 
 /**
  * Shared geometry and visual constants for [AmSegmentedControl].

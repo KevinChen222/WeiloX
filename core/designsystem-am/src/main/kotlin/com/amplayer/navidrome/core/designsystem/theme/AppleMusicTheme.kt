@@ -113,6 +113,7 @@ fun AppleMusicTheme(
     ) {
         WeiloMochiThemeBridge(
             amColors = colors,
+            amTypography = typography,
             customFontFamily = customFontFamily,
             motionTimeScale = motionTimeScale,
         ) {

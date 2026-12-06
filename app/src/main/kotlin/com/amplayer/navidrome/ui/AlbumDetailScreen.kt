@@ -113,7 +113,9 @@ import com.amplayer.navidrome.core.designsystem.cover.SubsonicCoverRequest
 import com.amplayer.navidrome.core.designsystem.cover.cachedHeroPreview
 import com.amplayer.navidrome.core.designsystem.cover.toCoilImageRequest
 import com.amplayer.navidrome.core.designsystem.motion.amElasticPullStretch
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcons
 import com.amplayer.navidrome.core.designsystem.theme.AlbumBackdropPalette
+import com.amplayer.navidrome.core.designsystem.theme.AmArtworkRadii
 import com.amplayer.navidrome.core.designsystem.theme.AmShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.designsystem.theme.tabularNumbers
@@ -578,22 +580,22 @@ fun AlbumDetailScreen(
                                             heroShadowPainter.draw(
                                                 drawScope = this,
                                                 rect = Rect(0f, 0f, size.width, size.height),
-                                                cornerRadiusPx = 12.dp.toPx(),
+                                                cornerRadiusPx = AmArtworkRadii.DetailHeroDp.dp.toPx(),
                                                 blurRadiusPx = 22.dp.toPx() * strength,
                                                 offsetYPx = 10.dp.toPx() * strength,
                                                 alpha = heroShadowBaseAlpha * strength,
                                             )
                                         }
-                                        .clip(AmShapes.ArtworkHero)
+                                        .clip(AmArtworkRadii.DetailHeroShape)
                                         .then(
                                             if (heroPainter == null) {
-                                                Modifier.background(colors.artworkPlaceholder, AmShapes.ArtworkHero)
+                                                Modifier.background(colors.artworkPlaceholder, AmArtworkRadii.DetailHeroShape)
                                             } else {
                                                 Modifier
                                             },
                                         )
                                         .drawWithCache {
-                                            val outline = AmShapes.ArtworkHero.createOutline(size, layoutDirection, this)
+                                            val outline = AmArtworkRadii.DetailHeroShape.createOutline(size, layoutDirection, this)
                                             val stroke = Stroke(width = 0.5.dp.toPx())
                                             onDrawWithContent {
                                                 drawContent()
@@ -613,7 +615,12 @@ fun AlbumDetailScreen(
                                     contentAlignment = Alignment.Center,
                                 ) {
                                     if (heroPainter == null) {
-                                        Text(text = "♫", fontSize = 52.sp, color = secondaryInk)
+                                        Image(
+                                            painter = rememberVectorPainter(WeiloMochiIcons.musicalNotes(selected = false)),
+                                            contentDescription = null,
+                                            colorFilter = ColorFilter.tint(secondaryInk),
+                                            modifier = Modifier.size(52.dp),
+                                        )
                                     } else {
                                         Image(
                                             painter = heroPainter,
@@ -961,8 +968,10 @@ fun AlbumDetailScreen(
                                             },
                                         contentAlignment = Alignment.Center,
                                     ) {
-                                        AlbumDownloadedCheckmarkIcon(
-                                            tint = primaryInk,
+                                        Image(
+                                            painter = rememberVectorPainter(WeiloMochiIcons.checkmark()),
+                                            contentDescription = null,
+                                            colorFilter = ColorFilter.tint(primaryInk),
                                             modifier = Modifier.size(20.dp),
                                         )
                                     }
@@ -1045,7 +1054,7 @@ fun AlbumDetailScreen(
                                         contentAlignment = Alignment.Center,
                                     ) {
                                         Image(
-                                            painter = rememberVectorPainter(AlbumDetailIcons.Plus),
+                                            painter = rememberVectorPainter(WeiloMochiIcons.add()),
                                             contentDescription = null,
                                             colorFilter = ColorFilter.tint(
                                                 if (playEnabled) primaryInk else primaryInk.copy(alpha = 0.45f),
@@ -1465,12 +1474,12 @@ fun AlbumDetailScreen(
                         modifier = Modifier.align(Alignment.CenterEnd),
                     ) {
                         Image(
-                            painter = rememberVectorPainter(AlbumDetailIcons.Share),
+                            painter = rememberVectorPainter(WeiloMochiIcons.share(selected = false)),
                             contentDescription = null,
                             colorFilter = ColorFilter.tint(primaryInk),
                             modifier = Modifier
                                 .offset(x = (-1).dp)
-                                .size(25.dp),
+                                .size(24.dp),
                         )
                     }
                 }
@@ -1650,30 +1659,6 @@ private fun AlbumDescriptionBlock(
     }
 }
 
-@Composable
-private fun AlbumDownloadedCheckmarkIcon(
-    tint: Color,
-    modifier: Modifier = Modifier,
-) {
-    Canvas(modifier = modifier) {
-        val strokePx = 2.4.dp.toPx()
-        val path = Path().apply {
-            moveTo(size.width * 0.18f, size.height * 0.54f)
-            lineTo(size.width * 0.42f, size.height * 0.77f)
-            lineTo(size.width * 0.84f, size.height * 0.25f)
-        }
-        drawPath(
-            path = path,
-            color = tint,
-            style = Stroke(
-                width = strokePx,
-                cap = StrokeCap.Round,
-                join = StrokeJoin.Round,
-            ),
-        )
-    }
-}
-
 private class TrackRowBoundsHolder {
     var centerYFraction: Float = 0.45f
     var boundsInRoot: Rect? = null
@@ -1807,48 +1792,6 @@ private fun ImmersiveAlbumTrackRow(
 private object AlbumDetailIcons {
     private const val VIEWPORT = 24f
 
-    val ChevronLeft: ImageVector by lazy {
-        iconBuilder("AlbumChevronLeft").apply {
-            path(
-                stroke = SolidColor(Color.Black),
-                strokeLineWidth = 2.85f,
-                strokeLineCap = StrokeCap.Round,
-                strokeLineJoin = StrokeJoin.Round,
-            ) {
-                moveTo(15.2f, 3.6f)
-                lineTo(7.4f, 12.0f)
-                lineTo(15.2f, 20.4f)
-            }
-        }.build()
-    }
-
-    val Share: ImageVector by lazy {
-        iconBuilder("AlbumShare").apply {
-            path(
-                stroke = SolidColor(Color.Black),
-                strokeLineWidth = 2.35f,
-                strokeLineCap = StrokeCap.Round,
-                strokeLineJoin = StrokeJoin.Round,
-            ) {
-                moveTo(12.0f, 14.2f)
-                verticalLineTo(2.8f)
-                moveTo(8.3f, 6.4f)
-                lineTo(12.0f, 2.7f)
-                lineTo(15.7f, 6.4f)
-                moveTo(8.6f, 8.6f)
-                horizontalLineTo(7.6f)
-                arcTo(3.0f, 3.0f, 0f, false, false, 4.6f, 11.6f)
-                verticalLineTo(18.4f)
-                arcTo(3.0f, 3.0f, 0f, false, false, 7.6f, 21.4f)
-                horizontalLineTo(16.4f)
-                arcTo(3.0f, 3.0f, 0f, false, false, 19.4f, 18.4f)
-                verticalLineTo(11.6f)
-                arcTo(3.0f, 3.0f, 0f, false, false, 16.4f, 8.6f)
-                horizontalLineTo(15.4f)
-            }
-        }.build()
-    }
-
     /** Bold crossing S-curves with solid rounded triangular arrowheads matching the reference shuffle glyph. */
     val Shuffle: ImageVector by lazy {
         iconBuilder("AlbumShuffle").apply {
@@ -1889,22 +1832,6 @@ private object AlbumDetailIcons {
                 lineTo(8.08f, 21.04f)
                 arcTo(1.75f, 1.75f, 0f, false, true, 5.4f, 19.55f)
                 close()
-            }
-        }.build()
-    }
-
-    val Plus: ImageVector by lazy {
-        iconBuilder("AlbumPlus").apply {
-            path(
-                stroke = SolidColor(Color.Black),
-                strokeLineWidth = 2.75f,
-                strokeLineCap = StrokeCap.Round,
-                strokeLineJoin = StrokeJoin.Round,
-            ) {
-                moveTo(12.0f, 4.4f)
-                verticalLineTo(19.6f)
-                moveTo(4.4f, 12.0f)
-                horizontalLineTo(19.6f)
             }
         }.build()
     }

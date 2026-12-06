@@ -16,7 +16,7 @@
     <string name="server_settings_section_others">Other Music Sources</string>
     <string name="server_settings_empty_title">No music sources yet</string>
     <string name="server_settings_empty_body">Add a remote server, choose a local folder, or restore from a backup.</string>
-    <string name="server_settings_back">‹ Back</string>
+    <string name="server_settings_back">Back</string>
     <string name="server_settings_active">Active</string>
     <string name="server_settings_local">Local</string>
     <string name="server_settings_local_title">Local Music</string>
@@ -27,7 +27,7 @@
     <string name="server_settings_local_rescan">Rescan</string>
     <string name="server_settings_local_reset">Reset All Folders</string>
     <string name="server_settings_local_unconfigured_hint">Choose local folders to scan and play offline</string>
-    <string name="server_settings_local_add_action">Add ›</string>
+    <string name="server_settings_local_add_action">Add</string>
     <string name="server_settings_local_switch_action">Switch to This Local Library</string>
     <string name="server_settings_remote">Account &amp; Authentication</string>
     <string name="server_settings_name">Server name</string>
@@ -91,7 +91,7 @@
     <string name="server_onboarding_subtitle">Connect a music server, choose a local folder, or restore from a backup.</string>
     <string name="server_onboarding_saved_header">Quick sign-in to saved servers</string>
     <string name="server_onboarding_local_folder_subtitle">Local folder · %1$s</string>
-    <string name="server_onboarding_connect_action">Connect ›</string>
+    <string name="server_onboarding_connect_action">Connect</string>
     <string name="server_onboarding_connect_submit">Connect and Open Library</string>
     <string name="server_onboarding_licenses_footer">Open-Source Licenses &amp; Credits · GPL-3.0-or-later</string>
 

@@ -110,6 +110,12 @@ object JellyZoomTransitionMath {
     const val VIEWPORT_CLIP_RELEASE_PROGRESS: Float = 0.38f
     const val MID_FLIGHT_CORNER_DP: Float = 32f
     const val OPEN_CONTENT_PORTAL_ZOOM_EXTRA: Float = 0.020f
+
+    /**
+     * Default album detail hero artwork corner radius (dp).
+     * Must remain synchronized with `AmArtworkRadii.DetailHeroDp` (`12f`) in `:core:designsystem-am`
+     * so shared-artwork handoffs settle with zero corner discontinuity.
+     */
     const val DEFAULT_HERO_CORNER_DP: Float = 12f
     const val MAX_SCRIM_ALPHA: Float = 0.34f
     const val DRAG_DISMISS_DISTANCE_DP: Float = 82f

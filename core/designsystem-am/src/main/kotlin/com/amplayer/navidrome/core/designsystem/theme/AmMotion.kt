@@ -1,20 +1,114 @@
 package com.amplayer.navidrome.core.designsystem.theme
 
+import androidx.compose.animation.core.FastOutLinearInEasing
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.FiniteAnimationSpec
 import androidx.compose.animation.core.SpringSpec
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.ProvidableCompositionLocal
 import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.remember
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import com.amplayer.navidrome.core.jelly.JellyTimeScale
+import com.amplayer.navidrome.core.jelly.LocalJellyTimeScale
+import ui.feice.mochi.anim.mochiReduceMotion
 
 /**
- * Centralized iOS 26 motion physics tokens for Apple Music surfaces, sheets, navigation transitions,
- * and tactile controls. Tuned to be gracefully unhurried with crisp settling and zero jitter.
+ * Centralized iOS 26 / Mochi motion physics tokens for Apple Music surfaces, sheets, navigation
+ * transitions, and tactile controls.
+ *
+ * General spatial springs align with Mochi's `MochiMotionTokens` choreography tiers (`Page`,
+ * `Present`, `Pop`, `Control`, `Settle`, `Bounce`, `PressDown`, `PressRelease`), while opacity
+ * fades use independent short durations ([FadeDurationMs] = 150ms, [FadeOutDurationMs] = 120ms)
+ * and calibrated navigation/Now Playing sheet springs remain preserved.
  */
 @Immutable
 object AmMotion {
+    private const val DEFAULT_VISIBILITY_THRESHOLD: Float = 0.0005f
+
+    // --- Mochi iOS 26 Standard Motion Tokens (§2.2) ---
+
+    /** Page-level spatial motion: response 0.42s, critical damping (`1.00f / 223.80f`). */
+    val Page: SpringSpec<Float> = spring(
+        dampingRatio = 1.00f,
+        stiffness = 223.80f,
+        visibilityThreshold = DEFAULT_VISIBILITY_THRESHOLD,
+    )
+
+    /** Surface presentation (sheet rise, toast expand, search reveal): response 0.42s (`0.86f / 223.80f`). */
+    val Present: SpringSpec<Float> = spring(
+        dampingRatio = 0.86f,
+        stiffness = 223.80f,
+        visibilityThreshold = DEFAULT_VISIBILITY_THRESHOLD,
+    )
+
+    /** Compact popover / dialog / index bubble pop: response 0.36s (`0.78f / 304.62f`). */
+    val Pop: SpringSpec<Float> = spring(
+        dampingRatio = 0.78f,
+        stiffness = 304.62f,
+        visibilityThreshold = DEFAULT_VISIBILITY_THRESHOLD,
+    )
+
+    /** Control displacement (edit mode, reorder shift, swipe snap, segmented thumb): response 0.34s (`0.86f / 341.51f`). */
+    val Control: SpringSpec<Float> = spring(
+        dampingRatio = 0.86f,
+        stiffness = 341.51f,
+        visibilityThreshold = DEFAULT_VISIBILITY_THRESHOLD,
+    )
+
+    /** Crisp critically damped settle (dismiss, card height, disclosure chevron, checkmark): response 0.28s (`1.00f / 503.55f`). */
+    val Settle: SpringSpec<Float> = spring(
+        dampingRatio = 1.00f,
+        stiffness = 503.55f,
+        visibilityThreshold = DEFAULT_VISIBILITY_THRESHOLD,
+    )
+
+    /** Expressive bounce (selection check, badge pop, favorite star): response 0.34s (`0.55f / 341.51f`). */
+    val Bounce: SpringSpec<Float> = spring(
+        dampingRatio = 0.55f,
+        stiffness = 341.51f,
+        visibilityThreshold = DEFAULT_VISIBILITY_THRESHOLD,
+    )
+
+    /** Tactile control press-down: response 0.22s (`0.62f / 815.67f`). */
+    val PressDown: SpringSpec<Float> = spring(
+        dampingRatio = 0.62f,
+        stiffness = 815.67f,
+        visibilityThreshold = DEFAULT_VISIBILITY_THRESHOLD,
+    )
+
+    /** Tactile control press-release rebound: response 0.38s (`0.62f / 273.40f`). */
+    val PressRelease: SpringSpec<Float> = spring(
+        dampingRatio = 0.62f,
+        stiffness = 273.40f,
+        visibilityThreshold = DEFAULT_VISIBILITY_THRESHOLD,
+    )
+
+    /** Opacity fade-in duration (ms), decoupled from spatial springs. */
+    const val FadeDurationMs: Int = 150
+
+    /** Opacity fade-out duration (ms), faster than fade-in so exiting content yields cleanly. */
+    const val FadeOutDurationMs: Int = 120
+
+    /** Standard 150ms opacity fade-in spec (`FastOutSlowInEasing`). */
+    val Fade: FiniteAnimationSpec<Float> = tween(
+        durationMillis = FadeDurationMs,
+        easing = FastOutSlowInEasing,
+    )
+
+    /** Standard 120ms opacity fade-out spec (`FastOutLinearInEasing`). */
+    val FadeOut: FiniteAnimationSpec<Float> = tween(
+        durationMillis = FadeOutDurationMs,
+        easing = FastOutLinearInEasing,
+    )
+
+    // --- Calibrated WeiloX Domain & Control Springs ---
+
     /** Full-screen Now Playing sheet expansion spring. */
     val SheetExpandSpring: SpringSpec<Float> = spring(
         dampingRatio = 0.88f,
@@ -35,7 +129,7 @@ object AmMotion {
     val MeiloXSheetExpandSpring: SpringSpec<Float> = spring(
         dampingRatio = 0.88f,
         stiffness = 92f,
-        visibilityThreshold = 0.0005f,
+        visibilityThreshold = DEFAULT_VISIBILITY_THRESHOLD,
     )
 
     /**
@@ -46,7 +140,7 @@ object AmMotion {
     val MeiloXSheetCollapseSpring: SpringSpec<Float> = spring(
         dampingRatio = 0.88f,
         stiffness = 92f,
-        visibilityThreshold = 0.0005f,
+        visibilityThreshold = DEFAULT_VISIBILITY_THRESHOLD,
     )
 
     /** iOS horizontal parallax navigation push/pop spring for album, artist, and detail routes. */
@@ -61,10 +155,10 @@ object AmMotion {
         stiffness = 310f,
     )
 
-    /** Liquid Glass bottom tab lens glide & drag-release snap spring. */
+    /** Liquid Glass bottom tab lens glide & drag-release snap spring (Mochi `TabBarState`: `0.72f / 223.80f`). */
     val TabLensSpring: SpringSpec<Float> = spring(
-        dampingRatio = 0.80f,
-        stiffness = 140f,
+        dampingRatio = 0.72f,
+        stiffness = 223.80f,
     )
 
     /** Long-press frosted glass context menu presentation spring. */
@@ -91,23 +185,119 @@ object AmMotion {
         stiffness = 155f,
     )
 
-    /** Micro-interaction tactile press/release spring for pills, buttons, and cards. */
-    val TactilePressSpring: SpringSpec<Float> = spring(
-        dampingRatio = 0.80f,
-        stiffness = 230f,
-    )
+    /** Tactile press-down spring aligned with Mochi [PressDown] (`0.62f / 815.67f`). */
+    val TactilePressDownSpring: SpringSpec<Float> = PressDown
 
-    /** Smooth Dp spring for segmented control thumb and chrome bar height transitions. */
+    /** Micro-interaction tactile press spring aligned with Mochi [PressDown] (`0.62f / 815.67f`). */
+    val TactilePressSpring: SpringSpec<Float> = PressDown
+
+    /** Micro-interaction tactile release rebound spring aligned with Mochi [PressRelease] (`0.62f / 273.40f`). */
+    val TactilePressReleaseSpring: SpringSpec<Float> = PressRelease
+
+    /** Smooth Dp spring for segmented control thumb and chrome bar height transitions (Mochi [Control]: `0.86f / 341.51f`). */
     val LayoutDpSpring: SpringSpec<Dp> = spring(
         dampingRatio = 0.86f,
-        stiffness = 165f,
+        stiffness = 341.51f,
     )
 
-    /** Soft alpha/opacity settle spring for pinned glass bars and chrome crossfades. */
-    val SoftFadeSpring: SpringSpec<Float> = spring(
-        dampingRatio = 0.96f,
-        stiffness = 180f,
+    /** Soft critically damped settle spring aligned with Mochi [Settle] (`1.00f / 503.55f`); pure opacity fades should prefer [Fade]/[FadeOut]. */
+    val SoftFadeSpring: SpringSpec<Float> = Settle
+}
+
+/**
+ * Pure helper building a Mochi-aligned spring whose stiffness is quadratically scaled by
+ * [timeScale] via `JellyTimeScale.scaleStiffness` (`k' = max(k * f^2, 0.5f)`).
+ *
+ * When [reduceMotion] is `true`, returns `snap()` so overshoot and spring bounces settle
+ * immediately under system Reduce Motion.
+ */
+fun <T> scaledMochiSpring(
+    stiffness: Float,
+    dampingRatio: Float,
+    timeScale: Float = JellyTimeScale.DEFAULT_TIME_SCALE,
+    visibilityThreshold: T? = null,
+    reduceMotion: Boolean = false,
+): FiniteAnimationSpec<T> {
+    if (reduceMotion) return snap()
+    return spring(
+        dampingRatio = JellyTimeScale.clampDampingRatio(dampingRatio, fallback = 0.86f),
+        stiffness = JellyTimeScale.scaleStiffness(baseStiffness = stiffness, timeScale = timeScale),
+        visibilityThreshold = visibilityThreshold,
     )
+}
+
+/**
+ * Scales an existing [SpringSpec] by [timeScale] via `JellyTimeScale.scaleStiffness` while
+ * preserving its damping ratio and visibility threshold, or collapses to `snap()` under
+ * [reduceMotion].
+ */
+fun <T> scaledMochiSpring(
+    spec: SpringSpec<T>,
+    timeScale: Float = JellyTimeScale.DEFAULT_TIME_SCALE,
+    reduceMotion: Boolean = false,
+): FiniteAnimationSpec<T> = scaledMochiSpring(
+    stiffness = spec.stiffness,
+    dampingRatio = spec.dampingRatio,
+    timeScale = timeScale,
+    visibilityThreshold = spec.visibilityThreshold,
+    reduceMotion = reduceMotion,
+)
+
+/**
+ * Remembers a Mochi spring scaled by [LocalJellyTimeScale] and honoring [ui.feice.mochi.anim.LocalMochiReduceMotion].
+ */
+@Composable
+fun <T> rememberScaledMochiSpring(
+    stiffness: Float,
+    dampingRatio: Float,
+    visibilityThreshold: T? = null,
+): FiniteAnimationSpec<T> {
+    val timeScale = LocalJellyTimeScale.current
+    val reduceMotion = mochiReduceMotion()
+    return remember(stiffness, dampingRatio, visibilityThreshold, timeScale, reduceMotion) {
+        scaledMochiSpring(
+            stiffness = stiffness,
+            dampingRatio = dampingRatio,
+            timeScale = timeScale,
+            visibilityThreshold = visibilityThreshold,
+            reduceMotion = reduceMotion,
+        )
+    }
+}
+
+/**
+ * Remembers a scaled version of [spec] (e.g. `AmMotion.Settle`, `AmMotion.Control`, `AmMotion.Pop`)
+ * honoring [LocalJellyTimeScale] and [ui.feice.mochi.anim.LocalMochiReduceMotion].
+ */
+@Composable
+fun <T> rememberScaledMochiSpring(
+    spec: SpringSpec<T>,
+): FiniteAnimationSpec<T> = rememberScaledMochiSpring(
+    stiffness = spec.stiffness,
+    dampingRatio = spec.dampingRatio,
+    visibilityThreshold = spec.visibilityThreshold,
+)
+
+/**
+ * Remembers an opacity fade spec ([AmMotion.FadeDurationMs] 150ms in / [AmMotion.FadeOutDurationMs]
+ * 120ms out) scaled by [LocalJellyTimeScale] and snapping immediately under Reduce Motion.
+ */
+@Composable
+fun rememberScaledFadeSpec(fadeOut: Boolean = false): FiniteAnimationSpec<Float> {
+    val timeScale = LocalJellyTimeScale.current
+    val reduceMotion = mochiReduceMotion()
+    return remember(fadeOut, timeScale, reduceMotion) {
+        if (reduceMotion) {
+            snap()
+        } else {
+            val baseMs = if (fadeOut) AmMotion.FadeOutDurationMs else AmMotion.FadeDurationMs
+            val easing = if (fadeOut) FastOutLinearInEasing else FastOutSlowInEasing
+            tween(
+                durationMillis = JellyTimeScale.scaleDurationMs(baseMs, timeScale),
+                easing = easing,
+            )
+        }
+    }
 }
 
 /**
@@ -127,8 +317,8 @@ data class AmMotionConfig(
     val sheetCollapseDamping: Float = 0.92f,
     val pagePushStiffness: Float = 310f,
     val pagePushDamping: Float = 0.98f,
-    val tabLensStiffness: Float = 140f,
-    val tabLensDamping: Float = 0.80f,
+    val tabLensStiffness: Float = 223.80f,
+    val tabLensDamping: Float = 0.72f,
     val contextMenuStiffness: Float = 220f,
     val contextMenuDamping: Float = 1.08f,
     val contextMenuDismissStiffness: Float = 200f,
@@ -137,16 +327,18 @@ data class AmMotionConfig(
     val artworkBreathPlayDamping: Float = 0.72f,
     val artworkBreathPauseStiffness: Float = 155f,
     val artworkBreathPauseDamping: Float = 0.88f,
-    val tactilePressStiffness: Float = 230f,
-    val tactilePressDamping: Float = 0.80f,
-    val layoutDpStiffness: Float = 165f,
+    val tactilePressStiffness: Float = 815.67f,
+    val tactilePressDamping: Float = 0.62f,
+    val tactilePressReleaseStiffness: Float = 273.40f,
+    val tactilePressReleaseDamping: Float = 0.62f,
+    val layoutDpStiffness: Float = 341.51f,
     val layoutDpDamping: Float = 0.86f,
-    val softFadeStiffness: Float = 180f,
-    val softFadeDamping: Float = 0.96f,
+    val softFadeStiffness: Float = 503.55f,
+    val softFadeDamping: Float = 1.00f,
 ) {
     /**
-     * Applies [slowMotionFactor] to [baseStiffness] via `k' = k * factor^2`, clamped safely so
-     * Compose `spring()` invariants (`stiffness > 0`) always hold. Delegates to [JellyTimeScale].
+     * Applies [slowMotionFactor] to [baseStiffness] via `k' = max(k * factor^2, 0.5f)`, clamped
+     * safely so Compose `spring()` invariants (`stiffness > 0`) always hold.
      */
     fun effectiveStiffness(baseStiffness: Float): Float = JellyTimeScale.effectiveSpringStiffness(
         baseStiffness = baseStiffness,
@@ -168,7 +360,7 @@ data class AmMotionConfig(
     )
 
     /**
-     * Returns the calibrated graceful Now Playing expand spring (`stiffness = 105f, damping = 0.96f`,
+     * Returns the calibrated graceful Now Playing expand spring (`stiffness = 92f, damping = 0.88f`,
      * `visibilityThreshold = 0.0005f`), honoring [slowMotionFactor] and custom Motion Lab overrides.
      */
     fun meiloXSheetExpandSpring(): SpringSpec<Float> {
@@ -191,7 +383,7 @@ data class AmMotionConfig(
     }
 
     /**
-     * Returns the calibrated graceful Now Playing collapse spring (`stiffness = 105f, damping = 0.94f`,
+     * Returns the calibrated graceful Now Playing collapse spring (`stiffness = 92f, damping = 0.88f`,
      * `visibilityThreshold = 0.0005f`), honoring [slowMotionFactor] and custom Motion Lab overrides.
      */
     fun meiloXSheetCollapseSpring(): SpringSpec<Float> {
@@ -251,6 +443,11 @@ data class AmMotionConfig(
     fun tactilePressSpring(): SpringSpec<Float> = spring(
         dampingRatio = safeDamping(tactilePressDamping),
         stiffness = effectiveStiffness(tactilePressStiffness),
+    )
+
+    fun tactilePressReleaseSpring(): SpringSpec<Float> = spring(
+        dampingRatio = safeDamping(tactilePressReleaseDamping),
+        stiffness = effectiveStiffness(tactilePressReleaseStiffness),
     )
 
     fun layoutDpSpring(): SpringSpec<Dp> = spring(

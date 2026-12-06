@@ -1,16 +1,22 @@
 package com.amplayer.navidrome.core.designsystem.mochi
 
+import androidx.compose.foundation.indication
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.amplayer.navidrome.core.designsystem.components.AmHaptics
+import com.amplayer.navidrome.core.designsystem.components.amTrackRowPressIndication
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
+import ui.feice.mochi.anim.mochiReduceMotion
 import ui.feice.mochi.basic.MochiActivityIndicator
 import ui.feice.mochi.basic.MochiButton
 import ui.feice.mochi.basic.MochiButtonBehavior
@@ -27,6 +33,11 @@ import ui.feice.mochi.basic.MochiStepSliderDefaults
 import ui.feice.mochi.basic.MochiSwitch
 import ui.feice.mochi.basic.MochiSwitchColors
 import ui.feice.mochi.basic.MochiSwitchDefaults
+import ui.feice.mochi.effect.elastic.MochiPressDefaults
+import ui.feice.mochi.effect.elastic.mochiPressDeform
+import ui.feice.mochi.effect.glow.MochiGlowDefaults
+import ui.feice.mochi.effect.glow.mochiPressGlow
+import ui.feice.mochi.effect.glow.rememberMochiGlowState
 import ui.feice.mochi.utils.MochiHapticProfile
 
 /**
@@ -250,7 +261,7 @@ fun weiloMochiStepSliderColors(): MochiStepSliderColors {
     val amColors = AmTheme.colors
     return remember(base, amColors) {
         base.copy(
-            container = if (amColors.isOled) WeiloOledCardElevatedColor else base.container,
+            container = if (amColors.isOled) WeiloOledCardSurfaceColor else base.container,
             fill = amColors.brandPrimary,
         )
     }
@@ -273,4 +284,64 @@ fun WeiloMochiActivityIndicator(
         color = color,
         reveal = reveal,
     )
+}
+
+/**
+ * Tactile iOS 26 card press deformation (`mochiPressDeform`) and optional fingertip luminance glow
+ * (`mochiPressGlow`) with automatic [ui.feice.mochi.anim.LocalMochiReduceMotion] gating.
+ *
+ * - Allocates **zero** hardware layers and **zero** coroutines while at rest.
+ * - Non-consuming pointer observer with automatic 90ms scroll-container rhythm, safe to combine with
+ *   `clickable`, `combinedClickable`, `amContextMenuAnchorTrigger`, and `albumZoomSourceArtwork`.
+ */
+@Composable
+fun Modifier.weiloCardPressFeedback(
+    shape: Shape,
+    scale: Float = MochiPressDefaults.Scale,
+    follow: Dp = MochiPressDefaults.Follow,
+    enableGlow: Boolean = true,
+    enabled: Boolean = true,
+): Modifier {
+    if (!enabled) return this
+    val reduceMotion = mochiReduceMotion()
+    if (reduceMotion) return this
+    val deformed = this.mochiPressDeform(scale = scale, follow = follow)
+    if (!enableGlow) return deformed
+    val glowState = rememberMochiGlowState()
+    return deformed.mochiPressGlow(state = glowState, shape = shape)
+}
+
+/**
+ * Unified Apple Music track/list row press feedback combining `amTrackRowPressIndication`
+ * (instant touch-down highlight + 120ms smooth release fade, zero Material ripple) with subtle
+ * fingertip [mochiPressGlow] gated by [ui.feice.mochi.anim.LocalMochiReduceMotion].
+ *
+ * Pass [interactionSource] to attach `amTrackRowPressIndication` directly, or omit it when the
+ * caller already passes `indication = amTrackRowPressIndication()` to its own `clickable` /
+ * `combinedClickable` modifier.
+ */
+@Composable
+fun Modifier.weiloTrackRowPressFeedback(
+    shape: Shape = RectangleShape,
+    interactionSource: MutableInteractionSource? = null,
+    tint: Color = AmTheme.colors.labelPrimary,
+    alpha: Float = 0.11f,
+    enableGlow: Boolean = true,
+    enabled: Boolean = true,
+): Modifier {
+    if (!enabled) return this
+    val withRowIndication = if (interactionSource != null) {
+        this.indication(
+            interactionSource = interactionSource,
+            indication = amTrackRowPressIndication(tint = tint, alpha = alpha),
+        )
+    } else {
+        this
+    }
+    if (!enableGlow || mochiReduceMotion()) return withRowIndication
+    val glowColor = remember(tint, alpha) {
+        tint.copy(alpha = (alpha * 1.45f).coerceIn(0.08f, 0.24f))
+    }
+    val glowState = rememberMochiGlowState(spec = MochiGlowDefaults.spec(color = glowColor))
+    return withRowIndication.mochiPressGlow(state = glowState, shape = shape)
 }

@@ -1,6 +1,7 @@
 package com.amplayer.navidrome.ui.server
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -26,6 +27,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -37,6 +40,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.amplayer.navidrome.R
 import com.amplayer.navidrome.core.contextmenu.resolveAmContextMenuSurfaceTokens
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcons
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.designsystem.theme.tabularNumbers
 import com.amplayer.navidrome.core.liquidglass.optics.LiquidBackdrop
@@ -186,10 +190,11 @@ internal fun QuickRoutePickerOverlay(
                     )
                 }
                 if (currentMode == EndpointRouteMode.AUTO) {
-                    Text(
-                        text = "✓",
-                        style = AmTheme.typography.headline.copy(fontWeight = FontWeight.Bold),
-                        color = amColors.brandText,
+                    Image(
+                        painter = rememberVectorPainter(WeiloMochiIcons.checkmark()),
+                        contentDescription = null,
+                        colorFilter = ColorFilter.tint(amColors.brandText),
+                        modifier = Modifier.size(18.dp),
                     )
                 }
             }

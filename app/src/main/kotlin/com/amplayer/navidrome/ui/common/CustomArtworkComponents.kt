@@ -52,6 +52,7 @@ import com.amplayer.navidrome.core.database.isDevicePlaylist
 import com.amplayer.navidrome.core.designsystem.cover.AmCoverArtwork
 import com.amplayer.navidrome.core.designsystem.cover.CoverArtTier
 import com.amplayer.navidrome.core.designsystem.cover.SubsonicCoverRequest
+import com.amplayer.navidrome.core.designsystem.theme.AmArtworkRadii
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.model.Artist
 import com.amplayer.navidrome.core.model.AuthMode
@@ -60,9 +61,9 @@ import com.amplayer.navidrome.core.model.ServerConfig
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.data.CustomArtworkState
 import com.amplayer.navidrome.ui.CustomArtworkFeedbackMessage
-import com.kyant.capsule.ContinuousRoundedRectangle
 import java.io.File
 import kotlinx.coroutines.flow.Flow
+import ui.feice.mochi.shape.MochiRoundedRectangle
 
 @Stable
 interface CustomArtworkController {
@@ -179,8 +180,8 @@ fun CustomOverrideArtwork(
     fallbackRequest: SubsonicCoverRequest?,
     contentDescription: String?,
     modifier: Modifier = Modifier,
-    cornerRadius: Dp = 10.dp,
-    shape: Shape = ContinuousRoundedRectangle(cornerRadius),
+    cornerRadius: Dp = AmArtworkRadii.GridCardDp.dp,
+    shape: Shape = MochiRoundedRectangle(cornerRadius),
     placeholderColor: Color = AmTheme.colors.artworkPlaceholder,
     borderColor: Color = AmTheme.colors.artworkBorder,
     enforceSquare: Boolean = true,
@@ -295,8 +296,8 @@ fun PlaylistCoverArtwork(
     tier: CoverArtTier,
     modifier: Modifier = Modifier,
     contentDescription: String? = playlist.name,
-    cornerRadius: Dp = 10.dp,
-    shape: Shape = ContinuousRoundedRectangle(cornerRadius),
+    cornerRadius: Dp = AmArtworkRadii.GridCardDp.dp,
+    shape: Shape = MochiRoundedRectangle(cornerRadius),
     placeholderColor: Color = AmTheme.colors.artworkPlaceholder,
     borderColor: Color = AmTheme.colors.artworkBorder,
     enforceSquare: Boolean = true,
@@ -330,8 +331,8 @@ fun ArtistAvatarArtwork(
     tier: CoverArtTier,
     modifier: Modifier = Modifier,
     contentDescription: String? = artist.name,
-    cornerRadius: Dp = 10.dp,
-    shape: Shape = ContinuousRoundedRectangle(cornerRadius),
+    cornerRadius: Dp = AmArtworkRadii.GridCardDp.dp,
+    shape: Shape = MochiRoundedRectangle(cornerRadius),
     placeholderColor: Color = AmTheme.colors.artworkPlaceholder,
     borderColor: Color = AmTheme.colors.artworkBorder,
     enforceSquare: Boolean = true,
@@ -376,74 +377,4 @@ internal fun CustomArtworkFeedbackMessage.toStringRes(): Int = when (this) {
     CustomArtworkFeedbackMessage.ERROR_PLAYLIST_RESET_FAILED -> R.string.custom_artwork_error_playlist_reset_failed
     CustomArtworkFeedbackMessage.ERROR_ARTIST_IMPORT_FAILED -> R.string.custom_artwork_error_artist_import_failed
     CustomArtworkFeedbackMessage.ERROR_ARTIST_RESET_FAILED -> R.string.custom_artwork_error_artist_reset_failed
-}
-
-@Immutable
-internal object CustomArtworkIcons {
-    private val Ink = SolidColor(Color.Black)
-
-    /** SF Symbols `photo` style rounded picture frame with horizon peaks and sun dot. */
-    val Photo: ImageVector by lazy {
-        ImageVector.Builder(
-            name = "CustomArtworkPhoto",
-            defaultWidth = 24.dp,
-            defaultHeight = 24.dp,
-            viewportWidth = 24f,
-            viewportHeight = 24f,
-        ).apply {
-            path(
-                stroke = Ink,
-                strokeLineWidth = 2.05f,
-                strokeLineCap = StrokeCap.Round,
-                strokeLineJoin = StrokeJoin.Round,
-            ) {
-                moveTo(6.6f, 4.4f)
-                horizontalLineTo(17.4f)
-                arcTo(2.8f, 2.8f, 0f, false, true, 20.2f, 7.2f)
-                verticalLineTo(16.8f)
-                arcTo(2.8f, 2.8f, 0f, false, true, 17.4f, 19.6f)
-                horizontalLineTo(6.6f)
-                arcTo(2.8f, 2.8f, 0f, false, true, 3.8f, 16.8f)
-                verticalLineTo(7.2f)
-                arcTo(2.8f, 2.8f, 0f, false, true, 6.6f, 4.4f)
-                close()
-                moveTo(4.6f, 16.4f)
-                lineTo(9.4f, 11.6f)
-                lineTo(13.2f, 15.2f)
-                lineTo(15.6f, 12.9f)
-                lineTo(19.4f, 16.6f)
-            }
-            path(fill = Ink) {
-                moveTo(16.8f, 8.8f)
-                arcTo(1.35f, 1.35f, 0f, true, true, 14.1f, 8.8f)
-                arcTo(1.35f, 1.35f, 0f, true, true, 16.8f, 8.8f)
-                close()
-            }
-        }.build()
-    }
-
-    /** SF Symbols `arrow.counterclockwise` style icon for resetting to default artwork. */
-    val ResetPhoto: ImageVector by lazy {
-        ImageVector.Builder(
-            name = "CustomArtworkResetPhoto",
-            defaultWidth = 24.dp,
-            defaultHeight = 24.dp,
-            viewportWidth = 24f,
-            viewportHeight = 24f,
-        ).apply {
-            path(
-                stroke = Ink,
-                strokeLineWidth = 2.15f,
-                strokeLineCap = StrokeCap.Round,
-                strokeLineJoin = StrokeJoin.Round,
-            ) {
-                moveTo(4.6f, 8.8f)
-                verticalLineTo(4.6f)
-                moveTo(4.6f, 8.8f)
-                horizontalLineTo(8.8f)
-                moveTo(5.2f, 8.4f)
-                arcTo(7.6f, 7.6f, 0f, true, true, 5.4f, 15.6f)
-            }
-        }.build()
-    }
 }

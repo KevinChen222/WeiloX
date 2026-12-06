@@ -51,6 +51,7 @@ import androidx.compose.ui.platform.InspectorInfo
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.lerp
+import com.amplayer.navidrome.core.designsystem.theme.AmArtworkRadii
 import com.amplayer.navidrome.core.jelly.JellyPhysics
 import com.amplayer.navidrome.core.jelly.JellyTimeScale
 import com.amplayer.navidrome.core.jelly.JellyZoomFrame
@@ -119,7 +120,7 @@ internal class AlbumZoomSourceTopChromeState(
 data class AlbumZoomAnchor(
     val sourceKey: String,
     val boundsInRoot: Rect,
-    val cornerRadiusDp: Float = 12f,
+    val cornerRadiusDp: Float = AmArtworkRadii.DetailHeroDp,
     val visibleBoundsInRoot: Rect? = null,
     val editorialOverlay: AlbumZoomEditorialOverlay? = null,
     val topChromeKey: AlbumZoomTopChromeKey? = null,
@@ -141,7 +142,7 @@ class AlbumTileBoundsRef {
 
     fun toAnchor(
         sourceKey: String,
-        cornerRadiusDp: Float = 12f,
+        cornerRadiusDp: Float = AmArtworkRadii.DetailHeroDp,
         editorialOverlay: AlbumZoomEditorialOverlay? = null,
     ): AlbumZoomAnchor? {
         val chromeKey = topChromeKey

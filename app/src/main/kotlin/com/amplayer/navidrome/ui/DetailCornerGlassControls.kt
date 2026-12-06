@@ -60,9 +60,9 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.lerp
-import com.amplayer.navidrome.core.designsystem.components.AmIcons
 import com.amplayer.navidrome.core.designsystem.components.AmTopChromeMetrics
 import com.amplayer.navidrome.core.designsystem.components.amTrackRowPressIndication
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcons
 import com.amplayer.navidrome.core.liquidglass.optics.LiquidBackdrop
 import com.amplayer.navidrome.core.liquidglass.optics.LiquidBackdropEffects
 import com.amplayer.navidrome.core.liquidglass.optics.LiquidBackdropHighlight
@@ -657,7 +657,7 @@ internal fun DetailCornerBackButton(
             contentAlignment = Alignment.Center,
         ) {
             Image(
-                painter = rememberVectorPainter(DetailCornerIcons.ChevronLeft),
+                painter = rememberVectorPainter(WeiloMochiIcons.chevronBack()),
                 contentDescription = null,
                 colorFilter = ColorFilter.tint(iconTint),
                 modifier = Modifier
@@ -964,7 +964,7 @@ internal fun DetailCornerActionCapsule(
             contentAlignment = Alignment.Center,
         ) {
             Image(
-                painter = rememberVectorPainter(AmIcons.MoreHorizontal),
+                painter = rememberVectorPainter(WeiloMochiIcons.ellipsisHorizontal()),
                 contentDescription = null,
                 colorFilter = ColorFilter.tint(moreIconTint),
                 modifier = Modifier
@@ -1036,77 +1036,4 @@ private fun DrawScope.drawDetailCornerCapsuleBloom(
             blendMode = BlendMode.Screen,
         )
     }
-}
-
-/**
- * Calibrated corner-control vector glyphs matching the Album Detail top bar's refined stroke
- * weights and optical balance, shared identically across Album and Artist detail screens.
- */
-@Immutable
-internal object DetailCornerIcons {
-    private const val VIEWPORT = 24f
-
-    val ChevronLeft: ImageVector by lazy {
-        iconBuilder("DetailCornerChevronLeft").apply {
-            path(
-                stroke = SolidColor(Color.Black),
-                strokeLineWidth = 2.85f,
-                strokeLineCap = StrokeCap.Round,
-                strokeLineJoin = StrokeJoin.Round,
-            ) {
-                moveTo(15.2f, 3.6f)
-                lineTo(7.4f, 12.0f)
-                lineTo(15.2f, 20.4f)
-            }
-        }.build()
-    }
-
-    val StarOutline: ImageVector by lazy {
-        iconBuilder("DetailCornerStarOutline").apply {
-            path(
-                stroke = SolidColor(Color.Black),
-                strokeLineWidth = 2.15f,
-                strokeLineCap = StrokeCap.Round,
-                strokeLineJoin = StrokeJoin.Round,
-            ) {
-                moveTo(12.0f, 2.8f)
-                lineTo(14.78f, 8.44f)
-                lineTo(21.0f, 9.35f)
-                lineTo(16.5f, 13.74f)
-                lineTo(17.56f, 19.93f)
-                lineTo(12.0f, 17.01f)
-                lineTo(6.44f, 19.93f)
-                lineTo(7.5f, 13.74f)
-                lineTo(3.0f, 9.35f)
-                lineTo(9.22f, 8.44f)
-                close()
-            }
-        }.build()
-    }
-
-    val StarFilled: ImageVector by lazy {
-        iconBuilder("DetailCornerStarFilled").apply {
-            path(fill = SolidColor(Color.Black)) {
-                moveTo(12.0f, 2.5f)
-                lineTo(14.95f, 8.48f)
-                lineTo(21.55f, 9.44f)
-                lineTo(16.78f, 14.09f)
-                lineTo(17.91f, 20.66f)
-                lineTo(12.0f, 17.56f)
-                lineTo(6.09f, 20.66f)
-                lineTo(7.22f, 14.09f)
-                lineTo(2.45f, 9.44f)
-                lineTo(9.05f, 8.48f)
-                close()
-            }
-        }.build()
-    }
-
-    private fun iconBuilder(name: String): ImageVector.Builder = ImageVector.Builder(
-        name = name,
-        defaultWidth = VIEWPORT.dp,
-        defaultHeight = VIEWPORT.dp,
-        viewportWidth = VIEWPORT,
-        viewportHeight = VIEWPORT,
-    )
 }

@@ -1,6 +1,7 @@
 package com.amplayer.navidrome.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -15,6 +16,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -26,11 +28,14 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.res.stringResource
 import com.amplayer.navidrome.R
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcons
 import com.kyant.capsule.ContinuousRoundedRectangle
 import com.mikepenz.aboutlibraries.ui.compose.android.produceLibraries
 import com.mikepenz.aboutlibraries.ui.compose.m3.LibrariesContainer
@@ -62,16 +67,27 @@ fun OpenSourceLicensesScreen(
                 .background(colors.surfaceCard)
                 .padding(horizontal = 16.dp),
         ) {
-            Text(
-                text = "‹ 返回",
-                style = MaterialTheme.typography.titleMedium,
-                color = colors.brandPrimary,
+            Row(
                 modifier = Modifier
                     .align(Alignment.CenterStart)
                     .clip(ContinuousRoundedRectangle(8.dp))
                     .clickable(onClick = onBack)
                     .padding(horizontal = 4.dp, vertical = 6.dp),
-            )
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Image(
+                    painter = rememberVectorPainter(WeiloMochiIcons.chevronBack()),
+                    contentDescription = null,
+                    colorFilter = ColorFilter.tint(colors.brandPrimary),
+                    modifier = Modifier.size(18.dp),
+                )
+                Text(
+                    text = "返回",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = colors.brandPrimary,
+                )
+            }
             Text(
                 text = "开源许可与致谢",
                 style = MaterialTheme.typography.titleMedium,

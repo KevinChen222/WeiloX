@@ -100,7 +100,6 @@ import com.amplayer.navidrome.debug.DebugEventRecorder
 import com.amplayer.navidrome.ui.AmM0Colors
 import com.amplayer.navidrome.ui.DetailCornerActionCapsule
 import com.amplayer.navidrome.ui.DetailCornerBackButton
-import com.amplayer.navidrome.ui.DetailCornerIcons
 import com.amplayer.navidrome.ui.LocalAmM0Colors
 import com.amplayer.navidrome.ui.common.AmTrackMoreButton
 import com.amplayer.navidrome.ui.resolveDetailCornerGlassSpec
@@ -659,9 +658,7 @@ private fun DetailCornerSampleGroup(
                 glassTier = glassTier,
             ) {
                 Image(
-                    painter = rememberVectorPainter(
-                        if (detailStarred) DetailCornerIcons.StarFilled else DetailCornerIcons.StarOutline,
-                    ),
+                    painter = rememberVectorPainter(WeiloMochiIcons.star(selected = detailStarred)),
                     contentDescription = null,
                     colorFilter = ColorFilter.tint(
                         if (detailStarred) colors.brandPrimary else detailCornerSpec.iconTint,

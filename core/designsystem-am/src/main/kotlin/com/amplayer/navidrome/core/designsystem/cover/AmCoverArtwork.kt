@@ -23,8 +23,10 @@ import androidx.compose.ui.unit.dp
 import coil3.SingletonImageLoader
 import coil3.compose.AsyncImage
 import coil3.memory.MemoryCache
+import com.amplayer.navidrome.core.designsystem.theme.AmArtworkRadii
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.kyant.capsule.ContinuousRoundedRectangle
+import ui.feice.mochi.shape.MochiRoundedRectangle
 
 /**
  * Apple Music style square album/artist artwork container using Kyant0/Capsule G2 continuous
@@ -41,8 +43,8 @@ fun AmCoverArtwork(
     request: SubsonicCoverRequest?,
     contentDescription: String?,
     modifier: Modifier = Modifier,
-    cornerRadius: Dp = 10.dp,
-    shape: Shape = ContinuousRoundedRectangle(cornerRadius),
+    cornerRadius: Dp = AmArtworkRadii.GridCardDp.dp,
+    shape: Shape = MochiRoundedRectangle(cornerRadius),
     placeholderColor: Color = AmTheme.colors.artworkPlaceholder,
     borderColor: Color = AmTheme.colors.artworkBorder,
     enforceSquare: Boolean = true,

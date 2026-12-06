@@ -16,7 +16,7 @@
     <string name="server_settings_section_others">其他音乐来源</string>
     <string name="server_settings_empty_title">尚未配置音乐来源</string>
     <string name="server_settings_empty_body">添加远程服务器、选择本机音乐目录，或直接从备份导入。</string>
-    <string name="server_settings_back">‹ 返回</string>
+    <string name="server_settings_back">返回</string>
     <string name="server_settings_active">当前使用</string>
     <string name="server_settings_local">本机</string>
     <string name="server_settings_local_title">本机音乐</string>
@@ -27,7 +27,7 @@
     <string name="server_settings_local_rescan">重新扫描</string>
     <string name="server_settings_local_reset">重置全部目录</string>
     <string name="server_settings_local_unconfigured_hint">选择本机目录以离线扫描播放</string>
-    <string name="server_settings_local_add_action">添加 ›</string>
+    <string name="server_settings_local_add_action">添加</string>
     <string name="server_settings_local_switch_action">切换到此本机曲库</string>
     <string name="server_settings_remote">账号与认证</string>
     <string name="server_settings_name">服务器名称</string>
@@ -91,7 +91,7 @@
     <string name="server_onboarding_subtitle">连接音乐服务器、选择本机目录，或从备份恢复。</string>
     <string name="server_onboarding_saved_header">快速登录已保存服务器</string>
     <string name="server_onboarding_local_folder_subtitle">本机目录 · %1$s</string>
-    <string name="server_onboarding_connect_action">连接 ›</string>
+    <string name="server_onboarding_connect_action">连接</string>
     <string name="server_onboarding_connect_submit">连接并进入音乐库</string>
     <string name="server_onboarding_licenses_footer">开源许可与致谢 · GPL-3.0-or-later</string>
 

@@ -1,5 +1,6 @@
 package com.amplayer.navidrome.ui.player
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -13,6 +14,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicTextField
@@ -33,7 +35,9 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -42,6 +46,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.amplayer.navidrome.R
 import com.amplayer.navidrome.core.designsystem.components.AmHairlineDivider
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcons
 import com.amplayer.navidrome.core.designsystem.theme.AmShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.designsystem.theme.tabularNumbers
@@ -503,15 +508,20 @@ private fun PeqBandEditorCard(
                     )
                 }
             }
-            Text(
-                text = "✕",
-                style = AmTheme.typography.caption1.copy(fontWeight = FontWeight.Bold),
-                color = Color(0xFFFF6961),
+            Box(
                 modifier = Modifier
                     .testTag("hifi_peq_band_${index}_remove")
                     .clickable(enabled = enabled, onClick = onRemove)
                     .padding(horizontal = 6.dp, vertical = 2.dp),
-            )
+                contentAlignment = Alignment.Center,
+            ) {
+                Image(
+                    painter = rememberVectorPainter(WeiloMochiIcons.close()),
+                    contentDescription = "删除频段",
+                    colorFilter = ColorFilter.tint(Color(0xFFFF6961)),
+                    modifier = Modifier.size(14.dp),
+                )
+            }
         }
 
         // Frequency (log scale 20..20000 Hz)

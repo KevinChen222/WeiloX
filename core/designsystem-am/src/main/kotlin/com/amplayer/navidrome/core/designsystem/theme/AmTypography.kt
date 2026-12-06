@@ -5,6 +5,8 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
+import ui.feice.mochi.theme.MochiTextStyles
+import ui.feice.mochi.theme.defaultTextStyles
 
 /**
  * Default font family used when no custom user font is active (`FontFamily.Default` resolves to
@@ -134,3 +136,36 @@ fun createAmTypography(
  */
 val TextStyle.tabularNumbers: TextStyle
     get() = copy(fontFeatureSettings = "tnum")
+
+/**
+ * Bridges this [AmTypography]'s active [FontFamily] (from [LocalAmCustomFontFamily]) across all
+ * 20 slots of [MochiTextStyles] so Mochi components seamlessly inherit user-selected custom fonts
+ * while returning the shared [defaultTextStyles] singleton when [FontFamily.Default] is active.
+ */
+fun AmTypography.toMochiTextStyles(): MochiTextStyles {
+    val activeFamily = largeTitle.fontFamily ?: DefaultAmFontFamily
+    val base = defaultTextStyles()
+    if (activeFamily == DefaultAmFontFamily) return base
+    return base.copy(
+        displayLarge = base.displayLarge.copy(fontFamily = activeFamily),
+        displayMedium = base.displayMedium.copy(fontFamily = activeFamily),
+        displaySmall = base.displaySmall.copy(fontFamily = activeFamily),
+        headlineLarge = base.headlineLarge.copy(fontFamily = activeFamily),
+        headlineMedium = base.headlineMedium.copy(fontFamily = activeFamily),
+        headlineSmall = base.headlineSmall.copy(fontFamily = activeFamily),
+        titleLarge = base.titleLarge.copy(fontFamily = activeFamily),
+        titleMedium = base.titleMedium.copy(fontFamily = activeFamily),
+        titleSmall = base.titleSmall.copy(fontFamily = activeFamily),
+        bodyLarge = base.bodyLarge.copy(fontFamily = activeFamily),
+        bodyMedium = base.bodyMedium.copy(fontFamily = activeFamily),
+        bodySmall = base.bodySmall.copy(fontFamily = activeFamily),
+        labelLarge = base.labelLarge.copy(fontFamily = activeFamily),
+        labelMedium = base.labelMedium.copy(fontFamily = activeFamily),
+        labelSmall = base.labelSmall.copy(fontFamily = activeFamily),
+        largeTitle = base.largeTitle.copy(fontFamily = activeFamily),
+        navTitle = base.navTitle.copy(fontFamily = activeFamily),
+        body = base.body.copy(fontFamily = activeFamily),
+        subhead = base.subhead.copy(fontFamily = activeFamily),
+        footnote = base.footnote.copy(fontFamily = activeFamily),
+    )
+}

@@ -3,6 +3,7 @@ package com.amplayer.navidrome.ui
 import androidx.compose.ui.graphics.Color
 import com.amplayer.navidrome.core.model.LibraryAlbumSortOrder
 import com.amplayer.navidrome.data.LibraryAlbumViewMode
+import com.amplayer.navidrome.ui.settings.MenuAlignmentIcons
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -81,16 +82,16 @@ class MiniPlayerQuickMenuAndAlbumViewModeTest {
         val sortActions = actions.filter { it.groupId == 1 }
         assertEquals(2, viewActions.size)
         assertFalse(viewActions[0].isActive)
-        assertEquals(ArtistPageIcons.EmptySlot, viewActions[0].icon)
+        assertEquals(MenuAlignmentIcons.EmptySlot, viewActions[0].icon)
         assertTrue(viewActions[1].isActive)
-        assertEquals(ArtistPageIcons.Checkmark, viewActions[1].icon)
+        assertEquals(MenuAlignmentIcons.FallbackCheckmark, viewActions[1].icon)
         assertEquals(LibraryAlbumViewMode.GRID, resolveLibraryAlbumViewModeFromMenuAction(viewActions[0].id))
         assertEquals(LibraryAlbumViewMode.LIST, resolveLibraryAlbumViewModeFromMenuAction(viewActions[1].id))
         assertNull(resolveLibraryAlbumViewModeFromMenuAction(sortActions.first().id))
         assertEquals(LibraryAlbumSortPills.size, sortActions.size)
         val activeSortActions = sortActions.filter { it.isActive }
         assertEquals(1, activeSortActions.size)
-        assertEquals(ArtistPageIcons.Checkmark, activeSortActions.single().icon)
-        assertTrue(sortActions.filterNot { it.isActive }.all { it.icon == ArtistPageIcons.EmptySlot })
+        assertEquals(MenuAlignmentIcons.FallbackCheckmark, activeSortActions.single().icon)
+        assertTrue(sortActions.filterNot { it.isActive }.all { it.icon == MenuAlignmentIcons.EmptySlot })
     }
 }

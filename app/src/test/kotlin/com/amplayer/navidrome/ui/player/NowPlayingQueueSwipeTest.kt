@@ -2,6 +2,8 @@ package com.amplayer.navidrome.ui.player
 
 import androidx.compose.ui.graphics.vector.VectorGroup
 import androidx.compose.ui.graphics.vector.VectorPath
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcons
+import ui.feice.mochi.icons.MochiIconStyle
 import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -235,17 +237,10 @@ class NowPlayingQueueSwipeTest {
     }
 
     @Test
-    fun `trash icon is pure minimalist outline stroke and mode pills have balanced proportions`() {
-        val icon = QueueSwipeIcons.TrashOutline
-        assertEquals(24f, icon.viewportWidth, 1e-4f)
-        assertEquals(24f, icon.viewportHeight, 1e-4f)
-
-        val paths = collectPaths(icon.root)
-        assertEquals("Trash icon should define lid/body and interior rib stroke paths", 2, paths.size)
-        paths.forEach { path ->
-            assertNull("Trash outline icon must not have filled backing shapes", path.fill)
-            assertTrue("Trash outline stroke must be visible", path.stroke != null && path.strokeLineWidth > 1.5f)
-        }
+    fun `trash icon resolves to mochi-icons outline spec and mode pills have balanced proportions`() {
+        assertEquals("trash", WeiloMochiIcons.Trash.name)
+        assertEquals(MochiIconStyle.Outline, WeiloMochiIcons.Trash.styleFor(selected = false))
+        assertEquals(MochiIconStyle.Filled, WeiloMochiIcons.Trash.styleFor(selected = true))
 
         // Mode pill icon-to-capsule height proportion stays balanced (~48%..58%)
         val standardRatio = QueueModePillMetrics.ICON_SIZE_DP / QueueModePillMetrics.PILL_HEIGHT_DP

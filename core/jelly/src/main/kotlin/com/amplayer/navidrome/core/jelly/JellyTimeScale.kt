@@ -36,8 +36,8 @@ object JellyTimeScale {
     }
 
     /**
-     * Scales [baseStiffness] by `k' = k * timeScale^2`, strictly clamped to finite positive bounds
-     * so Compose `spring()` invariants (`stiffness > 0`) always hold.
+     * Scales [baseStiffness] by `k' = max(k * timeScale^2, 0.5f)`, strictly clamped to finite
+     * positive bounds so Compose `spring()` invariants (`stiffness > 0`) always hold.
      */
     fun effectiveSpringStiffness(
         baseStiffness: Float,
@@ -52,6 +52,19 @@ object JellyTimeScale {
         }
         return (safeBase * safeFactor * safeFactor).coerceAtLeast(MIN_EFFECTIVE_STIFFNESS)
     }
+
+    /**
+     * Convenience alias for [effectiveSpringStiffness] (`k' = max(k * f^2, 0.5f)`).
+     */
+    fun scaleStiffness(
+        baseStiffness: Float,
+        timeScale: Float = DEFAULT_TIME_SCALE,
+        maxScale: Float = MAX_TIME_SCALE,
+    ): Float = effectiveSpringStiffness(
+        baseStiffness = baseStiffness,
+        timeScale = timeScale,
+        maxScale = maxScale,
+    )
 
     /**
      * Scales a tween duration in milliseconds inversely by [timeScale] (`d' = d / f`),

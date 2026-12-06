@@ -34,6 +34,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.amplayer.navidrome.core.contextmenu.AmContextMenuAction
 import com.amplayer.navidrome.core.contextmenu.LocalAmContextMenuState
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcons
 import com.amplayer.navidrome.core.designsystem.theme.AmShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.designsystem.theme.AmThemeMode
@@ -44,43 +45,26 @@ import kotlinx.collections.immutable.toImmutableList
 
 private const val SETTINGS_MENU_OPTION_PREFIX = "opt_"
 
-internal object SettingsLiquidMenuIcons {
-    /** Compact iOS-style up/down chevron pair for trailing popup menu triggers. */
-    val ChevronUpDown: ImageVector by lazy {
+/**
+ * Shared menu-slot alignment placeholder and pure-JVM test fallback vector for non-Composable
+ * menu builders. Every `@Composable` call site supplies resolved [WeiloMochiIcons] vectors directly.
+ */
+internal object MenuAlignmentIcons {
+    /** Empty 24dp icon slot preserving horizontal label alignment for unselected menu rows. */
+    val EmptySlot: ImageVector by lazy {
         ImageVector.Builder(
-            name = "SettingsChevronUpDown",
+            name = "MenuEmptySlot",
             defaultWidth = 24.dp,
             defaultHeight = 24.dp,
             viewportWidth = 24f,
             viewportHeight = 24f,
-        ).apply {
-            path(
-                stroke = SolidColor(Color.Black),
-                strokeLineWidth = 2.2f,
-                strokeLineCap = StrokeCap.Round,
-                strokeLineJoin = StrokeJoin.Round,
-            ) {
-                moveTo(7.5f, 9.2f)
-                lineTo(12f, 4.8f)
-                lineTo(16.5f, 9.2f)
-            }
-            path(
-                stroke = SolidColor(Color.Black),
-                strokeLineWidth = 2.2f,
-                strokeLineCap = StrokeCap.Round,
-                strokeLineJoin = StrokeJoin.Round,
-            ) {
-                moveTo(7.5f, 14.8f)
-                lineTo(12f, 19.2f)
-                lineTo(16.5f, 14.8f)
-            }
-        }.build()
+        ).build()
     }
 
-    /** Crisp checkmark shown next to the active option inside a Liquid Glass selection menu. */
-    val Checkmark: ImageVector by lazy {
+    /** Fallback checkmark used only when menu builders are called outside Composition (e.g. JVM tests). */
+    val FallbackCheckmark: ImageVector by lazy {
         ImageVector.Builder(
-            name = "SettingsMenuCheckmark",
+            name = "MenuFallbackCheckmark",
             defaultWidth = 24.dp,
             defaultHeight = 24.dp,
             viewportWidth = 24f,
@@ -98,17 +82,6 @@ internal object SettingsLiquidMenuIcons {
             }
         }.build()
     }
-
-    /** Empty icon slot preserving horizontal label alignment for unselected menu rows. */
-    val EmptySlot: ImageVector by lazy {
-        ImageVector.Builder(
-            name = "SettingsMenuEmptySlot",
-            defaultWidth = 24.dp,
-            defaultHeight = 24.dp,
-            viewportWidth = 24f,
-            viewportHeight = 24f,
-        ).build()
-    }
 }
 
 internal fun themeModeDisplayName(mode: AmThemeMode): String = when (mode) {
@@ -123,8 +96,8 @@ internal fun <T> buildSettingsLiquidMenuActions(
     current: T,
     label: (T) -> String,
     optionTestTag: ((T) -> String)? = null,
-    selectedIcon: ImageVector? = SettingsLiquidMenuIcons.Checkmark,
-    unselectedIcon: ImageVector? = SettingsLiquidMenuIcons.EmptySlot,
+    selectedIcon: ImageVector? = MenuAlignmentIcons.FallbackCheckmark,
+    unselectedIcon: ImageVector? = MenuAlignmentIcons.EmptySlot,
 ): ImmutableList<AmContextMenuAction> = options.mapIndexed { index, option ->
     val isSelected = option == current
     AmContextMenuAction(
@@ -156,7 +129,7 @@ internal fun SettingsLiquidActionMenuRow(
     onAction: (AmContextMenuAction) -> Unit,
     modifier: Modifier = Modifier,
     currentValue: String? = null,
-    trailingIcon: ImageVector = SettingsLiquidMenuIcons.ChevronUpDown,
+    trailingIcon: ImageVector = WeiloMochiIcons.chevronExpand(),
     rowTestTag: String? = null,
     valueTestTag: String? = null,
     triggerTestTag: String? = null,
@@ -285,12 +258,14 @@ internal fun <T> SettingsLiquidOptionMenuRow(
     preferredMenuWidthDp: Float = 228f,
 ) {
     val currentLabel = label(current)
-    val actions = remember(options, current, optionTestTag) {
+    val checkmarkIcon = WeiloMochiIcons.checkmark()
+    val actions = remember(options, current, optionTestTag, checkmarkIcon) {
         buildSettingsLiquidMenuActions(
             options = options,
             current = current,
             label = label,
             optionTestTag = optionTestTag,
+            selectedIcon = checkmarkIcon,
         )
     }
 

@@ -88,7 +88,10 @@ import com.amplayer.navidrome.core.designsystem.cover.AmCoverArtwork
 import com.amplayer.navidrome.core.designsystem.cover.CoverArtTier
 import com.amplayer.navidrome.core.designsystem.cover.SubsonicCoverRequest
 import com.amplayer.navidrome.core.designsystem.cover.toCoilImageRequest
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcons
+import com.amplayer.navidrome.core.designsystem.mochi.weiloCardPressFeedback
 import com.amplayer.navidrome.core.designsystem.motion.amElasticPullStretch
+import com.amplayer.navidrome.core.designsystem.theme.AmArtworkRadii
 import com.amplayer.navidrome.core.designsystem.theme.AmShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.liquidglass.optics.LocalLiquidBackdrop
@@ -104,7 +107,6 @@ import com.amplayer.navidrome.core.model.ArtistAlbumSortOrder
 import com.amplayer.navidrome.core.model.ArtistRef
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.subsonic.model.ArtistWithAlbums
-import com.amplayer.navidrome.ui.common.CustomArtworkIcons
 import com.amplayer.navidrome.ui.common.LocalCustomArtworkController
 import com.amplayer.navidrome.ui.common.LocalCustomArtworkState
 import com.amplayer.navidrome.ui.common.rememberCustomImagePicker
@@ -118,7 +120,7 @@ import com.amplayer.navidrome.ui.navigation.LocalIsNavTransitioning
 import com.amplayer.navidrome.ui.navigation.albumZoomSourceArtwork
 import com.amplayer.navidrome.ui.navigation.albumZoomSourceTopChrome
 import com.amplayer.navidrome.ui.playlists.LocalPlaylistActions
-import com.kyant.capsule.ContinuousRoundedRectangle
+import com.amplayer.navidrome.ui.settings.MenuAlignmentIcons
 import java.io.File
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.toImmutableList
@@ -127,7 +129,6 @@ private val ARTIST_CONTENT_HORIZONTAL_PADDING = 20.dp
 private val ARTIST_HERO_PLAY_BUTTON_SIZE = 40.dp
 private val ARTIST_ALBUM_GRID_COLUMN_GAP = 12.dp
 private val ARTIST_ALBUM_GRID_ROW_GAP = 20.dp
-private const val ARTIST_ALBUM_CARD_CORNER_DP = 10f
 
 /**
  * Artist Detail screen calibrated to the reference layout:
@@ -296,7 +297,6 @@ fun ArtistDetailScreen(
         )
     }
 
-    val albumCardShape = remember { ContinuousRoundedRectangle(ARTIST_ALBUM_CARD_CORNER_DP.dp) }
     val statusBarTopDp = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
 
     BoxWithConstraints(
@@ -541,7 +541,7 @@ fun ArtistDetailScreen(
 
                 if (latestRelease != null) {
                     item(key = "artist_latest_release") {
-                        val releaseShape = remember { ContinuousRoundedRectangle(18.dp) }
+                        val releaseShape = AmShapes.PreviewCard
                         val releaseSourceKey = "artist_latest_${latestRelease.id}"
                         val releaseBoundsRef = remember(releaseSourceKey) { AlbumTileBoundsRef() }
                         val releaseFill = if (colors.isDark) {
@@ -564,13 +564,14 @@ fun ArtistDetailScreen(
                                     bottom = 4.dp,
                                 )
                                 .testTag("artist_latest_release_card")
+                                .weiloCardPressFeedback(shape = releaseShape)
                                 .clip(releaseShape)
                                 .background(releaseFill, releaseShape)
                                 .border(width = 0.6.dp, color = releaseBorder, shape = releaseShape)
                                 .clickable {
                                     val anchor = releaseBoundsRef.toAnchor(
                                         sourceKey = releaseSourceKey,
-                                        cornerRadiusDp = 12f,
+                                        cornerRadiusDp = AmArtworkRadii.DetailHeroDp,
                                     )
                                     if (onOpenAlbumWithAnchor != null && anchor != null) {
                                         onOpenAlbumWithAnchor(latestRelease, anchor)
@@ -585,7 +586,7 @@ fun ArtistDetailScreen(
                             AmCoverArtwork(
                                 request = SubsonicCoverRequest.from(latestRelease, CoverArtTier.GRID_400),
                                 contentDescription = latestRelease.title,
-                                shape = AmShapes.ArtworkCard,
+                                shape = AmArtworkRadii.DetailHeroShape,
                                 borderColor = colors.artworkBorder,
                                 modifier = Modifier
                                     .size(72.dp)
@@ -731,7 +732,7 @@ fun ArtistDetailScreen(
                                     val openAlbumTile: (Album) -> Unit = { target ->
                                         val anchor = boundsRef.toAnchor(
                                             sourceKey = sourceKey,
-                                            cornerRadiusDp = ARTIST_ALBUM_CARD_CORNER_DP,
+                                            cornerRadiusDp = AmArtworkRadii.GridCardDp,
                                         )
                                         if (onOpenAlbumWithAnchor != null && anchor != null) {
                                             onOpenAlbumWithAnchor(target, anchor)
@@ -764,14 +765,15 @@ fun ArtistDetailScreen(
                                         AmCoverArtwork(
                                             request = SubsonicCoverRequest.from(album, CoverArtTier.GRID_400),
                                             contentDescription = album.title,
-                                            shape = albumCardShape,
+                                            shape = AmArtworkRadii.GridCardShape,
                                             borderColor = colors.artworkBorder,
                                             modifier = Modifier
                                                 .fillMaxWidth()
                                                 .albumZoomSourceArtwork(
                                                     sourceKey = sourceKey,
                                                     boundsRef = boundsRef,
-                                                ),
+                                                )
+                                                .weiloCardPressFeedback(shape = AmArtworkRadii.GridCardShape),
                                         )
                                         Spacer(modifier = Modifier.height(7.dp))
                                         Text(
@@ -847,6 +849,10 @@ fun ArtistDetailScreen(
 
             // Right merged Liquid Glass pill: `[ ☆ | ••• ]`
             val isStarred = artist?.isStarred == true
+            val starIcon = WeiloMochiIcons.star(selected = isStarred)
+            val customPhotoIcon = WeiloMochiIcons.image(selected = false)
+            val resetPhotoIcon = WeiloMochiIcons.refresh()
+            val checkmarkIcon = WeiloMochiIcons.checkmark()
 
             val openArtistMoreMenu: (Rect) -> Unit = { bounds ->
                 val rootHeight = view.height.coerceAtLeast(1).toFloat()
@@ -861,6 +867,10 @@ fun ArtistDetailScreen(
                     hasCustomPhoto = customArtistImagePath != null,
                     customPhotoLabel = customArtistPhotoLabel,
                     resetPhotoLabel = resetArtistPhotoLabel,
+                    starIcon = starIcon,
+                    customPhotoIcon = customPhotoIcon,
+                    resetPhotoIcon = resetPhotoIcon,
+                    selectedSortIcon = checkmarkIcon,
                 )
                 contextMenu?.show(
                     header = null,
@@ -906,9 +916,7 @@ fun ArtistDetailScreen(
                 modifier = Modifier.align(Alignment.CenterEnd),
             ) {
                 Image(
-                    painter = rememberVectorPainter(
-                        if (isStarred) DetailCornerIcons.StarFilled else DetailCornerIcons.StarOutline,
-                    ),
+                    painter = rememberVectorPainter(starIcon),
                     contentDescription = null,
                     colorFilter = ColorFilter.tint(
                         if (isStarred) colors.brandPrimary else topBarIconColor,
@@ -959,7 +967,7 @@ private fun ArtistHeroPlayButton(
         contentAlignment = Alignment.Center,
     ) {
         Image(
-            painter = rememberVectorPainter(ArtistPageIcons.PlayTriangle),
+            painter = rememberVectorPainter(AmIcons.Play),
             contentDescription = null,
             colorFilter = ColorFilter.tint(Color.White),
             modifier = Modifier
@@ -987,6 +995,11 @@ internal fun buildArtistMoreMenuActions(
     hasCustomPhoto: Boolean = false,
     customPhotoLabel: String = "",
     resetPhotoLabel: String = "",
+    starIcon: ImageVector = if (isStarred) AmIcons.StarFilled else AmIcons.StarOutline,
+    customPhotoIcon: ImageVector? = null,
+    resetPhotoIcon: ImageVector? = null,
+    selectedSortIcon: ImageVector = MenuAlignmentIcons.FallbackCheckmark,
+    unselectedSortIcon: ImageVector = MenuAlignmentIcons.EmptySlot,
 ): ImmutableList<AmContextMenuAction> = buildList {
     if (hasAlbums) {
         add(
@@ -1011,7 +1024,7 @@ internal fun buildArtistMoreMenuActions(
             AmContextMenuAction(
                 id = ARTIST_MENU_ACTION_FAVORITE,
                 label = if (isStarred) "取消收藏" else "收藏艺人",
-                icon = if (isStarred) ArtistPageIcons.StarFilled else ArtistPageIcons.StarOutline,
+                icon = starIcon,
                 groupId = 0,
                 isActive = isStarred,
                 activeTint = activeTint,
@@ -1025,7 +1038,7 @@ internal fun buildArtistMoreMenuActions(
             AmContextMenuAction(
                 id = ARTIST_MENU_ACTION_CUSTOM_PHOTO,
                 label = customPhotoLabel,
-                icon = CustomArtworkIcons.Photo,
+                icon = customPhotoIcon,
                 groupId = 1,
                 testTag = "artist_menu_custom_photo",
             ),
@@ -1036,7 +1049,7 @@ internal fun buildArtistMoreMenuActions(
             AmContextMenuAction(
                 id = ARTIST_MENU_ACTION_RESET_PHOTO,
                 label = resetPhotoLabel,
-                icon = CustomArtworkIcons.ResetPhoto,
+                icon = resetPhotoIcon,
                 isDestructive = true,
                 groupId = 1,
                 testTag = "artist_menu_reset_photo",
@@ -1047,6 +1060,8 @@ internal fun buildArtistMoreMenuActions(
     val sortActions = buildArtistAlbumSortMenuActions(
         selected = selectedSortOrder,
         activeTint = activeTint,
+        selectedIcon = selectedSortIcon,
+        unselectedIcon = unselectedSortIcon,
     )
     sortActions.forEach { sortAction ->
         add(sortAction.copy(groupId = sortAction.groupId + sortGroupOffset))
@@ -1062,12 +1077,14 @@ internal fun resolveArtistAlbumSortOrderFromMenuAction(actionId: String): Artist
 internal fun buildArtistAlbumSortMenuActions(
     selected: ArtistAlbumSortOrder,
     activeTint: Color,
+    selectedIcon: ImageVector = MenuAlignmentIcons.FallbackCheckmark,
+    unselectedIcon: ImageVector = MenuAlignmentIcons.EmptySlot,
 ): ImmutableList<AmContextMenuAction> = ArtistAlbumSortOrder.entries.map { order ->
     val isSelected = order == selected
     AmContextMenuAction(
         id = artistAlbumSortMenuActionId(order),
         label = order.label,
-        icon = if (isSelected) ArtistPageIcons.Checkmark else ArtistPageIcons.EmptySlot,
+        icon = if (isSelected) selectedIcon else unselectedIcon,
         groupId = order.menuGroupId,
         isActive = isSelected,
         activeTint = activeTint,
@@ -1101,158 +1118,5 @@ internal fun formatArtistAlbumCardDisplaySubtitle(
             else -> validYear?.let { "${it}年" }
         }
         else -> validYear?.let { "${it}年" }
-    }
-}
-
-internal object ArtistPageIcons {
-    private val WhiteFill = SolidColor(Color.White)
-
-    /** Crisp rounded chevron matching the 42dp floating back circle in the reference video. */
-    val ChevronLeft: ImageVector by lazy {
-        ImageVector.Builder(
-            name = "ArtistChevronLeft",
-            defaultWidth = 24.dp,
-            defaultHeight = 24.dp,
-            viewportWidth = 24f,
-            viewportHeight = 24f,
-        ).apply {
-            path(
-                stroke = WhiteFill,
-                strokeLineWidth = 2.6f,
-                strokeLineCap = StrokeCap.Round,
-                strokeLineJoin = StrokeJoin.Round,
-            ) {
-                moveTo(15.2f, 4.8f)
-                lineTo(8.0f, 12.0f)
-                lineTo(15.2f, 19.2f)
-            }
-        }.build()
-    }
-
-    /** Crisp 5-point star outline matching the merged top-right glass pill in the reference video. */
-    val StarOutline: ImageVector by lazy {
-        ImageVector.Builder(
-            name = "ArtistStarOutline",
-            defaultWidth = 24.dp,
-            defaultHeight = 24.dp,
-            viewportWidth = 24f,
-            viewportHeight = 24f,
-        ).apply {
-            path(
-                stroke = WhiteFill,
-                strokeLineWidth = 1.9f,
-                strokeLineCap = StrokeCap.Round,
-                strokeLineJoin = StrokeJoin.Round,
-            ) {
-                moveTo(12.0f, 2.8f)
-                lineTo(14.78f, 8.44f)
-                lineTo(21.0f, 9.35f)
-                lineTo(16.5f, 13.74f)
-                lineTo(17.56f, 19.93f)
-                lineTo(12.0f, 17.01f)
-                lineTo(6.44f, 19.93f)
-                lineTo(7.5f, 13.74f)
-                lineTo(3.0f, 9.35f)
-                lineTo(9.22f, 8.44f)
-                close()
-            }
-        }.build()
-    }
-
-    /** Filled 5-point star for favorited artist state. */
-    val StarFilled: ImageVector by lazy {
-        ImageVector.Builder(
-            name = "ArtistStarFilled",
-            defaultWidth = 24.dp,
-            defaultHeight = 24.dp,
-            viewportWidth = 24f,
-            viewportHeight = 24f,
-        ).apply {
-            path(fill = WhiteFill) {
-                moveTo(12.0f, 2.5f)
-                lineTo(14.95f, 8.48f)
-                lineTo(21.55f, 9.44f)
-                lineTo(16.78f, 14.09f)
-                lineTo(17.91f, 20.66f)
-                lineTo(12.0f, 17.56f)
-                lineTo(6.09f, 20.66f)
-                lineTo(7.22f, 14.09f)
-                lineTo(2.45f, 9.44f)
-                lineTo(9.05f, 8.48f)
-                close()
-            }
-        }.build()
-    }
-
-    /** Horizontal three-dot ellipsis matching the top-right merged glass pill. */
-    val Ellipsis: ImageVector by lazy {
-        ImageVector.Builder(
-            name = "ArtistEllipsis",
-            defaultWidth = 24.dp,
-            defaultHeight = 24.dp,
-            viewportWidth = 24f,
-            viewportHeight = 24f,
-        ).apply {
-            listOf(5.8f, 12.0f, 18.2f).forEach { cx ->
-                path(fill = WhiteFill) {
-                    moveTo(cx + 1.85f, 12.0f)
-                    arcTo(1.85f, 1.85f, 0f, true, true, cx - 1.85f, 12.0f)
-                    arcTo(1.85f, 1.85f, 0f, true, true, cx + 1.85f, 12.0f)
-                    close()
-                }
-            }
-        }.build()
-    }
-
-    /** Soft-cornered equilateral Play triangle centered inside the 40dp red circular hero button. */
-    val PlayTriangle: ImageVector by lazy {
-        ImageVector.Builder(
-            name = "ArtistHeroPlayTriangle",
-            defaultWidth = 24.dp,
-            defaultHeight = 24.dp,
-            viewportWidth = 24f,
-            viewportHeight = 24f,
-        ).apply {
-            path(fill = WhiteFill) {
-                moveTo(6.4f, 4.45f)
-                curveTo(6.4f, 3.05f, 7.92f, 2.18f, 9.13f, 2.88f)
-                lineTo(20.18f, 9.28f)
-                curveTo(21.39f, 9.98f, 21.39f, 11.72f, 20.18f, 12.42f)
-                lineTo(9.13f, 18.82f)
-                curveTo(7.92f, 19.52f, 6.4f, 18.65f, 6.4f, 17.25f)
-                close()
-            }
-        }.build()
-    }
-
-    val Checkmark: ImageVector by lazy {
-        ImageVector.Builder(
-            name = "ArtistSortCheckmark",
-            defaultWidth = 24.dp,
-            defaultHeight = 24.dp,
-            viewportWidth = 24f,
-            viewportHeight = 24f,
-        ).apply {
-            path(
-                stroke = WhiteFill,
-                strokeLineWidth = 2.4f,
-                strokeLineCap = StrokeCap.Round,
-                strokeLineJoin = StrokeJoin.Round,
-            ) {
-                moveTo(5.2f, 12.6f)
-                lineTo(9.8f, 17.2f)
-                lineTo(18.8f, 7.6f)
-            }
-        }.build()
-    }
-
-    val EmptySlot: ImageVector by lazy {
-        ImageVector.Builder(
-            name = "ArtistSortEmptySlot",
-            defaultWidth = 24.dp,
-            defaultHeight = 24.dp,
-            viewportWidth = 24f,
-            viewportHeight = 24f,
-        ).build()
     }
 }

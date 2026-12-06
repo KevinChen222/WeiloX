@@ -73,6 +73,7 @@ import com.amplayer.navidrome.core.designsystem.components.rememberLargeTitleCol
 import com.amplayer.navidrome.core.designsystem.cover.AmCoverArtwork
 import com.amplayer.navidrome.core.designsystem.cover.CoverArtTier
 import com.amplayer.navidrome.core.designsystem.cover.SubsonicCoverRequest
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcons
 import com.amplayer.navidrome.core.designsystem.motion.amElasticPullStretch
 import com.amplayer.navidrome.core.designsystem.theme.AmShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
@@ -91,7 +92,6 @@ import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.subsonic.model.PlaylistWithSongs
 import com.amplayer.navidrome.ui.common.AmTrackMoreButton
-import com.amplayer.navidrome.ui.common.CustomArtworkIcons
 import com.amplayer.navidrome.ui.common.LocalCustomArtworkController
 import com.amplayer.navidrome.ui.common.LocalCustomArtworkState
 import com.amplayer.navidrome.ui.common.PlaylistCoverArtwork
@@ -181,12 +181,16 @@ fun PlaylistDetailScreen(
     val customCoverLabel = stringResource(R.string.custom_playlist_cover_action)
     val resetCoverLabel = stringResource(R.string.reset_playlist_cover_action)
     val moreContentDesc = stringResource(R.string.playlist_more_content_desc)
+    val customCoverIcon = WeiloMochiIcons.image(selected = false)
+    val resetCoverIcon = WeiloMochiIcons.refresh()
     val playlistMoreActions = remember(
         songs.isNotEmpty(),
         canCustomizeCover,
         hasCustomCover,
         customCoverLabel,
         resetCoverLabel,
+        customCoverIcon,
+        resetCoverIcon,
     ) {
         buildPlaylistDetailMoreMenuActions(
             hasSongs = songs.isNotEmpty(),
@@ -194,6 +198,8 @@ fun PlaylistDetailScreen(
             hasCustomCover = hasCustomCover,
             customCoverLabel = customCoverLabel,
             resetCoverLabel = resetCoverLabel,
+            customCoverIcon = customCoverIcon,
+            resetCoverIcon = resetCoverIcon,
         )
     }
     val handlePlaylistMoreAction: (AmContextMenuAction) -> Unit = { action ->
@@ -306,7 +312,12 @@ fun PlaylistDetailScreen(
                                         },
                                     ),
                                 placeholderContent = {
-                                    Text(text = "♫", fontSize = 52.sp, color = colors.labelTertiary)
+                                    Image(
+                                        painter = rememberVectorPainter(WeiloMochiIcons.musicalNotes(selected = false)),
+                                        contentDescription = null,
+                                        colorFilter = ColorFilter.tint(colors.labelTertiary),
+                                        modifier = Modifier.size(52.dp),
+                                    )
                                 },
                             )
 
@@ -582,7 +593,7 @@ fun PlaylistDetailScreen(
                         contentAlignment = Alignment.Center,
                     ) {
                         Image(
-                            painter = rememberVectorPainter(AmIcons.MoreHorizontal),
+                            painter = rememberVectorPainter(WeiloMochiIcons.ellipsisHorizontal()),
                             contentDescription = null,
                             colorFilter = ColorFilter.tint(colors.brandPrimary),
                             modifier = Modifier.size(20.dp),
@@ -607,6 +618,8 @@ internal fun buildPlaylistDetailMoreMenuActions(
     hasCustomCover: Boolean,
     customCoverLabel: String,
     resetCoverLabel: String,
+    customCoverIcon: androidx.compose.ui.graphics.vector.ImageVector? = null,
+    resetCoverIcon: androidx.compose.ui.graphics.vector.ImageVector? = null,
 ): ImmutableList<AmContextMenuAction> = buildList {
     if (hasSongs) {
         add(
@@ -631,7 +644,7 @@ internal fun buildPlaylistDetailMoreMenuActions(
             AmContextMenuAction(
                 id = PLAYLIST_MENU_ACTION_CUSTOM_COVER,
                 label = customCoverLabel,
-                icon = CustomArtworkIcons.Photo,
+                icon = customCoverIcon,
                 groupId = 1,
                 testTag = "playlist_menu_custom_cover",
             ),
@@ -642,7 +655,7 @@ internal fun buildPlaylistDetailMoreMenuActions(
             AmContextMenuAction(
                 id = PLAYLIST_MENU_ACTION_RESET_COVER,
                 label = resetCoverLabel,
-                icon = CustomArtworkIcons.ResetPhoto,
+                icon = resetCoverIcon,
                 isDestructive = true,
                 groupId = 1,
                 testTag = "playlist_menu_reset_cover",

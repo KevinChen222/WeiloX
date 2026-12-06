@@ -3,6 +3,7 @@ package com.amplayer.navidrome.ui
 import android.content.Intent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -33,6 +34,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
@@ -45,6 +48,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.amplayer.navidrome.R
 import com.amplayer.navidrome.core.designsystem.components.AmCard
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcons
 import com.amplayer.navidrome.core.designsystem.theme.AmShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.model.AuthMode
@@ -188,11 +192,11 @@ fun OnboardingServerScreen(
                         ),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text(
-                        text = "♫",
-                        fontSize = 34.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = Color.White,
+                    Image(
+                        painter = rememberVectorPainter(WeiloMochiIcons.musicalNotes(selected = false)),
+                        contentDescription = null,
+                        colorFilter = ColorFilter.tint(Color.White),
+                        modifier = Modifier.size(34.dp),
                     )
                 }
                 Text(
@@ -286,11 +290,22 @@ fun OnboardingServerScreen(
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
-                        Text(
-                            text = stringResource(R.string.server_onboarding_connect_action),
-                            style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.SemiBold),
-                            color = colors.brandText,
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Text(
+                                text = stringResource(R.string.server_onboarding_connect_action),
+                                style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.SemiBold),
+                                color = colors.brandText,
+                            )
+                            Image(
+                                painter = rememberVectorPainter(WeiloMochiIcons.chevronForward()),
+                                contentDescription = null,
+                                colorFilter = ColorFilter.tint(colors.brandText),
+                                modifier = Modifier.size(14.dp),
+                            )
+                        }
                     }
                 }
             }

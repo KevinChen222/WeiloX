@@ -41,16 +41,15 @@ private val Context.appUiPrefsDataStore: DataStore<Preferences> by preferencesDa
 
 enum class LibraryCategoryKey(
     val label: String,
-    val glyph: String,
 ) {
-    DOWNLOADS("已下载与缓存", "↓"),
-    PLAYLISTS("播放列表", "♫"),
-    ARTISTS("艺人", "♪"),
-    ALBUMS("专辑", "◉"),
-    SONGS("单曲", "♪"),
-    GENRES("流派", "◈"),
-    STARRED("红心挚爱", "♥"),
-    MUSIC_FOLDERS("音乐文件夹", "▤"),
+    DOWNLOADS("已下载与缓存"),
+    PLAYLISTS("播放列表"),
+    ARTISTS("艺人"),
+    ALBUMS("专辑"),
+    SONGS("单曲"),
+    GENRES("流派"),
+    STARRED("红心挚爱"),
+    MUSIC_FOLDERS("音乐文件夹"),
     ;
 
     companion object {

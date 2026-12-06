@@ -29,6 +29,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -51,6 +52,9 @@ import com.amplayer.navidrome.core.designsystem.components.AmIcons
 import com.amplayer.navidrome.core.designsystem.cover.AmCoverArtwork
 import com.amplayer.navidrome.core.designsystem.cover.CoverArtTier
 import com.amplayer.navidrome.core.designsystem.cover.SubsonicCoverRequest
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcons
+import com.amplayer.navidrome.core.designsystem.mochi.weiloCardPressFeedback
+import com.amplayer.navidrome.core.designsystem.theme.AmArtworkRadii
 import com.amplayer.navidrome.core.designsystem.theme.AmColors
 import com.amplayer.navidrome.core.designsystem.theme.AmShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
@@ -69,10 +73,9 @@ import com.amplayer.navidrome.ui.navigation.AlbumTileBoundsRef
 import com.amplayer.navidrome.ui.navigation.AlbumZoomAnchor
 import com.amplayer.navidrome.ui.navigation.albumZoomSourceArtwork
 import com.amplayer.navidrome.ui.playlists.PlaylistActions
+import com.amplayer.navidrome.ui.settings.MenuAlignmentIcons
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
-
-private const val LIBRARY_ALBUM_CARD_CORNER_DP = 10f
 
 internal sealed interface LibraryAlbumSortPill {
     val testTagSuffix: String
@@ -436,6 +439,8 @@ internal fun buildLibraryAlbumSortMenuActions(
     activeTint: Color,
     albumViewMode: LibraryAlbumViewMode = LibraryAlbumViewMode.GRID,
     includeViewModeToggle: Boolean = true,
+    selectedIcon: ImageVector = MenuAlignmentIcons.FallbackCheckmark,
+    unselectedIcon: ImageVector = MenuAlignmentIcons.EmptySlot,
 ): ImmutableList<AmContextMenuAction> {
     val actions = buildList {
         if (includeViewModeToggle) {
@@ -445,7 +450,7 @@ internal fun buildLibraryAlbumSortMenuActions(
                     AmContextMenuAction(
                         id = "$LIBRARY_ALBUM_VIEW_MODE_ACTION_PREFIX${mode.name}",
                         label = mode.label,
-                        icon = if (isSelected) ArtistPageIcons.Checkmark else ArtistPageIcons.EmptySlot,
+                        icon = if (isSelected) selectedIcon else unselectedIcon,
                         isActive = isSelected,
                         activeTint = activeTint,
                         groupId = 0,
@@ -472,7 +477,7 @@ internal fun buildLibraryAlbumSortMenuActions(
                 AmContextMenuAction(
                     id = "$LIBRARY_ALBUM_SORT_ACTION_PREFIX${pill.testTagSuffix}",
                     label = label,
-                    icon = if (selected) ArtistPageIcons.Checkmark else ArtistPageIcons.EmptySlot,
+                    icon = if (selected) selectedIcon else unselectedIcon,
                     isActive = selected,
                     activeTint = activeTint,
                     groupId = sortGroupId,
@@ -515,7 +520,7 @@ internal fun LibraryListAlbumRow(
     val openAlbumTile: (Album) -> Unit = { target ->
         val anchor = boundsRef.toAnchor(
             sourceKey = sourceKey,
-            cornerRadiusDp = LIBRARY_ALBUM_CARD_CORNER_DP,
+            cornerRadiusDp = AmArtworkRadii.ListThumbDp,
         )
         if (onOpenAlbumWithAnchor != null && anchor != null) {
             onOpenAlbumWithAnchor(target, anchor)
@@ -547,7 +552,7 @@ internal fun LibraryListAlbumRow(
             AmCoverArtwork(
                 request = SubsonicCoverRequest.from(album, CoverArtTier.THUMBNAIL_240),
                 contentDescription = album.title,
-                shape = AmShapes.ArtworkCard,
+                shape = AmArtworkRadii.ListThumbShape,
                 deferColdLoad = deferColdLoad,
                 modifier = Modifier
                     .size(60.dp)
@@ -557,7 +562,7 @@ internal fun LibraryListAlbumRow(
                     ),
                 placeholderContent = {
                     Image(
-                        painter = rememberVectorPainter(AmIcons.MusicNote),
+                        painter = rememberVectorPainter(WeiloMochiIcons.musicalNotes(selected = false)),
                         contentDescription = null,
                         colorFilter = ColorFilter.tint(colors.labelTertiary),
                         modifier = Modifier.size(24.dp),
@@ -599,7 +604,7 @@ internal fun LibraryListAlbumRow(
                 contentAlignment = Alignment.Center,
             ) {
                 Image(
-                    painter = rememberVectorPainter(AmIcons.MoreHorizontal),
+                    painter = rememberVectorPainter(WeiloMochiIcons.ellipsisHorizontal()),
                     contentDescription = "更多操作",
                     colorFilter = ColorFilter.tint(colors.labelSecondary),
                     modifier = Modifier.size(18.dp),
@@ -627,7 +632,7 @@ internal fun LibraryGridAlbumCard(
     val openAlbumTile: (Album) -> Unit = { target ->
         val anchor = boundsRef.toAnchor(
             sourceKey = sourceKey,
-            cornerRadiusDp = LIBRARY_ALBUM_CARD_CORNER_DP,
+            cornerRadiusDp = AmArtworkRadii.GridCardDp,
         )
         if (onOpenAlbumWithAnchor != null && anchor != null) {
             onOpenAlbumWithAnchor(target, anchor)
@@ -647,17 +652,18 @@ internal fun LibraryGridAlbumCard(
         AmCoverArtwork(
             request = SubsonicCoverRequest.from(album, CoverArtTier.GRID_400),
             contentDescription = album.title,
-            shape = AmShapes.ArtworkCard,
+            shape = AmArtworkRadii.GridCardShape,
             deferColdLoad = deferColdLoad,
             modifier = Modifier
                 .fillMaxWidth()
                 .albumZoomSourceArtwork(
                     sourceKey = sourceKey,
                     boundsRef = boundsRef,
-                ),
+                )
+                .weiloCardPressFeedback(shape = AmArtworkRadii.GridCardShape),
             placeholderContent = {
                 Image(
-                    painter = rememberVectorPainter(AmIcons.MusicNote),
+                    painter = rememberVectorPainter(WeiloMochiIcons.musicalNotes(selected = false)),
                     contentDescription = null,
                     colorFilter = ColorFilter.tint(colors.labelTertiary),
                     modifier = Modifier.size(28.dp),

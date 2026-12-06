@@ -84,8 +84,8 @@ class MotionAndLiquidGlassPolishTest {
         assertEquals(0.98f, AmMotion.PagePushSpring.dampingRatio, 1e-4f)
         assertEquals(310f, AmMotion.PagePushSpring.stiffness, 1e-4f)
 
-        assertEquals(0.80f, AmMotion.TabLensSpring.dampingRatio, 1e-4f)
-        assertEquals(140f, AmMotion.TabLensSpring.stiffness, 1e-4f)
+        assertEquals(0.72f, AmMotion.TabLensSpring.dampingRatio, 1e-4f)
+        assertEquals(223.80f, AmMotion.TabLensSpring.stiffness, 1e-2f)
 
         assertEquals(1.08f, AmMotion.ContextMenuSpring.dampingRatio, 1e-4f)
         assertEquals(220f, AmMotion.ContextMenuSpring.stiffness, 1e-4f)
@@ -99,14 +99,17 @@ class MotionAndLiquidGlassPolishTest {
         assertEquals(0.88f, AmMotion.ArtworkBreathPauseSpring.dampingRatio, 1e-4f)
         assertEquals(155f, AmMotion.ArtworkBreathPauseSpring.stiffness, 1e-4f)
 
-        assertEquals(0.80f, AmMotion.TactilePressSpring.dampingRatio, 1e-4f)
-        assertEquals(230f, AmMotion.TactilePressSpring.stiffness, 1e-4f)
+        assertEquals(0.62f, AmMotion.TactilePressSpring.dampingRatio, 1e-4f)
+        assertEquals(815.67f, AmMotion.TactilePressSpring.stiffness, 1e-2f)
+
+        assertEquals(0.62f, AmMotion.TactilePressReleaseSpring.dampingRatio, 1e-4f)
+        assertEquals(273.40f, AmMotion.TactilePressReleaseSpring.stiffness, 1e-2f)
 
         assertEquals(0.86f, AmMotion.LayoutDpSpring.dampingRatio, 1e-4f)
-        assertEquals(165f, AmMotion.LayoutDpSpring.stiffness, 1e-4f)
+        assertEquals(341.51f, AmMotion.LayoutDpSpring.stiffness, 1e-2f)
 
-        assertEquals(0.96f, AmMotion.SoftFadeSpring.dampingRatio, 1e-4f)
-        assertEquals(180f, AmMotion.SoftFadeSpring.stiffness, 1e-4f)
+        assertEquals(1.00f, AmMotion.SoftFadeSpring.dampingRatio, 1e-4f)
+        assertEquals(503.55f, AmMotion.SoftFadeSpring.stiffness, 1e-2f)
     }
 
     @Test
@@ -132,8 +135,8 @@ class MotionAndLiquidGlassPolishTest {
         assertEquals(0.88f, halfSpeed.sheetExpandSpring().dampingRatio, 1e-4f)
         assertEquals(310f * 0.25f, halfSpeed.pagePushOffsetSpring().stiffness, 1e-3f)
         assertEquals(0.98f, halfSpeed.pagePushOffsetSpring().dampingRatio, 1e-4f)
-        assertEquals(140f * 0.25f, halfSpeed.tabLensSpring().stiffness, 1e-3f)
-        assertEquals(0.80f, halfSpeed.tabLensSpring().dampingRatio, 1e-4f)
+        assertEquals(223.80f * 0.25f, halfSpeed.tabLensSpring().stiffness, 1e-2f)
+        assertEquals(0.72f, halfSpeed.tabLensSpring().dampingRatio, 1e-4f)
 
         // 0.25x speed (4x slow-mo) => stiffness * 0.0625, damping ratio unchanged
         val quarterSpeed = defaultCfg.copy(

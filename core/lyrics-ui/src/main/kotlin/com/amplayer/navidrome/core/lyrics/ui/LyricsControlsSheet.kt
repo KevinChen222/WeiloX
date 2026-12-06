@@ -39,12 +39,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
-import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.graphics.vector.path
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextStyle
@@ -52,6 +48,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.amplayer.navidrome.core.designsystem.components.AmIcons
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcons
 import com.amplayer.navidrome.core.designsystem.theme.AmShapes
 import com.amplayer.navidrome.core.designsystem.theme.tabularNumbers
 import com.amplayer.navidrome.core.liquidglass.components.LiquidGlassButton
@@ -298,7 +295,7 @@ fun LyricsControlsSheet(
                         )
                         SheetActionButton(
                             label = if (uiState.isLoading) "正在获取歌词…" else "重新获取歌词",
-                            icon = RefreshLyricsIcon,
+                            icon = WeiloMochiIcons.refresh(),
                             enabled = !uiState.isLoading,
                             testTag = "lyrics_refresh_button",
                             backdrop = liquidBackdrop,
@@ -493,27 +490,4 @@ private fun SheetActionButton(
             maxLines = 1,
         )
     }
-}
-
-private val RefreshLyricsIcon: ImageVector by lazy {
-    ImageVector.Builder(
-        name = "RefreshLyrics",
-        defaultWidth = 24.dp,
-        defaultHeight = 24.dp,
-        viewportWidth = 24f,
-        viewportHeight = 24f,
-    ).apply {
-        path(
-            stroke = SolidColor(Color.White),
-            strokeLineWidth = 2.0f,
-            strokeLineCap = StrokeCap.Round,
-            strokeLineJoin = StrokeJoin.Round,
-        ) {
-            moveTo(20f, 12f)
-            arcTo(8f, 8f, 0f, isMoreThanHalf = true, isPositiveArc = true, 17.65f, 6.35f)
-            moveTo(20f, 4.5f)
-            lineTo(20f, 8.5f)
-            lineTo(16f, 8.5f)
-        }
-    }.build()
 }

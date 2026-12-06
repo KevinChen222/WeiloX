@@ -105,7 +105,7 @@ class AmThemeTokensTest {
 
         // Existing Dark and OLED palettes remain completely untouched.
         assertEquals(Color(0xFFEBEBF5).copy(alpha = 0.60f), AmDarkColors.labelSecondary)
-        assertEquals(Color(0xFFFF453A), AmDarkColors.destructive)
+        assertEquals(Color(0xFFFF4245), AmDarkColors.destructive)
         assertEquals(Color(0xFF545458).copy(alpha = 0.60f), AmDarkColors.separatorHairline)
         assertEquals(Color.White.copy(alpha = 0.14f), AmDarkColors.glassBorderHighlight)
         assertEquals(Color.White.copy(alpha = 0.12f), AmDarkColors.artworkBorder)
@@ -113,7 +113,7 @@ class AmThemeTokensTest {
         assertEquals(Color.White.copy(alpha = 0.58f), AmDarkColors.onArtworkSecondary)
 
         assertEquals(Color(0xFFEBEBF5).copy(alpha = 0.58f), AmOledBlackColors.labelSecondary)
-        assertEquals(Color(0xFFFF453A), AmOledBlackColors.destructive)
+        assertEquals(Color(0xFFFF4245), AmOledBlackColors.destructive)
         assertEquals(Color(0xFF38383C).copy(alpha = 0.55f), AmOledBlackColors.separatorHairline)
         assertEquals(Color.White.copy(alpha = 0.12f), AmOledBlackColors.glassBorderHighlight)
         assertEquals(Color.White.copy(alpha = 0.12f), AmOledBlackColors.artworkBorder)

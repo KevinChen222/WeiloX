@@ -1,13 +1,24 @@
 package com.amplayer.navidrome.core.designsystem.mochi
 
+import androidx.compose.animation.core.SnapSpec
 import androidx.compose.animation.core.SpringSpec
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
+import com.amplayer.navidrome.core.designsystem.components.AmIcons
+import com.amplayer.navidrome.core.designsystem.theme.AmArtworkRadii
 import com.amplayer.navidrome.core.designsystem.theme.AmDarkColors
 import com.amplayer.navidrome.core.designsystem.theme.AmLightColors
+import com.amplayer.navidrome.core.designsystem.theme.AmMotion
 import com.amplayer.navidrome.core.designsystem.theme.AmOledBlackColors
+import com.amplayer.navidrome.core.designsystem.theme.AmShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmThemeMode
+import com.amplayer.navidrome.core.designsystem.theme.amConcentricInnerRadius
+import com.amplayer.navidrome.core.designsystem.theme.createAmTypography
+import com.amplayer.navidrome.core.designsystem.theme.scaledMochiSpring
+import com.amplayer.navidrome.core.designsystem.theme.toMochiTextStyles
+import com.amplayer.navidrome.core.jelly.JellyTimeScale
+import com.amplayer.navidrome.core.jelly.JellyZoomTransitionMath
 import com.amplayer.navidrome.core.liquidglass.tokens.LiquidGlassTier
 import com.amplayer.navidrome.core.liquidglass.tuning.LiquidGlassTuning
 import com.amplayer.navidrome.core.liquidglass.tuning.LiquidOpticsPresets
@@ -28,16 +39,17 @@ import ui.feice.mochi.theme.defaultTextStyles
 class WeiloMochiThemeBridgeTest {
 
     @Test
-    fun fourStateThemeMode_mapsBrandRedAndOledSurfacesAccurately() {
+    fun fourStateThemeMode_mapsBrandRedDestructiveAndOledDepthAccurately() {
         val light = buildWeiloMochiColorScheme(AmThemeMode.LIGHT, systemInDarkTheme = true)
         assertFalse(light.isDark)
-        assertEquals(AmLightColors.brandPrimary, light.primary)
+        assertEquals(Color(0xFFFA233B), light.primary)
         assertEquals(AmLightColors.onBrandPrimary, light.onPrimary)
-        assertEquals(AmLightColors.destructive, light.error)
+        assertEquals(Color(0xFFD70015), light.error)
 
         val dark = buildWeiloMochiColorScheme(AmThemeMode.DARK, systemInDarkTheme = false)
         assertTrue(dark.isDark)
-        assertEquals(AmDarkColors.brandPrimary, dark.primary)
+        assertEquals(Color(0xFFFB5C74), dark.primary)
+        assertEquals(Color(0xFFFF4245), dark.error)
         assertEquals(Color(0xFF1C1C1E), dark.surfaceContainer)
 
         val systemLight = buildWeiloMochiColorScheme(AmThemeMode.SYSTEM, systemInDarkTheme = false)
@@ -48,44 +60,79 @@ class WeiloMochiThemeBridgeTest {
 
         val oled = buildWeiloMochiColorScheme(AmThemeMode.OLED_BLACK, systemInDarkTheme = false)
         assertTrue(oled.isDark)
-        assertEquals(AmOledBlackColors.brandPrimary, oled.primary)
+        assertEquals(Color(0xFFFB5C74), oled.primary)
+        assertEquals(Color(0xFFFF4245), oled.error)
         assertEquals(Color.Black, oled.background)
         assertEquals(Color.Black, oled.surface)
         assertEquals(Color.Black, oled.surfaceContainerLowest)
-        assertEquals(WeiloOledCardElevatedColor, oled.surfaceContainer)
-        assertEquals(Color(0xFF121214), oled.surfaceContainer)
+        assertEquals(Color(0xFF0C0C0E), oled.surfaceContainer)
+        assertEquals(Color(0xFF0C0C0E), oled.surfaceContainerLow)
+        assertEquals(WeiloOledCardSurfaceColor, oled.surfaceContainer)
+        assertEquals(Color(0xFF16161A), oled.surfaceContainerHigh)
+        assertEquals(WeiloOledCardElevatedColor, oled.surfaceContainerHigh)
         assertNotEquals(oled.surface, oled.surfaceContainer)
-        assertNotEquals(dark.surfaceContainer, oled.surfaceContainer)
-        assertEquals(AmOledBlackColors.surfaceElevated, oled.surfaceContainerHigh)
+        assertNotEquals("OLED cards must NOT flatten to Dark #1C1C1E", dark.surfaceContainer, oled.surfaceContainer)
     }
 
     @Test
-    fun iosPaletteBridge_appliesWeiloBrandPrimaryBrandTextAndOledSurfaces() {
+    fun iosPaletteAndControlPaletteBridge_preservesBrandRedSystemGreenSwitchAndOledDepth() {
         val lightPalette = buildWeiloIosPalette(AmLightColors)
-        assertEquals(AmLightColors.brandPrimary, lightPalette.tint)
-        assertEquals(AmLightColors.brandText, lightPalette.link)
-        assertEquals(AmLightColors.destructive, lightPalette.red)
+        assertEquals(Color(0xFFFA233B), lightPalette.tint)
+        assertEquals(Color(0xFFCC1429), lightPalette.link)
+        assertEquals(Color(0xFFD70015), lightPalette.red)
 
         val oledPalette = buildWeiloIosPalette(AmOledBlackColors)
-        assertEquals(AmOledBlackColors.brandPrimary, oledPalette.tint)
-        assertEquals(AmOledBlackColors.brandText, oledPalette.link)
+        assertEquals(Color(0xFFFB5C74), oledPalette.tint)
+        assertEquals(Color(0xFFFB5C74), oledPalette.link)
+        assertEquals(Color(0xFFFF4245), oledPalette.red)
         assertEquals(Color.Black, oledPalette.background)
         assertEquals(Color.Black, oledPalette.groupedBackground)
-        assertEquals(WeiloOledCardElevatedColor, oledPalette.secondaryBackground)
-        assertEquals(WeiloOledCardElevatedColor, oledPalette.secondaryGroupedBackground)
-        assertEquals(AmOledBlackColors.surfaceElevated, oledPalette.tertiaryBackground)
+        assertEquals(Color(0xFF0C0C0E), oledPalette.secondaryBackground)
+        assertEquals(Color(0xFF0C0C0E), oledPalette.secondaryGroupedBackground)
+        assertEquals(Color(0xFF16161A), oledPalette.tertiaryBackground)
+        assertEquals(Color(0xFF16161A), oledPalette.tertiaryGroupedBackground)
+
+        // iOS 26 system green switch track preserved across all 3 tiers
+        val lightControls = buildWeiloMochiControlPalette(AmLightColors)
+        val darkControls = buildWeiloMochiControlPalette(AmDarkColors)
+        val oledControls = buildWeiloMochiControlPalette(AmOledBlackColors)
+        assertEquals(Color(0xFF34C759), lightControls.switchTrack)
+        assertEquals(Color(0xFF30D158), darkControls.switchTrack)
+        assertEquals(Color(0xFF30D158), oledControls.switchTrack)
     }
 
     @Test
-    fun customFontAndSlowMotionBridge_propagateWithoutMutatingDefaults() {
+    fun customFontAndSlowMotionBridge_propagateAcrossAllMochiTextSlotsAndMotionScheme() {
         assertSame(defaultTextStyles(), buildWeiloMochiTextStyles(customFontFamily = null))
+        assertSame(defaultTextStyles(), createAmTypography().toMochiTextStyles())
 
-        val customStyles = buildWeiloMochiTextStyles(customFontFamily = FontFamily.Serif)
-        assertEquals(FontFamily.Serif, customStyles.largeTitle.fontFamily)
-        assertEquals(FontFamily.Serif, customStyles.navTitle.fontFamily)
-        assertEquals(FontFamily.Serif, customStyles.body.fontFamily)
-        assertEquals(FontFamily.Serif, customStyles.bodyLarge.fontFamily)
-        assertEquals(FontFamily.Serif, customStyles.footnote.fontFamily)
+        val customStyles = createAmTypography(FontFamily.Serif).toMochiTextStyles()
+        val all20Slots = listOf(
+            customStyles.displayLarge,
+            customStyles.displayMedium,
+            customStyles.displaySmall,
+            customStyles.headlineLarge,
+            customStyles.headlineMedium,
+            customStyles.headlineSmall,
+            customStyles.titleLarge,
+            customStyles.titleMedium,
+            customStyles.titleSmall,
+            customStyles.bodyLarge,
+            customStyles.bodyMedium,
+            customStyles.bodySmall,
+            customStyles.labelLarge,
+            customStyles.labelMedium,
+            customStyles.labelSmall,
+            customStyles.largeTitle,
+            customStyles.navTitle,
+            customStyles.body,
+            customStyles.subhead,
+            customStyles.footnote,
+        )
+        all20Slots.forEach { style ->
+            assertEquals(FontFamily.Serif, style.fontFamily)
+        }
+        assertEquals(customStyles, buildWeiloMochiTextStyles(customFontFamily = FontFamily.Serif))
 
         assertSame(defaultMotionScheme(), buildWeiloMochiMotionScheme(timeScale = 1.0f))
 
@@ -94,6 +141,88 @@ class WeiloMochiThemeBridgeTest {
         // k' = k * 0.5^2 = 380 * 0.25 = 95
         assertEquals(95f, defaultSpatial.stiffness, 0.01f)
         assertEquals(0.8f, defaultSpatial.dampingRatio, 0.001f)
+    }
+
+    @Test
+    fun artworkRadiiAndShapes_syncWithJellyZoomAndIos26MochiConcentricSpec() {
+        assertEquals(16f, AmArtworkRadii.HeroCardDp, 1e-4f)
+        assertEquals(12f, AmArtworkRadii.DetailHeroDp, 1e-4f)
+        assertEquals(10f, AmArtworkRadii.GridCardDp, 1e-4f)
+        assertEquals(6f, AmArtworkRadii.ListThumbDp, 1e-4f)
+        assertEquals(8f, AmArtworkRadii.QueueThumbDp, 1e-4f)
+        assertEquals(6.5f, AmArtworkRadii.MiniPlayerThumbDp, 1e-4f)
+
+        // Single-source synchronization with Layer-0 JellyZoomTransitionMath
+        assertEquals(
+            "JellyZoomTransitionMath.DEFAULT_HERO_CORNER_DP must stay synced with AmArtworkRadii.DetailHeroDp",
+            AmArtworkRadii.DetailHeroDp,
+            JellyZoomTransitionMath.DEFAULT_HERO_CORNER_DP,
+            1e-4f,
+        )
+
+        // iOS 26 / Mochi standard radii on AmShapes (pure Dp tokens safe on JDK 17 JVM)
+        assertEquals(38.dp, AmShapes.DialogRadius)
+        assertEquals(32.dp, AmShapes.SheetTopRadius)
+        assertEquals(26.dp, AmShapes.FloatingSheetCardRadius)
+        assertEquals(32.dp, AmShapes.ContextMenuRadius)
+        assertEquals(22.dp, AmShapes.ContextMenuInnerRadius)
+        assertEquals(26.dp, AmShapes.SettingsSectionCardRadius)
+        assertEquals(26.dp, AmShapes.PopoverRadius)
+        assertEquals(22.dp, AmShapes.PreviewCardRadius)
+        assertEquals(24.dp, AmShapes.MultilineInputRadius)
+        assertEquals(5.dp, AmShapes.BadgeRadius)
+
+        // Concentric corner math: max(outer - inset, 4.dp)
+        assertEquals(AmShapes.ContextMenuInnerRadius, amConcentricInnerRadius(outer = AmShapes.ContextMenuRadius, inset = 10.dp))
+        assertEquals(22.dp, amConcentricInnerRadius(outer = 32.dp, inset = 10.dp))
+        assertEquals(4.dp, amConcentricInnerRadius(outer = 10.dp, inset = 12.dp))
+    }
+
+    @Test
+    fun amMotionTokensAndScaledMochiSpring_matchIos26SpecAndRespectReduceMotion() {
+        assertEquals(1.00f, AmMotion.Page.dampingRatio, 1e-4f)
+        assertEquals(223.80f, AmMotion.Page.stiffness, 1e-2f)
+
+        assertEquals(0.86f, AmMotion.Present.dampingRatio, 1e-4f)
+        assertEquals(223.80f, AmMotion.Present.stiffness, 1e-2f)
+
+        assertEquals(0.78f, AmMotion.Pop.dampingRatio, 1e-4f)
+        assertEquals(304.62f, AmMotion.Pop.stiffness, 1e-2f)
+
+        assertEquals(0.86f, AmMotion.Control.dampingRatio, 1e-4f)
+        assertEquals(341.51f, AmMotion.Control.stiffness, 1e-2f)
+
+        assertEquals(1.00f, AmMotion.Settle.dampingRatio, 1e-4f)
+        assertEquals(503.55f, AmMotion.Settle.stiffness, 1e-2f)
+
+        assertEquals(0.55f, AmMotion.Bounce.dampingRatio, 1e-4f)
+        assertEquals(341.51f, AmMotion.Bounce.stiffness, 1e-2f)
+
+        assertEquals(0.62f, AmMotion.PressDown.dampingRatio, 1e-4f)
+        assertEquals(815.67f, AmMotion.PressDown.stiffness, 1e-2f)
+
+        assertEquals(0.62f, AmMotion.PressRelease.dampingRatio, 1e-4f)
+        assertEquals(273.40f, AmMotion.PressRelease.stiffness, 1e-2f)
+
+        assertEquals(150, AmMotion.FadeDurationMs)
+        assertEquals(120, AmMotion.FadeOutDurationMs)
+
+        // Calibrated PagePushSpring preserved
+        assertEquals(0.98f, AmMotion.PagePushSpring.dampingRatio, 1e-4f)
+        assertEquals(310f, AmMotion.PagePushSpring.stiffness, 1e-4f)
+
+        // scaledMochiSpring quadratic time-scale & floor k' = max(k * f^2, 0.5f)
+        val halfControl = scaledMochiSpring(AmMotion.Control, timeScale = 0.5f) as SpringSpec<Float>
+        assertEquals(JellyTimeScale.scaleStiffness(341.51f, 0.5f), halfControl.stiffness, 1e-3f)
+        assertEquals(341.51f * 0.25f, halfControl.stiffness, 1e-2f)
+        assertEquals(0.86f, halfControl.dampingRatio, 1e-4f)
+
+        val floorScaled = scaledMochiSpring<Float>(stiffness = 1f, dampingRatio = 0.86f, timeScale = 0.05f) as SpringSpec<Float>
+        assertEquals(0.5f, floorScaled.stiffness, 1e-4f)
+
+        // Reduce motion collapses to SnapSpec
+        val reduced = scaledMochiSpring(AmMotion.Bounce, timeScale = 0.5f, reduceMotion = true)
+        assertTrue("Reduce motion must return SnapSpec", reduced is SnapSpec<*>)
     }
 
     @Test
@@ -181,12 +310,100 @@ class WeiloMochiThemeBridgeTest {
     }
 
     @Test
-    fun iconSpec_pairsOutlineAndFilledAndDocumentsPreservedDomainIcons() {
-        assertEquals(MochiIconStyle.Outline, WeiloMochiIcons.Star.styleFor(selected = false))
-        assertEquals(MochiIconStyle.Filled, WeiloMochiIcons.Star.styleFor(selected = true))
+    fun iconCatalog_coversAllChecklistSpecsWithOutlineFilledPairingAndPreservesDomainIcons() {
+        // Verify all 35 Checklist A & B icons are registered with exact Ionicons names
+        assertEquals(35, WeiloMochiIcons.ChecklistSpecs.size)
+        val expectedIoniconNames = mapOf(
+            "chevronBack" to "chevron-back",
+            "chevronForward" to "chevron-forward",
+            "chevronDown" to "chevron-down",
+            "chevronExpand" to "chevron-expand",
+            "search" to "search",
+            "close" to "close",
+            "add" to "add",
+            "remove" to "remove",
+            "addCircle" to "add-circle",
+            "ellipsisHorizontal" to "ellipsis-horizontal",
+            "infoCircle" to "information-circle",
+            "share" to "share",
+            "star" to "star",
+            "heart" to "heart",
+            "checkmark" to "checkmark",
+            "checkmarkCircle" to "checkmark-circle",
+            "cloudDownload" to "cloud-download",
+            "people" to "people",
+            "musicalNotes" to "musical-notes",
+            "folder" to "folder",
+            "reorderThree" to "reorder-three",
+            "trash" to "trash",
+            "image" to "image",
+            "refresh" to "refresh",
+            "server" to "server",
+            "wifi" to "wifi",
+            "bluetooth" to "bluetooth",
+            "moon" to "moon",
+            "sunny" to "sunny",
+            "contrast" to "contrast",
+            "timer" to "timer",
+            "options" to "options",
+            "funnel" to "funnel",
+            "swapVertical" to "swap-vertical",
+            "sync" to "sync",
+        )
+        expectedIoniconNames.forEach { (key, ioniconName) ->
+            val spec = WeiloMochiIcons.ChecklistSpecs[key]
+            assertNotNull("Missing ChecklistSpec for $key", spec)
+            assertEquals("Ionicon name mismatch for $key", ioniconName, spec!!.name)
+            assertEquals(MochiIconStyle.Outline, spec.styleFor(selected = false))
+            assertEquals(MochiIconStyle.Filled, spec.styleFor(selected = true))
+        }
+
+        // Inline directional glyphs disable optical scaling to stay crisp beside text
+        assertFalse(WeiloMochiIcons.ChevronBack.optical)
+        assertFalse(WeiloMochiIcons.ChevronForward.optical)
+        assertFalse(WeiloMochiIcons.ChevronDown.optical)
+        assertFalse(WeiloMochiIcons.ChevronExpand.optical)
+        assertFalse(WeiloMochiIcons.Checkmark.optical)
+        assertFalse(WeiloMochiIcons.Close.optical)
+        assertTrue(WeiloMochiIcons.Star.optical)
+        assertTrue(WeiloMochiIcons.Folder.optical)
+
+        // All 22+ Apple Music domain icons are documented and preserved intact in AmIcons
         assertTrue(
-            "Must explicitly preserve >= 22 Apple Music domain icons in AmIcons",
+            "Must explicitly preserve >= 22 Apple Music domain icons",
             WeiloMochiIcons.PreservedDomainIconNames.size >= 22,
         )
+        val retainedAmDomainIcons = listOf(
+            AmIcons.Play,
+            AmIcons.Pause,
+            AmIcons.SkipNext,
+            AmIcons.SkipPrevious,
+            AmIcons.ListenNow,
+            AmIcons.Library,
+            AmIcons.MusicNote,
+            AmIcons.LyricsBubble,
+            AmIcons.LyricsBubbleFilled,
+            AmIcons.QueueList,
+            AmIcons.PlayNextQueue,
+            AmIcons.PlayLaterQueue,
+            AmIcons.Shuffle,
+            AmIcons.Repeat,
+            AmIcons.RepeatOne,
+            AmIcons.Infinity,
+            AmIcons.ShareLyrics,
+            AmIcons.AudioTune,
+            AmIcons.AlbumNote,
+            AmIcons.ArtistMic,
+            AmIcons.PlaylistAdd,
+            AmIcons.VolumeLow,
+            AmIcons.VolumeHigh,
+            AmIcons.Lossless,
+        )
+        assertEquals(24, retainedAmDomainIcons.size)
+        retainedAmDomainIcons.forEach { icon ->
+            assertEquals(24f, icon.viewportWidth, 1e-4f)
+            assertEquals(24f, icon.viewportHeight, 1e-4f)
+            assertTrue("${icon.name} must keep non-empty vector geometry", icon.root.size > 0)
+        }
     }
 }

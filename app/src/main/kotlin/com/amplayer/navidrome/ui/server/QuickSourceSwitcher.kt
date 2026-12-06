@@ -4,6 +4,7 @@ import android.content.Intent
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -29,6 +30,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -43,6 +46,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.amplayer.navidrome.R
 import com.amplayer.navidrome.core.contextmenu.resolveAmContextMenuSurfaceTokens
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcons
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.designsystem.theme.tabularNumbers
 import com.amplayer.navidrome.core.liquidglass.components.liquidInteractiveGlass
@@ -125,11 +129,11 @@ internal fun SourceSwitcherTriggerPill(
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f, fill = false),
         )
-        Text(
-            text = "⌄",
-            fontSize = if (isCompact) 11.sp else 12.sp,
-            fontWeight = FontWeight.SemiBold,
-            color = colors.labelSecondary,
+        Image(
+            painter = rememberVectorPainter(WeiloMochiIcons.chevronDown()),
+            contentDescription = null,
+            colorFilter = ColorFilter.tint(colors.labelSecondary),
+            modifier = Modifier.size(if (isCompact) 12.dp else 13.dp),
         )
     }
 }
@@ -413,17 +417,29 @@ private fun QuickSwitcherRow(
             )
         }
         if (isActive) {
-            Text(
-                text = "✓",
-                style = AmTheme.typography.headline.copy(fontWeight = FontWeight.Bold),
-                color = accentColor,
+            Image(
+                painter = rememberVectorPainter(WeiloMochiIcons.checkmark()),
+                contentDescription = null,
+                colorFilter = ColorFilter.tint(accentColor),
+                modifier = Modifier.size(18.dp),
             )
         } else if (!trailingText.isNullOrBlank()) {
-            Text(
-                text = trailingText,
-                style = AmTheme.typography.caption1.copy(fontWeight = FontWeight.SemiBold),
-                color = accentColor,
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Text(
+                    text = trailingText,
+                    style = AmTheme.typography.caption1.copy(fontWeight = FontWeight.SemiBold),
+                    color = accentColor,
+                )
+                Image(
+                    painter = rememberVectorPainter(WeiloMochiIcons.chevronForward()),
+                    contentDescription = null,
+                    colorFilter = ColorFilter.tint(accentColor),
+                    modifier = Modifier.size(12.dp),
+                )
+            }
         }
     }
 }

@@ -4,6 +4,7 @@ import android.content.Intent
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -46,6 +47,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -60,6 +63,7 @@ import androidx.compose.ui.unit.dp
 import com.amplayer.navidrome.R
 import com.amplayer.navidrome.core.contextmenu.resolveAmContextMenuSurfaceTokens
 import com.amplayer.navidrome.core.designsystem.components.AmIcons
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcons
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.designsystem.theme.tabularNumbers
 import com.amplayer.navidrome.core.liquidglass.optics.LiquidBackdrop
@@ -520,19 +524,27 @@ private fun ServerOverviewTopBar(
             .background(colors.surfaceCard)
             .padding(horizontal = 16.dp),
     ) {
-        Box(
+        Row(
             modifier = Modifier
                 .align(Alignment.CenterStart)
                 .height(48.dp)
                 .testTag("server_back_button")
                 .clickable(enabled = backEnabled, role = Role.Button, onClick = onBack)
                 .padding(horizontal = 4.dp),
-            contentAlignment = Alignment.Center,
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
         ) {
+            val backTint = if (backEnabled) colors.brandText else colors.labelTertiary
+            Image(
+                painter = rememberVectorPainter(WeiloMochiIcons.chevronBack()),
+                contentDescription = null,
+                colorFilter = ColorFilter.tint(backTint),
+                modifier = Modifier.size(18.dp),
+            )
             Text(
                 text = stringResource(R.string.server_settings_back),
                 style = AmTheme.typography.headline,
-                color = if (backEnabled) colors.brandText else colors.labelTertiary,
+                color = backTint,
             )
         }
         Text(
@@ -1113,15 +1125,23 @@ internal fun ServerPageTopBar(
     val colors = LocalAmM0Colors.current
     val brandText = serverBrandTextColor()
     Box(Modifier.fillMaxWidth().height(48.dp).background(colors.surfaceCard).padding(horizontal = 16.dp)) {
-        Box(
+        Row(
             modifier = Modifier.align(Alignment.CenterStart).height(48.dp).testTag(backTag)
                 .clickable(enabled = backEnabled, role = Role.Button, onClick = onBack).padding(horizontal = 4.dp),
-            contentAlignment = Alignment.Center,
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
         ) {
+            val backTint = if (backEnabled) brandText else colors.labelTertiary
+            Image(
+                painter = rememberVectorPainter(WeiloMochiIcons.chevronBack()),
+                contentDescription = null,
+                colorFilter = ColorFilter.tint(backTint),
+                modifier = Modifier.size(18.dp),
+            )
             Text(
                 stringResource(R.string.server_settings_back),
                 style = MaterialTheme.typography.titleMedium,
-                color = if (backEnabled) brandText else colors.labelTertiary,
+                color = backTint,
             )
         }
         Text(title, style = MaterialTheme.typography.titleMedium, color = colors.labelPrimary, maxLines = 1,
@@ -1135,7 +1155,7 @@ internal fun ServerPageTopBar(
                     .padding(8.dp),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(AmIcons.Plus, contentDescription = stringResource(R.string.server_settings_add), tint = colors.brandPrimary)
+                Icon(WeiloMochiIcons.add(), contentDescription = stringResource(R.string.server_settings_add), tint = colors.brandPrimary)
             }
         }
     }

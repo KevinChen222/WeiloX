@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
@@ -24,7 +25,6 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Text
@@ -52,6 +52,7 @@ import androidx.compose.ui.geometry.isSpecified
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.RenderEffect
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.translate
@@ -59,6 +60,7 @@ import androidx.compose.ui.graphics.layer.CompositingStrategy as LayerCompositin
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.graphics.rememberGraphicsLayer
+import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.ScaleFactor
 import androidx.compose.ui.platform.LocalContext
@@ -79,6 +81,7 @@ import coil3.compose.AsyncImage
 import coil3.compose.rememberAsyncImagePainter
 import coil3.memory.MemoryCache
 import java.io.File
+import com.amplayer.navidrome.core.designsystem.components.AmIcons
 import com.amplayer.navidrome.core.designsystem.components.AmLargeTitleCollapseState
 import com.amplayer.navidrome.core.designsystem.components.AmLargeTitleHeader
 import com.amplayer.navidrome.core.designsystem.components.AmPinnedGlassTopBar
@@ -92,6 +95,9 @@ import com.amplayer.navidrome.core.designsystem.cover.AmCoverArtwork
 import com.amplayer.navidrome.core.designsystem.cover.CoverArtTier
 import com.amplayer.navidrome.core.designsystem.cover.SubsonicCoverRequest
 import com.amplayer.navidrome.core.designsystem.cover.toCoilImageRequest
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcons
+import com.amplayer.navidrome.core.designsystem.mochi.weiloCardPressFeedback
+import com.amplayer.navidrome.core.designsystem.theme.AmArtworkRadii
 import com.amplayer.navidrome.core.designsystem.theme.AmShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.liquidglass.optics.rememberQuantizedBlurEffectPool
@@ -387,11 +393,22 @@ fun ListenNowScreen(
                             modifier = Modifier.weight(1f),
                         )
                         Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = "管理 ›",
-                            style = AmTheme.typography.caption1.copy(fontWeight = FontWeight.Bold),
-                            color = colors.brandPrimary,
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Text(
+                                text = "管理",
+                                style = AmTheme.typography.caption1.copy(fontWeight = FontWeight.Bold),
+                                color = colors.brandPrimary,
+                            )
+                            Image(
+                                painter = rememberVectorPainter(WeiloMochiIcons.chevronForward()),
+                                contentDescription = null,
+                                colorFilter = ColorFilter.tint(colors.brandPrimary),
+                                modifier = Modifier.size(12.dp),
+                            )
+                        }
                     }
                 }
             }
@@ -453,7 +470,7 @@ fun ListenNowScreen(
                                     {
                                         val anchor = boundsRef.toAnchor(
                                             sourceKey = sourceKey,
-                                            cornerRadiusDp = 16f,
+                                            cornerRadiusDp = AmArtworkRadii.HeroCardDp,
                                             editorialOverlay = editorialOverlay,
                                         )
                                         if (onOpenAlbumWithAnchor != null && anchor != null) {
@@ -648,8 +665,8 @@ internal fun UserAvatarButton(
     }
 }
 
-private val HeroCardShape = RoundedCornerShape(16.dp)
-private val HomeArtworkCardShape = RoundedCornerShape(10.dp)
+private val HeroCardShape get() = AmArtworkRadii.HeroCardShape
+private val HomeArtworkCardShape get() = AmArtworkRadii.GridCardShape
 
 /**
  * Strip-local `BlendMode.DstIn` feather mask for [HeroAlbumCardBottomBlurBackdrop].
@@ -858,6 +875,7 @@ private fun HeroAlbumCard(
             .width(272.dp)
             .height(320.dp)
             .albumZoomSourceArtwork(sourceKey = sourceKey, boundsRef = boundsRef)
+            .weiloCardPressFeedback(shape = HeroCardShape)
             .clip(HeroCardShape)
             .background(colors.artworkPlaceholder, HeroCardShape)
             .amContextMenuAnchorTrigger(
@@ -866,15 +884,18 @@ private fun HeroAlbumCard(
             ),
     ) {
         if (!isCoverLoaded) {
+            val placeholderIcon = WeiloMochiIcons.musicalNotes(selected = false)
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .clearAndSetSemantics {},
                 contentAlignment = Alignment.Center,
             ) {
-                BasicText(
-                    text = "♫",
-                    style = TextStyle(fontSize = 54.sp, color = colors.labelTertiary),
+                Image(
+                    painter = rememberVectorPainter(placeholderIcon),
+                    contentDescription = null,
+                    colorFilter = ColorFilter.tint(colors.labelTertiary),
+                    modifier = Modifier.size(54.dp),
                 )
             }
         }
@@ -921,7 +942,6 @@ internal fun HeroAlbumCardEditorialOverlay(
     val subtitleStyle = remember(typography) {
         typography.subhead.copy(color = Color.White.copy(alpha = 0.78f))
     }
-    val playIconStyle = remember { TextStyle(fontSize = 14.sp, color = Color.White) }
     val scrimBrush = if (hasBlurBackdrop) {
         HeroEditorialScrimBrushWithBlur
     } else {
@@ -972,9 +992,13 @@ internal fun HeroAlbumCardEditorialOverlay(
                     ),
                 contentAlignment = Alignment.Center,
             ) {
-                BasicText(
-                    text = "▶",
-                    style = playIconStyle,
+                Image(
+                    painter = rememberVectorPainter(AmIcons.Play),
+                    contentDescription = null,
+                    colorFilter = ColorFilter.tint(Color.White),
+                    modifier = Modifier
+                        .size(15.dp)
+                        .offset(x = 1.dp),
                 )
             }
         }
@@ -1002,15 +1026,16 @@ private fun AlbumHorizontalCarousel(
     val cardArtistStyle = remember(typography, colors.labelSecondary) {
         typography.caption1.copy(color = colors.labelSecondary)
     }
-    val placeholderStyle = remember(colors.labelTertiary) {
-        TextStyle(fontSize = 28.sp, color = colors.labelTertiary)
-    }
-    val cardPlaceholder: @Composable () -> Unit = remember(placeholderStyle) {
+    val placeholderIcon = WeiloMochiIcons.musicalNotes(selected = false)
+    val cardPlaceholder: @Composable () -> Unit = remember(placeholderIcon, colors.labelTertiary) {
         {
-            BasicText(
-                text = "♫",
-                style = placeholderStyle,
-                modifier = Modifier.clearAndSetSemantics {},
+            Image(
+                painter = rememberVectorPainter(placeholderIcon),
+                contentDescription = null,
+                colorFilter = ColorFilter.tint(colors.labelTertiary),
+                modifier = Modifier
+                    .size(28.dp)
+                    .clearAndSetSemantics {},
             )
         }
     }
@@ -1036,7 +1061,7 @@ private fun AlbumHorizontalCarousel(
                     {
                         val anchor = boundsRef.toAnchor(
                             sourceKey = sourceKey,
-                            cornerRadiusDp = 10f,
+                            cornerRadiusDp = AmArtworkRadii.GridCardDp,
                         )
                         if (onOpenAlbumWithAnchor != null && anchor != null) {
                             onOpenAlbumWithAnchor(album, anchor)
@@ -1068,7 +1093,8 @@ private fun AlbumHorizontalCarousel(
                         shape = HomeArtworkCardShape,
                         modifier = Modifier
                             .size(156.dp)
-                            .albumZoomSourceArtwork(sourceKey = sourceKey, boundsRef = boundsRef),
+                            .albumZoomSourceArtwork(sourceKey = sourceKey, boundsRef = boundsRef)
+                            .weiloCardPressFeedback(shape = HomeArtworkCardShape),
                         placeholderContent = cardPlaceholder,
                     )
                     BasicText(
@@ -1107,15 +1133,16 @@ private fun RecentSongsCarousel(
     val cardArtistStyle = remember(typography, colors.labelSecondary) {
         typography.caption1.copy(color = colors.labelSecondary)
     }
-    val placeholderStyle = remember(colors.labelTertiary) {
-        TextStyle(fontSize = 24.sp, color = colors.labelTertiary)
-    }
-    val cardPlaceholder: @Composable () -> Unit = remember(placeholderStyle) {
+    val placeholderIcon = WeiloMochiIcons.musicalNotes(selected = false)
+    val cardPlaceholder: @Composable () -> Unit = remember(placeholderIcon, colors.labelTertiary) {
         {
-            BasicText(
-                text = "♫",
-                style = placeholderStyle,
-                modifier = Modifier.clearAndSetSemantics {},
+            Image(
+                painter = rememberVectorPainter(placeholderIcon),
+                contentDescription = null,
+                colorFilter = ColorFilter.tint(colors.labelTertiary),
+                modifier = Modifier
+                    .size(24.dp)
+                    .clearAndSetSemantics {},
             )
         }
     }
@@ -1157,7 +1184,9 @@ private fun RecentSongsCarousel(
                         request = songCoverRequest,
                         contentDescription = null,
                         shape = HomeArtworkCardShape,
-                        modifier = Modifier.size(136.dp),
+                        modifier = Modifier
+                            .size(136.dp)
+                            .weiloCardPressFeedback(shape = HomeArtworkCardShape),
                         placeholderContent = cardPlaceholder,
                     )
                     BasicText(

@@ -36,6 +36,7 @@ import androidx.compose.ui.unit.dp
 import com.amplayer.navidrome.R
 import com.amplayer.navidrome.core.designsystem.components.AmHairlineDivider
 import com.amplayer.navidrome.core.designsystem.components.AmIcons
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcons
 import com.amplayer.navidrome.core.designsystem.theme.AmColors
 import com.amplayer.navidrome.core.designsystem.theme.AmShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
@@ -121,11 +122,13 @@ internal fun LazyListScope.localFolderBrowserItems(
                             .padding(horizontal = 10.dp, vertical = 6.dp),
                     )
                     if (!isLast) {
-                        Text(
-                            text = "›",
-                            style = AmTheme.typography.subhead,
-                            color = colors.labelTertiary,
-                            modifier = Modifier.padding(horizontal = 2.dp),
+                        Image(
+                            painter = rememberVectorPainter(WeiloMochiIcons.chevronForward()),
+                            contentDescription = null,
+                            colorFilter = ColorFilter.tint(colors.labelTertiary),
+                            modifier = Modifier
+                                .padding(horizontal = 2.dp)
+                                .size(13.dp),
                         )
                     }
                 }
@@ -239,9 +242,11 @@ internal fun LazyListScope.localFolderBrowserItems(
                     .background(colors.brandContainer, AmShapes.ArtworkThumb),
                 contentAlignment = Alignment.Center,
             ) {
-                Text(
-                    text = "📁",
-                    style = AmTheme.typography.headline,
+                Image(
+                    painter = rememberVectorPainter(WeiloMochiIcons.folder(selected = false)),
+                    contentDescription = null,
+                    colorFilter = ColorFilter.tint(colors.brandPrimary),
+                    modifier = Modifier.size(20.dp),
                 )
             }
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {

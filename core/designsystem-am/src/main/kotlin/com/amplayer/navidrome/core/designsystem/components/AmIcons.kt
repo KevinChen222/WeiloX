@@ -72,6 +72,7 @@ object AmIcons {
         }.build()
     }
 
+    /** Generic back chevron retained for non-Composable callers; prefer `WeiloMochiIcons.chevronBack()` in Compose UI. */
     val ChevronLeft: ImageVector by lazy {
         iconBuilder("AmChevronLeft").apply {
             path(
@@ -87,6 +88,7 @@ object AmIcons {
         }.build()
     }
 
+    /** Generic forward chevron retained for non-Composable callers; prefer `WeiloMochiIcons.chevronForward()` in Compose UI. */
     val ChevronRight: ImageVector by lazy {
         iconBuilder("AmChevronRight").apply {
             path(
@@ -172,6 +174,7 @@ object AmIcons {
         }.build()
     }
 
+    /** Generic search glyph retained for non-Composable callers; prefer `WeiloMochiIcons.search()` in Compose UI. */
     val Search: ImageVector by lazy {
         iconBuilder("AmSearch").apply {
             path(
@@ -313,6 +316,7 @@ object AmIcons {
         }.build()
     }
 
+    /** Generic plus glyph retained for non-Composable callers; prefer `WeiloMochiIcons.add()` in Compose UI. */
     val Plus: ImageVector by lazy {
         iconBuilder("AmPlus").apply {
             path(
@@ -329,7 +333,7 @@ object AmIcons {
         }.build()
     }
 
-    /** Bold rounded horizontal minus icon (`2.75f`), paired with [Plus]. */
+    /** Bold rounded horizontal minus icon (`2.75f`), paired with [Plus]. Prefer `WeiloMochiIcons.remove()` in Compose UI. */
     val Minus: ImageVector by lazy {
         iconBuilder("AmMinus").apply {
             path(
@@ -344,7 +348,7 @@ object AmIcons {
         }.build()
     }
 
-    /** Bold rounded close/dismiss cross (`2.7f`, SF `xmark`). */
+    /** Bold rounded close/dismiss cross (`2.7f`, SF `xmark`). Prefer `WeiloMochiIcons.close()` in Compose UI. */
     val Close: ImageVector by lazy {
         iconBuilder("AmClose").apply {
             path(
@@ -361,6 +365,7 @@ object AmIcons {
         }.build()
     }
 
+    /** Generic filled star retained for non-Composable callers; prefer `WeiloMochiIcons.star(selected = true)` in Compose UI. */
     val StarFilled: ImageVector by lazy {
         iconBuilder("AmStarFilled").apply {
             // Softened 5-point star with circular outer (r = 0.90) and inner (r = 0.75) fillets
@@ -390,6 +395,7 @@ object AmIcons {
         }.build()
     }
 
+    /** Generic outline star retained for non-Composable callers; prefer `WeiloMochiIcons.star(selected = false)` in Compose UI. */
     val StarOutline: ImageVector by lazy {
         iconBuilder("AmStarOutline").apply {
             // Rounded centerline matching StarFilled's outer visual footprint at 2.55f stroke
@@ -424,6 +430,7 @@ object AmIcons {
         }.build()
     }
 
+    /** Generic horizontal ellipsis retained for non-Composable callers; prefer `WeiloMochiIcons.ellipsisHorizontal()` in Compose UI. */
     val MoreHorizontal: ImageVector by lazy {
         iconBuilder("AmMoreHorizontal").apply {
             path(fill = SolidColor(Color.Black)) {
@@ -514,6 +521,7 @@ object AmIcons {
         }.build()
     }
 
+    /** Generic info circle retained for non-Composable callers; prefer `WeiloMochiIcons.infoCircle()` in Compose UI. */
     val InfoCircle: ImageVector by lazy {
         iconBuilder("AmInfoCircle").apply {
             path(
@@ -566,6 +574,7 @@ object AmIcons {
         }.build()
     }
 
+    /** Generic reorder handle retained for non-Composable callers; prefer `WeiloMochiIcons.reorderThree()` in Compose UI. */
     val DragHandle: ImageVector by lazy {
         iconBuilder("AmDragHandle").apply {
             path(
@@ -631,7 +640,7 @@ object AmIcons {
         }.build()
     }
 
-    /** Apple SF Symbols `square.and.arrow.up` share icon (`2.6f` stroke, `2.8` tray radius). */
+    /** Apple SF Symbols `square.and.arrow.up` share icon (`2.6f` stroke, `2.8` tray radius). Prefer `WeiloMochiIcons.share(selected = false)` in Compose UI. */
     val Share: ImageVector by lazy {
         iconBuilder("AmShare").apply {
             path(
@@ -661,7 +670,7 @@ object AmIcons {
         }.build()
     }
 
-    /** Filled SF `plus.circle.fill` quick-action icon: solid circle with transparent `+` cutout. */
+    /** Filled SF `plus.circle.fill` quick-action icon. Prefer `WeiloMochiIcons.addCircle(selected = true)` in Compose UI. */
     val AddCircleFilled: ImageVector by lazy {
         iconBuilder("AmAddCircleFilled").apply {
             path(
@@ -674,7 +683,7 @@ object AmIcons {
         }.build()
     }
 
-    /** Filled SF `square.and.arrow.up.fill` quick-action icon: solid rounded tray with negative-space shaft slot. */
+    /** Filled SF `square.and.arrow.up.fill` quick-action icon. Prefer `WeiloMochiIcons.share(selected = true)` in Compose UI. */
     val ShareSquareFilled: ImageVector by lazy {
         iconBuilder("AmShareSquareFilled").apply {
             path(

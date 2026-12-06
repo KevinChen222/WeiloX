@@ -2,6 +2,7 @@ package com.amplayer.navidrome.ui
 
 import android.content.Context
 import android.widget.Toast
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -9,6 +10,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
@@ -20,6 +22,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -31,6 +36,7 @@ import com.amplayer.navidrome.core.designsystem.components.AmHairlineDivider
 import com.amplayer.navidrome.core.designsystem.components.AmIcons
 import com.amplayer.navidrome.core.designsystem.cover.CoverArtTier
 import com.amplayer.navidrome.core.designsystem.cover.SubsonicCoverRequest
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcons
 import com.amplayer.navidrome.core.designsystem.theme.AmShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.designsystem.theme.ArtworkPalette
@@ -48,7 +54,6 @@ import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.playback.timer.SleepTimerMode
 import com.amplayer.navidrome.core.playback.timer.SleepTimerState
-import com.amplayer.navidrome.ui.common.CustomArtworkIcons
 import com.amplayer.navidrome.ui.common.ShareMediaHelper
 import com.amplayer.navidrome.ui.player.formatPlayerTime
 import java.util.Locale
@@ -489,6 +494,8 @@ internal fun buildPlaylistContextMenuActions(
     hasCustomCover: Boolean = false,
     customCoverLabel: String? = null,
     resetCoverLabel: String? = null,
+    customCoverIcon: ImageVector? = null,
+    resetCoverIcon: ImageVector? = null,
 ): ImmutableList<AmContextMenuAction> = buildList {
     add(
         AmContextMenuAction(
@@ -521,7 +528,7 @@ internal fun buildPlaylistContextMenuActions(
             AmContextMenuAction(
                 id = "custom_playlist_cover",
                 label = customCoverLabel,
-                icon = CustomArtworkIcons.Photo,
+                icon = customCoverIcon,
                 groupId = 2,
                 testTag = "playlist_context_custom_cover",
             ),
@@ -532,7 +539,7 @@ internal fun buildPlaylistContextMenuActions(
             AmContextMenuAction(
                 id = "reset_playlist_cover",
                 label = resetCoverLabel,
-                icon = CustomArtworkIcons.ResetPhoto,
+                icon = resetCoverIcon,
                 isDestructive = true,
                 groupId = 2,
                 testTag = "playlist_context_reset_cover",
@@ -556,6 +563,8 @@ internal fun AmContextMenuState.showPlaylistMenu(
     hasCustomCover: Boolean = false,
     customCoverLabel: String? = null,
     resetCoverLabel: String? = null,
+    customCoverIcon: ImageVector? = null,
+    resetCoverIcon: ImageVector? = null,
     onCustomizeCover: ((Playlist) -> Unit)? = null,
     onResetCover: ((Playlist) -> Unit)? = null,
 ) {
@@ -565,6 +574,8 @@ internal fun AmContextMenuState.showPlaylistMenu(
         hasCustomCover = hasCustomCover && onResetCover != null,
         customCoverLabel = customCoverLabel,
         resetCoverLabel = resetCoverLabel,
+        customCoverIcon = customCoverIcon,
+        resetCoverIcon = resetCoverIcon,
     )
 
     show(
@@ -828,10 +839,11 @@ internal fun MultiArtistPickerDialog(
                             style = AmTheme.typography.body.copy(fontWeight = FontWeight.Medium),
                             color = colors.labelPrimary,
                         )
-                        Text(
-                            text = "›",
-                            style = AmTheme.typography.headline,
-                            color = colors.brandPrimary,
+                        Image(
+                            painter = rememberVectorPainter(WeiloMochiIcons.chevronForward()),
+                            contentDescription = null,
+                            colorFilter = ColorFilter.tint(colors.brandPrimary),
+                            modifier = Modifier.size(16.dp),
                         )
                     }
                     if (index < artists.lastIndex) {

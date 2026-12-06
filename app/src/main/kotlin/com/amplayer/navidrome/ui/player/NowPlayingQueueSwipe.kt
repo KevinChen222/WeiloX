@@ -50,6 +50,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcons
 import com.amplayer.navidrome.core.designsystem.theme.LocalAmMotionConfig
 import kotlin.math.abs
 import kotlinx.coroutines.CoroutineScope
@@ -584,58 +585,6 @@ internal fun rememberQueueSwipeRowState(
 }
 
 /**
- * Minimalist Apple SF `trash` outline icon (pure stroke lines, zero filled backing box/circle).
- */
-internal object QueueSwipeIcons {
-    val TrashOutline: ImageVector by lazy {
-        ImageVector.Builder(
-            name = "QueueTrashOutline",
-            defaultWidth = 24.dp,
-            defaultHeight = 24.dp,
-            viewportWidth = 24f,
-            viewportHeight = 24f,
-        ).apply {
-            path(
-                stroke = SolidColor(Color.Black),
-                strokeLineWidth = 1.95f,
-                strokeLineCap = StrokeCap.Round,
-                strokeLineJoin = StrokeJoin.Round,
-            ) {
-                // Horizontal lid bar
-                moveTo(4.2f, 6.2f)
-                horizontalLineTo(19.8f)
-                // Centered rounded top handle
-                moveTo(9.2f, 6.2f)
-                verticalLineTo(4.3f)
-                arcTo(1.2f, 1.2f, 0f, false, true, 10.4f, 3.1f)
-                horizontalLineTo(13.6f)
-                arcTo(1.2f, 1.2f, 0f, false, true, 14.8f, 4.3f)
-                verticalLineTo(6.2f)
-                // Tapered bin body with softly rounded base
-                moveTo(5.9f, 6.2f)
-                lineTo(6.75f, 18.75f)
-                quadTo(6.88f, 20.65f, 8.75f, 20.65f)
-                horizontalLineTo(15.25f)
-                quadTo(17.12f, 20.65f, 17.25f, 18.75f)
-                lineTo(18.1f, 6.2f)
-            }
-            path(
-                stroke = SolidColor(Color.Black),
-                strokeLineWidth = 1.80f,
-                strokeLineCap = StrokeCap.Round,
-                strokeLineJoin = StrokeJoin.Round,
-            ) {
-                // Twin subtle interior ribs
-                moveTo(9.9f, 9.8f)
-                lineTo(10.2f, 16.9f)
-                moveTo(14.1f, 9.8f)
-                lineTo(13.8f, 16.9f)
-            }
-        }.build()
-    }
-}
-
-/**
  * Revealed right-side trash button behind a swiped queue row.
  *
  * Clipped strictly to the exposed right strip `[width + offsetX, width]` so the outline icon never
@@ -730,7 +679,7 @@ internal fun QueueSwipeTrashRevealLayer(
             contentAlignment = Alignment.Center,
         ) {
             Image(
-                painter = rememberVectorPainter(QueueSwipeIcons.TrashOutline),
+                painter = rememberVectorPainter(WeiloMochiIcons.trash(selected = false)),
                 contentDescription = null,
                 colorFilter = ColorFilter.tint(trashTint),
                 modifier = Modifier

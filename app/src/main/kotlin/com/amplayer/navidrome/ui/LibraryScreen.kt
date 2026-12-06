@@ -103,6 +103,7 @@ import com.amplayer.navidrome.core.designsystem.components.rememberLargeTitleCol
 import com.amplayer.navidrome.core.designsystem.cover.AmCoverArtwork
 import com.amplayer.navidrome.core.designsystem.cover.CoverArtTier
 import com.amplayer.navidrome.core.designsystem.cover.SubsonicCoverRequest
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcons
 import com.amplayer.navidrome.core.designsystem.motion.amElasticPullStretch
 import com.amplayer.navidrome.core.designsystem.theme.AmShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
@@ -957,6 +958,9 @@ fun LibrarySubPageScreen(
         !isOccludedByAlbumZoom &&
         browseBackdropAllowed()
 
+    val menuCheckmarkIcon = WeiloMochiIcons.checkmark()
+    val playlistCustomCoverIcon = WeiloMochiIcons.image(selected = false)
+    val playlistResetCoverIcon = WeiloMochiIcons.refresh()
     val openAlbumSortMenu: (Float, Rect) -> Unit = { anchorY, bounds ->
         haptics.tick()
         contextMenu?.show(
@@ -966,6 +970,7 @@ fun LibrarySubPageScreen(
                 activeTint = colors.brandPrimary,
                 albumViewMode = albumViewMode,
                 includeViewModeToggle = onSelectAlbumViewMode != null,
+                selectedIcon = menuCheckmarkIcon,
             ),
             anchorYFraction = anchorY,
             anchorBoundsInRoot = bounds,
@@ -1229,6 +1234,8 @@ fun LibrarySubPageScreen(
                                             hasCustomCover = hasCustomCover,
                                             customCoverLabel = customPlaylistCoverLabel,
                                             resetCoverLabel = resetPlaylistCoverLabel,
+                                            customCoverIcon = playlistCustomCoverIcon,
+                                            resetCoverIcon = playlistResetCoverIcon,
                                             onCustomizeCover = { target ->
                                                 pendingCoverServerId = target.serverId.value
                                                 pendingCoverPlaylistId = target.id
@@ -1383,7 +1390,7 @@ fun LibrarySubPageScreen(
                                 AmNowPlayingEqualizerBars(isPlaying = isPlaying)
                             } else {
                                 Image(
-                                    painter = rememberVectorPainter(LibraryCategoryIcons.HeartOutline),
+                                    painter = rememberVectorPainter(WeiloMochiIcons.heart(selected = false)),
                                     contentDescription = null,
                                     colorFilter = ColorFilter.tint(colors.brandPrimary.copy(alpha = 0.85f)),
                                     modifier = Modifier.size(16.dp),
@@ -1458,7 +1465,12 @@ fun LibrarySubPageScreen(
                                     color = if (allSelected) colors.brandText else colors.labelPrimary,
                                 )
                                 if (allSelected) {
-                                    Text(text = "✓", color = colors.brandText, fontWeight = FontWeight.Bold)
+                                    Image(
+                                        painter = rememberVectorPainter(WeiloMochiIcons.checkmark()),
+                                        contentDescription = null,
+                                        colorFilter = ColorFilter.tint(colors.brandText),
+                                        modifier = Modifier.size(18.dp),
+                                    )
                                 }
                             }
                             AmHairlineDivider()
@@ -1481,7 +1493,12 @@ fun LibrarySubPageScreen(
                                     color = if (selected) colors.brandText else colors.labelPrimary,
                                 )
                                 if (selected) {
-                                    Text(text = "✓", color = colors.brandText, fontWeight = FontWeight.Bold)
+                                    Image(
+                                        painter = rememberVectorPainter(WeiloMochiIcons.checkmark()),
+                                        contentDescription = null,
+                                        colorFilter = ColorFilter.tint(colors.brandText),
+                                        modifier = Modifier.size(18.dp),
+                                    )
                                 }
                             }
                             AmHairlineDivider()
@@ -1894,11 +1911,11 @@ private fun LibraryCategoryRow(
                 contentAlignment = Alignment.Center,
             ) {
                 if (isVisible) {
-                    Text(
-                        text = "✓",
-                        fontSize = 12.sp,
-                        color = Color.White,
-                        fontWeight = FontWeight.Bold,
+                    Image(
+                        painter = rememberVectorPainter(WeiloMochiIcons.checkmark()),
+                        contentDescription = null,
+                        colorFilter = ColorFilter.tint(Color.White),
+                        modifier = Modifier.size(13.dp),
                     )
                 }
             }
@@ -1957,7 +1974,7 @@ private fun LibraryCategoryRow(
                 contentAlignment = Alignment.CenterEnd,
             ) {
                 Image(
-                    painter = rememberVectorPainter(AmIcons.DragHandle),
+                    painter = rememberVectorPainter(WeiloMochiIcons.reorderThree()),
                     contentDescription = "拖动排序",
                     colorFilter = ColorFilter.tint(
                         if (isDragging) colors.brandPrimary else colors.labelTertiary,
@@ -1967,7 +1984,7 @@ private fun LibraryCategoryRow(
             }
         } else if (!editMode) {
             Image(
-                painter = rememberVectorPainter(AmIcons.ChevronRight),
+                painter = rememberVectorPainter(WeiloMochiIcons.chevronForward()),
                 contentDescription = null,
                 colorFilter = ColorFilter.tint(colors.labelTertiary),
                 modifier = Modifier.size(16.dp),
@@ -1976,168 +1993,14 @@ private fun LibraryCategoryRow(
     }
 }
 
+@Composable
 private fun LibraryCategoryKey.vectorIcon(): ImageVector = when (this) {
-    LibraryCategoryKey.DOWNLOADS -> LibraryCategoryIcons.Download
+    LibraryCategoryKey.DOWNLOADS -> WeiloMochiIcons.cloudDownload(selected = false)
     LibraryCategoryKey.PLAYLISTS -> AmIcons.QueueList
-    LibraryCategoryKey.ARTISTS -> LibraryCategoryIcons.Artist
+    LibraryCategoryKey.ARTISTS -> WeiloMochiIcons.people(selected = false)
     LibraryCategoryKey.ALBUMS -> AmIcons.Library
     LibraryCategoryKey.SONGS -> AmIcons.MusicNote
-    LibraryCategoryKey.GENRES -> LibraryCategoryIcons.Genre
-    LibraryCategoryKey.STARRED -> LibraryCategoryIcons.HeartOutline
-    LibraryCategoryKey.MUSIC_FOLDERS -> LibraryCategoryIcons.Folder
-}
-
-/**
- * Cohesive SF-Symbols-aligned monochrome outline icons (24x24 viewport, uniform 2.0f stroke,
- * round caps/joins) for Library category rows, replacing mismatched Unicode/emoji text glyphs.
- */
-private object LibraryCategoryIcons {
-    private val StrokeBrush = SolidColor(Color.White)
-
-    val Download: ImageVector by lazy {
-        ImageVector.Builder(
-            name = "LibraryDownload",
-            defaultWidth = 24.dp,
-            defaultHeight = 24.dp,
-            viewportWidth = 24f,
-            viewportHeight = 24f,
-        ).apply {
-            path(
-                stroke = StrokeBrush,
-                strokeLineWidth = 2.0f,
-                strokeLineCap = StrokeCap.Round,
-                strokeLineJoin = StrokeJoin.Round,
-            ) {
-                moveTo(12f, 4f)
-                lineTo(12f, 15.2f)
-                moveTo(8f, 11.4f)
-                lineTo(12f, 15.5f)
-                lineTo(16f, 11.4f)
-                moveTo(4.5f, 16.5f)
-                verticalLineTo(18.2f)
-                curveTo(4.5f, 19.3f, 5.4f, 20.2f, 6.5f, 20.2f)
-                horizontalLineTo(17.5f)
-                curveTo(18.6f, 20.2f, 19.5f, 19.3f, 19.5f, 18.2f)
-                verticalLineTo(16.5f)
-            }
-        }.build()
-    }
-
-    val Artist: ImageVector by lazy {
-        ImageVector.Builder(
-            name = "LibraryArtist",
-            defaultWidth = 24.dp,
-            defaultHeight = 24.dp,
-            viewportWidth = 24f,
-            viewportHeight = 24f,
-        ).apply {
-            path(
-                stroke = StrokeBrush,
-                strokeLineWidth = 2.0f,
-                strokeLineCap = StrokeCap.Round,
-                strokeLineJoin = StrokeJoin.Round,
-            ) {
-                // Head circle
-                moveTo(15.5f, 7.8f)
-                arcTo(3.5f, 3.5f, 0f, isMoreThanHalf = true, isPositiveArc = true, 8.5f, 7.8f)
-                arcTo(3.5f, 3.5f, 0f, isMoreThanHalf = true, isPositiveArc = true, 15.5f, 7.8f)
-                close()
-                // Shoulders arc
-                moveTo(5.2f, 19.6f)
-                curveTo(5.8f, 16.1f, 8.5f, 14.2f, 12f, 14.2f)
-                curveTo(15.5f, 14.2f, 18.2f, 16.1f, 18.8f, 19.6f)
-            }
-        }.build()
-    }
-
-    val Genre: ImageVector by lazy {
-        ImageVector.Builder(
-            name = "LibraryGenre",
-            defaultWidth = 24.dp,
-            defaultHeight = 24.dp,
-            viewportWidth = 24f,
-            viewportHeight = 24f,
-        ).apply {
-            path(
-                stroke = StrokeBrush,
-                strokeLineWidth = 2.0f,
-                strokeLineCap = StrokeCap.Round,
-                strokeLineJoin = StrokeJoin.Round,
-            ) {
-                moveTo(10.5f, 4.5f)
-                horizontalLineTo(5.8f)
-                curveTo(5.1f, 4.5f, 4.5f, 5.1f, 4.5f, 5.8f)
-                verticalLineTo(10.5f)
-                curveTo(4.5f, 11.0f, 4.7f, 11.5f, 5.1f, 11.9f)
-                lineTo(12.3f, 19.1f)
-                curveTo(13.1f, 19.9f, 14.3f, 19.9f, 15.1f, 19.1f)
-                lineTo(19.1f, 15.1f)
-                curveTo(19.9f, 14.3f, 19.9f, 13.1f, 19.1f, 12.3f)
-                lineTo(11.9f, 5.1f)
-                curveTo(11.5f, 4.7f, 11.0f, 4.5f, 10.5f, 4.5f)
-                close()
-                // Small tag hole
-                moveTo(8.9f, 8.3f)
-                arcTo(0.8f, 0.8f, 0f, isMoreThanHalf = true, isPositiveArc = true, 7.3f, 8.3f)
-                arcTo(0.8f, 0.8f, 0f, isMoreThanHalf = true, isPositiveArc = true, 8.9f, 8.3f)
-                close()
-            }
-        }.build()
-    }
-
-    val HeartOutline: ImageVector by lazy {
-        ImageVector.Builder(
-            name = "LibraryHeartOutline",
-            defaultWidth = 24.dp,
-            defaultHeight = 24.dp,
-            viewportWidth = 24f,
-            viewportHeight = 24f,
-        ).apply {
-            path(
-                stroke = StrokeBrush,
-                strokeLineWidth = 2.0f,
-                strokeLineCap = StrokeCap.Round,
-                strokeLineJoin = StrokeJoin.Round,
-            ) {
-                moveTo(12f, 19.6f)
-                curveTo(12f, 19.6f, 4.2f, 14.7f, 4.2f, 9.2f)
-                curveTo(4.2f, 6.6f, 6.2f, 4.7f, 8.6f, 4.7f)
-                curveTo(10.1f, 4.7f, 11.3f, 5.5f, 12f, 6.7f)
-                curveTo(12.7f, 5.5f, 13.9f, 4.7f, 15.4f, 4.7f)
-                curveTo(17.8f, 4.7f, 19.8f, 6.6f, 19.8f, 9.2f)
-                curveTo(19.8f, 14.7f, 12f, 19.6f, 12f, 19.6f)
-                close()
-            }
-        }.build()
-    }
-
-    val Folder: ImageVector by lazy {
-        ImageVector.Builder(
-            name = "LibraryFolder",
-            defaultWidth = 24.dp,
-            defaultHeight = 24.dp,
-            viewportWidth = 24f,
-            viewportHeight = 24f,
-        ).apply {
-            path(
-                stroke = StrokeBrush,
-                strokeLineWidth = 2.0f,
-                strokeLineCap = StrokeCap.Round,
-                strokeLineJoin = StrokeJoin.Round,
-            ) {
-                moveTo(3.8f, 7.2f)
-                curveTo(3.8f, 6.1f, 4.7f, 5.2f, 5.8f, 5.2f)
-                horizontalLineTo(9.3f)
-                lineTo(11.2f, 7.2f)
-                horizontalLineTo(18.2f)
-                curveTo(19.3f, 7.2f, 20.2f, 8.1f, 20.2f, 9.2f)
-                verticalLineTo(17.0f)
-                curveTo(20.2f, 18.1f, 19.3f, 19.0f, 18.2f, 19.0f)
-                horizontalLineTo(5.8f)
-                curveTo(4.7f, 19.0f, 3.8f, 18.1f, 3.8f, 17.0f)
-                verticalLineTo(7.2f)
-                close()
-            }
-        }.build()
-    }
+    LibraryCategoryKey.GENRES -> WeiloMochiIcons.musicalNotes(selected = false)
+    LibraryCategoryKey.STARRED -> WeiloMochiIcons.heart(selected = false)
+    LibraryCategoryKey.MUSIC_FOLDERS -> WeiloMochiIcons.folder(selected = false)
 }

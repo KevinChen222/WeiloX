@@ -13,9 +13,13 @@ import androidx.compose.ui.unit.dp
 import com.amplayer.navidrome.core.designsystem.theme.AmColors
 import com.amplayer.navidrome.core.designsystem.theme.AmDarkColors
 import com.amplayer.navidrome.core.designsystem.theme.AmLightColors
+import com.amplayer.navidrome.core.designsystem.theme.AmOledBlackColors
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.designsystem.theme.AmThemeMode
+import com.amplayer.navidrome.core.designsystem.theme.AmTypography
 import com.amplayer.navidrome.core.designsystem.theme.amColorsFor
+import com.amplayer.navidrome.core.designsystem.theme.createAmTypography
+import com.amplayer.navidrome.core.designsystem.theme.toMochiTextStyles
 import com.amplayer.navidrome.core.jelly.JellyTimeScale
 import com.amplayer.navidrome.core.jelly.LocalJellyTimeScale
 import com.amplayer.navidrome.core.liquidglass.tokens.LiquidGlassTier
@@ -38,14 +42,21 @@ import ui.feice.mochi.theme.MochiMotionScheme
 import ui.feice.mochi.theme.MochiTextStyles
 import ui.feice.mochi.theme.MochiTheme
 import ui.feice.mochi.theme.defaultMotionScheme
-import ui.feice.mochi.theme.defaultTextStyles
 
 /**
- * Elevated card surface color for [AmThemeMode.OLED_BLACK], providing crisp separation over the
- * pure `#000000` OLED canvas while remaining deeper than standard iOS Dark (`#1C1C1E`).
+ * Primary grouped card surface color for [AmThemeMode.OLED_BLACK] (`#0C0C0E`), preserving true
+ * OLED depth over pure `#000000` canvas without flattening to standard Dark (`#1C1C1E`).
  */
-val WeiloOledCardElevatedColor: Color = Color(0xFF121214)
+val WeiloOledCardSurfaceColor: Color = AmOledBlackColors.surfaceCard
 
+/**
+ * Elevated / popover / sheet surface color for [AmThemeMode.OLED_BLACK] (`#16161A`), keeping
+ * modal layers subtly discernible over `#000000` canvas and `#0C0C0E` cards.
+ */
+val WeiloOledCardElevatedColor: Color = AmOledBlackColors.surfaceElevated
+
+private val WeiloOledSeparatorColor: Color = Color(0x2EFFFFFF)
+private val WeiloOledFillColor: Color = Color(0x3D787880)
 private val WeiloOledHighestSurfaceColor: Color = Color(0xFF1E1E22)
 private const val ANDROID_12_API: Int = 31
 private const val ANDROID_13_API: Int = 33
@@ -94,8 +105,10 @@ fun resolveWeiloMochiGraphicsTier(
 }
 
 /**
- * Builds an iOS 26 [IosPalette] bridged with WeiloX brand red accents (`brandPrimary` / `brandText`)
- * and pure `#000000` OLED canvas + elevated `#121214` card separation when [amColors.isOled] is set.
+ * Builds an iOS 26 [IosPalette] bridged with WeiloX brand red accents (`#FA233B` Light / `#FB5C74`
+ * Dark & OLED, `#CC1429` AA link/brandText on Light), iOS 26 system green switch track (`#34C759` /
+ * `#30D158`), destructive red (`#D70015` / `#FF4245`), and pure `#000000` OLED canvas with `#0C0C0E`
+ * card depth and `#16161A` elevated layers when [amColors.isOled] is set.
  */
 fun buildWeiloIosPalette(
     amColors: AmColors,
@@ -107,13 +120,14 @@ fun buildWeiloIosPalette(
             tint = amColors.brandPrimary,
             link = amColors.brandText,
             red = amColors.destructive,
-            separator = amColors.separatorHairline,
+            separator = WeiloOledSeparatorColor,
+            fill = WeiloOledFillColor,
             background = Color.Black,
-            secondaryBackground = WeiloOledCardElevatedColor,
-            tertiaryBackground = amColors.surfaceElevated,
+            secondaryBackground = WeiloOledCardSurfaceColor,
+            tertiaryBackground = WeiloOledCardElevatedColor,
             groupedBackground = Color.Black,
-            secondaryGroupedBackground = WeiloOledCardElevatedColor,
-            tertiaryGroupedBackground = amColors.surfaceElevated,
+            secondaryGroupedBackground = WeiloOledCardSurfaceColor,
+            tertiaryGroupedBackground = WeiloOledCardElevatedColor,
         )
     } else {
         base.copy(
@@ -139,9 +153,10 @@ fun buildWeiloMochiColorScheme(
 
 /**
  * Maps resolved [AmColors] into a Mochi [MochiColorScheme]:
- * - Replaces default iOS blue `primary` with WeiloX brand red (`#FA233B` Light / `#FB5C74` Dark).
- * - Preserves `OLED_BLACK` pure `#000000` background/surface/grouped canvas with distinct
- *   `#121214` (`surfaceContainer`) and `#16161A` (`surfaceContainerHigh`) card elevation.
+ * - Replaces default iOS blue `primary` with WeiloX brand red (`#FA233B` Light / `#FB5C74` Dark & OLED).
+ * - Maps destructive/error accents to `#D70015` (Light) / `#FF4245` (Dark & OLED).
+ * - Preserves `OLED_BLACK` pure `#000000` canvas/grouped background with `#0C0C0E` (`surfaceContainer` /
+ *   `surfaceContainerLow`) card depth and `#16161A` (`surfaceContainerHigh`) elevated popovers/sheets.
  */
 fun buildWeiloMochiColorScheme(
     amColors: AmColors,
@@ -162,19 +177,20 @@ fun buildWeiloMochiColorScheme(
         background = Color.Black,
         surface = Color.Black,
         surfaceDim = Color.Black,
-        surfaceVariant = WeiloOledCardElevatedColor,
-        surfaceBright = WeiloOledHighestSurfaceColor,
+        surfaceVariant = WeiloOledCardSurfaceColor,
+        surfaceBright = WeiloOledCardElevatedColor,
         surfaceContainerLowest = Color.Black,
-        surfaceContainerLow = amColors.surfaceCard,
-        surfaceContainer = WeiloOledCardElevatedColor,
-        surfaceContainerHigh = amColors.surfaceElevated,
+        surfaceContainerLow = WeiloOledCardSurfaceColor,
+        surfaceContainer = WeiloOledCardSurfaceColor,
+        surfaceContainerHigh = WeiloOledCardElevatedColor,
         surfaceContainerHighest = WeiloOledHighestSurfaceColor,
-        outlineVariant = amColors.separatorHairline,
+        outlineVariant = WeiloOledSeparatorColor,
     )
 }
 
 /**
- * Builds [MochiControlPalette] preserving iOS 26 system green switch tracks and OLED-tuned dividers.
+ * Builds [MochiControlPalette] preserving iOS 26 system green switch tracks (`#34C759` Light /
+ * `#30D158` Dark & OLED) and OLED-tuned translucent dividers (`#2EFFFFFF`) and fills (`#3D787880`).
  */
 fun buildWeiloMochiControlPalette(
     amColors: AmColors,
@@ -182,46 +198,25 @@ fun buildWeiloMochiControlPalette(
 ): MochiControlPalette {
     val base = iosControlPalette(isDark = amColors.isDark, highContrast = highContrast)
     return if (amColors.isOled) {
-        base.copy(listDivider = amColors.separatorHairline)
+        base.copy(
+            fill = WeiloOledFillColor,
+            listDivider = WeiloOledSeparatorColor,
+        )
     } else {
         base
     }
 }
 
 /**
- * Bridges WeiloX's [LocalAmCustomFontFamily] onto all Mochi text scale entries without allocating
- * when the system default font is active.
+ * Bridges WeiloX's [LocalAmCustomFontFamily] onto all 20 Mochi text scale entries via
+ * [AmTypography.toMochiTextStyles], without allocating when the system default font is active.
  */
-fun buildWeiloMochiTextStyles(customFontFamily: FontFamily?): MochiTextStyles {
-    val base = defaultTextStyles()
-    if (customFontFamily == null) return base
-    return base.copy(
-        displayLarge = base.displayLarge.copy(fontFamily = customFontFamily),
-        displayMedium = base.displayMedium.copy(fontFamily = customFontFamily),
-        displaySmall = base.displaySmall.copy(fontFamily = customFontFamily),
-        headlineLarge = base.headlineLarge.copy(fontFamily = customFontFamily),
-        headlineMedium = base.headlineMedium.copy(fontFamily = customFontFamily),
-        headlineSmall = base.headlineSmall.copy(fontFamily = customFontFamily),
-        titleLarge = base.titleLarge.copy(fontFamily = customFontFamily),
-        titleMedium = base.titleMedium.copy(fontFamily = customFontFamily),
-        titleSmall = base.titleSmall.copy(fontFamily = customFontFamily),
-        bodyLarge = base.bodyLarge.copy(fontFamily = customFontFamily),
-        bodyMedium = base.bodyMedium.copy(fontFamily = customFontFamily),
-        bodySmall = base.bodySmall.copy(fontFamily = customFontFamily),
-        labelLarge = base.labelLarge.copy(fontFamily = customFontFamily),
-        labelMedium = base.labelMedium.copy(fontFamily = customFontFamily),
-        labelSmall = base.labelSmall.copy(fontFamily = customFontFamily),
-        largeTitle = base.largeTitle.copy(fontFamily = customFontFamily),
-        navTitle = base.navTitle.copy(fontFamily = customFontFamily),
-        body = base.body.copy(fontFamily = customFontFamily),
-        subhead = base.subhead.copy(fontFamily = customFontFamily),
-        footnote = base.footnote.copy(fontFamily = customFontFamily),
-    )
-}
+fun buildWeiloMochiTextStyles(customFontFamily: FontFamily?): MochiTextStyles =
+    createAmTypography(customFontFamily ?: FontFamily.Default).toMochiTextStyles()
 
 /**
- * Scales Mochi's motion scheme stiffness quadratically (`k' = k * f^2`) via [JellyTimeScale] so
- * Debug Motion Lab slow-motion multipliers apply consistently across Mochi controls.
+ * Scales Mochi's motion scheme stiffness quadratically (`k' = max(k * f^2, 0.5f)`) via
+ * [JellyTimeScale] so Debug Motion Lab slow-motion multipliers apply consistently across Mochi controls.
  */
 fun buildWeiloMochiMotionScheme(timeScale: Float): MochiMotionScheme {
     val safeScale = JellyTimeScale.clampTimeScale(timeScale)
@@ -230,27 +225,27 @@ fun buildWeiloMochiMotionScheme(timeScale: Float): MochiMotionScheme {
     return base.copy(
         fastSpatial = spring(
             dampingRatio = 0.6f,
-            stiffness = JellyTimeScale.effectiveSpringStiffness(800f, safeScale),
+            stiffness = JellyTimeScale.scaleStiffness(800f, safeScale),
         ),
         defaultSpatial = spring(
             dampingRatio = 0.8f,
-            stiffness = JellyTimeScale.effectiveSpringStiffness(380f, safeScale),
+            stiffness = JellyTimeScale.scaleStiffness(380f, safeScale),
         ),
         slowSpatial = spring(
             dampingRatio = 0.8f,
-            stiffness = JellyTimeScale.effectiveSpringStiffness(200f, safeScale),
+            stiffness = JellyTimeScale.scaleStiffness(200f, safeScale),
         ),
         fastEffects = spring(
             dampingRatio = 1f,
-            stiffness = JellyTimeScale.effectiveSpringStiffness(3800f, safeScale),
+            stiffness = JellyTimeScale.scaleStiffness(3800f, safeScale),
         ),
         defaultEffects = spring(
             dampingRatio = 1f,
-            stiffness = JellyTimeScale.effectiveSpringStiffness(1600f, safeScale),
+            stiffness = JellyTimeScale.scaleStiffness(1600f, safeScale),
         ),
         slowEffects = spring(
             dampingRatio = 1f,
-            stiffness = JellyTimeScale.effectiveSpringStiffness(800f, safeScale),
+            stiffness = JellyTimeScale.scaleStiffness(800f, safeScale),
         ),
     )
 }
@@ -283,13 +278,15 @@ fun buildWeiloMochiGlassTuning(liquidTuning: LiquidGlassTuning): MochiGlassTunin
 
 /**
  * Non-breaking theme bridge hosted inside `AppleMusicTheme` that makes Mochi iOS 26 theme locals,
- * brand-red [IosPalette], `OLED_BLACK` surfaces, custom font propagation, [LocalJellyTimeScale]
- * slow-motion springs, API 29–32 safe degradation, and [LocalMochiGlassTuning] live across the
- * entire Compose tree while leaving WeiloX's decoupled system bar management untouched.
+ * brand-red [IosPalette], `OLED_BLACK` `#0C0C0E`/`#16161A` surfaces, custom font propagation,
+ * [LocalJellyTimeScale] slow-motion springs, API 29–32 safe degradation, and [LocalMochiGlassTuning]
+ * live across the entire Compose tree while leaving WeiloX's decoupled system bar management and
+ * theme-invariant `AmImmersiveColorBackdrop` untouched.
  */
 @Composable
 fun WeiloMochiThemeBridge(
     amColors: AmColors = AmTheme.colors,
+    amTypography: AmTypography = AmTheme.typography,
     customFontFamily: FontFamily? = AmTheme.customFontFamily,
     motionTimeScale: Float = LocalJellyTimeScale.current,
     highContrast: Boolean = false,
@@ -319,8 +316,12 @@ fun WeiloMochiThemeBridge(
     val colorScheme = remember(amColors, highContrast) {
         buildWeiloMochiColorScheme(amColors = amColors, highContrast = highContrast)
     }
-    val textStyles = remember(customFontFamily) {
-        buildWeiloMochiTextStyles(customFontFamily = customFontFamily)
+    val textStyles = remember(amTypography, customFontFamily) {
+        if (customFontFamily != null) {
+            buildWeiloMochiTextStyles(customFontFamily = customFontFamily)
+        } else {
+            amTypography.toMochiTextStyles()
+        }
     }
     val motionScheme = remember(motionTimeScale) {
         buildWeiloMochiMotionScheme(timeScale = motionTimeScale)

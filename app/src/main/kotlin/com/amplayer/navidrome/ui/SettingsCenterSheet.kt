@@ -68,6 +68,7 @@ import com.amplayer.navidrome.core.designsystem.components.AmHairlineDivider
 import com.amplayer.navidrome.core.designsystem.components.AmIcons
 import com.amplayer.navidrome.core.designsystem.components.AmTopProgressiveScrim
 import com.amplayer.navidrome.core.designsystem.theme.AmMotion
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcons
 import com.amplayer.navidrome.core.designsystem.theme.AmShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.designsystem.theme.AmThemeMode
@@ -898,10 +899,11 @@ internal fun SettingsNavigationRow(
                     color = AmTheme.colors.labelSecondary,
                 )
             }
-            Text(
-                text = "›",
-                style = AmTheme.typography.headline,
-                color = AmTheme.colors.labelTertiary,
+            Image(
+                painter = rememberVectorPainter(WeiloMochiIcons.chevronForward()),
+                contentDescription = null,
+                colorFilter = ColorFilter.tint(AmTheme.colors.labelTertiary),
+                modifier = Modifier.size(15.dp),
             )
         }
     }

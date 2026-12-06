@@ -1,6 +1,7 @@
 package com.amplayer.navidrome.ui.player
 
 import android.content.Intent
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -11,6 +12,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -31,6 +33,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -39,6 +43,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.amplayer.navidrome.core.designsystem.components.AmHairlineDivider
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcons
 import com.amplayer.navidrome.core.designsystem.theme.AmShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.designsystem.theme.tabularNumbers
@@ -271,10 +276,11 @@ internal fun PlayerExtrasSheet(
                             color = Color.White,
                             modifier = Modifier.weight(1f),
                         )
-                        Text(
-                            text = "›",
-                            style = AmTheme.typography.headline,
-                            color = Color(0xCCFFFFFF),
+                        Image(
+                            painter = rememberVectorPainter(WeiloMochiIcons.chevronForward()),
+                            contentDescription = null,
+                            colorFilter = ColorFilter.tint(Color(0xCCFFFFFF)),
+                            modifier = Modifier.size(16.dp),
                         )
                     }
                     AmHairlineDivider(color = Color(0x22FFFFFF))
@@ -509,10 +515,7 @@ internal fun PlayerExtrasSheet(
                         }
                     }
 
-                    Text(
-                        text = "打开系统 / Wavelet 外部音效器 ›",
-                        style = AmTheme.typography.caption1.copy(fontWeight = FontWeight.SemiBold),
-                        color = Color(0xFF64D2FF),
+                    Row(
                         modifier = Modifier
                             .testTag("open_system_eq_button")
                             .clickable {
@@ -523,7 +526,21 @@ internal fun PlayerExtrasSheet(
                                 }
                             }
                             .padding(vertical = 4.dp),
-                    )
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                    ) {
+                        Text(
+                            text = "打开系统 / Wavelet 外部音效器",
+                            style = AmTheme.typography.caption1.copy(fontWeight = FontWeight.SemiBold),
+                            color = Color(0xFF64D2FF),
+                        )
+                        Image(
+                            painter = rememberVectorPainter(WeiloMochiIcons.chevronForward()),
+                            contentDescription = null,
+                            colorFilter = ColorFilter.tint(Color(0xFF64D2FF)),
+                            modifier = Modifier.size(12.dp),
+                        )
+                    }
                 }
             }
     }
