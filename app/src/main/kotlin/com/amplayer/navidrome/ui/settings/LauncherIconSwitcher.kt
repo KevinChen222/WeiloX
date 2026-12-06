@@ -43,10 +43,17 @@ enum class AppLauncherIcon(
     @param:DrawableRes val foregroundRes: Int,
     @param:ColorRes val backgroundColorRes: Int,
 ) {
+    EIGHT_MAN_N(
+        aliasSuffix = ".Launcher8ManN",
+        displayLabel = "8MAN-N",
+        subtitle = "默认图标",
+        foregroundRes = R.drawable.weilox_8man_n_icon_foreground,
+        backgroundColorRes = R.color.weilox_8man_n_icon_background,
+    ),
     EIGHT_MAN_W(
         aliasSuffix = ".Launcher8ManW",
         displayLabel = "8MAN-W",
-        subtitle = "默认图标",
+        subtitle = "备用图标",
         foregroundRes = R.drawable.weilox_8man_w_icon_foreground,
         backgroundColorRes = R.color.weilox_8man_w_icon_background,
     ),
@@ -59,12 +66,13 @@ enum class AppLauncherIcon(
     );
 
     companion object {
-        val DEFAULT: AppLauncherIcon = EIGHT_MAN_W
+        val DEFAULT: AppLauncherIcon = EIGHT_MAN_N
 
         fun fromNameOrDefault(name: String?): AppLauncherIcon {
             val normalized = name?.trim()?.uppercase() ?: return DEFAULT
             return when (normalized) {
-                EIGHT_MAN_W.name, "8MAN-W", "8MAN_W", "LAUNCHER8MANW" -> EIGHT_MAN_W
+                EIGHT_MAN_N.name, "8MAN-N", "8MAN_N", "8MAN N", "LAUNCHER8MANN" -> EIGHT_MAN_N
+                EIGHT_MAN_W.name, "8MAN-W", "8MAN_W", "8MAN W", "LAUNCHER8MANW" -> EIGHT_MAN_W
                 EIGHT_MAN.name, "8MAN", "LAUNCHER8MAN" -> EIGHT_MAN
                 else -> DEFAULT
             }
@@ -79,6 +87,9 @@ object LauncherIconSwitcher {
 
     internal const val ADAPTIVE_ICON_VIEWPORT_SCALE: Float = 108f / 72f
 
+    internal fun isManifestDefaultEnabled(icon: AppLauncherIcon): Boolean =
+        icon == AppLauncherIcon.DEFAULT
+
     internal fun isAliasEffectivelyEnabled(
         componentState: Int,
         manifestDefaultEnabled: Boolean,
@@ -89,38 +100,91 @@ object LauncherIconSwitcher {
     }
 
     internal fun resolveCurrentIcon(
+        states: Map<AppLauncherIcon, Int>,
+    ): AppLauncherIcon {
+        val effectivelyEnabled = AppLauncherIcon.entries.filter { icon ->
+            val state = states[icon] ?: PackageManager.COMPONENT_ENABLED_STATE_DEFAULT
+            isAliasEffectivelyEnabled(state, isManifestDefaultEnabled(icon))
+        }
+        return if (effectivelyEnabled.size == 1) {
+            effectivelyEnabled.single()
+        } else {
+            resolveReconcileTarget(states) ?: AppLauncherIcon.DEFAULT
+        }
+    }
+
+    internal fun resolveCurrentIcon(
+        eightManNState: Int,
         eightManWState: Int,
         eightManState: Int,
-    ): AppLauncherIcon {
-        val eightManWEnabled = isAliasEffectivelyEnabled(eightManWState, manifestDefaultEnabled = true)
-        val eightManEnabled = isAliasEffectivelyEnabled(eightManState, manifestDefaultEnabled = false)
-        return if (eightManEnabled && !eightManWEnabled) {
-            AppLauncherIcon.EIGHT_MAN
+    ): AppLauncherIcon = resolveCurrentIcon(
+        mapOf(
+            AppLauncherIcon.EIGHT_MAN_N to eightManNState,
+            AppLauncherIcon.EIGHT_MAN_W to eightManWState,
+            AppLauncherIcon.EIGHT_MAN to eightManState,
+        ),
+    )
+
+    /**
+     * Returns the single icon that should be applied when launcher aliases are inconsistent
+     * (0 enabled or >=2 enabled, e.g. after upgrading when a non-default alias retained an
+     * explicit ENABLED override alongside the new manifest-default alias), or `null` when
+     * exactly one alias is already effectively enabled.
+     *
+     * When exactly one alias has an explicit [PackageManager.COMPONENT_ENABLED_STATE_ENABLED]
+     * override, that explicit user selection is preserved and all other aliases are disabled.
+     * Otherwise (0 enabled or multiple explicit ENABLED overrides), reconciliation falls back
+     * to [AppLauncherIcon.DEFAULT].
+     */
+    internal fun resolveReconcileTarget(
+        states: Map<AppLauncherIcon, Int>,
+    ): AppLauncherIcon? {
+        val effectivelyEnabled = AppLauncherIcon.entries.filter { icon ->
+            val state = states[icon] ?: PackageManager.COMPONENT_ENABLED_STATE_DEFAULT
+            isAliasEffectivelyEnabled(state, isManifestDefaultEnabled(icon))
+        }
+        if (effectivelyEnabled.size == 1) {
+            return null
+        }
+        val explicitlyEnabled = AppLauncherIcon.entries.filter { icon ->
+            states[icon] == PackageManager.COMPONENT_ENABLED_STATE_ENABLED
+        }
+        return if (explicitlyEnabled.size == 1) {
+            explicitlyEnabled.single()
         } else {
             AppLauncherIcon.DEFAULT
         }
     }
 
-    /**
-     * Returns true when both launcher aliases are simultaneously enabled (for example after
-     * upgrading from a build where `.Launcher8Man` had an explicit ENABLED override) or when
-     * neither alias is enabled.
-     */
-    internal fun needsAliasReconcile(
+    internal fun resolveReconcileTarget(
+        eightManNState: Int,
         eightManWState: Int,
         eightManState: Int,
-    ): Boolean {
-        val eightManWEnabled = isAliasEffectivelyEnabled(eightManWState, manifestDefaultEnabled = true)
-        val eightManEnabled = isAliasEffectivelyEnabled(eightManState, manifestDefaultEnabled = false)
-        return eightManWEnabled == eightManEnabled
-    }
+    ): AppLauncherIcon? = resolveReconcileTarget(
+        mapOf(
+            AppLauncherIcon.EIGHT_MAN_N to eightManNState,
+            AppLauncherIcon.EIGHT_MAN_W to eightManWState,
+            AppLauncherIcon.EIGHT_MAN to eightManState,
+        ),
+    )
+
+    internal fun needsAliasReconcile(
+        states: Map<AppLauncherIcon, Int>,
+    ): Boolean = resolveReconcileTarget(states) != null
+
+    internal fun needsAliasReconcile(
+        eightManNState: Int,
+        eightManWState: Int,
+        eightManState: Int,
+    ): Boolean = resolveReconcileTarget(
+        eightManNState = eightManNState,
+        eightManWState = eightManWState,
+        eightManState = eightManState,
+    ) != null
 
     fun currentIcon(context: Context): AppLauncherIcon {
-        val pm = context.packageManager
-        val pkg = context.packageName
-        val eightManWState = readComponentState(pm, pkg, AppLauncherIcon.EIGHT_MAN_W)
-        val eightManState = readComponentState(pm, pkg, AppLauncherIcon.EIGHT_MAN)
-        return resolveCurrentIcon(eightManWState = eightManWState, eightManState = eightManState)
+        val states = readAllComponentStates(context)
+        return resolveCurrentIcon(states)
     }
 
     /**
@@ -129,42 +193,52 @@ object LauncherIconSwitcher {
      */
     @Synchronized
     fun reconcileAliasesIfNeeded(context: Context): Boolean {
-        val pm = context.packageManager
-        val pkg = context.packageName
-        val eightManWState = readComponentState(pm, pkg, AppLauncherIcon.EIGHT_MAN_W)
-        val eightManState = readComponentState(pm, pkg, AppLauncherIcon.EIGHT_MAN)
-        if (!needsAliasReconcile(eightManWState = eightManWState, eightManState = eightManState)) {
-            return false
-        }
-        return applyIcon(context, AppLauncherIcon.DEFAULT)
+        val states = readAllComponentStates(context)
+        val target = resolveReconcileTarget(states) ?: return false
+        return applyIcon(context, target)
     }
 
     @Synchronized
     fun applyIcon(context: Context, target: AppLauncherIcon): Boolean {
         val pm = context.packageManager
         val pkg = context.packageName
-        val eightManWComponent = ComponentName(pkg, pkg + AppLauncherIcon.EIGHT_MAN_W.aliasSuffix)
-        val eightManComponent = ComponentName(pkg, pkg + AppLauncherIcon.EIGHT_MAN.aliasSuffix)
-        val enableTarget = if (target == AppLauncherIcon.EIGHT_MAN) eightManComponent else eightManWComponent
-        val disableOther = if (target == AppLauncherIcon.EIGHT_MAN) eightManWComponent else eightManComponent
         val enabled = PackageManager.COMPONENT_ENABLED_STATE_ENABLED
         val disabled = PackageManager.COMPONENT_ENABLED_STATE_DISABLED
         val flags = PackageManager.DONT_KILL_APP
 
         return runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                pm.setComponentEnabledSettings(
-                    listOf(
-                        PackageManager.ComponentEnabledSetting(enableTarget, enabled, flags),
-                        PackageManager.ComponentEnabledSetting(disableOther, disabled, flags),
-                    ),
-                )
+                val changes = AppLauncherIcon.entries.map { icon ->
+                    PackageManager.ComponentEnabledSetting(
+                        ComponentName(pkg, pkg + icon.aliasSuffix),
+                        if (icon == target) enabled else disabled,
+                        flags,
+                    )
+                }
+                pm.setComponentEnabledSettings(changes)
             } else {
+                val enableTarget = ComponentName(pkg, pkg + target.aliasSuffix)
                 pm.setComponentEnabledSetting(enableTarget, enabled, flags)
-                pm.setComponentEnabledSetting(disableOther, disabled, flags)
+                AppLauncherIcon.entries.forEach { icon ->
+                    if (icon != target) {
+                        pm.setComponentEnabledSetting(
+                            ComponentName(pkg, pkg + icon.aliasSuffix),
+                            disabled,
+                            flags,
+                        )
+                    }
+                }
             }
             true
         }.getOrDefault(false)
+    }
+
+    private fun readAllComponentStates(context: Context): Map<AppLauncherIcon, Int> {
+        val pm = context.packageManager
+        val pkg = context.packageName
+        return AppLauncherIcon.entries.associateWith { icon ->
+            readComponentState(pm, pkg, icon)
+        }
     }
 
     private fun readComponentState(

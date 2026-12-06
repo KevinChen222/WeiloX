@@ -3,35 +3,45 @@ package com.amplayer.navidrome.ui.settings
 import android.content.pm.PackageManager
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class LauncherIconSwitcherTest {
 
     @Test
-    fun eightManWIsDefaultAndPackExposesEightManWAndEightManVariants() {
-        assertEquals(AppLauncherIcon.EIGHT_MAN_W, AppLauncherIcon.DEFAULT)
+    fun eightManNIsDefaultAndPackExposesAllThreeDistinctVariants() {
+        assertEquals(AppLauncherIcon.EIGHT_MAN_N, AppLauncherIcon.DEFAULT)
         assertEquals(
-            listOf(AppLauncherIcon.EIGHT_MAN_W, AppLauncherIcon.EIGHT_MAN),
+            listOf(
+                AppLauncherIcon.EIGHT_MAN_N,
+                AppLauncherIcon.EIGHT_MAN_W,
+                AppLauncherIcon.EIGHT_MAN,
+            ),
             AppLauncherIcon.entries,
         )
+        assertEquals(".Launcher8ManN", AppLauncherIcon.EIGHT_MAN_N.aliasSuffix)
         assertEquals(".Launcher8ManW", AppLauncherIcon.EIGHT_MAN_W.aliasSuffix)
         assertEquals(".Launcher8Man", AppLauncherIcon.EIGHT_MAN.aliasSuffix)
+        assertEquals("8MAN-N", AppLauncherIcon.EIGHT_MAN_N.displayLabel)
         assertEquals("8MAN-W", AppLauncherIcon.EIGHT_MAN_W.displayLabel)
         assertEquals("8MAN", AppLauncherIcon.EIGHT_MAN.displayLabel)
-        assertNotEquals(
-            AppLauncherIcon.EIGHT_MAN_W.foregroundRes,
-            AppLauncherIcon.EIGHT_MAN.foregroundRes,
-        )
-        assertNotEquals(
-            AppLauncherIcon.EIGHT_MAN_W.backgroundColorRes,
-            AppLauncherIcon.EIGHT_MAN.backgroundColorRes,
-        )
+
+        assertEquals(3, AppLauncherIcon.entries.map { it.aliasSuffix }.toSet().size)
+        assertEquals(3, AppLauncherIcon.entries.map { it.foregroundRes }.toSet().size)
+        assertEquals(3, AppLauncherIcon.entries.map { it.backgroundColorRes }.toSet().size)
+        assertTrue(LauncherIconSwitcher.isManifestDefaultEnabled(AppLauncherIcon.EIGHT_MAN_N))
+        assertFalse(LauncherIconSwitcher.isManifestDefaultEnabled(AppLauncherIcon.EIGHT_MAN_W))
+        assertFalse(LauncherIconSwitcher.isManifestDefaultEnabled(AppLauncherIcon.EIGHT_MAN))
     }
 
     @Test
     fun fromNameOrDefaultSafelyHandlesCurrentLegacyAndInvalidNames() {
+        assertEquals(AppLauncherIcon.EIGHT_MAN_N, AppLauncherIcon.fromNameOrDefault("EIGHT_MAN_N"))
+        assertEquals(AppLauncherIcon.EIGHT_MAN_N, AppLauncherIcon.fromNameOrDefault("8MAN-N"))
+        assertEquals(AppLauncherIcon.EIGHT_MAN_N, AppLauncherIcon.fromNameOrDefault(" 8man n "))
+        assertEquals(AppLauncherIcon.EIGHT_MAN_N, AppLauncherIcon.fromNameOrDefault("Launcher8ManN"))
         assertEquals(AppLauncherIcon.EIGHT_MAN_W, AppLauncherIcon.fromNameOrDefault("EIGHT_MAN_W"))
         assertEquals(AppLauncherIcon.EIGHT_MAN_W, AppLauncherIcon.fromNameOrDefault("8MAN-W"))
         assertEquals(AppLauncherIcon.EIGHT_MAN_W, AppLauncherIcon.fromNameOrDefault(" 8man-w "))
@@ -41,30 +51,42 @@ class LauncherIconSwitcherTest {
         assertEquals(AppLauncherIcon.EIGHT_MAN, AppLauncherIcon.fromNameOrDefault(" 8man "))
         assertEquals(AppLauncherIcon.EIGHT_MAN, AppLauncherIcon.fromNameOrDefault("Launcher8Man"))
 
-        // Legacy removed enum names and invalid values safely fall back to 8MAN-W default.
-        assertEquals(AppLauncherIcon.EIGHT_MAN_W, AppLauncherIcon.fromNameOrDefault("RED"))
-        assertEquals(AppLauncherIcon.EIGHT_MAN_W, AppLauncherIcon.fromNameOrDefault("LauncherRed"))
-        assertEquals(AppLauncherIcon.EIGHT_MAN_W, AppLauncherIcon.fromNameOrDefault("PIXEL_04B"))
-        assertEquals(AppLauncherIcon.EIGHT_MAN_W, AppLauncherIcon.fromNameOrDefault(null))
-        assertEquals(AppLauncherIcon.EIGHT_MAN_W, AppLauncherIcon.fromNameOrDefault(""))
-        assertEquals(AppLauncherIcon.EIGHT_MAN_W, AppLauncherIcon.fromNameOrDefault("UNKNOWN_ICON"))
+        // Legacy removed enum names and invalid values safely fall back to 8MAN-N default.
+        assertEquals(AppLauncherIcon.EIGHT_MAN_N, AppLauncherIcon.fromNameOrDefault("RED"))
+        assertEquals(AppLauncherIcon.EIGHT_MAN_N, AppLauncherIcon.fromNameOrDefault("LauncherRed"))
+        assertEquals(AppLauncherIcon.EIGHT_MAN_N, AppLauncherIcon.fromNameOrDefault("PIXEL_04B"))
+        assertEquals(AppLauncherIcon.EIGHT_MAN_N, AppLauncherIcon.fromNameOrDefault(null))
+        assertEquals(AppLauncherIcon.EIGHT_MAN_N, AppLauncherIcon.fromNameOrDefault(""))
+        assertEquals(AppLauncherIcon.EIGHT_MAN_N, AppLauncherIcon.fromNameOrDefault("UNKNOWN_ICON"))
     }
 
     @Test
     fun resolveCurrentIconMatchesPackageManagerAliasStates() {
-        // Fresh install: Launcher8ManW default(true), Launcher8Man default(false)
+        // Fresh install or v1.54 default-icon user upgrading in-place:
+        // Launcher8ManN default(true), Launcher8ManW default(false), Launcher8Man default(false)
         assertEquals(
-            AppLauncherIcon.EIGHT_MAN_W,
+            AppLauncherIcon.EIGHT_MAN_N,
             LauncherIconSwitcher.resolveCurrentIcon(
+                eightManNState = PackageManager.COMPONENT_ENABLED_STATE_DEFAULT,
                 eightManWState = PackageManager.COMPONENT_ENABLED_STATE_DEFAULT,
                 eightManState = PackageManager.COMPONENT_ENABLED_STATE_DEFAULT,
             ),
         )
-        // Upgraded from old Red selection: Launcher8ManW default(true), Launcher8Man disabled
+        // v1.54 user upgraded from legacy Red selection (W default, M disabled)
         assertEquals(
-            AppLauncherIcon.EIGHT_MAN_W,
+            AppLauncherIcon.EIGHT_MAN_N,
             LauncherIconSwitcher.resolveCurrentIcon(
+                eightManNState = PackageManager.COMPONENT_ENABLED_STATE_DEFAULT,
                 eightManWState = PackageManager.COMPONENT_ENABLED_STATE_DEFAULT,
+                eightManState = PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
+            ),
+        )
+        // Explicitly switched to 8MAN-N
+        assertEquals(
+            AppLauncherIcon.EIGHT_MAN_N,
+            LauncherIconSwitcher.resolveCurrentIcon(
+                eightManNState = PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
+                eightManWState = PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
                 eightManState = PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
             ),
         )
@@ -72,14 +94,16 @@ class LauncherIconSwitcherTest {
         assertEquals(
             AppLauncherIcon.EIGHT_MAN_W,
             LauncherIconSwitcher.resolveCurrentIcon(
+                eightManNState = PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
                 eightManWState = PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
                 eightManState = PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
             ),
         )
-        // Explicitly switched to backup 8MAN
+        // Explicitly switched to 8MAN
         assertEquals(
             AppLauncherIcon.EIGHT_MAN,
             LauncherIconSwitcher.resolveCurrentIcon(
+                eightManNState = PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
                 eightManWState = PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
                 eightManState = PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
             ),
@@ -87,60 +111,100 @@ class LauncherIconSwitcherTest {
     }
 
     @Test
-    fun needsAliasReconcileDetectsDuplicateUpgradeOrDisabledAliasStatesOnly() {
-        // Normal single-alias states require no PackageManager writes.
-        assertFalse(
-            LauncherIconSwitcher.needsAliasReconcile(
-                eightManWState = PackageManager.COMPONENT_ENABLED_STATE_DEFAULT,
-                eightManState = PackageManager.COMPONENT_ENABLED_STATE_DEFAULT,
-            ),
-        )
-        assertFalse(
-            LauncherIconSwitcher.needsAliasReconcile(
-                eightManWState = PackageManager.COMPONENT_ENABLED_STATE_DEFAULT,
-                eightManState = PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
-            ),
-        )
-        assertFalse(
-            LauncherIconSwitcher.needsAliasReconcile(
-                eightManWState = PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
-                eightManState = PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
-            ),
-        )
-        assertFalse(
-            LauncherIconSwitcher.needsAliasReconcile(
-                eightManWState = PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
-                eightManState = PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
-            ),
-        )
+    fun reconcileHandlesUpgradeTransitionsWithoutDuplicateOrZeroIcons() {
+        val defaultState = PackageManager.COMPONENT_ENABLED_STATE_DEFAULT
+        val enabledState = PackageManager.COMPONENT_ENABLED_STATE_ENABLED
+        val disabledState = PackageManager.COMPONENT_ENABLED_STATE_DISABLED
 
-        // Upgrade from previous build where Launcher8Man retained explicit ENABLED override:
-        // both aliases would appear in launcher unless reconciled.
-        assertTrue(
-            LauncherIconSwitcher.needsAliasReconcile(
-                eightManWState = PackageManager.COMPONENT_ENABLED_STATE_DEFAULT,
-                eightManState = PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
-            ),
+        // Normal single-alias states require zero PackageManager writes.
+        assertNull(LauncherIconSwitcher.resolveReconcileTarget(defaultState, defaultState, defaultState))
+        assertNull(LauncherIconSwitcher.resolveReconcileTarget(defaultState, defaultState, disabledState))
+        assertNull(LauncherIconSwitcher.resolveReconcileTarget(enabledState, disabledState, disabledState))
+        assertNull(LauncherIconSwitcher.resolveReconcileTarget(disabledState, enabledState, disabledState))
+        assertNull(LauncherIconSwitcher.resolveReconcileTarget(disabledState, disabledState, enabledState))
+        assertFalse(LauncherIconSwitcher.needsAliasReconcile(defaultState, defaultState, defaultState))
+
+        // Upgrade from v1.54 where user explicitly selected 8MAN-W (N defaults enabled, W explicitly enabled):
+        // preserves 8MAN-W and disables N so there is only 1 launcher icon.
+        assertEquals(
+            AppLauncherIcon.EIGHT_MAN_W,
+            LauncherIconSwitcher.resolveReconcileTarget(defaultState, enabledState, disabledState),
         )
-        assertTrue(
-            LauncherIconSwitcher.needsAliasReconcile(
-                eightManWState = PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
-                eightManState = PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
-            ),
+        assertTrue(LauncherIconSwitcher.needsAliasReconcile(defaultState, enabledState, disabledState))
+
+        // Upgrade from v1.54 where user explicitly selected 8MAN (N defaults enabled, M explicitly enabled):
+        // preserves 8MAN and disables N so there is only 1 launcher icon.
+        assertEquals(
+            AppLauncherIcon.EIGHT_MAN,
+            LauncherIconSwitcher.resolveReconcileTarget(defaultState, disabledState, enabledState),
         )
-        // Abnormal state where neither alias is enabled.
-        assertTrue(
-            LauncherIconSwitcher.needsAliasReconcile(
-                eightManWState = PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
-                eightManState = PackageManager.COMPONENT_ENABLED_STATE_DEFAULT,
-            ),
+        assertTrue(LauncherIconSwitcher.needsAliasReconcile(defaultState, disabledState, enabledState))
+
+        // Abnormal zero-enabled or multi-explicit-enabled states reconcile cleanly to DEFAULT (8MAN-N).
+        assertEquals(
+            AppLauncherIcon.EIGHT_MAN_N,
+            LauncherIconSwitcher.resolveReconcileTarget(disabledState, defaultState, defaultState),
         )
-        assertTrue(
-            LauncherIconSwitcher.needsAliasReconcile(
-                eightManWState = PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
-                eightManState = PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
-            ),
+        assertEquals(
+            AppLauncherIcon.EIGHT_MAN_N,
+            LauncherIconSwitcher.resolveReconcileTarget(disabledState, disabledState, disabledState),
         )
+        assertEquals(
+            AppLauncherIcon.EIGHT_MAN_N,
+            LauncherIconSwitcher.resolveReconcileTarget(defaultState, enabledState, enabledState),
+        )
+        assertEquals(
+            AppLauncherIcon.EIGHT_MAN_N,
+            LauncherIconSwitcher.resolveReconcileTarget(enabledState, enabledState, disabledState),
+        )
+    }
+
+    @Test
+    fun exhaustiveReconcileAlwaysConvergesToExactlyOneEnabledAlias() {
+        val possibleStates = listOf(
+            PackageManager.COMPONENT_ENABLED_STATE_DEFAULT,
+            PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
+            PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
+        )
+        for (nState in possibleStates) {
+            for (wState in possibleStates) {
+                for (mState in possibleStates) {
+                    val states = mapOf(
+                        AppLauncherIcon.EIGHT_MAN_N to nState,
+                        AppLauncherIcon.EIGHT_MAN_W to wState,
+                        AppLauncherIcon.EIGHT_MAN to mState,
+                    )
+                    val activeBefore = AppLauncherIcon.entries.count { icon ->
+                        LauncherIconSwitcher.isAliasEffectivelyEnabled(
+                            states.getValue(icon),
+                            LauncherIconSwitcher.isManifestDefaultEnabled(icon),
+                        )
+                    }
+                    val reconcileTarget = LauncherIconSwitcher.resolveReconcileTarget(states)
+                    if (activeBefore == 1) {
+                        assertNull("Expected no reconcile for $states", reconcileTarget)
+                    } else {
+                        assertNotNull("Expected reconcile target for $states", reconcileTarget)
+                        val statesAfter = AppLauncherIcon.entries.associateWith { icon ->
+                            if (icon == reconcileTarget) {
+                                PackageManager.COMPONENT_ENABLED_STATE_ENABLED
+                            } else {
+                                PackageManager.COMPONENT_ENABLED_STATE_DISABLED
+                            }
+                        }
+                        val activeAfter = AppLauncherIcon.entries.count { icon ->
+                            LauncherIconSwitcher.isAliasEffectivelyEnabled(
+                                statesAfter.getValue(icon),
+                                LauncherIconSwitcher.isManifestDefaultEnabled(icon),
+                            )
+                        }
+                        assertEquals(1, activeAfter)
+                        assertNull(LauncherIconSwitcher.resolveReconcileTarget(statesAfter))
+                        assertEquals(reconcileTarget, LauncherIconSwitcher.resolveCurrentIcon(statesAfter))
+                    }
+                }
+            }
+        }
     }
 
     @Test
