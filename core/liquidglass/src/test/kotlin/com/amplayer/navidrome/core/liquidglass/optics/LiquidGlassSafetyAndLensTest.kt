@@ -3,6 +3,7 @@ package com.amplayer.navidrome.core.liquidglass.optics
 import androidx.compose.foundation.shape.AbsoluteRoundedCornerShape
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Outline
@@ -988,5 +989,55 @@ class LiquidGlassSafetyAndLensTest {
                 layer0ActiveUntilNs = 0L,
             ),
         )
+    }
+
+    @Test
+    fun `liquidGlassSourceForSdk keeps FreezableLayerBackdropElement attached across enabled toggles without detaching pointer input`() {
+        val enabledMod = Modifier.liquidGlassSourceForSdk(
+            backdrop = null,
+            enabled = true,
+            sdkInt = 33,
+        )
+        val disabledMod = Modifier.liquidGlassSourceForSdk(
+            backdrop = null,
+            enabled = false,
+            sdkInt = 33,
+        )
+        assertTrue(
+            "API 33+ enabled liquidGlassSource must emit FreezableLayerBackdropElement",
+            enabledMod is FreezableLayerBackdropElement,
+        )
+        assertTrue(
+            "API 33+ disabled liquidGlassSource must keep FreezableLayerBackdropElement attached for in-place update",
+            disabledMod is FreezableLayerBackdropElement,
+        )
+        assertEquals(enabledMod::class, disabledMod::class)
+
+        // Direct element equality must reflect enabled changes so Compose calls update(node)
+        val elOn = FreezableLayerBackdropElement(
+            backdrop = null,
+            enabled = true,
+            freezeRecording = null,
+            onDrawOverlay = null,
+        )
+        val elOff = FreezableLayerBackdropElement(
+            backdrop = null,
+            enabled = false,
+            freezeRecording = null,
+            onDrawOverlay = null,
+        )
+        assertFalse("Toggling enabled must produce non-equal elements so update(node) runs", elOn == elOff)
+
+        // Pre-API 33 remains a pure no-op Modifier
+        assertTrue(
+            "Pre-API 33 liquidGlassSource must return unchanged Modifier",
+            Modifier.liquidGlassSourceForSdk(backdrop = null, enabled = true, sdkInt = 32) === Modifier,
+        )
+
+        // Consumer sampling gate preserves exact disabled parity without detaching the node
+        assertTrue(canSampleFreezableBackdrop(isSourceEnabled = true, hasRecorded = true, isReleased = false))
+        assertFalse(canSampleFreezableBackdrop(isSourceEnabled = false, hasRecorded = true, isReleased = false))
+        assertFalse(canSampleFreezableBackdrop(isSourceEnabled = true, hasRecorded = false, isReleased = false))
+        assertFalse(canSampleFreezableBackdrop(isSourceEnabled = true, hasRecorded = true, isReleased = true))
     }
 }

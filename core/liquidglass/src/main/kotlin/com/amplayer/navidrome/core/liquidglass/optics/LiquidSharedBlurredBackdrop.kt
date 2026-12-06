@@ -445,8 +445,11 @@ private class SharedBlurredBackdropNode(
                 !baked.isReleased &&
                 blurSrc != null &&
                 !blurSrc.isReleased &&
-                rawSource.hasRecorded &&
-                !rawSource.graphicsLayer.isReleased &&
+                canSampleFreezableBackdrop(
+                    isSourceEnabled = rawSource.isSourceEnabled,
+                    hasRecorded = rawSource.hasRecorded,
+                    isReleased = rawSource.graphicsLayer.isReleased,
+                ) &&
                 shouldRefreshSharedBackdropOnPreDraw(
                     layer0DrawEpoch = rawSource.layer0DrawEpoch,
                     lastBakedDrawEpoch = lastBakedLayer0DrawEpoch,
@@ -582,8 +585,11 @@ private class SharedBlurredBackdropNode(
             targetCoords.isAttached &&
             sourceCoords != null &&
             sourceCoords.isAttached &&
-            rawSource.hasRecorded &&
-            !rawSource.graphicsLayer.isReleased &&
+            canSampleFreezableBackdrop(
+                isSourceEnabled = rawSource.isSourceEnabled,
+                hasRecorded = rawSource.hasRecorded,
+                isReleased = rawSource.graphicsLayer.isReleased,
+            ) &&
             !LiquidBackdropRecordingGuard.isRecording(sourceBackdrop.recordingToken) &&
             width.isFinite() && height.isFinite() && width >= 4f && height >= 4f &&
             blurPx >= HALF_RES_BACKDROP_MIN_BLUR_PX &&

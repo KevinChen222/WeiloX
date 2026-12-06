@@ -510,8 +510,11 @@ private class HalfResLiquidBackdropNode(
         val sourceCoords = rawBackdrop.layerCoordinates
         val targetCoords = targetCoordinates
         val canSample = !LiquidBackdropRecordingGuard.isRecording(backdrop.recordingToken) &&
-            rawBackdrop.hasRecorded &&
-            !rawBackdrop.graphicsLayer.isReleased &&
+            canSampleFreezableBackdrop(
+                isSourceEnabled = rawBackdrop.isSourceEnabled,
+                hasRecorded = rawBackdrop.hasRecorded,
+                isReleased = rawBackdrop.graphicsLayer.isReleased,
+            ) &&
             sourceCoords != null &&
             sourceCoords.isAttached &&
             targetCoords != null &&

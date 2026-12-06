@@ -98,6 +98,20 @@ internal fun shouldRefreshSharedBackdropOnPreDraw(
         (layer0ActiveUntilNs > 0L && nowNs <= layer0ActiveUntilNs)
 
 /**
+ * Pure gate deciding whether consumers may sample [FreezableLayerBackdrop.graphicsLayer].
+ *
+ * Returning `false` whenever [isSourceEnabled] is `false` preserves exact sampling parity with a
+ * disabled `liquidGlassSource` while keeping [FreezableLayerBackdropNode] attached in-place so
+ * toggling `enabled` mid-drag never detaches an ancestor `PointerInputModifierNode` or cancels
+ * active descendant gestures.
+ */
+internal fun canSampleFreezableBackdrop(
+    isSourceEnabled: Boolean,
+    hasRecorded: Boolean,
+    isReleased: Boolean,
+): Boolean = isSourceEnabled && hasRecorded && !isReleased
+
+/**
  * [Backdrop] implementation matching `kyant0:backdrop`'s `LayerBackdrop` coordinate & inverse-layer
  * transform semantics while allowing callers to freeze [graphicsLayer] recording on demand without
  * detaching [layerCoordinates] or wiping the existing RenderNode.
@@ -111,6 +125,7 @@ internal class FreezableLayerBackdrop(
 
     internal var layerCoordinates: LayoutCoordinates? by mutableStateOf(null)
     internal var hasRecorded: Boolean = false
+    internal var isSourceEnabled: Boolean = true
     internal var layer0DrawEpoch: Long = 0L
     internal var layer0ActiveUntilNs: Long = 0L
     private var inverseLayerScope: BackdropInverseLayerScope? = null
@@ -135,7 +150,7 @@ internal class FreezableLayerBackdrop(
     ) {
         val targetCoords = coordinates ?: return
         val sourceCoords = layerCoordinates ?: return
-        if (!hasRecorded || graphicsLayer.isReleased) return
+        if (!canSampleFreezableBackdrop(isSourceEnabled, hasRecorded, graphicsLayer.isReleased)) return
         val offset = try {
             sourceCoords.localPositionOf(targetCoords, Offset.Zero)
         } catch (_: Exception) {
@@ -240,56 +255,81 @@ private fun applyInverseLayerTransform(
     drawTransform.translate(-pivotX - tx, -pivotY - ty)
 }
 
-private class FreezableLayerBackdropElement(
-    val backdrop: FreezableLayerBackdrop,
+internal class FreezableLayerBackdropElement(
+    val backdrop: FreezableLayerBackdrop?,
+    val enabled: Boolean,
     val freezeRecording: (() -> Boolean)?,
     val onDrawOverlay: (DrawScope.(backdropOriginInRoot: Offset) -> Unit)?,
 ) : ModifierNodeElement<FreezableLayerBackdropNode>() {
     override fun create(): FreezableLayerBackdropNode =
         FreezableLayerBackdropNode(
             backdrop = backdrop,
+            enabled = enabled,
             freezeRecording = freezeRecording,
             onDrawOverlay = onDrawOverlay,
         )
 
     override fun update(node: FreezableLayerBackdropNode) {
-        val backdropChanged = node.backdrop !== backdrop
+        val previousBackdrop = node.backdrop
+        val backdropChanged = previousBackdrop !== backdrop
+        val enabledChanged = node.enabled != enabled
+        if (backdropChanged && previousBackdrop != null) {
+            previousBackdrop.isSourceEnabled = false
+            previousBackdrop.layerCoordinates = null
+        }
         node.backdrop = backdrop
+        node.enabled = enabled
         node.freezeRecording = freezeRecording
         node.onDrawOverlay = onDrawOverlay
-        if (backdropChanged) {
+        if (backdrop != null) {
+            backdrop.isSourceEnabled = enabled
+            val coords = node.latestCoordinates
+            if (backdropChanged && coords != null && coords.isAttached) {
+                backdrop.layerCoordinates = coords
+            }
+            if (enabled && (enabledChanged || backdropChanged)) {
+                backdrop.markLayer0Active(LAYER0_DRAW_ACTIVITY_GRACE_NS)
+            }
+        }
+        if (backdropChanged || enabledChanged) {
             node.invalidateDraw()
         }
     }
 
     override fun InspectorInfo.inspectableProperties() {
         name = "liquidGlassSource"
+        properties["enabled"] = enabled
     }
 
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
         if (other !is FreezableLayerBackdropElement) return false
         return backdrop === other.backdrop &&
+            enabled == other.enabled &&
             freezeRecording == other.freezeRecording &&
             onDrawOverlay == other.onDrawOverlay
     }
 
     override fun hashCode(): Int {
         var result = System.identityHashCode(backdrop)
+        result = 31 * result + enabled.hashCode()
         result = 31 * result + (freezeRecording?.hashCode() ?: 0)
         result = 31 * result + (onDrawOverlay?.hashCode() ?: 0)
         return result
     }
 }
 
-private class FreezableLayerBackdropNode(
-    var backdrop: FreezableLayerBackdrop,
+internal class FreezableLayerBackdropNode(
+    var backdrop: FreezableLayerBackdrop?,
+    var enabled: Boolean,
     var freezeRecording: (() -> Boolean)?,
     var onDrawOverlay: (DrawScope.(backdropOriginInRoot: Offset) -> Unit)?,
 ) : DelegatingNode(),
     DrawModifierNode,
     GlobalPositionAwareModifierNode,
     PointerInputModifierNode {
+
+    internal var latestCoordinates: LayoutCoordinates? = null
 
     /**
      * Pure passive scroll/fling observer on Layer 0: never consumes scroll deltas or velocity,
@@ -298,8 +338,9 @@ private class FreezableLayerBackdropNode(
      */
     private val layer0ScrollObserver = object : NestedScrollConnection {
         override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
-            if (available != Offset.Zero) {
-                backdrop.markLayer0Active(LAYER0_SCROLL_ACTIVITY_GRACE_NS)
+            val activeBackdrop = if (enabled) backdrop else null
+            if (activeBackdrop != null && available != Offset.Zero) {
+                activeBackdrop.markLayer0Active(LAYER0_SCROLL_ACTIVITY_GRACE_NS)
             }
             return Offset.Zero
         }
@@ -309,22 +350,25 @@ private class FreezableLayerBackdropNode(
             available: Offset,
             source: NestedScrollSource,
         ): Offset {
-            if (consumed != Offset.Zero || available != Offset.Zero) {
-                backdrop.markLayer0Active(LAYER0_SCROLL_ACTIVITY_GRACE_NS)
+            val activeBackdrop = if (enabled) backdrop else null
+            if (activeBackdrop != null && (consumed != Offset.Zero || available != Offset.Zero)) {
+                activeBackdrop.markLayer0Active(LAYER0_SCROLL_ACTIVITY_GRACE_NS)
             }
             return Offset.Zero
         }
 
         override suspend fun onPreFling(available: Velocity): Velocity {
-            if (available != Velocity.Zero) {
-                backdrop.markLayer0Active(LAYER0_DRAW_ACTIVITY_GRACE_NS)
+            val activeBackdrop = if (enabled) backdrop else null
+            if (activeBackdrop != null && available != Velocity.Zero) {
+                activeBackdrop.markLayer0Active(LAYER0_DRAW_ACTIVITY_GRACE_NS)
             }
             return Velocity.Zero
         }
 
         override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
-            if (consumed != Velocity.Zero || available != Velocity.Zero) {
-                backdrop.markLayer0Active(LAYER0_DRAW_ACTIVITY_GRACE_NS)
+            val activeBackdrop = if (enabled) backdrop else null
+            if (activeBackdrop != null && (consumed != Velocity.Zero || available != Velocity.Zero)) {
+                activeBackdrop.markLayer0Active(LAYER0_DRAW_ACTIVITY_GRACE_NS)
             }
             return Velocity.Zero
         }
@@ -335,7 +379,11 @@ private class FreezableLayerBackdropNode(
     }
 
     override fun onAttach() {
-        backdrop.markLayer0Active(LAYER0_INITIAL_WARMUP_GRACE_NS)
+        val current = backdrop ?: return
+        current.isSourceEnabled = enabled
+        if (enabled) {
+            current.markLayer0Active(LAYER0_INITIAL_WARMUP_GRACE_NS)
+        }
     }
 
     override fun onPointerEvent(
@@ -343,8 +391,9 @@ private class FreezableLayerBackdropNode(
         pass: PointerEventPass,
         bounds: IntSize,
     ) {
+        if (!enabled) return
         if (pass == PointerEventPass.Initial) {
-            backdrop.markLayer0Active(LAYER0_DRAW_ACTIVITY_GRACE_NS)
+            backdrop?.markLayer0Active(LAYER0_DRAW_ACTIVITY_GRACE_NS)
         }
     }
 
@@ -353,12 +402,17 @@ private class FreezableLayerBackdropNode(
     }
 
     override fun ContentDrawScope.draw() {
+        val activeBackdrop = if (enabled) backdrop else null
+        if (activeBackdrop == null) {
+            drawContent()
+            return
+        }
         val isFrozen = freezeRecording?.invoke() == true
         if (
             shouldSkipBackdropRecord(
                 isFrozen = isFrozen,
-                hasRecorded = backdrop.hasRecorded,
-                isReleased = backdrop.graphicsLayer.isReleased,
+                hasRecorded = activeBackdrop.hasRecorded,
+                isReleased = activeBackdrop.graphicsLayer.isReleased,
             )
         ) {
             drawContent()
@@ -366,7 +420,7 @@ private class FreezableLayerBackdropNode(
         }
         val widthPx = size.width.roundToInt()
         val heightPx = size.height.roundToInt()
-        if (widthPx <= 0 || heightPx <= 0 || backdrop.graphicsLayer.isReleased) {
+        if (widthPx <= 0 || heightPx <= 0 || activeBackdrop.graphicsLayer.isReleased) {
             drawContent()
             return
         }
@@ -376,36 +430,36 @@ private class FreezableLayerBackdropNode(
             shouldUseSinglePassBackdropRecord(
                 isFrozen = isFrozen,
                 hasOverlay = overlay != null,
-                isReleased = backdrop.graphicsLayer.isReleased,
+                isReleased = activeBackdrop.graphicsLayer.isReleased,
             )
         ) {
-            backdrop.graphicsLayer.record(size = IntSize(widthPx, heightPx)) {
+            activeBackdrop.graphicsLayer.record(size = IntSize(widthPx, heightPx)) {
                 val prevDensity = drawContext.density
                 drawContext.density = density
                 try {
-                    LiquidBackdropRecordingGuard.whileRecording(backdrop.recordingToken) {
+                    LiquidBackdropRecordingGuard.whileRecording(activeBackdrop.recordingToken) {
                         this@draw.drawContent()
                     }
                 } finally {
                     drawContext.density = prevDensity
                 }
             }
-            backdrop.hasRecorded = true
-            backdrop.markLayer0Draw()
-            drawLayer(backdrop.graphicsLayer)
+            activeBackdrop.hasRecorded = true
+            activeBackdrop.markLayer0Draw()
+            drawLayer(activeBackdrop.graphicsLayer)
             return
         }
         drawContent()
         val backdropOrigin = if (overlay != null) {
-            backdrop.layerCoordinates?.takeIf { it.isAttached }?.positionInRoot() ?: Offset.Zero
+            activeBackdrop.layerCoordinates?.takeIf { it.isAttached }?.positionInRoot() ?: Offset.Zero
         } else {
             Offset.Zero
         }
-        backdrop.graphicsLayer.record(size = IntSize(widthPx, heightPx)) {
+        activeBackdrop.graphicsLayer.record(size = IntSize(widthPx, heightPx)) {
             val prevDensity = drawContext.density
             drawContext.density = density
             try {
-                LiquidBackdropRecordingGuard.whileRecording(backdrop.recordingToken) {
+                LiquidBackdropRecordingGuard.whileRecording(activeBackdrop.recordingToken) {
                     this@draw.drawContent()
                     overlay?.invoke(this, backdropOrigin)
                 }
@@ -413,18 +467,25 @@ private class FreezableLayerBackdropNode(
                 drawContext.density = prevDensity
             }
         }
-        backdrop.hasRecorded = true
-        backdrop.markLayer0Draw()
+        activeBackdrop.hasRecorded = true
+        activeBackdrop.markLayer0Draw()
     }
 
     override fun onGloballyPositioned(coordinates: LayoutCoordinates) {
         if (coordinates.isAttached) {
-            backdrop.layerCoordinates = coordinates
+            latestCoordinates = coordinates
+            backdrop?.layerCoordinates = coordinates
+        } else {
+            latestCoordinates = null
         }
     }
 
     override fun onDetach() {
-        backdrop.layerCoordinates = null
+        backdrop?.let {
+            it.isSourceEnabled = false
+            it.layerCoordinates = null
+        }
+        latestCoordinates = null
     }
 }
 
@@ -481,9 +542,35 @@ fun Modifier.liquidGlassSource(
     enabled: Boolean = true,
     freezeRecording: (() -> Boolean)? = null,
     onDrawOverlay: (DrawScope.(backdropOriginInRoot: Offset) -> Unit)? = null,
+): Modifier = liquidGlassSourceForSdk(
+    backdrop = backdrop,
+    enabled = enabled,
+    freezeRecording = freezeRecording,
+    onDrawOverlay = onDrawOverlay,
+    sdkInt = Build.VERSION.SDK_INT,
+)
+
+/**
+ * Always keeps [FreezableLayerBackdropElement] attached on API 33+ and updates [enabled] and
+ * [backdrop] in-place inside [FreezableLayerBackdropNode], preventing mid-gesture node detachment
+ * from cancelling descendant `PointerInputModifierNode`s (e.g. album cover swipe-to-dismiss).
+ */
+internal fun Modifier.liquidGlassSourceForSdk(
+    backdrop: LiquidBackdrop?,
+    enabled: Boolean,
+    freezeRecording: (() -> Boolean)? = null,
+    onDrawOverlay: (DrawScope.(backdropOriginInRoot: Offset) -> Unit)? = null,
+    sdkInt: Int = Build.VERSION.SDK_INT,
 ): Modifier =
-    if (enabled && backdrop != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-        this.then(FreezableLayerBackdropElement(backdrop.raw, freezeRecording, onDrawOverlay))
+    if (sdkInt >= Build.VERSION_CODES.TIRAMISU) {
+        this.then(
+            FreezableLayerBackdropElement(
+                backdrop = backdrop?.raw,
+                enabled = enabled && backdrop != null,
+                freezeRecording = freezeRecording,
+                onDrawOverlay = onDrawOverlay,
+            ),
+        )
     } else {
         this
     }
