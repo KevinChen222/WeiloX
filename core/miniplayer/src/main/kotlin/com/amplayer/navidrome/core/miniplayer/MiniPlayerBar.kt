@@ -34,6 +34,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -57,6 +58,7 @@ import androidx.compose.ui.graphics.ColorProducer
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawOutline
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
@@ -68,6 +70,7 @@ import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
@@ -86,6 +89,7 @@ import com.amplayer.navidrome.core.designsystem.components.AmPlayPauseMorphIcon
 import com.amplayer.navidrome.core.designsystem.components.AmSkipRibbonIcon
 import com.amplayer.navidrome.core.designsystem.components.LocalDockBackdropDarkness
 import com.amplayer.navidrome.core.designsystem.components.LocalDockBackdropDarknessProvider
+import com.amplayer.navidrome.core.designsystem.components.LocalDockCollapseProgressProvider
 import com.amplayer.navidrome.core.designsystem.components.LocalDockMorphSettledProvider
 import com.amplayer.navidrome.core.designsystem.components.rememberAmHaptics
 import com.amplayer.navidrome.core.designsystem.components.rememberDockAdaptiveForeground
@@ -141,6 +145,7 @@ fun MiniPlayerBar(
     glassTier: LiquidGlassTier = LocalLiquidGlassTier.current,
     backdrop: LiquidBackdrop? = LocalLiquidBackdrop.current,
     compactMode: Boolean = false,
+    collapseProgress: (() -> Float)? = LocalDockCollapseProgressProvider.current,
     sheetExpandProgress: () -> Float = { 0f },
     hideMiniArtworkForSharedTransition: Boolean = false,
     hideMiniPlayerForUnifiedMorph: () -> Boolean = { false },
@@ -172,6 +177,10 @@ fun MiniPlayerBar(
     val currentOnMiniContainerBoundsChanged by rememberUpdatedState(onMiniContainerBoundsChanged)
     val currentLongPressCallbacks by rememberUpdatedState(longPressMenuCallbacks)
     val currentCompactMode by rememberUpdatedState(compactMode)
+    val currentCollapseProgressProvider by rememberUpdatedState(collapseProgress)
+    val readCollapseProgress: () -> Float = remember {
+        { currentCollapseProgressProvider?.invoke() ?: if (currentCompactMode) 1f else 0f }
+    }
     val hasInteractiveDrag = onDragDelta != null
     val hasLegacySwipe = onSwipeUp != null
     val hasLongPressMenu = longPressMenuCallbacks != null
@@ -222,14 +231,11 @@ fun MiniPlayerBar(
             val down = awaitFirstDown(requireUnconsumed = false)
             suppressNextClick[0] = false
             val touchSlopPx = viewConfiguration.touchSlop
+            val collapseChrome = MiniPlayerChromeSpec.computeCollapseChrome(readCollapseProgress())
             val trailingControlsWidthPx = (
                 MiniPlayerChromeSpec.HORIZONTAL_END_PADDING_DP +
                     MiniPlayerChromeSpec.ACTION_BUTTON_SIZE_DP +
-                    if (MiniPlayerChromeSpec.shouldShowNextButton(currentCompactMode)) {
-                        MiniPlayerChromeSpec.PLAY_TO_NEXT_GAP_DP + MiniPlayerChromeSpec.ACTION_BUTTON_SIZE_DP
-                    } else {
-                        0f
-                    }
+                    MiniPlayerChromeSpec.NEXT_SLOT_FULL_WIDTH_DP * collapseChrome.nextButtonWidthFraction
                 ).dp.toPx()
             val inActionControlsArea = down.position.x >= (size.width - trailingControlsWidthPx).coerceAtLeast(0f)
             val velocityTracker = VelocityTracker()
@@ -653,7 +659,16 @@ fun MiniPlayerBar(
             },
         )
 
-        Spacer(modifier = Modifier.width(MiniPlayerChromeSpec.artworkToTextGapDp(compactMode).dp))
+        // Continuous layout-phase artwork-to-text gap (9.5dp -> 8.5dp) synchronized to dock collapse
+        // with zero Compose recomposition and zero discrete threshold jump.
+        Spacer(
+            modifier = Modifier.layout { measurable, constraints ->
+                val gapDp = MiniPlayerChromeSpec.computeCollapseChrome(readCollapseProgress()).artworkToTextGapDp
+                val gapPx = gapDp.dp.roundToPx().coerceAtLeast(0)
+                val placeable = measurable.measure(constraints.copy(minWidth = gapPx, maxWidth = gapPx))
+                layout(gapPx, placeable.height) { placeable.place(0, 0) }
+            },
+        )
 
         val isRestingHidden = hideMiniPlayerForUnifiedMorph()
         val meltBlurPool = rememberQuantizedBlurEffectPool(
@@ -663,6 +678,7 @@ fun MiniPlayerBar(
         MiniPlayerChromeContent(
             state = state,
             compactMode = compactMode,
+            collapseProgress = readCollapseProgress,
             interactive = true,
             backdropDarknessProvider = readLiveBackdropDarkness,
             marqueeEnabled = !isRestingHidden && abs(horizontalSwipeOffset.value) < 0.5f,
@@ -712,6 +728,7 @@ internal fun MiniPlayerChromeContent(
     state: MiniPlayerUiData,
     compactMode: Boolean,
     modifier: Modifier = Modifier,
+    collapseProgress: (() -> Float)? = LocalDockCollapseProgressProvider.current,
     interactive: Boolean = true,
     backdropDarknessProvider: () -> Float?,
     marqueeEnabled: Boolean = true,
@@ -722,6 +739,24 @@ internal fun MiniPlayerChromeContent(
     onPlayPauseClick: (() -> Unit)? = null,
     onNextClick: (() -> Unit)? = null,
 ) {
+    val currentCompactMode by rememberUpdatedState(compactMode)
+    val currentCollapseProgressProvider by rememberUpdatedState(collapseProgress)
+    val readCollapseProgress: () -> Float = remember {
+        { currentCollapseProgressProvider?.invoke() ?: if (currentCompactMode) 1f else 0f }
+    }
+    val readEdgeFadeWidthDp: () -> Float = remember(readCollapseProgress) {
+        { MiniPlayerChromeSpec.computeCollapseChrome(readCollapseProgress()).edgeFadeWidthDp }
+    }
+    val showNextSlot by remember(readCollapseProgress) {
+        derivedStateOf { MiniPlayerChromeSpec.computeCollapseChrome(readCollapseProgress()).isNextButtonMounted }
+    }
+    val isNextInteractive by remember(readCollapseProgress) {
+        derivedStateOf { MiniPlayerChromeSpec.computeCollapseChrome(readCollapseProgress()).isNextButtonInteractive }
+    }
+    val nextDissolveBlurPool = rememberQuantizedBlurEffectPool(
+        maxEntries = 12,
+        stepPx = 0.75f,
+    )
     val readForeground = rememberDockAdaptiveForeground(backdropDarknessProvider)
     val primaryInk = ColorProducer { readForeground().primaryInk }
     val secondaryInk = ColorProducer { readForeground().secondaryInk }
@@ -790,12 +825,13 @@ internal fun MiniPlayerChromeContent(
                         Alignment.CenterVertically,
                     ),
                 ) {
-                    val edgeFade = MiniPlayerChromeSpec.edgeFadeWidthDp(compactMode).dp
+                    val baseEdgeFade = MiniPlayerChromeSpec.EXPANDED_EDGE_FADE_DP.dp
                     AmFadingMarqueeText(
                         text = state.title,
                         style = titleStyle,
                         colorProducer = primaryInk,
-                        edgeFadeWidth = edgeFade,
+                        edgeFadeWidth = baseEdgeFade,
+                        edgeFadeWidthDpProvider = readEdgeFadeWidthDp,
                         enabled = marqueeEnabled,
                         resetKey = marqueeResetKey,
                     )
@@ -804,7 +840,8 @@ internal fun MiniPlayerChromeContent(
                             text = state.artist,
                             style = artistStyle,
                             colorProducer = secondaryInk,
-                            edgeFadeWidth = edgeFade,
+                            edgeFadeWidth = baseEdgeFade,
+                            edgeFadeWidthDpProvider = readEdgeFadeWidthDp,
                             enabled = marqueeEnabled,
                             resetKey = marqueeResetKey,
                         )
@@ -858,48 +895,88 @@ internal fun MiniPlayerChromeContent(
                 }
             }
 
-            if (MiniPlayerChromeSpec.shouldShowNextButton(compactMode)) {
-                // In-bounds gap absorber prevents Compose's 48dp minimumTouchTarget expansion on
-                // adjacent 34dp-wide Play/Next buttons from stealing taps aimed at the 5dp gap.
-                Box(
+            if (showNextSlot) {
+                // Continuous layout-phase collapsible Skip Next slot: measures the 5dp gap + 34dp
+                // button at natural 1:1 width while exposing smoothly shrinking layout width in
+                // lockstep with the capsule and fading/scaling out via Mochi-style alpha/scale
+                // before the slot narrows, eliminating both discrete width snaps and icon squishing.
+                Row(
                     modifier = Modifier
-                        .width(MiniPlayerChromeSpec.PLAY_TO_NEXT_GAP_DP.dp)
                         .fillMaxHeight()
-                        .then(if (interactive) Modifier.swallowMiniPlayerControlsGapTaps() else Modifier),
-                )
-                val nextIconTint = ColorProducer {
-                    MiniPlayerChromeSpec.resolveNextIconTint(
-                        labelPrimary = primaryInk(),
-                        hasNext = state.hasNext,
+                        .layout { measurable, constraints ->
+                            val chrome = MiniPlayerChromeSpec.computeCollapseChrome(readCollapseProgress())
+                            val natural = measurable.measure(
+                                constraints.copy(minWidth = 0, maxWidth = androidx.compose.ui.unit.Constraints.Infinity),
+                            )
+                            val slotWidth = (natural.width * chrome.nextButtonWidthFraction)
+                                .roundToInt()
+                                .coerceIn(0, natural.width)
+                            val offsetX = ((slotWidth - natural.width) * 0.5f).roundToInt()
+                            layout(slotWidth, natural.height) {
+                                if (chrome.nextButtonAlpha >= 0.999f && chrome.nextButtonScale >= 0.999f) {
+                                    natural.place(offsetX, 0)
+                                } else {
+                                    natural.placeWithLayer(offsetX, 0) {
+                                        alpha = chrome.nextButtonAlpha
+                                        scaleX = chrome.nextButtonScale
+                                        scaleY = chrome.nextButtonScale
+                                        renderEffect = if (chrome.nextButtonBlurDp > 0.25f) {
+                                            nextDissolveBlurPool.getOrNullForRadiusPx(
+                                                radiusPx = chrome.nextButtonBlurDp.dp.toPx(),
+                                                minRadiusPx = 0.5f,
+                                            )
+                                        } else {
+                                            null
+                                        }
+                                        transformOrigin = TransformOrigin.Center
+                                    }
+                                }
+                            }
+                        },
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    // In-bounds gap absorber prevents Compose's 48dp minimumTouchTarget expansion on
+                    // adjacent 34dp-wide Play/Next buttons from stealing taps aimed at the 5dp gap.
+                    Box(
+                        modifier = Modifier
+                            .width(MiniPlayerChromeSpec.PLAY_TO_NEXT_GAP_DP.dp)
+                            .fillMaxHeight()
+                            .then(if (interactive) Modifier.swallowMiniPlayerControlsGapTaps() else Modifier),
                     )
-                }
-                if (interactive && onNextClick != null) {
-                    MiniPlayerActionButton(
-                        contentDescription = "下一曲",
-                        enabled = MiniPlayerChromeSpec.isNextButtonEnabled(state.hasNext),
-                        onClick = onNextClick,
-                        modifier = Modifier.testTag("mini_player_next"),
-                    ) {
-                        AmSkipRibbonIcon(
-                            forward = true,
-                            triggerCount = nextTriggerCount,
-                            size = skipNextIconSize,
-                            tintProvider = nextIconTint,
-                            contentDescription = null,
+                    val nextIconTint = ColorProducer {
+                        MiniPlayerChromeSpec.resolveNextIconTint(
+                            labelPrimary = primaryInk(),
+                            hasNext = state.hasNext,
                         )
                     }
-                } else {
-                    Box(
-                        modifier = Modifier.size(width = actionButtonWidth, height = actionButtonHeight),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        AmSkipRibbonIcon(
-                            forward = true,
-                            triggerCount = 0,
-                            size = skipNextIconSize,
-                            tintProvider = nextIconTint,
-                            contentDescription = null,
-                        )
+                    if (interactive && onNextClick != null) {
+                        MiniPlayerActionButton(
+                            contentDescription = "下一曲",
+                            enabled = isNextInteractive && MiniPlayerChromeSpec.isNextButtonEnabled(state.hasNext),
+                            onClick = onNextClick,
+                            modifier = Modifier.testTag("mini_player_next"),
+                        ) {
+                            AmSkipRibbonIcon(
+                                forward = true,
+                                triggerCount = nextTriggerCount,
+                                size = skipNextIconSize,
+                                tintProvider = nextIconTint,
+                                contentDescription = null,
+                            )
+                        }
+                    } else {
+                        Box(
+                            modifier = Modifier.size(width = actionButtonWidth, height = actionButtonHeight),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            AmSkipRibbonIcon(
+                                forward = true,
+                                triggerCount = 0,
+                                size = skipNextIconSize,
+                                tintProvider = nextIconTint,
+                                contentDescription = null,
+                            )
+                        }
                     }
                 }
             }

@@ -8,10 +8,12 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
@@ -49,12 +51,14 @@ fun AmFadingMarqueeText(
     gapWidth: Dp = 30.dp,
     resetKey: Any = Unit,
     colorProducer: ColorProducer? = null,
+    edgeFadeWidthDpProvider: (() -> Float)? = null,
 ) {
     val density = LocalDensity.current
     val safeRightEdge = edgeFadeWidth.coerceAtLeast(0.dp)
     val safeLeftEdge = safeRightEdge.coerceAtMost(10.dp)
     val rightEdgePx = with(density) { safeRightEdge.toPx() }
     val leftEdgePx = with(density) { safeLeftEdge.toPx() }
+    val currentEdgeFadeDpProvider by rememberUpdatedState(edgeFadeWidthDpProvider)
     val resolvedStyle = remember(style, color) { style.copy(color = color) }
 
     key(text, resetKey) {
@@ -62,7 +66,17 @@ fun AmFadingMarqueeText(
         var textWidth by remember { mutableIntStateOf(0) }
         val leftFadeAlpha = remember { Animatable(0f) }
 
-        val overflowsLayout = viewportWidth > 0 && textWidth > viewportWidth
+        val hasMeasuredViewport by remember {
+            derivedStateOf { viewportWidth > 0 }
+        }
+        val overflowsLayout by remember {
+            derivedStateOf { viewportWidth > 0 && textWidth > viewportWidth }
+        }
+        val marqueeVelocity by remember(density) {
+            derivedStateOf {
+                with(density) { (viewportWidth.toDp() / 13.5f).coerceIn(22.dp, 44.dp) }
+            }
+        }
         LaunchedEffect(enabled, overflowsLayout, delayMillis) {
             if (!enabled || !overflowsLayout) {
                 leftFadeAlpha.snapTo(0f)
@@ -88,8 +102,14 @@ fun AmFadingMarqueeText(
                 .fillMaxWidth()
                 .onSizeChanged { viewportWidth = it.width }
                 .graphicsLayer {
+                    val liveRightEdgePx = currentEdgeFadeDpProvider?.invoke()
+                        ?.takeIf { it.isFinite() }
+                        ?.coerceAtLeast(0f)
+                        ?.dp
+                        ?.toPx()
+                        ?: rightEdgePx
                     val overflows = size.width > 0f && textWidth > size.width
-                    compositingStrategy = if (overflows && rightEdgePx > 0f) {
+                    compositingStrategy = if (overflows && liveRightEdgePx > 0f) {
                         CompositingStrategy.Offscreen
                     } else {
                         CompositingStrategy.Auto
@@ -97,24 +117,23 @@ fun AmFadingMarqueeText(
                     clip = true
                 }
                 .drawWithCache {
-                    val rightFrac = if (size.width > 0f) {
+                    fun buildRightMask(frac: Float): Brush = Brush.horizontalGradient(
+                        0f to Color.Black,
+                        1f - frac to Color.Black,
+                        1f - frac * 0.75f to Color.Black.copy(alpha = 0.70f),
+                        1f - frac * 0.50f to Color.Black.copy(alpha = 0.36f),
+                        1f - frac * 0.25f to Color.Black.copy(alpha = 0.17f),
+                        1f to Color.Transparent,
+                    )
+                    val staticRightFrac = if (size.width > 0f) {
                         (rightEdgePx / size.width).coerceIn(0f, 0.35f)
                     } else {
                         0f
                     }
                     val leftFadeWidthPx = leftEdgePx.coerceIn(0f, size.width * 0.20f)
-                    val rightOnlyMask = if (rightFrac > 0f) {
-                        Brush.horizontalGradient(
-                            0f to Color.Black,
-                            1f - rightFrac to Color.Black,
-                            1f - rightFrac * 0.75f to Color.Black.copy(alpha = 0.70f),
-                            1f - rightFrac * 0.50f to Color.Black.copy(alpha = 0.36f),
-                            1f - rightFrac * 0.25f to Color.Black.copy(alpha = 0.17f),
-                            1f to Color.Transparent,
-                        )
-                    } else {
-                        null
-                    }
+                    val staticRightMask = if (staticRightFrac > 0f) buildRightMask(staticRightFrac) else null
+                    var cachedDynamicRightBucket = Int.MIN_VALUE
+                    var cachedDynamicRightMask: Brush? = null
                     val fullLeftFadeMask = if (leftFadeWidthPx > 0.5f) {
                         Brush.horizontalGradient(
                             0f to Color.Transparent,
@@ -130,8 +149,21 @@ fun AmFadingMarqueeText(
                     onDrawWithContent {
                         drawContent()
                         if (size.width > 0f && textWidth > size.width) {
-                            if (rightOnlyMask != null) {
-                                drawRect(brush = rightOnlyMask, blendMode = BlendMode.DstIn)
+                            val provider = currentEdgeFadeDpProvider
+                            val rightMask = if (provider != null) {
+                                val dynamicDp = provider().takeIf { it.isFinite() }?.coerceAtLeast(0f) ?: 0f
+                                val bucket = (dynamicDp * 4f).toInt()
+                                if (bucket != cachedDynamicRightBucket) {
+                                    cachedDynamicRightBucket = bucket
+                                    val dynFrac = (dynamicDp.dp.toPx() / size.width).coerceIn(0f, 0.35f)
+                                    cachedDynamicRightMask = if (dynFrac > 0f) buildRightMask(dynFrac) else null
+                                }
+                                cachedDynamicRightMask
+                            } else {
+                                staticRightMask
+                            }
+                            if (rightMask != null) {
+                                drawRect(brush = rightMask, blendMode = BlendMode.DstIn)
                             }
                             val leadingAlpha = leftFadeAlpha.value.coerceIn(0f, 1f)
                             if (fullLeftFadeMask != null && leadingAlpha > 0.001f) {
@@ -157,11 +189,11 @@ fun AmFadingMarqueeText(
                     }
                 }
                 .basicMarquee(
-                    iterations = if (enabled && viewportWidth > 0) Int.MAX_VALUE else 0,
+                    iterations = if (enabled && hasMeasuredViewport) Int.MAX_VALUE else 0,
                     repeatDelayMillis = delayMillis,
                     initialDelayMillis = delayMillis,
                     spacing = MarqueeSpacing(gapWidth.coerceAtLeast(12.dp)),
-                    velocity = with(density) { (viewportWidth.toDp() / 13.5f).coerceIn(22.dp, 44.dp) },
+                    velocity = marqueeVelocity,
                 ),
         )
     }

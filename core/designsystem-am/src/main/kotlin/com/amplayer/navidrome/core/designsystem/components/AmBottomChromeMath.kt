@@ -863,6 +863,107 @@ fun computeTabCapsuleMorphAlphas(expandFraction: Float): AmTabCapsuleMorphAlphas
 }
 
 /**
+ * Unified Mochi `MochiMotionTokens.Present` spring tokens driving the synchronized scroll-collapse
+ * & restore choreography of the split bottom dock (Left Tab capsule, Right Search circle, and
+ * MiniPlayer accessory capsule share one clock, mirroring `MochiTabBar.kt` / `tabBarFrame`).
+ */
+const val DOCK_SCROLL_COLLAPSE_DAMPING: Float = 0.86f
+const val DOCK_SCROLL_COLLAPSE_STIFFNESS: Float = 223.80f
+
+/**
+ * Unified single-clock layout frame (px) for all three floating capsules in [AmSplitGlassBottomDock]
+ * across scroll collapse (`collapseProgress = 0f -> 1f`) and restore (`1f -> 0f`), directly aligned
+ * with Mochi's `tabBarFrame` (`lerpRect` + `placedAt`) so every capsule glides in exact lockstep
+ * with zero non-uniform `scaleX` distortion on the MiniPlayer or Search circle.
+ */
+@Immutable
+data class AmSplitDockCollapseFrame(
+    val leftTabLeftPx: Float,
+    val leftTabWidthPx: Float,
+    val leftTabHeightPx: Float,
+    val searchRightInsetPx: Float,
+    val searchSizePx: Float,
+    val miniPlayerLeftPx: Float,
+    val miniPlayerBottomOffsetPx: Float,
+    val miniPlayerWidthPx: Float,
+    val miniPlayerHeightPx: Float,
+    val rowExpandFraction: Float,
+)
+
+/**
+ * Pure Kotlin single-clock layout solver matching Mochi `MochiTabBar.kt`'s `tabBarFrame`:
+ * interpolates the expanded stacked two-tier dock (`collapseProgress = 0f`) and collapsed inline
+ * single-row dock (`collapseProgress = 1f`) linearly on one unified spring clock while guarding
+ * against non-finite inputs and preserving positive capsule bounds across subtle spring settle.
+ */
+fun computeSplitDockCollapseFrame(
+    containerWidthPx: Float,
+    stackedInsetPx: Float,
+    compactInsetPx: Float,
+    regularTabHeightPx: Float,
+    compactRowHeightPx: Float,
+    regularMiniHeightPx: Float,
+    chromeGapPx: Float,
+    inlineGapPx: Float,
+    minStackedMiniWidthPx: Float,
+    minInlineMiniWidthPx: Float,
+    collapseProgress: Float,
+): AmSplitDockCollapseFrame {
+    val safeCompactRow = if (compactRowHeightPx.isFinite()) compactRowHeightPx.coerceAtLeast(1f) else 44f
+    val safeRegularTab = if (regularTabHeightPx.isFinite()) regularTabHeightPx.coerceAtLeast(safeCompactRow) else 54f
+    val safeMiniHeight = if (regularMiniHeightPx.isFinite()) regularMiniHeightPx.coerceAtLeast(1f) else safeCompactRow
+    val safeChromeGap = if (chromeGapPx.isFinite()) chromeGapPx.coerceAtLeast(0f) else 7f
+    val safeInlineGap = if (inlineGapPx.isFinite()) inlineGapPx.coerceAtLeast(0f) else 7f
+    val safeStackedInset = if (stackedInsetPx.isFinite()) stackedInsetPx.coerceAtLeast(0f) else 0f
+    val safeCompactInset = if (compactInsetPx.isFinite()) compactInsetPx.coerceAtLeast(0f) else 0f
+    val safeMinStacked = if (minStackedMiniWidthPx.isFinite()) minStackedMiniWidthPx.coerceAtLeast(1f) else 160f
+    val safeMinInline = if (minInlineMiniWidthPx.isFinite()) minInlineMiniWidthPx.coerceAtLeast(1f) else 120f
+    val safeContainerW = if (containerWidthPx.isFinite()) {
+        containerWidthPx.coerceAtLeast(safeCompactRow * 2f + safeInlineGap * 2f + safeMinInline)
+    } else {
+        safeCompactRow * 2f + safeInlineGap * 2f + safeMinInline
+    }
+    // Allow subtle ~3% organic spring overshoot on spatial coordinates (Mochi `Present` peaks at
+    // ~0.5% overshoot) while keeping `rowExpandFraction` strictly inside `[0f, 1f]`.
+    val rawP = if (collapseProgress.isFinite()) collapseProgress.coerceIn(-0.03f, 1.03f) else 0f
+    val clampedP = rawP.coerceIn(0f, 1f)
+    val rowExpand = (1f - clampedP).coerceIn(0f, 1f)
+
+    val stackedWidth = (safeContainerW - safeStackedInset * 2f).coerceAtLeast(safeMinStacked)
+    val fullLeftTabWidth = (stackedWidth - safeRegularTab - safeInlineGap).coerceAtLeast(safeCompactRow)
+    val inlineStart = safeCompactInset + safeCompactRow + safeInlineGap
+    val inlineWidth = (safeContainerW - safeCompactInset * 2f - safeCompactRow * 2f - safeInlineGap * 2f)
+        .coerceAtLeast(safeMinInline)
+    val regularBottomOffset = safeRegularTab + safeChromeGap
+
+    val leftTabLeft = lerp(safeStackedInset, safeCompactInset, clampedP)
+    val leftTabWidth = lerp(fullLeftTabWidth, safeCompactRow, clampedP).coerceAtLeast(safeCompactRow)
+    val leftTabHeight = lerp(safeRegularTab, safeCompactRow, clampedP).coerceAtLeast(safeCompactRow)
+    val searchRightInset = lerp(safeStackedInset, safeCompactInset, clampedP)
+    val searchSize = lerp(safeRegularTab, safeCompactRow, clampedP).coerceAtLeast(safeCompactRow)
+
+    val miniLeft = lerp(safeStackedInset, inlineStart, rawP).coerceAtLeast(0f)
+    val miniWidth = lerp(stackedWidth, inlineWidth, rawP).coerceIn(
+        safeMinInline.coerceAtMost(inlineWidth),
+        safeContainerW,
+    )
+    val miniBottomOffset = lerp(regularBottomOffset, 0f, rawP)
+
+    return AmSplitDockCollapseFrame(
+        leftTabLeftPx = leftTabLeft,
+        leftTabWidthPx = leftTabWidth,
+        leftTabHeightPx = leftTabHeight,
+        searchRightInsetPx = searchRightInset,
+        searchSizePx = searchSize,
+        miniPlayerLeftPx = miniLeft,
+        miniPlayerBottomOffsetPx = miniBottomOffset,
+        miniPlayerWidthPx = miniWidth,
+        miniPlayerHeightPx = safeMiniHeight,
+        rowExpandFraction = rowExpand,
+    )
+}
+
+/**
  * Calibrated spring parameters for morphing between the split TabBar + circular Search button
  * and the expanded Search Bar capsule (plus left return-tab circle and right `✕` close circle).
  */

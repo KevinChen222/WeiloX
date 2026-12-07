@@ -1,5 +1,6 @@
 package com.amplayer.navidrome.core.designsystem.components
 
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
@@ -36,12 +37,15 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.lerp
 import com.amplayer.navidrome.core.designsystem.motion.AmJellyPhysics
+import com.amplayer.navidrome.core.designsystem.theme.AmMotion
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.designsystem.theme.LocalAmMotionConfig
 import com.amplayer.navidrome.core.liquidglass.optics.AdaptiveBackdropTone
@@ -58,6 +62,7 @@ import com.amplayer.navidrome.core.liquidglass.tokens.LiquidGlassTier
 import com.amplayer.navidrome.core.liquidglass.tokens.LocalLiquidGlassTier
 import com.amplayer.navidrome.core.liquidglass.tuning.LocalLiquidGlassTuning
 import kotlin.math.roundToInt
+import ui.feice.mochi.anim.mochiReduceMotion
 import ui.feice.mochi.effect.mask.MochiSmoothGradient
 
 /**
@@ -81,6 +86,15 @@ val LocalDockBackdropDarknessProvider: ProvidableCompositionLocal<(() -> Float)?
  */
 val LocalDockMorphSettledProvider: ProvidableCompositionLocal<() -> Boolean> =
     staticCompositionLocalOf { { true } }
+
+/**
+ * Draw/layout-phase provider returning the unified scroll-collapse progress (`0f` = expanded
+ * stacked dock → `1f` = collapsed inline dock) driven by Mochi's `Present` spring so
+ * [MiniPlayerBar] interpolates its internal gaps, marquee edge fade, and trailing Skip Next slot
+ * continuously at 120Hz with zero recomposition and zero discrete threshold jumps.
+ */
+val LocalDockCollapseProgressProvider: ProvidableCompositionLocal<(() -> Float)?> =
+    staticCompositionLocalOf { null }
 
 private class BottomEdgeScrimBrushCache {
     private var cachedIsDark: Boolean = false
@@ -376,31 +390,32 @@ fun AmSplitGlassBottomDock(
     val chromeGap = AmTheme.spacing.bottomChromeGap
     val inlineGap = DOCK_HORIZONTAL_GAP_DP.dp
     val regularGapBetweenTabAndSearch = DOCK_HORIZONTAL_GAP_DP.dp
-    val verticalTravel = regularTabHeight + chromeGap
 
-    val chromeState = rememberAmMiniPlayerChromeState(
-        compact = targetCompactMode,
-        snapImmediately = !hasMiniPlayer,
-        verticalTravelDp = verticalTravel,
-        slowMotionFactor = motion.slowMotionFactor,
-    )
-
-    val rowHeightTargetExpanded = !targetCompactMode
-    val calmRowHeightExpandState = animateFloatAsState(
-        targetValue = if (rowHeightTargetExpanded) 1f else 0f,
-        animationSpec = if (rowHeightTargetExpanded) {
-            spring(
-                dampingRatio = DOCK_CAPSULE_EXPAND_DAMPING,
-                stiffness = motion.effectiveStiffness(DOCK_CAPSULE_EXPAND_STIFFNESS),
-            )
+    // Single unified scroll-collapse clock aligned with Mochi `MochiTabBarScrollBehavior` +
+    // `MochiMotionTokens.Present` (0.86 / 0.42s): Left Tab capsule, Right Search circle, Bottom
+    // edge scrim, and MiniPlayer all start, glide, and settle together on one spring with zero
+    // cross-channel lag and zero idle frames at rest.
+    val reduceMotion = mochiReduceMotion()
+    val collapseAnim = remember { Animatable(if (targetCompactMode) 1f else 0f) }
+    LaunchedEffect(targetCompactMode, hasMiniPlayer, reduceMotion, motion.slowMotionFactor) {
+        val target = if (targetCompactMode) 1f else 0f
+        if (!hasMiniPlayer || reduceMotion) {
+            collapseAnim.snapTo(target)
         } else {
-            spring(
-                dampingRatio = 0.86f,
-                stiffness = motion.effectiveStiffness(200f),
+            collapseAnim.animateTo(
+                targetValue = target,
+                animationSpec = spring(
+                    dampingRatio = DOCK_SCROLL_COLLAPSE_DAMPING,
+                    stiffness = motion.effectiveStiffness(DOCK_SCROLL_COLLAPSE_STIFFNESS),
+                    visibilityThreshold = AmMotion.Present.visibilityThreshold,
+                ),
             )
-        },
-        label = "am_dock_row_height_expand",
-    )
+        }
+    }
+    val readCollapseProgress: () -> Float = remember(collapseAnim) { { collapseAnim.value } }
+    val readRowExpandFraction: () -> Float = remember(collapseAnim) {
+        { (1f - collapseAnim.value.coerceIn(0f, 1f)).coerceIn(0f, 1f) }
+    }
 
     val searchBarExpandState = animateFloatAsState(
         targetValue = if (isSearchDockMode) 1f else 0f,
@@ -452,36 +467,31 @@ fun AmSplitGlassBottomDock(
                 searchLeftHideState.value > 0.001f
         }
     }
-    val isLeftCapsuleLayoutExpanded by remember(isSearchDockMode, calmRowHeightExpandState) {
+    val isLeftCapsuleLayoutExpanded by remember(isSearchDockMode, collapseAnim) {
         derivedStateOf {
-            !isSearchDockMode && !isSearchMorphActive && calmRowHeightExpandState.value >= 0.15f
+            !isSearchDockMode && !isSearchMorphActive && collapseAnim.value < 0.5f
         }
     }
-    val isMiniPlayerCompactMode by remember(chromeState) {
-        derivedStateOf { chromeState.horizontalProgress.value >= 0.55f }
+    val isMiniPlayerCompactMode by remember(collapseAnim) {
+        derivedStateOf { collapseAnim.value >= 0.5f }
     }
-    val isScrollMorphingProvider: () -> Boolean = remember(chromeState, calmRowHeightExpandState) {
+    val isScrollMorphingProvider: () -> Boolean = remember(collapseAnim) {
         {
-            val h = chromeState.horizontalProgress.value
-            val v = chromeState.verticalProgress.value
-            val r = calmRowHeightExpandState.value
-            (h > 0.005f && h < 0.995f) ||
-                (v > 0.005f && v < 0.995f) ||
-                (r > 0.005f && r < 0.995f)
+            val c = collapseAnim.value
+            c > 0.005f && c < 0.995f
         }
     }
-    val isDockMorphSettledProvider: () -> Boolean = remember(chromeState, calmRowHeightExpandState) {
+    val isDockMorphSettledProvider: () -> Boolean = remember(collapseAnim) {
         {
-            val h = chromeState.horizontalProgress.value
-            val v = chromeState.verticalProgress.value
-            (h <= 0.005f || h >= 0.995f) && (v <= 0.005f || v >= 0.995f)
+            val c = collapseAnim.value
+            c <= 0.005f || c >= 0.995f
         }
     }
 
     val leftDockMorphModifier = Modifier.graphicsLayer {
         val rawP = currentSheetExpandProgress()
         val p = rawP.coerceIn(0f, 1f)
-        val compactBlend = chromeState.horizontalProgress.value.coerceIn(0f, 1f)
+        val compactBlend = collapseAnim.value.coerceIn(0f, 1f)
         val cushion = computeTabBarSympathyCushion(
             rawSheetProgress = rawP,
             isDockMinimized = targetCompactMode,
@@ -508,7 +518,7 @@ fun AmSplitGlassBottomDock(
     val rightSearchMorphModifier = Modifier.graphicsLayer {
         val rawP = currentSheetExpandProgress()
         val p = rawP.coerceIn(0f, 1f)
-        val compactBlend = chromeState.horizontalProgress.value.coerceIn(0f, 1f)
+        val compactBlend = collapseAnim.value.coerceIn(0f, 1f)
         val cushion = computeTabBarSympathyCushion(
             rawSheetProgress = rawP,
             isDockMinimized = targetCompactMode,
@@ -610,7 +620,7 @@ fun AmSplitGlassBottomDock(
                     val scrimAlpha = computeBottomDockEdgeScrimAlpha(currentSheetExpandProgress()) *
                         miniPlayerSearchImeAlphaState.value.coerceIn(0f, 1f)
                     if (scrimAlpha <= 0.001f) return@onDrawBehind
-                    val rowExpand = calmRowHeightExpandState.value.coerceIn(0f, 1f)
+                    val rowExpand = readRowExpandFraction()
                     val barRowPx = lerp(compactRowPx, regularTabPx, rowExpand)
                     val bounds = computeBottomDockEdgeScrimBounds(
                         containerHeightPx = size.height,
@@ -655,22 +665,37 @@ fun AmSplitGlassBottomDock(
         val stackedContentWidth = (containerWidth - stackedInset * 2).coerceAtLeast(160.dp)
         val fullLeftTabWidth = (stackedContentWidth - regularTabHeight - regularGapBetweenTabAndSearch)
             .coerceAtLeast(compactRowHeight)
+        val containerWidthPx = with(density) { containerWidth.toPx() }
         val expandedLeftWidthPx = with(density) { fullLeftTabWidth.toPx() }
         val stackedInsetPx = with(density) { stackedInset.toPx() }
         val compactInsetPx = with(density) { compactInset.toPx() }
         val compactRowHeightPx = with(density) { compactRowHeight.toPx() }
         val regularTabHeightPx = with(density) { regularTabHeight.toPx() }
+        val regularMiniHeightPx = with(density) { regularMiniHeight.toPx() }
+        val chromeGapPx = with(density) { chromeGap.toPx() }
+        val inlineGapPx = with(density) { inlineGap.toPx() }
+        val minStackedMiniWidthPx = with(density) { 160.dp.toPx() }
+        val minInlineMiniWidthPx = with(density) { 120.dp.toPx() }
         val targetBarRowHeightPx = with(density) { targetBarRowHeight.toPx() }
 
-        if (!isSearchDockMode && !isSearchMorphActive) {
-            // Fast zero-recomposition, zero-VkImage-thrash scroll collapse/expand path:
-            // lock drawBackdrop layout dimensions to discrete settled sizes and drive smooth
-            // 120Hz spring morph via offset { } + GPU graphicsLayer.
-            val leftLayoutWidth = if (isLeftCapsuleLayoutExpanded) fullLeftTabWidth else compactRowHeight
-            val leftLayoutHeight = if (isLeftCapsuleLayoutExpanded) regularTabHeight else compactRowHeight
-            val leftLayoutWidthPx = with(density) { leftLayoutWidth.toPx() }
-            val leftLayoutHeightPx = with(density) { leftLayoutHeight.toPx() }
+        fun readCollapseFrame(): AmSplitDockCollapseFrame = computeSplitDockCollapseFrame(
+            containerWidthPx = containerWidthPx,
+            stackedInsetPx = stackedInsetPx,
+            compactInsetPx = compactInsetPx,
+            regularTabHeightPx = regularTabHeightPx,
+            compactRowHeightPx = compactRowHeightPx,
+            regularMiniHeightPx = regularMiniHeightPx,
+            chromeGapPx = chromeGapPx,
+            inlineGapPx = inlineGapPx,
+            minStackedMiniWidthPx = minStackedMiniWidthPx,
+            minInlineMiniWidthPx = minInlineMiniWidthPx,
+            collapseProgress = collapseAnim.value,
+        )
 
+        if (!isSearchDockMode && !isSearchMorphActive) {
+            // Left Tab Capsule placed via Mochi `placedAt` (`offset + layout { Constraints.fixed }`):
+            // zero recomposition, strictly 1:1 `scaleX == scaleY == 1f` (zero icon/label squashing,
+            // crisp circular endcaps, and full `SharedBlurredBackdrop` single-pass baking).
             AmLiquidGlassPrimaryTabCapsule(
                 selectedTab = selectedTab,
                 onSelectTab = onSelectTab,
@@ -680,7 +705,7 @@ fun AmSplitGlassBottomDock(
                 isMinimized = targetCompactMode,
                 expandedMaxWidthPx = expandedLeftWidthPx,
                 expandFraction = if (isLeftCapsuleLayoutExpanded) 1f else 0f,
-                expandFractionProvider = { calmRowHeightExpandState.value.coerceIn(0f, 1f) },
+                expandFractionProvider = readRowExpandFraction,
                 onExpandFromMinimized = onExpandFromMinimized,
                 backdropDarkness = discreteBackdropDarkness,
                 backdropDarknessProvider = readBackdropDarkness,
@@ -691,25 +716,20 @@ fun AmSplitGlassBottomDock(
                 modifier = Modifier
                     .align(Alignment.BottomStart)
                     .offset {
-                        val h = chromeState.horizontalProgress.value.coerceIn(0f, 1f)
-                        IntOffset(x = lerp(stackedInsetPx, compactInsetPx, h).roundToInt(), y = 0)
+                        IntOffset(x = readCollapseFrame().leftTabLeftPx.roundToInt(), y = 0)
                     }
-                    .width(leftLayoutWidth)
-                    .height(leftLayoutHeight)
-                    .graphicsLayer {
-                        val rowExpand = calmRowHeightExpandState.value.coerceIn(0f, 1f)
-                        val currentWidthPx = lerp(compactRowHeightPx, expandedLeftWidthPx, rowExpand)
-                        val currentHeightPx = lerp(compactRowHeightPx, regularTabHeightPx, rowExpand)
-                        // Continuous C0 width & height match across the 0.15f layout handoff threshold
-                        // so leftLayoutWidthPx * scaleX == currentWidthPx with zero visual jump.
-                        scaleX = (currentWidthPx / leftLayoutWidthPx).coerceIn(0.15f, 2.2f)
-                        scaleY = (currentHeightPx / leftLayoutHeightPx).coerceIn(0.75f, 1.30f)
-                        transformOrigin = TransformOrigin(0f, 1f)
+                    .layout { measurable, _ ->
+                        val frame = readCollapseFrame()
+                        val w = frame.leftTabWidthPx.roundToInt().coerceAtLeast(1)
+                        val h = frame.leftTabHeightPx.roundToInt().coerceAtLeast(1)
+                        val placeable = measurable.measure(Constraints.fixed(w, h))
+                        layout(w, h) { placeable.place(0, 0) }
                     }
                     .then(leftDockMorphModifier),
             )
 
-            // Bottom-right Search circle: locked discrete size + mathematically exact uniform circle scale.
+            // Bottom-right Search circle: locked discrete size + mathematically exact uniform circle scale
+            // synchronized to the single unified scroll-collapse clock.
             if (searchConfig != null) {
                 AmLiquidGlassSearchCapsule(
                     searchQuery = searchConfig.query,
@@ -740,14 +760,11 @@ fun AmSplitGlassBottomDock(
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
                         .offset {
-                            val h = chromeState.horizontalProgress.value.coerceIn(0f, 1f)
-                            IntOffset(x = -lerp(stackedInsetPx, compactInsetPx, h).roundToInt(), y = 0)
+                            IntOffset(x = -readCollapseFrame().searchRightInsetPx.roundToInt(), y = 0)
                         }
                         .size(targetBarRowHeight)
                         .graphicsLayer {
-                            val rowExpand = calmRowHeightExpandState.value.coerceIn(0f, 1f)
-                            val currentSizePx = lerp(compactRowHeightPx, regularTabHeightPx, rowExpand)
-                            val s = (currentSizePx / targetBarRowHeightPx).coerceIn(0.75f, 1.30f)
+                            val s = (readCollapseFrame().searchSizePx / targetBarRowHeightPx).coerceIn(0.75f, 1.30f)
                             scaleX = s
                             scaleY = s
                             transformOrigin = TransformOrigin(1f, 1f)
@@ -776,14 +793,11 @@ fun AmSplitGlassBottomDock(
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
                         .offset {
-                            val h = chromeState.horizontalProgress.value.coerceIn(0f, 1f)
-                            IntOffset(x = -lerp(stackedInsetPx, compactInsetPx, h).roundToInt(), y = 0)
+                            IntOffset(x = -readCollapseFrame().searchRightInsetPx.roundToInt(), y = 0)
                         }
                         .size(targetBarRowHeight)
                         .graphicsLayer {
-                            val rowExpand = calmRowHeightExpandState.value.coerceIn(0f, 1f)
-                            val currentSizePx = lerp(compactRowHeightPx, regularTabHeightPx, rowExpand)
-                            val s = (currentSizePx / targetBarRowHeightPx).coerceIn(0.75f, 1.30f)
+                            val s = (readCollapseFrame().searchSizePx / targetBarRowHeightPx).coerceIn(0.75f, 1.30f)
                             scaleX = s
                             scaleY = s
                             transformOrigin = TransformOrigin(1f, 1f)
@@ -793,8 +807,8 @@ fun AmSplitGlassBottomDock(
             }
         } else {
             // 4-state Search morph path (only active when user opens/closes the Search dock).
-            val hClamped = chromeState.horizontalProgress.value.coerceIn(0f, 1f)
-            val rowHeightExpandFraction = calmRowHeightExpandState.value.coerceIn(0f, 1f)
+            val hClamped = collapseAnim.value.coerceIn(0f, 1f)
+            val rowHeightExpandFraction = (1f - hClamped).coerceIn(0f, 1f)
             val searchExpandClamped = searchBarExpandState.value.coerceIn(0f, 1f)
             val searchCloseExpand = searchCloseExpandState.value.coerceIn(0f, 1f)
             val searchLeftHide = searchLeftHideState.value.coerceIn(0f, 1f)
@@ -915,42 +929,30 @@ fun AmSplitGlassBottomDock(
             }
         }
 
-        // Single persistent floating capsule MiniPlayer morphing seamlessly between regular & inline.
-        // Layout width & height stay locked to the discrete target (44dp height, stacked vs inline
-        // width) while horizontal/vertical glide and width morph run on offset { } + GPU graphicsLayer
-        // so Skia Vulkan never reallocates VkImage backing textures per frame during scroll.
+        // Single persistent floating capsule MiniPlayer morphing seamlessly between regular & inline
+        // using Mochi's `placedAt` layout-phase pattern (`offset { } + layout { Constraints.fixed }`):
+        // zero Compose recomposition, strictly 1:1 `scaleX == scaleY == 1f` on every frame (zero
+        // text/artwork horizontal stretch or squash, and full `SharedBlurredBackdrop` compatibility).
         if (miniPlayerSlot != null) {
-            val stackedStart = DOCK_STACKED_EXTRA_HORIZONTAL_INSET_DP.dp
-            val stackedWidth = (containerWidth - stackedStart * 2).coerceAtLeast(160.dp)
-            val inlineStart = compactInset + compactRowHeight + inlineGap
-            val inlineWidth = (containerWidth - compactInset * 2 - compactRowHeight * 2 - inlineGap * 2)
-                .coerceAtLeast(120.dp)
-            val targetMiniWidth = if (targetCompactMode) inlineWidth else stackedWidth
-            val targetMiniWidthPx = with(density) { targetMiniWidth.toPx() }.coerceAtLeast(1f)
-            val stackedStartPx = with(density) { stackedStart.toPx() }
-            val inlineStartPx = with(density) { inlineStart.toPx() }
-            val stackedWidthPx = with(density) { stackedWidth.toPx() }
-            val inlineWidthPx = with(density) { inlineWidth.toPx() }
-            val regularBottomOffsetPx = with(density) { (regularTabHeight + chromeGap).toPx() }
             val imeLiftProvider = searchConfig?.imeLiftPxProvider
             val slotModifier = Modifier
                 .align(Alignment.BottomStart)
                 .offset {
-                    val h = chromeState.horizontalProgress.value.coerceIn(0f, 1f)
-                    val v = chromeState.verticalProgress.value.coerceIn(0f, 1f)
+                    val frame = readCollapseFrame()
                     val counterLiftPx = if (imeLiftProvider != null) imeLiftProvider() else 0
                     IntOffset(
-                        x = lerp(stackedStartPx, inlineStartPx, h).roundToInt(),
-                        y = -lerp(regularBottomOffsetPx, 0f, v).roundToInt() + counterLiftPx,
+                        x = frame.miniPlayerLeftPx.roundToInt(),
+                        y = -frame.miniPlayerBottomOffsetPx.roundToInt() + counterLiftPx,
                     )
                 }
-                .width(targetMiniWidth)
-                .height(regularMiniHeight)
+                .layout { measurable, _ ->
+                    val frame = readCollapseFrame()
+                    val w = frame.miniPlayerWidthPx.roundToInt().coerceAtLeast(1)
+                    val h = frame.miniPlayerHeightPx.roundToInt().coerceAtLeast(1)
+                    val placeable = measurable.measure(Constraints.fixed(w, h))
+                    layout(w, h) { placeable.place(0, 0) }
+                }
                 .graphicsLayer {
-                    val h = chromeState.horizontalProgress.value.coerceIn(0f, 1f)
-                    val currentWidthPx = lerp(stackedWidthPx, inlineWidthPx, h)
-                    scaleX = (currentWidthPx / targetMiniWidthPx).coerceIn(0.55f, 1.65f)
-                    transformOrigin = TransformOrigin(0f, 0.5f)
                     alpha = miniPlayerSearchImeAlphaState.value
                 }
 
@@ -958,6 +960,7 @@ fun AmSplitGlassBottomDock(
                 LocalDockBackdropDarkness provides discreteBackdropDarkness,
                 LocalDockBackdropDarknessProvider provides readBackdropDarkness,
                 LocalDockMorphSettledProvider provides isDockMorphSettledProvider,
+                LocalDockCollapseProgressProvider provides readCollapseProgress,
             ) {
                 miniPlayerSlot(isMiniPlayerCompactMode, slotModifier)
             }

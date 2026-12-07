@@ -11,10 +11,10 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.shape.CircleShape
@@ -62,12 +63,14 @@ import androidx.compose.ui.graphics.ColorProducer
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp as lerpColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.input.pointer.changedToUpIgnoreConsumed
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
@@ -395,9 +398,14 @@ internal fun AmLiquidGlassPrimaryTabCapsule(
         derivedStateOf { readExpandFraction() <= 0.55f }
     }
     val readForeground = rememberDockAdaptiveForeground(readBackdropDarkness)
+    var measuredCapsuleWidthPx by remember { mutableFloatStateOf(expandedMaxWidthPx) }
 
-    BoxWithConstraints(
+    // Plain Box (eliminating BoxWithConstraints Subcomposition overhead per MochiTabBar) so
+    // Mochi-style placedAt layout-phase width morphing runs at 120Hz with zero recomposition
+    // and strictly 1:1 undistorted icon/label/capsule rendering.
+    Box(
         modifier = modifier
+            .onSizeChanged { measuredCapsuleWidthPx = it.width.toFloat() }
             .systemGestureExclusion()
             // Keep keys strictly invariant across minimize <-> expand so the same pointer stream
             // stays alive seamlessly from hold/right-slide expansion into live lens scrubbing.
@@ -869,7 +877,14 @@ internal fun AmLiquidGlassPrimaryTabCapsule(
                 }
             },
     ) {
-        val innerWidthDp = (maxWidth - capsuleHorizontalPadding * 2).coerceAtLeast(1.dp)
+        val resolvedExpandedWidthPx = if (expandedMaxWidthPx > 1f) {
+            expandedMaxWidthPx
+        } else {
+            measuredCapsuleWidthPx.coerceAtLeast(1f)
+        }
+        val innerWidthDp = with(density) {
+            (resolvedExpandedWidthPx - capsuleHorizontalPaddingPx * 2f).coerceAtLeast(1f).toDp()
+        }
         val slotWidthDp = innerWidthDp / primaryTabs.size
         val slotWidthPx = with(density) { slotWidthDp.toPx() }.coerceAtLeast(1f)
         // Subtle Mochi TabBarState track follow capped strictly at <= 4dp x 2dp
@@ -1084,10 +1099,11 @@ internal fun AmLiquidGlassPrimaryTabCapsule(
                         }
                         val pressScaleX = 1f + (1.14f - 1f) * liquidPress
                         val pressScaleY = 1f + (1.24f - 1f) * liquidPress
-                        val lensMorphAlpha = computeTabCapsuleMorphAlphas(readExpandFraction()).lensVisibilityAlpha
+                        val expand = readExpandFraction()
+                        val lensMorphAlpha = computeTabCapsuleMorphAlphas(expand).lensVisibilityAlpha
                         val currentAlpha = (lensAlpha.value.coerceIn(0f, 1f) * lensMorphAlpha).coerceIn(0f, 1f)
                         val presenceScale = lerp(0.92f, 1f, currentAlpha)
-                        translationX = trailGeom.centerProgress * slotWidthPx
+                        translationX = trailGeom.centerProgress * slotWidthPx * expand
                         scaleX = pressScaleX * trailGeom.widthMultiplier * presenceScale
                         scaleY = pressScaleY * trailGeom.heightThinningScale * presenceScale
                         alpha = currentAlpha
@@ -1163,11 +1179,12 @@ internal fun AmLiquidGlassPrimaryTabCapsule(
                                 }
                                 val pressScaleX = 1f + (1.14f - 1f) * liquidPress
                                 val pressScaleY = 1f + (1.24f - 1f) * liquidPress
-                                val lensMorphAlpha = computeTabCapsuleMorphAlphas(readExpandFraction()).lensVisibilityAlpha
+                                val expand = readExpandFraction()
+                                val lensMorphAlpha = computeTabCapsuleMorphAlphas(expand).lensVisibilityAlpha
                                 val currentAlpha = (lensAlpha.value.coerceIn(0f, 1f) * lensMorphAlpha)
                                     .coerceIn(0f, 1f)
                                 val presenceScale = lerp(0.92f, 1f, currentAlpha)
-                                translationX = trailGeom.centerProgress * slotWidthPx
+                                translationX = trailGeom.centerProgress * slotWidthPx * expand
                                 scaleX = pressScaleX * trailGeom.widthMultiplier * presenceScale
                                 scaleY = pressScaleY * trailGeom.heightThinningScale * presenceScale
                                 alpha = (currentAlpha * maskAlpha).coerceIn(0f, 1f)
@@ -1242,7 +1259,9 @@ internal fun AmLiquidGlassPrimaryTabCapsule(
 
                 Box(
                     modifier = Modifier
-                        .fillMaxSize()
+                        .align(Alignment.CenterStart)
+                        .fillMaxHeight()
+                        .aspectRatio(1f)
                         .graphicsLayer {
                             alpha = computeTabCapsuleMorphAlphas(readExpandFraction()).collapsedIconAlpha
                         }
@@ -1297,13 +1316,27 @@ internal fun AmLiquidGlassPrimaryTabCapsule(
                 }
             }
 
-            // Foreground tab icons + labels (fade in cleanly past 55% width expansion)
+            // Foreground tab icons + labels: stay at full undistorted expanded width clipped to
+            // the live shrinking capsule width (exact MochiTabBar collapse pattern) so labels and
+            // icons never stretch or squash horizontally during collapse/expand.
             if (showExpandedTabsLayer) {
                 Row(
                     modifier = Modifier
-                        .fillMaxSize()
+                        .align(Alignment.CenterStart)
+                        .wrapContentWidth(Alignment.Start, unbounded = true)
+                        .width(innerWidthDp)
+                        .fillMaxHeight()
                         .graphicsLayer {
                             alpha = computeTabCapsuleMorphAlphas(readExpandFraction()).expandedTabsAlpha
+                        }
+                        .drawWithContent {
+                            if (readExpandFraction() < 0.999f) {
+                                val visibleW = (measuredCapsuleWidthPx - capsuleHorizontalPaddingPx * 2f)
+                                    .coerceAtLeast(0f)
+                                clipRect(right = visibleW) { this@drawWithContent.drawContent() }
+                            } else {
+                                drawContent()
+                            }
                         },
                     verticalAlignment = Alignment.CenterVertically,
                 ) {

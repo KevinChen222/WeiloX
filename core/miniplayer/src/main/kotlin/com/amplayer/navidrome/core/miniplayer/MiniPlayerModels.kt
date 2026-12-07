@@ -11,8 +11,10 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.util.lerp
 import com.amplayer.navidrome.core.designsystem.cover.SubsonicCoverRequest
 import com.amplayer.navidrome.core.designsystem.motion.AmJellyDeformation
+import com.amplayer.navidrome.core.designsystem.motion.AmJellyPhysics
 import kotlin.math.abs
 import kotlin.math.hypot
 
@@ -199,7 +201,102 @@ object MiniPlayerChromeSpec {
         val keepHasNextParam = hasNext
         return true
     }
+
+    /** Full trailing footprint (dp) occupied by the `5dp` gap + `34dp` Skip Next button. */
+    const val NEXT_SLOT_FULL_WIDTH_DP: Float = PLAY_TO_NEXT_GAP_DP + ACTION_BUTTON_SIZE_DP
+
+    /** Hidden scale floor for the Skip Next icon exit/enter transition (aligned with Mochi blur-replace). */
+    const val NEXT_BUTTON_HIDDEN_SCALE: Float = 0.78f
+
+    /** Maximum subtle blur radius (dp) for Mochi-aligned Skip Next dissolve (zero at rest). */
+    const val NEXT_BUTTON_MAX_BLUR_DP: Float = 3f
+
+    /** Collapse progress above which the collapsed Skip Next slot unmounts cleanly at `0px` / `0f` alpha. */
+    const val NEXT_BUTTON_UNMOUNT_PROGRESS: Float = 0.995f
+
+    /** Collapse progress below which the Skip Next button accepts taps. */
+    const val NEXT_BUTTON_INTERACTIVE_MAX_PROGRESS: Float = 0.25f
+
+    /**
+     * Continuous, zero-jump internal chrome state for [MiniPlayerBar] across dock scroll-collapse
+     * (`collapseProgress = 0f` regular stacked bar → `1f` inline compact bar) and restore:
+     * - Artwork stays crisp `30dp x 30dp` (1:1 aspect ratio, zero horizontal stretch).
+     * - Title & artist stay at constant `1:1` scale (`titleScale = 1f`, `titleVerticalOffsetDp = 0f`)
+     *   with zero font-size pop or vertical jump.
+     * - Artwork-to-text gap (`9.5dp -> 8.5dp`) and right marquee fade (`10dp -> 12dp`) interpolate
+     *   continuously with `collapseProgress`.
+     * - Trailing Skip Next slot width shrinks linearly (`1f - p`) in exact lockstep with the outer
+     *   capsule width so the title/artist viewport narrows monotonically with zero mid-collapse
+     *   re-widening, while Skip Next opacity & scale fade cleanly (`0.08..0.52`) before the slot
+     *   narrows past the icon width (Mochi `FadeOut` / `Replace` choreography).
+     */
+    fun computeCollapseChrome(collapseProgress: Float): MiniPlayerCollapseChromeState {
+        val p = if (collapseProgress.isFinite()) collapseProgress.coerceIn(0f, 1f) else 0f
+        val nextFadeOutT = ((p - 0.08f) / 0.44f).coerceIn(0f, 1f)
+        val nextAlpha = (1f - AmJellyPhysics.smoothstep(nextFadeOutT)).coerceIn(0f, 1f)
+        val nextScale = lerp(NEXT_BUTTON_HIDDEN_SCALE, 1f, nextAlpha)
+        val nextBlurDp = if (nextAlpha in 0.02f..0.98f) (1f - nextAlpha) * NEXT_BUTTON_MAX_BLUR_DP else 0f
+        return MiniPlayerCollapseChromeState(
+            collapseProgress = p,
+            artworkSizeDp = ARTWORK_SIZE_DP,
+            artworkCornerDp = MiniPlayerMorphEngine.MINI_ARTWORK_CORNER_DP,
+            artworkToTextGapDp = lerp(EXPANDED_ARTWORK_TEXT_GAP_DP, COMPACT_ARTWORK_TEXT_GAP_DP, p),
+            edgeFadeWidthDp = lerp(EXPANDED_EDGE_FADE_DP, COMPACT_EDGE_FADE_DP, p),
+            titleScale = 1f,
+            titleVerticalOffsetDp = 0f,
+            artistAlpha = 1f,
+            nextButtonWidthFraction = (1f - p).coerceIn(0f, 1f),
+            nextButtonAlpha = nextAlpha,
+            nextButtonScale = nextScale,
+            nextButtonBlurDp = nextBlurDp,
+            isNextButtonMounted = p < NEXT_BUTTON_UNMOUNT_PROGRESS,
+            isNextButtonInteractive = p < NEXT_BUTTON_INTERACTIVE_MAX_PROGRESS,
+        )
+    }
+
+    /**
+     * Computes the exact live title/artist viewport width (dp) inside a MiniPlayer capsule of width
+     * [capsuleWidthDp] at [collapseProgress]. Because capsule width, artwork-to-text gap, and Skip
+     * Next slot width all progress linearly with `collapseProgress`, the resulting text viewport
+     * shrinks monotonically across `0f..1f` with zero discrete jumps.
+     */
+    fun computeTextViewportWidthDp(
+        capsuleWidthDp: Float,
+        collapseProgress: Float,
+    ): Float {
+        if (!capsuleWidthDp.isFinite()) return 0f
+        val chrome = computeCollapseChrome(collapseProgress)
+        val fixedOverhead = HORIZONTAL_START_PADDING_DP +
+            chrome.artworkSizeDp +
+            chrome.artworkToTextGapDp +
+            TEXT_TO_CONTROLS_GAP_DP +
+            ACTION_BUTTON_SIZE_DP +
+            HORIZONTAL_END_PADDING_DP
+        val nextSlotWidth = NEXT_SLOT_FULL_WIDTH_DP * chrome.nextButtonWidthFraction
+        return (capsuleWidthDp - fixedOverhead - nextSlotWidth).coerceAtLeast(0f)
+    }
 }
+
+/**
+ * Continuous per-frame internal chrome metrics for [MiniPlayerBar] during dock collapse & restore.
+ */
+@Immutable
+data class MiniPlayerCollapseChromeState(
+    val collapseProgress: Float,
+    val artworkSizeDp: Float,
+    val artworkCornerDp: Float,
+    val artworkToTextGapDp: Float,
+    val edgeFadeWidthDp: Float,
+    val titleScale: Float,
+    val titleVerticalOffsetDp: Float,
+    val artistAlpha: Float,
+    val nextButtonWidthFraction: Float,
+    val nextButtonAlpha: Float,
+    val nextButtonScale: Float,
+    val nextButtonBlurDp: Float = 0f,
+    val isNextButtonMounted: Boolean,
+    val isNextButtonInteractive: Boolean,
+)
 
 /**
  * Immutable render payload for [MiniPlayerBar] and [UnifiedMiniPlayerHost].
