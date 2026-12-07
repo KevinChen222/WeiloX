@@ -18,6 +18,8 @@ import ui.feice.mochi.basic.MochiSliderColors
 import ui.feice.mochi.basic.MochiStepSliderColors
 import ui.feice.mochi.basic.MochiSwitchColors
 import ui.feice.mochi.basic.MochiTextFieldColors
+import ui.feice.mochi.basic.resolveMochiSegmentedSlotBounds
+import ui.feice.mochi.basic.resolveMochiSegmentedThumbRect
 import ui.feice.mochi.effect.elastic.rubberBand
 
 class WeiloMochiControlsTest {
@@ -274,5 +276,84 @@ class WeiloMochiControlsTest {
         assertEquals(AmDarkColors.brandPrimary, glassChip.selectedContainer)
         assertEquals(Color.White, glassChip.selectedContent)
         assertEquals(Color.White.copy(alpha = 0.13f), glassChip.container)
+    }
+
+    @Test
+    fun segmentedControlGeometry_alignsEverySlotWithThumbCenterAcrossLtrRtlAndTransitions() {
+        val widths = listOf(300, 998, 1080, 1296)
+        val heightPx = 114
+        val padPx = 6
+
+        for (trackW in widths) {
+            for (count in listOf(2, 3, 4)) {
+                for (isRtl in listOf(false, true)) {
+                    val slots = resolveMochiSegmentedSlotBounds(
+                        trackWidthPx = trackW,
+                        trackHeightPx = heightPx,
+                        padPx = padPx,
+                        count = count,
+                        isRtl = isRtl,
+                    )
+                    assertEquals(count, slots.size)
+
+                    // Slots must tile [padPx .. trackW - padPx] with zero gaps, zero overlap,
+                    // and non-zero left offsets for non-leading segments (never stranded at x = 0).
+                    val ordered = if (isRtl) slots.reversed() else slots
+                    assertEquals(padPx, ordered.first().leftPx)
+                    assertEquals(trackW - padPx, ordered.last().rightPx)
+                    for (i in 1 until ordered.size) {
+                        assertEquals(
+                            "Adjacent segment boundaries must meet cleanly without gaps/overlap",
+                            ordered[i - 1].rightPx,
+                            ordered[i].leftPx,
+                        )
+                    }
+
+                    // Every segment slot center must match the resting thumb capsule center within 1px.
+                    for (i in 0 until count) {
+                        val slot = slots[i]
+                        assertEquals(heightPx, slot.heightPx)
+                        assertTrue("Slot width must be positive", slot.widthPx > 0)
+                        if (!isRtl && i > 0) {
+                            assertTrue(
+                                "Non-first LTR segment $i must never collapse to x=0",
+                                slot.leftPx > padPx,
+                            )
+                        }
+                        val thumb = resolveMochiSegmentedThumbRect(
+                            pos = i.toFloat(),
+                            trackWidthPx = trackW.toFloat(),
+                            trackHeightPx = heightPx.toFloat(),
+                            padPx = padPx.toFloat(),
+                            count = count,
+                            isRtl = isRtl,
+                        )
+                        assertEquals(
+                            "Segment $i label slot center must align with thumb capsule center",
+                            thumb.center.x,
+                            slot.centerXPx,
+                            1.0f,
+                        )
+                        assertEquals(padPx.toFloat(), thumb.top, 1e-4f)
+                        assertEquals((heightPx - padPx).toFloat(), thumb.bottom, 1e-4f)
+                    }
+
+                    // Mid-transition thumb rect stays strictly inside track horizontal bounds
+                    val midThumb = resolveMochiSegmentedThumbRect(
+                        pos = (count - 1) * 0.5f,
+                        trackWidthPx = trackW.toFloat(),
+                        trackHeightPx = heightPx.toFloat(),
+                        padPx = padPx.toFloat(),
+                        count = count,
+                        isRtl = isRtl,
+                    )
+                    assertTrue(midThumb.left >= padPx - 0.5f)
+                    assertTrue(midThumb.right <= trackW - padPx + 0.5f)
+                }
+            }
+        }
+
+        // Empty count guard
+        assertTrue(resolveMochiSegmentedSlotBounds(300, 100, 4, 0, false).isEmpty())
     }
 }

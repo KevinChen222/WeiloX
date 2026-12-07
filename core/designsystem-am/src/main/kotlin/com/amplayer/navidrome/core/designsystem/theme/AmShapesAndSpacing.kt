@@ -1,11 +1,16 @@
 package com.amplayer.navidrome.core.designsystem.theme
 
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.ReadOnlyComposable
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.kyant.capsule.ContinuousCapsule
+import com.kyant.capsule.ContinuousRoundedRectangle
 import ui.feice.mochi.shape.MochiCapsule
 import ui.feice.mochi.shape.MochiConcentric
 import ui.feice.mochi.shape.MochiConcentricContainer
@@ -166,6 +171,48 @@ object AmShapes {
     /** Backwards-compatible alias for [Capsule] (floating tab bar, audio quality capsule, and Play/Shuffle pills). */
     val Pill: Shape
         get() = MochiCapsule
+}
+
+/**
+ * Hardware-accelerated (`Outline.Rounded`) clip shapes matching [AmArtworkRadii] and [AmShapes]
+ * radii 1:1. Use these on high-frequency scrolling covers, list rows, chips, and full-screen
+ * scrolling sheets so Android HWUI uses `RenderNode.setClipToOutline` instead of uploading per-frame
+ * Skia CPU `SW Path Mask` textures.
+ */
+@Immutable
+object AmHardwareShapes {
+    val HeroCard: RoundedCornerShape = RoundedCornerShape(AmArtworkRadii.HeroCardDp.dp)
+    val DetailHero: RoundedCornerShape = RoundedCornerShape(AmArtworkRadii.DetailHeroDp.dp)
+    val GridCard: RoundedCornerShape = RoundedCornerShape(AmArtworkRadii.GridCardDp.dp)
+    val ListThumb: RoundedCornerShape = RoundedCornerShape(AmArtworkRadii.ListThumbDp.dp)
+    val QueueThumb: RoundedCornerShape = RoundedCornerShape(AmArtworkRadii.QueueThumbDp.dp)
+    val MiniPlayerThumb: RoundedCornerShape = RoundedCornerShape(AmArtworkRadii.MiniPlayerThumbDp.dp)
+    val SheetTop: RoundedCornerShape = RoundedCornerShape(
+        topStart = AmShapes.SheetTopRadius,
+        topEnd = AmShapes.SheetTopRadius,
+    )
+    val SettingsSectionCard: RoundedCornerShape = RoundedCornerShape(AmShapes.SettingsSectionCardRadius)
+    val SearchField: RoundedCornerShape = RoundedCornerShape(AmShapes.SearchFieldRadius)
+    val Badge: RoundedCornerShape = RoundedCornerShape(AmShapes.BadgeRadius)
+    val Capsule: RoundedCornerShape = CircleShape
+}
+
+/**
+ * Converts G2 continuous shapes ([ContinuousRoundedRectangle], [ContinuousCapsule], [MochiCapsule])
+ * into hardware-accelerated [RoundedCornerShape] / [CircleShape] (`Outline.Rounded`) so scrolling
+ * surfaces use GPU `RenderNode.setClipToOutline` instead of CPU-rasterized Skia `SW Path Mask`s.
+ */
+fun Shape.toHardwareClipShape(): Shape = when {
+    this is RoundedCornerShape -> this
+    this === RectangleShape -> this
+    this == ContinuousCapsule || this == MochiCapsule -> CircleShape
+    this is ContinuousRoundedRectangle -> RoundedCornerShape(
+        topStart = topStart,
+        topEnd = topEnd,
+        bottomEnd = bottomEnd,
+        bottomStart = bottomStart,
+    )
+    else -> this
 }
 
 /**

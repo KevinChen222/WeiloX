@@ -7,6 +7,7 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
@@ -185,7 +186,6 @@ public fun MochiSegmentedControl(
     val currentPressScale by rememberUpdatedState(behavior.pressScale)
     val maxShift = with(density) { Offset(4.dp.toPx(), 2.dp.toPx()) }
     val alpha = if (enabled) 1f else MochiDefaults.DisabledAlpha
-    val hasOffset by remember(state) { derivedStateOf { state.offset != Offset.Zero } }
     val transitioning by remember(state) {
         derivedStateOf { state.held || abs(state.pos - current) > 0.001f || abs(state.vel) > 0.01f }
     }
@@ -201,10 +201,12 @@ public fun MochiSegmentedControl(
         state.run(n, { current }, haptics, { Size(dims.width.coerceAtLeast(1f), hPx) }, maxShift)
     }
 
-    fun slot(x: Float, isRtl: Boolean): Rect {
-        val left = if (isRtl) dims.width - padPx - (x + 1f) * dims.seg else padPx + x * dims.seg
-        return Rect(left, padPx, left + dims.seg, hPx - padPx)
+    LaunchedEffect(state, clampedInitial) {
+        state.wake()
     }
+
+    fun slot(x: Float, isRtl: Boolean): Rect =
+        resolveMochiSegmentedThumbRect(x, dims.width, hPx, padPx, n, isRtl)
 
     Layout(
         modifier = modifier
@@ -337,21 +339,9 @@ public fun MochiSegmentedControl(
             },
         content = {
             items.forEachIndexed { i, label ->
-                val pressedSegment = dims.pressed == i && i != current
                 Box(
                     Modifier
-                        .then(
-                            if (hasOffset || pressedSegment) {
-                                Modifier.graphicsLayer {
-                                    // 跟着轨道一起挪；按住别的段时那段变淡一点
-                                    translationX = state.offset.x
-                                    translationY = state.offset.y
-                                    this.alpha = if (dims.pressed == i && i != current) 0.55f else 1f
-                                }
-                            } else {
-                                Modifier
-                            },
-                        )
+                        .padding(horizontal = SegmentLabelHorizontalPad)
                         .semantics(mergeDescendants = true) {
                             role = Role.Tab
                             selected = i == selectedIndex
@@ -402,25 +392,47 @@ public fun MochiSegmentedControl(
         },
     ) { measurables, c ->
         val h = hPx.roundToInt().coerceAtLeast(0)
-        val loose = Constraints(maxHeight = h)
         val pad = padPx.roundToInt()
         val w = if (c.hasFixedWidth) {
             c.maxWidth
         } else {
-            val segPad = behavior.segmentPadding.roundToPx()
-            val natural = measurables.maxOf { it.maxIntrinsicWidth(h) } + segPad * 2
+            val extraSegPad = (behavior.segmentPadding - SegmentLabelHorizontalPad).coerceAtLeast(0.dp).roundToPx()
+            val natural = measurables.maxOf { it.maxIntrinsicWidth(h) } + extraSegPad * 2
             val want = natural * n + pad * 2
             if (c.hasBoundedWidth) want.coerceIn(c.minWidth, c.maxWidth) else want
         }
         val seg = ((w - pad * 2).toFloat() / n).coerceAtLeast(0f)
         dims.width = w.toFloat()
         dims.seg = seg
-        val ps = measurables.map { it.measure(loose.copy(maxWidth = seg.roundToInt().coerceAtLeast(0))) }
         val isRtl = layoutDirection == LayoutDirection.Rtl
+        val slotBounds = resolveMochiSegmentedSlotBounds(
+            trackWidthPx = w,
+            trackHeightPx = h,
+            padPx = pad,
+            count = n,
+            isRtl = isRtl,
+        )
+        val ps = measurables.mapIndexed { i, measurable ->
+            measurable.measure(Constraints.fixed(slotBounds[i].widthPx, h))
+        }
         layout(w, h) {
+            val offsetNow = state.offset
+            val hasOffsetNow = offsetNow != Offset.Zero
+            val pressedNow = dims.pressed
+            val currentNow = current
             ps.forEachIndexed { i, p ->
-                val cx = if (isRtl) w - pad - seg * (i + 0.5f) else pad + seg * (i + 0.5f)
-                p.place((cx - p.width / 2f).roundToInt(), (h - p.height) / 2)
+                val x = slotBounds[i].leftPx
+                val isPressedUnselected = pressedNow == i && i != currentNow
+                if (hasOffsetNow || isPressedUnselected) {
+                    p.placeWithLayer(x, 0) {
+                        val o = state.offset
+                        translationX = o.x
+                        translationY = o.y
+                        this.alpha = if (dims.pressed == i && i != current) 0.55f else 1f
+                    }
+                } else {
+                    p.place(x, 0)
+                }
             }
         }
     }
@@ -428,6 +440,61 @@ public fun MochiSegmentedControl(
 
 /** 轨道里的内边距（选中块离轨道边的距离；圆角同心） */
 private val Pad = 2.dp
+private val SegmentLabelHorizontalPad = 4.dp
+
+/** Geometry of one segment slot in [MochiSegmentedControl], aligned 1:1 with the thumb capsule. */
+@Immutable
+public data class MochiSegmentedSlotBounds(
+    val index: Int,
+    val leftPx: Int,
+    val widthPx: Int,
+    val heightPx: Int,
+) {
+    public val rightPx: Int get() = leftPx + widthPx
+    public val centerXPx: Float get() = leftPx + widthPx / 2f
+}
+
+/** Computes exact integer slot bounds for [count] equal segments inside a track of [trackWidthPx] × [trackHeightPx]. */
+public fun resolveMochiSegmentedSlotBounds(
+    trackWidthPx: Int,
+    trackHeightPx: Int,
+    padPx: Int,
+    count: Int,
+    isRtl: Boolean,
+): List<MochiSegmentedSlotBounds> {
+    if (count <= 0) return emptyList()
+    val safeWidth = trackWidthPx.coerceAtLeast(0)
+    val safeHeight = trackHeightPx.coerceAtLeast(0)
+    val safePad = padPx.coerceAtLeast(0)
+    val seg = ((safeWidth - safePad * 2).toFloat() / count).coerceAtLeast(0f)
+    return List(count) { i ->
+        val rawLeft = if (isRtl) safeWidth - safePad - seg * (i + 1) else safePad + seg * i
+        val rawRight = if (isRtl) safeWidth - safePad - seg * i else safePad + seg * (i + 1)
+        val left = rawLeft.roundToInt()
+        val right = rawRight.roundToInt()
+        MochiSegmentedSlotBounds(
+            index = i,
+            leftPx = left,
+            widthPx = (right - left).coerceAtLeast(0),
+            heightPx = safeHeight,
+        )
+    }
+}
+
+/** Computes the resting thumb capsule rect for fractional segment [pos] inside a track of [trackWidthPx] × [trackHeightPx]. */
+public fun resolveMochiSegmentedThumbRect(
+    pos: Float,
+    trackWidthPx: Float,
+    trackHeightPx: Float,
+    padPx: Float,
+    count: Int,
+    isRtl: Boolean,
+): Rect {
+    if (count <= 0) return Rect.Zero
+    val seg = ((trackWidthPx - padPx * 2f) / count).coerceAtLeast(0f)
+    val left = if (isRtl) trackWidthPx - padPx - (pos + 1f) * seg else padPx + pos * seg
+    return Rect(left, padPx, left + seg, (trackHeightPx - padPx).coerceAtLeast(padPx))
+}
 
 @Stable
 private class SegmentDims {

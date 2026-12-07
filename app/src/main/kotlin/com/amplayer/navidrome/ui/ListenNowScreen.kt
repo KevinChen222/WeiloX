@@ -57,6 +57,7 @@ import androidx.compose.ui.graphics.layer.CompositingStrategy as LayerCompositin
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.graphics.rememberGraphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.ScaleFactor
@@ -97,8 +98,12 @@ import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcons
 import com.amplayer.navidrome.core.designsystem.mochi.weiloCardPressFeedback
 import com.amplayer.navidrome.core.designsystem.mochi.weiloTrackRowPressFeedback
 import com.amplayer.navidrome.core.designsystem.theme.AmArtworkRadii
+import com.amplayer.navidrome.core.designsystem.theme.AmHardwareShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
+import ui.feice.mochi.effect.mask.MochiSmoothGradient
+import ui.feice.mochi.effect.overscroll.mochiContainedScroll
+import ui.feice.mochi.effect.overscroll.rememberMochiOverscrollEffect
 import com.amplayer.navidrome.core.liquidglass.components.LiquidGlassCircleButton
 import com.amplayer.navidrome.core.liquidglass.components.LiquidGlassStyle
 import com.amplayer.navidrome.core.liquidglass.optics.rememberQuantizedBlurEffectPool
@@ -356,6 +361,8 @@ fun ListenNowScreen(
 
     val browseBackdropAllowed = LocalAmBrowseBackdropAllowed.current
     val homeTopChromeKey = remember { AlbumZoomTopChromeKey() }
+    val hoistedChevronForward = WeiloMochiIcons.chevronForward()
+    val hoistedMusicalNotes = WeiloMochiIcons.musicalNotes(selected = false)
 
     CompositionLocalProvider(LocalAlbumZoomTopChromeKey provides homeTopChromeKey) {
     Box(
@@ -389,10 +396,10 @@ fun ListenNowScreen(
                             .fillMaxWidth()
                             .padding(horizontal = 20.dp)
                             .testTag("home_offline_banner")
-                            .clip(AmShapes.Pill)
-                            .background(colors.brandContainer, AmShapes.Pill)
+                            .clip(AmHardwareShapes.Capsule)
+                            .background(colors.brandContainer, AmHardwareShapes.Capsule)
                             .weiloTrackRowPressFeedback(
-                                shape = AmShapes.Pill,
+                                shape = AmHardwareShapes.Capsule,
                                 interactionSource = bannerInteractionSource,
                                 tint = colors.brandPrimary,
                                 enabled = onOpenDownloads != null,
@@ -425,7 +432,7 @@ fun ListenNowScreen(
                                 color = colors.brandPrimary,
                             )
                             Image(
-                                painter = rememberVectorPainter(WeiloMochiIcons.chevronForward()),
+                                painter = rememberVectorPainter(hoistedChevronForward),
                                 contentDescription = null,
                                 colorFilter = ColorFilter.tint(colors.brandPrimary),
                                 modifier = Modifier.size(12.dp),
@@ -446,6 +453,7 @@ fun ListenNowScreen(
                             },
                         )
                     }
+                    val heroRowOverscroll = rememberMochiOverscrollEffect()
                     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         Text(
                             text = "为你精选",
@@ -455,9 +463,12 @@ fun ListenNowScreen(
                         )
                         LazyRow(
                             state = scrollStates.hero,
+                            overscrollEffect = heroRowOverscroll,
                             contentPadding = PaddingValues(horizontal = 20.dp),
                             horizontalArrangement = Arrangement.spacedBy(14.dp),
-                            modifier = Modifier.testTag("listen_now_hero_carousel"),
+                            modifier = Modifier
+                                .mochiContainedScroll(heroRowOverscroll)
+                                .testTag("listen_now_hero_carousel"),
                         ) {
                             items(
                                 items = effectiveHero,
@@ -512,6 +523,7 @@ fun ListenNowScreen(
                                     album = album,
                                     editorialOverlay = editorialOverlay,
                                     bottomBlurEffect = heroBottomBlurEffect,
+                                    placeholderIcon = hoistedMusicalNotes,
                                     sourceKey = sourceKey,
                                     boundsRef = boundsRef,
                                     onClick = onHeroClick,
@@ -701,34 +713,43 @@ internal fun UserAvatarButton(
     }
 }
 
-private val HeroCardShape get() = AmArtworkRadii.HeroCardShape
-private val HomeArtworkCardShape get() = AmArtworkRadii.GridCardShape
+private val HeroCardShape get() = AmHardwareShapes.HeroCard
+private val HomeArtworkCardShape get() = AmHardwareShapes.GridCard
 
 /**
  * Strip-local `BlendMode.DstIn` feather mask for [HeroAlbumCardBottomBlurBackdrop].
  * Inside the bottom 54% strip (`y ∈ [0.46H, 1.00H]`), keeps `alpha = 0f` across the top `22%`
  * (`~38dp >= 3.8×10dp` blur radius) so `Shader.TileMode.CLAMP` never produces a horizontal seam,
- * then feathers smoothly into full blur behind the bottom ~1/4 editorial metadata row.
+ * then feathers with `MochiSmoothGradient.smoothstep` S-curve stops into full blur behind the
+ * bottom ~1/4 editorial metadata row.
  */
-internal val HeroEditorialBottomBlurMaskBrush = Brush.verticalGradient(
-    0.00f to Color.Transparent,
-    HERO_BOTTOM_BLUR_MASK_ONSET_LOCAL_FRACTION to Color.Transparent,
-    0.37f to Color.Black.copy(alpha = 0.36f),
-    0.52f to Color.Black.copy(alpha = 0.80f),
-    0.70f to Color.Black,
-    1.00f to Color.Black,
-)
+internal val HeroEditorialBottomBlurMaskBrush: Brush = run {
+    val rampStart = HERO_BOTTOM_BLUR_MASK_ONSET_LOCAL_FRACTION
+    val rampEnd = 0.70f
+    val rampSteps = 12
+    val stops = ArrayList<Pair<Float, Color>>(rampSteps + 3).apply {
+        add(0.00f to Color.Transparent)
+        for (i in 0..rampSteps) {
+            val t = i / rampSteps.toFloat()
+            val pos = rampStart + (rampEnd - rampStart) * t
+            add(pos to Color.Black.copy(alpha = MochiSmoothGradient.smoothstep(t)))
+        }
+        add(1.00f to Color.Black)
+    }
+    Brush.verticalGradient(colorStops = stops.toTypedArray())
+}
 
-private val HeroEditorialScrimBrushWithBlur = Brush.verticalGradient(
-    0.0f to Color.Transparent,
-    0.45f to Color.Black.copy(alpha = 0.34f),
-    1.0f to Color.Black.copy(alpha = 0.68f),
+private val HeroEditorialScrimBrushWithBlur: Brush = MochiSmoothGradient.vertical(
+    from = Color.Transparent,
+    to = Color.Black.copy(alpha = 0.68f),
+    startY = 0f,
+    endY = Float.POSITIVE_INFINITY,
 )
-private val HeroEditorialScrimBrushNoBlur = Brush.verticalGradient(
-    0.0f to Color.Transparent,
-    0.22f to Color.Black.copy(alpha = 0.22f),
-    0.58f to Color.Black.copy(alpha = 0.60f),
-    1.0f to Color.Black.copy(alpha = 0.86f),
+private val HeroEditorialScrimBrushNoBlur: Brush = MochiSmoothGradient.vertical(
+    from = Color.Transparent,
+    to = Color.Black.copy(alpha = 0.86f),
+    startY = 0f,
+    endY = Float.POSITIVE_INFINITY,
 )
 
 private class HeroBlurStripCacheState {
@@ -861,6 +882,7 @@ private fun HeroAlbumCard(
     album: Album,
     editorialOverlay: AlbumZoomEditorialOverlay,
     bottomBlurEffect: RenderEffect?,
+    placeholderIcon: ImageVector,
     sourceKey: String,
     boundsRef: AlbumTileBoundsRef,
     onClick: () -> Unit,
@@ -920,7 +942,6 @@ private fun HeroAlbumCard(
             ),
     ) {
         if (!isCoverLoaded) {
-            val placeholderIcon = WeiloMochiIcons.musicalNotes(selected = false)
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -1098,8 +1119,11 @@ private fun AlbumHorizontalCarousel(
             style = sectionTitleStyle,
             modifier = Modifier.padding(horizontal = 20.dp),
         )
+        val rowOverscroll = rememberMochiOverscrollEffect()
         LazyRow(
             state = rowState,
+            overscrollEffect = rowOverscroll,
+            modifier = Modifier.mochiContainedScroll(rowOverscroll),
             contentPadding = PaddingValues(horizontal = 20.dp),
             horizontalArrangement = Arrangement.spacedBy(14.dp),
         ) {
@@ -1206,8 +1230,11 @@ private fun RecentSongsCarousel(
             modifier = Modifier.padding(horizontal = 20.dp),
         )
         val uniqueRecentSongs = remember(songs) { songs.distinctBy { it.id }.take(12) }
+        val rowOverscroll = rememberMochiOverscrollEffect()
         LazyRow(
             state = rowState,
+            overscrollEffect = rowOverscroll,
+            modifier = Modifier.mochiContainedScroll(rowOverscroll),
             contentPadding = PaddingValues(horizontal = 20.dp),
             horizontalArrangement = Arrangement.spacedBy(14.dp),
         ) {

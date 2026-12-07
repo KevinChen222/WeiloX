@@ -79,10 +79,13 @@ import com.amplayer.navidrome.core.designsystem.components.rememberAmHaptics
 import com.amplayer.navidrome.core.designsystem.cover.AmCoverArtwork
 import com.amplayer.navidrome.core.designsystem.cover.CoverArtTier
 import com.amplayer.navidrome.core.designsystem.cover.SubsonicCoverRequest
+import com.amplayer.navidrome.core.designsystem.theme.AmHardwareShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.designsystem.theme.LocalAmMotionConfig
 import com.amplayer.navidrome.core.designsystem.theme.tabularNumbers
+import ui.feice.mochi.effect.mask.mochiScrollFadeMask
+import ui.feice.mochi.effect.overscroll.rememberMochiOverscrollEffect
 import com.amplayer.navidrome.core.liquidglass.components.LiquidGlassButton
 import com.amplayer.navidrome.core.liquidglass.components.LiquidGlassStyle
 import com.amplayer.navidrome.core.liquidglass.tuning.LocalLiquidGlassTuning
@@ -432,29 +435,15 @@ internal fun NowPlayingQueueView(
             }
         }
 
+        val queueOverscroll = rememberMochiOverscrollEffect()
         LazyColumn(
             state = listState,
             userScrollEnabled = draggedItemId == null,
+            overscrollEffect = if (draggedItemId != null) null else queueOverscroll,
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
-                .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
-                .drawWithCache {
-                    val topFadePx = 12.dp.toPx()
-                    val bottomFadePx = 42.dp.toPx()
-                    val topStop = (topFadePx / size.height.coerceAtLeast(1f)).coerceIn(0.01f, 0.14f)
-                    val bottomStop = (1f - bottomFadePx / size.height.coerceAtLeast(1f)).coerceIn(0.68f, 0.99f)
-                    val mask = Brush.verticalGradient(
-                        0f to Color.Transparent,
-                        topStop to Color.Black,
-                        bottomStop to Color.Black,
-                        1f to Color.Transparent,
-                    )
-                    onDrawWithContent {
-                        drawContent()
-                        drawRect(brush = mask, blendMode = BlendMode.DstIn)
-                    }
-                }
+                .mochiScrollFadeMask(listState, extent = 28.dp)
                 .testTag("now_playing_queue_list"),
             contentPadding = PaddingValues(top = 2.dp, bottom = 24.dp),
         ) {
@@ -792,7 +781,7 @@ private fun QueueHistoryRow(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(AmShapes.SearchField)
+                .clip(AmHardwareShapes.SearchField)
                 .clickable(
                     interactionSource = rowInteraction,
                     indication = pressIndication,
@@ -947,14 +936,14 @@ private fun QueueTrackRow(
                             },
                         )
                     }
-                    .clip(AmShapes.SearchField)
+                    .clip(AmHardwareShapes.SearchField)
                     .background(Color.White.copy(alpha = dragSurfaceAlpha))
                     .then(
                         if (dragBorderAlpha > 0.005f) {
                             Modifier.border(
                                 width = 0.5.dp,
                                 color = Color.White.copy(alpha = dragBorderAlpha),
-                                shape = AmShapes.SearchField,
+                                shape = AmHardwareShapes.SearchField,
                             )
                         } else {
                             Modifier

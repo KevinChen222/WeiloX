@@ -5,9 +5,16 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -63,6 +70,7 @@ import com.amplayer.navidrome.core.contextmenu.rememberAmContextMenuState
 import com.amplayer.navidrome.core.designsystem.components.AmIcons
 import com.amplayer.navidrome.core.designsystem.components.AmTopProgressiveScrim
 import com.amplayer.navidrome.core.designsystem.theme.AmMotion
+import com.amplayer.navidrome.core.designsystem.mochi.LocalWeiloThemeRevealState
 import com.amplayer.navidrome.core.designsystem.mochi.LocalWeiloToastController
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiChip
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiDialog
@@ -71,12 +79,16 @@ import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcons
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiListRow
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiListSection
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiSwitch
+import com.amplayer.navidrome.core.designsystem.mochi.triggerWeiloThemeChange
 import com.amplayer.navidrome.core.designsystem.mochi.weiloDialogAction
 import com.amplayer.navidrome.core.designsystem.mochi.weiloMochiListColors
+import ui.feice.mochi.anim.mochiReduceMotion
 import ui.feice.mochi.basic.MochiDialogActionRole
+import ui.feice.mochi.effect.overscroll.rememberMochiOverscrollEffect
 import ui.feice.mochi.list.MochiListColors
 import ui.feice.mochi.list.MochiListSectionHeader
 import ui.feice.mochi.shape.MochiRoundedRectangle
+import com.amplayer.navidrome.core.designsystem.theme.AmHardwareShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.designsystem.theme.AmThemeMode
@@ -196,24 +208,64 @@ fun SettingsCenterScreen(
     val density = LocalDensity.current
     val colors = AmTheme.colors
     val toastController = LocalWeiloToastController.current
-    val sheetShape = remember {
-        ContinuousRoundedRectangle(
-            topStart = 26.dp,
-            topEnd = 26.dp,
-            bottomEnd = 0.dp,
-            bottomStart = 0.dp,
-        )
-    }
+    val themeRevealState = LocalWeiloThemeRevealState.current
+    val systemInDarkTheme = isSystemInDarkTheme()
+    val reduceMotion = mochiReduceMotion()
+    // Hardware RoundedCornerShape fast path avoids 1440x3000 SW Path Mask rasterization per scroll frame.
+    val sheetShape = AmHardwareShapes.SheetTop
     val backup = backupSection ?: rememberSettingsBackupSection()
     var showHifiDspSheet by remember { mutableStateOf(false) }
     var showRebuildIndexConfirm by remember { mutableStateOf(false) }
     val settingsContextMenuState = rememberAmContextMenuState()
     val settingsMenuBackdrop = rememberLiquidBackdrop()
-    val sheetHeaderBackdrop = rememberLiquidBackdrop()
+    val sheetOverscroll = rememberMochiOverscrollEffect()
     val dragOffsetPx = remember { Animatable(0f) }
     val dragScope = rememberCoroutineScope()
     val dismissThresholdPx = with(density) { 110.dp.toPx() }
     val maxScrimFadePx = with(density) { 320.dp.toPx() }.coerceAtLeast(1f)
+    val sheetPullToDismissConnection = remember(listState, dragOffsetPx, dismissThresholdPx, dragScope, onBack) {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (source != NestedScrollSource.UserInput) return Offset.Zero
+                val currentDrag = dragOffsetPx.value
+                if (currentDrag > 0f && available.y < 0f) {
+                    val next = (currentDrag + available.y).coerceAtLeast(0f)
+                    val consumedY = next - currentDrag
+                    dragScope.launch { dragOffsetPx.snapTo(next) }
+                    return Offset(0f, consumedY)
+                }
+                return Offset.Zero
+            }
+
+            override fun onPostScroll(
+                consumed: Offset,
+                available: Offset,
+                source: NestedScrollSource,
+            ): Offset {
+                if (source != NestedScrollSource.UserInput) return Offset.Zero
+                val atTop = listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0
+                if (available.y > 0f && (atTop || dragOffsetPx.value > 0f)) {
+                    val next = (dragOffsetPx.value + available.y).coerceAtLeast(0f)
+                    dragScope.launch { dragOffsetPx.snapTo(next) }
+                    return Offset(0f, available.y)
+                }
+                return Offset.Zero
+            }
+
+            override suspend fun onPreFling(available: Velocity): Velocity {
+                val currentDrag = dragOffsetPx.value
+                if (currentDrag > 0f) {
+                    if (currentDrag >= dismissThresholdPx || available.y > 1400f) {
+                        onBack()
+                    } else {
+                        dragOffsetPx.animateTo(0f, AmMotion.SoftFadeSpring)
+                    }
+                    return available
+                }
+                return Velocity.Zero
+            }
+        }
+    }
     val navBottomPadding = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     val sheetRimColor = if (colors.isDark) {
         Color.White.copy(alpha = 0.14f)
@@ -279,12 +331,10 @@ fun SettingsCenterScreen(
                 ) {
                     LazyColumn(
                         state = listState,
+                        overscrollEffect = sheetOverscroll,
                         modifier = Modifier
                             .fillMaxSize()
-                            .liquidGlassSource(
-                                backdrop = sheetHeaderBackdrop,
-                                enabled = true,
-                            )
+                            .nestedScroll(sheetPullToDismissConnection)
                             .testTag("settings_center_list"),
                         contentPadding = PaddingValues(
                             start = 20.dp,
@@ -327,7 +377,16 @@ fun SettingsCenterScreen(
                         label = ::themeModeDisplayName,
                         onSelect = { next ->
                             DebugEventRecorder.log("SETTINGS", "ThemeMode -> ${next.name}")
-                            onSelectThemeMode(next)
+                            triggerWeiloThemeChange(
+                                revealState = themeRevealState,
+                                fromMode = themeMode,
+                                toMode = next,
+                                systemIsDark = systemInDarkTheme,
+                                reduceMotion = reduceMotion,
+                                origin = null,
+                            ) {
+                                onSelectThemeMode(next)
+                            }
                         },
                         rowTestTag = "settings_theme_status",
                         triggerTestTag = "theme_mode_segmented",
@@ -593,8 +652,8 @@ fun SettingsCenterScreen(
                         AmTopProgressiveScrim(
                             modifier = Modifier.matchParentSize(),
                             baseColor = colors.bgGroupedPrimary,
-                            backdrop = sheetHeaderBackdrop,
-                            enableProgressiveBlur = !settingsContextMenuState.isOverlayActive,
+                            backdrop = null,
+                            enableProgressiveBlur = false,
                         )
                         Column(
                             modifier = Modifier
@@ -606,8 +665,8 @@ fun SettingsCenterScreen(
                                 modifier = Modifier
                                     .width(36.dp)
                                     .height(4.5.dp)
-                                    .clip(AmShapes.Pill)
-                                    .background(colors.labelTertiary.copy(alpha = 0.45f), AmShapes.Pill),
+                                    .clip(CircleShape)
+                                    .background(colors.labelTertiary.copy(alpha = 0.45f), CircleShape),
                             )
                             Spacer(modifier = Modifier.height(6.dp))
                             Box(
@@ -627,7 +686,7 @@ fun SettingsCenterScreen(
                                     contentDescription = "完成",
                                     size = 36.dp,
                                     style = LiquidGlassStyle.CLEAR,
-                                    backdrop = sheetHeaderBackdrop,
+                                    backdrop = null,
                                     modifier = Modifier
                                         .align(Alignment.CenterEnd)
                                         .testTag("settings_done_button"),
@@ -822,6 +881,7 @@ internal fun SettingsToggleRow(
     subtitle: String? = null,
     enabled: Boolean = true,
 ) {
+    val rowInteractionSource = remember { MutableInteractionSource() }
     WeiloMochiListRow(
         title = title,
         subtitle = subtitle?.takeIf { it.isNotBlank() },
@@ -829,7 +889,7 @@ internal fun SettingsToggleRow(
         trailing = {
             WeiloMochiSwitch(
                 checked = checked,
-                onCheckedChange = null,
+                onCheckedChange = onCheckedChange,
                 enabled = enabled,
                 modifier = Modifier.clearAndSetSemantics {},
             )
@@ -839,6 +899,8 @@ internal fun SettingsToggleRow(
             .toggleable(
                 value = checked,
                 enabled = enabled,
+                interactionSource = rowInteractionSource,
+                indication = null,
                 role = Role.Switch,
                 onValueChange = onCheckedChange,
             ),

@@ -101,12 +101,13 @@ import com.amplayer.navidrome.core.designsystem.cover.SubsonicCoverRequest
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcons
 import com.amplayer.navidrome.core.designsystem.mochi.weiloMochiListColors
 import com.amplayer.navidrome.core.designsystem.mochi.weiloTrackRowPressFeedback
-import com.amplayer.navidrome.core.designsystem.motion.amElasticPullStretch
+import com.amplayer.navidrome.core.designsystem.theme.AmHardwareShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmMotion
 import com.amplayer.navidrome.core.designsystem.theme.AmShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.designsystem.theme.rememberScaledMochiSpring
 import com.amplayer.navidrome.core.designsystem.theme.tabularNumbers
+import ui.feice.mochi.effect.overscroll.rememberMochiOverscrollEffect
 import com.amplayer.navidrome.core.jelly.JellyZoomPhase
 import com.amplayer.navidrome.core.liquidglass.components.LiquidGlassButton
 import com.amplayer.navidrome.core.liquidglass.components.LiquidGlassCircleButton
@@ -371,14 +372,16 @@ fun LibraryRootScreen(
     }
 
     val rootTopChromeKey = remember { AlbumZoomTopChromeKey() }
+    val rootOverscroll = rememberMochiOverscrollEffect()
+    val hoistedReorderIcon = WeiloMochiIcons.reorderThree()
+    val hoistedChevronForward = WeiloMochiIcons.chevronForward()
 
     CompositionLocalProvider(LocalAlbumZoomTopChromeKey provides rootTopChromeKey) {
     Box(
         modifier = modifier
             .fillMaxSize()
             .testTag("library_root_screen")
-            .background(colors.bgCanvas)
-            .nestedScroll(collapseState.overscrollConnection),
+            .background(colors.bgCanvas),
     ) {
         Box(
             modifier = Modifier
@@ -388,6 +391,7 @@ fun LibraryRootScreen(
         LazyColumn(
             state = listState,
             userScrollEnabled = draggedCategory == null,
+            overscrollEffect = if (draggedCategory != null) null else rootOverscroll,
             modifier = Modifier
                 .fillMaxSize()
                 .liquidGlassSource(
@@ -402,7 +406,6 @@ fun LibraryRootScreen(
                     },
                 )
                 .background(colors.bgCanvas)
-                .amElasticPullStretch(collapseState.pullOverscrollPx)
                 .testTag("library_root_list"),
             contentPadding = PaddingValues(bottom = bottomClearance + 16.dp),
         ) {
@@ -431,9 +434,9 @@ fun LibraryRootScreen(
                                 color = colors.brandText,
                                 modifier = Modifier
                                     .testTag("library_edit_toggle")
-                                    .clip(AmShapes.SearchField)
+                                    .clip(AmHardwareShapes.SearchField)
                                     .weiloTrackRowPressFeedback(
-                                        shape = AmShapes.SearchField,
+                                        shape = AmHardwareShapes.SearchField,
                                         interactionSource = editToggleInteraction,
                                         tint = colors.brandPrimary,
                                     )
@@ -538,9 +541,9 @@ fun LibraryRootScreen(
                                         animationSpec = editControlSpring,
                                         label = "library_category_drag_scale",
                                     )
-                                    val rowShape: Shape = remember(index, displayedCategories.size, categoryCardShape) {
+                                    val rowShape: Shape = remember(index, displayedCategories.size) {
                                         when {
-                                            displayedCategories.size == 1 -> categoryCardShape
+                                            displayedCategories.size == 1 -> AmHardwareShapes.SettingsSectionCard
                                             index == 0 -> RoundedCornerShape(
                                                 topStart = LibraryCategoryCardCorner,
                                                 topEnd = LibraryCategoryCardCorner,
@@ -593,6 +596,8 @@ fun LibraryRootScreen(
                                     ) {
                                         LibraryCategoryRow(
                                             icon = category.vectorIcon(),
+                                            reorderIcon = hoistedReorderIcon,
+                                            chevronIcon = hoistedChevronForward,
                                             label = rowLabel,
                                             countLabel = countLabel,
                                             editMode = editMode,
@@ -696,9 +701,9 @@ fun LibraryRootScreen(
                                 style = AmTheme.typography.subhead,
                                 color = colors.brandText,
                                 modifier = Modifier
-                                    .clip(AmShapes.SearchField)
+                                    .clip(AmHardwareShapes.SearchField)
                                     .weiloTrackRowPressFeedback(
-                                        shape = AmShapes.SearchField,
+                                        shape = AmHardwareShapes.SearchField,
                                         interactionSource = seeAllInteraction,
                                         tint = colors.brandPrimary,
                                     )
@@ -1132,8 +1137,7 @@ fun LibrarySubPageScreen(
         modifier = modifier
             .fillMaxSize()
             .testTag("library_subpage_${subPage.name.lowercase()}")
-            .background(colors.bgCanvas)
-            .nestedScroll(collapseState.overscrollConnection),
+            .background(colors.bgCanvas),
     ) {
         Box(
             modifier = Modifier
@@ -1155,9 +1159,7 @@ fun LibrarySubPageScreen(
             LazyVerticalGrid(
                 columns = GridCells.Fixed(2),
                 state = activeGridState,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .amElasticPullStretch(collapseState.pullOverscrollPx),
+                modifier = Modifier.fillMaxSize(),
                 contentPadding = contentPadding,
                 horizontalArrangement = Arrangement.spacedBy(14.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp),
@@ -1260,9 +1262,7 @@ fun LibrarySubPageScreen(
             }
             LazyColumn(
                 state = activeListState,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .amElasticPullStretch(collapseState.pullOverscrollPx),
+                modifier = Modifier.fillMaxSize(),
                 contentPadding = contentPadding,
             ) {
                 item(key = "subpage_large_title") {
@@ -1291,9 +1291,9 @@ fun LibrarySubPageScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .testTag("artist_row_${artist.id}")
-                                .clip(AmShapes.ArtworkThumb)
+                                .clip(AmHardwareShapes.ListThumb)
                                 .weiloTrackRowPressFeedback(
-                                    shape = AmShapes.ArtworkThumb,
+                                    shape = AmHardwareShapes.ListThumb,
                                     interactionSource = rowInteractionSource,
                                 )
                                 .clickable(
@@ -1347,8 +1347,8 @@ fun LibrarySubPageScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .testTag("playlist_row_${playlist.id}")
-                                .clip(AmShapes.ArtworkThumb)
-                                .weiloTrackRowPressFeedback(shape = AmShapes.ArtworkThumb)
+                                .clip(AmHardwareShapes.ListThumb)
+                                .weiloTrackRowPressFeedback(shape = AmHardwareShapes.ListThumb)
                                 .amContextMenuAnchorTrigger(
                                     onTap = { onOpenPlaylist(playlist) },
                                     onOpenMenu = { anchorY, anchorBounds ->
@@ -1430,9 +1430,9 @@ fun LibrarySubPageScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(50.dp)
-                                .clip(AmShapes.ArtworkThumb)
+                                .clip(AmHardwareShapes.ListThumb)
                                 .weiloTrackRowPressFeedback(
-                                    shape = AmShapes.ArtworkThumb,
+                                    shape = AmHardwareShapes.ListThumb,
                                     interactionSource = rowInteractionSource,
                                 )
                                 .clickable(
@@ -1476,8 +1476,8 @@ fun LibrarySubPageScreen(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(AmShapes.ArtworkThumb)
-                                .weiloTrackRowPressFeedback(shape = AmShapes.ArtworkThumb)
+                                .clip(AmHardwareShapes.ListThumb)
+                                .weiloTrackRowPressFeedback(shape = AmHardwareShapes.ListThumb)
                                 .amContextMenuAnchorTrigger(
                                     onTap = { onPlaySong(song) },
                                     onOpenMenu = { anchorY, anchorBounds ->
@@ -1594,9 +1594,9 @@ fun LibrarySubPageScreen(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .height(52.dp)
-                                    .clip(AmShapes.ArtworkThumb)
+                                    .clip(AmHardwareShapes.ListThumb)
                                     .weiloTrackRowPressFeedback(
-                                        shape = AmShapes.ArtworkThumb,
+                                        shape = AmHardwareShapes.ListThumb,
                                         interactionSource = allInteractionSource,
                                     )
                                     .clickable(
@@ -1631,9 +1631,9 @@ fun LibrarySubPageScreen(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .height(52.dp)
-                                    .clip(AmShapes.ArtworkThumb)
+                                    .clip(AmHardwareShapes.ListThumb)
                                     .weiloTrackRowPressFeedback(
-                                        shape = AmShapes.ArtworkThumb,
+                                        shape = AmHardwareShapes.ListThumb,
                                         interactionSource = folderInteractionSource,
                                     )
                                     .clickable(
@@ -1900,6 +1900,8 @@ internal fun <T : Any> LazyPagingItems<T>.safeGet(index: Int): T? =
 @Composable
 private fun LibraryCategoryRow(
     icon: ImageVector,
+    reorderIcon: ImageVector,
+    chevronIcon: ImageVector,
     label: String,
     countLabel: String,
     editMode: Boolean,
@@ -1936,7 +1938,7 @@ private fun LibraryCategoryRow(
         previousVisible = isVisible
     }
 
-    val dragShape: Shape = remember { MochiRoundedRectangle(18.dp) }
+    val dragShape: Shape = remember { RoundedCornerShape(18.dp) }
     val activeShape = if (isDragging) dragShape else rowShape
     Row(
         modifier = Modifier
@@ -2072,7 +2074,7 @@ private fun LibraryCategoryRow(
                     contentAlignment = Alignment.CenterEnd,
                 ) {
                     Image(
-                        painter = rememberVectorPainter(WeiloMochiIcons.reorderThree()),
+                        painter = rememberVectorPainter(reorderIcon),
                         contentDescription = "拖动排序",
                         colorFilter = ColorFilter.tint(
                             if (isDragging) colors.brandPrimary else colors.labelTertiary,
@@ -2084,7 +2086,7 @@ private fun LibraryCategoryRow(
         }
         if (!editMode) {
             Image(
-                painter = rememberVectorPainter(WeiloMochiIcons.chevronForward()),
+                painter = rememberVectorPainter(chevronIcon),
                 contentDescription = null,
                 colorFilter = ColorFilter.tint(colors.labelTertiary),
                 modifier = Modifier

@@ -185,7 +185,6 @@ fun DownloadsScreen(
                 // Pure Offline Mode Card
                 item(key = "offline_mode_card") {
                     val offlineRowInteraction = remember { MutableInteractionSource() }
-                    val offlineRowShape = remember { MochiRoundedRectangle(MochiListDefaults.SectionCorner) }
                     WeiloMochiListCard(animateHeight = false) {
                         WeiloMochiListRow(
                             title = "纯离线模式",
@@ -193,16 +192,12 @@ fun DownloadsScreen(
                             trailing = {
                                 WeiloMochiSwitch(
                                     checked = playbackSettings.offlineMode,
-                                    onCheckedChange = null,
+                                    onCheckedChange = onSetOfflineMode,
                                     modifier = Modifier.clearAndSetSemantics {},
                                 )
                             },
                             modifier = Modifier
                                 .testTag("downloads_offline_mode_switch")
-                                .weiloTrackRowPressFeedback(
-                                    shape = offlineRowShape,
-                                    interactionSource = offlineRowInteraction,
-                                )
                                 .toggleable(
                                     value = playbackSettings.offlineMode,
                                     interactionSource = offlineRowInteraction,
@@ -247,15 +242,12 @@ fun DownloadsScreen(
                             trailing = {
                                 WeiloMochiSwitch(
                                     checked = playbackSettings.wifiOnlyDownloads,
-                                    onCheckedChange = null,
+                                    onCheckedChange = onSetWifiOnlyDownloads,
                                     modifier = Modifier.clearAndSetSemantics {},
                                 )
                             },
                             modifier = Modifier
                                 .testTag("downloads_wifi_only_switch")
-                                .weiloTrackRowPressFeedback(
-                                    interactionSource = wifiRowInteraction,
-                                )
                                 .toggleable(
                                     value = playbackSettings.wifiOnlyDownloads,
                                     interactionSource = wifiRowInteraction,

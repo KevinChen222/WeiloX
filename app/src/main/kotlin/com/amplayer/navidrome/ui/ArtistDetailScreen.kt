@@ -90,10 +90,11 @@ import com.amplayer.navidrome.core.designsystem.cover.SubsonicCoverRequest
 import com.amplayer.navidrome.core.designsystem.cover.toCoilImageRequest
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcons
 import com.amplayer.navidrome.core.designsystem.mochi.weiloCardPressFeedback
-import com.amplayer.navidrome.core.designsystem.motion.amElasticPullStretch
 import com.amplayer.navidrome.core.designsystem.theme.AmArtworkRadii
 import com.amplayer.navidrome.core.designsystem.theme.AmShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
+import com.amplayer.navidrome.core.designsystem.theme.toHardwareClipShape
+import ui.feice.mochi.effect.mask.MochiSmoothGradient
 import com.amplayer.navidrome.core.liquidglass.components.LiquidGlassCircleButton
 import com.amplayer.navidrome.core.liquidglass.components.LiquidGlassStyle
 import com.amplayer.navidrome.core.liquidglass.optics.LocalLiquidBackdrop
@@ -273,19 +274,19 @@ fun ArtistDetailScreen(
     }
 
     val topScrimBrush = remember {
-        Brush.verticalGradient(
-            0.00f to Color.Black.copy(alpha = 0.28f),
-            0.55f to Color.Black.copy(alpha = 0.08f),
-            1.00f to Color.Transparent,
+        MochiSmoothGradient.vertical(
+            from = Color.Black.copy(alpha = 0.28f),
+            to = Color.Transparent,
+            startY = 0f,
+            endY = Float.POSITIVE_INFINITY,
         )
     }
     val bottomBlendBrush = remember(colors.bgCanvas) {
-        Brush.verticalGradient(
-            0.00f to Color.Transparent,
-            0.34f to colors.bgCanvas.copy(alpha = 0.14f),
-            0.62f to colors.bgCanvas.copy(alpha = 0.62f),
-            0.84f to colors.bgCanvas.copy(alpha = 0.92f),
-            1.00f to colors.bgCanvas,
+        MochiSmoothGradient.vertical(
+            from = Color.Transparent,
+            to = colors.bgCanvas,
+            startY = 0f,
+            endY = Float.POSITIVE_INFINITY,
         )
     }
     val latestRelease = remember(defaultSortedAlbums, sortedAlbums) {
@@ -305,8 +306,7 @@ fun ArtistDetailScreen(
         modifier = modifier
             .fillMaxSize()
             .background(colors.bgCanvas)
-            .testTag("artist_detail_screen")
-            .nestedScroll(collapseState.overscrollConnection),
+            .testTag("artist_detail_screen"),
     ) {
         val heroHeightPx = with(density) { maxWidth.toPx().coerceAtLeast(1f) }
         val topBarMidYPx = with(density) {
@@ -364,9 +364,7 @@ fun ArtistDetailScreen(
         ) {
             LazyColumn(
                 state = listState,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .amElasticPullStretch(collapseState.pullOverscrollPx),
+                modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(bottom = bottomClearance + 28.dp),
             ) {
                 item(key = "artist_hero") {
@@ -552,7 +550,7 @@ fun ArtistDetailScreen(
 
                 if (latestRelease != null) {
                     item(key = "artist_latest_release") {
-                        val releaseShape = AmShapes.PreviewCard
+                        val releaseShape = remember { AmShapes.PreviewCard.toHardwareClipShape() }
                         val releaseSourceKey = "artist_latest_${latestRelease.id}"
                         val releaseBoundsRef = remember(releaseSourceKey) { AlbumTileBoundsRef() }
                         val releaseFill = if (colors.isDark) {

@@ -2,12 +2,16 @@ package com.amplayer.navidrome.core.designsystem.mochi
 
 import androidx.compose.animation.core.SnapSpec
 import androidx.compose.animation.core.SpringSpec
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import com.amplayer.navidrome.core.designsystem.components.AmIcons
 import com.amplayer.navidrome.core.designsystem.theme.AmArtworkRadii
 import com.amplayer.navidrome.core.designsystem.theme.AmDarkColors
+import com.amplayer.navidrome.core.designsystem.theme.AmHardwareShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmLightColors
 import com.amplayer.navidrome.core.designsystem.theme.AmMotion
 import com.amplayer.navidrome.core.designsystem.theme.AmOledBlackColors
@@ -16,6 +20,7 @@ import com.amplayer.navidrome.core.designsystem.theme.AmThemeMode
 import com.amplayer.navidrome.core.designsystem.theme.amConcentricInnerRadius
 import com.amplayer.navidrome.core.designsystem.theme.createAmTypography
 import com.amplayer.navidrome.core.designsystem.theme.scaledMochiSpring
+import com.amplayer.navidrome.core.designsystem.theme.toHardwareClipShape
 import com.amplayer.navidrome.core.designsystem.theme.toMochiTextStyles
 import com.amplayer.navidrome.core.jelly.JellyTimeScale
 import com.amplayer.navidrome.core.jelly.JellyZoomTransitionMath
@@ -405,5 +410,111 @@ class WeiloMochiThemeBridgeTest {
             assertEquals(24f, icon.viewportHeight, 1e-4f)
             assertTrue("${icon.name} must keep non-empty vector geometry", icon.root.size > 0)
         }
+    }
+
+    @Test
+    fun themeRevealRouting_classifiesAllFourThemeModesAndDisablesInterpolationWhileRevealing() {
+        // Polarity flips -> REVEAL
+        assertEquals(
+            WeiloThemeTransitionKind.REVEAL,
+            resolveWeiloThemeTransitionKind(AmThemeMode.LIGHT, AmThemeMode.DARK, systemIsDark = false, reduceMotion = false),
+        )
+        assertEquals(
+            WeiloThemeTransitionKind.REVEAL,
+            resolveWeiloThemeTransitionKind(AmThemeMode.DARK, AmThemeMode.LIGHT, systemIsDark = true, reduceMotion = false),
+        )
+        assertEquals(
+            WeiloThemeTransitionKind.REVEAL,
+            resolveWeiloThemeTransitionKind(AmThemeMode.LIGHT, AmThemeMode.OLED_BLACK, systemIsDark = false, reduceMotion = false),
+        )
+        assertEquals(
+            WeiloThemeTransitionKind.REVEAL,
+            resolveWeiloThemeTransitionKind(AmThemeMode.OLED_BLACK, AmThemeMode.LIGHT, systemIsDark = true, reduceMotion = false),
+        )
+        assertEquals(
+            WeiloThemeTransitionKind.REVEAL,
+            resolveWeiloThemeTransitionKind(AmThemeMode.SYSTEM, AmThemeMode.DARK, systemIsDark = false, reduceMotion = false),
+        )
+        assertEquals(
+            WeiloThemeTransitionKind.REVEAL,
+            resolveWeiloThemeTransitionKind(AmThemeMode.SYSTEM, AmThemeMode.LIGHT, systemIsDark = true, reduceMotion = false),
+        )
+
+        // Same-dark shade switch (DARK <-> OLED_BLACK, SYSTEM(dark) <-> OLED_BLACK) -> CROSSFADE
+        assertEquals(
+            WeiloThemeTransitionKind.CROSSFADE,
+            resolveWeiloThemeTransitionKind(AmThemeMode.DARK, AmThemeMode.OLED_BLACK, systemIsDark = false, reduceMotion = false),
+        )
+        assertEquals(
+            WeiloThemeTransitionKind.CROSSFADE,
+            resolveWeiloThemeTransitionKind(AmThemeMode.OLED_BLACK, AmThemeMode.DARK, systemIsDark = true, reduceMotion = false),
+        )
+        assertEquals(
+            WeiloThemeTransitionKind.CROSSFADE,
+            resolveWeiloThemeTransitionKind(AmThemeMode.SYSTEM, AmThemeMode.OLED_BLACK, systemIsDark = true, reduceMotion = false),
+        )
+        assertEquals(
+            WeiloThemeTransitionKind.CROSSFADE,
+            resolveWeiloThemeTransitionKind(AmThemeMode.OLED_BLACK, AmThemeMode.SYSTEM, systemIsDark = true, reduceMotion = false),
+        )
+
+        // Same mode, identical effective palette, or reduceMotion -> IMMEDIATE
+        assertEquals(
+            WeiloThemeTransitionKind.IMMEDIATE,
+            resolveWeiloThemeTransitionKind(AmThemeMode.DARK, AmThemeMode.DARK, systemIsDark = true, reduceMotion = false),
+        )
+        assertEquals(
+            WeiloThemeTransitionKind.IMMEDIATE,
+            resolveWeiloThemeTransitionKind(AmThemeMode.SYSTEM, AmThemeMode.LIGHT, systemIsDark = false, reduceMotion = false),
+        )
+        assertEquals(
+            WeiloThemeTransitionKind.IMMEDIATE,
+            resolveWeiloThemeTransitionKind(AmThemeMode.SYSTEM, AmThemeMode.DARK, systemIsDark = true, reduceMotion = false),
+        )
+        assertEquals(
+            WeiloThemeTransitionKind.IMMEDIATE,
+            resolveWeiloThemeTransitionKind(AmThemeMode.LIGHT, AmThemeMode.DARK, systemIsDark = false, reduceMotion = true),
+        )
+        assertEquals(
+            WeiloThemeTransitionKind.IMMEDIATE,
+            resolveWeiloThemeTransitionKind(AmThemeMode.DARK, AmThemeMode.OLED_BLACK, systemIsDark = true, reduceMotion = true),
+        )
+
+        // Null revealState fallback invokes onApply directly
+        var applied = 0
+        triggerWeiloThemeChange(
+            revealState = null,
+            fromMode = AmThemeMode.LIGHT,
+            toMode = AmThemeMode.DARK,
+            systemIsDark = false,
+            reduceMotion = false,
+            onApply = { applied += 1 },
+        )
+        assertEquals(1, applied)
+
+        // Critical rule: animate = !revealState.isRevealing
+        assertTrue(shouldAnimateWeiloMochiColorScheme(isRevealing = false))
+        assertFalse(shouldAnimateWeiloMochiColorScheme(isRevealing = true))
+    }
+
+    @Test
+    fun hardwareClipShapeTokens_alignWithArtworkRadiiAndPassThroughHardwareOutlines() {
+        assertEquals(RoundedCornerShape(AmArtworkRadii.HeroCardDp.dp), AmHardwareShapes.HeroCard)
+        assertEquals(RoundedCornerShape(AmArtworkRadii.DetailHeroDp.dp), AmHardwareShapes.DetailHero)
+        assertEquals(RoundedCornerShape(AmArtworkRadii.GridCardDp.dp), AmHardwareShapes.GridCard)
+        assertEquals(RoundedCornerShape(AmArtworkRadii.ListThumbDp.dp), AmHardwareShapes.ListThumb)
+        assertEquals(RoundedCornerShape(AmArtworkRadii.QueueThumbDp.dp), AmHardwareShapes.QueueThumb)
+        assertEquals(RoundedCornerShape(AmArtworkRadii.MiniPlayerThumbDp.dp), AmHardwareShapes.MiniPlayerThumb)
+        assertEquals(RoundedCornerShape(topStart = 32.dp, topEnd = 32.dp), AmHardwareShapes.SheetTop)
+        assertEquals(RoundedCornerShape(AmShapes.SettingsSectionCardRadius), AmHardwareShapes.SettingsSectionCard)
+        assertEquals(RoundedCornerShape(AmShapes.SearchFieldRadius), AmHardwareShapes.SearchField)
+        assertEquals(RoundedCornerShape(AmShapes.BadgeRadius), AmHardwareShapes.Badge)
+        assertEquals(CircleShape, AmHardwareShapes.Capsule)
+
+        // Already-hardware shapes return identically without allocating
+        val r16 = RoundedCornerShape(16.dp)
+        assertSame(r16, r16.toHardwareClipShape())
+        assertSame(CircleShape, CircleShape.toHardwareClipShape())
+        assertSame(RectangleShape, RectangleShape.toHardwareClipShape())
     }
 }

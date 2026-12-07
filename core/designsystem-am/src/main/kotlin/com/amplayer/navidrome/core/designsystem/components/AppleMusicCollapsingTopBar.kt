@@ -70,6 +70,7 @@ import kotlin.math.abs
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.launch
+import ui.feice.mochi.effect.mask.MochiSmoothGradient
 
 /**
  * Scroll-driven state for Apple Music's dual-layer zero-reflow Large Title (`34sp Bold`)
@@ -378,19 +379,18 @@ internal fun resolvePinnedTopBarGlassPalette(colors: AmColors): PinnedTopBarGlas
 }
 
 /**
- * Builds the canonical 4-stop vertical progressive top scrim brush shared by [AmTopProgressiveScrim]
- * and `AlbumZoomTransitionHost` Sub-layer C4 so zooming cards landing beneath a progressive top
- * scrim achieve exact bit-for-bit Light/Dark/OLED parity with zero handoff snap.
+ * Builds the canonical anti-banding vertical progressive top scrim brush backed by
+ * [MochiSmoothGradient] (16 smoothstep stops in `LinearExtendedSrgb` on API 29+), shared by
+ * [AmTopProgressiveScrim] and `AlbumZoomTransitionHost` Sub-layer C4 for exact Light/Dark/OLED
+ * parity with zero offscreen blur cost.
  */
 fun buildTopProgressiveScrimBrush(
     baseColor: Color,
     startY: Float = 0f,
     endY: Float = Float.POSITIVE_INFINITY,
-): Brush = Brush.verticalGradient(
-    0.00f to baseColor.copy(alpha = 0.94f),
-    0.42f to baseColor.copy(alpha = 0.72f),
-    0.78f to baseColor.copy(alpha = 0.30f),
-    1.00f to Color.Transparent,
+): Brush = MochiSmoothGradient.vertical(
+    from = baseColor.copy(alpha = 0.94f),
+    to = baseColor.copy(alpha = 0f),
     startY = startY,
     endY = endY,
 )
@@ -398,10 +398,10 @@ fun buildTopProgressiveScrimBrush(
 /**
  * Soft edge-free vertical protective gradient scrim for top-level browse tabs and floating headers.
  *
- * Uses a cached 4-stop vertical gradient (`y = 0` protective mist -> `y = height` exact `0f`)
- * with zero offscreen `DstIn` blur pass and zero `ImageReader` readback so 120Hz scrolling stays
- * locked within the 8.33ms frame budget. Visibility is gated strictly via [alphaProvider] in the
- * layer/draw phase.
+ * Uses a cached [MochiSmoothGradient] anti-banding vertical gradient (`y = 0` protective mist ->
+ * `y = height` exact `0f`) with zero offscreen `DstIn` blur pass and zero `ImageReader` readback
+ * so 120Hz scrolling stays locked within the 8.33ms frame budget. Visibility is gated strictly via
+ * [alphaProvider] in the layer/draw phase.
  */
 @Composable
 fun AmTopProgressiveScrim(
@@ -430,8 +430,12 @@ fun AmTopProgressiveScrim(
                 alpha = if (raw.isFinite()) raw.coerceIn(0f, 1f) else 0f
             }
             .drawWithCache {
-                val gradientBrush = if (effectiveScrimColor.alpha > 0.001f) {
-                    buildTopProgressiveScrimBrush(baseColor = effectiveScrimColor)
+                val gradientBrush = if (effectiveScrimColor.alpha > 0.001f && size.height > 0f) {
+                    buildTopProgressiveScrimBrush(
+                        baseColor = effectiveScrimColor,
+                        startY = 0f,
+                        endY = size.height,
+                    )
                 } else {
                     null
                 }

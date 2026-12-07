@@ -114,8 +114,7 @@ import ui.feice.mochi.basic.MochiTextFieldDefaults
 import ui.feice.mochi.effect.elastic.MochiPressDefaults
 import ui.feice.mochi.effect.elastic.mochiPressDeform
 import ui.feice.mochi.effect.glow.MochiGlowDefaults
-import ui.feice.mochi.effect.glow.mochiPressGlow
-import ui.feice.mochi.effect.glow.rememberMochiGlowState
+import ui.feice.mochi.effect.glow.mochiLazyPressGlow
 import ui.feice.mochi.shape.MochiCapsule
 import ui.feice.mochi.shape.MochiRoundedRectangle
 import ui.feice.mochi.theme.LocalContentColor
@@ -1499,7 +1498,7 @@ fun WeiloMochiRadioRow(
         )
     }
 
-    val rowShape = remember { MochiRoundedRectangle(14.dp) }
+    val rowShape = remember { androidx.compose.foundation.shape.RoundedCornerShape(14.dp) }
 
     Row(
         modifier = modifier
@@ -1555,10 +1554,11 @@ fun WeiloMochiRadioRow(
 }
 
 /**
- * Tactile iOS 26 card press deformation (`mochiPressDeform`) and optional fingertip luminance glow
- * (`mochiPressGlow`) with automatic [ui.feice.mochi.anim.LocalMochiReduceMotion] gating.
+ * Tactile iOS 26 card press deformation (`mochiPressDeform`) and optional lazy fingertip luminance
+ * glow (`mochiLazyPressGlow`) with automatic [ui.feice.mochi.anim.LocalMochiReduceMotion] gating.
  *
- * - Allocates **zero** hardware layers and **zero** coroutines while at rest.
+ * - Allocates **zero** hardware layers, **zero** `MochiGlowState`/`Animatable`s, **zero** outlines,
+ *   and **zero** coroutines while scrolling or at rest.
  * - Non-consuming pointer observer with automatic 90ms scroll-container rhythm, safe to combine with
  *   `clickable`, `combinedClickable`, `amContextMenuAnchorTrigger`, and `albumZoomSourceArtwork`.
  */
@@ -1575,18 +1575,17 @@ fun Modifier.weiloCardPressFeedback(
     if (reduceMotion) return this
     val deformed = this.mochiPressDeform(scale = scale, follow = follow)
     if (!enableGlow) return deformed
-    val glowState = rememberMochiGlowState()
-    return deformed.mochiPressGlow(state = glowState, shape = shape)
+    val glowSpec = MochiGlowDefaults.spec()
+    return deformed.mochiLazyPressGlow(shape = shape, spec = glowSpec)
 }
 
 /**
  * Unified Apple Music track/list row press feedback combining `amTrackRowPressIndication`
- * (instant touch-down highlight + 120ms smooth release fade, zero Material ripple) with subtle
- * fingertip [mochiPressGlow] gated by [ui.feice.mochi.anim.LocalMochiReduceMotion].
+ * (instant touch-down highlight + 120ms smooth release fade, zero Material ripple) with optional
+ * zero-alloc lazy fingertip [mochiLazyPressGlow] gated by [ui.feice.mochi.anim.LocalMochiReduceMotion].
  *
- * Pass [interactionSource] to attach `amTrackRowPressIndication` directly, or omit it when the
- * caller already passes `indication = amTrackRowPressIndication()` to its own `clickable` /
- * `combinedClickable` modifier.
+ * [enableGlow] defaults to `false` so high-density scrolling song lists (400k+ tracks) incur zero
+ * extra pointer-input/glow overhead during fast flings while preserving Apple Music press feedback.
  */
 @Composable
 fun Modifier.weiloTrackRowPressFeedback(
@@ -1594,7 +1593,7 @@ fun Modifier.weiloTrackRowPressFeedback(
     interactionSource: MutableInteractionSource? = null,
     tint: Color = AmTheme.colors.labelPrimary,
     alpha: Float = 0.11f,
-    enableGlow: Boolean = true,
+    enableGlow: Boolean = false,
     enabled: Boolean = true,
 ): Modifier {
     if (!enabled) return this
@@ -1610,6 +1609,6 @@ fun Modifier.weiloTrackRowPressFeedback(
     val glowColor = remember(tint, alpha) {
         tint.copy(alpha = (alpha * 1.45f).coerceIn(0.08f, 0.24f))
     }
-    val glowState = rememberMochiGlowState(spec = MochiGlowDefaults.spec(color = glowColor))
-    return withRowIndication.mochiPressGlow(state = glowState, shape = shape)
+    val glowSpec = MochiGlowDefaults.spec(color = glowColor)
+    return withRowIndication.mochiLazyPressGlow(shape = shape, spec = glowSpec)
 }

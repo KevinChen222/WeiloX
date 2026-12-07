@@ -378,12 +378,14 @@ private fun StaticFrostedGlassBody(
                 drawOutline(out, fallbackColor)
             }
     } else {
-        val rimBrush = Brush.verticalGradient(
-            colors = listOf(
-                Color.White.copy(alpha = if (isDark) 0.22f else 0.45f),
-                Color.White.copy(alpha = if (isDark) 0.06f else 0.14f),
-            ),
-        )
+        val rimBrush = remember(isDark) {
+            Brush.verticalGradient(
+                colors = listOf(
+                    Color.White.copy(alpha = if (isDark) 0.22f else 0.45f),
+                    Color.White.copy(alpha = if (isDark) 0.06f else 0.14f),
+                ),
+            )
+        }
         val baseMod = if (scaleX === DefaultGlassUnit && scaleY === DefaultGlassUnit && alpha === DefaultGlassUnit) {
             modifier
         } else {

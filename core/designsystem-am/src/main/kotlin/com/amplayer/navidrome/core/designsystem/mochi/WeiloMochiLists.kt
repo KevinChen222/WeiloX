@@ -232,15 +232,16 @@ fun weiloTipBannerColors(
  * WeiloX-branded iOS 26 inset-grouped list section wrapping [MochiListSection] (`26.dp` G2 corners,
  * `OLED_BLACK` `#0C0C0E` card depth, and translucent dark-glass container when [onDarkGlass] is `true`).
  *
- * When hosting a [WeiloMochiListDisclosure] whose inner rows run independent height animations or
- * sit inside a `LazyColumn` item, pass `animateHeight = false` to avoid competing height animations.
+ * [animateHeight] defaults to `false` so sections hosted inside `LazyColumn` items incur zero
+ * `AnimateHeightNode` / clip churn during scrolling; opt in with `animateHeight = true` only on
+ * static non-lazy cards whose height animates smoothly without competing inner disclosures.
  */
 @Composable
 fun WeiloMochiListSection(
     modifier: Modifier = Modifier,
     header: String? = null,
     footer: String? = null,
-    animateHeight: Boolean = true,
+    animateHeight: Boolean = false,
     onDarkGlass: Boolean = false,
     colors: MochiListColors = weiloMochiListColors(onDarkGlass = onDarkGlass),
     content: @Composable ColumnScope.() -> Unit,
@@ -260,12 +261,13 @@ fun WeiloMochiListSection(
 
 /**
  * Headerless/footerless iOS 26 grouped list card wrapping [MochiListCard] (`26.dp` G2 corners).
+ * [animateHeight] defaults to `false` for scroll-safe `LazyColumn` usage.
  */
 @Composable
 fun WeiloMochiListCard(
     modifier: Modifier = Modifier,
     showDividers: Boolean = true,
-    animateHeight: Boolean = true,
+    animateHeight: Boolean = false,
     onDarkGlass: Boolean = LocalWeiloListOnDarkGlass.current,
     colors: MochiListColors = weiloMochiListColors(onDarkGlass = onDarkGlass),
     content: @Composable ColumnScope.() -> Unit,

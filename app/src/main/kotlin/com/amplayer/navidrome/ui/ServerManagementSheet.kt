@@ -64,6 +64,7 @@ import com.amplayer.navidrome.core.designsystem.mochi.LocalWeiloToastController
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiDialog
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcons
 import com.amplayer.navidrome.core.designsystem.mochi.weiloDialogAction
+import com.amplayer.navidrome.core.designsystem.theme.AmHardwareShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import ui.feice.mochi.basic.MochiDialogActionRole
 import ui.feice.mochi.list.MochiListDefaults
@@ -525,7 +526,7 @@ fun ServerManagementScreen(
     }
 }
 
-private val ServerCardShape = MochiRoundedRectangle(MochiListDefaults.SectionCorner)
+private val ServerCardShape = AmHardwareShapes.SettingsSectionCard
 
 @Composable
 private fun ServerOverviewTopBar(
@@ -580,8 +581,8 @@ private fun ServerOverviewTopBar(
                 modifier = Modifier
                     .align(Alignment.CenterEnd)
                     .testTag("add_source_button")
-                    .clip(ContinuousCapsule)
-                    .background(colors.brandContainer, ContinuousCapsule)
+                    .clip(AmHardwareShapes.Capsule)
+                    .background(colors.brandContainer, AmHardwareShapes.Capsule)
                     .clickable(role = Role.Button, onClick = onAddSource)
                     .padding(horizontal = 11.dp, vertical = 6.dp),
                 contentAlignment = Alignment.Center,
@@ -692,8 +693,8 @@ private fun ServerOverviewCard(
                         style = AmTheme.typography.badgeMicro.copy(fontWeight = FontWeight.Medium),
                         color = colors.labelSecondary,
                         modifier = Modifier
-                            .clip(ContinuousCapsule)
-                            .background(colors.surfaceElevated, ContinuousCapsule)
+                            .clip(AmHardwareShapes.Capsule)
+                            .background(colors.surfaceElevated, AmHardwareShapes.Capsule)
                             .padding(horizontal = 7.dp, vertical = 2.dp),
                     )
                 }
@@ -703,8 +704,8 @@ private fun ServerOverviewCard(
                         style = AmTheme.typography.badgeMicro.copy(fontWeight = FontWeight.SemiBold),
                         color = colors.brandText,
                         modifier = Modifier
-                            .clip(ContinuousCapsule)
-                            .background(colors.brandContainer, ContinuousCapsule)
+                            .clip(AmHardwareShapes.Capsule)
+                            .background(colors.brandContainer, AmHardwareShapes.Capsule)
                             .padding(horizontal = 7.dp, vertical = 2.dp),
                     )
                 }
@@ -723,8 +724,8 @@ private fun ServerOverviewCard(
                 Box(
                     modifier = Modifier
                         .testTag("server_switch_${server.id.value}")
-                        .clip(ContinuousCapsule)
-                        .background(colors.brandContainer, ContinuousCapsule)
+                        .clip(AmHardwareShapes.Capsule)
+                        .background(colors.brandContainer, AmHardwareShapes.Capsule)
                         .clickable(enabled = enabled, role = Role.Button, onClick = onSwitchServer)
                         .padding(horizontal = 14.dp, vertical = 8.dp),
                     contentAlignment = Alignment.Center,
@@ -740,8 +741,8 @@ private fun ServerOverviewCard(
                 Box(
                     modifier = Modifier
                         .testTag("server_quick_route_${server.id.value}")
-                        .clip(ContinuousCapsule)
-                        .background(colors.brandContainer, ContinuousCapsule)
+                        .clip(AmHardwareShapes.Capsule)
+                        .background(colors.brandContainer, AmHardwareShapes.Capsule)
                         .clickable(enabled = enabled, role = Role.Button, onClick = onQuickRoutePicker)
                         .padding(horizontal = 13.dp, vertical = 8.dp),
                     contentAlignment = Alignment.Center,

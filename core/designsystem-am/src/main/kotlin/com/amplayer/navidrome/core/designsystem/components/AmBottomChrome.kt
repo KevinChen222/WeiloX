@@ -36,7 +36,6 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.lerp as lerpColor
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
@@ -59,6 +58,7 @@ import com.amplayer.navidrome.core.liquidglass.tokens.LiquidGlassTier
 import com.amplayer.navidrome.core.liquidglass.tokens.LocalLiquidGlassTier
 import com.amplayer.navidrome.core.liquidglass.tuning.LocalLiquidGlassTuning
 import kotlin.math.roundToInt
+import ui.feice.mochi.effect.mask.MochiSmoothGradient
 
 /**
  * Behind-dock luminance darkness factor (`0f` over bright light surfaces .. `1f` over dark
@@ -125,16 +125,10 @@ private class BottomEdgeScrimBrushCache {
             backdropDarkness = backdropDarkness,
             contentBrightness = contentBrightness,
         )
-        val stopMid = lerpColor(tokens.stop2Color, tokens.stop3Color, 0.72f)
-        val stop1Pos = if (isDark) 0.28f else 0.36f
-        val stop2Pos = if (isDark) 0.60f else 0.68f
-        val stopMidPos = if (isDark) 0.84f else 0.88f
-        val created = Brush.verticalGradient(
-            0.00f to tokens.stop0Color,
-            stop1Pos to tokens.stop1Color.copy(alpha = tokens.stop1Color.alpha * scrimAlpha),
-            stop2Pos to tokens.stop2Color.copy(alpha = tokens.stop2Color.alpha * scrimAlpha),
-            stopMidPos to stopMid.copy(alpha = stopMid.alpha * scrimAlpha),
-            1.00f to tokens.stop3Color.copy(alpha = tokens.stop3Color.alpha * scrimAlpha),
+        val endColor = tokens.stop3Color.copy(alpha = tokens.stop3Color.alpha * scrimAlpha)
+        val created = MochiSmoothGradient.vertical(
+            from = endColor.copy(alpha = 0f),
+            to = endColor,
             startY = topY,
             endY = bottomY,
         )

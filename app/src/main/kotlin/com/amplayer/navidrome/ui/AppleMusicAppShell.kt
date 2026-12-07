@@ -23,6 +23,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
@@ -39,8 +40,12 @@ import com.amplayer.navidrome.core.designsystem.components.LocalAmDockBackdropSc
 import com.amplayer.navidrome.core.designsystem.components.amBottomChromeHeight
 import com.amplayer.navidrome.core.designsystem.mochi.LocalWeiloToastController
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiToastHost
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloThemeRevealHost
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloToastController
+import com.amplayer.navidrome.core.designsystem.mochi.rememberWeiloThemeRevealState
 import com.amplayer.navidrome.core.designsystem.mochi.rememberWeiloToastController
+import ui.feice.mochi.effect.overscroll.MochiOverscrollSpec
+import ui.feice.mochi.effect.overscroll.ProvideMochiOverscroll
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.designsystem.theme.AmThemeMode
 import com.amplayer.navidrome.core.designsystem.theme.AppleMusicTheme
@@ -71,6 +76,17 @@ import com.amplayer.navidrome.ui.navigation.resolveEffectiveDarkNavigationBar
 import com.amplayer.navidrome.ui.playlists.LocalPlaylistActions
 import com.amplayer.navidrome.ui.playlists.PlaylistEditorHost
 import com.amplayer.navidrome.ui.playlists.PlaylistEditorViewModel
+
+/**
+ * Root rollback switch for global iOS 26 Cresto [ProvideMochiOverscroll] physics.
+ */
+private const val ENABLE_MOCHI_OVERSCROLL: Boolean = true
+
+private val RootMochiOverscrollSpec = MochiOverscrollSpec(
+    rubberBand = 0.65f,
+    stiffness = 150f,
+    dampingRatio = 1f,
+)
 
 /**
  * Thin top-level WeiloX application shell.
@@ -123,6 +139,7 @@ fun AppleMusicAppShell(
         AmThemeMode.LIGHT -> false
         AmThemeMode.DARK, AmThemeMode.OLED_BLACK -> true
     }
+    val themeRevealState = rememberWeiloThemeRevealState()
 
     AppShellLifecycleAndEffectsHost(
         activeServerId = activeServerId,
@@ -137,6 +154,7 @@ fun AppleMusicAppShell(
     AdaptiveAppShellSystemBarEffect(
         isDark = isDark,
         isSignedIn = isSignedIn,
+        isThemeRevealing = themeRevealState.isRevealing,
         navState = navState,
         playerSheetState = playerSheetState,
         albumZoomController = albumZoomController,
@@ -156,10 +174,15 @@ fun AppleMusicAppShell(
 
     val customFontFamily = rememberCustomFontFamily(filePath = customFontPath)
 
-    AppleMusicTheme(
-        themeMode = themeMode,
-        customFontFamily = customFontFamily,
+    WeiloThemeRevealHost(
+        state = themeRevealState,
+        modifier = Modifier.fillMaxSize(),
     ) {
+        val themedShellContent: @Composable () -> Unit = {
+            AppleMusicTheme(
+                themeMode = themeMode,
+                customFontFamily = customFontFamily,
+            ) {
         val amColors = AmTheme.colors
         val toastController = rememberWeiloToastController()
         DisposableEffect(toastController) {
@@ -329,6 +352,17 @@ fun AppleMusicAppShell(
                 }
             }
         }
+            }
+        }
+
+        if (ENABLE_MOCHI_OVERSCROLL) {
+            ProvideMochiOverscroll(
+                spec = RootMochiOverscrollSpec,
+                content = themedShellContent,
+            )
+        } else {
+            themedShellContent()
+        }
     }
 }
 
@@ -455,6 +489,7 @@ internal val LocalAlbumBackdropPolarityRegistry:
 private fun AdaptiveAppShellSystemBarEffect(
     isDark: Boolean,
     isSignedIn: Boolean,
+    isThemeRevealing: Boolean,
     navState: com.amplayer.navidrome.ui.navigation.AppShellNavigationState,
     playerSheetState: PlayerSheetState,
     albumZoomController: AlbumZoomController?,
@@ -499,14 +534,26 @@ private fun AdaptiveAppShellSystemBarEffect(
 
     val currentOnDarkModeResolved by rememberUpdatedState(onDarkModeResolved)
     val currentOnSystemBarStylesResolved by rememberUpdatedState(onSystemBarStylesResolved)
-    DisposableEffect(effectiveDarkStatusBar, effectiveDarkNavBar) {
+    val applySystemBarStyles = {
         val splitCallback = currentOnSystemBarStylesResolved
         if (splitCallback != null) {
             splitCallback(effectiveDarkStatusBar, effectiveDarkNavBar)
         } else {
             currentOnDarkModeResolved(effectiveDarkStatusBar)
         }
-        onDispose {}
+    }
+    // During an active theme reveal, commit polarity on frame 2 after the window capture has
+    // landed so status/nav bar icons never flash ahead of the circular reveal hole.
+    if (isThemeRevealing) {
+        LaunchedEffect(effectiveDarkStatusBar, effectiveDarkNavBar, isThemeRevealing) {
+            withFrameNanos { }
+            applySystemBarStyles()
+        }
+    } else {
+        DisposableEffect(effectiveDarkStatusBar, effectiveDarkNavBar) {
+            applySystemBarStyles()
+            onDispose {}
+        }
     }
 }
 

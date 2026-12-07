@@ -39,7 +39,9 @@ import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiActivityIndicato
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiButton
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiChip
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiSwitch
+import androidx.compose.foundation.shape.RoundedCornerShape
 import ui.feice.mochi.basic.MochiButtonStyle
+import com.amplayer.navidrome.core.designsystem.theme.AmHardwareShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.designsystem.theme.tabularNumbers
@@ -58,7 +60,7 @@ import com.kyant.capsule.ContinuousCapsule
 import com.kyant.capsule.ContinuousRoundedRectangle
 import kotlinx.collections.immutable.persistentListOf
 
-private val EndpointCardShape = ContinuousRoundedRectangle(14.dp)
+private val EndpointCardShape = RoundedCornerShape(14.dp)
 
 /**
  * Top status & routing control panel rendered on the single-server detail page when editing an
@@ -801,8 +803,8 @@ private fun RouteMiniBadge(
         style = AmTheme.typography.badgeMicro.copy(fontWeight = FontWeight.Medium),
         color = contentColor,
         modifier = Modifier
-            .clip(ContinuousCapsule)
-            .background(containerColor, ContinuousCapsule)
+            .clip(AmHardwareShapes.Capsule)
+            .background(containerColor, AmHardwareShapes.Capsule)
             .padding(horizontal = 7.dp, vertical = 2.dp),
     )
 }

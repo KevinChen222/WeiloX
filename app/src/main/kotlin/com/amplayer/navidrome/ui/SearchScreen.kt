@@ -80,7 +80,7 @@ import com.amplayer.navidrome.core.designsystem.components.rememberLargeTitleCol
 import com.amplayer.navidrome.core.designsystem.cover.AmCoverArtwork
 import com.amplayer.navidrome.core.designsystem.cover.CoverArtTier
 import com.amplayer.navidrome.core.designsystem.cover.SubsonicCoverRequest
-import com.amplayer.navidrome.core.designsystem.motion.amElasticPullStretch
+import com.amplayer.navidrome.core.designsystem.theme.AmHardwareShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.jelly.JellyZoomPhase
@@ -261,8 +261,7 @@ private fun SearchBrowseContent(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(colors.bgCanvas)
-            .nestedScroll(collapseState.overscrollConnection),
+            .background(colors.bgCanvas),
     ) {
         LazyColumn(
             state = listState,
@@ -270,7 +269,6 @@ private fun SearchBrowseContent(
                 .fillMaxSize()
                 .liquidGlassSource(topBarBackdrop, enabled = pinnedTopBarSamplingEnabled)
                 .background(colors.bgCanvas)
-                .amElasticPullStretch(collapseState.pullOverscrollPx)
                 .testTag("search_list"),
             contentPadding = PaddingValues(bottom = bottomClearance + 16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
@@ -464,9 +462,9 @@ private fun SearchActiveContent(
                             color = colors.brandText,
                             modifier = Modifier
                                 .testTag("clear_recent_searches")
-                                .clip(AmShapes.SearchField)
+                                .clip(AmHardwareShapes.SearchField)
                                 .weiloTrackRowPressFeedback(
-                                    shape = AmShapes.SearchField,
+                                    shape = AmHardwareShapes.SearchField,
                                     interactionSource = clearInteractionSource,
                                     tint = colors.brandPrimary,
                                 )
@@ -585,8 +583,8 @@ private fun SearchActiveContent(
                         softWrap = false,
                         modifier = Modifier
                             .testTag("search_source_badge")
-                            .clip(AmShapes.Pill)
-                            .background(colors.brandContainer, AmShapes.Pill)
+                            .clip(AmHardwareShapes.Capsule)
+                            .background(colors.brandContainer, AmHardwareShapes.Capsule)
                             .padding(horizontal = 11.dp, vertical = 4.dp),
                     )
                 }
@@ -865,13 +863,13 @@ private fun GenreBrowseCard(
         modifier = modifier
             .height(86.dp)
             .testTag("genre_card_${genre.name}")
-            .weiloCardPressFeedback(shape = AmShapes.ArtworkCard)
-            .clip(AmShapes.ArtworkCard)
+            .weiloCardPressFeedback(shape = AmHardwareShapes.GridCard)
+            .clip(AmHardwareShapes.GridCard)
             .background(
                 Brush.linearGradient(
                     colors = listOf(palette.first, palette.second),
                 ),
-                AmShapes.ArtworkCard,
+                AmHardwareShapes.GridCard,
             )
             .clickable(
                 interactionSource = cardInteractionSource,

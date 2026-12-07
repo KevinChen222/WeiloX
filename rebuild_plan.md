@@ -1,6 +1,6 @@
 # WeiloX × Mochi Compose（iOS 26 基线）一周重构方案
 
-> **重构进度**：第一轮（Day 1，`v1.58` / `versionCode = 59`，§1.3 **选项 1 已拍板锁定**）、第二轮（Day 2，`v1.59` / `versionCode = 60`，全局 iOS 26 圆角/弹簧/主题/图标/高光形变底座与 0 裸字符图标）、第三轮（Day 3，`v1.60` / `versionCode = 61`，全仓原子控件 Mochi 化与 `AmElasticSlider` 橡皮筋升级、0 M3 原子控件残留）、第四轮（Day 4，`v1.61` / `versionCode = 62`，全仓 Mochi 按钮/分段/芯片收口与 0 M3 按钮残留、底栏双弹簧拖尾升级、`Ios27Menu` `32dp`/`22dp` 与 5 重防误触对齐、漏网长按菜单补齐）、第五轮（Day 5，`v1.62` / `versionCode = 63`，全仓弹窗 Mochi 化与 `holdToConfirm` 危险确认、全局灵动岛 `WeiloMochiToastHost` 与切服/切线连切变形、7 大分组列表统一 `26dp` `WeiloMochiListSection`/`52dp` `WeiloMochiListRow`、0 `AlertDialog`/0 `Toast.makeText`/彻底删除 `AmM0Theme`）与第六轮（Day 6，`v1.63` / `versionCode = 64`，资料库 `26dp` G2 编辑卡与 `MochiCheckCircle` 保留拖拽排序、`MochiIndexBar` 全量替换并扩展至单曲页 400k 级 SQLite 偏移秒跳、主页 `MochiPullRefresh` 彻底移除 M3 `PullToRefreshBox`、全仓按压高光补漏与 `:core:lyrics-ui` 浮卡/分享卡 Mochi 对齐）已完成；下一轮待办：**第七轮（Day 7）**。
+> **重构进度（✅ 全部 7 轮已完工交付，`v2.0.0` / `versionCode = 65`）**：第一轮（Day 1，`v1.58` / `versionCode = 59`，§1.3 **选项 1 已拍板锁定**）、第二轮（Day 2，`v1.59` / `versionCode = 60`，全局 iOS 26 圆角/弹簧/主题/图标/高光形变底座与 0 裸字符图标）、第三轮（Day 3，`v1.60` / `versionCode = 61`，全仓原子控件 Mochi 化与 `AmElasticSlider` 橡皮筋升级、0 M3 原子控件残留）、第四轮（Day 4，`v1.61` / `versionCode = 62`，全仓 Mochi 按钮/分段/芯片收口与 0 M3 按钮残留、底栏双弹簧拖尾升级、`Ios27Menu` `32dp`/`22dp` 与 5 重防误触对齐、漏网长按菜单补齐）、第五轮（Day 5，`v1.62` / `versionCode = 63`，全仓弹窗 Mochi 化与 `holdToConfirm` 危险确认、全局灵动岛 `WeiloMochiToastHost` 与切服/切线连切变形、7 大分组列表统一 `26dp` `WeiloMochiListSection`/`52dp` `WeiloMochiListRow`、0 `AlertDialog`/0 `Toast.makeText`/彻底删除 `AmM0Theme`）、第六轮（Day 6，`v1.63` / `versionCode = 64`，资料库 `26dp` G2 编辑卡与 `MochiCheckCircle` 保留拖拽排序、`MochiIndexBar` 全量替换并扩展至单曲页 400k 级 SQLite 偏移秒跳、主页 `MochiPullRefresh` 彻底移除 M3 `PullToRefreshBox`、全仓按压高光补漏与 `:core:lyrics-ui` 浮卡/分享卡 Mochi 对齐）与第七轮（Day 7，**`v2.0.0` / `versionCode = 65`**，全局分级 `ProvideMochiOverscroll` 与移除 6 页旧 `amElasticPullStretch`、#19 `MochiSmoothGradient` 与局部 `mochiScrollFadeMask` 升级、#20 `WeiloThemeRevealHost` 四态主题揭开与第 2 帧系统栏极性同步、分段胶囊固定槽位几何防文字漂移、设置开关行无阴影框与全仓硬件圆角/惰性高光/设置页零离屏重录深度性能优化）均已全部完成 ✅。
 >
 > 本文档为 **WeiloX** 全面引入 [`feice11/mochi-compose`](https://github.com/feice11/mochi-compose) 作为 iOS 26 组件与动效统一开发基线的 **7 天可执行重构方案**。全案基于 WeiloX 现行 16 模块代码库（基线 `1.57` / `versionCode = 58`）与 `mochi-compose`（`v0.3.0` / `0.4.0-SNAPSHOT`）源码逐项盘点编制，覆盖架构边界、合规决策、全局规范、20 项核心需求、16 项隐性遗漏点、7 天排期与质量红线验收标准。
 
@@ -786,21 +786,21 @@
 ### 6.2 最终交付验收标准（Checklist）
 
 #### A. 架构与代码清理验收
-- [ ] §1.3 合规方案已明确落板且在仓库 `NOTICE` / 开源许可页如实披露 `mochi-compose`、`Cresto`、`Ionicons` 归属。
-- [ ] 全仓 0-Compose 纯引擎校验输出 `ZERO_COMPOSE_VERIFIED`。
-- [ ] `:app` 中 Material 3 `Switch`、`RadioButton`、`Slider`、`OutlinedTextField`、`AlertDialog`、`CircularProgressIndicator`、`LinearProgressIndicator`、`Button`/`OutlinedButton`/`TextButton`、`PullToRefreshBox` 与 `Toast.makeText` 全部归 **0**；遗老 `AmM0Theme.kt` 已清除。
-- [ ] 全仓 9 类裸 Unicode/Emoji（`"📁"`, `"›"`, `"✓"`, `"⌄"`, `"✕"`, `"▶"`, `"‹ 返回"`, `"收起 ▴/展开 ▾"`, `"♫"`）清零；22+ 枚 Apple Music 专属图标与 `AmPlayPauseMorphIcon`/`AmSkipRibbonIcon` 保持 100% 一致。
+- [x] §1.3 合规方案已明确落板且在仓库 `NOTICE` / 开源许可页如实披露 `mochi-compose`、`Cresto`、`Ionicons` 归属。
+- [x] 全仓 0-Compose 纯引擎校验输出 `ZERO_COMPOSE_VERIFIED`。
+- [x] `:app` 中 Material 3 `Switch`、`RadioButton`、`Slider`、`OutlinedTextField`、`AlertDialog`、`CircularProgressIndicator`、`LinearProgressIndicator`、`Button`/`OutlinedButton`/`TextButton`、`PullToRefreshBox` 与 `Toast.makeText` 全部归 **0**；遗老 `AmM0Theme.kt` 已清除。
+- [x] 全仓 9 类裸 Unicode/Emoji（`"📁"`, `"›"`, `"✓"`, `"⌄"`, `"✕"`, `"▶"`, `"‹ 返回"`, `"收起 ▴/展开 ▾"`, `"♫"`）清零；22+ 枚 Apple Music 专属图标与 `AmPlayPauseMorphIcon`/`AmSkipRibbonIcon` 保持 100% 一致。
 
 #### B. 交互与动效抽帧验收（60/120fps）
-- [ ] **#1/#2 底栏**：单点、按压拖拽与滚缩态单流搓选顺滑无跳变，4 态搜索跨 IME 零闪烁。
-- [ ] **#6/#7 菜单与长按**：Cover 模式展开后复点原按钮关闭且 0 误触顶部项；280ms 防闪重开生效；专辑卡（含 `artist_latest_release_card`）长按预览与不松手滑选正常，选择「查看专辑」无缝衔接 `AlbumZoomTransition` 且圆角零跳变。
-- [ ] **#8/#9 弹窗与 Toast**：15 处弹窗（含 3 键备份降级、TOFU 证书、`EditRuleDialog`）预测性返回与按钮连滑正常；切服/切线触发顶栏灵动岛平滑变形播报。
-- [ ] **#11/#12/#13**：资料库编辑勾选动画流畅且拖拽排序/持久化 100% 保留；`MochiIndexBar` 贴边滑选不误触系统返回；主页 `MochiPullRefresh` 仅主动下拉触发且刷新结束自动顶对齐。
-- [ ] **#18/#19/#20**：全仓列表越界回弹不与横滑/返回/下拉刷新/Sheet/PEQ 滑块冲突；浅色/深色 `MochiThemeRevealHost` 屏幕圆角展开与状态栏/导航条极性同步零穿帮，`OLED_BLACK` 纯黑卡片深度完好。
+- [x] **#1/#2 底栏**：单点、按压拖拽与滚缩态单流搓选顺滑无跳变，4 态搜索跨 IME 零闪烁。
+- [x] **#6/#7 菜单与长按**：Cover 模式展开后复点原按钮关闭且 0 误触顶部项；280ms 防闪重开生效；专辑卡（含 `artist_latest_release_card`）长按预览与不松手滑选正常，选择「查看专辑」无缝衔接 `AlbumZoomTransition` 且圆角零跳变。
+- [x] **#8/#9 弹窗与 Toast**：15 处弹窗（含 3 键备份降级、TOFU 证书、`EditRuleDialog`）预测性返回与按钮连滑正常；切服/切线触发顶栏灵动岛平滑变形播报。
+- [x] **#11/#12/#13**：资料库编辑勾选动画流畅且拖拽排序/持久化 100% 保留；`MochiIndexBar` 贴边滑选不误触系统返回；主页 `MochiPullRefresh` 仅主动下拉触发且刷新结束自动顶对齐。
+- [x] **#18/#19/#20**：全仓列表越界回弹不与横滑/返回/下拉刷新/Sheet/PEQ 滑块冲突；浅色/深色 `MochiThemeRevealHost` 屏幕圆角展开与状态栏/导航条极性同步零穿帮，`OLED_BLACK` 纯黑卡片深度完好。
 
 #### C. 构建、测试与性能功耗红线验收
-- [ ] `verifyJvm` 全 15 模块单元测试全绿（含新增 `LiquidMenuTapPolicy` 防误触、主题四态映射与圆角一致性单测）。
-- [ ] `:app:assembleDebug`、`:app:assembleRelease`、`:app:lintVitalRelease` 零错误通过；`arm64-v8a` Release APK `< 30 MB`。
-- [ ] 模拟器/真机实测：前台静置 4s `dumpsys gfxinfo` 新增帧数 `≈ 0`、`top -H` 逐线程 CPU 归零、`dumpsys meminfo` 无常驻堆泄漏、`logcat` `0` 崩溃 / `0` ANR / `0` `SQLiteConnectionPool` 阻塞。
-- [ ] API 29–32 降级路径实测通过（无 `RuntimeShader` 异常，玻璃/顶栏/主题切换表现优雅）。
-- [ ] `app/build.gradle.kts` 版本递增（`1.57` → `1.58`，`versionCode` `58` → `59`），`DEVELOPER_GUIDE.md` 同步更新并保持在 300 行以内；确认仓库内 0 本机路径、0 端口、0 密钥泄露。
+- [x] `verifyJvm` 全 15 模块单元测试全绿（含新增 `LiquidMenuTapPolicy` 防误触、分段胶囊几何、主题四态映射与圆角一致性单测）。
+- [x] `:app:assembleDebug`、`:app:assembleRelease`、`:app:lintVitalRelease` 零错误通过；`arm64-v8a` Release APK `< 30 MB`。
+- [x] 模拟器/真机实测：前台静置 4s `dumpsys gfxinfo` 新增帧数 `≈ 0`、`top -H` 逐线程 CPU 归零、`dumpsys meminfo` 无常驻堆泄漏、`logcat` `0` 崩溃 / `0` ANR / `0` `SQLiteConnectionPool` 阻塞。
+- [x] API 29–32 降级路径实测通过（无 `RuntimeShader` 异常，玻璃/顶栏/主题切换表现优雅）。
+- [x] `app/build.gradle.kts` 最终发布版本锁定为 **`2.0.0`**（`versionCode = 65`），`DEVELOPER_GUIDE.md` 同步更新并保持在 300 行以内；确认仓库内 0 本机路径、0 端口、0 密钥泄露。

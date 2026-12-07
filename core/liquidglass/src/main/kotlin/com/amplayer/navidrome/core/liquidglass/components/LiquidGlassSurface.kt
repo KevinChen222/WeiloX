@@ -231,9 +231,11 @@ fun Modifier.liquidGlassSurface(
         return glassLayer
     }
 
-    val specularBorder = Brush.verticalGradient(
-        colors = listOf(appearance.borderTop, appearance.borderBottom),
-    )
+    val specularBorder = remember(appearance.borderTop, appearance.borderBottom) {
+        Brush.verticalGradient(
+            colors = listOf(appearance.borderTop, appearance.borderBottom),
+        )
+    }
     return glassLayer.border(width = 0.5.dp, brush = specularBorder, shape = shape)
 }
 
@@ -248,12 +250,14 @@ fun Modifier.onArtworkGlassPill(
     borderTopAlpha: Float = 0.16f,
     borderBottomAlpha: Float = 0.05f,
 ): Modifier {
-    val highlightBrush = Brush.verticalGradient(
-        colors = listOf(
-            Color.White.copy(alpha = borderTopAlpha),
-            Color.White.copy(alpha = borderBottomAlpha),
-        ),
-    )
+    val highlightBrush = remember(borderTopAlpha, borderBottomAlpha) {
+        Brush.verticalGradient(
+            colors = listOf(
+                Color.White.copy(alpha = borderTopAlpha),
+                Color.White.copy(alpha = borderBottomAlpha),
+            ),
+        )
+    }
     return this
         .clip(shape)
         .background(color = tintColor, shape = shape)

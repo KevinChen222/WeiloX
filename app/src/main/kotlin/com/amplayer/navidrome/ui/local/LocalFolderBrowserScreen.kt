@@ -38,9 +38,13 @@ import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiChip
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiChipGroup
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcons
 import com.amplayer.navidrome.core.designsystem.mochi.weiloTrackRowPressFeedback
+import com.amplayer.navidrome.core.designsystem.theme.AmHardwareShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.designsystem.theme.tabularNumbers
+import ui.feice.mochi.effect.mask.mochiScrollFadeMask
+import ui.feice.mochi.effect.overscroll.mochiContainedScroll
+import ui.feice.mochi.effect.overscroll.rememberMochiOverscrollEffect
 import com.amplayer.navidrome.core.model.LocalDirectoryListing
 import com.amplayer.navidrome.core.model.LocalFolderNodeSummary
 import com.amplayer.navidrome.core.model.Song
@@ -87,11 +91,15 @@ internal fun LazyListScope.localFolderBrowserItems(
                 .padding(bottom = 10.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            // Breadcrumb bar
+            // Breadcrumb bar (Tier C inner horizontal overscroll isolation + edge fade mask)
+            val breadcrumbScrollState = rememberScrollState()
+            val breadcrumbOverscroll = rememberMochiOverscrollEffect()
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
+                    .mochiScrollFadeMask(breadcrumbScrollState, extent = 20.dp, vertical = false)
+                    .mochiContainedScroll(breadcrumbOverscroll)
+                    .horizontalScroll(breadcrumbScrollState, overscrollEffect = breadcrumbOverscroll)
                     .testTag("local_folder_breadcrumbs"),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -107,13 +115,13 @@ internal fun LazyListScope.localFolderBrowserItems(
                         color = if (isLast) colors.labelPrimary else colors.brandText,
                         modifier = Modifier
                             .testTag("local_breadcrumb_$idx")
-                            .clip(AmShapes.Pill)
+                            .clip(AmHardwareShapes.Capsule)
                             .background(
                                 if (isLast) colors.surfaceElevated else colors.brandContainer,
-                                AmShapes.Pill,
+                                AmHardwareShapes.Capsule,
                             )
                             .weiloTrackRowPressFeedback(
-                                shape = AmShapes.Pill,
+                                shape = AmHardwareShapes.Capsule,
                                 interactionSource = crumbInteractionSource,
                                 tint = if (isLast) colors.labelPrimary else colors.brandPrimary,
                             )
@@ -249,8 +257,8 @@ internal fun LazyListScope.localFolderBrowserItems(
             Box(
                 modifier = Modifier
                     .size(40.dp)
-                    .clip(AmShapes.ArtworkThumb)
-                    .background(colors.brandContainer, AmShapes.ArtworkThumb),
+                    .clip(AmHardwareShapes.ListThumb)
+                    .background(colors.brandContainer, AmHardwareShapes.ListThumb),
                 contentAlignment = Alignment.Center,
             ) {
                 Image(

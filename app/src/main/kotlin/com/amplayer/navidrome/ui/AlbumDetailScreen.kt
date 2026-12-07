@@ -116,14 +116,16 @@ import com.amplayer.navidrome.core.designsystem.cover.CoverArtTier
 import com.amplayer.navidrome.core.designsystem.cover.SubsonicCoverRequest
 import com.amplayer.navidrome.core.designsystem.cover.cachedHeroPreview
 import com.amplayer.navidrome.core.designsystem.cover.toCoilImageRequest
-import com.amplayer.navidrome.core.designsystem.motion.amElasticPullStretch
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcons
 import com.amplayer.navidrome.core.designsystem.mochi.weiloTrackRowPressFeedback
 import com.amplayer.navidrome.core.designsystem.theme.AlbumBackdropPalette
 import com.amplayer.navidrome.core.designsystem.theme.AmArtworkRadii
+import com.amplayer.navidrome.core.designsystem.theme.AmHardwareShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.designsystem.theme.tabularNumbers
+import ui.feice.mochi.effect.mask.MochiSmoothGradient
+import ui.feice.mochi.effect.overscroll.rememberMochiOverscrollEffect
 import com.amplayer.navidrome.core.jelly.JellyZoomPhase
 import com.amplayer.navidrome.core.liquidglass.components.liquidInteractiveGlass
 import com.amplayer.navidrome.core.liquidglass.optics.LocalLiquidBackdrop
@@ -431,6 +433,10 @@ fun AlbumDetailScreen(
         label = "album_pinned_title_alpha",
     )
 
+    val albumOverscroll = rememberMochiOverscrollEffect()
+    val isZoomPullActive = zoomController != null &&
+        (zoomController.phase == JellyZoomPhase.DRAGGING || zoomController.isTransitioning)
+
     CompositionLocalProvider(
         LocalLiquidGlassPalette provides glassPalette,
     ) {
@@ -442,8 +448,7 @@ fun AlbumDetailScreen(
                         albumRootCoords = coords
                     }
                 }
-                .testTag("album_detail_screen")
-                .nestedScroll(collapseState.overscrollConnection),
+                .testTag("album_detail_screen"),
         ) {
             val heroCoverSize = (maxWidth * ALBUM_HERO_COVER_WIDTH_FRACTION).coerceIn(240.dp, 304.dp)
             val viewportWidthPx = with(density) { maxWidth.toPx().coerceAtLeast(1f) }
@@ -474,17 +479,12 @@ fun AlbumDetailScreen(
             ) {}
 
             // Layer B: Scrolling Hero + Action Bar + Track List
+            // Gate Mochi overscroll while AlbumZoomTransition pull-to-dismiss or flight is active.
             LazyColumn(
                 state = listState,
+                overscrollEffect = if (isZoomPullActive) null else albumOverscroll,
                 modifier = Modifier
                     .fillMaxSize()
-                    .then(
-                        if (zoomController == null) {
-                            Modifier.amElasticPullStretch(collapseState.pullOverscrollPx)
-                        } else {
-                            Modifier
-                        },
-                    )
                     .testTag("album_detail_list"),
                 contentPadding = PaddingValues(
                     bottom = bottomClearance + 28.dp,
@@ -592,16 +592,16 @@ fun AlbumDetailScreen(
                                                 alpha = heroShadowBaseAlpha * strength,
                                             )
                                         }
-                                        .clip(AmArtworkRadii.DetailHeroShape)
+                                        .clip(AmHardwareShapes.DetailHero)
                                         .then(
                                             if (heroPainter == null) {
-                                                Modifier.background(colors.artworkPlaceholder, AmArtworkRadii.DetailHeroShape)
+                                                Modifier.background(colors.artworkPlaceholder, AmHardwareShapes.DetailHero)
                                             } else {
                                                 Modifier
                                             },
                                         )
                                         .drawWithCache {
-                                            val outline = AmArtworkRadii.DetailHeroShape.createOutline(size, layoutDirection, this)
+                                            val outline = AmHardwareShapes.DetailHero.createOutline(size, layoutDirection, this)
                                             val stroke = Stroke(width = 0.5.dp.toPx())
                                             onDrawWithContent {
                                                 drawContent()
@@ -671,9 +671,9 @@ fun AlbumDetailScreen(
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier
                                     .testTag("album_detail_artist")
-                                    .clip(AmShapes.SearchField)
+                                    .clip(AmHardwareShapes.SearchField)
                                     .weiloTrackRowPressFeedback(
-                                        shape = AmShapes.SearchField,
+                                        shape = AmHardwareShapes.SearchField,
                                         interactionSource = artistInteractionSource,
                                         tint = artistInk,
                                         enabled = album.effectiveArtists.isNotEmpty(),
@@ -871,13 +871,13 @@ fun AlbumDetailScreen(
                                         Box(
                                             modifier = Modifier
                                                 .fillMaxSize()
-                                                .clip(ContinuousCapsule)
+                                                .clip(AmHardwareShapes.Capsule)
                                                 .background(
                                                     color = lightPlayFill,
-                                                    shape = ContinuousCapsule,
+                                                    shape = AmHardwareShapes.Capsule,
                                                 )
                                                 .drawWithCache {
-                                                    val outline = ContinuousCapsule.createOutline(size, layoutDirection, this)
+                                                    val outline = AmHardwareShapes.Capsule.createOutline(size, layoutDirection, this)
                                                     val stroke = Stroke(width = 0.6.dp.toPx())
                                                     onDrawWithContent {
                                                         drawContent()
@@ -918,14 +918,14 @@ fun AlbumDetailScreen(
                                                 .graphicsLayer {
                                                     compositingStrategy = CompositingStrategy.Offscreen
                                                 }
-                                                .clip(ContinuousCapsule)
+                                                .clip(AmHardwareShapes.Capsule)
                                                 .background(
                                                     color = if (playEnabled) {
                                                         Color.White
                                                     } else {
                                                         Color.White.copy(alpha = 0.65f)
                                                     },
-                                                    shape = ContinuousCapsule,
+                                                    shape = AmHardwareShapes.Capsule,
                                                 ),
                                             contentAlignment = Alignment.Center,
                                         ) {
@@ -1558,8 +1558,8 @@ private fun AlbumAudiophileMetadataBlock(
                 color = primaryInk,
                 modifier = Modifier
                     .padding(bottom = 3.dp)
-                    .clip(ContinuousCapsule)
-                    .background(badgeFill, ContinuousCapsule)
+                    .clip(AmHardwareShapes.Capsule)
+                    .background(badgeFill, AmHardwareShapes.Capsule)
                     .padding(horizontal = 8.dp, vertical = 3.dp)
                     .testTag("album_detail_dr_badge"),
             )
@@ -1640,14 +1640,13 @@ private fun AlbumDescriptionBlock(
                             val fadeTop = (size.height - lineHeightPx).coerceAtLeast(0f)
                             val maskWidth = 78.dp.toPx().coerceAtMost(size.width)
                             val maskStartX = (size.width - maskWidth).coerceAtLeast(0f)
+                            val fadeSolidX = maskStartX + maskWidth * 0.64f
                             drawRect(
-                                brush = Brush.horizontalGradient(
-                                    0.00f to Color.Transparent,
-                                    0.42f to Color.Black.copy(alpha = 0.85f),
-                                    0.64f to Color.Black,
-                                    1.00f to Color.Black,
+                                brush = MochiSmoothGradient.horizontal(
+                                    from = Color.Transparent,
+                                    to = Color.Black,
                                     startX = maskStartX,
-                                    endX = size.width,
+                                    endX = fadeSolidX,
                                 ),
                                 topLeft = Offset(maskStartX, fadeTop),
                                 size = Size(maskWidth, size.height - fadeTop),
@@ -1743,9 +1742,9 @@ private fun ImmersiveAlbumTrackRow(
             modifier = Modifier
                 .weight(1f)
                 .heightIn(min = ALBUM_TRACK_ROW_HEIGHT)
-                .clip(AmShapes.SearchField)
+                .clip(AmHardwareShapes.SearchField)
                 .weiloTrackRowPressFeedback(
-                    shape = AmShapes.SearchField,
+                    shape = AmHardwareShapes.SearchField,
                     tint = if (isLightBackdrop) Color.Black else Color.White,
                     alpha = if (isLightBackdrop) 0.08f else 0.12f,
                 )

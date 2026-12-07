@@ -50,6 +50,8 @@ import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiTipBanner
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloTipBannerTone
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.designsystem.theme.tabularNumbers
+import ui.feice.mochi.effect.overscroll.mochiContainedScroll
+import ui.feice.mochi.effect.overscroll.rememberMochiOverscrollEffect
 import com.amplayer.navidrome.core.liquidglass.optics.LiquidBackdrop
 import com.amplayer.navidrome.core.liquidglass.optics.LocalLiquidBackdrop
 import com.amplayer.navidrome.core.model.AudioDeviceCategory
@@ -122,12 +124,15 @@ internal fun HifiDspSheet(
 
         AmHairlineDivider(color = Color(0x22FFFFFF))
 
+        val sheetScrollState = rememberScrollState()
+        val sheetOverscroll = rememberMochiOverscrollEffect()
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .weight(1f, fill = false)
                 .heightIn(max = 500.dp)
-                .verticalScroll(rememberScrollState())
+                .mochiContainedScroll(sheetOverscroll)
+                .verticalScroll(sheetScrollState, overscrollEffect = sheetOverscroll)
                 .padding(top = 14.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {

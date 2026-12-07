@@ -2,6 +2,7 @@ package com.amplayer.navidrome.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -53,6 +54,7 @@ import com.amplayer.navidrome.core.designsystem.mochi.weiloDialogAction
 import ui.feice.mochi.basic.MochiDialogActionRole
 import ui.feice.mochi.list.MochiListDefaults
 import ui.feice.mochi.shape.MochiRoundedRectangle
+import com.amplayer.navidrome.core.designsystem.theme.AmHardwareShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.designsystem.theme.tabularNumbers
@@ -60,7 +62,7 @@ import com.amplayer.navidrome.core.model.AuthMode
 import com.kyant.capsule.ContinuousRoundedRectangle
 import kotlinx.collections.immutable.persistentListOf
 
-internal val ServerFormCardShape = MochiRoundedRectangle(MochiListDefaults.SectionCorner)
+internal val ServerFormCardShape = AmHardwareShapes.SettingsSectionCard
 internal val ServerFormPrimaryButtonShape = ContinuousRoundedRectangle(14.dp)
 
 /**
@@ -486,14 +488,16 @@ internal fun ServerHttpToggleRow(
     tag: String = ServerFormContract.TAG_ALLOW_HTTP_TOGGLE,
 ) {
     val colors = AmTheme.colors
+    val rowInteractionSource = remember { MutableInteractionSource() }
     Row(
         modifier = modifier
             .fillMaxWidth()
             .heightIn(min = 48.dp)
-            .clip(AmShapes.SearchField)
             .toggleable(
                 value = checked,
                 enabled = enabled,
+                interactionSource = rowInteractionSource,
+                indication = null,
                 role = Role.Switch,
                 onValueChange = onCheckedChange,
             )
@@ -516,7 +520,7 @@ internal fun ServerHttpToggleRow(
         }
         WeiloMochiSwitch(
             checked = checked,
-            onCheckedChange = null,
+            onCheckedChange = onCheckedChange,
             enabled = enabled,
             modifier = Modifier.clearAndSetSemantics {},
         )

@@ -70,7 +70,7 @@ import com.amplayer.navidrome.core.designsystem.components.rememberLargeTitleCol
 import com.amplayer.navidrome.core.designsystem.cover.AmCoverArtwork
 import com.amplayer.navidrome.core.designsystem.cover.CoverArtTier
 import com.amplayer.navidrome.core.designsystem.cover.SubsonicCoverRequest
-import com.amplayer.navidrome.core.designsystem.motion.amElasticPullStretch
+import com.amplayer.navidrome.core.designsystem.theme.AmHardwareShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.designsystem.theme.tabularNumbers
@@ -346,8 +346,7 @@ fun LibrarySongsScreen(
         modifier = modifier
             .fillMaxSize()
             .testTag("library_subpage_all_songs")
-            .background(colors.bgCanvas)
-            .nestedScroll(collapseState.overscrollConnection),
+            .background(colors.bgCanvas),
     ) {
         LazyColumn(
             state = listState,
@@ -355,7 +354,6 @@ fun LibrarySongsScreen(
                 .fillMaxSize()
                 .liquidGlassSource(topBarBackdrop, enabled = pinnedTopBarSamplingEnabled)
                 .background(colors.bgCanvas)
-                .amElasticPullStretch(collapseState.pullOverscrollPx)
                 .testTag("library_songs_list"),
             contentPadding = contentPadding,
         ) {
@@ -701,7 +699,7 @@ private fun LibrarySongPlaceholderRow(
         Box(
             modifier = Modifier
                 .size(44.dp)
-                .clip(AmShapes.ArtworkThumb)
+                .clip(AmHardwareShapes.ListThumb)
                 .background(surfaceColor),
         )
         Column(
@@ -712,14 +710,14 @@ private fun LibrarySongPlaceholderRow(
                 modifier = Modifier
                     .fillMaxWidth(0.56f)
                     .height(14.dp)
-                    .clip(AmShapes.Badge)
+                    .clip(AmHardwareShapes.Badge)
                     .background(surfaceColor),
             )
             Box(
                 modifier = Modifier
                     .fillMaxWidth(0.36f)
                     .height(11.dp)
-                    .clip(AmShapes.Badge)
+                    .clip(AmHardwareShapes.Badge)
                     .background(surfaceColor.copy(alpha = 0.72f)),
             )
         }

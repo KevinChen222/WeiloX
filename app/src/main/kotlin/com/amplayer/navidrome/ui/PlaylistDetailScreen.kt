@@ -76,7 +76,7 @@ import com.amplayer.navidrome.core.designsystem.cover.SubsonicCoverRequest
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcons
 import com.amplayer.navidrome.core.designsystem.mochi.weiloCardPressFeedback
 import com.amplayer.navidrome.core.designsystem.mochi.weiloTrackRowPressFeedback
-import com.amplayer.navidrome.core.designsystem.motion.amElasticPullStretch
+import com.amplayer.navidrome.core.designsystem.theme.AmHardwareShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.designsystem.theme.tabularNumbers
@@ -222,8 +222,7 @@ fun PlaylistDetailScreen(
     Box(
         modifier = modifier
             .fillMaxSize()
-            .testTag("playlist_detail_screen")
-            .nestedScroll(collapseState.overscrollConnection),
+            .testTag("playlist_detail_screen"),
     ) {
         Box(
             modifier = Modifier
@@ -241,8 +240,7 @@ fun PlaylistDetailScreen(
                 state = listState,
                 modifier = Modifier
                     .fillMaxSize()
-                    .testTag("playlist_detail_list")
-                    .amElasticPullStretch(collapseState.pullOverscrollPx),
+                    .testTag("playlist_detail_list"),
                 contentPadding = PaddingValues(
                     start = 20.dp,
                     end = 20.dp,
@@ -279,8 +277,8 @@ fun PlaylistDetailScreen(
                                         if (coverClickable) {
                                             val heroCoverInteraction = remember { MutableInteractionSource() }
                                             Modifier
-                                                .weiloCardPressFeedback(shape = AmShapes.ArtworkHero)
-                                                .clip(AmShapes.ArtworkHero)
+                                                .weiloCardPressFeedback(shape = AmHardwareShapes.DetailHero)
+                                                .clip(AmHardwareShapes.DetailHero)
                                                 .clickable(
                                                     interactionSource = heroCoverInteraction,
                                                     indication = null,
@@ -490,8 +488,8 @@ fun PlaylistDetailScreen(
                             Row(
                                 modifier = Modifier
                                     .weight(1f)
-                                    .clip(AmShapes.SearchField)
-                                    .weiloTrackRowPressFeedback(shape = AmShapes.SearchField)
+                                    .clip(AmHardwareShapes.SearchField)
+                                    .weiloTrackRowPressFeedback(shape = AmHardwareShapes.SearchField)
                                     .combinedClickable(
                                         interactionSource = rowInteraction,
                                         indication = rowIndication,

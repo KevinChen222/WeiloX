@@ -33,15 +33,18 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.asAndroidPath
 import androidx.compose.ui.graphics.asComposePath
 import androidx.compose.ui.graphics.drawOutline
+import androidx.compose.ui.graphics.drawscope.ContentDrawScope
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.isSpecified
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.SuspendingPointerInputModifierNode
 import androidx.compose.ui.node.DelegatingNode
+import androidx.compose.ui.node.DrawModifierNode
 import androidx.compose.ui.node.ModifierNodeElement
 import androidx.compose.ui.platform.InspectorInfo
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.toSize
 import kotlin.math.exp
@@ -276,8 +279,12 @@ public fun rememberMochiGlowState(spec: MochiGlowSpec = MochiGlowDefaults.spec()
  */
 public fun Modifier.mochiGlow(state: MochiGlowState, shape: Shape, origin: () -> Offset = { Offset.Zero }): Modifier = this
     .drawWithCache {
-        val outline = shape.createOutline(size, layoutDirection, this)
-        onDrawBehind { drawGlow(state, outline, state.center - origin()) }
+        var cachedOutline: Outline? = null
+        onDrawBehind {
+            if (state.intensity <= 0.01f) return@onDrawBehind
+            val outline = cachedOutline ?: shape.createOutline(size, layoutDirection, this).also { cachedOutline = it }
+            drawGlow(state, outline, state.center - origin())
+        }
     }
 
 /**
@@ -288,6 +295,135 @@ public fun Modifier.mochiGlow(state: MochiGlowState, shape: Shape, origin: () ->
 public fun Modifier.mochiPressGlow(state: MochiGlowState, shape: Shape, radius: Dp? = null): Modifier = this
     .then(PressGlowElement(state, radius))
     .mochiGlow(state, shape)
+
+/**
+ * 零静止分配的惰性按压高光：滚动与静置期间不创建 [MochiGlowState]、`Animatable`、`MochiFollowSpring`、
+ * `CoroutineScope` 或形状 [Outline]，仅在首次真正按下时按需构造，适合高频列表项与卡片。
+ */
+public fun Modifier.mochiLazyPressGlow(shape: Shape, spec: MochiGlowSpec, radius: Dp? = null): Modifier = this
+    .then(LazyPressGlowElement(shape, spec, radius))
+
+private data class LazyPressGlowElement(val shape: Shape, val spec: MochiGlowSpec, val radius: Dp?) :
+    ModifierNodeElement<LazyPressGlowNode>() {
+    override fun create(): LazyPressGlowNode = LazyPressGlowNode(shape, spec, radius)
+
+    override fun update(node: LazyPressGlowNode) {
+        if (node.shape != shape) {
+            node.shape = shape
+            node.invalidateOutline()
+        }
+        if (node.spec != spec) {
+            node.spec = spec
+            node.updateSpec(spec)
+        }
+        if (node.radius != radius) {
+            node.radius = radius
+            node.pointer.resetPointerInputHandler()
+        }
+    }
+
+    override fun InspectorInfo.inspectableProperties() {
+        name = "mochiLazyPressGlow"
+    }
+}
+
+private class LazyPressGlowNode(var shape: Shape, var spec: MochiGlowSpec, var radius: Dp?) :
+    DelegatingNode(),
+    DrawModifierNode {
+    private var state by mutableStateOf<MochiGlowState?>(null)
+    private var cachedOutline: Outline? = null
+    private var cachedSize: Size = Size.Unspecified
+    private var cachedLayoutDirection: LayoutDirection? = null
+    private var cachedShape: Shape? = null
+    private var release: Job? = null
+    private var pressJob: Job? = null
+    private var activePress = false
+
+    fun invalidateOutline() {
+        cachedOutline = null
+        cachedShape = null
+    }
+
+    fun updateSpec(next: MochiGlowSpec) {
+        state?.spec = next
+    }
+
+    private fun obtainState(): MochiGlowState {
+        val existing = state
+        if (existing != null) {
+            existing.spec = spec
+            return existing
+        }
+        return MochiGlowState(spec, pointer = null, followScope = coroutineScope).also {
+            state = it
+        }
+    }
+
+    val pointer = delegate(
+        SuspendingPointerInputModifierNode {
+            val inScroll = isInScrollContainer()
+            awaitEachGesture {
+                val r = radius?.toPx() ?: MochiGlowDefaults.radius(size.toSize(), this)
+                awaitMochiPress(
+                    inScrollContainer = inScroll,
+                    onPress = { p ->
+                        activePress = true
+                        release?.cancel()
+                        pressJob?.cancel()
+                        val s = obtainState()
+                        pressJob = coroutineScope.launch { s.press(p, r) }
+                    },
+                    onMove = { state?.moveTo(it) },
+                    onRelease = { hold ->
+                        val s = state ?: return@awaitMochiPress
+                        release?.cancel()
+                        release = coroutineScope.launch {
+                            if (hold > 0L) delay(hold)
+                            pressJob?.cancel()
+                            activePress = false
+                            s.release()
+                        }
+                    },
+                )
+            }
+        },
+    )
+
+    override fun ContentDrawScope.draw() {
+        val s = state
+        if (s != null && s.intensity > 0.01f) {
+            val outline = if (
+                cachedOutline != null &&
+                cachedSize == size &&
+                cachedLayoutDirection == layoutDirection &&
+                cachedShape == shape
+            ) {
+                cachedOutline!!
+            } else {
+                shape.createOutline(size, layoutDirection, this).also {
+                    cachedOutline = it
+                    cachedSize = size
+                    cachedLayoutDirection = layoutDirection
+                    cachedShape = shape
+                }
+            }
+            drawGlow(s, outline, s.center)
+        }
+        drawContent()
+    }
+
+    override fun onDetach() {
+        val wasActive = activePress || pressJob?.isActive == true || release?.isActive == true
+        activePress = false
+        pressJob?.cancel()
+        pressJob = null
+        release?.cancel()
+        release = null
+        if (wasActive) {
+            state?.cancelFromDetach()
+        }
+    }
+}
 
 private data class PressGlowElement(val state: MochiGlowState, val radius: Dp?) : ModifierNodeElement<PressGlowNode>() {
     override fun create(): PressGlowNode = PressGlowNode(state, radius)

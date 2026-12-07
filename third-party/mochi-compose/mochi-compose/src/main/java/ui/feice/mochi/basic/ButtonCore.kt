@@ -79,7 +79,6 @@ import ui.feice.mochi.effect.glow.MochiGlowDefaults
 import ui.feice.mochi.effect.glow.MochiGlowSpec
 import ui.feice.mochi.effect.glow.MochiGlowState
 import ui.feice.mochi.effect.glow.drawGlow
-import ui.feice.mochi.effect.glow.rememberMochiGlowState
 import ui.feice.mochi.shape.G2PathCache
 import ui.feice.mochi.theme.LocalContentColor
 import ui.feice.mochi.theme.MochiGlass
@@ -170,10 +169,10 @@ internal fun ButtonCore(
     val groupGlass = glassSpec.takeIf { group != null && group.glassOn }
     val visual = remember { ButtonVisual() }
     LocalBarFlex.current?.visual = visual
-    val glow = rememberMochiGlowState(remember(colors.glow) { MochiGlowSpec(colors.glow) })
+    val glowSpec = remember(colors.glow) { MochiGlowSpec(colors.glow) }
+    val currentGlowSpec by rememberUpdatedState(glowSpec)
     val scope = rememberCoroutineScope()
     val currentOnClick by rememberUpdatedState(onClick)
-    val path = remember { G2PathCache() }
     val radiusPx = cornerRadius?.let { with(density) { it.toPx() } }
     val outlineStroke = remember(density) { Stroke(with(density) { 1.dp.toPx() }) }
     val container = if (enabled) colors.container else colors.disabledContainer
@@ -184,7 +183,7 @@ internal fun ButtonCore(
     visual.content = contentColor
     visual.fuseGroup = behavior.fuseGroup
     visual.radius = radiusPx
-    visual.glow = glow
+    visual.glow?.spec = glowSpec
     visual.pressScale = behavior.pressScale
     visual.flex = glass != null || groupGlass != null
     visual.groupGlass = groupGlass
@@ -220,24 +219,31 @@ internal fun ButtonCore(
                             glassGlow.press(finger)
                         } else {
                             val size = c?.let { Size(it.width.toFloat(), it.height.toFloat()) }
-                            if (size != null) scope.launch { glow.press(finger, MochiGlowDefaults.radius(size, density)) }
+                            if (size != null) {
+                                val g = visual.obtainGlow(currentGlowSpec, scope)
+                                scope.launch { g.press(finger, MochiGlowDefaults.radius(size, density)) }
+                            }
                         }
                     } else if (held) {
-                        glow.moveTo(finger)
+                        visual.glow?.moveTo(finger)
                         glassGlow?.drag(finger)
                     } else if (lit) {
                         lit = false
                         visual.held = false
-                        glow.markReleased()
-                        scope.launch { glow.release() }
+                        visual.glow?.let { g ->
+                            g.markReleased()
+                            scope.launch { g.release() }
+                        }
                         glassGlow?.release()
                     }
                 }
             } finally {
                 if (lit) {
                     visual.held = false
-                    glow.markReleased()
-                    scope.launch { glow.release() }
+                    visual.glow?.let { g ->
+                        g.markReleased()
+                        scope.launch { g.release() }
+                    }
                     glassGlow?.release()
                 }
             }
@@ -277,7 +283,8 @@ internal fun ButtonCore(
                     } else if (groupGlow != null) {
                         groupGlow.press(down.position + groupOrigin)
                     } else {
-                        scope.launch { glow.press(down.position, MochiGlowDefaults.radius(size.toSize(), this@mochiPointerInput)) }
+                        val g = visual.obtainGlow(currentGlowSpec, scope)
+                        scope.launch { g.press(down.position, MochiGlowDefaults.radius(size.toSize(), this@mochiPointerInput)) }
                     }
                     val touchSlop = viewConfiguration.touchSlop
                     var moved = false
@@ -287,7 +294,7 @@ internal fun ButtonCore(
                             val e = awaitPointerEvent(PointerEventPass.Main)
                             val c = e.changes.firstOrNull { it.id == down.id } ?: break
                             visual.finger = c.position
-                            glow.moveTo(c.position)
+                            visual.glow?.moveTo(c.position)
                             if (!moved && (c.position - down.position).getDistance() > touchSlop) moved = true
                             // 让给外层滚动：一过阈值就放手，这一下及之前的移动都不消费，外层的滚动检测才接得住
                             if (moved && behavior.yieldToScroll) break
@@ -308,8 +315,10 @@ internal fun ButtonCore(
                     } finally {
                         // enabled 改变会取消 pointerInput；禁用、滚动接管和卸载也必须释放形变与高光。
                         visual.held = false
-                        glow.markReleased()
-                        scope.launch { glow.release() }
+                        visual.glow?.let { g ->
+                            g.markReleased()
+                            scope.launch { g.release() }
+                        }
                         glassGlow?.release()
                         groupGlow?.release()
                     }
@@ -320,18 +329,27 @@ internal fun ButtonCore(
             .then(if (glass == null) Modifier.pressTransformLayer(visual) else Modifier)
             .drawBehind {
                 if (glass != null) return@drawBehind
+                val g = visual.glow
+                val hasGlow = g != null && g.intensity > 0.01f
+                val pressAlpha = if (enabled && colors.pressedContainer.alpha > 0f) visual.pressAmount else 0f
+                val hasPressedFill = pressAlpha > 0.01f
+                val needsPath = if (group == null) {
+                    container.alpha > 0f || hasPressedFill || colors.outline.alpha > 0f || hasGlow
+                } else {
+                    colors.outline.alpha > 0f
+                }
+                if (!needsPath) return@drawBehind
                 val r = (radiusPx ?: (size.height / 2f)).coerceAtMost(min(size.width, size.height) / 2f)
                 val rect = Rect(Offset.Zero, size)
-                val p = path.get(rect, r, 1f)
+                val p = visual.obtainPath().get(rect, r, 1f)
                 if (group == null) {
                     if (container.alpha > 0f) drawPath(p, container)
-                    if (enabled && colors.pressedContainer.alpha > 0f) {
-                        val k = visual.pressAmount
-                        if (k > 0.01f) drawPath(p, colors.pressedContainer, alpha = k)
+                    if (hasPressedFill) {
+                        drawPath(p, colors.pressedContainer, alpha = pressAlpha)
                     }
                     if (colors.outline.alpha > 0f) drawPath(p, colors.outline, style = outlineStroke)
-                    if (glow.intensity > 0.01f) {
-                        drawGlow(glow, Outline.Generic(p), glow.center, base = container)
+                    if (g != null && hasGlow) {
+                        drawGlow(g, Outline.Generic(p), g.center, base = container)
                     }
                 } else {
                     if (colors.outline.alpha > 0f) drawPath(p, colors.outline, style = outlineStroke)
@@ -501,7 +519,20 @@ internal class ButtonVisual {
     var content: Color = Color.Unspecified
     var fuseGroup: Any? = null
     var radius: Float? = null
-    var glow: MochiGlowState? = null
+    var glow by mutableStateOf<MochiGlowState?>(null)
+        private set
+    private var pathCache: G2PathCache? = null
+
+    fun obtainGlow(spec: MochiGlowSpec, scope: kotlinx.coroutines.CoroutineScope): MochiGlowState {
+        val existing = glow
+        if (existing != null) {
+            existing.spec = spec
+            return existing
+        }
+        return MochiGlowState(spec, pointer = null, followScope = scope).also { glow = it }
+    }
+
+    fun obtainPath(): G2PathCache = pathCache ?: G2PathCache().also { pathCache = it }
     var pressScale = 1.08f
 
     /**

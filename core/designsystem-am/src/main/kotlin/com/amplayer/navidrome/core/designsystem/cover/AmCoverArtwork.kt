@@ -25,7 +25,7 @@ import coil3.compose.AsyncImage
 import coil3.memory.MemoryCache
 import com.amplayer.navidrome.core.designsystem.theme.AmArtworkRadii
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
-import com.kyant.capsule.ContinuousRoundedRectangle
+import com.amplayer.navidrome.core.designsystem.theme.toHardwareClipShape
 import ui.feice.mochi.shape.MochiRoundedRectangle
 
 /**
@@ -126,18 +126,8 @@ fun AmCoverArtwork(
 }
 
 /**
- * Converts [ContinuousRoundedRectangle] into a matching hardware [RoundedCornerShape] so scrolling
- * cover tiles use GPU `RenderNode.setClipToOutline` + analytic `drawRoundRect` borders instead of
- * per-card Skia stencil `Path` masks.
+ * Converts G2 continuous shapes (`ContinuousRoundedRectangle`, `ContinuousCapsule`, `MochiCapsule`)
+ * into hardware-accelerated [RoundedCornerShape] / `CircleShape` so scrolling cover tiles use GPU
+ * `RenderNode.setClipToOutline` + analytic `drawRoundRect` borders instead of CPU Skia `Path` masks.
  */
-internal fun resolveHardwareArtworkShape(shape: Shape): Shape =
-    if (shape is ContinuousRoundedRectangle) {
-        RoundedCornerShape(
-            topStart = shape.topStart,
-            topEnd = shape.topEnd,
-            bottomEnd = shape.bottomEnd,
-            bottomStart = shape.bottomStart,
-        )
-    } else {
-        shape
-    }
+internal fun resolveHardwareArtworkShape(shape: Shape): Shape = shape.toHardwareClipShape()

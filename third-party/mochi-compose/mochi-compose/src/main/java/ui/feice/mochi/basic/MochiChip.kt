@@ -49,6 +49,7 @@ import ui.feice.mochi.basic.parts.MochiGlyphs
 import ui.feice.mochi.effect.content.MochiDrawIcon
 import ui.feice.mochi.effect.content.MochiMorphIconDefaults
 import ui.feice.mochi.effect.mask.mochiScrollFadeMask
+import ui.feice.mochi.effect.overscroll.mochiContainedScroll
 import ui.feice.mochi.effect.overscroll.rememberMochiOverscrollEffect
 import ui.feice.mochi.theme.LocalContentColor
 import ui.feice.mochi.theme.MochiTheme
@@ -201,6 +202,7 @@ public fun MochiChipGroup(
                     layout((p.width - b * 2).coerceAtLeast(0), (p.height - r * 2).coerceAtLeast(0)) { p.place(-b, -r) }
                 }
                 .mochiScrollFadeMask(scroll, vertical = false)
+                .mochiContainedScroll(overscroll)
                 .horizontalScroll(scroll, overscrollEffect = overscroll)
                 .padding(horizontal = bleed, vertical = PressRoom)
                 .padding(contentPadding),

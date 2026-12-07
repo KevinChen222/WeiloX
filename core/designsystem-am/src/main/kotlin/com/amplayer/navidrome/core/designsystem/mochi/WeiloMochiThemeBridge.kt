@@ -5,8 +5,12 @@ import androidx.compose.animation.core.spring
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.ProvidableCompositionLocal
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
@@ -26,6 +30,9 @@ import com.amplayer.navidrome.core.liquidglass.tokens.LiquidGlassTier
 import com.amplayer.navidrome.core.liquidglass.tokens.LocalLiquidGlassTier
 import com.amplayer.navidrome.core.liquidglass.tuning.LiquidGlassTuning
 import com.amplayer.navidrome.core.liquidglass.tuning.LocalLiquidGlassTuning
+import ui.feice.mochi.effect.content.MochiThemeRevealHost
+import ui.feice.mochi.effect.content.MochiThemeRevealState
+import ui.feice.mochi.effect.content.rememberMochiThemeRevealState
 import ui.feice.mochi.effect.glass.LocalMochiGlassTuning
 import ui.feice.mochi.effect.glass.MochiGlassTuning
 import ui.feice.mochi.ios.IosPalette
@@ -41,6 +48,7 @@ import ui.feice.mochi.theme.MochiGraphicsLevel
 import ui.feice.mochi.theme.MochiMotionScheme
 import ui.feice.mochi.theme.MochiTextStyles
 import ui.feice.mochi.theme.MochiTheme
+import ui.feice.mochi.theme.animateMochiColorScheme
 import ui.feice.mochi.theme.defaultMotionScheme
 
 /**
@@ -277,6 +285,119 @@ fun buildWeiloMochiGlassTuning(liquidTuning: LiquidGlassTuning): MochiGlassTunin
 }
 
 /**
+ * Root theme-reveal state supplied by [WeiloThemeRevealHost] above `AppleMusicTheme` so theme
+ * selectors can trigger tap-origin circular reveals or soft crossfades while [WeiloMochiThemeBridge]
+ * disables color-scheme interpolation (`animate = !isRevealing`) during active reveals.
+ */
+val LocalWeiloThemeRevealState: ProvidableCompositionLocal<MochiThemeRevealState?> =
+    staticCompositionLocalOf { null }
+
+/**
+ * Transition kind resolved for a user-initiated switch across WeiloX's 4 [AmThemeMode] states.
+ */
+enum class WeiloThemeTransitionKind {
+    /** Circular screen-corner-matched reveal expanding from the tap point (`revealState.reveal`). */
+    REVEAL,
+
+    /** 500ms static blurred crossfade for same-dark shade switches (`DARK <-> OLED_BLACK`). */
+    CROSSFADE,
+
+    /** Direct synchronous apply (no-op, identical resolved palette, or reduce-motion active). */
+    IMMEDIATE,
+}
+
+/**
+ * Pure routing classifier for 4-state [AmThemeMode] (`SYSTEM`, `LIGHT`, `DARK`, `OLED_BLACK`):
+ * - `fromMode == toMode` or [reduceMotion] → [WeiloThemeTransitionKind.IMMEDIATE]
+ * - Polarity flip (`fromDark != toDark`) → [WeiloThemeTransitionKind.REVEAL]
+ * - Same-dark shade switch (`fromOled != toOled`, e.g. `DARK <-> OLED_BLACK` or `SYSTEM(dark) <-> OLED_BLACK`) →
+ *   [WeiloThemeTransitionKind.CROSSFADE]
+ * - Identical resolved palette (e.g. `SYSTEM(light) <-> LIGHT` or `SYSTEM(dark) <-> DARK`) →
+ *   [WeiloThemeTransitionKind.IMMEDIATE]
+ */
+fun resolveWeiloThemeTransitionKind(
+    fromMode: AmThemeMode,
+    toMode: AmThemeMode,
+    systemIsDark: Boolean,
+    reduceMotion: Boolean,
+): WeiloThemeTransitionKind {
+    if (fromMode == toMode || reduceMotion) return WeiloThemeTransitionKind.IMMEDIATE
+    val fromColors = amColorsFor(themeMode = fromMode, systemInDarkTheme = systemIsDark)
+    val toColors = amColorsFor(themeMode = toMode, systemInDarkTheme = systemIsDark)
+    return when {
+        fromColors.isDark != toColors.isDark -> WeiloThemeTransitionKind.REVEAL
+        fromColors.isOled != toColors.isOled -> WeiloThemeTransitionKind.CROSSFADE
+        else -> WeiloThemeTransitionKind.IMMEDIATE
+    }
+}
+
+/**
+ * Returns whether [animateMochiColorScheme] should interpolate color changes.
+ *
+ * Must return `false` while [MochiThemeRevealState.isRevealing] is `true` so the expanding reveal
+ * hole exposes the crisp final theme immediately without half-old transition tint.
+ */
+fun shouldAnimateWeiloMochiColorScheme(isRevealing: Boolean): Boolean = !isRevealing
+
+/**
+ * Remembers a [MochiThemeRevealState] for [WeiloThemeRevealHost].
+ */
+@Composable
+fun rememberWeiloThemeRevealState(): MochiThemeRevealState = rememberMochiThemeRevealState()
+
+/**
+ * Root theme-reveal host wrapping `AppleMusicTheme`, `WeiloMochiToastHost`, and all overlays while
+ * providing [LocalWeiloThemeRevealState] down the Compose tree.
+ */
+@Composable
+fun WeiloThemeRevealHost(
+    state: MochiThemeRevealState,
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit,
+) {
+    CompositionLocalProvider(LocalWeiloThemeRevealState provides state) {
+        MochiThemeRevealHost(
+            state = state,
+            modifier = modifier,
+            content = content,
+        )
+    }
+}
+
+/**
+ * Applies a user-initiated [AmThemeMode] transition through [revealState]:
+ * - Polarity flip (`fromDark != toDark`) → `revealState.reveal(origin = origin) { onApply() }`
+ * - Same-dark shade switch (`DARK <-> OLED_BLACK`) → `revealState.crossfade { onApply() }` (`500ms`)
+ * - [reduceMotion], no-op, identical resolved palette, or null [revealState] → direct `onApply()`
+ */
+fun triggerWeiloThemeChange(
+    revealState: MochiThemeRevealState?,
+    fromMode: AmThemeMode,
+    toMode: AmThemeMode,
+    systemIsDark: Boolean,
+    reduceMotion: Boolean,
+    origin: Offset? = null,
+    onApply: () -> Unit,
+) {
+    if (revealState == null) {
+        onApply()
+        return
+    }
+    when (
+        resolveWeiloThemeTransitionKind(
+            fromMode = fromMode,
+            toMode = toMode,
+            systemIsDark = systemIsDark,
+            reduceMotion = reduceMotion,
+        )
+    ) {
+        WeiloThemeTransitionKind.REVEAL -> revealState.reveal(origin = origin, change = onApply)
+        WeiloThemeTransitionKind.CROSSFADE -> revealState.crossfade(change = onApply)
+        WeiloThemeTransitionKind.IMMEDIATE -> onApply()
+    }
+}
+
+/**
  * Non-breaking theme bridge hosted inside `AppleMusicTheme` that makes Mochi iOS 26 theme locals,
  * brand-red [IosPalette], `OLED_BLACK` `#0C0C0E`/`#16161A` surfaces, custom font propagation,
  * [LocalJellyTimeScale] slow-motion springs, API 29–32 safe degradation, and [LocalMochiGlassTuning]
@@ -294,6 +415,8 @@ fun WeiloMochiThemeBridge(
 ) {
     val liquidTuning = LocalLiquidGlassTuning.current
     val glassTier = LocalLiquidGlassTier.current
+    val revealState = LocalWeiloThemeRevealState.current
+    val isRevealing = revealState?.isRevealing == true
 
     val graphicsTier = remember(glassTier) {
         resolveWeiloMochiGraphicsTier(
@@ -313,9 +436,13 @@ fun WeiloMochiThemeBridge(
     val controlPalette = remember(amColors, highContrast) {
         buildWeiloMochiControlPalette(amColors = amColors, highContrast = highContrast)
     }
-    val colorScheme = remember(amColors, highContrast) {
+    val targetColorScheme = remember(amColors, highContrast) {
         buildWeiloMochiColorScheme(amColors = amColors, highContrast = highContrast)
     }
+    val colorScheme = animateMochiColorScheme(
+        target = targetColorScheme,
+        animate = shouldAnimateWeiloMochiColorScheme(isRevealing = isRevealing),
+    )
     val textStyles = remember(amTypography, customFontFamily) {
         if (customFontFamily != null) {
             buildWeiloMochiTextStyles(customFontFamily = customFontFamily)

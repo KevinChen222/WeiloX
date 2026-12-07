@@ -31,12 +31,13 @@ import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiSegmentedControl
 import com.amplayer.navidrome.core.designsystem.mochi.weiloCardPressFeedback
 import com.amplayer.navidrome.core.designsystem.theme.AmShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
+import com.amplayer.navidrome.core.designsystem.theme.toHardwareClipShape
 import kotlinx.collections.immutable.ImmutableList
 import ui.feice.mochi.anim.mochiReduceMotion
 import ui.feice.mochi.basic.MochiButtonColors
 import ui.feice.mochi.basic.MochiButtonStyle
-import ui.feice.mochi.effect.glow.mochiPressGlow
-import ui.feice.mochi.effect.glow.rememberMochiGlowState
+import ui.feice.mochi.effect.glow.MochiGlowDefaults
+import ui.feice.mochi.effect.glow.mochiLazyPressGlow
 
 /**
  * Apple Music card surface using G2 continuous `MochiRoundedRectangle` corners
@@ -55,9 +56,10 @@ fun AmCard(
     content: @Composable BoxScope.() -> Unit,
 ) {
     val reduceMotion = mochiReduceMotion()
+    val clipShape = remember(shape) { shape.toHardwareClipShape() }
     val deformModifier = if (onClick != null) {
         Modifier.weiloCardPressFeedback(
-            shape = shape,
+            shape = clipShape,
             scale = 0.98f,
             enableGlow = false,
         )
@@ -65,7 +67,7 @@ fun AmCard(
         Modifier
     }
     val glowModifier = if (onClick != null && !reduceMotion) {
-        Modifier.mochiPressGlow(state = rememberMochiGlowState(), shape = shape)
+        Modifier.mochiLazyPressGlow(shape = clipShape, spec = MochiGlowDefaults.spec())
     } else {
         Modifier
     }
@@ -85,10 +87,10 @@ fun AmCard(
     Box(
         modifier = modifier
             .then(deformModifier)
-            .clip(shape)
-            .background(containerColor, shape)
+            .clip(clipShape)
+            .background(containerColor, clipShape)
             .then(glowModifier)
-            .border(0.5.dp, borderColor, shape)
+            .border(0.5.dp, borderColor, clipShape)
             .then(clickableModifier),
         content = content,
     )
