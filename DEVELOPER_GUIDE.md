@@ -9,7 +9,7 @@
 > - 若仓库根目录存在本地未入库的 `DEVELOPER_GUIDE.local.md`（受 `.gitignore` 忽略），本机开发与 AI 协作时请**一并读取并遵守**其中的本机交付、设备调试与子代理协作约定；切勿将本机路径、端口、密钥或私有工作流写回本公开文档。
 > - **文档保鲜与防截断纪律（硬性）**：**每次功能/架构/配置更新都必须同步更新本文档**；更新时必须顺手排查并**删去已过时、被替代或重复的旧条目**，用现行架构与结论替换历史过程，控制全文精炼紧凑（目标保持在 **300 行以内**），避免文档无限膨胀导致后续会话读取截断。
 
-1. **当前版本与自动递增**：当前版本 **`2.0.3`**（`versionCode = 68`，`app/build.gradle.kts`）。后续日常代码/功能/动效更新交付时，自动递增 `versionName` 末位并同步 `versionCode` **`+1`**，且必须同步更新并精简本文档。
+1. **当前版本与自动递增**：当前版本 **`2.0.4`**（`versionCode = 69`，`app/build.gradle.kts`）。后续日常代码/功能/动效更新交付时，自动递增 `versionName` 末位并同步 `versionCode` **`+1`**，且必须同步更新并精简本文档。
 2. **标准构建与发布顺序**：
    - ① 本地运行全模块/相关模块 JVM 单测，编译 `arm64-v8a` Debug + Release APK（含 `:app:lintVitalRelease`）；本地存在未入库的 `keystore.properties`（或对应 `SIGNING_KEYSTORE_*` 环境变量）时，`:app:assembleRelease` 自动使用正式发布 Keystore（v2+v3）签名，与 GitHub Release 保持同签；未配置时回退 `debug` 签名，CI 侧由仓库 `SIGNING_KEYSTORE_*` Secrets 重签；
    - ② 同步更新 `DEVELOPER_GUIDE.md`（删除过期旧述，已实现功能直接融入主体架构章节），提交时在 commit 信息中简要说明本次更新内容，并**默认仅推送至 `origin/main`**（https://github.com/KevinChen222/WeiloX），**不自动或默认触发 `gh workflow run "Build APK"`**；
