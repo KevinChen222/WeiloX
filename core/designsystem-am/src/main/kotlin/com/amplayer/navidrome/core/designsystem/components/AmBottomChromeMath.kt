@@ -8,6 +8,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp as lerpColor
 import androidx.compose.ui.unit.Dp
@@ -18,14 +19,18 @@ import com.amplayer.navidrome.core.designsystem.cover.SubsonicCoverRequest
 import com.amplayer.navidrome.core.designsystem.motion.AmJellyPhysics
 import com.amplayer.navidrome.core.designsystem.motion.AmSheetReboundPhysics
 import com.amplayer.navidrome.core.designsystem.motion.MiniPlayerLandingRebound
+import com.amplayer.navidrome.core.jelly.JellyTimeScale
 import com.amplayer.navidrome.core.liquidglass.optics.BackdropSampleRegion
 import com.amplayer.navidrome.core.liquidglass.optics.BackdropSurfaceVeil
 import com.amplayer.navidrome.core.liquidglass.optics.BackdropTransitionPreviewState
 import kotlin.math.abs
 import kotlin.math.exp
 import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.tanh
+import ui.feice.mochi.effect.elastic.MochiFollowSpring
+import ui.feice.mochi.effect.elastic.rubberBand
 
 /**
  * Propagates the exact bottom safe-clearance height occupied by the floating TabBar + optional
@@ -81,6 +86,30 @@ data class AmTabContainerDeformation(
     val scaleX: Float,
     val scaleY: Float,
     val translationYPx: Float = 0f,
+)
+
+/**
+ * Dual-spring leading/trailing indicator geometry aligned with Mochi `TabBarState`:
+ * elongates the active lens smoothly across `[min(head, back), max(head, back)]` while applying
+ * volume-preserving cross-axis thinning (`<= 16%`) during fast tab transitions.
+ */
+@Immutable
+data class AmTabTrailIndicatorGeometry(
+    val centerProgress: Float,
+    val widthMultiplier: Float,
+    val heightThinningScale: Float,
+    val trailSpan: Float,
+)
+
+/**
+ * Pure Kotlin snapshot of the dual-spring leading/trailing tab indicator state.
+ */
+@Immutable
+data class AmTabDualSpringSnapshot(
+    val pos: Float,
+    val tail: Float,
+    val velocity: Float,
+    val isAtRest: Boolean,
 )
 
 /**
@@ -241,6 +270,21 @@ object AmTabLensMath {
     const val DEFAULT_CONTAINER_PRESS_SCALE: Float = 1.085f
     const val DEFAULT_CONTAINER_MAX_DRAG_STRETCH: Float = 0.045f
 
+    // Mochi TabBarState dual-spring trail & rubberband tokens
+    const val TAB_TRAIL_FRACTION: Float = 0.55f
+    const val TAB_MAX_CROSS_AXIS_THINNING: Float = 0.16f
+    const val TAB_ENDPOINT_RUBBERBAND_MAX: Float = 0.35f
+    const val TAB_TRACK_MAX_FOLLOW_X_DP: Float = 4f
+    const val TAB_TRACK_MAX_FOLLOW_Y_DP: Float = 2f
+    const val TAB_PRIMARY_RESPONSE_SEC: Float = 0.42f
+    const val TAB_PRIMARY_DAMPING: Float = 0.72f
+    const val TAB_PRIMARY_HELD_RESPONSE_SEC: Float = 0.22f
+    const val TAB_PRIMARY_HELD_DAMPING: Float = 0.86f
+    const val TAB_TRAIL_RESPONSE_SEC: Float = 0.24f
+    const val TAB_TRAIL_DAMPING: Float = 0.90f
+    const val TAB_TRAIL_HELD_RESPONSE_SEC: Float = 0.16f
+    const val TAB_TRAIL_HELD_DAMPING: Float = 0.90f
+
     /**
      * Computes omnidirectional elastic coupling for the outer tab capsule bar so pressing swells
      * it generously in all directions and dragging along X, Y, or diagonally pulls and stretches
@@ -366,6 +410,226 @@ object AmTabLensMath {
             scaleX = scaleX,
             scaleY = scaleY,
             highlightBoost = highlightBoost,
+        )
+    }
+
+    /**
+     * Maps horizontal pointer X inside the tab capsule to continuous progress using Mochi's
+     * UIScrollView endpoint [rubberBand] (`maxOverscroll = 0.35f`) so dragging past either end
+     * stretches smoothly with natural elastic resistance and stays strictly bounded.
+     */
+    fun computeRubberBandDragProgress(
+        pointerX: Float,
+        containerWidthPx: Float,
+        tabCount: Int,
+        horizontalPaddingPx: Float = 0f,
+        maxOverscroll: Float = TAB_ENDPOINT_RUBBERBAND_MAX,
+    ): Float {
+        if (tabCount <= 1 || !pointerX.isFinite() || !containerWidthPx.isFinite()) return 0f
+        val safePadding = horizontalPaddingPx.coerceAtLeast(0f)
+        val usableWidth = containerWidthPx - safePadding * 2f
+        if (usableWidth <= 1f) return 0f
+
+        val slotWidth = usableWidth / tabCount.toFloat()
+        val firstCenter = safePadding + slotWidth * 0.5f
+        val raw = (pointerX - firstCenter) / slotWidth
+        return applyEndpointRubberBand(raw, tabCount, maxOverscroll)
+    }
+
+    /**
+     * Applies Mochi [rubberBand] (`dimension = 1f, max = 0.35f`) to continuous tab progress
+     * beyond `[0f, tabCount - 1]`.
+     */
+    fun applyEndpointRubberBand(
+        rawProgress: Float,
+        tabCount: Int,
+        maxOverscroll: Float = TAB_ENDPOINT_RUBBERBAND_MAX,
+    ): Float {
+        if (tabCount <= 1 || !rawProgress.isFinite()) return 0f
+        val maxIndex = (tabCount - 1).toFloat()
+        val clamped = rawProgress.coerceIn(0f, maxIndex)
+        val overshoot = rawProgress - clamped
+        if (overshoot == 0f) return clamped
+        val safeMax = if (maxOverscroll.isFinite()) maxOverscroll.coerceAtLeast(0f) else TAB_ENDPOINT_RUBBERBAND_MAX
+        if (safeMax == 0f) return clamped
+        return clamped + rubberBand(overshoot, 1f, safeMax)
+    }
+
+    /**
+     * Computes dual-spring leading/trailing capsule elongation (`trail = 0.55f`) and
+     * volume-preserving cross-axis thinning (`<= 16%`) matching Mochi `TabBarState` /
+     * `MochiSegmentedControl`.
+     */
+    fun computeTrailIndicatorGeometry(
+        headPos: Float,
+        tailPos: Float,
+        trailFactor: Float = TAB_TRAIL_FRACTION,
+        maxCrossAxisThinning: Float = TAB_MAX_CROSS_AXIS_THINNING,
+        gel: Float = 0.6f,
+    ): AmTabTrailIndicatorGeometry {
+        val safeHead = if (headPos.isFinite()) headPos else 0f
+        val safeTail = if (tailPos.isFinite()) tailPos else safeHead
+        val safeTrail = if (trailFactor.isFinite()) trailFactor.coerceIn(0f, 1f) else TAB_TRAIL_FRACTION
+        val safeThinCap = if (maxCrossAxisThinning.isFinite()) {
+            maxCrossAxisThinning.coerceIn(0f, TAB_MAX_CROSS_AXIS_THINNING)
+        } else {
+            TAB_MAX_CROSS_AXIS_THINNING
+        }
+        val safeGel = if (gel.isFinite()) gel.coerceIn(0f, 1f) else 0.6f
+
+        val back = lerp(safeHead, safeTail, safeTrail)
+        val minEdge = min(safeHead, back)
+        val maxEdge = max(safeHead, back)
+        val span = abs(safeHead - back)
+        val centerProgress = (minEdge + maxEdge) * 0.5f
+        val widthMultiplier = (1f + span).coerceIn(1f, 1.85f)
+        val smoothSpan = AmJellyPhysics.smoothstep((span / 1.2f).coerceIn(0f, 1f))
+        val thinning = (safeThinCap * smoothSpan * (safeGel / 0.6f)).coerceIn(0f, TAB_MAX_CROSS_AXIS_THINNING)
+        return AmTabTrailIndicatorGeometry(
+            centerProgress = centerProgress,
+            widthMultiplier = widthMultiplier,
+            heightThinningScale = (1f - thinning).coerceIn(1f - TAB_MAX_CROSS_AXIS_THINNING, 1f),
+            trailSpan = span,
+        )
+    }
+
+    /**
+     * Computes subtle rubber-banded outer track follow bounded strictly inside
+     * `[-maxFollowXPx, +maxFollowXPx] x [-maxFollowYPx, +maxFollowYPx]` (default `<= 4dp x 2dp`).
+     */
+    fun computeSubtleTrackFollow(
+        dragDxPx: Float,
+        dragDyPx: Float,
+        containerWidthPx: Float,
+        containerHeightPx: Float,
+        maxFollowXPx: Float,
+        maxFollowYPx: Float,
+    ): Offset {
+        val safeDx = if (dragDxPx.isFinite()) dragDxPx else 0f
+        val safeDy = if (dragDyPx.isFinite()) dragDyPx else 0f
+        val safeW = if (containerWidthPx.isFinite() && containerWidthPx > 1f) containerWidthPx else 1f
+        val safeH = if (containerHeightPx.isFinite() && containerHeightPx > 1f) containerHeightPx else 1f
+        val safeMaxX = if (maxFollowXPx.isFinite()) maxFollowXPx.coerceAtLeast(0f) else 0f
+        val safeMaxY = if (maxFollowYPx.isFinite()) maxFollowYPx.coerceAtLeast(0f) else 0f
+        return Offset(
+            x = rubberBand(safeDx, safeW, safeMaxX),
+            y = rubberBand(safeDy, safeH * 4f, safeMaxY),
+        )
+    }
+
+    /**
+     * Continuous selection weight in `[0f, 1f]` for Normal <-> SemiBold label crossfade during
+     * active tab motion.
+     */
+    fun computeTabLabelSelectionWeight(
+        indicatorProgress: Float,
+        tabIndex: Int,
+    ): Float {
+        if (!indicatorProgress.isFinite()) return 0f
+        return (1f - abs(indicatorProgress - tabIndex.toFloat())).coerceIn(0f, 1f)
+    }
+}
+
+/**
+ * Pure Kotlin dual-spring tab indicator state matching Mochi `TabBarState`:
+ * - Primary spring: `0.42s / 0.72` (held: `0.22s / 0.86`).
+ * - Trailing ghost spring: `0.24s / 0.90` (held: `0.16s / 0.90`).
+ * - Scales natural frequency cleanly with `JellyTimeScale` (`response / timeScale`) and collapses
+ *   immediately to target under `reduceMotion = true` with zero overshoot.
+ */
+class AmTabDualSpringState(initialPos: Float = 0f) {
+    private val primarySpring = MochiFollowSpring(
+        response = AmTabLensMath.TAB_PRIMARY_RESPONSE_SEC,
+        dampingRatio = AmTabLensMath.TAB_PRIMARY_DAMPING,
+    )
+    private val trailingSpring = MochiFollowSpring(
+        response = AmTabLensMath.TAB_TRAIL_RESPONSE_SEC,
+        dampingRatio = AmTabLensMath.TAB_TRAIL_DAMPING,
+    )
+
+    var pos: Float = if (initialPos.isFinite()) initialPos else 0f
+        private set
+
+    var tail: Float = pos
+        private set
+
+    var velocity: Float = 0f
+        private set
+
+    init {
+        primarySpring.snapTo(Offset(pos, 0f))
+        trailingSpring.snapTo(Offset(tail, 0f))
+    }
+
+    fun snapTo(value: Float) {
+        val safe = if (value.isFinite()) value else 0f
+        pos = safe
+        tail = safe
+        velocity = 0f
+        primarySpring.snapTo(Offset(safe, 0f))
+        trailingSpring.snapTo(Offset(safe, 0f))
+    }
+
+    fun isAtRest(target: Float): Boolean {
+        val safeTarget = if (target.isFinite()) target else pos
+        return abs(pos - safeTarget) < 0.001f &&
+            abs(primarySpring.velocity.x) < 0.01f &&
+            abs(tail - safeTarget) < 0.001f &&
+            abs(trailingSpring.velocity.x) < 0.01f
+    }
+
+    fun step(
+        target: Float,
+        dtSeconds: Float,
+        held: Boolean,
+        timeScale: Float = JellyTimeScale.DEFAULT_TIME_SCALE,
+        reduceMotion: Boolean = false,
+    ): AmTabDualSpringSnapshot {
+        val safeTarget = if (target.isFinite()) target else pos
+        if (reduceMotion) {
+            snapTo(safeTarget)
+            return AmTabDualSpringSnapshot(pos = pos, tail = tail, velocity = 0f, isAtRest = true)
+        }
+        val safeDt = if (dtSeconds.isFinite()) dtSeconds.coerceIn(0f, 0.05f) else 0f
+        if (safeDt <= 0f) {
+            return AmTabDualSpringSnapshot(pos = pos, tail = tail, velocity = velocity, isAtRest = isAtRest(safeTarget))
+        }
+        val scale = JellyTimeScale.clampTimeScale(timeScale)
+        val scaledDt = (safeDt * scale).coerceAtLeast(0f)
+        primarySpring.response = if (held) {
+            AmTabLensMath.TAB_PRIMARY_HELD_RESPONSE_SEC
+        } else {
+            AmTabLensMath.TAB_PRIMARY_RESPONSE_SEC
+        }
+        primarySpring.dampingRatio = if (held) {
+            AmTabLensMath.TAB_PRIMARY_HELD_DAMPING
+        } else {
+            AmTabLensMath.TAB_PRIMARY_DAMPING
+        }
+        trailingSpring.response = if (held) {
+            AmTabLensMath.TAB_TRAIL_HELD_RESPONSE_SEC
+        } else {
+            AmTabLensMath.TAB_TRAIL_RESPONSE_SEC
+        }
+        trailingSpring.dampingRatio = if (held) {
+            AmTabLensMath.TAB_TRAIL_HELD_DAMPING
+        } else {
+            AmTabLensMath.TAB_TRAIL_DAMPING
+        }
+
+        pos = primarySpring.step(Offset(safeTarget, 0f), scaledDt).x
+        velocity = primarySpring.velocity.x * scale
+        tail = trailingSpring.step(Offset(pos, 0f), scaledDt).x
+
+        val settled = !held && isAtRest(safeTarget)
+        if (settled) {
+            snapTo(safeTarget)
+        }
+        return AmTabDualSpringSnapshot(
+            pos = pos,
+            tail = tail,
+            velocity = velocity,
+            isAtRest = settled,
         )
     }
 }

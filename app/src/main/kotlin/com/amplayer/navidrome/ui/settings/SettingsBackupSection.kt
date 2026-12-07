@@ -4,12 +4,12 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -27,7 +27,9 @@ import com.amplayer.navidrome.core.contextmenu.AmContextMenuAction
 import com.amplayer.navidrome.core.designsystem.components.AmCard
 import com.amplayer.navidrome.core.designsystem.components.AmIcons
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiActivityIndicator
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiButton
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
+import ui.feice.mochi.basic.MochiButtonStyle
 import com.amplayer.navidrome.core.model.ServerKind
 import com.amplayer.navidrome.ui.SettingsSectionHeader
 import com.kyant.capsule.ContinuousRoundedRectangle
@@ -76,8 +78,28 @@ internal fun rememberSettingsBackupSection(onboarding: Boolean = false): @Compos
                     color = colors.labelSecondary,
                 )
             },
-            confirmButton = { TextButton(onClick = model::confirmRestore) { Text("恢复", color = colors.brandText) } },
-            dismissButton = { TextButton(onClick = model::dismiss) { Text("取消", color = colors.labelSecondary) } },
+            confirmButton = {
+                WeiloMochiButton(
+                    onClick = model::confirmRestore,
+                    style = MochiButtonStyle.Text,
+                    minHeight = 40.dp,
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                    yieldToScroll = true,
+                ) {
+                    Text("恢复", style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.SemiBold), color = colors.brandText)
+                }
+            },
+            dismissButton = {
+                WeiloMochiButton(
+                    onClick = model::dismiss,
+                    style = MochiButtonStyle.Text,
+                    minHeight = 40.dp,
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                    yieldToScroll = true,
+                ) {
+                    Text("取消", style = AmTheme.typography.subhead, color = colors.labelSecondary)
+                }
+            },
         )
     }
 
@@ -94,31 +116,45 @@ internal fun rememberSettingsBackupSection(onboarding: Boolean = false): @Compos
                 )
             },
             confirmButton = {
-                TextButton(
+                WeiloMochiButton(
                     onClick = {
                         model.confirmV2DowngradeChoice(exportAsV3 = true) { fileName ->
                             exportPicker.launch(fileName)
                         }
                     },
+                    style = MochiButtonStyle.Text,
+                    minHeight = 40.dp,
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                    yieldToScroll = true,
                     modifier = Modifier.testTag("settings_backup_downgrade_export_v3"),
                 ) {
-                    Text("导出 v3（推荐）", color = colors.brandText, fontWeight = FontWeight.SemiBold)
+                    Text("导出 v3（推荐）", style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.SemiBold), color = colors.brandText)
                 }
             },
             dismissButton = {
-                Row {
-                    TextButton(
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    WeiloMochiButton(
                         onClick = {
                             model.confirmV2DowngradeChoice(exportAsV3 = false) { fileName ->
                                 exportPicker.launch(fileName)
                             }
                         },
+                        style = MochiButtonStyle.Text,
+                        minHeight = 40.dp,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                        yieldToScroll = true,
                         modifier = Modifier.testTag("settings_backup_downgrade_export_primary_v2"),
                     ) {
-                        Text("仅导出兼容主线 (v2)", color = colors.labelPrimary)
+                        Text("仅导出兼容主线 (v2)", style = AmTheme.typography.subhead, color = colors.labelPrimary)
                     }
-                    TextButton(onClick = model::dismiss) {
-                        Text("取消", color = colors.labelSecondary)
+                    WeiloMochiButton(
+                        onClick = model::dismiss,
+                        style = MochiButtonStyle.Text,
+                        minHeight = 40.dp,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                        yieldToScroll = true,
+                    ) {
+                        Text("取消", style = AmTheme.typography.subhead, color = colors.labelSecondary)
                     }
                 }
             },
@@ -230,8 +266,28 @@ internal fun rememberBackupImportTrigger(key: String = "serverManagerBackup"): P
                     color = colors.labelSecondary,
                 )
             },
-            confirmButton = { TextButton(onClick = model::confirmRestore) { Text("恢复", color = colors.brandText) } },
-            dismissButton = { TextButton(onClick = model::dismiss) { Text("取消", color = colors.labelSecondary) } },
+            confirmButton = {
+                WeiloMochiButton(
+                    onClick = model::confirmRestore,
+                    style = MochiButtonStyle.Text,
+                    minHeight = 40.dp,
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                    yieldToScroll = true,
+                ) {
+                    Text("恢复", style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.SemiBold), color = colors.brandText)
+                }
+            },
+            dismissButton = {
+                WeiloMochiButton(
+                    onClick = model::dismiss,
+                    style = MochiButtonStyle.Text,
+                    minHeight = 40.dp,
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                    yieldToScroll = true,
+                ) {
+                    Text("取消", style = AmTheme.typography.subhead, color = colors.labelSecondary)
+                }
+            },
         )
     }
 

@@ -4,17 +4,16 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
@@ -25,7 +24,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.platform.testTag
@@ -36,8 +34,10 @@ import androidx.compose.ui.unit.dp
 import com.amplayer.navidrome.R
 import com.amplayer.navidrome.core.designsystem.components.AmHairlineDivider
 import com.amplayer.navidrome.core.designsystem.components.AmIcons
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiChip
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiChipGroup
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcons
-import com.amplayer.navidrome.core.designsystem.theme.AmColors
+import com.amplayer.navidrome.core.designsystem.mochi.weiloTrackRowPressFeedback
 import com.amplayer.navidrome.core.designsystem.theme.AmShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.designsystem.theme.tabularNumbers
@@ -135,18 +135,15 @@ internal fun LazyListScope.localFolderBrowserItems(
             }
 
             // Action strip: Locate playing + Sort toggle + Play current / recursive
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
+            WeiloMochiChipGroup(
+                modifier = Modifier.fillMaxWidth(),
+                contentPadding = PaddingValues(0.dp),
+                spacing = 8.dp,
             ) {
                 BrowserActionPill(
                     label = stringResource(R.string.local_browser_locate_playing),
                     highlighted = false,
                     enabled = canLocatePlaying,
-                    colors = colors,
                     testTag = "local_browser_locate_playing",
                     onClick = onLocateCurrentPlaying,
                 )
@@ -165,7 +162,6 @@ internal fun LazyListScope.localFolderBrowserItems(
                     ),
                     highlighted = false,
                     enabled = true,
-                    colors = colors,
                     testTag = "local_browser_sort_toggle",
                     onClick = { onToggleSortMode(nextSort) },
                 )
@@ -173,7 +169,6 @@ internal fun LazyListScope.localFolderBrowserItems(
                     label = stringResource(R.string.local_browser_play_current),
                     highlighted = true,
                     enabled = listing.songs.isNotEmpty(),
-                    colors = colors,
                     testTag = "local_browser_play_current",
                     onClick = onPlayCurrentDirectory,
                 )
@@ -181,7 +176,6 @@ internal fun LazyListScope.localFolderBrowserItems(
                     label = stringResource(R.string.local_browser_play_recursive),
                     highlighted = false,
                     enabled = listing.folders.isNotEmpty() || listing.songs.isNotEmpty(),
-                    colors = colors,
                     testTag = "local_browser_play_recursive",
                     onClick = onPlayDirectoryRecursive,
                 )
@@ -209,7 +203,6 @@ internal fun LazyListScope.localFolderBrowserItems(
                         label = stringResource(R.string.local_browser_manage_sources),
                         highlighted = true,
                         enabled = true,
-                        colors = colors,
                         testTag = "local_browser_empty_manage_sources",
                         onClick = onOpenSourceManagement,
                     )
@@ -225,12 +218,21 @@ internal fun LazyListScope.localFolderBrowserItems(
         contentType = { _, _ -> "local_folder_node" },
     ) { index, folder ->
         val colors = AmTheme.colors
+        val rowInteractionSource = remember { MutableInteractionSource() }
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(min = 54.dp)
                 .testTag("local_folder_node_${folder.relativePath}")
-                .clickable { onEnterFolder(folder) }
+                .weiloTrackRowPressFeedback(
+                    shape = AmShapes.ArtworkThumb,
+                    interactionSource = rowInteractionSource,
+                )
+                .clickable(
+                    interactionSource = rowInteractionSource,
+                    indication = null,
+                    onClick = { onEnterFolder(folder) },
+                )
                 .padding(vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -305,30 +307,14 @@ private fun BrowserActionPill(
     label: String,
     highlighted: Boolean,
     enabled: Boolean,
-    colors: AmColors,
     testTag: String,
     onClick: () -> Unit,
 ) {
-    Text(
-        text = label,
-        style = AmTheme.typography.caption1.copy(fontWeight = FontWeight.SemiBold),
-        color = when {
-            !enabled -> colors.labelTertiary
-            highlighted -> Color.White
-            else -> colors.labelPrimary
-        },
-        modifier = Modifier
-            .testTag(testTag)
-            .clip(AmShapes.Pill)
-            .background(
-                when {
-                    !enabled -> colors.surfaceElevated.copy(alpha = 0.55f)
-                    highlighted -> colors.brandPrimary
-                    else -> colors.surfaceElevated
-                },
-                AmShapes.Pill,
-            )
-            .clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 7.dp),
+    WeiloMochiChip(
+        label = label,
+        selected = highlighted,
+        enabled = enabled,
+        onClick = onClick,
+        modifier = Modifier.testTag(testTag),
     )
 }

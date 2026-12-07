@@ -9,20 +9,20 @@ import androidx.annotation.DrawableRes
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.colorResource
@@ -30,8 +30,9 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.amplayer.navidrome.R
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiSelectFrame
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
-import com.kyant.capsule.ContinuousRoundedRectangle
+import ui.feice.mochi.shape.MochiRoundedRectangle
 
 /**
  * Available WeiloX launcher icon variants backed by Android `<activity-alias>` entries.
@@ -263,8 +264,7 @@ internal fun AppLauncherIconSelector(
     modifier: Modifier = Modifier,
 ) {
     val colors = AmTheme.colors
-    val tileShape = ContinuousRoundedRectangle(16.dp)
-    val iconShape = ContinuousRoundedRectangle(13.dp)
+    val iconBorderShape = remember { MochiRoundedRectangle(13.dp) }
 
     Column(
         modifier = modifier.fillMaxWidth(),
@@ -276,51 +276,36 @@ internal fun AppLauncherIconSelector(
             color = colors.labelPrimary,
         )
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .selectableGroup(),
             horizontalArrangement = Arrangement.spacedBy(14.dp),
-            verticalAlignment = Alignment.CenterVertically,
+            verticalAlignment = Alignment.Top,
         ) {
             AppLauncherIcon.entries.forEach { option ->
                 val isSelected = option == selectedIcon
-                val borderColor = if (isSelected) {
-                    colors.brandPrimary
-                } else {
-                    colors.separatorHairline
-                }
-                Box(
-                    modifier = Modifier
-                        .testTag("settings_app_icon_${option.name.lowercase()}")
-                        .clip(tileShape)
-                        .background(
-                            color = if (isSelected) {
-                                colors.brandPrimary.copy(alpha = 0.10f)
-                            } else {
-                                colors.surfaceElevated
-                            },
-                            shape = tileShape,
-                        )
-                        .border(
-                            width = if (isSelected) 2.dp else 0.5.dp,
-                            color = borderColor,
-                            shape = tileShape,
-                        )
-                        .clickable {
-                            if (!isSelected) {
-                                onSelectIcon(option)
-                            }
+                WeiloMochiSelectFrame(
+                    selected = isSelected,
+                    onClick = {
+                        if (!isSelected) {
+                            onSelectIcon(option)
                         }
-                        .padding(6.dp),
-                    contentAlignment = Alignment.Center,
+                    },
+                    label = option.displayLabel,
+                    showCheck = true,
+                    cornerRadius = 18.dp,
+                    frameModifier = Modifier
+                        .size(ADAPTIVE_ICON_PREVIEW_TILE_SIZE + 12.dp)
+                        .testTag("settings_app_icon_${option.name.lowercase()}"),
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(ADAPTIVE_ICON_PREVIEW_TILE_SIZE)
-                            .clip(iconShape)
-                            .background(colorResource(id = option.backgroundColorRes), iconShape)
+                            .fillMaxSize()
+                            .background(colorResource(id = option.backgroundColorRes))
                             .border(
                                 width = 0.5.dp,
                                 color = Color.Black.copy(alpha = 0.12f),
-                                shape = iconShape,
+                                shape = iconBorderShape,
                             ),
                         contentAlignment = Alignment.Center,
                     ) {

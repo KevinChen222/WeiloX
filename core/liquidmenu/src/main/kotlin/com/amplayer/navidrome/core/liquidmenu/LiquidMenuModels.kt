@@ -51,7 +51,9 @@ data class LiquidMenuAnchor(
 ) {
     companion object {
         const val DEFAULT_PREFERRED_WIDTH_DP: Float = 236f
-        const val DEFAULT_CORNER_RADIUS_DP: Float = 34f
+        const val DEFAULT_CORNER_RADIUS_DP: Float = 32f
+        const val DEFAULT_INNER_INSET_DP: Float = 10f
+        const val DEFAULT_CONCENTRIC_INNER_CORNER_RADIUS_DP: Float = 22f
         const val DEFAULT_HORIZONTAL_MARGIN_DP: Float = 14f
         const val DEFAULT_VERTICAL_EDGE_INSET_DP: Float = 16f
         const val DEFAULT_ANCHOR_GAP_DP: Float = 0f

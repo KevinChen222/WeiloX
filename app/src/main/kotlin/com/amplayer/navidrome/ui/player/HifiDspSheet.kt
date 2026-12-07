@@ -4,10 +4,10 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -38,11 +38,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.amplayer.navidrome.R
 import com.amplayer.navidrome.core.designsystem.components.AmHairlineDivider
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiChip
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiChipGroup
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcons
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiSegmentedControl
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiSlider
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiSwitch
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiTextField
-import com.amplayer.navidrome.core.designsystem.theme.AmShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.designsystem.theme.tabularNumbers
 import com.amplayer.navidrome.core.liquidglass.optics.LiquidBackdrop
@@ -61,12 +63,14 @@ import kotlin.math.pow
 import kotlin.math.roundToInt
 
 private val SafeVolumePresets = listOf(null, 40, 50, 60, 75, 85)
+private val PeqFilterShortLabels = listOf("PK", "LS", "HS")
 private val EditableDeviceCategories = listOf(
     AudioDeviceCategory.SPEAKER,
     AudioDeviceCategory.WIRED,
     AudioDeviceCategory.USB_DAC,
     AudioDeviceCategory.BLUETOOTH,
 )
+private val EditableDeviceCategoryLabels = EditableDeviceCategories.map { it.displayName }
 
 @Composable
 internal fun HifiDspSheet(
@@ -206,15 +210,15 @@ internal fun HifiDspSheet(
                         )
                     }
 
-                    Row(
-                        modifier = Modifier.horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    WeiloMochiChipGroup(
+                        contentPadding = PaddingValues(0.dp),
+                        spacing = 8.dp,
                     ) {
-                        DspPill(
+                        WeiloMochiChip(
                             label = stringResource(R.string.hifi_dsp_peq_add_band),
                             selected = false,
                             enabled = dspInteractive && peq.bands.size < ParametricEqSettings.MAX_BANDS,
-                            testTag = "hifi_peq_add_band",
+                            onDarkGlass = true,
                             onClick = {
                                 val nextIndex = peq.bands.size
                                 onUpdateDspSettings(
@@ -222,13 +226,15 @@ internal fun HifiDspSheet(
                                 )
                                 expandedBandIndex = nextIndex
                             },
+                            modifier = Modifier.testTag("hifi_peq_add_band"),
                         )
-                        DspPill(
+                        WeiloMochiChip(
                             label = stringResource(R.string.hifi_dsp_peq_autoeq_toggle),
                             selected = showAutoEqImporter,
                             enabled = dspInteractive,
-                            testTag = "hifi_peq_autoeq_toggle",
+                            onDarkGlass = true,
                             onClick = { showAutoEqImporter = !showAutoEqImporter },
+                            modifier = Modifier.testTag("hifi_peq_autoeq_toggle"),
                         )
                     }
 
@@ -446,12 +452,13 @@ private fun AutoEqImportCard(
             color = if (preview.canApply) Color(0xFF30D158) else Color(0x99FFFFFF),
             modifier = Modifier.testTag("hifi_autoeq_preview"),
         )
-        DspPill(
+        WeiloMochiChip(
             label = stringResource(R.string.hifi_dsp_peq_autoeq_apply),
             selected = preview.canApply,
             enabled = preview.canApply,
-            testTag = "hifi_autoeq_apply",
+            onDarkGlass = true,
             onClick = onApply,
+            modifier = Modifier.testTag("hifi_autoeq_apply"),
         )
     }
 }
@@ -506,20 +513,21 @@ private fun PeqBandEditorCard(
                     color = Color.White,
                 )
                 if (expanded) {
-                    PeqFilterType.entries.forEach { filterType ->
-                        val shortLabel = when (filterType) {
-                            PeqFilterType.PEAK -> "PK"
-                            PeqFilterType.LOW_SHELF -> "LS"
-                            PeqFilterType.HIGH_SHELF -> "HS"
-                        }
-                        DspPill(
-                            label = shortLabel,
-                            selected = band.type == filterType,
-                            enabled = enabled,
-                            testTag = "hifi_peq_band_${index}_${filterType.name}",
-                            onClick = { onUpdate(band.copy(type = filterType)) },
-                        )
-                    }
+                    val selectedFilterIdx = PeqFilterType.entries.indexOf(band.type).coerceAtLeast(0)
+                    WeiloMochiSegmentedControl(
+                        items = PeqFilterShortLabels,
+                        selectedIndex = selectedFilterIdx,
+                        onSelect = { idx ->
+                            PeqFilterType.entries.getOrNull(idx)?.let { filterType ->
+                                onUpdate(band.copy(type = filterType))
+                            }
+                        },
+                        enabled = enabled,
+                        onDarkGlass = true,
+                        height = 30.dp,
+                        optionTestTag = { idx -> "hifi_peq_band_${index}_${PeqFilterType.entries[idx].name}" },
+                        modifier = Modifier.width(128.dp),
+                    )
                 } else {
                     Text(
                         text = String.format(
@@ -628,20 +636,19 @@ private fun PerDeviceProfileSection(
             onCheckedChange = onToggleEnabled,
         )
 
-        Row(
-            modifier = Modifier.horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            EditableDeviceCategories.forEach { category ->
-                DspPill(
-                    label = category.displayName,
-                    selected = category == selectedCategory,
-                    enabled = enabled,
-                    testTag = "hifi_device_tab_${category.name}",
-                    onClick = { onSelectCategory(category) },
-                )
-            }
-        }
+        val selectedCategoryIdx = EditableDeviceCategories.indexOf(selectedCategory).coerceAtLeast(0)
+        WeiloMochiSegmentedControl(
+            items = EditableDeviceCategoryLabels,
+            selectedIndex = selectedCategoryIdx,
+            onSelect = { idx ->
+                EditableDeviceCategories.getOrNull(idx)?.let(onSelectCategory)
+            },
+            enabled = enabled,
+            onDarkGlass = true,
+            height = 34.dp,
+            optionTestTag = { idx -> "hifi_device_tab_${EditableDeviceCategories[idx].name}" },
+            modifier = Modifier.fillMaxWidth(),
+        )
 
         Column(
             modifier = Modifier
@@ -672,17 +679,18 @@ private fun PerDeviceProfileSection(
                 style = AmTheme.typography.caption1,
                 color = Color(0xCCFFFFFF),
             )
-            Row(
-                modifier = Modifier.horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            WeiloMochiChipGroup(
+                contentPadding = PaddingValues(0.dp),
+                spacing = 6.dp,
             ) {
                 SafeVolumePresets.forEach { pct ->
-                    DspPill(
+                    WeiloMochiChip(
                         label = pct?.let { "$it%" } ?: stringResource(R.string.hifi_per_device_safe_volume_off),
                         selected = profile.safeVolumeRestorePercent == pct,
                         enabled = enabled,
-                        testTag = "hifi_device_safe_vol_${pct ?: "off"}",
+                        onDarkGlass = true,
                         onClick = { onUpdateProfile(profile.copy(safeVolumeRestorePercent = pct)) },
+                        modifier = Modifier.testTag("hifi_device_safe_vol_${pct ?: "off"}"),
                     )
                 }
             }
@@ -764,38 +772,4 @@ private fun DspSwitchRow(
             modifier = Modifier.testTag(testTag),
         )
     }
-}
-
-@Composable
-private fun DspPill(
-    label: String,
-    selected: Boolean,
-    enabled: Boolean,
-    testTag: String,
-    onClick: () -> Unit,
-) {
-    Text(
-        text = label,
-        style = AmTheme.typography.caption1.copy(
-            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-        ),
-        color = when {
-            !enabled -> Color(0x66FFFFFF)
-            selected -> Color.Black
-            else -> Color.White
-        },
-        modifier = Modifier
-            .testTag(testTag)
-            .clip(AmShapes.Pill)
-            .background(
-                when {
-                    !enabled -> Color(0x14FFFFFF)
-                    selected -> Color.White
-                    else -> Color(0x26FFFFFF)
-                },
-                AmShapes.Pill,
-            )
-            .clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 5.dp),
-    )
 }

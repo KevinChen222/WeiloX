@@ -25,6 +25,8 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Text
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiActivityIndicator
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiButton
+import com.amplayer.navidrome.core.designsystem.mochi.weiloMochiButtonColors
 import androidx.paging.LoadState
 import androidx.paging.compose.LazyPagingItems
 import androidx.compose.runtime.Composable
@@ -79,12 +81,14 @@ import com.amplayer.navidrome.core.model.LibrarySongSortOrder
 import com.amplayer.navidrome.core.model.ServerConfig
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
+import com.amplayer.navidrome.ui.common.AmTrackMoreButton
 import com.amplayer.navidrome.ui.navigation.BindDockScrollMinimization
 import com.amplayer.navidrome.ui.navigation.LocalIsNavTransitioning
 import com.amplayer.navidrome.ui.player.formatPlayerTime
 import com.amplayer.navidrome.ui.playlists.LocalPlaylistActions
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.toImmutableList
+import ui.feice.mochi.basic.MochiButtonStyle
 
 private const val LIBRARY_SONGS_SORT_ACTION_PREFIX = "library_songs_sort_"
 private const val LIBRARY_SONGS_ACTION_REFRESH = "library_songs_refresh"
@@ -494,29 +498,16 @@ fun LibrarySongsScreen(
                                 color = colors.labelTertiary,
                             )
                         }
-                        Box(
-                            modifier = Modifier
-                                .size(36.dp)
-                                .testTag("library_song_more_${song.id}")
-                                .amContextMenuAnchorTrigger(
-                                    onTap = null,
-                                    isInScrollableContainer = true,
-                                    bloomShape = CircleShape,
-                                    onOpenMenuLabel = "更多操作",
-                                    onOpenMenu = { anchorY, anchorBounds ->
-                                        haptics.tick()
-                                        openSongMenu(anchorY, anchorBounds)
-                                    },
-                                ),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Image(
-                                painter = rememberVectorPainter(AmIcons.MoreHorizontal),
-                                contentDescription = "更多操作",
-                                colorFilter = ColorFilter.tint(colors.labelSecondary),
-                                modifier = Modifier.size(18.dp),
-                            )
-                        }
+                        AmTrackMoreButton(
+                            tint = colors.labelSecondary,
+                            onOpenMenu = { anchorY, anchorBounds ->
+                                haptics.tick()
+                                openSongMenu(anchorY, anchorBounds)
+                            },
+                            testTag = "library_song_more_${song.id}",
+                            contentDescription = "更多操作",
+                            onClickLabel = "更多操作",
+                        )
                     }
                     if (index < loadedCount - 1) {
                         AmHairlineDivider(startIndent = 54.dp)
@@ -617,17 +608,26 @@ private fun LibrarySongsActionButton(
     modifier: Modifier = Modifier,
 ) {
     val colors = AmTheme.colors
+    val baseTonal = weiloMochiButtonColors(style = MochiButtonStyle.Tonal)
+    val buttonColors = remember(baseTonal, colors) {
+        baseTonal.copy(
+            container = colors.surfaceElevated,
+            content = colors.brandPrimary,
+            pressedContainer = colors.brandPrimary.copy(alpha = 0.12f),
+            glow = colors.brandPrimary.copy(alpha = 0.18f),
+            disabledContainer = colors.surfaceElevated.copy(alpha = 0.65f),
+            disabledContent = colors.labelTertiary,
+        )
+    }
     val contentColor = if (enabled) colors.brandPrimary else colors.labelTertiary
-    Row(
-        modifier = modifier
-            .height(44.dp)
-            .testTag(testTag)
-            .clip(AmShapes.Pill)
-            .background(colors.surfaceElevated, AmShapes.Pill)
-            .clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 16.dp),
-        horizontalArrangement = Arrangement.Center,
-        verticalAlignment = Alignment.CenterVertically,
+    WeiloMochiButton(
+        onClick = onClick,
+        modifier = modifier.testTag(testTag),
+        enabled = enabled,
+        style = MochiButtonStyle.Tonal,
+        minHeight = 44.dp,
+        contentPadding = PaddingValues(horizontal = 16.dp),
+        colors = buttonColors,
     ) {
         Image(
             painter = rememberVectorPainter(icon),

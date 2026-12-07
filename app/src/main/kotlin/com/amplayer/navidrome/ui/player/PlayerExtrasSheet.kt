@@ -4,9 +4,9 @@ import android.content.Intent
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -39,6 +39,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.amplayer.navidrome.core.designsystem.components.AmHairlineDivider
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiChip
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiChipGroup
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcons
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiSlider
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiSwitch
@@ -192,24 +194,26 @@ internal fun PlayerExtrasSheet(
                         }
                     }
 
-                    Row(
-                        modifier = Modifier.horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    WeiloMochiChipGroup(
+                        contentPadding = PaddingValues(0.dp),
+                        spacing = 6.dp,
                     ) {
                         SleepPresetsMin.forEach { mins ->
-                            ExtrasPill(
+                            WeiloMochiChip(
                                 label = "${mins}分钟",
                                 selected = liveSleepTimerState.mode == SleepTimerMode.FIXED_DURATION &&
                                     liveSleepTimerState.totalDurationMs == mins * 60_000L,
-                                testTag = "sleep_timer_${mins}m",
+                                onDarkGlass = true,
                                 onClick = { onStartSleepTimer(mins) },
+                                modifier = Modifier.testTag("sleep_timer_${mins}m"),
                             )
                         }
-                        ExtrasPill(
+                        WeiloMochiChip(
                             label = "播完当前曲",
                             selected = liveSleepTimerState.mode == SleepTimerMode.END_OF_CURRENT_TRACK,
-                            testTag = "sleep_timer_end_of_track",
+                            onDarkGlass = true,
                             onClick = onStartSleepTimerEndOfTrack,
+                            modifier = Modifier.testTag("sleep_timer_end_of_track"),
                         )
                     }
 
@@ -231,11 +235,12 @@ internal fun PlayerExtrasSheet(
                             onDarkGlass = true,
                             modifier = Modifier.weight(1f),
                         )
-                        ExtrasPill(
+                        WeiloMochiChip(
                             label = "启用",
                             selected = false,
-                            testTag = "sleep_timer_custom_apply",
+                            onDarkGlass = true,
                             onClick = { onStartSleepTimer(customMinutes) },
+                            modifier = Modifier.testTag("sleep_timer_custom_apply"),
                         )
                     }
 
@@ -331,16 +336,17 @@ internal fun PlayerExtrasSheet(
                     }
 
                     if (isCrossfadeEnabled) {
-                        Row(
-                            modifier = Modifier.horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        WeiloMochiChipGroup(
+                            contentPadding = PaddingValues(0.dp),
+                            spacing = 6.dp,
                         ) {
                             CrossfadePresetsSec.forEach { sec ->
-                                ExtrasPill(
+                                WeiloMochiChip(
                                     label = "${sec}s",
                                     selected = crossfadeDurationSec == sec,
-                                    testTag = "crossfade_preset_${sec}s",
+                                    onDarkGlass = true,
                                     onClick = { onUpdateCrossfadeDurationSec(sec) },
+                                    modifier = Modifier.testTag("crossfade_preset_${sec}s"),
                                 )
                             }
                         }
@@ -402,17 +408,18 @@ internal fun PlayerExtrasSheet(
                             modifier = Modifier.testTag("speed_value_label"),
                         )
                     }
-                    Row(
-                        modifier = Modifier.horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    WeiloMochiChipGroup(
+                        contentPadding = PaddingValues(0.dp),
+                        spacing = 6.dp,
                     ) {
                         SpeedPresets.forEach { sp ->
                             val tagSuffix = (sp * 100).roundToInt()
-                            ExtrasPill(
+                            WeiloMochiChip(
                                 label = "${sp}x",
                                 selected = kotlin.math.abs(playbackSpeed - sp) < 0.02f,
-                                testTag = "speed_preset_$tagSuffix",
+                                onDarkGlass = true,
                                 onClick = { onSetPlaybackSpeed(sp) },
+                                modifier = Modifier.testTag("speed_preset_$tagSuffix"),
                             )
                         }
                     }
@@ -466,16 +473,17 @@ internal fun PlayerExtrasSheet(
                         )
                     }
 
-                    Row(
-                        modifier = Modifier.horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    WeiloMochiChipGroup(
+                        contentPadding = PaddingValues(0.dp),
+                        spacing = 6.dp,
                     ) {
                         AppleEqPresets.forEach { preset ->
-                            ExtrasPill(
+                            WeiloMochiChip(
                                 label = preset.displayName,
                                 selected = eqState.preset == preset,
-                                testTag = "eq_preset_${preset.name}",
+                                onDarkGlass = true,
                                 onClick = { onSelectEqPreset(preset) },
+                                modifier = Modifier.testTag("eq_preset_${preset.name}"),
                             )
                         }
                     }
@@ -546,29 +554,4 @@ internal fun PlayerExtrasSheet(
                 }
             }
     }
-}
-
-@Composable
-private fun ExtrasPill(
-    label: String,
-    selected: Boolean,
-    testTag: String,
-    onClick: () -> Unit,
-) {
-    Text(
-        text = label,
-        style = AmTheme.typography.caption1.copy(
-            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-        ),
-        color = if (selected) Color.Black else Color.White,
-        modifier = Modifier
-            .testTag(testTag)
-            .clip(AmShapes.Pill)
-            .background(
-                if (selected) Color.White else Color(0x26FFFFFF),
-                AmShapes.Pill,
-            )
-            .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 5.dp),
-    )
 }

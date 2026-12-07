@@ -37,6 +37,7 @@ data class LiquidPhysicsParams(
     val stretchDecayPx: Float = 105f,
     val contentParallaxRatio: Float = LiquidPhysicsDefaults.Default.contentParallaxRatio,
     val reducedMotionScale: Float = LiquidPhysicsDefaults.Default.reducedMotionScale,
+    val densityPx: Float = 1f,
 ) {
     companion object {
         val Default: LiquidPhysicsParams = LiquidPhysicsParams()
@@ -55,6 +56,7 @@ data class LiquidPhysicsParams(
                 stretchDecayPx = defaults.stretchDecayDp.dp.toPx(),
                 contentParallaxRatio = defaults.contentParallaxRatio,
                 reducedMotionScale = defaults.reducedMotionScale,
+                densityPx = density.density.coerceAtLeast(0.5f),
             )
         }
     }
@@ -80,6 +82,7 @@ data class LiquidDeformation(
     val highlightIntensity: Float,
     val edgeBoost: Float,
     val dragRatio: Float,
+    val glowDispersion: Float = 0f,
 ) {
     companion object {
         val Rest: LiquidDeformation = LiquidDeformation(
@@ -97,6 +100,7 @@ data class LiquidDeformation(
             highlightIntensity = 0f,
             edgeBoost = 0f,
             dragRatio = 0f,
+            glowDispersion = 0f,
         )
     }
 }
@@ -111,6 +115,52 @@ object LiquidTouchMath {
     const val DEFAULT_HOLD_LOCK_DELAY_MS: Long = 130L
     const val DEFAULT_VERTICAL_SLOPE_RATIO: Float = 1.25f
     const val MAX_CONTENT_PARALLAX_RATIO: Float = 0.30f
+    const val FLEX_MIN_DIMENSION_DP: Float = 44f
+    const val FLEX_MAX_DIMENSION_DP: Float = 160f
+    const val FLEX_SMALL_STRETCH_CAP: Float = 0.12f
+    const val FLEX_LARGE_STRETCH_CAP: Float = 0.02f
+    const val GLOW_MIN_RADIUS_DP: Float = 40f
+    const val GLOW_MAX_RADIUS_DP: Float = 160f
+    const val GLOW_RELEASE_DISPERSION_SCALE: Float = 2.2f
+
+    /**
+     * Size-adaptive stretch factor aligned with iOS 26 / Mochi `GlassFlex`:
+     * interpolates smoothly between compact `44.dp` buttons (`1.0f`, full 12% flex envelope)
+     * and large `>= 160.dp` controls (`0.1667f`, restrained 2% flex envelope) so wide controls
+     * deform subtly without distorting proportions.
+     */
+    fun computeSizeAdaptiveStretchFactor(longEdgeDp: Float): Float {
+        if (!longEdgeDp.isFinite() || longEdgeDp <= 0f) return 1f
+        val t = ((longEdgeDp - FLEX_MIN_DIMENSION_DP) / (FLEX_MAX_DIMENSION_DP - FLEX_MIN_DIMENSION_DP))
+            .coerceIn(0f, 1f)
+        val cap = FLEX_SMALL_STRETCH_CAP + (FLEX_LARGE_STRETCH_CAP - FLEX_SMALL_STRETCH_CAP) * t
+        return (cap / FLEX_SMALL_STRETCH_CAP).coerceIn(FLEX_LARGE_STRETCH_CAP / FLEX_SMALL_STRETCH_CAP, 1f)
+    }
+
+    /**
+     * Computes fingertip radial highlight radius aligned with Mochi `MochiGlowDefaults.radius`
+     * (`short * 1.2 + long * 0.15`, clamped to `40..160.dp`) plus `GlassGlowState`-aligned
+     * outward radial dispersion during release fade (`1.0x -> 2.2x`).
+     */
+    fun computeMochiAlignedGlowRadius(
+        widthPx: Float,
+        heightPx: Float,
+        densityPx: Float,
+        glowDispersion: Float = 0f,
+    ): Float {
+        if (!widthPx.isFinite() || !heightPx.isFinite() || widthPx <= 0f || heightPx <= 0f) {
+            return GLOW_MIN_RADIUS_DP
+        }
+        val safeDensity = if (densityPx.isFinite() && densityPx > 0f) densityPx else 1f
+        val short = minOf(widthPx, heightPx)
+        val long = maxOf(widthPx, heightPx)
+        val minPx = GLOW_MIN_RADIUS_DP * safeDensity
+        val maxPx = GLOW_MAX_RADIUS_DP * safeDensity
+        val baseRadius = (short * 1.2f + long * 0.15f).coerceIn(minPx, maxPx)
+        val safeDispersion = if (glowDispersion.isFinite()) glowDispersion.coerceIn(0f, 1f) else 0f
+        val dispersionScale = 1f + (GLOW_RELEASE_DISPERSION_SCALE - 1f) * safeDispersion
+        return baseRadius * dispersionScale
+    }
 
     /**
      * Smoothly saturating hyperbolic-tangent displacement (`maxShift * tanh(delta / decay)`).
@@ -219,12 +269,14 @@ object LiquidTouchMath {
         pointerY: Float,
         reducedMotion: Boolean = false,
         params: LiquidPhysicsParams = LiquidPhysicsParams.Default,
+        glowDispersion: Float = 0f,
     ): LiquidDeformation {
         if (!widthPx.isFinite() || !heightPx.isFinite() || widthPx <= 1f || heightPx <= 1f) {
             return LiquidDeformation.Rest
         }
         val safePress = if (pressProgress.isFinite()) pressProgress.coerceIn(0f, 1.15f) else 0f
         val clampedPress = safePress.coerceIn(0f, 1f)
+        val safeDispersion = if (glowDispersion.isFinite()) glowDispersion.coerceIn(0f, 1f) else 0f
         val dx = if (pointerX.isFinite() && touchOriginX.isFinite()) pointerX - touchOriginX else 0f
         val dy = if (pointerY.isFinite() && touchOriginY.isFinite()) pointerY - touchOriginY else 0f
         val dragDist = hypot(dx.toDouble(), dy.toDouble()).toFloat()
@@ -254,7 +306,7 @@ object LiquidTouchMath {
             decayPx = params.translationDecayPx,
         )
 
-        // Channel 2: Directional glass silhouette deformation + anchor pivot shift
+        // Channel 2: Size-adaptive directional glass silhouette deformation + anchor pivot shift
         val dragRatio = if (params.stretchDecayPx > 0f && dragDist > 0f) {
             tanh((dragDist / params.stretchDecayPx).toDouble()).toFloat().coerceIn(0f, 1f)
         } else {
@@ -269,8 +321,10 @@ object LiquidTouchMath {
         val aspect = (widthPx / heightPx).coerceIn(0.35f, 4.5f)
         val xAspectFactor = if (aspect > 1.5f) (1.5f / aspect).coerceIn(0.58f, 1f) else 1f
         val yAspectFactor = if (aspect < 0.7f) (aspect / 0.7f).coerceIn(0.58f, 1f) else 1f
+        val safeDensity = if (params.densityPx.isFinite() && params.densityPx > 0f) params.densityPx else 1f
+        val sizeAdaptiveFlex = computeSizeAdaptiveStretchFactor(maxOf(widthPx, heightPx) / safeDensity)
 
-        val effStretch = params.maxDirectionalStretch * motionScale * dragRatio
+        val effStretch = params.maxDirectionalStretch * motionScale * dragRatio * sizeAdaptiveFlex
         val dirX = ux * ux - params.crossAxisThinning * uy * uy
         val dirY = uy * uy - params.crossAxisThinning * ux * ux
 
@@ -331,6 +385,7 @@ object LiquidTouchMath {
             highlightIntensity = highlightIntensity,
             edgeBoost = edgeBoost,
             dragRatio = dragRatio,
+            glowDispersion = safeDispersion,
         )
     }
 }

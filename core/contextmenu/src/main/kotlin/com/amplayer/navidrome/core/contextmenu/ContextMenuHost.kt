@@ -71,9 +71,10 @@ import kotlinx.collections.immutable.ImmutableList
  * - Provides [LocalAmContextMenuState] and [LocalLiquidMenuDragSession] across both [content] and
  *   [LiquidMenuOverlayHost] so triggers using [Modifier.liquidMenuTrigger] /
  *   [Modifier.amContextMenuAnchorTrigger] hand off press-hold-drag seamlessly into the panel.
- * - Renders a `244.dp` wide, `34.dp` continuous-squircle frosted Liquid Glass panel with a single
- *   unified sliding highlight pill morphing continuously across top quick-action tiles and grouped
- *   vertical rows, plus elastic rubberband overscroll stretch and selection haptics.
+ * - Renders a `244.dp` wide, `32.dp` G2 continuous-squircle frosted Liquid Glass panel (`10.dp`
+ *   concentric inset -> `22.dp` quick-tile & row highlight radius) aligned with Mochi `Ios27Menu`,
+ *   with a single unified sliding highlight pill morphing continuously across top quick-action
+ *   tiles and grouped vertical rows, plus elastic rubberband overscroll stretch and selection haptics.
  */
 @Composable
 fun AmContextMenuHost(
@@ -336,8 +337,9 @@ private fun ContextMenuCompactHeader(
 }
 
 /**
- * Top 3-column horizontal quick-action strip (`~68.dp` tall tiles with `24.dp` concentric pill
- * targets) sharing the same continuous sliding highlight pill as the vertical action list below.
+ * Top 3-column horizontal quick-action strip (`~68.dp` tall tiles with `22.dp` concentric pill
+ * targets inside a `10.dp` panel inset) sharing the same continuous sliding highlight pill as the
+ * vertical action list below.
  */
 @Composable
 private fun ContextMenuQuickActionStrip(
@@ -349,14 +351,15 @@ private fun ContextMenuQuickActionStrip(
     val brandAccent = AmTheme.colors.brandPrimary
     val timeScale = LocalJellyTimeScale.current
     val isTextOnlyRow = quickActions.all { it.icon == null }
-    val tileCornerRadius = if (isTextOnlyRow) 20.dp else AM_CONTEXT_MENU_QUICK_TILE_CORNER_RADIUS_DP.dp
+    val tileCornerRadius = AM_CONTEXT_MENU_QUICK_TILE_CORNER_RADIUS_DP.dp
     val tileHeight = if (isTextOnlyRow) 46.dp else AM_CONTEXT_MENU_QUICK_TILE_HEIGHT_DP.dp
+    val innerInset = AM_CONTEXT_MENU_INNER_INSET_DP.dp
 
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .testTag("am_context_menu_quick_row")
-            .padding(horizontal = 8.dp, vertical = 8.dp),
+            .padding(horizontal = innerInset, vertical = innerInset),
         horizontalArrangement = Arrangement.spacedBy(if (isTextOnlyRow) 6.dp else 2.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -497,10 +500,13 @@ private fun ContextMenuActionList(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 8.dp)
+                    .padding(horizontal = AM_CONTEXT_MENU_INNER_INSET_DP.dp)
                     .height(rowHeight)
                     .testTag(action.testTag ?: "context_menu_action_${action.id}")
-                    .liquidMenuTarget(id = action.id)
+                    .liquidMenuTarget(
+                        id = action.id,
+                        cornerRadius = AM_CONTEXT_MENU_ROW_HIGHLIGHT_CORNER_RADIUS_DP.dp,
+                    )
                     .clickable(
                         interactionSource = interactionSource,
                         indication = null,

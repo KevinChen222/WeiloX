@@ -441,6 +441,60 @@ class LiquidInteractivePhysicsTest {
         assertAllFieldsFinite(nonFiniteInputs)
     }
 
+    @Test
+    fun `GlassFlex size-adaptive stretch scales smoothly between 44dp and 160dp and caps wide controls`() {
+        val density = Density(3f)
+        val params = LiquidPhysicsParams.forDensity(density)
+
+        assertEquals(1f, LiquidTouchMath.computeSizeAdaptiveStretchFactor(44f), 1e-4f)
+        assertEquals(1f, LiquidTouchMath.computeSizeAdaptiveStretchFactor(32f), 1e-4f)
+        val midFactor = LiquidTouchMath.computeSizeAdaptiveStretchFactor(102f)
+        val largeFactor = LiquidTouchMath.computeSizeAdaptiveStretchFactor(160f)
+        assertTrue("102dp factor ($midFactor) should sit midway between large and compact", midFactor in 0.55f..0.62f)
+        assertEquals(0.02f / 0.12f, largeFactor, 1e-4f)
+        assertEquals(largeFactor, LiquidTouchMath.computeSizeAdaptiveStretchFactor(320f), 1e-4f)
+
+        // Compact 44dp x 44dp circular glass button vs wide 200dp x 48dp CTA pill under same horizontal drag
+        val compactDrag = LiquidTouchMath.computeDeformation(
+            widthPx = 44f * 3f,
+            heightPx = 44f * 3f,
+            pressProgress = 1f,
+            touchOriginX = 66f,
+            touchOriginY = 66f,
+            pointerX = 186f,
+            pointerY = 66f,
+            params = params,
+        )
+        val wideDrag = LiquidTouchMath.computeDeformation(
+            widthPx = 200f * 3f,
+            heightPx = 48f * 3f,
+            pressProgress = 1f,
+            touchOriginX = 300f,
+            touchOriginY = 72f,
+            pointerX = 420f,
+            pointerY = 72f,
+            params = params,
+        )
+        val baseSwell = 1f + params.pressSwell
+        assertTrue("Compact button expands horizontally more than wide CTA", compactDrag.scaleX > wideDrag.scaleX)
+        assertTrue("Horizontal drag compresses cross-axis vertically on compact button", compactDrag.scaleY < baseSwell)
+        assertTrue("Wide button still gently expands X and compresses Y", wideDrag.scaleX > baseSwell && wideDrag.scaleY < baseSwell)
+    }
+
+    @Test
+    fun `Mochi-aligned glow radius clamps between 40dp and 160dp and disperses smoothly on release`() {
+        val densityPx = 3f
+        val tinyRadius = LiquidTouchMath.computeMochiAlignedGlowRadius(20f * densityPx, 20f * densityPx, densityPx, 0f)
+        val hugeRadius = LiquidTouchMath.computeMochiAlignedGlowRadius(400f * densityPx, 400f * densityPx, densityPx, 0f)
+        val pillRadius = LiquidTouchMath.computeMochiAlignedGlowRadius(120f * densityPx, 48f * densityPx, densityPx, 0f)
+        val dispersedRadius = LiquidTouchMath.computeMochiAlignedGlowRadius(120f * densityPx, 48f * densityPx, densityPx, 1f)
+
+        assertEquals(40f * densityPx, tinyRadius, 1e-3f)
+        assertEquals(160f * densityPx, hugeRadius, 1e-3f)
+        assertTrue("Standard pill radius stays strictly inside 40..160dp", pillRadius in (40f * densityPx)..(160f * densityPx))
+        assertEquals(pillRadius * LiquidTouchMath.GLOW_RELEASE_DISPERSION_SCALE, dispersedRadius, 1e-3f)
+    }
+
     private fun assertAllFieldsFinite(d: LiquidDeformation) {
         assertTrue(d.translationX.isFinite())
         assertTrue(d.translationY.isFinite())
@@ -456,5 +510,6 @@ class LiquidInteractivePhysicsTest {
         assertTrue(d.highlightIntensity.isFinite())
         assertTrue(d.edgeBoost.isFinite())
         assertTrue(d.dragRatio.isFinite())
+        assertTrue(d.glowDispersion.isFinite())
     }
 }

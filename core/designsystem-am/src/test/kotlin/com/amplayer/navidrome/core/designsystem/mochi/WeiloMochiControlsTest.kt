@@ -9,7 +9,11 @@ import kotlin.math.abs
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import ui.feice.mochi.basic.MochiButtonColors
+import ui.feice.mochi.basic.MochiButtonStyle
+import ui.feice.mochi.basic.MochiChipColors
 import ui.feice.mochi.basic.MochiProgressDefaults
+import ui.feice.mochi.basic.MochiSegmentedColors
 import ui.feice.mochi.basic.MochiSliderColors
 import ui.feice.mochi.basic.MochiStepSliderColors
 import ui.feice.mochi.basic.MochiSwitchColors
@@ -200,5 +204,75 @@ class WeiloMochiControlsTest {
         assertEquals(Color.White, glassRadio.checkbox.checkmark)
         assertEquals(Color.White, glassRadio.title)
         assertEquals(Color.White.copy(alpha = 0.68f), glassRadio.subtitle)
+    }
+
+    @Test
+    fun buttonSegmentedAndChipColors_enforceBrandRedOledDepthAndDarkGlassContrast() {
+        val baseButton = MochiButtonColors(
+            container = Color.Blue,
+            content = Color.White,
+            outline = Color.Gray,
+            pressedContainer = Color.LightGray,
+            glow = Color.White,
+            disabledContainer = Color.DarkGray,
+            disabledContent = Color.Gray,
+        )
+
+        val filledLight = resolveWeiloMochiButtonColors(baseButton, AmLightColors, style = MochiButtonStyle.Filled)
+        assertEquals(AmLightColors.brandPrimary, filledLight.container)
+        assertEquals(AmLightColors.onBrandPrimary, filledLight.content)
+
+        val outlinedLight = resolveWeiloMochiButtonColors(baseButton, AmLightColors, style = MochiButtonStyle.Outlined)
+        assertEquals(AmLightColors.brandText, outlinedLight.content)
+
+        val destructiveFilled = resolveWeiloMochiButtonColors(
+            baseButton,
+            AmLightColors,
+            style = MochiButtonStyle.Filled,
+            destructive = true,
+        )
+        assertEquals(AmLightColors.destructive, destructiveFilled.container)
+
+        val darkGlassTonal = resolveWeiloMochiButtonColors(
+            baseButton,
+            AmLightColors,
+            style = MochiButtonStyle.Tonal,
+            onDarkGlass = true,
+        )
+        assertEquals(Color.White, darkGlassTonal.content)
+        assertEquals(Color.White.copy(alpha = 0.14f), darkGlassTonal.container)
+
+        val baseSeg = MochiSegmentedColors(
+            track = Color.LightGray,
+            thumb = Color.White,
+            selectedContent = Color.Black,
+            content = Color.DarkGray,
+            shadow = Color.Black,
+        )
+        val oledSeg = resolveWeiloMochiSegmentedColors(baseSeg, AmOledBlackColors)
+        assertEquals(Color(0xFF1A1A1E), oledSeg.track)
+        assertEquals(Color(0xFF2C2C32), oledSeg.thumb)
+        assertEquals(AmOledBlackColors.labelPrimary, oledSeg.selectedContent)
+
+        val glassSeg = resolveWeiloMochiSegmentedColors(baseSeg, AmLightColors, onDarkGlass = true)
+        assertEquals(Color.White, glassSeg.selectedContent)
+        assertEquals(Color.White.copy(alpha = 0.14f), glassSeg.track)
+
+        val baseChip = MochiChipColors(
+            container = Color.LightGray,
+            content = Color.Black,
+            selectedContainer = Color.Blue,
+            selectedContent = Color.White,
+            disabledContainer = Color.Gray,
+            disabledContent = Color.DarkGray,
+        )
+        val lightChip = resolveWeiloMochiChipColors(baseChip, AmLightColors)
+        assertEquals(AmLightColors.brandPrimary, lightChip.selectedContainer)
+        assertEquals(AmLightColors.onBrandPrimary, lightChip.selectedContent)
+
+        val glassChip = resolveWeiloMochiChipColors(baseChip, AmLightColors, onDarkGlass = true)
+        assertEquals(AmDarkColors.brandPrimary, glassChip.selectedContainer)
+        assertEquals(Color.White, glassChip.selectedContent)
+        assertEquals(Color.White.copy(alpha = 0.13f), glassChip.container)
     }
 }

@@ -1,18 +1,25 @@
 package com.amplayer.navidrome.core.designsystem.mochi
 
+import androidx.compose.foundation.border
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.indication
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -20,6 +27,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -36,24 +44,35 @@ import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.focused
 import androidx.compose.ui.semantics.insertTextAtCursor
 import androidx.compose.ui.semantics.isEditable
+import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.requestFocus
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.setText
+import androidx.compose.ui.semantics.text
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.amplayer.navidrome.core.designsystem.components.AmHaptics
 import com.amplayer.navidrome.core.designsystem.components.amTrackRowPressIndication
 import com.amplayer.navidrome.core.designsystem.theme.AmColors
 import com.amplayer.navidrome.core.designsystem.theme.AmDarkColors
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
+import kotlinx.collections.immutable.ImmutableList
+import kotlinx.collections.immutable.toPersistentList
 import ui.feice.mochi.anim.mochiReduceMotion
 import ui.feice.mochi.basic.MochiActivityIndicator
 import ui.feice.mochi.basic.MochiButton
@@ -63,11 +82,23 @@ import ui.feice.mochi.basic.MochiButtonDefaults
 import ui.feice.mochi.basic.MochiButtonStyle
 import ui.feice.mochi.basic.MochiCheckbox
 import ui.feice.mochi.basic.MochiCheckboxColors
+import ui.feice.mochi.basic.MochiChip
+import ui.feice.mochi.basic.MochiChipColors
+import ui.feice.mochi.basic.MochiChipDefaults
+import ui.feice.mochi.basic.MochiChipGroup
 import ui.feice.mochi.basic.MochiDialogDefaults
 import ui.feice.mochi.basic.MochiDialogTextField
+import ui.feice.mochi.basic.MochiIconButton
 import ui.feice.mochi.basic.MochiProgressBar
 import ui.feice.mochi.basic.MochiProgressDefaults
 import ui.feice.mochi.basic.MochiProgressRing
+import ui.feice.mochi.basic.MochiSegmentedBehavior
+import ui.feice.mochi.basic.MochiSegmentedColors
+import ui.feice.mochi.basic.MochiSegmentedControl
+import ui.feice.mochi.basic.MochiSegmentedDefaults
+import ui.feice.mochi.basic.MochiSelectFrame
+import ui.feice.mochi.basic.MochiSelectFrameDefaults
+import ui.feice.mochi.basic.MochiSelectionCheck
 import ui.feice.mochi.basic.MochiSlider
 import ui.feice.mochi.basic.MochiSliderColors
 import ui.feice.mochi.basic.MochiSliderDefaults
@@ -85,6 +116,7 @@ import ui.feice.mochi.effect.elastic.mochiPressDeform
 import ui.feice.mochi.effect.glow.MochiGlowDefaults
 import ui.feice.mochi.effect.glow.mochiPressGlow
 import ui.feice.mochi.effect.glow.rememberMochiGlowState
+import ui.feice.mochi.shape.MochiCapsule
 import ui.feice.mochi.shape.MochiRoundedRectangle
 import ui.feice.mochi.theme.LocalContentColor
 import ui.feice.mochi.theme.MochiDefaults
@@ -273,33 +305,174 @@ internal fun clampWeiloTextReplacement(
 ): String = if (maxLength != null) replacement.take(maxLength.coerceAtLeast(0)) else replacement
 
 /**
+ * Pure helper resolving [MochiButtonColors] aligned with WeiloX brand red, WCAG AA text contrast
+ * (`brandText`), destructive semantics, and optional [onDarkGlass] translucent dark-sheet legibility.
+ */
+fun resolveWeiloMochiButtonColors(
+    base: MochiButtonColors,
+    amColors: AmColors,
+    style: MochiButtonStyle = MochiButtonStyle.Filled,
+    destructive: Boolean = false,
+    onDarkGlass: Boolean = false,
+): MochiButtonColors {
+    val brandPrimary = if (onDarkGlass) AmDarkColors.brandPrimary else amColors.brandPrimary
+    val destructiveColor = if (onDarkGlass) AmDarkColors.destructive else amColors.destructive
+    return when {
+        destructive && (style == MochiButtonStyle.Filled || style == MochiButtonStyle.ProminentGlass) ->
+            base.copy(
+                container = destructiveColor,
+                content = Color.White,
+                disabledContainer = if (onDarkGlass) Color.White.copy(alpha = 0.10f) else base.disabledContainer,
+                disabledContent = if (onDarkGlass) Color.White.copy(alpha = 0.38f) else base.disabledContent,
+            )
+
+        destructive ->
+            base.copy(
+                container = when {
+                    onDarkGlass && (style == MochiButtonStyle.Tonal || style == MochiButtonStyle.Glass) ->
+                        destructiveColor.copy(alpha = 0.20f)
+                    else -> base.container
+                },
+                content = destructiveColor,
+                outline = if (style == MochiButtonStyle.Outlined) {
+                    destructiveColor.copy(alpha = if (onDarkGlass) 0.48f else 0.36f)
+                } else {
+                    base.outline
+                },
+                pressedContainer = destructiveColor.copy(alpha = if (onDarkGlass) 0.18f else 0.12f),
+                glow = destructiveColor.copy(alpha = 0.22f),
+                disabledContainer = if (onDarkGlass && style != MochiButtonStyle.Outlined && style != MochiButtonStyle.Text) {
+                    Color.White.copy(alpha = 0.08f)
+                } else {
+                    base.disabledContainer
+                },
+                disabledContent = if (onDarkGlass) Color.White.copy(alpha = 0.38f) else base.disabledContent,
+            )
+
+        style == MochiButtonStyle.Filled || style == MochiButtonStyle.ProminentGlass ->
+            base.copy(
+                container = brandPrimary,
+                content = if (onDarkGlass) Color.White else amColors.onBrandPrimary,
+                disabledContainer = if (onDarkGlass) Color.White.copy(alpha = 0.12f) else base.disabledContainer,
+                disabledContent = if (onDarkGlass) Color.White.copy(alpha = 0.38f) else base.disabledContent,
+            )
+
+        onDarkGlass && (style == MochiButtonStyle.Tonal || style == MochiButtonStyle.Glass) ->
+            base.copy(
+                container = Color.White.copy(alpha = 0.14f),
+                content = Color.White,
+                glow = Color.White.copy(alpha = 0.22f),
+                disabledContainer = Color.White.copy(alpha = 0.08f),
+                disabledContent = Color.White.copy(alpha = 0.38f),
+            )
+
+        onDarkGlass && (style == MochiButtonStyle.Outlined || style == MochiButtonStyle.Text) ->
+            base.copy(
+                content = Color.White,
+                outline = if (style == MochiButtonStyle.Outlined) Color.White.copy(alpha = 0.28f) else Color.Transparent,
+                pressedContainer = Color.White.copy(alpha = 0.14f),
+                glow = Color.White.copy(alpha = 0.20f),
+                disabledContent = Color.White.copy(alpha = 0.38f),
+            )
+
+        style == MochiButtonStyle.Outlined || style == MochiButtonStyle.Text ->
+            base.copy(
+                content = amColors.brandText,
+                pressedContainer = amColors.brandPrimary.copy(alpha = 0.10f),
+                glow = amColors.brandPrimary.copy(alpha = 0.18f),
+            )
+
+        else -> base
+    }
+}
+
+/**
+ * Pure helper resolving [MochiSegmentedColors] for Light, Dark, OLED Black, and dark-glass sheets.
+ */
+fun resolveWeiloMochiSegmentedColors(
+    base: MochiSegmentedColors,
+    amColors: AmColors,
+    onDarkGlass: Boolean = false,
+): MochiSegmentedColors {
+    if (onDarkGlass) {
+        return MochiSegmentedColors(
+            track = Color.White.copy(alpha = 0.14f),
+            thumb = Color.White.copy(alpha = 0.24f),
+            selectedContent = Color.White,
+            content = Color.White.copy(alpha = 0.72f),
+            shadow = Color.Black.copy(alpha = 0.35f),
+        )
+    }
+    return base.copy(
+        track = if (amColors.isOled) Color(0xFF1A1A1E) else base.track,
+        thumb = if (amColors.isOled) Color(0xFF2C2C32) else base.thumb,
+        selectedContent = amColors.labelPrimary,
+        content = amColors.labelSecondary,
+    )
+}
+
+/**
+ * Pure helper resolving [MochiChipColors] aligned with WeiloX brand red selected fills, OLED card
+ * depth, and optional dark-glass surface legibility.
+ */
+fun resolveWeiloMochiChipColors(
+    base: MochiChipColors,
+    amColors: AmColors,
+    onDarkGlass: Boolean = false,
+): MochiChipColors {
+    if (onDarkGlass) {
+        return MochiChipColors(
+            container = Color.White.copy(alpha = 0.13f),
+            content = Color.White.copy(alpha = 0.88f),
+            selectedContainer = AmDarkColors.brandPrimary,
+            selectedContent = Color.White,
+            disabledContainer = Color.White.copy(alpha = 0.07f),
+            disabledContent = Color.White.copy(alpha = 0.36f),
+        )
+    }
+    return base.copy(
+        container = if (amColors.isOled) Color.White.copy(alpha = 0.14f) else base.container,
+        content = amColors.labelPrimary,
+        selectedContainer = amColors.brandPrimary,
+        selectedContent = amColors.onBrandPrimary,
+    )
+}
+
+/**
  * WeiloX-branded thin wrapper over [MochiButton] (G2 `MochiContinuity` geometry, elastic press
  * deformation, and finger-tracking luminance highlight).
  *
- * - Automatically uses `AmTheme.colors.brandText` on `Outlined` / `Text` styles for WCAG AA light
- *   contrast while keeping `AmTheme.colors.brandPrimary` on `Filled` / `ProminentGlass` surfaces.
- * - Set [yieldToScroll] to `true` when placed inside scrolling forms or lists so vertical drags
- *   never trigger accidental clicks.
+ * - Supports all 6 [MochiButtonStyle] variants (`Filled`, `Tonal`, `Outlined`, `Text`, `Glass`,
+ *   `ProminentGlass`), optional [loading] spinner gating, and [onDarkGlass] contrast calibration.
+ * - Defaults [yieldToScroll] to `true` so buttons inside scrolling forms, sheets, and lists yield
+ *   cleanly to parent scrolling without accidental clicks.
  */
 @Composable
 fun WeiloMochiButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
+    loading: Boolean = false,
     style: MochiButtonStyle = MochiButtonStyle.Filled,
     destructive: Boolean = false,
-    yieldToScroll: Boolean = false,
+    onDarkGlass: Boolean = false,
+    yieldToScroll: Boolean = true,
     hapticOnClick: Boolean = false,
     cornerRadius: Dp? = null,
     contentPadding: PaddingValues = MochiButtonDefaults.ContentPadding,
     minHeight: Dp = MochiButtonDefaults.Height,
-    colors: MochiButtonColors = weiloMochiButtonColors(style = style, destructive = destructive),
+    colors: MochiButtonColors = weiloMochiButtonColors(
+        style = style,
+        destructive = destructive,
+        onDarkGlass = onDarkGlass,
+    ),
     behavior: MochiButtonBehavior = remember(yieldToScroll) {
         MochiButtonDefaults.behavior(yieldToScroll = yieldToScroll)
     },
     content: @Composable RowScope.() -> Unit,
 ) {
     val view = LocalView.current
+    val effectiveEnabled = enabled && !loading
     val wrappedOnClick = remember(onClick, hapticOnClick, view) {
         {
             if (hapticOnClick) {
@@ -311,50 +484,402 @@ fun WeiloMochiButton(
     MochiButton(
         onClick = wrappedOnClick,
         modifier = modifier,
-        enabled = enabled,
+        enabled = effectiveEnabled,
         style = style,
         colors = colors,
         cornerRadius = cornerRadius,
         contentPadding = contentPadding,
         minHeight = minHeight,
         behavior = behavior,
-        content = content,
+        content = {
+            if (loading) {
+                WeiloMochiActivityIndicator(size = 16.dp)
+            }
+            content()
+        },
     )
 }
 
 /**
  * Resolves [MochiButtonColors] aligned with WeiloX brand red, AA text contrast (`brandText`),
- * and destructive semantics.
+ * destructive semantics, and optional [onDarkGlass] contrast.
  */
 @Composable
 fun weiloMochiButtonColors(
     style: MochiButtonStyle = MochiButtonStyle.Filled,
     destructive: Boolean = false,
+    onDarkGlass: Boolean = false,
 ): MochiButtonColors {
     val base = MochiButtonDefaults.colors(style)
     val amColors = AmTheme.colors
-    return remember(base, amColors, style, destructive) {
-        when {
-            destructive && (style == MochiButtonStyle.Filled || style == MochiButtonStyle.ProminentGlass) ->
-                base.copy(container = amColors.destructive, content = amColors.onBrandPrimary)
+    return remember(base, amColors, style, destructive, onDarkGlass) {
+        resolveWeiloMochiButtonColors(
+            base = base,
+            amColors = amColors,
+            style = style,
+            destructive = destructive,
+            onDarkGlass = onDarkGlass,
+        )
+    }
+}
 
-            destructive ->
-                base.copy(
-                    content = amColors.destructive,
-                    pressedContainer = amColors.destructive.copy(alpha = 0.12f),
-                    glow = amColors.destructive.copy(alpha = 0.20f),
-                )
-
-            style == MochiButtonStyle.Outlined || style == MochiButtonStyle.Text ->
-                base.copy(
-                    content = amColors.brandText,
-                    pressedContainer = amColors.brandPrimary.copy(alpha = 0.10f),
-                    glow = amColors.brandPrimary.copy(alpha = 0.18f),
-                )
-
-            else -> base
+/**
+ * WeiloX-branded thin wrapper over [MochiIconButton] (G2 circular / rounded icon button with
+ * elastic press deformation, fingertip glow, and optional [onDarkGlass] contrast).
+ */
+@Composable
+fun WeiloMochiIconButton(
+    onClick: () -> Unit,
+    contentDescription: String?,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    size: Dp = MochiButtonDefaults.IconSize,
+    style: MochiButtonStyle = MochiButtonStyle.Tonal,
+    destructive: Boolean = false,
+    onDarkGlass: Boolean = false,
+    yieldToScroll: Boolean = true,
+    hapticOnClick: Boolean = false,
+    cornerRadius: Dp? = null,
+    colors: MochiButtonColors = weiloMochiButtonColors(
+        style = style,
+        destructive = destructive,
+        onDarkGlass = onDarkGlass,
+    ),
+    behavior: MochiButtonBehavior = remember(yieldToScroll) {
+        MochiButtonDefaults.behavior(yieldToScroll = yieldToScroll)
+    },
+    content: @Composable () -> Unit,
+) {
+    val view = LocalView.current
+    val wrappedOnClick = remember(onClick, hapticOnClick, view) {
+        {
+            if (hapticOnClick) {
+                AmHaptics.confirm(view)
+            }
+            onClick()
         }
     }
+    val semanticsModifier = if (contentDescription != null) {
+        modifier.semantics {
+            this.contentDescription = contentDescription
+            this.role = Role.Button
+        }
+    } else {
+        modifier
+    }
+    MochiIconButton(
+        onClick = wrappedOnClick,
+        modifier = semanticsModifier,
+        enabled = enabled,
+        style = style,
+        colors = colors,
+        cornerRadius = cornerRadius,
+        size = size,
+        behavior = behavior,
+        content = content,
+    )
+}
+
+/**
+ * Resolves [MochiSegmentedColors] for Light, Dark, OLED Black, and dark translucent glass sheets.
+ */
+@Composable
+fun weiloMochiSegmentedColors(onDarkGlass: Boolean = false): MochiSegmentedColors {
+    val base = MochiSegmentedDefaults.colors()
+    val amColors = AmTheme.colors
+    return remember(base, amColors, onDarkGlass) {
+        resolveWeiloMochiSegmentedColors(
+            base = base,
+            amColors = amColors,
+            onDarkGlass = onDarkGlass,
+        )
+    }
+}
+
+/**
+ * WeiloX-branded thin wrapper over iOS 26 [MochiSegmentedControl] (full G2 capsule track & thumb,
+ * dual-spring trailing stretch, press-hold lift & drag-to-scrub, endpoint rubberband, haptic ticks,
+ * and Normal <-> SemiBold text weight crossfade).
+ *
+ * When [optionTestTag] is supplied, attaches an accessible `selectableGroup` / per-segment
+ * `testTag` + keyboard focus ring layer over [MochiSegmentedControl] without intercepting touch
+ * events so both Compose UI tests and continuous Mochi drag-scrubbing work together cleanly.
+ */
+@Composable
+fun WeiloMochiSegmentedControl(
+    items: List<String>,
+    selectedIndex: Int,
+    onSelect: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    onDarkGlass: Boolean = false,
+    height: Dp = 36.dp,
+    optionTestTag: ((Int) -> String)? = null,
+    role: Role = Role.Tab,
+    colors: MochiSegmentedColors = weiloMochiSegmentedColors(onDarkGlass = onDarkGlass),
+    behavior: MochiSegmentedBehavior = remember(height) {
+        MochiSegmentedDefaults.behavior(height = height)
+    },
+) {
+    if (items.isEmpty()) return
+    val safeSelected = selectedIndex.coerceIn(0, items.lastIndex)
+    val immutableItems = remember(items) {
+        if (items is ImmutableList<String>) items else items.toPersistentList()
+    }
+
+    if (optionTestTag == null) {
+        MochiSegmentedControl(
+            selectedIndex = safeSelected,
+            onSelect = onSelect,
+            items = immutableItems,
+            modifier = modifier,
+            enabled = enabled,
+            colors = colors,
+            behavior = behavior,
+        )
+        return
+    }
+
+    val amColors = AmTheme.colors
+    val touchHeight = maxOf(height, 44.dp)
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(touchHeight),
+        contentAlignment = Alignment.Center,
+    ) {
+        MochiSegmentedControl(
+            selectedIndex = safeSelected,
+            onSelect = onSelect,
+            items = immutableItems,
+            modifier = Modifier
+                .fillMaxWidth()
+                .clearAndSetSemantics {},
+            enabled = enabled,
+            colors = colors,
+            behavior = behavior,
+        )
+        Row(
+            modifier = Modifier
+                .matchParentSize()
+                .padding(horizontal = 2.dp)
+                .selectableGroup(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            immutableItems.forEachIndexed { index, label ->
+                key(index) {
+                    val isSelected = index == safeSelected
+                    val interactionSource = remember { MutableInteractionSource() }
+                    val isFocused by interactionSource.collectIsFocusedAsState()
+                    val tagModifier = Modifier.testTag(optionTestTag(index))
+                    val focusOutlineModifier = if (isFocused && enabled) {
+                        Modifier.border(
+                            width = 1.5.dp,
+                            color = if (onDarkGlass) Color.White else amColors.brandText,
+                            shape = MochiCapsule,
+                        )
+                    } else {
+                        Modifier
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                            .then(tagModifier)
+                            .focusable(enabled = enabled, interactionSource = interactionSource)
+                            .semantics {
+                                this.role = role
+                                this.selected = isSelected
+                                this.text = AnnotatedString(label)
+                                if (!enabled) {
+                                    disabled()
+                                } else {
+                                    onClick(label = label) {
+                                        if (index != safeSelected) {
+                                            onSelect(index)
+                                        }
+                                        true
+                                    }
+                                }
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        if (isFocused && enabled) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height((height - 4.dp).coerceAtLeast(24.dp))
+                                    .then(focusOutlineModifier),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Resolves [MochiChipColors] aligned with WeiloX brand red selection and optional dark-glass contrast.
+ */
+@Composable
+fun weiloMochiChipColors(onDarkGlass: Boolean = false): MochiChipColors {
+    val base = MochiChipDefaults.colors()
+    val amColors = AmTheme.colors
+    return remember(base, amColors, onDarkGlass) {
+        resolveWeiloMochiChipColors(
+            base = base,
+            amColors = amColors,
+            onDarkGlass = onDarkGlass,
+        )
+    }
+}
+
+/**
+ * WeiloX-branded thin wrapper over iOS 26 [MochiChip] (capsule filter/choice pill with animated
+ * selection color, optional drawn checkmark via [showCheck], scroll-yielding press deformation,
+ * and [onDarkGlass] sheet legibility).
+ */
+@Composable
+fun WeiloMochiChip(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    showCheck: Boolean = false,
+    onDarkGlass: Boolean = false,
+    leadingIcon: (@Composable () -> Unit)? = null,
+    colors: MochiChipColors = weiloMochiChipColors(onDarkGlass = onDarkGlass),
+) {
+    MochiChip(
+        label = label,
+        selected = selected,
+        onClick = onClick,
+        modifier = modifier,
+        enabled = enabled,
+        showCheck = showCheck,
+        leadingIcon = leadingIcon,
+        colors = colors,
+    )
+}
+
+/**
+ * WeiloX-branded thin wrapper over [MochiChipGroup] (horizontal row with automatic edge fade mask
+ * and elastic overscroll, or multi-row `FlowRow` when [wrap] is `true`).
+ */
+@Composable
+fun WeiloMochiChipGroup(
+    modifier: Modifier = Modifier,
+    wrap: Boolean = false,
+    contentPadding: PaddingValues = PaddingValues(horizontal = 16.dp),
+    spacing: Dp = MochiChipDefaults.Spacing,
+    bleed: Dp = 0.dp,
+    content: @Composable () -> Unit,
+) {
+    MochiChipGroup(
+        modifier = modifier,
+        wrap = wrap,
+        contentPadding = contentPadding,
+        spacing = spacing,
+        bleed = bleed,
+        content = content,
+    )
+}
+
+/**
+ * WeiloX-branded thin wrapper over [MochiSelectFrame] + [MochiSelectionCheck] for selectable visual
+ * preview cards (e.g. `AppLauncherIconSelector`, appearance previews).
+ *
+ * When [label], [subtitle], and [showCheck] are omitted/false, renders [MochiSelectFrame] directly
+ * so callers can compose custom surrounding layouts with [WeiloMochiSelectionCheck].
+ */
+@Composable
+fun WeiloMochiSelectFrame(
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    label: String? = null,
+    subtitle: String? = null,
+    showCheck: Boolean = true,
+    onDarkGlass: Boolean = false,
+    cornerRadius: Dp = MochiSelectFrameDefaults.CornerRadius,
+    frameModifier: Modifier = Modifier,
+    content: @Composable () -> Unit,
+) {
+    if (label == null && subtitle == null && !showCheck) {
+        MochiSelectFrame(
+            selected = selected,
+            onClick = onClick,
+            modifier = modifier.then(frameModifier),
+            cornerRadius = cornerRadius,
+            content = content,
+        )
+        return
+    }
+    val amColors = AmTheme.colors
+    val labelColor = if (onDarkGlass) Color.White else amColors.labelPrimary
+    val subtitleColor = if (onDarkGlass) Color.White.copy(alpha = 0.68f) else amColors.labelSecondary
+    val caption1 = AmTheme.typography.caption1
+    val labelStyle = remember(caption1, labelColor, selected) {
+        caption1.copy(
+            color = labelColor,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+        )
+    }
+    val subtitleStyle = remember(caption1, subtitleColor) {
+        caption1.copy(
+            fontSize = 11.sp,
+            lineHeight = 14.sp,
+            fontWeight = FontWeight.Normal,
+            color = subtitleColor,
+        )
+    }
+
+    Column(
+        modifier = modifier,
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        MochiSelectFrame(
+            selected = selected,
+            onClick = onClick,
+            modifier = frameModifier,
+            cornerRadius = cornerRadius,
+            content = content,
+        )
+        if (label != null) {
+            BasicText(
+                text = label,
+                style = labelStyle,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        if (subtitle != null) {
+            BasicText(
+                text = subtitle,
+                style = subtitleStyle,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        if (showCheck) {
+            MochiSelectionCheck(selected = selected)
+        }
+    }
+}
+
+/**
+ * Standalone wrapper over [MochiSelectionCheck] for custom selectable card layouts.
+ */
+@Composable
+fun WeiloMochiSelectionCheck(
+    selected: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    MochiSelectionCheck(selected = selected, modifier = modifier)
 }
 
 /**

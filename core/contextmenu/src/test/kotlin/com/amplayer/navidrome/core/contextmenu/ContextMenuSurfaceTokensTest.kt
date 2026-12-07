@@ -39,4 +39,17 @@ class ContextMenuSurfaceTokensTest {
             }
         }
     }
+
+    @Test
+    fun contextMenuGeometryMatchesMochiIos27ConcentricSpec() {
+        assertEquals(32f, AM_CONTEXT_MENU_CORNER_RADIUS_DP, 1e-4f)
+        assertEquals(10f, AM_CONTEXT_MENU_INNER_INSET_DP, 1e-4f)
+        assertEquals(22f, AM_CONTEXT_MENU_QUICK_TILE_CORNER_RADIUS_DP, 1e-4f)
+        assertEquals(22f, AM_CONTEXT_MENU_ROW_HIGHLIGHT_CORNER_RADIUS_DP, 1e-4f)
+        assertEquals(
+            AM_CONTEXT_MENU_CORNER_RADIUS_DP - AM_CONTEXT_MENU_INNER_INSET_DP,
+            AM_CONTEXT_MENU_QUICK_TILE_CORNER_RADIUS_DP,
+            1e-4f,
+        )
+    }
 }

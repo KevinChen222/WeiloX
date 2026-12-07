@@ -10,7 +10,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -31,10 +30,10 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Text
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiActivityIndicator
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiSegmentedControl
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -538,34 +537,20 @@ private fun SearchActiveContent(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Row(
-                        modifier = Modifier
-                            .weight(1f)
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        SearchScopeFilter.entries.forEach { scope ->
-                            val selected = scope == scopeFilter
-                            Text(
-                                text = scope.label,
-                                style = AmTheme.typography.caption1.copy(
-                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                                ),
-                                color = if (selected) Color.White else colors.labelPrimary,
-                                maxLines = 1,
-                                softWrap = false,
-                                modifier = Modifier
-                                    .testTag("search_filter_${scope.name.lowercase()}")
-                                    .clip(AmShapes.Pill)
-                                    .background(
-                                        if (selected) colors.brandPrimary else colors.surfaceElevated,
-                                        AmShapes.Pill,
-                                    )
-                                    .clickable { onScopeFilterChange(scope) }
-                                    .padding(horizontal = 13.dp, vertical = 6.dp),
-                            )
-                        }
-                    }
+                    val scopeLabels = remember { SearchScopeFilter.entries.map { it.label } }
+                    val selectedScopeIndex = SearchScopeFilter.entries.indexOf(scopeFilter).coerceAtLeast(0)
+                    WeiloMochiSegmentedControl(
+                        items = scopeLabels,
+                        selectedIndex = selectedScopeIndex,
+                        onSelect = { idx ->
+                            SearchScopeFilter.entries.getOrNull(idx)?.let(onScopeFilterChange)
+                        },
+                        height = 34.dp,
+                        optionTestTag = { idx ->
+                            "search_filter_${SearchScopeFilter.entries[idx].name.lowercase()}"
+                        },
+                        modifier = Modifier.weight(1f),
+                    )
                     Spacer(modifier = Modifier.width(6.dp))
                     val sourceLabel = when (searchState.source) {
                         SearchSource.ONLINE_SUBSONIC -> "在线 search3"

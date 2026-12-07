@@ -14,12 +14,8 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -37,7 +33,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.amplayer.navidrome.R
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiActivityIndicator
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiButton
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiRadioRow
+import ui.feice.mochi.basic.MochiButtonStyle
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.liquidglass.optics.liquidGlassSource
 import com.amplayer.navidrome.core.liquidglass.optics.rememberLiquidBackdrop
@@ -539,19 +537,22 @@ internal fun AddServerScreen(
                         }
                     }
 
-                    TextButton(
+                    WeiloMochiButton(
                         onClick = {
                             focus.clearFocus()
                             errorVisibility.resetForSubmission()
                             onTestDraft(buildCurrentDraft())
                         },
                         enabled = canSubmit,
+                        style = MochiButtonStyle.Text,
+                        yieldToScroll = true,
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("server_test_button"),
                     ) {
                         Text(
                             text = stringResource(R.string.server_settings_test),
+                            style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.SemiBold),
                             color = if (canSubmit) colors.brandText else colors.labelSecondary,
                         )
                     }
@@ -562,56 +563,54 @@ internal fun AddServerScreen(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            OutlinedButton(
+                            WeiloMochiButton(
                                 onClick = { submit(activateImmediately = false) },
                                 enabled = canSubmit,
-                                shape = ServerFormPrimaryButtonShape,
+                                style = MochiButtonStyle.Outlined,
+                                yieldToScroll = true,
                                 modifier = Modifier
                                     .weight(1f)
                                     .testTag(ServerFormContract.TAG_SAVE_ONLY_BUTTON),
                             ) {
                                 Text(
                                     text = stringResource(R.string.server_settings_save_only),
+                                    style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.SemiBold),
                                     color = if (canSubmit) colors.labelPrimary else colors.labelTertiary,
                                 )
                             }
-                            Button(
+                            WeiloMochiButton(
                                 onClick = { submit(activateImmediately = true) },
                                 enabled = canSubmit,
-                                shape = ServerFormPrimaryButtonShape,
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = colors.brandPrimary,
-                                    contentColor = colors.onBrandPrimary,
-                                    disabledContainerColor = colors.brandContainer,
-                                    disabledContentColor = colors.brandText.copy(alpha = 0.65f),
-                                ),
+                                style = MochiButtonStyle.Filled,
+                                yieldToScroll = true,
                                 modifier = Modifier
                                     .weight(1f)
                                     .testTag(ServerFormContract.TAG_SAVE_BUTTON),
                             ) {
-                                Text(stringResource(R.string.server_settings_save_and_switch))
+                                Text(
+                                    text = stringResource(R.string.server_settings_save_and_switch),
+                                    style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.SemiBold),
+                                    color = if (canSubmit) colors.onBrandPrimary else colors.brandText.copy(alpha = 0.65f),
+                                )
                             }
                         }
                     } else {
-                        Button(
+                        WeiloMochiButton(
                             onClick = { submit(activateImmediately = server == null) },
                             enabled = canSubmit,
-                            shape = ServerFormPrimaryButtonShape,
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = colors.brandPrimary,
-                                contentColor = colors.onBrandPrimary,
-                                disabledContainerColor = colors.brandContainer,
-                                disabledContentColor = colors.brandText.copy(alpha = 0.65f),
-                            ),
+                            style = MochiButtonStyle.Filled,
+                            yieldToScroll = true,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .testTag(ServerFormContract.TAG_SAVE_BUTTON),
                         ) {
                             Text(
-                                stringResource(
+                                text = stringResource(
                                     if (server == null) R.string.server_settings_save
                                     else R.string.server_settings_save_changes,
                                 ),
+                                style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.SemiBold),
+                                color = if (canSubmit) colors.onBrandPrimary else colors.brandText.copy(alpha = 0.65f),
                             )
                         }
                     }
@@ -638,7 +637,7 @@ internal fun AddServerScreen(
                             style = AmTheme.typography.caption1,
                             color = colors.labelSecondary,
                         )
-                        TextButton(
+                        WeiloMochiButton(
                             onClick = {
                                 focus.clearFocus()
                                 if (onRequestServerRemoval != null) {
@@ -648,14 +647,17 @@ internal fun AddServerScreen(
                                 }
                             },
                             enabled = enabled,
+                            style = MochiButtonStyle.Text,
+                            destructive = true,
+                            yieldToScroll = true,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .testTag("server_edit_delete_button"),
                         ) {
                             Text(
                                 text = stringResource(R.string.server_settings_remove_server),
+                                style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.SemiBold),
                                 color = if (enabled) colors.destructive else colors.destructive.copy(alpha = 0.45f),
-                                fontWeight = FontWeight.SemiBold,
                             )
                         }
                     }

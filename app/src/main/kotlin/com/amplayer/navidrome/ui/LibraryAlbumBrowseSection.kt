@@ -66,6 +66,7 @@ import com.amplayer.navidrome.core.model.LocalTechFacets
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.subsonic.model.AlbumListType
+import com.amplayer.navidrome.ui.common.AmTrackMoreButton
 import com.amplayer.navidrome.ui.local.LocalFolderBrowserLogic
 import com.amplayer.navidrome.ui.local.LocalTechFilterBar
 import com.amplayer.navidrome.ui.local.LocalTechSongRow
@@ -586,28 +587,15 @@ internal fun LibraryListAlbumRow(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            Box(
-                modifier = Modifier
-                    .size(36.dp)
-                    .testTag("library_album_list_more_${album.id}")
-                    .amContextMenuAnchorTrigger(
-                        onTap = null,
-                        isInScrollableContainer = true,
-                        bloomShape = CircleShape,
-                        onOpenMenuLabel = "更多操作",
-                        onOpenMenu = { anchorY, anchorBounds ->
-                            onLongPress(anchorY, anchorBounds, openAlbumTile)
-                        },
-                    ),
-                contentAlignment = Alignment.Center,
-            ) {
-                Image(
-                    painter = rememberVectorPainter(WeiloMochiIcons.ellipsisHorizontal()),
-                    contentDescription = "更多操作",
-                    colorFilter = ColorFilter.tint(colors.labelSecondary),
-                    modifier = Modifier.size(18.dp),
-                )
-            }
+            AmTrackMoreButton(
+                tint = colors.labelSecondary,
+                onOpenMenu = { anchorY, anchorBounds ->
+                    onLongPress(anchorY, anchorBounds, openAlbumTile)
+                },
+                testTag = "library_album_list_more_${album.id}",
+                contentDescription = "更多操作",
+                onClickLabel = "更多操作",
+            )
         }
         if (showDivider) {
             AmHairlineDivider(startIndent = 72.dp)

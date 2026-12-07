@@ -8,9 +8,9 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -24,25 +24,21 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.amplayer.navidrome.core.designsystem.components.AmCard
 import com.amplayer.navidrome.core.designsystem.components.AmHairlineDivider
-import com.amplayer.navidrome.core.designsystem.theme.AmShapes
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiButton
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.designsystem.theme.tabularNumbers
 import com.amplayer.navidrome.data.CustomFontManager
@@ -53,6 +49,7 @@ import com.amplayer.navidrome.ui.UiSettingsViewModel
 import com.kyant.capsule.ContinuousRoundedRectangle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import ui.feice.mochi.basic.MochiButtonStyle
 
 private val FontCardShape = ContinuousRoundedRectangle(18.dp)
 private val FontPreviewShape = ContinuousRoundedRectangle(12.dp)
@@ -189,60 +186,70 @@ fun CustomFontSettingsSection(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    Text(
-                        text = if (operation.busy == CustomFontOperation.IMPORT) "正在导入…" else "导入字体",
-                        style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.SemiBold),
-                        color = Color.White,
-                        textAlign = TextAlign.Center,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier
-                            .weight(1f)
-                            .alpha(if (controlsEnabled) 1f else 0.65f)
-                            .testTag("settings_custom_font_import")
-                            .clip(AmShapes.Pill)
-                            .background(colors.brandPrimary, AmShapes.Pill)
-                            .clickable(enabled = controlsEnabled, role = Role.Button) {
-                                if (!pickerOpen && viewModel.customFontOperation.value.busy == null) {
-                                    pickerOpen = true
-                                    pickerError = null
-                                    try {
-                                        fontPickerLauncher.launch(CustomFontValidation.PICKER_MIME_TYPES)
-                                    } catch (_: ActivityNotFoundException) {
-                                        pickerOpen = false
-                                        pickerError = "无法打开系统文件选择器"
-                                    } catch (_: SecurityException) {
-                                        pickerOpen = false
-                                        pickerError = "没有权限打开系统文件选择器"
-                                    } catch (_: IllegalStateException) {
-                                        pickerOpen = false
-                                        pickerError = "无法打开系统文件选择器"
-                                    }
+                    val isImporting = operation.busy == CustomFontOperation.IMPORT
+                    WeiloMochiButton(
+                        onClick = {
+                            if (!pickerOpen && viewModel.customFontOperation.value.busy == null) {
+                                pickerOpen = true
+                                pickerError = null
+                                try {
+                                    fontPickerLauncher.launch(CustomFontValidation.PICKER_MIME_TYPES)
+                                } catch (_: ActivityNotFoundException) {
+                                    pickerOpen = false
+                                    pickerError = "无法打开系统文件选择器"
+                                } catch (_: SecurityException) {
+                                    pickerOpen = false
+                                    pickerError = "没有权限打开系统文件选择器"
+                                } catch (_: IllegalStateException) {
+                                    pickerOpen = false
+                                    pickerError = "无法打开系统文件选择器"
                                 }
                             }
-                            .padding(horizontal = 14.dp, vertical = 11.dp),
-                    )
-
-                    if (fontPath != null || operation.busy == CustomFontOperation.RESET) {
+                        },
+                        enabled = controlsEnabled,
+                        loading = isImporting,
+                        style = MochiButtonStyle.Filled,
+                        minHeight = 42.dp,
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                        yieldToScroll = true,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("settings_custom_font_import"),
+                    ) {
                         Text(
-                            text = if (operation.busy == CustomFontOperation.RESET) "正在恢复…" else "恢复默认",
+                            text = if (isImporting) "正在导入…" else "导入字体",
                             style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.SemiBold),
-                            color = colors.destructive,
-                            textAlign = TextAlign.Center,
+                            color = if (controlsEnabled) colors.onBrandPrimary else colors.onBrandPrimary.copy(alpha = 0.72f),
                             maxLines = 1,
-                            modifier = Modifier
-                                .alpha(if (controlsEnabled) 1f else 0.5f)
-                                .testTag("settings_custom_font_reset")
-                                .clip(AmShapes.Pill)
-                                .background(colors.surfaceElevated, AmShapes.Pill)
-                                .clickable(enabled = controlsEnabled, role = Role.Button) {
-                                    if (!pickerOpen) {
-                                        pickerError = null
-                                        viewModel.clearCustomFont()
-                                    }
-                                }
-                                .padding(horizontal = 16.dp, vertical = 11.dp),
+                            overflow = TextOverflow.Ellipsis,
                         )
+                    }
+
+                    val isResetting = operation.busy == CustomFontOperation.RESET
+                    if (fontPath != null || isResetting) {
+                        WeiloMochiButton(
+                            onClick = {
+                                if (!pickerOpen) {
+                                    pickerError = null
+                                    viewModel.clearCustomFont()
+                                }
+                            },
+                            enabled = controlsEnabled,
+                            loading = isResetting,
+                            style = MochiButtonStyle.Tonal,
+                            destructive = true,
+                            minHeight = 42.dp,
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+                            yieldToScroll = true,
+                            modifier = Modifier.testTag("settings_custom_font_reset"),
+                        ) {
+                            Text(
+                                text = if (isResetting) "正在恢复…" else "恢复默认",
+                                style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.SemiBold),
+                                color = if (controlsEnabled) colors.destructive else colors.destructive.copy(alpha = 0.5f),
+                                maxLines = 1,
+                            )
+                        }
                     }
                 }
 

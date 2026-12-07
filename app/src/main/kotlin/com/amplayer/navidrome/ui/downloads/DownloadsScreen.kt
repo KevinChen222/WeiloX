@@ -2,14 +2,11 @@ package com.amplayer.navidrome.ui.downloads
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
@@ -23,7 +20,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -35,7 +31,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.testTag
@@ -51,11 +46,14 @@ import com.amplayer.navidrome.core.designsystem.components.AmHairlineDivider
 import com.amplayer.navidrome.core.designsystem.components.AmTopChromeMetrics
 import com.amplayer.navidrome.core.designsystem.components.AmTopProgressiveScrim
 import com.amplayer.navidrome.core.designsystem.components.rememberLargeTitleCollapseState
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiButton
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiChip
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiChipGroup
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiProgressBar
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiSwitch
-import com.amplayer.navidrome.core.designsystem.theme.AmShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.designsystem.theme.tabularNumbers
+import ui.feice.mochi.basic.MochiButtonStyle
 import com.amplayer.navidrome.core.liquidglass.optics.liquidGlassSource
 import com.amplayer.navidrome.core.liquidglass.optics.rememberLiquidBackdrop
 import com.amplayer.navidrome.core.model.ServerId
@@ -223,9 +221,10 @@ fun DownloadsScreen(
                                 style = AmTheme.typography.headline,
                                 color = colors.labelPrimary,
                             )
-                            Row(
-                                modifier = Modifier.horizontalScroll(rememberScrollState()),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            WeiloMochiChipGroup(
+                                modifier = Modifier.fillMaxWidth(),
+                                contentPadding = PaddingValues(0.dp),
+                                spacing = 8.dp,
                             ) {
                                 DownloadPill(
                                     label = "原画无损 (RAW)",
@@ -295,9 +294,10 @@ fun DownloadsScreen(
                                     color = colors.brandText,
                                 )
                             }
-                            Row(
-                                modifier = Modifier.horizontalScroll(rememberScrollState()),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            WeiloMochiChipGroup(
+                                modifier = Modifier.fillMaxWidth(),
+                                contentPadding = PaddingValues(0.dp),
+                                spacing = 6.dp,
                             ) {
                                 CacheQuotaPresetsMb.forEach { mb ->
                                     val label = when (mb) {
@@ -314,15 +314,20 @@ fun DownloadsScreen(
                                 }
                             }
                             AmHairlineDivider()
-                            Text(
-                                text = "一键清理边听缓存（不删除永久下载曲目）",
-                                style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.SemiBold),
-                                color = colors.brandText,
-                                modifier = Modifier
-                                    .testTag("clear_stream_cache_button")
-                                    .clickable(onClick = onClearStreamCache)
-                                    .padding(vertical = 4.dp),
-                            )
+                            WeiloMochiButton(
+                                onClick = onClearStreamCache,
+                                style = MochiButtonStyle.Text,
+                                minHeight = 36.dp,
+                                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp),
+                                yieldToScroll = true,
+                                modifier = Modifier.testTag("clear_stream_cache_button"),
+                            ) {
+                                Text(
+                                    text = "一键清理边听缓存（不删除永久下载曲目）",
+                                    style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.SemiBold),
+                                    color = colors.brandText,
+                                )
+                            }
                         }
                     }
                 }
@@ -340,18 +345,15 @@ fun DownloadsScreen(
                             color = colors.labelPrimary,
                         )
                         if (downloads.isNotEmpty() && activeServerId != null) {
-                            Box(
-                                modifier = Modifier
-                                    .heightIn(min = 48.dp)
-                                    .testTag("downloads_clear_all_button")
-                                    .clip(AmShapes.Pill)
-                                    .clickable(
-                                        enabled = !isClearingAllDownloads,
-                                        role = Role.Button,
-                                        onClick = { pendingClearAllServerId = activeServerId.value },
-                                    )
-                                    .padding(horizontal = 8.dp),
-                                contentAlignment = Alignment.Center,
+                            WeiloMochiButton(
+                                onClick = { pendingClearAllServerId = activeServerId.value },
+                                enabled = !isClearingAllDownloads,
+                                style = MochiButtonStyle.Text,
+                                destructive = true,
+                                minHeight = 48.dp,
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                                yieldToScroll = true,
+                                modifier = Modifier.testTag("downloads_clear_all_button"),
                             ) {
                                 Text(
                                     text = "清空全部",
@@ -567,7 +569,7 @@ private fun DownloadRecordRow(
                         DownloadPrimaryAction.RETRY_DOWNLOAD -> ActionLink("重试", colors.brandText, onRetry)
                         DownloadPrimaryAction.NONE -> Unit
                     }
-                    ActionLink(presentation.deleteLabel, colors.destructive, onDelete)
+                    ActionLink(presentation.deleteLabel, colors.destructive, onDelete, destructive = true)
                 }
             }
             if (presentation.showProgressBar) {
@@ -584,16 +586,26 @@ private fun DownloadRecordRow(
 }
 
 @Composable
-private fun ActionLink(label: String, color: Color, onClick: () -> Unit) {
-    Text(
-        text = label,
-        style = AmTheme.typography.caption1.copy(fontWeight = FontWeight.SemiBold),
-        color = color,
-        modifier = Modifier
-            .clip(AmShapes.Pill)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 6.dp),
-    )
+private fun ActionLink(
+    label: String,
+    color: Color,
+    onClick: () -> Unit,
+    destructive: Boolean = false,
+) {
+    WeiloMochiButton(
+        onClick = onClick,
+        style = MochiButtonStyle.Text,
+        destructive = destructive,
+        minHeight = 32.dp,
+        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+        yieldToScroll = true,
+    ) {
+        Text(
+            text = label,
+            style = AmTheme.typography.caption1.copy(fontWeight = FontWeight.SemiBold),
+            color = color,
+        )
+    }
 }
 
 @Composable
@@ -603,22 +615,11 @@ private fun DownloadPill(
     testTag: String,
     onClick: () -> Unit,
 ) {
-    val colors = AmTheme.colors
-    Text(
-        text = label,
-        style = AmTheme.typography.caption1.copy(
-            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-        ),
-        color = if (selected) Color.White else colors.labelPrimary,
-        modifier = Modifier
-            .testTag(testTag)
-            .clip(AmShapes.Pill)
-            .background(
-                if (selected) colors.brandPrimary else colors.surfaceElevated,
-                AmShapes.Pill,
-            )
-            .clickable(onClick = onClick)
-            .padding(horizontal = 15.dp, vertical = 7.dp),
+    WeiloMochiChip(
+        label = label,
+        selected = selected,
+        onClick = onClick,
+        modifier = Modifier.testTag(testTag),
     )
 }
 

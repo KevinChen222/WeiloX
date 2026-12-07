@@ -94,6 +94,8 @@ import com.amplayer.navidrome.core.designsystem.motion.amElasticPullStretch
 import com.amplayer.navidrome.core.designsystem.theme.AmArtworkRadii
 import com.amplayer.navidrome.core.designsystem.theme.AmShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
+import com.amplayer.navidrome.core.liquidglass.components.LiquidGlassCircleButton
+import com.amplayer.navidrome.core.liquidglass.components.LiquidGlassStyle
 import com.amplayer.navidrome.core.liquidglass.optics.LocalLiquidBackdrop
 import com.amplayer.navidrome.core.liquidglass.optics.liquidGlassSource
 import com.amplayer.navidrome.core.liquidglass.optics.rememberLiquidBackdrop
@@ -464,22 +466,28 @@ fun ArtistDetailScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(18.dp),
                             ) {
-                                // Shuffle circle button
-                                Box(
-                                    modifier = Modifier
-                                        .size(44.dp)
-                                        .clip(CircleShape)
-                                        .background(secondaryCircleFill, CircleShape)
-                                        .clickable(enabled = sortedAlbums.isNotEmpty()) {
-                                            sortedAlbums.firstOrNull()?.let {
-                                                onPlayAlbumQuick(it, AlbumQuickPlayMode.SHUFFLE)
-                                            }
-                                        },
-                                    contentAlignment = Alignment.Center,
+                                val secondaryGlassStyle = if (colors.isDark) {
+                                    LiquidGlassStyle.ON_ARTWORK
+                                } else {
+                                    LiquidGlassStyle.CLEAR
+                                }
+                                // Shuffle liquid glass circle button
+                                LiquidGlassCircleButton(
+                                    onClick = {
+                                        sortedAlbums.firstOrNull()?.let {
+                                            onPlayAlbumQuick(it, AlbumQuickPlayMode.SHUFFLE)
+                                        }
+                                    },
+                                    contentDescription = "随机播放",
+                                    size = 44.dp,
+                                    enabled = sortedAlbums.isNotEmpty(),
+                                    style = secondaryGlassStyle,
+                                    tintColor = secondaryCircleFill,
+                                    backdrop = null,
                                 ) {
                                     Image(
                                         painter = rememberVectorPainter(AmIcons.Shuffle),
-                                        contentDescription = "随机播放",
+                                        contentDescription = null,
                                         colorFilter = ColorFilter.tint(
                                             if (sortedAlbums.isNotEmpty()) secondaryCircleIconTint else colors.labelTertiary,
                                         ),
@@ -487,47 +495,50 @@ fun ArtistDetailScreen(
                                     )
                                 }
 
-                                // Primary 56dp circular Play CTA
-                                Box(
-                                    modifier = Modifier
-                                        .size(56.dp)
-                                        .testTag("artist_hero_play")
-                                        .clip(CircleShape)
-                                        .background(
-                                            if (sortedAlbums.isNotEmpty()) primaryPlayFill else primaryPlayFill.copy(alpha = 0.45f),
-                                            CircleShape,
-                                        )
-                                        .clickable(enabled = sortedAlbums.isNotEmpty()) {
-                                            sortedAlbums.firstOrNull()?.let {
-                                                onPlayAlbumQuick(it, AlbumQuickPlayMode.PLAY_NOW)
-                                            }
-                                        },
-                                    contentAlignment = Alignment.Center,
+                                // Primary 56dp circular Play liquid glass CTA
+                                LiquidGlassCircleButton(
+                                    onClick = {
+                                        sortedAlbums.firstOrNull()?.let {
+                                            onPlayAlbumQuick(it, AlbumQuickPlayMode.PLAY_NOW)
+                                        }
+                                    },
+                                    contentDescription = "播放",
+                                    modifier = Modifier.testTag("artist_hero_play"),
+                                    size = 56.dp,
+                                    enabled = sortedAlbums.isNotEmpty(),
+                                    style = if (colors.isDark) {
+                                        LiquidGlassStyle.PROMINENT_LIGHT
+                                    } else {
+                                        LiquidGlassStyle.CLEAR
+                                    },
+                                    tintColor = primaryPlayFill,
+                                    backdrop = null,
                                 ) {
                                     Image(
                                         painter = rememberVectorPainter(AmIcons.Play),
-                                        contentDescription = "播放",
+                                        contentDescription = null,
                                         colorFilter = ColorFilter.tint(primaryPlayIconTint),
                                         modifier = Modifier.size(22.dp),
                                     )
                                 }
 
-                                // Favorite star circle button
-                                Box(
-                                    modifier = Modifier
-                                        .size(44.dp)
-                                        .clip(CircleShape)
-                                        .background(secondaryCircleFill, CircleShape)
-                                        .clickable(enabled = artist != null && onToggleFavoriteArtist != null) {
-                                            artist?.let { onToggleFavoriteArtist?.invoke(it) }
-                                        },
-                                    contentAlignment = Alignment.Center,
+                                // Favorite star liquid glass circle button
+                                LiquidGlassCircleButton(
+                                    onClick = {
+                                        artist?.let { onToggleFavoriteArtist?.invoke(it) }
+                                    },
+                                    contentDescription = if (isStarred) "取消收藏" else "收藏艺人",
+                                    size = 44.dp,
+                                    enabled = artist != null && onToggleFavoriteArtist != null,
+                                    style = secondaryGlassStyle,
+                                    tintColor = secondaryCircleFill,
+                                    backdrop = null,
                                 ) {
                                     Image(
                                         painter = rememberVectorPainter(
                                             if (isStarred) AmIcons.StarFilled else AmIcons.StarOutline,
                                         ),
-                                        contentDescription = if (isStarred) "取消收藏" else "收藏艺人",
+                                        contentDescription = null,
                                         colorFilter = ColorFilter.tint(
                                             if (isStarred) colors.brandPrimary else secondaryCircleIconTint,
                                         ),
@@ -554,6 +565,17 @@ fun ArtistDetailScreen(
                         } else {
                             colors.separatorHairline.copy(alpha = 0.55f)
                         }
+                        val openLatestReleaseTile: (Album) -> Unit = { target ->
+                            val anchor = releaseBoundsRef.toAnchor(
+                                sourceKey = releaseSourceKey,
+                                cornerRadiusDp = AmArtworkRadii.DetailHeroDp,
+                            )
+                            if (onOpenAlbumWithAnchor != null && anchor != null) {
+                                onOpenAlbumWithAnchor(target, anchor)
+                            } else {
+                                onOpenAlbum(target)
+                            }
+                        }
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -568,17 +590,24 @@ fun ArtistDetailScreen(
                                 .clip(releaseShape)
                                 .background(releaseFill, releaseShape)
                                 .border(width = 0.6.dp, color = releaseBorder, shape = releaseShape)
-                                .clickable {
-                                    val anchor = releaseBoundsRef.toAnchor(
-                                        sourceKey = releaseSourceKey,
-                                        cornerRadiusDp = AmArtworkRadii.DetailHeroDp,
-                                    )
-                                    if (onOpenAlbumWithAnchor != null && anchor != null) {
-                                        onOpenAlbumWithAnchor(latestRelease, anchor)
-                                    } else {
-                                        onOpenAlbum(latestRelease)
-                                    }
-                                }
+                                .amContextMenuAnchorTrigger(
+                                    onTap = { openLatestReleaseTile(latestRelease) },
+                                    onOpenMenu = { anchorY, anchorBounds ->
+                                        contextMenu?.showAlbumMenu(
+                                            album = latestRelease,
+                                            anchorYFraction = anchorY,
+                                            anchorBoundsInRoot = anchorBounds,
+                                            isDarkSurface = colors.isDark,
+                                            ambientPalette = null,
+                                            backdrop = appMenuBackdrop,
+                                            onPlayNext = { onPlayAlbumQuick(it, AlbumQuickPlayMode.PLAY_NEXT) },
+                                            onPlayLater = { onPlayAlbumQuick(it, AlbumQuickPlayMode.PLAY_LATER) },
+                                            onOpenDetail = openLatestReleaseTile,
+                                            onAddToPlaylist = playlistActions::addAlbum,
+                                            onGoToArtists = onGoToArtists,
+                                        )
+                                    },
+                                )
                                 .padding(12.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -627,20 +656,25 @@ fun ArtistDetailScreen(
                                     overflow = TextOverflow.Ellipsis,
                                 )
                             }
-                            Box(
-                                modifier = Modifier
-                                    .size(34.dp)
-                                    .clip(CircleShape)
-                                    .background(
-                                        if (colors.isDark) Color.White.copy(alpha = 0.14f) else colors.brandContainer,
-                                        CircleShape,
-                                    )
-                                    .clickable { onPlayAlbumQuick(latestRelease, AlbumQuickPlayMode.PLAY_NOW) },
-                                contentAlignment = Alignment.Center,
+                            LiquidGlassCircleButton(
+                                onClick = { onPlayAlbumQuick(latestRelease, AlbumQuickPlayMode.PLAY_NOW) },
+                                contentDescription = "播放最新发布",
+                                size = 36.dp,
+                                style = if (colors.isDark) {
+                                    LiquidGlassStyle.ON_ARTWORK
+                                } else {
+                                    LiquidGlassStyle.CLEAR
+                                },
+                                tintColor = if (colors.isDark) {
+                                    Color.White.copy(alpha = 0.14f)
+                                } else {
+                                    colors.brandContainer
+                                },
+                                backdrop = null,
                             ) {
                                 Image(
                                     painter = rememberVectorPainter(AmIcons.Play),
-                                    contentDescription = "播放最新发布",
+                                    contentDescription = null,
                                     colorFilter = ColorFilter.tint(
                                         if (colors.isDark) Color.White else colors.brandPrimary,
                                     ),

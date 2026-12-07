@@ -384,18 +384,21 @@ class LiquidMenuMorphEngineTest {
 
     @Test
     fun fasterJellyBloomReachesTargetSnappilyWithElasticOvershootAndSettlesCleanly() {
+        assertEquals(0.30f, LiquidMenuSpringSpec.EjectSpring.responseSeconds, 1e-4f)
+        assertEquals(0.80f, LiquidMenuSpringSpec.EjectSpring.dampingRatio, 1e-4f)
+        assertEquals(438.65f, LiquidMenuSpringSpec.EjectSpring.stiffness, 0.1f)
+        assertEquals(0.10f, LiquidMenuSpringSpec.ContentCloseSpring.responseSeconds, 1e-4f)
+        assertEquals(32f, LiquidMenuAnchor.DEFAULT_CORNER_RADIUS_DP, 1e-4f)
+        assertEquals(22f, LiquidMenuAnchor.DEFAULT_CONCENTRIC_INNER_CORNER_RADIUS_DP, 1e-4f)
+        assertEquals(10f, LiquidMenuAnchor.DEFAULT_INNER_INSET_DP, 1e-4f)
         assertTrue(
-            "EjectSpring response should be tightened below 0.30s for crisp bloom, got ${LiquidMenuSpringSpec.EjectSpring.responseSeconds}",
-            LiquidMenuSpringSpec.EjectSpring.responseSeconds <= 0.28f,
-        )
-        assertTrue(
-            "EjectSpring stiffness should be >= 500 for snappy jelly launch, got ${LiquidMenuSpringSpec.EjectSpring.stiffness}",
-            LiquidMenuSpringSpec.EjectSpring.stiffness >= 500f,
+            "Progress-coupled reveal threshold should match Ios27Menu contentAt (~0.14f), got ${LiquidMenuMorphEngine.CONTENT_REVEAL_PROGRESS_THRESHOLD}",
+            LiquidMenuMorphEngine.CONTENT_REVEAL_PROGRESS_THRESHOLD in 0.12f..0.16f,
         )
 
         val (anchor, target) = buildTopRightAnchorAndTarget()
         val engine = LiquidMenuMorphEngine(
-            targetCornerRadiusDp = 34f,
+            targetCornerRadiusDp = LiquidMenuAnchor.DEFAULT_CORNER_RADIUS_DP,
             opensAbove = false,
             anchorOriginXFraction = 0.85f,
             density = density,
@@ -405,30 +408,33 @@ class LiquidMenuMorphEngineTest {
         )
         engine.retarget(expanded = true)
 
+        // Frame 0: content stays hidden until openProgress crosses CONTENT_REVEAL_PROGRESS_THRESHOLD
+        assertEquals(0f, engine.currentFrame().contentAlpha, 1e-4f)
+
         var maxWidthRatio = 0f
         var maxHeightRatio = 0f
-        var frameAt180ms = engine.currentFrame()
+        var frameAt200ms = engine.currentFrame()
 
         for (step in 1..48) { // 400ms @ 120Hz
             val frame = engine.step(dt120Hz)
             maxWidthRatio = maxOf(maxWidthRatio, frame.widthPx / target.width)
             maxHeightRatio = maxOf(maxHeightRatio, frame.heightPx / target.height)
-            if (step == 22) { // ~183ms
-                frameAt180ms = frame
+            if (step == 24) { // ~200ms
+                frameAt200ms = frame
             }
         }
 
         assertTrue(
-            "Faster jelly bloom should reach >= 95% target width by ~183ms, got ${frameAt180ms.widthPx / target.width}",
-            frameAt180ms.widthPx >= target.width * 0.95f,
+            "Ios27Menu bloom should reach >= 95% target width by ~200ms, got ${frameAt200ms.widthPx / target.width}",
+            frameAt200ms.widthPx >= target.width * 0.95f,
         )
         assertTrue(
-            "Faster jelly bloom should reach >= 95% target height by ~183ms, got ${frameAt180ms.heightPx / target.height}",
-            frameAt180ms.heightPx >= target.height * 0.95f,
+            "Ios27Menu bloom should reach >= 95% target height by ~200ms, got ${frameAt200ms.heightPx / target.height}",
+            frameAt200ms.heightPx >= target.height * 0.95f,
         )
         assertTrue(
-            "Underdamped jelly bloom should exhibit subtle elastic overshoot (> 1.01x), got w=$maxWidthRatio h=$maxHeightRatio",
-            maxWidthRatio > 1.01f && maxHeightRatio > 1.01f,
+            "Underdamped Ios27Menu bloom (zeta=0.80, ~1.5% delta overshoot) should exhibit subtle elastic overshoot, got w=$maxWidthRatio h=$maxHeightRatio",
+            maxWidthRatio > 1.005f && maxHeightRatio > 1.01f,
         )
     }
 

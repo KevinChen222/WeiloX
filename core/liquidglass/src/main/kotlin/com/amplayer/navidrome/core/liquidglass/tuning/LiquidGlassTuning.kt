@@ -189,25 +189,29 @@ data class LiquidOpticsPresets(
 }
 
 /**
- * Default physical deformation and spring response constants for interactive Liquid Glass buttons.
+ * Default physical deformation and spring response constants for interactive Liquid Glass buttons,
+ * calibrated to iOS 26 / Mochi `GlassFlex` (`PressDown` `0.22s/0.62`, `PressRelease` `0.38s/0.62`)
+ * and `GlassGlowState` radial release dispersion.
  */
 @Immutable
 data class LiquidPhysicsDefaults(
     val pressSwell: Float = 0.145f,
     val maxDirectionalStretch: Float = 0.155f,
-    val crossAxisThinning: Float = 0.34f,
+    val crossAxisThinning: Float = 0.45f,
     val maxTranslationXDp: Float = 12f,
     val maxTranslationYDp: Float = 9f,
     val translationDecayDp: Float = 42f,
     val stretchDecayDp: Float = 36f,
     val contentParallaxRatio: Float = 0.24f,
     val reducedMotionScale: Float = 0.28f,
-    val pressAttackDamping: Float = 0.78f,
-    val pressAttackStiffness: Float = 880f,
-    val reboundDamping: Float = 0.68f,
-    val reboundStiffness: Float = 300f,
-    val catchDamping: Float = 0.78f,
-    val catchStiffness: Float = 420f,
+    val pressAttackDamping: Float = 0.62f,
+    val pressAttackStiffness: Float = 815.67f,
+    val reboundDamping: Float = 0.62f,
+    val reboundStiffness: Float = 273.40f,
+    val catchDamping: Float = 0.72f,
+    val catchStiffness: Float = 438.65f,
+    val glowDispersionDamping: Float = 1.0f,
+    val glowDispersionStiffness: Float = 560f,
 ) {
     companion object {
         val Default: LiquidPhysicsDefaults = LiquidPhysicsDefaults()

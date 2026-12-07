@@ -100,6 +100,8 @@ import com.amplayer.navidrome.core.designsystem.mochi.weiloCardPressFeedback
 import com.amplayer.navidrome.core.designsystem.theme.AmArtworkRadii
 import com.amplayer.navidrome.core.designsystem.theme.AmShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
+import com.amplayer.navidrome.core.liquidglass.components.LiquidGlassCircleButton
+import com.amplayer.navidrome.core.liquidglass.components.LiquidGlassStyle
 import com.amplayer.navidrome.core.liquidglass.optics.rememberQuantizedBlurEffectPool
 import com.amplayer.navidrome.core.model.Album
 import com.amplayer.navidrome.core.model.ArtistRef
@@ -982,24 +984,41 @@ internal fun HeroAlbumCardEditorialOverlay(
                 )
             }
             Spacer(modifier = Modifier.width(10.dp))
-            Box(
-                modifier = Modifier
-                    .size(36.dp)
-                    .clip(CircleShape)
-                    .background(Color.White.copy(alpha = 0.22f), CircleShape)
-                    .then(
-                        if (onPlayClick != null) Modifier.clickable(onClick = onPlayClick) else Modifier,
-                    ),
-                contentAlignment = Alignment.Center,
-            ) {
-                Image(
-                    painter = rememberVectorPainter(AmIcons.Play),
-                    contentDescription = null,
-                    colorFilter = ColorFilter.tint(Color.White),
+            if (onPlayClick != null) {
+                LiquidGlassCircleButton(
+                    onClick = onPlayClick,
+                    contentDescription = "播放专辑",
+                    size = 36.dp,
+                    style = LiquidGlassStyle.ON_ARTWORK,
+                    tintColor = Color.White.copy(alpha = 0.22f),
+                    backdrop = null,
+                ) {
+                    Image(
+                        painter = rememberVectorPainter(AmIcons.Play),
+                        contentDescription = null,
+                        colorFilter = ColorFilter.tint(Color.White),
+                        modifier = Modifier
+                            .size(15.dp)
+                            .offset(x = 1.dp),
+                    )
+                }
+            } else {
+                Box(
                     modifier = Modifier
-                        .size(15.dp)
-                        .offset(x = 1.dp),
-                )
+                        .size(36.dp)
+                        .clip(CircleShape)
+                        .background(Color.White.copy(alpha = 0.22f), CircleShape),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Image(
+                        painter = rememberVectorPainter(AmIcons.Play),
+                        contentDescription = null,
+                        colorFilter = ColorFilter.tint(Color.White),
+                        modifier = Modifier
+                            .size(15.dp)
+                            .offset(x = 1.dp),
+                    )
+                }
             }
         }
     }

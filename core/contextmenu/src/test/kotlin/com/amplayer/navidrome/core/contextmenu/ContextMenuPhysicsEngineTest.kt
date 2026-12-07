@@ -17,13 +17,16 @@ class ContextMenuPhysicsEngineTest {
     @Test
     fun `visual surface tokens, video-faithful geometry constants, and headerless state requests`() {
         assertEquals(244f, AM_CONTEXT_MENU_WIDTH_DP, 1e-4f)
-        assertEquals(34f, AM_CONTEXT_MENU_CORNER_RADIUS_DP, 1e-4f)
+        assertEquals(32f, AM_CONTEXT_MENU_CORNER_RADIUS_DP, 1e-4f)
+        assertEquals(10f, AM_CONTEXT_MENU_INNER_INSET_DP, 1e-4f)
         assertEquals(68f, AM_CONTEXT_MENU_QUICK_TILE_HEIGHT_DP, 1e-4f)
-        assertEquals(24f, AM_CONTEXT_MENU_QUICK_TILE_CORNER_RADIUS_DP, 1e-4f)
+        assertEquals(22f, AM_CONTEXT_MENU_QUICK_TILE_CORNER_RADIUS_DP, 1e-4f)
+        assertEquals(22f, AM_CONTEXT_MENU_ROW_HIGHLIGHT_CORNER_RADIUS_DP, 1e-4f)
         assertEquals(46f, AM_CONTEXT_MENU_SINGLE_ROW_HEIGHT_DP, 1e-4f)
         assertEquals(58f, AM_CONTEXT_MENU_TWO_LINE_ROW_HEIGHT_DP, 1e-4f)
         assertEquals(244f, AmContextMenuSliderMath.MENU_WIDTH_DP, 1e-4f)
-        assertEquals(34f, AmContextMenuSliderMath.CARD_CORNER_RADIUS_DP, 1e-4f)
+        assertEquals(32f, AmContextMenuSliderMath.CARD_CORNER_RADIUS_DP, 1e-4f)
+        assertEquals(22f, AmContextMenuSliderMath.LENS_CORNER_RADIUS_DP, 1e-4f)
         assertEquals(46f, AmContextMenuSliderMath.OPTION_HEIGHT_DP, 1e-4f)
         assertEquals(58f, AmContextMenuSliderMath.SUBTITLE_OPTION_HEIGHT_DP, 1e-4f)
 
@@ -86,7 +89,7 @@ class ContextMenuPhysicsEngineTest {
         assertEquals(anchorRect, liquidAnchor.anchorBoundsInRoot)
         assertEquals(0.2f, liquidAnchor.anchorYFraction, 1e-4f)
         assertEquals(244f, liquidAnchor.preferredWidthDp, 1e-4f)
-        assertEquals(34f, liquidAnchor.cornerRadiusDp, 1e-4f)
+        assertEquals(32f, liquidAnchor.cornerRadiusDp, 1e-4f)
         assertEquals(0f, liquidAnchor.anchorGapDp, 1e-4f)
         assertEquals("album_detail_more", liquidAnchor.anchorId)
 

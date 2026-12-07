@@ -23,7 +23,6 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
@@ -51,8 +50,10 @@ import com.amplayer.navidrome.core.designsystem.components.AmPillButton
 import com.amplayer.navidrome.core.designsystem.components.AmTintedPillButton
 import com.amplayer.navidrome.core.designsystem.cover.CoverArtTier
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiActivityIndicator
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiButton
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiDialogTextField
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiRadioRow
+import ui.feice.mochi.basic.MochiButtonStyle
 import com.amplayer.navidrome.core.designsystem.theme.AmShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.liquidglass.components.LiquidGlassButton
@@ -118,8 +119,19 @@ internal fun PlaylistEditorDialog(
                         color = colors.labelPrimary,
                         style = AmTheme.typography.headline,
                     )
-                    TextButton(onClick = onDismiss, enabled = !busy) {
-                        Text("取消", color = if (busy) colors.labelTertiary else colors.labelSecondary)
+                    WeiloMochiButton(
+                        onClick = onDismiss,
+                        enabled = !busy,
+                        style = MochiButtonStyle.Text,
+                        minHeight = 36.dp,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        yieldToScroll = true,
+                    ) {
+                        Text(
+                            text = "取消",
+                            style = AmTheme.typography.subhead,
+                            color = if (busy) colors.labelTertiary else colors.labelSecondary,
+                        )
                     }
                 }
                 Box(modifier = Modifier.weight(1f, fill = false)) {

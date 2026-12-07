@@ -7,6 +7,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -15,7 +16,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -36,6 +36,7 @@ import com.amplayer.navidrome.core.designsystem.components.AmHairlineDivider
 import com.amplayer.navidrome.core.designsystem.components.AmIcons
 import com.amplayer.navidrome.core.designsystem.cover.CoverArtTier
 import com.amplayer.navidrome.core.designsystem.cover.SubsonicCoverRequest
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiButton
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcons
 import com.amplayer.navidrome.core.designsystem.theme.AmShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
@@ -59,6 +60,7 @@ import com.amplayer.navidrome.ui.player.formatPlayerTime
 import java.util.Locale
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.toImmutableList
+import ui.feice.mochi.basic.MochiButtonStyle
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -792,7 +794,12 @@ internal fun MediaInfoDialog(
             }
         },
         confirmButton = {
-            TextButton(onClick = onDismiss) {
+            WeiloMochiButton(
+                onClick = onDismiss,
+                style = MochiButtonStyle.Text,
+                minHeight = 40.dp,
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+            ) {
                 Text("好", color = colors.brandPrimary, fontWeight = FontWeight.SemiBold)
             }
         },
@@ -853,7 +860,12 @@ internal fun MultiArtistPickerDialog(
             }
         },
         confirmButton = {
-            TextButton(onClick = onDismiss) {
+            WeiloMochiButton(
+                onClick = onDismiss,
+                style = MochiButtonStyle.Text,
+                minHeight = 40.dp,
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+            ) {
                 Text("取消", color = colors.labelSecondary)
             }
         },

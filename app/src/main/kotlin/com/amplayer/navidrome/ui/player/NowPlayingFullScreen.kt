@@ -81,6 +81,7 @@ import com.amplayer.navidrome.core.designsystem.cover.CoverArtTier
 import com.amplayer.navidrome.core.designsystem.cover.SubsonicCoverRequest
 import com.amplayer.navidrome.core.designsystem.cover.cachedHeroPreview
 import com.amplayer.navidrome.core.designsystem.fluid.FluidArtworkBackground
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiSegmentedControl
 import com.amplayer.navidrome.core.designsystem.theme.AmShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.designsystem.theme.ArtworkPalette
@@ -971,29 +972,25 @@ fun NowPlayingFullScreen(
                             },
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            WidePanelPill(
-                                label = "待播清单",
-                                selected = wideRightPanel == NowPlayingSubView.QUEUE,
-                                testTag = "now_playing_queue_btn",
-                                onClick = {
-                                    haptics.tick()
-                                    wideRightPanel = NowPlayingSubView.QUEUE
-                                },
-                            )
-                            WidePanelPill(
-                                label = "实时歌词",
-                                selected = wideRightPanel == NowPlayingSubView.LYRICS,
-                                testTag = "now_playing_lyrics_btn",
-                                onClick = {
-                                    haptics.tick()
-                                    wideRightPanel = NowPlayingSubView.LYRICS
-                                },
-                            )
-                        }
+                        val widePanelTabLabels = remember { listOf("待播清单", "实时歌词") }
+                        WeiloMochiSegmentedControl(
+                            items = widePanelTabLabels,
+                            selectedIndex = if (wideRightPanel == NowPlayingSubView.LYRICS) 1 else 0,
+                            onSelect = { idx ->
+                                haptics.tick()
+                                wideRightPanel = if (idx == 1) {
+                                    NowPlayingSubView.LYRICS
+                                } else {
+                                    NowPlayingSubView.QUEUE
+                                }
+                            },
+                            onDarkGlass = true,
+                            height = 36.dp,
+                            optionTestTag = { idx ->
+                                if (idx == 1) "now_playing_lyrics_btn" else "now_playing_queue_btn"
+                            },
+                            modifier = Modifier.width(220.dp),
+                        )
 
                         NowPlayingDetailPanelStack(
                             targetPanel = wideTargetPanel,

@@ -34,7 +34,6 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -67,8 +66,11 @@ import com.amplayer.navidrome.core.designsystem.components.AmHairlineDivider
 import com.amplayer.navidrome.core.designsystem.components.AmIcons
 import com.amplayer.navidrome.core.designsystem.components.AmTopProgressiveScrim
 import com.amplayer.navidrome.core.designsystem.theme.AmMotion
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiButton
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiChip
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcons
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiSwitch
+import ui.feice.mochi.basic.MochiButtonStyle
 import com.amplayer.navidrome.core.designsystem.theme.AmShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.designsystem.theme.AmThemeMode
@@ -709,8 +711,12 @@ fun SettingsCenterScreen(
                 )
             },
             confirmButton = {
-                TextButton(
+                WeiloMochiButton(
                     modifier = Modifier.testTag("settings_rebuild_catalog_confirm"),
+                    style = MochiButtonStyle.Text,
+                    minHeight = 40.dp,
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                    yieldToScroll = true,
                     onClick = {
                         showRebuildIndexConfirm = false
                         DebugEventRecorder.log("SETTINGS", "RebuildCatalogIndex -> ${activeServer.id.value}")
@@ -718,15 +724,19 @@ fun SettingsCenterScreen(
                         Toast.makeText(context, "正在重建曲库索引…", Toast.LENGTH_SHORT).show()
                     },
                 ) {
-                    Text(text = "重建", color = colors.brandText, fontWeight = FontWeight.SemiBold)
+                    Text(text = "重建", style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.SemiBold), color = colors.brandText)
                 }
             },
             dismissButton = {
-                TextButton(
+                WeiloMochiButton(
                     modifier = Modifier.testTag("settings_rebuild_catalog_cancel"),
+                    style = MochiButtonStyle.Text,
+                    minHeight = 40.dp,
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                    yieldToScroll = true,
                     onClick = { showRebuildIndexConfirm = false },
                 ) {
-                    Text(text = "取消", color = colors.labelSecondary)
+                    Text(text = "取消", style = AmTheme.typography.subhead, color = colors.labelSecondary)
                 }
             },
         )
@@ -961,24 +971,11 @@ internal fun SettingsChip(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
 ) {
-    val colors = AmTheme.colors
-    Text(
-        text = label,
-        style = AmTheme.typography.caption1.copy(
-            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-        ),
-        color = when {
-            !enabled -> colors.labelTertiary
-            selected -> Color.White
-            else -> colors.labelPrimary
-        },
-        modifier = modifier
-            .clip(AmShapes.Pill)
-            .background(
-                if (selected && enabled) colors.brandPrimary else colors.surfaceElevated,
-                AmShapes.Pill,
-            )
-            .clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 15.dp, vertical = 8.dp),
+    WeiloMochiChip(
+        label = label,
+        selected = selected,
+        onClick = onClick,
+        modifier = modifier,
+        enabled = enabled,
     )
 }

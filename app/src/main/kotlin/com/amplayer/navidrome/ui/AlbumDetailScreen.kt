@@ -34,6 +34,9 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Text
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiActivityIndicator
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiButton
+import com.amplayer.navidrome.core.designsystem.mochi.weiloMochiButtonColors
+import ui.feice.mochi.basic.MochiButtonStyle
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -1920,16 +1923,21 @@ private fun AlbumDetailEmptyStatusBlock(
         }
         if (!actionLabel.isNullOrBlank() && onAction != null) {
             Spacer(modifier = Modifier.height(6.dp))
-            Box(
-                modifier = Modifier
-                    .heightIn(min = 40.dp)
-                    .clip(ContinuousCapsule)
-                    .background(buttonFill, ContinuousCapsule)
-                    .border(0.75.dp, buttonBorder, ContinuousCapsule)
-                    .clickable(role = Role.Button, onClick = onAction)
-                    .then(if (actionTestTag.isNotEmpty()) Modifier.testTag(actionTestTag) else Modifier)
-                    .padding(horizontal = 24.dp, vertical = 10.dp),
-                contentAlignment = Alignment.Center,
+            val baseTonal = weiloMochiButtonColors(style = MochiButtonStyle.Tonal)
+            val actionColors = remember(baseTonal, buttonFill, primaryInk) {
+                baseTonal.copy(
+                    container = buttonFill,
+                    content = primaryInk,
+                    glow = primaryInk.copy(alpha = 0.22f),
+                )
+            }
+            WeiloMochiButton(
+                onClick = onAction,
+                style = MochiButtonStyle.Tonal,
+                minHeight = 40.dp,
+                contentPadding = PaddingValues(horizontal = 24.dp, vertical = 10.dp),
+                colors = actionColors,
+                modifier = Modifier.then(if (actionTestTag.isNotEmpty()) Modifier.testTag(actionTestTag) else Modifier),
             ) {
                 Text(
                     text = actionLabel,
@@ -1982,15 +1990,21 @@ private fun AlbumDetailRefreshErrorBanner(
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        Box(
-            modifier = Modifier
-                .clip(ContinuousCapsule)
-                .background(bannerFill, ContinuousCapsule)
-                .border(0.75.dp, bannerBorder, ContinuousCapsule)
-                .clickable(role = Role.Button, onClick = onRetry)
-                .testTag("album_detail_refresh_retry_button")
-                .padding(horizontal = 14.dp, vertical = 6.dp),
-            contentAlignment = Alignment.Center,
+        val baseTonal = weiloMochiButtonColors(style = MochiButtonStyle.Tonal)
+        val retryColors = remember(baseTonal, bannerFill, primaryInk) {
+            baseTonal.copy(
+                container = bannerFill,
+                content = primaryInk,
+                glow = primaryInk.copy(alpha = 0.22f),
+            )
+        }
+        WeiloMochiButton(
+            onClick = onRetry,
+            style = MochiButtonStyle.Tonal,
+            minHeight = 32.dp,
+            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+            colors = retryColors,
+            modifier = Modifier.testTag("album_detail_refresh_retry_button"),
         ) {
             Text(
                 text = "重试",

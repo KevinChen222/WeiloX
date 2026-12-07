@@ -5,7 +5,6 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -39,7 +38,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -47,10 +45,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.amplayer.navidrome.R
 import com.amplayer.navidrome.core.designsystem.components.AmCard
-import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiActivityIndicator
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiButton
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcons
-import com.amplayer.navidrome.core.designsystem.theme.AmShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
+import ui.feice.mochi.basic.MochiButtonStyle
 import com.amplayer.navidrome.core.model.AuthMode
 import com.amplayer.navidrome.core.model.EndpointHealthSnapshot
 import com.amplayer.navidrome.core.model.EndpointRouteMode
@@ -427,52 +425,31 @@ fun OnboardingServerScreen(
                     ServerFormError(message)
                 }
 
-                Box(
+                WeiloMochiButton(
+                    onClick = {
+                        focusManager.clearFocus()
+                        errorVisibility.resetForSubmission()
+                        onSubmitDraft(buildOnboardingDraft())
+                    },
+                    enabled = formEnabled,
+                    loading = busy,
+                    style = MochiButtonStyle.Filled,
+                    yieldToScroll = true,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .testTag(ServerFormContract.TAG_SAVE_BUTTON)
-                        .clip(ServerFormPrimaryButtonShape)
-                        .background(
-                            color = when {
-                                busy -> colors.brandContainer
-                                formEnabled -> colors.brandPrimary
-                                else -> colors.brandPrimary.copy(alpha = 0.45f)
-                            },
-                            shape = ServerFormPrimaryButtonShape,
-                        )
-                        .clickable(
-                            enabled = formEnabled,
-                            role = Role.Button,
-                        ) {
-                            focusManager.clearFocus()
-                            errorVisibility.resetForSubmission()
-                            onSubmitDraft(buildOnboardingDraft())
-                        }
-                        .padding(vertical = 14.dp),
-                    contentAlignment = Alignment.Center,
+                        .testTag(ServerFormContract.TAG_SAVE_BUTTON),
                 ) {
-                    if (busy) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            WeiloMochiActivityIndicator(
-                                size = 16.dp,
-                                color = colors.brandPrimary,
-                            )
-                            Text(
-                                text = stringResource(R.string.server_settings_working),
-                                style = AmTheme.typography.subhead,
-                                color = colors.brandText,
-                            )
-                        }
-                    } else {
-                        Text(
-                            text = stringResource(R.string.server_onboarding_connect_submit),
-                            style = AmTheme.typography.headline,
-                            color = colors.onBrandPrimary,
-                        )
-                    }
+                    Text(
+                        text = stringResource(
+                            if (busy) R.string.server_settings_working else R.string.server_onboarding_connect_submit,
+                        ),
+                        style = if (busy) AmTheme.typography.subhead else AmTheme.typography.headline,
+                        color = if (formEnabled && !busy) {
+                            colors.onBrandPrimary
+                        } else {
+                            colors.onBrandPrimary.copy(alpha = 0.72f)
+                        },
+                    )
                 }
             }
         }
@@ -486,19 +463,23 @@ fun OnboardingServerScreen(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Text(
-                    text = stringResource(R.string.server_onboarding_licenses_footer),
-                    style = AmTheme.typography.caption1.copy(fontWeight = FontWeight.Medium),
-                    color = colors.brandText,
-                    modifier = Modifier
-                        .testTag("open_licenses_button")
-                        .clip(AmShapes.Pill)
-                        .clickable(role = Role.Button) {
-                            DebugEventRecorder.log("ONBOARDING", "Open licenses")
-                            onOpenLicenses()
-                        }
-                        .padding(horizontal = 14.dp, vertical = 8.dp),
-                )
+                WeiloMochiButton(
+                    onClick = {
+                        DebugEventRecorder.log("ONBOARDING", "Open licenses")
+                        onOpenLicenses()
+                    },
+                    style = MochiButtonStyle.Text,
+                    minHeight = 36.dp,
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                    yieldToScroll = true,
+                    modifier = Modifier.testTag("open_licenses_button"),
+                ) {
+                    Text(
+                        text = stringResource(R.string.server_onboarding_licenses_footer),
+                        style = AmTheme.typography.caption1.copy(fontWeight = FontWeight.Medium),
+                        color = colors.brandText,
+                    )
+                }
             }
         }
     }

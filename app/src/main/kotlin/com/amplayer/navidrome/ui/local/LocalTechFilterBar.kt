@@ -1,10 +1,8 @@
 package com.amplayer.navidrome.ui.local
 
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -12,26 +10,26 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.amplayer.navidrome.R
+import com.amplayer.navidrome.core.contextmenu.amContextMenuAnchorTrigger
 import com.amplayer.navidrome.core.designsystem.components.AmNowPlayingEqualizerBars
 import com.amplayer.navidrome.core.designsystem.cover.AmCoverArtwork
 import com.amplayer.navidrome.core.designsystem.cover.CoverArtTier
 import com.amplayer.navidrome.core.designsystem.cover.SubsonicCoverRequest
-import com.amplayer.navidrome.core.designsystem.theme.AmColors
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiChip
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiChipGroup
+import com.amplayer.navidrome.core.designsystem.mochi.weiloTrackRowPressFeedback
 import com.amplayer.navidrome.core.designsystem.theme.AmShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.designsystem.theme.tabularNumbers
@@ -50,7 +48,6 @@ internal fun LocalTechFilterBar(
     onFilterChange: (LibraryTechFilter) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val colors = AmTheme.colors
     val availableCodecs = remember(facets.codecs) {
         val normalized = facets.codecs.map { it.uppercase() }.toSet()
         if (normalized.isEmpty()) {
@@ -62,25 +59,22 @@ internal fun LocalTechFilterBar(
         }
     }
 
-    Row(
+    WeiloMochiChipGroup(
         modifier = modifier
             .fillMaxWidth()
-            .horizontalScroll(rememberScrollState())
             .testTag("local_tech_filter_bar"),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically,
+        contentPadding = PaddingValues(0.dp),
+        spacing = 8.dp,
     ) {
         TechFilterChip(
             label = stringResource(R.string.local_tech_filter_all),
             selected = !LocalFolderBrowserLogic.isFilterActive(filter),
-            colors = colors,
             testTag = "local_tech_chip_all",
             onClick = { onFilterChange(LibraryTechFilter()) },
         )
         TechFilterChip(
             label = stringResource(R.string.local_tech_filter_hires),
             selected = filter.hiResOnly,
-            colors = colors,
             testTag = "local_tech_chip_hires",
             onClick = {
                 onFilterChange(
@@ -91,7 +85,6 @@ internal fun LocalTechFilterBar(
         TechFilterChip(
             label = stringResource(R.string.local_tech_filter_lossless),
             selected = filter.losslessOnly,
-            colors = colors,
             testTag = "local_tech_chip_lossless",
             onClick = {
                 onFilterChange(
@@ -104,7 +97,6 @@ internal fun LocalTechFilterBar(
             TechFilterChip(
                 label = codec,
                 selected = selected,
-                colors = colors,
                 testTag = "local_tech_chip_codec_${codec.lowercase()}",
                 onClick = {
                     onFilterChange(
@@ -118,7 +110,6 @@ internal fun LocalTechFilterBar(
             TechFilterChip(
                 label = label,
                 selected = selected,
-                colors = colors,
                 testTag = "local_tech_chip_rate_$hz",
                 onClick = {
                     onFilterChange(
@@ -131,7 +122,6 @@ internal fun LocalTechFilterBar(
         TechFilterChip(
             label = "24-bit+",
             selected = bit24Selected,
-            colors = colors,
             testTag = "local_tech_chip_bit24",
             onClick = {
                 onFilterChange(
@@ -146,25 +136,14 @@ internal fun LocalTechFilterBar(
 private fun TechFilterChip(
     label: String,
     selected: Boolean,
-    colors: AmColors,
     testTag: String,
     onClick: () -> Unit,
 ) {
-    Text(
-        text = label,
-        style = AmTheme.typography.caption1.tabularNumbers.copy(
-            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-        ),
-        color = if (selected) Color.White else colors.labelPrimary,
-        modifier = Modifier
-            .testTag(testTag)
-            .clip(AmShapes.Pill)
-            .background(
-                if (selected) colors.brandPrimary else colors.surfaceElevated,
-                AmShapes.Pill,
-            )
-            .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 7.dp),
+    WeiloMochiChip(
+        label = label,
+        selected = selected,
+        onClick = onClick,
+        modifier = Modifier.testTag(testTag),
     )
 }
 
@@ -191,7 +170,14 @@ internal fun LocalTechSongRow(
         modifier = modifier
             .fillMaxWidth()
             .heightIn(min = 56.dp)
-            .clickable(onClick = onClick)
+            .weiloTrackRowPressFeedback(shape = AmShapes.ArtworkThumb)
+            .amContextMenuAnchorTrigger(
+                onTap = onClick,
+                isInScrollableContainer = true,
+                anchorId = "local_song_${song.id}",
+                onOpenMenuLabel = song.title,
+                onOpenMenu = onOpenMenu,
+            )
             .padding(vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {

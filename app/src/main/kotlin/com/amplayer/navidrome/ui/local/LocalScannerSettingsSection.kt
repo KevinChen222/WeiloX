@@ -4,12 +4,12 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -25,7 +25,9 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.amplayer.navidrome.core.designsystem.components.AmCard
 import com.amplayer.navidrome.core.designsystem.components.AmHairlineDivider
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiButton
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiDialogTextField
+import ui.feice.mochi.basic.MochiButtonStyle
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.local.LocalScannerConfig
 import com.amplayer.navidrome.ui.settings.SettingsChoices
@@ -68,8 +70,14 @@ internal fun LocalScannerSettingsSection(
                 if (config == null) {
                     ScannerCaption(state.readError ?: "正在读取扫描规则…")
                     if (state.readError != null) {
-                        TextButton(onClick = stateHolder::loadConfig) {
-                            Text("重试", color = AmTheme.colors.brandText)
+                        WeiloMochiButton(
+                            onClick = stateHolder::loadConfig,
+                            style = MochiButtonStyle.Text,
+                            minHeight = 36.dp,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                            yieldToScroll = true,
+                        ) {
+                            Text("重试", style = AmTheme.typography.subhead, color = AmTheme.colors.brandText)
                         }
                     }
                 } else {
@@ -81,28 +89,46 @@ internal fun LocalScannerSettingsSection(
                         )
                     }
                     if (!state.isSaving && state.saveError != null) {
-                        TextButton(onClick = stateHolder::dismissSaveError) {
-                            Text("继续使用已保存的规则", color = AmTheme.colors.brandText)
+                        WeiloMochiButton(
+                            onClick = stateHolder::dismissSaveError,
+                            style = MochiButtonStyle.Text,
+                            minHeight = 36.dp,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                            yieldToScroll = true,
+                        ) {
+                            Text("继续使用已保存的规则", style = AmTheme.typography.subhead, color = AmTheme.colors.brandText)
                         }
                     }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
-                        TextButton(
+                        WeiloMochiButton(
                             onClick = {
                                 stateHolder.dismissSaveError()
                                 resetOpen = true
                             },
                             enabled = !state.isSaving,
+                            style = MochiButtonStyle.Text,
+                            minHeight = 36.dp,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                            yieldToScroll = true,
                             modifier = Modifier.testTag("local_scanner_reset"),
-                        ) { Text("恢复默认", color = actionColor(!state.isSaving)) }
+                        ) {
+                            Text("恢复默认", style = AmTheme.typography.subhead, color = actionColor(!state.isSaving))
+                        }
                         val rescanEnabled = canRescan && state.canRescan
-                        TextButton(
+                        WeiloMochiButton(
                             onClick = { if (canRescan) stateHolder.rescan(onRescan) },
                             enabled = rescanEnabled,
+                            style = MochiButtonStyle.Text,
+                            minHeight = 36.dp,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                            yieldToScroll = true,
                             modifier = Modifier.testTag("local_scanner_rescan"),
-                        ) { Text("立即增量重扫", color = actionColor(rescanEnabled)) }
+                        ) {
+                            Text("立即增量重扫", style = AmTheme.typography.subhead, color = actionColor(rescanEnabled))
+                        }
                     }
                     if (resetOpen) {
                         val dismiss: () -> Unit = { if (!state.isSaving) resetOpen = false }
@@ -113,19 +139,32 @@ internal fun LocalScannerSettingsSection(
                                 Text(state.saveError ?: "自定义分隔符、不拆分名单、标签编码和扫描选项将恢复默认。")
                             },
                             confirmButton = {
-                                TextButton(
+                                WeiloMochiButton(
                                     enabled = !state.isSaving,
+                                    style = MochiButtonStyle.Text,
+                                    destructive = true,
+                                    minHeight = 40.dp,
+                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                                    yieldToScroll = true,
                                     onClick = { stateHolder.reset { resetOpen = false } },
                                 ) {
                                     Text(
                                         text = if (state.isSaving) "保存中…" else "恢复默认",
+                                        style = AmTheme.typography.subhead,
                                         color = if (!state.isSaving) AmTheme.colors.destructive else AmTheme.colors.labelTertiary,
                                     )
                                 }
                             },
                             dismissButton = {
-                                TextButton(enabled = !state.isSaving, onClick = dismiss) {
-                                    Text("取消", color = actionColor(!state.isSaving))
+                                WeiloMochiButton(
+                                    enabled = !state.isSaving,
+                                    style = MochiButtonStyle.Text,
+                                    minHeight = 40.dp,
+                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                                    yieldToScroll = true,
+                                    onClick = dismiss,
+                                ) {
+                                    Text("取消", style = AmTheme.typography.subhead, color = actionColor(!state.isSaving))
                                 }
                             },
                         )
@@ -296,28 +335,49 @@ private fun EditRuleDialog(
         },
         confirmButton = {
             val canSave = !saving && valid && input.trim() != original
-            TextButton(
+            WeiloMochiButton(
                 enabled = canSave,
+                style = MochiButtonStyle.Text,
+                minHeight = 40.dp,
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                yieldToScroll = true,
                 onClick = { onSave(input) },
             ) {
                 Text(
                     text = if (saving) "保存中…" else if (original == null) "添加" else "保存",
+                    style = AmTheme.typography.subhead,
                     color = actionColor(canSave),
                 )
             }
         },
         dismissButton = {
-            Row {
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 if (onRemove != null) {
-                    TextButton(enabled = !saving, onClick = onRemove) {
+                    WeiloMochiButton(
+                        enabled = !saving,
+                        style = MochiButtonStyle.Text,
+                        destructive = true,
+                        minHeight = 40.dp,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                        yieldToScroll = true,
+                        onClick = onRemove,
+                    ) {
                         Text(
                             text = "移除条目",
+                            style = AmTheme.typography.subhead,
                             color = if (!saving) AmTheme.colors.destructive else AmTheme.colors.labelTertiary,
                         )
                     }
                 }
-                TextButton(enabled = !saving, onClick = onDismiss) {
-                    Text("取消", color = actionColor(!saving))
+                WeiloMochiButton(
+                    enabled = !saving,
+                    style = MochiButtonStyle.Text,
+                    minHeight = 40.dp,
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                    yieldToScroll = true,
+                    onClick = onDismiss,
+                ) {
+                    Text("取消", style = AmTheme.typography.subhead, color = actionColor(!saving))
                 }
             }
         },

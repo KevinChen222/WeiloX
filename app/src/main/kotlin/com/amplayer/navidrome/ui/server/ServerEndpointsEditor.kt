@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -15,7 +16,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -36,7 +36,10 @@ import androidx.compose.ui.unit.dp
 import com.amplayer.navidrome.R
 import com.amplayer.navidrome.core.designsystem.components.AmSegmentedControl
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiActivityIndicator
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiButton
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiChip
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiSwitch
+import ui.feice.mochi.basic.MochiButtonStyle
 import com.amplayer.navidrome.core.designsystem.theme.AmShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.designsystem.theme.tabularNumbers
@@ -119,35 +122,23 @@ internal fun ServerStatusAndRoutingCard(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            Box(
-                modifier = Modifier
-                    .testTag("server_probe_all_button")
-                    .clip(ContinuousCapsule)
-                    .background(
-                        if (enabled && !isProbing) colors.brandContainer else colors.surfaceElevated,
-                        ContinuousCapsule,
-                    )
-                    .clickable(enabled = enabled && !isProbing, role = Role.Button, onClick = onProbeAll)
-                    .padding(horizontal = 12.dp, vertical = 7.dp),
+            WeiloMochiButton(
+                onClick = onProbeAll,
+                enabled = enabled && !isProbing,
+                loading = isProbing,
+                style = MochiButtonStyle.Tonal,
+                minHeight = 34.dp,
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                yieldToScroll = true,
+                modifier = Modifier.testTag("server_probe_all_button"),
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    if (isProbing) {
-                        WeiloMochiActivityIndicator(
-                            size = 14.dp,
-                            color = colors.brandPrimary,
-                        )
-                    }
-                    Text(
-                        text = stringResource(
-                            if (isProbing) R.string.server_routes_probing else R.string.server_routes_probe_all,
-                        ),
-                        style = AmTheme.typography.caption1.copy(fontWeight = FontWeight.SemiBold),
-                        color = if (enabled && !isProbing) colors.brandText else colors.labelSecondary,
-                    )
-                }
+                Text(
+                    text = stringResource(
+                        if (isProbing) R.string.server_routes_probing else R.string.server_routes_probe_all,
+                    ),
+                    style = AmTheme.typography.caption1.copy(fontWeight = FontWeight.SemiBold),
+                    color = if (enabled && !isProbing) colors.brandText else colors.labelSecondary,
+                )
             }
         }
 
@@ -302,15 +293,21 @@ internal fun ServerEndpointsEditorSection(
                 )
             }
             if (onProbeAllEndpoints != null && endpoints.any { it.enabled && it.url.isNotBlank() }) {
-                TextButton(
+                WeiloMochiButton(
                     onClick = onProbeAllEndpoints,
                     enabled = enabled && !isProbing,
+                    loading = isProbing,
+                    style = MochiButtonStyle.Text,
+                    minHeight = 36.dp,
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    yieldToScroll = true,
                     modifier = Modifier.testTag("server_endpoints_probe_all_inline"),
                 ) {
                     Text(
                         text = stringResource(
                             if (isProbing) R.string.server_routes_probing else R.string.server_routes_probe_all,
                         ),
+                        style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.Medium),
                         color = if (enabled && !isProbing) colors.brandText else colors.labelTertiary,
                     )
                 }
@@ -375,9 +372,11 @@ internal fun ServerEndpointsEditorSection(
             )
         }
 
-        TextButton(
+        WeiloMochiButton(
             onClick = onAddEndpoint,
             enabled = enabled,
+            style = MochiButtonStyle.Text,
+            yieldToScroll = true,
             modifier = Modifier
                 .fillMaxWidth()
                 .testTag("server_add_endpoint_button"),
@@ -707,7 +706,7 @@ private fun ServerEndpointRowCard(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f),
                     )
-                    TextButton(
+                    WeiloMochiButton(
                         onClick = {
                             onUpdate(
                                 endpoint.copy(
@@ -717,9 +716,15 @@ private fun ServerEndpointRowCard(
                             )
                         },
                         enabled = enabled,
+                        style = MochiButtonStyle.Text,
+                        destructive = true,
+                        minHeight = 36.dp,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        yieldToScroll = true,
                     ) {
                         Text(
                             text = stringResource(R.string.server_routes_clear_pin),
+                            style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.Medium),
                             color = if (enabled) colors.destructive else colors.labelTertiary,
                         )
                     }
@@ -809,30 +814,11 @@ private fun RouteChoiceChip(
     enabled: Boolean,
     onClick: () -> Unit,
 ) {
-    val colors = AmTheme.colors
-    Text(
-        text = label,
-        style = AmTheme.typography.caption1.copy(
-            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-        ),
-        color = when {
-            !enabled -> colors.labelTertiary
-            selected -> colors.onBrandPrimary
-            else -> colors.labelPrimary
-        },
-        modifier = Modifier
-            .clip(ContinuousCapsule)
-            .background(
-                if (selected && enabled) colors.brandPrimary else colors.surfaceCard,
-                ContinuousCapsule,
-            )
-            .border(
-                width = 0.5.dp,
-                color = if (selected) Color.Transparent else colors.glassBorderHighlight,
-                shape = ContinuousCapsule,
-            )
-            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 5.dp),
+    WeiloMochiChip(
+        label = label,
+        selected = selected,
+        onClick = onClick,
+        enabled = enabled,
     )
 }
 
@@ -852,12 +838,15 @@ private fun CompactRouteAction(
         accent -> colors.brandText
         else -> colors.labelPrimary
     }
-    Box(
-        modifier = Modifier
-            .testTag(tag)
-            .clip(AmShapes.SearchField)
-            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
-            .padding(horizontal = 8.dp, vertical = 6.dp),
+    WeiloMochiButton(
+        onClick = onClick,
+        enabled = enabled,
+        style = MochiButtonStyle.Text,
+        destructive = destructive,
+        minHeight = 32.dp,
+        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+        yieldToScroll = true,
+        modifier = Modifier.testTag(tag),
     ) {
         Text(
             text = text,

@@ -5,6 +5,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -18,7 +19,6 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -46,8 +46,10 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.amplayer.navidrome.R
 import com.amplayer.navidrome.core.designsystem.components.AmSegmentedControl
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiButton
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiSwitch
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiTextField
+import ui.feice.mochi.basic.MochiButtonStyle
 import com.amplayer.navidrome.core.designsystem.theme.AmShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.designsystem.theme.tabularNumbers
@@ -577,21 +579,33 @@ internal fun ServerTofuConfirmDialog(
             }
         },
         confirmButton = {
-            TextButton(
+            WeiloMochiButton(
                 onClick = onConfirm,
+                style = MochiButtonStyle.Text,
+                destructive = true,
+                minHeight = 40.dp,
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                yieldToScroll = true,
                 modifier = Modifier.testTag(ServerFormContract.TAG_TOFU_CONFIRM_BUTTON),
             ) {
                 Text(
                     text = stringResource(R.string.server_settings_tofu_confirm),
+                    style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.SemiBold),
                     color = colors.destructive,
-                    fontWeight = FontWeight.SemiBold,
                 )
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
+            WeiloMochiButton(
+                onClick = onDismiss,
+                style = MochiButtonStyle.Text,
+                minHeight = 40.dp,
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                yieldToScroll = true,
+            ) {
                 Text(
                     text = stringResource(R.string.server_settings_cancel),
+                    style = AmTheme.typography.subhead,
                     color = colors.labelSecondary,
                 )
             }

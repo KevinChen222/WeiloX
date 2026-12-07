@@ -1,7 +1,14 @@
 package com.amplayer.navidrome.ui.settings
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
@@ -9,7 +16,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
@@ -30,18 +36,24 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.amplayer.navidrome.core.contextmenu.AmContextMenuAction
 import com.amplayer.navidrome.core.contextmenu.LocalAmContextMenuState
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcons
-import com.amplayer.navidrome.core.designsystem.theme.AmShapes
+import com.amplayer.navidrome.core.designsystem.theme.AmMotion
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.designsystem.theme.AmThemeMode
+import com.amplayer.navidrome.core.designsystem.theme.rememberScaledMochiSpring
 import com.amplayer.navidrome.core.liquidglass.optics.LocalLiquidBackdrop
 import com.amplayer.navidrome.core.liquidmenu.liquidMenuTrigger
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.toImmutableList
+import ui.feice.mochi.anim.mochiReduceMotion
+import ui.feice.mochi.effect.glow.mochiPressGlow
+import ui.feice.mochi.effect.glow.rememberMochiGlowState
+import ui.feice.mochi.shape.MochiCapsule
 
 private const val SETTINGS_MENU_OPTION_PREFIX = "opt_"
 
@@ -143,13 +155,17 @@ internal fun SettingsLiquidActionMenuRow(
     val contextMenu = LocalAmContextMenuState.current
     val backdrop = LocalLiquidBackdrop.current
     val view = LocalView.current
+    val reduceMotion = mochiReduceMotion()
     val resolvedAnchorId = anchorId ?: triggerTestTag ?: rowTestTag ?: title
     val triggerContentDescription = if (currentValue.isNullOrBlank()) title else "$title：$currentValue"
+    val interactive = enabled && actions.isNotEmpty() && contextMenu != null
+    val glowState = rememberMochiGlowState()
+    val valueScaleSpring = rememberScaledMochiSpring(AmMotion.Settle)
 
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .heightIn(min = 48.dp)
+            .heightIn(min = 52.dp)
             .then(if (rowTestTag != null) Modifier.testTag(rowTestTag) else Modifier)
             .padding(vertical = 4.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
@@ -166,7 +182,7 @@ internal fun SettingsLiquidActionMenuRow(
                 .padding(end = 12.dp),
         )
 
-        Row(
+        Box(
             modifier = Modifier
                 .heightIn(min = 40.dp)
                 .then(if (triggerTestTag != null) Modifier.testTag(triggerTestTag) else Modifier)
@@ -175,9 +191,9 @@ internal fun SettingsLiquidActionMenuRow(
                     contentDescription = triggerContentDescription
                 }
                 .liquidMenuTrigger(
-                    enabled = enabled && actions.isNotEmpty() && contextMenu != null,
+                    enabled = interactive,
                     isInScrollableContainer = isInScrollableContainer,
-                    bloomShape = AmShapes.Pill,
+                    bloomShape = MochiCapsule,
                     bloomLiftScale = 1.06f,
                     anchorId = resolvedAnchorId,
                     accessibilityActionLabel = triggerContentDescription,
@@ -199,35 +215,69 @@ internal fun SettingsLiquidActionMenuRow(
                             onAction = onAction,
                         )
                     },
-                )
-                .padding(start = 8.dp, end = 2.dp, top = 4.dp, bottom = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically,
+                ),
+            contentAlignment = Alignment.CenterEnd,
         ) {
-            if (!currentValue.isNullOrBlank()) {
-                Text(
-                    text = currentValue,
-                    style = AmTheme.typography.subhead,
-                    color = if (enabled) colors.labelSecondary else colors.labelTertiary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = if (valueTestTag != null) Modifier.testTag(valueTestTag) else Modifier,
-                )
-            }
-            Box(
+            // Mochi Detach picker capsule (`34dp` G2 pill, current value + chevronExpand, fingertip glow)
+            Row(
                 modifier = Modifier
-                    .size(26.dp)
-                    .clip(CircleShape)
-                    .background(colors.surfaceElevated, CircleShape),
-                contentAlignment = Alignment.Center,
+                    .heightIn(min = 34.dp)
+                    .clip(MochiCapsule)
+                    .background(
+                        color = if (enabled) colors.surfaceElevated else colors.surfaceElevated.copy(alpha = 0.55f),
+                        shape = MochiCapsule,
+                    )
+                    .then(
+                        if (interactive && !reduceMotion) {
+                            Modifier.mochiPressGlow(state = glowState, shape = MochiCapsule)
+                        } else {
+                            Modifier
+                        },
+                    )
+                    .border(
+                        width = 0.5.dp,
+                        color = colors.glassBorderHighlight,
+                        shape = MochiCapsule,
+                    )
+                    .padding(
+                        start = if (!currentValue.isNullOrBlank()) 12.dp else 10.dp,
+                        end = 10.dp,
+                        top = 6.dp,
+                        bottom = 6.dp,
+                    ),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
+                if (!currentValue.isNullOrBlank()) {
+                    AnimatedContent(
+                        targetState = currentValue,
+                        transitionSpec = {
+                            if (reduceMotion) {
+                                fadeIn(AmMotion.Fade) togetherWith fadeOut(AmMotion.FadeOut)
+                            } else {
+                                (fadeIn(AmMotion.Fade) + scaleIn(valueScaleSpring, initialScale = 0.94f)) togetherWith
+                                    (fadeOut(AmMotion.FadeOut) + scaleOut(valueScaleSpring, targetScale = 0.94f))
+                            }
+                        },
+                        label = "settings_picker_value",
+                    ) { valueText ->
+                        Text(
+                            text = valueText,
+                            style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.Medium),
+                            color = if (enabled) colors.labelPrimary else colors.labelTertiary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = if (valueTestTag != null) Modifier.testTag(valueTestTag) else Modifier,
+                        )
+                    }
+                }
                 Image(
                     painter = rememberVectorPainter(trailingIcon),
                     contentDescription = null,
                     colorFilter = ColorFilter.tint(
                         if (enabled) colors.labelSecondary else colors.labelTertiary,
                     ),
-                    modifier = Modifier.size(14.dp),
+                    modifier = Modifier.size(13.dp),
                 )
             }
         }

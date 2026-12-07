@@ -30,10 +30,10 @@ data class LiquidMenuSpringSpec(
     companion object {
         private const val MIN_RESPONSE_SECONDS: Float = 0.02f
 
-        /** Opening droplet expansion spring (`zeta = 0.72, response = 0.26s`). */
+        /** Opening droplet expansion spring aligned with Mochi `Ios27Menu` (`zeta = 0.80, response = 0.30s, k = 438.65`). */
         val EjectSpring: LiquidMenuSpringSpec = LiquidMenuSpringSpec(
-            dampingRatio = 0.72f,
-            responseSeconds = 0.26f,
+            dampingRatio = 0.80f,
+            responseSeconds = 0.30f,
         )
 
         /** Critically damped zero-overshoot liquid absorption spring (`zeta = 1.0, response = 0.21s`). */
@@ -48,10 +48,10 @@ data class LiquidMenuSpringSpec(
             responseSeconds = 0.21f,
         )
 
-        /** Fast critically damped content exit spring (`zeta = 1.0, response = 0.11s`) so text/icons fade before glass shrinks past ~60%. */
+        /** Fast critically damped 100ms content exit spring (`zeta = 1.0, response = 0.10s`) so text/icons fade before glass shrinks past ~60%. */
         val ContentCloseSpring: LiquidMenuSpringSpec = LiquidMenuSpringSpec(
             dampingRatio = 1.0f,
-            responseSeconds = 0.11f,
+            responseSeconds = 0.10f,
         )
 
         /** Rapid directional launch impulse spring (`zeta = 1.0, response = 0.11s`). */
@@ -669,6 +669,15 @@ class LiquidMenuMorphEngine(
             .coerceIn(1f, halfMinDimDp.coerceAtLeast(1f))
 
         val contentProgress = contentProgressChannel.value.coerceIn(0f, 1f)
+        val contentAlpha = if (targetExpanded) {
+            // Progress-coupled reveal threshold aligned with Mochi Ios27Menu (`contentAt ≈ 0.140f`):
+            // content begins revealing only after the droplet opens past the 30ms spring threshold.
+            val spatialReveal = ((openProgress - CONTENT_REVEAL_PROGRESS_THRESHOLD) /
+                (1f - CONTENT_REVEAL_PROGRESS_THRESHOLD)).coerceIn(0f, 1f)
+            minOf(contentProgress, spatialReveal).coerceIn(0f, 1f)
+        } else {
+            contentProgress
+        }
         val blurRatio = (1f - contentProgress).coerceIn(0f, 1f)
         val contentBlurDp = if (blurRatio <= 0.02f) 0f else MAX_CONTENT_BLUR_DP * blurRatio
         val contentZoom = 1f + MAX_CONTENT_ZOOM_EXTRA * portalZoomChannel.value.coerceIn(0f, 1f)
@@ -712,7 +721,7 @@ class LiquidMenuMorphEngine(
             heightPx = liveH,
             cornerRadiusDp = cornerRadiusDp,
             panelAlpha = panelAlpha,
-            contentAlpha = contentProgress,
+            contentAlpha = contentAlpha,
             contentBlurDp = contentBlurDp,
             contentZoom = contentZoom,
             edgeLensBoost = edgeLensBoost,
@@ -757,7 +766,29 @@ class LiquidMenuMorphEngine(
         const val CORNER_CORRECTION_DELAY_SECONDS: Float = 0.052f
         const val OPTICAL_RELEASE_DELAY_SECONDS: Float = 0.064f
         const val CLOSE_OPTICAL_RELEASE_DELAY_SECONDS: Float = 0.055f
+        /**
+         * Progress-coupled content reveal threshold matching Mochi `Ios27Menu.contentAt`:
+         * exact step progress of `EjectSpring` (`response = 0.30s, dampingRatio = 0.80`) at `t = 0.03s`
+         * (`≈ 0.1404f`).
+         */
+        val CONTENT_REVEAL_PROGRESS_THRESHOLD: Float = computeUnderdampedSpringProgress(
+            responseSeconds = 0.30f,
+            dampingRatio = 0.80f,
+            elapsedSeconds = 0.03f,
+        )
         const val MAX_CONTENT_BLUR_DP: Float = 4.5f
+
+        internal fun computeUnderdampedSpringProgress(
+            responseSeconds: Float,
+            dampingRatio: Float,
+            elapsedSeconds: Float,
+        ): Float {
+            val w = (2.0 * PI / responseSeconds.toDouble())
+            val wd = w * sqrt(1.0 - dampingRatio.toDouble() * dampingRatio.toDouble())
+            val zw = dampingRatio.toDouble() * w
+            val t = elapsedSeconds.toDouble()
+            return (1.0 - exp(-zw * t) * (cos(wd * t) + (zw / wd) * sin(wd * t))).toFloat().coerceIn(0f, 1f)
+        }
         const val MAX_CONTENT_ZOOM_EXTRA: Float = 0.18f
         const val MAX_EDGE_LENS_BOOST_EXTRA: Float = 0.65f
         const val MIN_DROPLET_SIZE_DP: Float = 40f

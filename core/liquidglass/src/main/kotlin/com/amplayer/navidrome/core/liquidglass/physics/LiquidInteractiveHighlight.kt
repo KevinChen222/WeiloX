@@ -253,20 +253,28 @@ fun DrawScope.drawLiquidInteractiveHighlight(
     highlightColor: Color = Color.White,
     isLightSurface: Boolean = false,
     tuning: LiquidPressHighlightTuning = LiquidPressHighlightTuning.Default,
+    outlineCache: LiquidGlassOutlineCache? = null,
 ) {
     if (size.width <= 1f || size.height <= 1f) return
     val intensity = deformation.highlightIntensity
     if (intensity <= 0.005f) return
 
-    val outline = shape.createOutline(size, layoutDirection, this)
+    val outline = outlineCache?.getOuterOutline(shape, size, layoutDirection, this)
+        ?: shape.createOutline(size, layoutDirection, this)
     val center = Offset(
         x = deformation.highlightCenterX.coerceIn(0f, size.width),
         y = deformation.highlightCenterY.coerceIn(0f, size.height),
     )
-    val radialRadius = (size.minDimension * 1.65f).coerceAtLeast(56f)
+    val dispersion = deformation.glowDispersion.coerceIn(0f, 1f)
+    val radialRadius = LiquidTouchMath.computeMochiAlignedGlowRadius(
+        widthPx = size.width,
+        heightPx = size.height,
+        densityPx = density,
+        glowDispersion = dispersion,
+    )
 
     // 0. Unclipped outer liquid-light bloom halo radiating past the fingertip
-    val outerHaloRadius = (size.maxDimension * 0.92f).coerceAtLeast(48f)
+    val outerHaloRadius = (size.maxDimension * 0.92f).coerceAtLeast(48f) * (1f + 0.35f * dispersion)
     val haloCoreAlpha = tuning.scaledAlpha(
         (if (isLightSurface) tuning.outerHaloCoreAlphaLight else tuning.outerHaloCoreAlphaDark) * intensity,
     )

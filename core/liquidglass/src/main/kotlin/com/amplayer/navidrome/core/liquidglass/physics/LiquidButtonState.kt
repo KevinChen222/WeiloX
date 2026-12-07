@@ -62,6 +62,7 @@ class LiquidButtonState(
     private val pressProgressAnim = Animatable(0f)
     private val dragDeltaAnim = Animatable(Offset.Zero, Offset.VectorConverter, Offset.VisibilityThreshold)
     private val highlightPointerAnim = Animatable(Offset.Zero, Offset.VectorConverter, Offset.VisibilityThreshold)
+    private val glowDispersionAnim = Animatable(0f)
 
     private var touchOrigin by mutableStateOf(Offset.Zero)
     private var catchBaseOffset by mutableStateOf(Offset.Zero)
@@ -114,6 +115,14 @@ class LiquidButtonState(
         )
     }
 
+    private fun glowDispersionSpring(): SpringSpec<Float> {
+        val physics = physicsDefaultsProvider()
+        return spring(
+            dampingRatio = physics.glowDispersionDamping,
+            stiffness = effectiveLiquidStiffness(physics.glowDispersionStiffness, motionTimeScaleProvider()),
+        )
+    }
+
     private fun resolveCachedParams(density: Density): LiquidPhysicsParams {
         val defaults = physicsDefaultsProvider()
         if (cachedDensity != density.density || cachedDefaults != defaults) {
@@ -138,6 +147,7 @@ class LiquidButtonState(
 
         scope.launch {
             highlightPointerAnim.snapTo(position)
+            glowDispersionAnim.snapTo(0f)
         }
         scope.launch {
             pressProgressAnim.animateTo(1f, pressAttackSpring())
@@ -202,6 +212,7 @@ class LiquidButtonState(
             launch { pressProgressAnim.animateTo(0f, reboundFloatSpring()) }
             launch { dragDeltaAnim.animateTo(Offset.Zero, reboundOffsetSpring()) }
             launch { highlightPointerAnim.animateTo(touchOrigin, reboundOffsetSpring()) }
+            launch { glowDispersionAnim.animateTo(1f, glowDispersionSpring()) }
         }
     }
 
@@ -231,6 +242,7 @@ class LiquidButtonState(
             pointerY = pointer.y,
             reducedMotion = reducedMotion,
             params = params,
+            glowDispersion = if (isPressedState || isDraggingState) 0f else glowDispersionAnim.value,
         )
     }
 }

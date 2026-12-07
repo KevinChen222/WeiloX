@@ -1,65 +1,42 @@
 package com.amplayer.navidrome.core.designsystem.components
 
-import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsFocusedAsState
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
-import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.Shape
-import androidx.compose.ui.graphics.TransformOrigin
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.foundation.Image
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiButton
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiSegmentedControl
 import com.amplayer.navidrome.core.designsystem.mochi.weiloCardPressFeedback
-import com.amplayer.navidrome.core.designsystem.theme.AmMotion
 import com.amplayer.navidrome.core.designsystem.theme.AmShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
-import com.amplayer.navidrome.core.liquidglass.physics.drawLiquidInteractiveHighlight
-import com.amplayer.navidrome.core.liquidglass.physics.liquidButtonGesture
-import com.amplayer.navidrome.core.liquidglass.physics.rememberLiquidButtonState
-import com.amplayer.navidrome.core.liquidglass.physics.rememberReducedMotion
-import com.amplayer.navidrome.core.liquidglass.tuning.LocalLiquidGlassTuning
 import kotlinx.collections.immutable.ImmutableList
 import ui.feice.mochi.anim.mochiReduceMotion
+import ui.feice.mochi.basic.MochiButtonColors
+import ui.feice.mochi.basic.MochiButtonStyle
 import ui.feice.mochi.effect.glow.mochiPressGlow
 import ui.feice.mochi.effect.glow.rememberMochiGlowState
-import ui.feice.mochi.shape.MochiRoundedRectangle
 
 /**
  * Apple Music card surface using G2 continuous `MochiRoundedRectangle` corners
@@ -118,7 +95,8 @@ fun AmCard(
 }
 
 /**
- * Solid Apple Music brand-red pill button (`AmShapes.Pill`).
+ * Solid Apple Music brand-red pill button backed by [WeiloMochiButton] (`MochiCapsule` G2
+ * curvature, elastic press deformation, fingertip glow, and scroll-safe click yield).
  */
 @Composable
 fun AmPillButton(
@@ -136,15 +114,18 @@ fun AmPillButton(
         onClick = onClick,
         modifier = modifier,
         leadingIcon = leadingIcon,
-        containerColor = if (enabled) containerColor else containerColor.copy(alpha = 0.45f),
-        contentColor = if (enabled) contentColor else contentColor.copy(alpha = 0.65f),
+        style = MochiButtonStyle.Filled,
+        containerColor = containerColor,
+        contentColor = contentColor,
+        disabledContainerColor = containerColor.copy(alpha = 0.45f),
+        disabledContentColor = contentColor.copy(alpha = 0.65f),
         enabled = enabled,
         height = height,
     )
 }
 
 /**
- * Tinted 12% (Light) / 16% (Dark/OLED) brand-red pill button used for Play / Shuffle CTAs
+ * Tinted 12% (Light) / 16% (Dark/OLED) brand-red pill button backed by [WeiloMochiButton]
  * (`APPLE_MUSIC_UI_SPEC.md` §1.1 `brandContainer`).
  */
 @Composable
@@ -167,8 +148,11 @@ fun AmTintedPillButton(
         onClick = onClick,
         modifier = modifier,
         leadingIcon = leadingIcon,
-        containerColor = if (enabled) containerColor else containerColor.copy(alpha = 0.5f),
-        contentColor = if (enabled) accentColor else accentColor.copy(alpha = 0.45f),
+        style = MochiButtonStyle.Tonal,
+        containerColor = containerColor,
+        contentColor = accentColor,
+        disabledContainerColor = containerColor.copy(alpha = 0.50f),
+        disabledContentColor = accentColor.copy(alpha = 0.45f),
         enabled = enabled,
         height = height,
     )
@@ -180,91 +164,60 @@ private fun AmPillButtonBase(
     onClick: () -> Unit,
     modifier: Modifier,
     leadingIcon: ImageVector?,
+    style: MochiButtonStyle,
     containerColor: Color,
     contentColor: Color,
+    disabledContainerColor: Color,
+    disabledContentColor: Color,
     enabled: Boolean,
     height: Dp,
 ) {
-    val state = rememberLiquidButtonState()
-    val density = LocalDensity.current
-    val reducedMotion = rememberReducedMotion()
-    val highlightTuning = LocalLiquidGlassTuning.current.pressHighlight
-
-    Box(
-        modifier = modifier
-            .height(height)
-            .liquidButtonGesture(
-                state = state,
-                enabled = enabled,
-                allowVerticalScrollYield = true,
-                role = Role.Button,
-                onClick = onClick,
-            ),
-        contentAlignment = Alignment.Center,
+    val isDark = AmTheme.colors.isDark
+    val effectiveContentColor = if (enabled) contentColor else disabledContentColor
+    val buttonColors = remember(
+        containerColor,
+        contentColor,
+        disabledContainerColor,
+        disabledContentColor,
+        isDark,
     ) {
-        // Directional Liquid Glass silhouette & zero-lag fingertip specular highlight
-        Box(
-            modifier = Modifier
-                .matchParentSize()
-                .graphicsLayer {
-                    val def = state.currentDeformation(size, density, reducedMotion)
-                    translationX = def.translationX
-                    translationY = def.translationY
-                    scaleX = def.scaleX
-                    scaleY = def.scaleY
-                    transformOrigin = TransformOrigin(def.pivotX, def.pivotY)
-                }
-                .clip(AmShapes.Pill)
-                .background(containerColor, AmShapes.Pill)
-                .drawWithContent {
-                    drawContent()
-                    val def = state.currentDeformation(size, density, reducedMotion)
-                    drawLiquidInteractiveHighlight(
-                        deformation = def,
-                        shape = AmShapes.Pill,
-                        highlightColor = Color.White,
-                        isLightSurface = false,
-                        tuning = highlightTuning,
-                    )
-                },
+        MochiButtonColors(
+            container = containerColor,
+            content = contentColor,
+            outline = Color.Transparent,
+            pressedContainer = Color.Transparent,
+            glow = Color.White.copy(alpha = if (isDark) 0.20f else 0.28f),
+            disabledContainer = disabledContainerColor,
+            disabledContent = disabledContentColor,
         )
+    }
 
-        // Crisp foreground label & icon (<= 0.24x parallax, zero anisotropic distortion)
-        Row(
-            modifier = Modifier
-                .graphicsLayer {
-                    val def = state.currentDeformation(size, density, reducedMotion)
-                    translationX = def.contentOffsetX
-                    translationY = def.contentOffsetY
-                    val subtleScale = (1f + (def.scaleX + def.scaleY - 2f) * 0.10f).coerceIn(0.985f, 1.025f)
-                    scaleX = subtleScale
-                    scaleY = subtleScale
-                }
-                .padding(horizontal = 22.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.Center,
-        ) {
-            if (leadingIcon != null) {
-                Image(
-                    painter = rememberVectorPainter(leadingIcon),
-                    contentDescription = null,
-                    colorFilter = ColorFilter.tint(contentColor),
-                    modifier = Modifier.size(18.dp),
-                )
-                Spacer(modifier = Modifier.width(7.dp))
-            }
-            BasicText(
-                text = text,
-                style = AmTheme.typography.headline.copy(color = contentColor),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+    WeiloMochiButton(
+        onClick = onClick,
+        modifier = modifier.height(height),
+        enabled = enabled,
+        style = style,
+        yieldToScroll = true,
+        contentPadding = PaddingValues(horizontal = 22.dp, vertical = 4.dp),
+        minHeight = height,
+        colors = buttonColors,
+    ) {
+        if (leadingIcon != null) {
+            Image(
+                painter = rememberVectorPainter(leadingIcon),
+                contentDescription = null,
+                colorFilter = ColorFilter.tint(effectiveContentColor),
+                modifier = Modifier.size(18.dp),
             )
         }
+        BasicText(
+            text = text,
+            style = AmTheme.typography.headline.copy(color = effectiveContentColor),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
-
-private val SegmentedTrackShape = MochiRoundedRectangle(10.dp)
-private val SegmentedThumbShape = MochiRoundedRectangle(8.dp)
 
 /**
  * Shared geometry and visual constants for [AmSegmentedControl].
@@ -279,8 +232,9 @@ object AmSegmentedControlDefaults {
 }
 
 /**
- * iOS-style segmented control with spring-animated sliding capsule thumb, selection group
- * semantics, keyboard focus ring, and semantic haptic ticks.
+ * iOS 26 segmented control powered by [WeiloMochiSegmentedControl] (`MochiCapsule` track & thumb,
+ * dual-spring trailing stretch, press-hold drag-scrub, endpoint rubberband, haptic ticks, and
+ * full `SelectableGroup` / `optionTestTag` / keyboard focus compatibility).
  */
 @Composable
 fun AmSegmentedControl(
@@ -293,117 +247,16 @@ fun AmSegmentedControl(
     role: Role = Role.Tab,
 ) {
     if (options.isEmpty()) return
-    val safeSelected = selectedIndex.coerceIn(0, options.lastIndex)
-    val haptics = rememberAmHaptics()
-    val colors = AmTheme.colors
-    val trackInset = AmSegmentedControlDefaults.TrackInset
-    val visualTrackHeight = AmSegmentedControlDefaults.VisualTrackHeight
-    val innerSegmentHeight = visualTrackHeight - trackInset * 2
-
-    BoxWithConstraints(
-        modifier = modifier
-            .fillMaxWidth()
-            .height(AmSegmentedControlDefaults.MinTouchHeight)
-            .graphicsLayer {
-                alpha = if (enabled) 1f else AmSegmentedControlDefaults.DisabledAlpha
-            },
-        contentAlignment = Alignment.Center,
-    ) {
-        val innerWidth = (maxWidth - trackInset * 2).coerceAtLeast(0.dp)
-        val segmentWidth = innerWidth / options.size
-        val thumbOffset by animateDpAsState(
-            targetValue = segmentWidth * safeSelected,
-            animationSpec = AmMotion.LayoutDpSpring,
-            label = "am_segmented_thumb_offset",
-        )
-
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(visualTrackHeight)
-                .clip(SegmentedTrackShape)
-                .background(colors.surfaceElevated, SegmentedTrackShape),
-        )
-
-        Box(
-            modifier = Modifier
-                .align(Alignment.CenterStart)
-                .offset(x = trackInset + thumbOffset)
-                .width(segmentWidth)
-                .height(innerSegmentHeight)
-                .clip(SegmentedThumbShape)
-                .background(colors.surfaceCard, SegmentedThumbShape)
-                .border(0.5.dp, colors.glassBorderHighlight, SegmentedThumbShape),
-        )
-
-        Row(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(horizontal = trackInset)
-                .selectableGroup(),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            options.forEachIndexed { index, label ->
-                key(index) {
-                    val isSelected = index == safeSelected
-                    val interactionSource = remember { MutableInteractionSource() }
-                    val isFocused by interactionSource.collectIsFocusedAsState()
-                    val tagModifier = optionTestTag?.invoke(index)?.let { Modifier.testTag(it) } ?: Modifier
-                    val focusOutlineModifier = if (isFocused && enabled) {
-                        Modifier.border(
-                            width = AmSegmentedControlDefaults.FocusOutlineWidth,
-                            color = colors.brandText,
-                            shape = SegmentedThumbShape,
-                        )
-                    } else {
-                        Modifier
-                    }
-
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxHeight()
-                            .then(tagModifier)
-                            .selectable(
-                                selected = isSelected,
-                                enabled = enabled,
-                                role = role,
-                                interactionSource = interactionSource,
-                                indication = null,
-                                onClick = {
-                                    if (index != safeSelected) {
-                                        haptics.segmentTick()
-                                        onSelectIndex(index)
-                                    }
-                                },
-                            ),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(innerSegmentHeight)
-                                .clip(SegmentedThumbShape)
-                                .then(focusOutlineModifier)
-                                .padding(horizontal = 8.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            BasicText(
-                                text = label,
-                                style = AmTheme.typography.subhead.copy(
-                                    color = if (isSelected) colors.labelPrimary else colors.labelSecondary,
-                                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
-                                ),
-                                maxLines = 1,
-                                softWrap = false,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                    }
-                }
-            }
-        }
-    }
+    WeiloMochiSegmentedControl(
+        items = options,
+        selectedIndex = selectedIndex,
+        onSelect = onSelectIndex,
+        modifier = modifier,
+        enabled = enabled,
+        height = AmSegmentedControlDefaults.VisualTrackHeight,
+        optionTestTag = optionTestTag,
+        role = role,
+    )
 }
 
 /**

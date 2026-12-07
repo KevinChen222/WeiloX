@@ -106,14 +106,20 @@ data class AmContextMenuRequest(
 /** Standard iOS 26 context menu panel width (`244.dp`). */
 const val AM_CONTEXT_MENU_WIDTH_DP: Float = 244f
 
-/** Outer continuous squircle corner radius (`34.dp`). */
-const val AM_CONTEXT_MENU_CORNER_RADIUS_DP: Float = 34f
+/** Outer G2 continuous squircle corner radius aligned with Mochi `Ios27Menu` (`32.dp`). */
+const val AM_CONTEXT_MENU_CORNER_RADIUS_DP: Float = 32f
+
+/** Concentric inner wall inset (`10.dp`), giving `32 - 10 = 22.dp` inner tile/row highlight radius. */
+const val AM_CONTEXT_MENU_INNER_INSET_DP: Float = 10f
 
 /** Height of each tile in the 3-column horizontal quick-action strip (`68.dp`). */
 const val AM_CONTEXT_MENU_QUICK_TILE_HEIGHT_DP: Float = 68f
 
-/** Concentric sliding-pill corner radius for quick-action tiles (`24.dp`). */
-const val AM_CONTEXT_MENU_QUICK_TILE_CORNER_RADIUS_DP: Float = 24f
+/** Concentric sliding-pill corner radius for quick-action tiles (`22.dp`). */
+const val AM_CONTEXT_MENU_QUICK_TILE_CORNER_RADIUS_DP: Float = 22f
+
+/** Concentric sliding-pill corner radius for grouped vertical menu rows (`22.dp`). */
+const val AM_CONTEXT_MENU_ROW_HIGHLIGHT_CORNER_RADIUS_DP: Float = 22f
 
 /** Height of a single-line vertical menu row (`46.dp`). */
 const val AM_CONTEXT_MENU_SINGLE_ROW_HEIGHT_DP: Float = 46f

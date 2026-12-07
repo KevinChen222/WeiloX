@@ -93,6 +93,7 @@ import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.designsystem.theme.LocalAmMotionConfig
 import com.amplayer.navidrome.core.designsystem.theme.rememberScaledFadeSpec
 import com.amplayer.navidrome.core.designsystem.theme.rememberScaledMochiSpring
+import com.amplayer.navidrome.core.jelly.LocalJellyTimeScale
 import com.amplayer.navidrome.core.liquidglass.components.LiquidGlassCircleButton
 import com.amplayer.navidrome.core.liquidglass.components.LiquidGlassStyle
 import com.amplayer.navidrome.core.liquidglass.components.liquidGlassSurface
@@ -122,7 +123,9 @@ import kotlin.math.hypot
 import kotlin.math.max
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
+import ui.feice.mochi.anim.mochiReduceMotion
 
 /**
  * Resolves the adaptive translucent glass tint shared by the split bottom dock capsules,
@@ -231,7 +234,15 @@ internal fun AmLiquidGlassPrimaryTabCapsule(
     val collapsedSelected = selectedTab == collapsedTab
     val initialProgress = if (selectedPrimaryIndex >= 0) selectedPrimaryIndex.toFloat() else 0f
 
-    val lensProgress = remember { Animatable(initialProgress) }
+    val jellyTimeScale = LocalJellyTimeScale.current
+    val reduceMotion = mochiReduceMotion()
+    val dualSpring = remember { AmTabDualSpringState(initialProgress) }
+    val dualSpringWake = remember { Channel<Unit>(Channel.CONFLATED) }
+    var dualSpringTarget by remember { mutableFloatStateOf(initialProgress) }
+    var liveHeadPos by remember { mutableFloatStateOf(initialProgress) }
+    var liveTailPos by remember { mutableFloatStateOf(initialProgress) }
+    var liveLensVelocity by remember { mutableFloatStateOf(0f) }
+
     val lensAlpha = remember { Animatable(if (selectedPrimaryIndex >= 0) 1f else 0f) }
     val pressProgress = remember { Animatable(0f) }
     // Drives active liquid-glass lens engagement across press-down, short-tap bloom, and drag
@@ -256,26 +267,69 @@ internal fun AmLiquidGlassPrimaryTabCapsule(
     val currentSelectedTab by rememberUpdatedState(selectedTab)
     val currentSelectedPrimaryIndex by rememberUpdatedState(selectedPrimaryIndex)
     val currentMotion by rememberUpdatedState(motion)
+    val currentJellyTimeScale by rememberUpdatedState(jellyTimeScale)
+    val currentReduceMotion by rememberUpdatedState(reduceMotion)
     val currentIsMinimized by rememberUpdatedState(isMinimized)
     val currentExpandedWidthPx by rememberUpdatedState(expandedMaxWidthPx)
     val currentOnExpandFromMinimized by rememberUpdatedState(onExpandFromMinimized)
     val currentCollapsedTab by rememberUpdatedState(collapsedTab)
     val currentIsSearchCollapsedMode by rememberUpdatedState(isSearchCollapsedMode)
 
-    // Synchronize external tab changes with graceful TabLensSpring glide
-    LaunchedEffect(selectedPrimaryIndex, isPointerActive, motion) {
+    // Dual-spring leading/trailing indicator loop (Mochi TabBarState):
+    // parks on wakeChannel at rest for 0 idle frame callbacks and 0 CPU overhead.
+    LaunchedEffect(dualSpring) {
+        var lastNanos = 0L
+        while (true) {
+            val target = dualSpringTarget
+            val held = isActivelyDragging
+            if (currentReduceMotion) {
+                if (liveHeadPos != target || liveTailPos != target || liveLensVelocity != 0f) {
+                    dualSpring.snapTo(target)
+                    liveHeadPos = target
+                    liveTailPos = target
+                    liveLensVelocity = 0f
+                }
+                lastNanos = 0L
+                dualSpringWake.receive()
+                continue
+            }
+            if (!held && dualSpring.isAtRest(target)) {
+                dualSpring.snapTo(target)
+                liveHeadPos = target
+                liveTailPos = target
+                liveLensVelocity = 0f
+                lastNanos = 0L
+                dualSpringWake.receive()
+                continue
+            }
+            val now = withFrameNanos { it }
+            val dt = if (lastNanos == 0L) 1f / 120f else ((now - lastNanos) / 1e9f).coerceIn(0f, 0.05f)
+            lastNanos = now
+            val effectiveTimeScale = (currentMotion.slowMotionFactor * currentJellyTimeScale)
+                .coerceIn(0.05f, 2.0f)
+            val snap = dualSpring.step(
+                target = dualSpringTarget,
+                dtSeconds = dt,
+                held = isActivelyDragging,
+                timeScale = effectiveTimeScale,
+                reduceMotion = currentReduceMotion,
+            )
+            liveHeadPos = snap.pos
+            liveTailPos = snap.tail
+            liveLensVelocity = snap.velocity
+        }
+    }
+
+    // Synchronize external tab changes with Mochi TabBarState dual-spring glide
+    LaunchedEffect(selectedPrimaryIndex, isPointerActive, motion, reduceMotion) {
         if (!isPointerActive) {
             if (selectedPrimaryIndex >= 0) {
+                dualSpringTarget = selectedPrimaryIndex.toFloat()
+                dualSpringWake.trySend(Unit)
                 launch {
                     lensAlpha.animateTo(
                         targetValue = 1f,
                         animationSpec = motion.softFadeSpring(),
-                    )
-                }
-                launch {
-                    lensProgress.animateTo(
-                        targetValue = selectedPrimaryIndex.toFloat(),
-                        animationSpec = motion.tabLensSpring(),
                     )
                 }
             } else {
@@ -369,7 +423,7 @@ internal fun AmLiquidGlassPrimaryTabCapsule(
                     } else {
                         size.width.toFloat().coerceAtLeast(1f)
                     }
-                    val downProgress = AmTabLensMath.computeDragProgress(
+                    val downProgress = AmTabLensMath.computeRubberBandDragProgress(
                         pointerX = down.position.x,
                         containerWidthPx = initialWidthPx,
                         tabCount = primaryTabs.size,
@@ -387,7 +441,7 @@ internal fun AmLiquidGlassPrimaryTabCapsule(
                         downIndex
                     }
                     var lastProgress = if (currentSelectedPrimaryIndex >= 0) {
-                        lensProgress.value
+                        liveHeadPos
                     } else {
                         downIndex.toFloat()
                     }
@@ -415,7 +469,7 @@ internal fun AmLiquidGlassPrimaryTabCapsule(
                         haptics.tick()
                         currentOnExpandFromMinimized?.invoke()
 
-                        val liveProgress = AmTabLensMath.computeDragProgress(
+                        val liveProgress = AmTabLensMath.computeRubberBandDragProgress(
                             pointerX = pointerX,
                             containerWidthPx = resolveScrubWidthPx(),
                             tabCount = primaryTabs.size,
@@ -423,12 +477,16 @@ internal fun AmLiquidGlassPrimaryTabCapsule(
                         )
                         lastProgress = liveProgress
                         activeDragProgress = liveProgress
+                        dualSpring.snapTo(liveProgress)
+                        liveHeadPos = liveProgress
+                        liveTailPos = liveProgress
+                        dualSpringTarget = liveProgress
+                        dualSpringWake.trySend(Unit)
                         lastTimeMs = eventTimeMs
                         val previewIdx = AmTabLensMath.resolveTargetIndex(liveProgress, primaryTabs.size)
                         dragPreviewIndex = previewIdx
                         lastPreviewIndex = previewIdx
                         scope.launch {
-                            lensProgress.snapTo(liveProgress)
                             lensAlpha.animateTo(1f, currentMotion.softFadeSpring())
                         }
                         lensEngageJob?.cancel()
@@ -454,8 +512,11 @@ internal fun AmLiquidGlassPrimaryTabCapsule(
                     fingerPointerY = down.position.y
                     if (!startedMinimized && !startedSearchCollapsed && currentSelectedPrimaryIndex < 0) {
                         dragPreviewIndex = downIndex
+                        dualSpring.snapTo(downIndex.toFloat())
+                        liveHeadPos = downIndex.toFloat()
+                        liveTailPos = downIndex.toFloat()
+                        dualSpringTarget = downIndex.toFloat()
                         scope.launch {
-                            lensProgress.snapTo(downIndex.toFloat())
                             lensAlpha.animateTo(1f, currentMotion.softFadeSpring())
                         }
                     }
@@ -611,7 +672,7 @@ internal fun AmLiquidGlassPrimaryTabCapsule(
                         }
 
                         if (hasDragged) {
-                            val nextProgress = AmTabLensMath.computeDragProgress(
+                            val nextProgress = AmTabLensMath.computeRubberBandDragProgress(
                                 pointerX = change.position.x,
                                 containerWidthPx = resolveScrubWidthPx(),
                                 tabCount = primaryTabs.size,
@@ -632,6 +693,8 @@ internal fun AmLiquidGlassPrimaryTabCapsule(
                             }
                             lastProgress = nextProgress
                             activeDragProgress = nextProgress
+                            dualSpringTarget = nextProgress
+                            dualSpringWake.trySend(Unit)
                             lastTimeMs = change.uptimeMillis
 
                             val previewIdx = AmTabLensMath.resolveTargetIndex(nextProgress, primaryTabs.size)
@@ -647,7 +710,7 @@ internal fun AmLiquidGlassPrimaryTabCapsule(
                     val releaseProgress = if (hasDragged) {
                         lastProgress
                     } else {
-                        AmTabLensMath.computeDragProgress(
+                        AmTabLensMath.computeRubberBandDragProgress(
                             pointerX = lastReleaseX,
                             containerWidthPx = resolveScrubWidthPx(),
                             tabCount = primaryTabs.size,
@@ -740,11 +803,12 @@ internal fun AmLiquidGlassPrimaryTabCapsule(
                             val targetIdx = primaryTabs.indexOf(targetTab).coerceAtLeast(0)
                             haptics.tick()
                             currentOnSelectTab(targetTab)
+                            dualSpring.snapTo(targetIdx.toFloat())
+                            liveHeadPos = targetIdx.toFloat()
+                            liveTailPos = targetIdx.toFloat()
+                            dualSpringTarget = targetIdx.toFloat()
                             scope.launch {
-                                launch { lensAlpha.animateTo(1f, currentMotion.softFadeSpring()) }
-                                launch {
-                                    lensProgress.snapTo(targetIdx.toFloat())
-                                }
+                                lensAlpha.animateTo(1f, currentMotion.softFadeSpring())
                             }
                         } else if (startedMinimized && !expandedDuringThisGesture) {
                             if (!holdCancelledByVerticalDrag) {
@@ -763,14 +827,10 @@ internal fun AmLiquidGlassPrimaryTabCapsule(
                                 ) {
                                     currentOnSelectTab(targetTab)
                                 }
+                                dualSpringTarget = collapsedIdx.toFloat()
+                                dualSpringWake.trySend(Unit)
                                 scope.launch {
-                                    launch { lensAlpha.animateTo(1f, currentMotion.softFadeSpring()) }
-                                    launch {
-                                        lensProgress.animateTo(
-                                            targetValue = collapsedIdx.toFloat(),
-                                            animationSpec = currentMotion.tabLensSpring(),
-                                        )
-                                    }
+                                    lensAlpha.animateTo(1f, currentMotion.softFadeSpring())
                                 }
                             }
                         } else {
@@ -789,41 +849,19 @@ internal fun AmLiquidGlassPrimaryTabCapsule(
                             ) {
                                 currentOnSelectTab(targetTab)
                             }
-                            val settleSpring = if (hasDragged) {
-                                spring<Float>(
-                                    dampingRatio = 0.92f,
-                                    stiffness = currentMotion.effectiveStiffness(170f),
-                                )
-                            } else {
-                                currentMotion.tabLensSpring()
-                            }
+                            dualSpringTarget = finalIndex.toFloat()
+                            dualSpringWake.trySend(Unit)
                             scope.launch {
-                                launch {
-                                    lensAlpha.animateTo(1f, currentMotion.softFadeSpring())
-                                }
-                                launch {
-                                    if (hasDragged) {
-                                        lensProgress.snapTo(lastProgress)
-                                    }
-                                    lensProgress.animateTo(
-                                        targetValue = finalIndex.toFloat(),
-                                        animationSpec = settleSpring,
-                                    )
-                                }
+                                lensAlpha.animateTo(1f, currentMotion.softFadeSpring())
                             }
                         }
                     } else {
                         val restoreIdx = currentSelectedPrimaryIndex
-                        scope.launch {
-                            if (hasDragged) {
-                                lensProgress.snapTo(lastProgress)
-                            }
-                            if (restoreIdx >= 0) {
-                                lensProgress.animateTo(
-                                    targetValue = restoreIdx.toFloat(),
-                                    animationSpec = currentMotion.tabLensSpring(),
-                                )
-                            } else {
+                        if (restoreIdx >= 0) {
+                            dualSpringTarget = restoreIdx.toFloat()
+                            dualSpringWake.trySend(Unit)
+                        } else {
+                            scope.launch {
                                 lensAlpha.animateTo(0f, currentMotion.softFadeSpring())
                             }
                         }
@@ -834,30 +872,49 @@ internal fun AmLiquidGlassPrimaryTabCapsule(
         val innerWidthDp = (maxWidth - capsuleHorizontalPadding * 2).coerceAtLeast(1.dp)
         val slotWidthDp = innerWidthDp / primaryTabs.size
         val slotWidthPx = with(density) { slotWidthDp.toPx() }.coerceAtLeast(1f)
-        val maxContainerPullXPx = with(density) { 10.dp.toPx() }
-        val maxContainerPullYPx = with(density) { 6.dp.toPx() }
+        // Subtle Mochi TabBarState track follow capped strictly at <= 4dp x 2dp
+        val maxContainerPullXPx = with(density) { AmTabLensMath.TAB_TRACK_MAX_FOLLOW_X_DP.dp.toPx() }
+        val maxContainerPullYPx = with(density) { AmTabLensMath.TAB_TRACK_MAX_FOLLOW_Y_DP.dp.toPx() }
+        val isTabMotionActive by remember {
+            derivedStateOf {
+                !reduceMotion && (
+                    isPointerActive ||
+                        isActivelyDragging ||
+                        abs(liveHeadPos - liveTailPos) > 0.002f ||
+                        abs(liveLensVelocity) > 0.01f
+                    )
+            }
+        }
 
         // Separate background glass capsule so the magnified Liquid Glass Lens Indicator can
         // swell and overflow past the top/bottom capsule borders unclipped, while the outer
-        // capsule subtly swells (1.045x) and lifts luminously (+5.5%) on press per reference video.
+        // capsule subtly swells (1.045x) and follows the finger within <= 4dp x 2dp.
         Box(
             modifier = Modifier
                 .matchParentSize()
                 .graphicsLayer {
                     val dragDxPx = if (isPointerActive) activeContainerDragDxPx else containerDragOffsetPx.value
                     val dragDyPx = if (isPointerActive) activeContainerDragDyPx else containerDragOffsetYPx.value
+                    val follow = AmTabLensMath.computeSubtleTrackFollow(
+                        dragDxPx = dragDxPx,
+                        dragDyPx = dragDyPx,
+                        containerWidthPx = size.width,
+                        containerHeightPx = size.height,
+                        maxFollowXPx = maxContainerPullXPx,
+                        maxFollowYPx = maxContainerPullYPx,
+                    )
                     val coupling = AmTabLensMath.computeContainerCoupling(
                         dragDeltaPx = dragDxPx,
                         containerWidthPx = size.width,
-                        pressFraction = pressProgress.value,
+                        pressFraction = if (reduceMotion) 0f else pressProgress.value,
                         maxTranslationXPx = maxContainerPullXPx,
                         pressScale = DOCK_CONTAINER_PRESS_SCALE,
                         dragDyPx = dragDyPx,
                         containerHeightPx = size.height,
                         maxTranslationYPx = maxContainerPullYPx,
                     )
-                    translationX = coupling.translationXPx
-                    translationY = coupling.translationYPx
+                    translationX = if (reduceMotion) 0f else follow.x
+                    translationY = if (reduceMotion) 0f else follow.y
                     scaleX = coupling.scaleX
                     scaleY = coupling.scaleY
                 }
@@ -923,20 +980,20 @@ internal fun AmLiquidGlassPrimaryTabCapsule(
             modifier = Modifier
                 .fillMaxSize()
                 .graphicsLayer {
-                    val dragDxPx = if (isPointerActive) activeContainerDragDxPx else containerDragOffsetPx.value
-                    val dragDyPx = if (isPointerActive) activeContainerDragDyPx else containerDragOffsetYPx.value
-                    val coupling = AmTabLensMath.computeContainerCoupling(
-                        dragDeltaPx = dragDxPx,
-                        containerWidthPx = size.width,
-                        pressFraction = pressProgress.value,
-                        maxTranslationXPx = maxContainerPullXPx,
-                        pressScale = DOCK_CONTAINER_PRESS_SCALE,
-                        dragDyPx = dragDyPx,
-                        containerHeightPx = size.height,
-                        maxTranslationYPx = maxContainerPullYPx,
-                    )
-                    translationX = coupling.translationXPx * 0.28f
-                    translationY = coupling.translationYPx * 0.32f
+                    if (!reduceMotion) {
+                        val dragDxPx = if (isPointerActive) activeContainerDragDxPx else containerDragOffsetPx.value
+                        val dragDyPx = if (isPointerActive) activeContainerDragDyPx else containerDragOffsetYPx.value
+                        val follow = AmTabLensMath.computeSubtleTrackFollow(
+                            dragDxPx = dragDxPx,
+                            dragDyPx = dragDyPx,
+                            containerWidthPx = size.width,
+                            containerHeightPx = size.height,
+                            maxFollowXPx = maxContainerPullXPx,
+                            maxFollowYPx = maxContainerPullYPx,
+                        )
+                        translationX = follow.x * 0.45f
+                        translationY = follow.y * 0.45f
+                    }
                 }
                 .padding(horizontal = capsuleHorizontalPadding, vertical = capsuleVerticalPadding),
         ) {
@@ -986,15 +1043,15 @@ internal fun AmLiquidGlassPrimaryTabCapsule(
                     backdrop = if (blurEnabled) backdrop else null,
                     glassTier = glassTier,
                     frameProvider = {
-                        val activeVel = if (isActivelyDragging) dragVelocityAnim.value else lensProgress.velocity
-                        val currentProgress = if (isActivelyDragging) activeDragProgress else lensProgress.value
+                        val activeVel = if (isActivelyDragging) dragVelocityAnim.value else liveLensVelocity
+                        val currentProgress = liveHeadPos
                         val liquid = activeLiquidIntensity(activeVel, currentProgress)
                         val deformation = AmTabLensMath.computeLiquidDeformation(
                             velocityTabsPerSec = activeVel,
                             pressFraction = max(lensEngageProgress.value.coerceIn(0f, 1.18f), liquid * 0.78f),
-                            maxStretch = 0.18f,
-                            pressScale = 1.16f,
-                            pressScaleY = 1.34f,
+                            maxStretch = 0.08f,
+                            pressScale = 1.14f,
+                            pressScaleY = 1.24f,
                         )
                         val lensBlurDp = BottomBarBlurDefaults.resolveTabLensBlurDp(
                             activeProgress = liquid,
@@ -1010,25 +1067,29 @@ internal fun AmLiquidGlassPrimaryTabCapsule(
                         )
                     },
                     layerBlock = {
-                        val activeVel = if (isActivelyDragging) dragVelocityAnim.value else lensProgress.velocity
-                        val currentProgress = if (isActivelyDragging) activeDragProgress else lensProgress.value
-                        val liquidPress = max(
-                            lensEngageProgress.value.coerceIn(0f, 1.18f),
-                            activeLiquidIntensity(activeVel, currentProgress) * 0.78f,
+                        val activeVel = if (isActivelyDragging) dragVelocityAnim.value else liveLensVelocity
+                        val headProgress = liveHeadPos
+                        val tailProgress = liveTailPos
+                        val trailGeom = AmTabLensMath.computeTrailIndicatorGeometry(
+                            headPos = headProgress,
+                            tailPos = tailProgress,
                         )
-                        val deformation = AmTabLensMath.computeLiquidDeformation(
-                            velocityTabsPerSec = activeVel,
-                            pressFraction = liquidPress,
-                            maxStretch = 0.18f,
-                            pressScale = 1.16f,
-                            pressScaleY = 1.34f,
-                        )
+                        val liquidPress = if (reduceMotion) {
+                            0f
+                        } else {
+                            max(
+                                lensEngageProgress.value.coerceIn(0f, 1.18f),
+                                activeLiquidIntensity(activeVel, headProgress) * 0.78f,
+                            )
+                        }
+                        val pressScaleX = 1f + (1.14f - 1f) * liquidPress
+                        val pressScaleY = 1f + (1.24f - 1f) * liquidPress
                         val lensMorphAlpha = computeTabCapsuleMorphAlphas(readExpandFraction()).lensVisibilityAlpha
                         val currentAlpha = (lensAlpha.value.coerceIn(0f, 1f) * lensMorphAlpha).coerceIn(0f, 1f)
                         val presenceScale = lerp(0.92f, 1f, currentAlpha)
-                        translationX = currentProgress * slotWidthPx
-                        scaleX = deformation.scaleX * presenceScale
-                        scaleY = deformation.scaleY * presenceScale
+                        translationX = trailGeom.centerProgress * slotWidthPx
+                        scaleX = pressScaleX * trailGeom.widthMultiplier * presenceScale
+                        scaleY = pressScaleY * trailGeom.heightThinningScale * presenceScale
                         alpha = currentAlpha
                     },
                     onDrawSurface = { frame ->
@@ -1078,9 +1139,14 @@ internal fun AmLiquidGlassPrimaryTabCapsule(
                             .width(slotWidthDp)
                             .fillMaxHeight()
                             .graphicsLayer {
-                                val activeVel = if (isActivelyDragging) dragVelocityAnim.value else lensProgress.velocity
-                                val currentProgress = if (isActivelyDragging) activeDragProgress else lensProgress.value
-                                val liquid = activeLiquidIntensity(activeVel, currentProgress)
+                                val activeVel = if (isActivelyDragging) dragVelocityAnim.value else liveLensVelocity
+                                val headProgress = liveHeadPos
+                                val tailProgress = liveTailPos
+                                val trailGeom = AmTabLensMath.computeTrailIndicatorGeometry(
+                                    headPos = headProgress,
+                                    tailPos = tailProgress,
+                                )
+                                val liquid = activeLiquidIntensity(activeVel, headProgress)
                                 val activeWeight = computeSlidingLensActiveWeight(
                                     liquidIntensity = liquid,
                                     restThreshold = tabLensStyle.restThreshold,
@@ -1090,21 +1156,20 @@ internal fun AmLiquidGlassPrimaryTabCapsule(
                                     activeWeight = activeWeight,
                                     hasOpaqueBackdrop = hasOpaqueBackdrop,
                                 )
-                                val liquidPress = max(lensEngageProgress.value.coerceIn(0f, 1.18f), liquid * 0.78f)
-                                val deformation = AmTabLensMath.computeLiquidDeformation(
-                                    velocityTabsPerSec = activeVel,
-                                    pressFraction = liquidPress,
-                                    maxStretch = if (isActivelyDragging) 0.18f else 0.09f,
-                                    pressScale = 1.16f,
-                                    pressScaleY = 1.34f,
-                                )
+                                val liquidPress = if (reduceMotion) {
+                                    0f
+                                } else {
+                                    max(lensEngageProgress.value.coerceIn(0f, 1.18f), liquid * 0.78f)
+                                }
+                                val pressScaleX = 1f + (1.14f - 1f) * liquidPress
+                                val pressScaleY = 1f + (1.24f - 1f) * liquidPress
                                 val lensMorphAlpha = computeTabCapsuleMorphAlphas(readExpandFraction()).lensVisibilityAlpha
                                 val currentAlpha = (lensAlpha.value.coerceIn(0f, 1f) * lensMorphAlpha)
                                     .coerceIn(0f, 1f)
                                 val presenceScale = lerp(0.92f, 1f, currentAlpha)
-                                translationX = currentProgress * slotWidthPx
-                                scaleX = deformation.scaleX * presenceScale
-                                scaleY = deformation.scaleY * presenceScale
+                                translationX = trailGeom.centerProgress * slotWidthPx
+                                scaleX = pressScaleX * trailGeom.widthMultiplier * presenceScale
+                                scaleY = pressScaleY * trailGeom.heightThinningScale * presenceScale
                                 alpha = (currentAlpha * maskAlpha).coerceIn(0f, 1f)
                             }
                             .clip(CircleShape)
@@ -1247,10 +1312,12 @@ internal fun AmLiquidGlassPrimaryTabCapsule(
                         AmFloatingTabItem(
                             destination = destination,
                             selected = isVisualSelected,
+                            tabIndex = index,
+                            isMotionActive = isTabMotionActive,
+                            indicatorProgressProvider = { liveHeadPos },
                             unselectedTint = ColorProducer { readForeground().primaryInk },
                             lensProximityProvider = {
-                                val currentProgress = if (isActivelyDragging) activeDragProgress else lensProgress.value
-                                val proximity = (1f - abs(currentProgress - index.toFloat())).coerceIn(0f, 1f)
+                                val proximity = AmTabLensMath.computeTabLabelSelectionWeight(liveHeadPos, index)
                                 proximity * pressProgress.value.coerceIn(0f, 1.15f)
                             },
                             onSemanticClick = {
@@ -1375,6 +1442,9 @@ internal fun AmCircularGlassTabButton(
 private fun AmFloatingTabItem(
     destination: AmTabDestination,
     selected: Boolean,
+    tabIndex: Int,
+    isMotionActive: Boolean,
+    indicatorProgressProvider: () -> Float,
     onSemanticClick: () -> Unit,
     modifier: Modifier = Modifier,
     unselectedTint: ColorProducer,
@@ -1390,10 +1460,33 @@ private fun AmFloatingTabItem(
         label = "am_floating_tab_selection_weight",
     )
     val animatedTint = ColorProducer {
+        val weight = if (isMotionActive) {
+            AmTabLensMath.computeTabLabelSelectionWeight(indicatorProgressProvider(), tabIndex)
+        } else {
+            selectionWeight
+        }
         resolveTabItemForegroundColor(
             unselectedInk = unselectedTint(),
             selectedInk = colors.brandPrimary,
-            selectionWeight = selectionWeight,
+            selectionWeight = weight,
+        )
+    }
+    val selectedBrandTint = remember(colors.brandPrimary) { ColorProducer { colors.brandPrimary } }
+    val baseLabelStyle = AmTheme.typography.caption1
+    val normalLabelStyle = remember(baseLabelStyle) {
+        baseLabelStyle.copy(
+            fontSize = DOCK_TAB_LABEL_FONT_SIZE_SP.sp,
+            lineHeight = DOCK_TAB_LABEL_LINE_HEIGHT_SP.sp,
+            fontWeight = FontWeight.Normal,
+            platformStyle = PlatformTextStyle(includeFontPadding = false),
+        )
+    }
+    val boldLabelStyle = remember(baseLabelStyle) {
+        baseLabelStyle.copy(
+            fontSize = DOCK_TAB_LABEL_FONT_SIZE_SP.sp,
+            lineHeight = DOCK_TAB_LABEL_LINE_HEIGHT_SP.sp,
+            fontWeight = FontWeight.SemiBold,
+            platformStyle = PlatformTextStyle(includeFontPadding = false),
         )
     }
 
@@ -1427,18 +1520,46 @@ private fun AmFloatingTabItem(
             modifier = Modifier.size(DOCK_TAB_ICON_SIZE_DP.dp),
         )
         Spacer(modifier = Modifier.height(DOCK_TAB_ICON_LABEL_GAP_DP.dp))
-        BasicText(
-            text = destination.label,
-            color = animatedTint,
-            style = AmTheme.typography.caption1.copy(
-                fontSize = DOCK_TAB_LABEL_FONT_SIZE_SP.sp,
-                lineHeight = DOCK_TAB_LABEL_LINE_HEIGHT_SP.sp,
-                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                platformStyle = PlatformTextStyle(includeFontPadding = false),
-            ),
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
+        if (!isMotionActive) {
+            // Single text layer at rest: zero idle overhead
+            BasicText(
+                text = destination.label,
+                color = animatedTint,
+                style = if (selected) boldLabelStyle else normalLabelStyle,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        } else {
+            // Smooth Normal <-> SemiBold crossfade driven continuously by live indicator position
+            Box(contentAlignment = Alignment.Center) {
+                BasicText(
+                    text = destination.label,
+                    color = unselectedTint,
+                    style = normalLabelStyle,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.graphicsLayer {
+                        alpha = 1f - AmTabLensMath.computeTabLabelSelectionWeight(
+                            indicatorProgressProvider(),
+                            tabIndex,
+                        )
+                    },
+                )
+                BasicText(
+                    text = destination.label,
+                    color = selectedBrandTint,
+                    style = boldLabelStyle,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.graphicsLayer {
+                        alpha = AmTabLensMath.computeTabLabelSelectionWeight(
+                            indicatorProgressProvider(),
+                            tabIndex,
+                        )
+                    },
+                )
+            }
+        }
     }
 }
 
