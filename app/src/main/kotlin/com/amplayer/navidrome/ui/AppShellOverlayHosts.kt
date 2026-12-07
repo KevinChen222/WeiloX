@@ -1326,22 +1326,40 @@ internal fun AppShellGlobalDialogsHost(
     val mediaInfoSong by libraryBrowseViewModel.mediaInfoSong.collectAsStateWithLifecycle()
     val artistPickerTargets by libraryBrowseViewModel.artistPickerTargets.collectAsStateWithLifecycle()
 
-    mediaInfoSong?.let { song ->
+    var lastMediaInfoSong by remember { mutableStateOf<com.amplayer.navidrome.core.model.Song?>(null) }
+    if (mediaInfoSong != null) {
+        lastMediaInfoSong = mediaInfoSong
+    }
+    lastMediaInfoSong?.let { song ->
         MediaInfoDialog(
             song = song,
+            visible = mediaInfoSong != null,
             onDismiss = libraryBrowseViewModel::dismissMediaInfo,
         )
     }
 
-    if (artistPickerTargets.isNotEmpty() && activeServerId != null) {
+    val showArtistPicker = artistPickerTargets.isNotEmpty() && activeServerId != null
+    var lastArtistPickerTargets by remember {
+        mutableStateOf<kotlinx.collections.immutable.ImmutableList<com.amplayer.navidrome.core.model.ArtistRef>>(
+            persistentListOf(),
+        )
+    }
+    var lastArtistPickerServerId by remember { mutableStateOf<ServerId?>(null) }
+    if (showArtistPicker) {
+        lastArtistPickerTargets = artistPickerTargets
+        lastArtistPickerServerId = activeServerId
+    }
+    val pickerServerId = lastArtistPickerServerId
+    if (lastArtistPickerTargets.isNotEmpty() && pickerServerId != null) {
         val syncRoute = remember(libraryBrowseViewModel) {
             { route: BrowseRoute -> syncBrowseViewModelToRoute(libraryBrowseViewModel, route) }
         }
         MultiArtistPickerDialog(
-            artists = artistPickerTargets,
+            artists = lastArtistPickerTargets,
+            visible = showArtistPicker,
             onSelectArtist = { ref ->
                 navigateToArtistPreservingZoom(
-                    serverId = activeServerId,
+                    serverId = pickerServerId,
                     ref = ref,
                     navState = navState,
                     albumZoomController = albumZoomController,

@@ -39,6 +39,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.amplayer.navidrome.R
 import com.amplayer.navidrome.core.contextmenu.resolveAmContextMenuSurfaceTokens
+import com.amplayer.navidrome.core.designsystem.mochi.LocalWeiloToastController
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiActivityIndicator
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcons
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
@@ -89,16 +90,28 @@ internal fun QuickRoutePickerOverlay(
     val currentMode = runtimeState?.mode ?: targetServer.routeMode
     val currentPreferredId = targetServer.preferredEndpointId
     val title = stringResource(R.string.quick_route_picker_title, targetServer.name)
+    val autoRouteLabel = stringResource(R.string.server_routes_mode_auto)
+    val lockHintLabel = stringResource(R.string.quick_route_picker_lock_hint)
+    val toastController = LocalWeiloToastController.current
 
     val handleCommit: (String) -> Unit = { target ->
         when {
             target == RouteTargetAuto -> {
                 onSelectRoute(EndpointRouteMode.AUTO, null)
+                toastController.showServerSwitch(
+                    serverName = targetServer.name,
+                    routeLabel = autoRouteLabel,
+                )
                 onDismiss()
             }
             target.startsWith(RouteTargetPreferPrefix) -> {
                 val epId = target.removePrefix(RouteTargetPreferPrefix)
+                val endpoint = enabledEndpoints.firstOrNull { it.id == epId }
                 onSelectRoute(EndpointRouteMode.PREFER_PINNED, epId)
+                toastController.showServerSwitch(
+                    serverName = targetServer.name,
+                    routeLabel = endpoint?.effectiveLabel,
+                )
                 onDismiss()
             }
         }
@@ -287,6 +300,10 @@ internal fun QuickRoutePickerOverlay(
                             )
                             .clickable(role = Role.Button) {
                                 onSelectRoute(EndpointRouteMode.LOCK_PINNED, endpoint.id)
+                                toastController.showServerSwitch(
+                                    serverName = targetServer.name,
+                                    routeLabel = "${endpoint.effectiveLabel} · $lockHintLabel",
+                                )
                                 onDismiss()
                             }
                             .padding(horizontal = 9.dp, vertical = 5.dp),

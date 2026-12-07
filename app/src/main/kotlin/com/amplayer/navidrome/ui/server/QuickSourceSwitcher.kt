@@ -46,6 +46,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.amplayer.navidrome.R
 import com.amplayer.navidrome.core.contextmenu.resolveAmContextMenuSurfaceTokens
+import com.amplayer.navidrome.core.designsystem.mochi.LocalWeiloToastController
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcons
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.designsystem.theme.tabularNumbers
@@ -185,6 +186,8 @@ internal fun QuickSourceSwitcherOverlay(
     val localServers = remember(servers) { servers.filter { it.isLocalFolder } }
     val remoteServers = remember(servers) { servers.filterNot { it.isLocalFolder } }
     val title = stringResource(R.string.quick_switcher_title)
+    val localRouteLabel = stringResource(R.string.server_settings_local)
+    val toastController = LocalWeiloToastController.current
 
     val handleCommit: (String) -> Unit = { target ->
         when {
@@ -200,6 +203,19 @@ internal fun QuickSourceSwitcherOverlay(
                 val id = ServerId(target.removePrefix(TargetServerPrefix))
                 onDismiss()
                 if (id != activeServerId) {
+                    servers.firstOrNull { it.id == id }?.let { server ->
+                        val routeLabel = if (server.isLocalFolder) {
+                            localRouteLabel
+                        } else {
+                            val runtime = routeRuntimeStates[server.id]
+                            resolveActiveEndpoint(server, runtime)?.effectiveLabel
+                                ?: server.resolvedEndpoints().firstOrNull { it.enabled }?.effectiveLabel
+                        }
+                        toastController.showServerSwitch(
+                            serverName = server.name,
+                            routeLabel = routeLabel,
+                        )
+                    }
                     onSelectServer(id)
                 }
             }

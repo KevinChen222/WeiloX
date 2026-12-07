@@ -41,9 +41,9 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.amplayer.navidrome.core.designsystem.components.AmCard
 import com.amplayer.navidrome.core.designsystem.components.AmHairlineDivider
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiActivityIndicator
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiListCard
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiSwitch
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.designsystem.theme.tabularNumbers
@@ -120,8 +120,7 @@ fun LocalFolderManagerCard(
 ) {
     val context = LocalContext.current
     val colors = AmTheme.colors
-    val cardShape = ContinuousRoundedRectangle(18.dp)
-    val buttonShape = ContinuousRoundedRectangle(12.dp)
+    val buttonShape = ContinuousRoundedRectangle(14.dp)
 
     val folderSnapshot = remember(folders) { ArrayList(folders.map { "${it.enabled}:${it.uri}" }) }
     val latestFolders by rememberUpdatedState(folders)
@@ -206,8 +205,9 @@ fun LocalFolderManagerCard(
         }
     }
 
-    AmCard(
-        shape = cardShape,
+    WeiloMochiListCard(
+        showDividers = false,
+        animateHeight = false,
         modifier = modifier
             .fillMaxWidth()
             .testTag("local_folder_manager_card"),

@@ -18,7 +18,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -40,15 +39,17 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.amplayer.navidrome.R
-import com.amplayer.navidrome.core.designsystem.components.AmCard
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiButton
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcons
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiListCard
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiListRow
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiListSection
+import com.amplayer.navidrome.core.designsystem.mochi.weiloMochiListColors
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import ui.feice.mochi.basic.MochiButtonStyle
+import ui.feice.mochi.list.MochiListColors
 import com.amplayer.navidrome.core.model.AuthMode
 import com.amplayer.navidrome.core.model.EndpointHealthSnapshot
 import com.amplayer.navidrome.core.model.EndpointRouteMode
@@ -214,26 +215,33 @@ fun OnboardingServerScreen(
         }
 
         item(key = "onboarding_local_folder") {
+            val baseListColors = weiloMochiListColors()
+            val brandRowColors = remember(baseListColors, colors.brandText) {
+                MochiListColors(
+                    container = baseListColors.container,
+                    content = colors.brandText,
+                    secondary = baseListColors.secondary,
+                    divider = baseListColors.divider,
+                    highlight = baseListColors.highlight,
+                    accent = baseListColors.accent,
+                    destructive = baseListColors.destructive,
+                    chevron = baseListColors.chevron,
+                )
+            }
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                AmCard(
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("onboarding_local_folder_button"),
-                    shape = ServerFormCardShape,
-                    onClick = if (formEnabled) {
-                        { localFolderLauncher.launch(null) }
-                    } else {
-                        null
-                    },
+                WeiloMochiListCard(
+                    modifier = Modifier.weight(1f),
+                    animateHeight = false,
                 ) {
-                    Text(
-                        text = stringResource(R.string.server_settings_local_title),
-                        style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.SemiBold),
-                        color = colors.brandText,
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 16.dp),
+                    WeiloMochiListRow(
+                        title = stringResource(R.string.server_settings_local_title),
+                        enabled = formEnabled,
+                        colors = brandRowColors,
+                        onClick = { localFolderLauncher.launch(null) },
+                        modifier = Modifier.testTag("onboarding_local_folder_button"),
                     )
                 }
                 Box(modifier = Modifier.weight(1f)) { importBackup() }
@@ -241,69 +249,28 @@ fun OnboardingServerScreen(
         }
 
         if (savedServers.isNotEmpty()) {
-            item(key = "onboarding_saved_header") {
-                Text(
-                    text = stringResource(R.string.server_onboarding_saved_header),
-                    style = AmTheme.typography.headline,
-                    color = colors.labelPrimary,
-                )
-            }
-            items(items = savedServers, key = { "saved_${it.id.value}" }) { server ->
-                AmCard(
-                    shape = ContinuousRoundedRectangle(14.dp),
-                    onClick = if (formEnabled) {
-                        { onSelectSavedServer(server.id) }
-                    } else {
-                        null
-                    },
-                    modifier = Modifier.fillMaxWidth(),
+            item(key = "onboarding_saved_section") {
+                WeiloMochiListSection(
+                    header = stringResource(R.string.server_onboarding_saved_header),
+                    animateHeight = false,
                 ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 14.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = server.name,
-                                style = AmTheme.typography.headline,
-                                color = colors.labelPrimary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
+                    savedServers.forEach { server ->
+                        val subtitle = if (server.isLocalFolder) {
+                            stringResource(
+                                R.string.server_onboarding_local_folder_subtitle,
+                                LocalFolderLibraryManager.formatFolderSubtitle(server.primaryUrl),
                             )
-                            Text(
-                                text = if (server.isLocalFolder) {
-                                    stringResource(
-                                        R.string.server_onboarding_local_folder_subtitle,
-                                        LocalFolderLibraryManager.formatFolderSubtitle(server.primaryUrl),
-                                    )
-                                } else {
-                                    "${server.username} @ ${server.primaryUrl}"
-                                },
-                                style = AmTheme.typography.caption1,
-                                color = colors.labelSecondary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
+                        } else {
+                            "${server.username} @ ${server.primaryUrl}"
                         }
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(2.dp),
-                        ) {
-                            Text(
-                                text = stringResource(R.string.server_onboarding_connect_action),
-                                style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.SemiBold),
-                                color = colors.brandText,
-                            )
-                            Image(
-                                painter = rememberVectorPainter(WeiloMochiIcons.chevronForward()),
-                                contentDescription = null,
-                                colorFilter = ColorFilter.tint(colors.brandText),
-                                modifier = Modifier.size(14.dp),
-                            )
-                        }
+                        WeiloMochiListRow(
+                            title = server.name,
+                            subtitle = subtitle,
+                            value = stringResource(R.string.server_onboarding_connect_action),
+                            chevron = true,
+                            enabled = formEnabled,
+                            onClick = { onSelectSavedServer(server.id) },
+                        )
                     }
                 }
             }

@@ -17,7 +17,6 @@ import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -46,10 +45,14 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.amplayer.navidrome.R
 import com.amplayer.navidrome.core.designsystem.components.AmSegmentedControl
-import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiButton
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiDialog
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiListCard
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiSwitch
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiTextField
-import ui.feice.mochi.basic.MochiButtonStyle
+import com.amplayer.navidrome.core.designsystem.mochi.weiloDialogAction
+import ui.feice.mochi.basic.MochiDialogActionRole
+import ui.feice.mochi.list.MochiListDefaults
+import ui.feice.mochi.shape.MochiRoundedRectangle
 import com.amplayer.navidrome.core.designsystem.theme.AmShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.designsystem.theme.tabularNumbers
@@ -57,7 +60,7 @@ import com.amplayer.navidrome.core.model.AuthMode
 import com.kyant.capsule.ContinuousRoundedRectangle
 import kotlinx.collections.immutable.persistentListOf
 
-internal val ServerFormCardShape = ContinuousRoundedRectangle(20.dp)
+internal val ServerFormCardShape = MochiRoundedRectangle(MochiListDefaults.SectionCorner)
 internal val ServerFormPrimaryButtonShape = ContinuousRoundedRectangle(14.dp)
 
 /**
@@ -147,17 +150,19 @@ internal fun ServerFormCard(
     modifier: Modifier = Modifier,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    val colors = AmTheme.colors
-    Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .clip(ServerFormCardShape)
-            .background(colors.surfaceCard, ServerFormCardShape)
-            .border(0.5.dp, colors.glassBorderHighlight, ServerFormCardShape)
-            .padding(18.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-        content = content,
-    )
+    WeiloMochiListCard(
+        modifier = modifier.fillMaxWidth(),
+        showDividers = false,
+        animateHeight = false,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+            content = content,
+        )
+    }
 }
 
 /**
@@ -529,88 +534,61 @@ internal fun ServerTofuConfirmDialog(
     onConfirm: () -> Unit,
     onDismiss: () -> Unit,
 ) {
-    if (pending == null) return
+    var lastPending by remember { mutableStateOf<PendingTofuCertificate?>(null) }
+    if (pending != null) {
+        lastPending = pending
+    }
+    val cert = pending ?: lastPending ?: return
     val colors = AmTheme.colors
-    val bodyText = if (!pending.endpointLabel.isNullOrBlank()) {
-        stringResource(R.string.server_settings_tofu_endpoint_body, pending.endpointLabel)
+    val fingerprintCardShape = remember { MochiRoundedRectangle(20.dp) }
+    val bodyText = if (!cert.endpointLabel.isNullOrBlank()) {
+        stringResource(R.string.server_settings_tofu_endpoint_body, cert.endpointLabel)
     } else {
         stringResource(R.string.server_settings_tofu_body)
     }
-    AlertDialog(
+    WeiloMochiDialog(
+        visible = pending != null,
         onDismissRequest = onDismiss,
-        containerColor = colors.surfaceCard,
-        titleContentColor = colors.labelPrimary,
-        textContentColor = colors.labelSecondary,
-        title = {
-            Text(
-                text = stringResource(R.string.server_settings_tofu_title),
-                style = AmTheme.typography.headline,
-            )
-        },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(
-                    text = bodyText,
-                    style = AmTheme.typography.subhead,
-                )
-                Text(
-                    text = stringResource(R.string.server_settings_tofu_subject, pending.subject),
-                    style = AmTheme.typography.caption1,
-                    color = colors.labelPrimary,
-                )
-                Text(
-                    text = stringResource(R.string.server_settings_tofu_issuer, pending.issuer),
-                    style = AmTheme.typography.caption1,
-                    color = colors.labelPrimary,
-                )
-                Text(
-                    text = pending.sha256Fingerprint,
-                    style = AmTheme.typography.caption1.tabularNumbers.copy(
-                        fontFamily = FontFamily.Monospace,
-                    ),
-                    color = colors.brandText,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(AmShapes.SearchField)
-                        .background(colors.surfaceElevated, AmShapes.SearchField)
-                        .border(0.5.dp, colors.glassBorderHighlight, AmShapes.SearchField)
-                        .padding(8.dp),
-                )
-            }
-        },
-        confirmButton = {
-            WeiloMochiButton(
+        title = stringResource(R.string.server_settings_tofu_title),
+        message = bodyText,
+        actions = listOf(
+            weiloDialogAction(
+                label = stringResource(R.string.server_settings_cancel),
+                role = MochiDialogActionRole.Cancel,
+            ),
+            weiloDialogAction(
+                label = stringResource(R.string.server_settings_tofu_confirm),
+                role = MochiDialogActionRole.Destructive,
                 onClick = onConfirm,
-                style = MochiButtonStyle.Text,
-                destructive = true,
-                minHeight = 40.dp,
-                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
-                yieldToScroll = true,
-                modifier = Modifier.testTag(ServerFormContract.TAG_TOFU_CONFIRM_BUTTON),
-            ) {
-                Text(
-                    text = stringResource(R.string.server_settings_tofu_confirm),
-                    style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.SemiBold),
-                    color = colors.destructive,
-                )
-            }
-        },
-        dismissButton = {
-            WeiloMochiButton(
-                onClick = onDismiss,
-                style = MochiButtonStyle.Text,
-                minHeight = 40.dp,
-                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
-                yieldToScroll = true,
-            ) {
-                Text(
-                    text = stringResource(R.string.server_settings_cancel),
-                    style = AmTheme.typography.subhead,
-                    color = colors.labelSecondary,
-                )
-            }
-        },
-    )
+            ),
+        ),
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(
+                text = stringResource(R.string.server_settings_tofu_subject, cert.subject),
+                style = AmTheme.typography.caption1,
+                color = colors.labelPrimary,
+            )
+            Text(
+                text = stringResource(R.string.server_settings_tofu_issuer, cert.issuer),
+                style = AmTheme.typography.caption1,
+                color = colors.labelPrimary,
+            )
+            Text(
+                text = cert.sha256Fingerprint,
+                style = AmTheme.typography.caption1.tabularNumbers.copy(
+                    fontFamily = FontFamily.Monospace,
+                ),
+                color = colors.brandText,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(fingerprintCardShape)
+                    .background(colors.surfaceElevated, fingerprintCardShape)
+                    .border(0.5.dp, colors.glassBorderHighlight, fingerprintCardShape)
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+            )
+        }
+    }
 }
 
 @Composable

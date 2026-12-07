@@ -34,6 +34,7 @@ import androidx.compose.ui.unit.dp
 import com.amplayer.navidrome.R
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiActivityIndicator
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiButton
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiListCard
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiRadioRow
 import ui.feice.mochi.basic.MochiButtonStyle
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
@@ -447,7 +448,7 @@ internal fun AddServerScreen(
                 )
 
                 // 4b. Background catalog sync preference (online servers)
-                ServerFormCard {
+                WeiloMochiListCard(animateHeight = false) {
                     SettingsToggleRow(
                         title = "后台曲库同步",
                         subtitle = "登录后温和分页补全曲库与专辑总数；限流严格的共享服可关闭改用按需拉取",

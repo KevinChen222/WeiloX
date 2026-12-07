@@ -1,6 +1,5 @@
 package com.amplayer.navidrome.ui
 
-import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
@@ -33,8 +32,10 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Text
+import com.amplayer.navidrome.core.designsystem.mochi.LocalWeiloToastController
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiActivityIndicator
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiButton
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloToastController
 import com.amplayer.navidrome.core.designsystem.mochi.weiloMochiButtonColors
 import ui.feice.mochi.basic.MochiButtonStyle
 import androidx.compose.runtime.Composable
@@ -233,6 +234,7 @@ fun AlbumDetailScreen(
     val dockBackdropSignal = LocalAmDockBackdropScrollSignal.current
     val contextMenu = LocalAmContextMenuState.current
     val playlistActions = LocalPlaylistActions.current
+    val toastController = LocalWeiloToastController.current
     val listState = rememberLazyListState()
     var albumRootCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
     BindDockScrollMinimization(
@@ -951,7 +953,7 @@ fun AlbumDetailScreen(
                                             .testTag("album_download_button")
                                             .liquidInteractiveGlass(
                                                 onClick = {
-                                                    Toast.makeText(context, "当前专辑已全部缓存", Toast.LENGTH_SHORT).show()
+                                                    toastController.showInfo("当前专辑已全部缓存")
                                                 },
                                                 shape = CircleShape,
                                                 enabled = playEnabled,
@@ -1023,7 +1025,7 @@ fun AlbumDetailScreen(
                                                     if (outcome == AlbumCacheConfirmOutcome.START_DOWNLOAD) {
                                                         onDownloadAlbum?.invoke(album, songs)
                                                     }
-                                                    Toast.makeText(context, outcome.toastMessage, Toast.LENGTH_SHORT).show()
+                                                    outcome.showNotice(toastController)
                                                 }
                                             },
                                         )
@@ -1225,14 +1227,27 @@ fun AlbumDetailScreen(
                                         ambientPalette = ambient.palette,
                                         backdrop = appMenuBackdrop,
                                         context = context,
+                                        toastController = toastController,
                                         isDownloaded = isSongDownloaded,
                                         accentColor = colors.brandPrimary,
                                         albumSubtitleFallback = album.title,
                                         onPlaySingleSongOnly = onPlaySingleSongOnly,
-                                        onPlayNext = onPlayNext,
-                                        onPlayLater = onPlayLater,
+                                        onPlayNext = { target ->
+                                            onPlayNext(target)
+                                            toastController.showSuccess("已加入插播", target.title)
+                                        },
+                                        onPlayLater = { target ->
+                                            onPlayLater(target)
+                                            toastController.showSuccess("已加入随后播放", target.title)
+                                        },
                                         showQueueActions = true,
-                                        onToggleStar = onToggleStar,
+                                        onToggleStar = { target ->
+                                            onToggleStar(target)
+                                            toastController.showSuccess(
+                                                if (target.isStarred) "已取消收藏" else "已收藏",
+                                                target.title,
+                                            )
+                                        },
                                         onDownload = { target ->
                                             val outcome = resolveSongDownloadActionOutcome(
                                                 isLocalFolder = target.serverId.isLocalFolderId,
@@ -1242,7 +1257,7 @@ fun AlbumDetailScreen(
                                             if (outcome == SongDownloadActionOutcome.START_DOWNLOAD) {
                                                 onDownloadSong?.invoke(target)
                                             }
-                                            Toast.makeText(context, outcome.toastMessage, Toast.LENGTH_SHORT).show()
+                                            outcome.showNotice(toastController)
                                         },
                                         onShare = { target ->
                                             ShareMediaHelper.shareSong(context, target)
@@ -1257,7 +1272,7 @@ fun AlbumDetailScreen(
                                             if (onOpenLyricsShare != null) {
                                                 onOpenLyricsShare(song)
                                             } else {
-                                                Toast.makeText(context, "请在播放页面分享歌词", Toast.LENGTH_SHORT).show()
+                                                toastController.showInfo("请在播放页面分享歌词")
                                             }
                                         },
                                     )
@@ -1411,6 +1426,7 @@ fun AlbumDetailScreen(
                             ambientPalette = ambient.palette,
                             backdrop = appMenuBackdrop,
                             context = context,
+                            toastController = toastController,
                             isDownloaded = allDownloaded,
                             accentColor = colors.brandPrimary,
                             onPlayNext = {
@@ -1420,6 +1436,7 @@ fun AlbumDetailScreen(
                                     } else {
                                         songs.firstOrNull()?.let(onPlayNext)
                                     }
+                                    toastController.showSuccess("已加入插播", album.title)
                                 }
                             },
                             onPlayLater = {
@@ -1429,6 +1446,7 @@ fun AlbumDetailScreen(
                                     } else {
                                         songs.firstOrNull()?.let(onPlayLater)
                                     }
+                                    toastController.showSuccess("已加入随后播放", album.title)
                                 }
                             },
                             onOpenDetail = {},
@@ -1442,10 +1460,14 @@ fun AlbumDetailScreen(
                                 if (outcome == AlbumCacheConfirmOutcome.START_DOWNLOAD) {
                                     onDownloadAlbum?.invoke(targetAlbum, songs)
                                 }
-                                Toast.makeText(context, outcome.toastMessage, Toast.LENGTH_SHORT).show()
+                                outcome.showNotice(toastController)
                             },
                             onToggleFavorite = { targetAlbum ->
                                 onToggleFavoriteAlbum?.invoke(targetAlbum)
+                                toastController.showSuccess(
+                                    if (targetAlbum.isStarred) "已取消收藏专辑" else "已收藏专辑",
+                                    targetAlbum.title,
+                                )
                             },
                             onShare = { targetAlbum ->
                                 ShareMediaHelper.shareAlbum(context, targetAlbum)
@@ -2027,6 +2049,16 @@ internal enum class SongDownloadActionOutcome(val toastMessage: String) {
     DOWNLOAD_UNAVAILABLE("当前暂不支持离线缓存"),
 }
 
+internal fun SongDownloadActionOutcome.showNotice(toastController: WeiloToastController) {
+    when (this) {
+        SongDownloadActionOutcome.START_DOWNLOAD -> toastController.showSuccess(toastMessage)
+        SongDownloadActionOutcome.DOWNLOAD_UNAVAILABLE -> toastController.showError(toastMessage)
+        SongDownloadActionOutcome.LOCAL_SONG_ALREADY_ON_DEVICE,
+        SongDownloadActionOutcome.ALREADY_DOWNLOADED,
+        -> toastController.showInfo(toastMessage)
+    }
+}
+
 internal fun resolveSongDownloadActionOutcome(
     isLocalFolder: Boolean,
     isDownloaded: Boolean,
@@ -2044,6 +2076,18 @@ internal enum class AlbumCacheConfirmOutcome(val toastMessage: String) {
     ALREADY_DOWNLOADED("当前专辑已全部缓存"),
     EMPTY_ALBUM("当前专辑暂无可缓存曲目"),
     DOWNLOAD_UNAVAILABLE("当前暂不支持离线缓存"),
+}
+
+internal fun AlbumCacheConfirmOutcome.showNotice(toastController: WeiloToastController) {
+    when (this) {
+        AlbumCacheConfirmOutcome.START_DOWNLOAD -> toastController.showSuccess(toastMessage)
+        AlbumCacheConfirmOutcome.EMPTY_ALBUM,
+        AlbumCacheConfirmOutcome.DOWNLOAD_UNAVAILABLE,
+        -> toastController.showError(toastMessage)
+        AlbumCacheConfirmOutcome.LOCAL_ALBUM_ALREADY_ON_DEVICE,
+        AlbumCacheConfirmOutcome.ALREADY_DOWNLOADED,
+        -> toastController.showInfo(toastMessage)
+    }
 }
 
 internal fun resolveAlbumCacheConfirmOutcome(

@@ -1,18 +1,14 @@
 package com.amplayer.navidrome.ui.player
 
 import android.content.Intent
-import androidx.compose.foundation.Image
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -26,11 +22,8 @@ import androidx.compose.runtime.setValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ColorFilter
-import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -41,10 +34,12 @@ import androidx.compose.ui.unit.sp
 import com.amplayer.navidrome.core.designsystem.components.AmHairlineDivider
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiChip
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiChipGroup
-import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcons
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiListRow
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiListSection
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiSlider
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiSwitch
-import com.amplayer.navidrome.core.designsystem.theme.AmShapes
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiTipBanner
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloTipBannerTone
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.designsystem.theme.tabularNumbers
 import com.amplayer.navidrome.core.liquidglass.optics.LiquidBackdrop
@@ -169,137 +164,135 @@ internal fun PlayerExtrasSheet(
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
                 // --- 1. Sleep Timer (M6.6) ---
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
+                WeiloMochiListSection(
+                    header = "睡眠定时（最后 10s 对数渐弱）",
+                    onDarkGlass = true,
+                    animateHeight = false,
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        Text(
-                            text = "睡眠定时（最后 10s 对数渐弱）",
-                            style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.SemiBold),
-                            color = Color.White,
-                        )
                         if (liveSleepTimerState.isActive) {
-                            val badge = when (liveSleepTimerState.mode) {
-                                SleepTimerMode.END_OF_CURRENT_TRACK -> "本曲结束"
-                                else -> "${liveSleepTimerState.remainingMinutesRoundedUp}m"
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                val badge = when (liveSleepTimerState.mode) {
+                                    SleepTimerMode.END_OF_CURRENT_TRACK -> "本曲结束"
+                                    else -> "${liveSleepTimerState.remainingMinutesRoundedUp}m"
+                                }
+                                Text(
+                                    text = badge,
+                                    style = AmTheme.typography.caption1.tabularNumbers.copy(fontWeight = FontWeight.Bold),
+                                    color = accentRed,
+                                    modifier = Modifier.testTag("sleep_timer_active_badge"),
+                                )
+                                Text(
+                                    text = "取消定时",
+                                    style = AmTheme.typography.caption1.copy(fontWeight = FontWeight.SemiBold),
+                                    color = Color(0xFFFF6961),
+                                    modifier = Modifier
+                                        .testTag("sleep_timer_cancel")
+                                        .clickable(onClick = onCancelSleepTimer)
+                                        .padding(vertical = 2.dp),
+                                )
                             }
-                            Text(
-                                text = badge,
-                                style = AmTheme.typography.caption1.tabularNumbers.copy(fontWeight = FontWeight.Bold),
-                                color = accentRed,
-                                modifier = Modifier.testTag("sleep_timer_active_badge"),
-                            )
                         }
-                    }
 
-                    WeiloMochiChipGroup(
-                        contentPadding = PaddingValues(0.dp),
-                        spacing = 6.dp,
-                    ) {
-                        SleepPresetsMin.forEach { mins ->
+                        WeiloMochiChipGroup(
+                            contentPadding = PaddingValues(0.dp),
+                            spacing = 6.dp,
+                        ) {
+                            SleepPresetsMin.forEach { mins ->
+                                WeiloMochiChip(
+                                    label = "${mins}分钟",
+                                    selected = liveSleepTimerState.mode == SleepTimerMode.FIXED_DURATION &&
+                                        liveSleepTimerState.totalDurationMs == mins * 60_000L,
+                                    onDarkGlass = true,
+                                    onClick = { onStartSleepTimer(mins) },
+                                    modifier = Modifier.testTag("sleep_timer_${mins}m"),
+                                )
+                            }
                             WeiloMochiChip(
-                                label = "${mins}分钟",
-                                selected = liveSleepTimerState.mode == SleepTimerMode.FIXED_DURATION &&
-                                    liveSleepTimerState.totalDurationMs == mins * 60_000L,
+                                label = "播完当前曲",
+                                selected = liveSleepTimerState.mode == SleepTimerMode.END_OF_CURRENT_TRACK,
                                 onDarkGlass = true,
-                                onClick = { onStartSleepTimer(mins) },
-                                modifier = Modifier.testTag("sleep_timer_${mins}m"),
+                                onClick = onStartSleepTimerEndOfTrack,
+                                modifier = Modifier.testTag("sleep_timer_end_of_track"),
                             )
                         }
-                        WeiloMochiChip(
-                            label = "播完当前曲",
-                            selected = liveSleepTimerState.mode == SleepTimerMode.END_OF_CURRENT_TRACK,
-                            onDarkGlass = true,
-                            onClick = onStartSleepTimerEndOfTrack,
-                            modifier = Modifier.testTag("sleep_timer_end_of_track"),
-                        )
-                    }
 
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Text(
-                            text = "自定义 ${customMinutes}m",
-                            style = AmTheme.typography.caption1.tabularNumbers,
-                            color = Color(0xB3FFFFFF),
-                        )
-                        WeiloMochiSlider(
-                            value = customMinutes.toFloat(),
-                            onValueChange = { customMinutes = it.roundToInt().coerceIn(5, 120) },
-                            valueRange = 5f..120f,
-                            detents = listOf(15f, 30f, 45f, 60f, 90f),
-                            onDarkGlass = true,
-                            modifier = Modifier.weight(1f),
-                        )
-                        WeiloMochiChip(
-                            label = "启用",
-                            selected = false,
-                            onDarkGlass = true,
-                            onClick = { onStartSleepTimer(customMinutes) },
-                            modifier = Modifier.testTag("sleep_timer_custom_apply"),
-                        )
-                    }
-
-                    if (liveSleepTimerState.isActive) {
-                        Text(
-                            text = "取消定时",
-                            style = AmTheme.typography.caption1.copy(fontWeight = FontWeight.SemiBold),
-                            color = Color(0xFFFF6961),
-                            modifier = Modifier
-                                .testTag("sleep_timer_cancel")
-                                .clickable(onClick = onCancelSleepTimer)
-                                .padding(vertical = 2.dp),
-                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                text = "自定义 ${customMinutes}m",
+                                style = AmTheme.typography.caption1.tabularNumbers,
+                                color = Color(0xB3FFFFFF),
+                            )
+                            WeiloMochiSlider(
+                                value = customMinutes.toFloat(),
+                                onValueChange = { customMinutes = it.roundToInt().coerceIn(5, 120) },
+                                valueRange = 5f..120f,
+                                detents = listOf(15f, 30f, 45f, 60f, 90f),
+                                onDarkGlass = true,
+                                modifier = Modifier.weight(1f),
+                            )
+                            WeiloMochiChip(
+                                label = "启用",
+                                selected = false,
+                                onDarkGlass = true,
+                                onClick = { onStartSleepTimer(customMinutes) },
+                                modifier = Modifier.testTag("sleep_timer_custom_apply"),
+                            )
+                        }
                     }
                 }
 
-                AmHairlineDivider(color = Color(0x22FFFFFF))
-
                 if (onOpenHifiDsp != null) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("player_extras_open_hifi_dsp")
-                            .clip(AmShapes.Pill)
-                            .background(Color(0x1FFFFFFF), AmShapes.Pill)
-                            .clickable {
+                    WeiloMochiListSection(
+                        onDarkGlass = true,
+                        animateHeight = false,
+                    ) {
+                        WeiloMochiListRow(
+                            title = stringResource(R.string.hifi_dsp_entry_title),
+                            chevron = true,
+                            onDarkGlass = true,
+                            modifier = Modifier.testTag("player_extras_open_hifi_dsp"),
+                            onClick = {
                                 onDismiss()
                                 onOpenHifiDsp()
-                            }
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = stringResource(R.string.hifi_dsp_entry_title),
-                            style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.SemiBold),
-                            color = Color.White,
-                            modifier = Modifier.weight(1f),
-                        )
-                        Image(
-                            painter = rememberVectorPainter(WeiloMochiIcons.chevronForward()),
-                            contentDescription = null,
-                            colorFilter = ColorFilter.tint(Color(0xCCFFFFFF)),
-                            modifier = Modifier.size(16.dp),
+                            },
                         )
                     }
-                    AmHairlineDivider(color = Color(0x22FFFFFF))
                 }
 
                 if (directBypass) {
-                    Text(stringResource(R.string.audio_direct_active), style = AmTheme.typography.body, color = Color.White)
+                    WeiloMochiTipBanner(
+                        title = stringResource(R.string.audio_direct_active),
+                        tone = WeiloTipBannerTone.Warning,
+                        onDarkGlass = true,
+                    )
                     return@Column
                 }
 
                 // --- 2. Crossfade ---
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                WeiloMochiListSection(
+                    header = "交叉淡入淡出",
+                    onDarkGlass = true,
+                    animateHeight = false,
+                ) {
                     val isCrossfadeEnabled = crossfadeDurationSec > 0
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 10.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
@@ -336,105 +329,124 @@ internal fun PlayerExtrasSheet(
                     }
 
                     if (isCrossfadeEnabled) {
-                        WeiloMochiChipGroup(
-                            contentPadding = PaddingValues(0.dp),
-                            spacing = 6.dp,
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            CrossfadePresetsSec.forEach { sec ->
-                                WeiloMochiChip(
-                                    label = "${sec}s",
-                                    selected = crossfadeDurationSec == sec,
+                            WeiloMochiChipGroup(
+                                contentPadding = PaddingValues(0.dp),
+                                spacing = 6.dp,
+                            ) {
+                                CrossfadePresetsSec.forEach { sec ->
+                                    WeiloMochiChip(
+                                        label = "${sec}s",
+                                        selected = crossfadeDurationSec == sec,
+                                        onDarkGlass = true,
+                                        onClick = { onUpdateCrossfadeDurationSec(sec) },
+                                        modifier = Modifier.testTag("crossfade_preset_${sec}s"),
+                                    )
+                                }
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text(
+                                    text = "1s",
+                                    style = AmTheme.typography.caption1.tabularNumbers,
+                                    color = Color(0x99FFFFFF),
+                                )
+                                WeiloMochiSlider(
+                                    value = crossfadeDurationSec
+                                        .coerceIn(1, PlaybackSettings.MAX_CROSSFADE_DURATION_SEC)
+                                        .toFloat(),
+                                    onValueChange = { raw ->
+                                        val sec = raw.roundToInt()
+                                            .coerceIn(1, PlaybackSettings.MAX_CROSSFADE_DURATION_SEC)
+                                        if (sec != crossfadeDurationSec) {
+                                            onUpdateCrossfadeDurationSec(sec)
+                                        }
+                                    },
+                                    valueRange = 1f..PlaybackSettings.MAX_CROSSFADE_DURATION_SEC.toFloat(),
+                                    steps = PlaybackSettings.MAX_CROSSFADE_DURATION_SEC - 2,
                                     onDarkGlass = true,
-                                    onClick = { onUpdateCrossfadeDurationSec(sec) },
-                                    modifier = Modifier.testTag("crossfade_preset_${sec}s"),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("crossfade_duration_slider"),
+                                )
+                                Text(
+                                    text = "${PlaybackSettings.MAX_CROSSFADE_DURATION_SEC}s",
+                                    style = AmTheme.typography.caption1.tabularNumbers,
+                                    color = Color(0x99FFFFFF),
                                 )
                             }
-                        }
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Text(
-                                text = "1s",
-                                style = AmTheme.typography.caption1.tabularNumbers,
-                                color = Color(0x99FFFFFF),
-                            )
-                            WeiloMochiSlider(
-                                value = crossfadeDurationSec
-                                    .coerceIn(1, PlaybackSettings.MAX_CROSSFADE_DURATION_SEC)
-                                    .toFloat(),
-                                onValueChange = { raw ->
-                                    val sec = raw.roundToInt()
-                                        .coerceIn(1, PlaybackSettings.MAX_CROSSFADE_DURATION_SEC)
-                                    if (sec != crossfadeDurationSec) {
-                                        onUpdateCrossfadeDurationSec(sec)
-                                    }
-                                },
-                                valueRange = 1f..PlaybackSettings.MAX_CROSSFADE_DURATION_SEC.toFloat(),
-                                steps = PlaybackSettings.MAX_CROSSFADE_DURATION_SEC - 2,
-                                onDarkGlass = true,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("crossfade_duration_slider"),
-                            )
-                            Text(
-                                text = "${PlaybackSettings.MAX_CROSSFADE_DURATION_SEC}s",
-                                style = AmTheme.typography.caption1.tabularNumbers,
-                                color = Color(0x99FFFFFF),
-                            )
                         }
                     }
                 }
 
-                AmHairlineDivider(color = Color(0x22FFFFFF))
-
                 // --- 3. Playback Speed & Pitch (M6.7) ---
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                WeiloMochiListSection(
+                    header = "倍速播放",
+                    onDarkGlass = true,
+                    animateHeight = false,
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        Text(
-                            text = "倍速播放",
-                            style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.SemiBold),
-                            color = Color.White,
-                        )
-                        Text(
-                            text = String.format(Locale.US, "%.2fx", playbackSpeed),
-                            style = AmTheme.typography.subhead.tabularNumbers.copy(fontWeight = FontWeight.Bold),
-                            color = accentRed,
-                            modifier = Modifier.testTag("speed_value_label"),
-                        )
-                    }
-                    WeiloMochiChipGroup(
-                        contentPadding = PaddingValues(0.dp),
-                        spacing = 6.dp,
-                    ) {
-                        SpeedPresets.forEach { sp ->
-                            val tagSuffix = (sp * 100).roundToInt()
-                            WeiloMochiChip(
-                                label = "${sp}x",
-                                selected = kotlin.math.abs(playbackSpeed - sp) < 0.02f,
-                                onDarkGlass = true,
-                                onClick = { onSetPlaybackSpeed(sp) },
-                                modifier = Modifier.testTag("speed_preset_$tagSuffix"),
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "当前倍速",
+                                style = AmTheme.typography.caption1,
+                                color = Color(0xB3FFFFFF),
+                            )
+                            Text(
+                                text = String.format(Locale.US, "%.2fx", playbackSpeed),
+                                style = AmTheme.typography.subhead.tabularNumbers.copy(fontWeight = FontWeight.Bold),
+                                color = accentRed,
+                                modifier = Modifier.testTag("speed_value_label"),
                             )
                         }
+                        WeiloMochiChipGroup(
+                            contentPadding = PaddingValues(0.dp),
+                            spacing = 6.dp,
+                        ) {
+                            SpeedPresets.forEach { sp ->
+                                val tagSuffix = (sp * 100).roundToInt()
+                                WeiloMochiChip(
+                                    label = "${sp}x",
+                                    selected = kotlin.math.abs(playbackSpeed - sp) < 0.02f,
+                                    onDarkGlass = true,
+                                    onClick = { onSetPlaybackSpeed(sp) },
+                                    modifier = Modifier.testTag("speed_preset_$tagSuffix"),
+                                )
+                            }
+                        }
+                        WeiloMochiSlider(
+                            value = playbackSpeed.coerceIn(0.5f, 2.0f),
+                            onValueChange = { raw ->
+                                val snapped = (raw * 20f).roundToInt() / 20f
+                                onSetPlaybackSpeed(snapped)
+                            },
+                            valueRange = 0.5f..2.0f,
+                            detents = listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f),
+                            onDarkGlass = true,
+                        )
                     }
-                    WeiloMochiSlider(
-                        value = playbackSpeed.coerceIn(0.5f, 2.0f),
-                        onValueChange = { raw ->
-                            val snapped = (raw * 20f).roundToInt() / 20f
-                            onSetPlaybackSpeed(snapped)
-                        },
-                        valueRange = 0.5f..2.0f,
-                        detents = listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f),
-                        onDarkGlass = true,
-                    )
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 10.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
@@ -451,17 +463,21 @@ internal fun PlayerExtrasSheet(
                     }
                 }
 
-                AmHairlineDivider(color = Color(0x22FFFFFF))
-
-                // --- 3. 5-Band Equalizer & System/Wavelet EQ (M6.8) ---
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                // --- 4. 5-Band Equalizer & System/Wavelet EQ (M6.8) ---
+                WeiloMochiListSection(
+                    header = "均衡器（5 段 EQ）",
+                    onDarkGlass = true,
+                    animateHeight = false,
+                ) {
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 10.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
-                            text = "均衡器（5 段 EQ）",
+                            text = "启用均衡器",
                             style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.SemiBold),
                             color = Color.White,
                         )
@@ -473,84 +489,78 @@ internal fun PlayerExtrasSheet(
                         )
                     }
 
-                    WeiloMochiChipGroup(
-                        contentPadding = PaddingValues(0.dp),
-                        spacing = 6.dp,
-                    ) {
-                        AppleEqPresets.forEach { preset ->
-                            WeiloMochiChip(
-                                label = preset.displayName,
-                                selected = eqState.preset == preset,
-                                onDarkGlass = true,
-                                onClick = { onSelectEqPreset(preset) },
-                                modifier = Modifier.testTag("eq_preset_${preset.name}"),
-                            )
-                        }
-                    }
-
-                    if (eqState.isEnabled) {
-                        eqState.bands.forEach { band ->
-                            val freqLabel = if (band.centerFreqHz >= 1000) {
-                                String.format(Locale.US, "%.1fkHz", band.centerFreqHz / 1000f)
-                            } else {
-                                "${band.centerFreqHz}Hz"
-                            }
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                Text(
-                                    text = freqLabel,
-                                    style = AmTheme.typography.caption1.tabularNumbers,
-                                    color = Color(0xCCFFFFFF),
-                                    modifier = Modifier.width(46.dp),
-                                )
-                                WeiloMochiSlider(
-                                    value = band.levelMb.toFloat(),
-                                    onValueChange = { onSetEqBandLevel(band.index, it.roundToInt()) },
-                                    valueRange = band.minLevelMb.toFloat()..band.maxLevelMb.toFloat(),
-                                    origin = 0f,
-                                    detents = listOf(0f),
-                                    onDarkGlass = true,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                Text(
-                                    text = String.format(Locale.US, "%+.0fdB", band.levelMb / 100f),
-                                    style = AmTheme.typography.caption1.tabularNumbers,
-                                    color = Color(0x99FFFFFF),
-                                    modifier = Modifier.width(38.dp),
-                                )
-                            }
-                        }
-                    }
-
-                    Row(
+                    Column(
                         modifier = Modifier
-                            .testTag("open_system_eq_button")
-                            .clickable {
-                                runCatching {
-                                    context.startActivity(
-                                        onCreateSystemEqIntent().addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        WeiloMochiChipGroup(
+                            contentPadding = PaddingValues(0.dp),
+                            spacing = 6.dp,
+                        ) {
+                            AppleEqPresets.forEach { preset ->
+                                WeiloMochiChip(
+                                    label = preset.displayName,
+                                    selected = eqState.preset == preset,
+                                    onDarkGlass = true,
+                                    onClick = { onSelectEqPreset(preset) },
+                                    modifier = Modifier.testTag("eq_preset_${preset.name}"),
+                                )
+                            }
+                        }
+
+                        if (eqState.isEnabled) {
+                            eqState.bands.forEach { band ->
+                                val freqLabel = if (band.centerFreqHz >= 1000) {
+                                    String.format(Locale.US, "%.1fkHz", band.centerFreqHz / 1000f)
+                                } else {
+                                    "${band.centerFreqHz}Hz"
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Text(
+                                        text = freqLabel,
+                                        style = AmTheme.typography.caption1.tabularNumbers,
+                                        color = Color(0xCCFFFFFF),
+                                        modifier = Modifier.width(46.dp),
+                                    )
+                                    WeiloMochiSlider(
+                                        value = band.levelMb.toFloat(),
+                                        onValueChange = { onSetEqBandLevel(band.index, it.roundToInt()) },
+                                        valueRange = band.minLevelMb.toFloat()..band.maxLevelMb.toFloat(),
+                                        origin = 0f,
+                                        detents = listOf(0f),
+                                        onDarkGlass = true,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    Text(
+                                        text = String.format(Locale.US, "%+.0fdB", band.levelMb / 100f),
+                                        style = AmTheme.typography.caption1.tabularNumbers,
+                                        color = Color(0x99FFFFFF),
+                                        modifier = Modifier.width(38.dp),
                                     )
                                 }
                             }
-                            .padding(vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(3.dp),
-                    ) {
-                        Text(
-                            text = "打开系统 / Wavelet 外部音效器",
-                            style = AmTheme.typography.caption1.copy(fontWeight = FontWeight.SemiBold),
-                            color = Color(0xFF64D2FF),
-                        )
-                        Image(
-                            painter = rememberVectorPainter(WeiloMochiIcons.chevronForward()),
-                            contentDescription = null,
-                            colorFilter = ColorFilter.tint(Color(0xFF64D2FF)),
-                            modifier = Modifier.size(12.dp),
-                        )
+                        }
                     }
+
+                    WeiloMochiListRow(
+                        title = "打开系统 / Wavelet 外部音效器",
+                        chevron = true,
+                        onDarkGlass = true,
+                        modifier = Modifier.testTag("open_system_eq_button"),
+                        onClick = {
+                            runCatching {
+                                context.startActivity(
+                                    onCreateSystemEqIntent().addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                                )
+                            }
+                        },
+                    )
                 }
             }
     }

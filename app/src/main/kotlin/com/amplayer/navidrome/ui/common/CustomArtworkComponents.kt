@@ -2,7 +2,6 @@ package com.amplayer.navidrome.ui.common
 
 import android.content.ActivityNotFoundException
 import android.net.Uri
-import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia
@@ -52,6 +51,7 @@ import com.amplayer.navidrome.core.database.isDevicePlaylist
 import com.amplayer.navidrome.core.designsystem.cover.AmCoverArtwork
 import com.amplayer.navidrome.core.designsystem.cover.CoverArtTier
 import com.amplayer.navidrome.core.designsystem.cover.SubsonicCoverRequest
+import com.amplayer.navidrome.core.designsystem.mochi.LocalWeiloToastController
 import com.amplayer.navidrome.core.designsystem.theme.AmArtworkRadii
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.model.Artist
@@ -128,13 +128,14 @@ internal fun rememberWritablePlaylistIds(serverId: ServerId?): Set<String>? {
 
 /**
  * Launches the system photo picker (`PickVisualMedia(ImageOnly)`) with re-entrancy guarding and
- * localized error Toast fallback when no picker activity or permission is available.
+ * localized error notice fallback when no picker activity or permission is available.
  */
 @Composable
 internal fun rememberCustomImagePicker(
     onImagePicked: (Uri) -> Unit,
 ): () -> Unit {
     val context = LocalContext.current
+    val toastController = LocalWeiloToastController.current
     val latestOnImagePicked by rememberUpdatedState(onImagePicked)
     var pickerOpen by rememberSaveable { mutableStateOf(false) }
     val launcher = rememberLauncherForActivityResult(PickVisualMedia()) { uri ->
@@ -143,7 +144,7 @@ internal fun rememberCustomImagePicker(
             latestOnImagePicked(uri)
         }
     }
-    return remember(context, launcher) {
+    return remember(context, toastController, launcher) {
         {
             if (!pickerOpen) {
                 pickerOpen = true
@@ -151,18 +152,14 @@ internal fun rememberCustomImagePicker(
                     launcher.launch(PickVisualMediaRequest(PickVisualMedia.ImageOnly))
                 } catch (_: ActivityNotFoundException) {
                     pickerOpen = false
-                    Toast.makeText(
-                        context,
+                    toastController.showError(
                         context.getString(R.string.custom_artwork_picker_unavailable),
-                        Toast.LENGTH_SHORT,
-                    ).show()
+                    )
                 } catch (_: SecurityException) {
                     pickerOpen = false
-                    Toast.makeText(
-                        context,
+                    toastController.showError(
                         context.getString(R.string.custom_artwork_picker_no_permission),
-                        Toast.LENGTH_SHORT,
-                    ).show()
+                    )
                 }
             }
         }

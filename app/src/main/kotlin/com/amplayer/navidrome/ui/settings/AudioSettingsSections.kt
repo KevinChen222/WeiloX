@@ -1,16 +1,13 @@
 package com.amplayer.navidrome.ui.settings
 
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.amplayer.navidrome.R
-import com.amplayer.navidrome.core.designsystem.components.AmCard
-import com.amplayer.navidrome.core.designsystem.components.AmHairlineDivider
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiListSection
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.model.AudioBufferProfile
 import com.amplayer.navidrome.core.model.AudioFormat
@@ -21,9 +18,7 @@ import com.amplayer.navidrome.core.model.ReplayGainMode
 import com.amplayer.navidrome.core.model.TranscodeProfile
 import com.amplayer.navidrome.core.playback.PlaybackSettings
 import com.amplayer.navidrome.ui.SettingsNavigationRow
-import com.amplayer.navidrome.ui.SettingsSectionHeader
 import com.amplayer.navidrome.ui.SettingsToggleRow
-import com.kyant.capsule.ContinuousRoundedRectangle
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -64,6 +59,7 @@ private fun ProfileRow(
         triggerTestTag = "${anchorId}_trigger",
         optionTestTag = { "${anchorId}_${it.cacheKeySegment}" },
         anchorId = anchorId,
+        modifier = Modifier.padding(horizontal = 16.dp),
     )
 }
 
@@ -75,7 +71,6 @@ internal fun NetworkQualitySection(
 ) {
     AudioSection("在线播放音质") {
         ProfileRow("Wi-Fi", wifiPresets, settings.wifiProfile, "settings_wifi_quality", onWifi)
-        AmHairlineDivider()
         ProfileRow("移动网络", cellularPresets, settings.cellularProfile, "settings_cellular_quality", onCellular)
     }
 }
@@ -98,8 +93,8 @@ internal fun HifiOutputSection(
             triggerTestTag = "settings_output_backend_trigger",
             optionTestTag = { "settings_output_backend_${it.name}" },
             anchorId = "settings_output_backend",
+            modifier = Modifier.padding(horizontal = 16.dp),
         )
-        AmHairlineDivider()
         SettingsLiquidOptionMenuRow(
             title = stringResource(R.string.hifi_buffer_profile_title),
             options = AudioBufferProfile.entries,
@@ -110,8 +105,8 @@ internal fun HifiOutputSection(
             triggerTestTag = "settings_buffer_profile_trigger",
             optionTestTag = { "settings_buffer_profile_${it.name}" },
             anchorId = "settings_buffer_profile",
+            modifier = Modifier.padding(horizontal = 16.dp),
         )
-        AmHairlineDivider()
         SettingsLiquidOptionMenuRow(
             title = stringResource(R.string.hifi_dsd_output_mode_title),
             options = DsdOutputMode.entries,
@@ -122,6 +117,7 @@ internal fun HifiOutputSection(
             triggerTestTag = "settings_dsd_output_mode_trigger",
             optionTestTag = { "settings_dsd_output_mode_${it.name}" },
             anchorId = "settings_dsd_output_mode",
+            modifier = Modifier.padding(horizontal = 16.dp),
         )
     }
 }
@@ -160,7 +156,6 @@ internal fun PlaybackSettingsSection(
             onCheckedChange = onDirectBypass,
         )
         if (onOpenHifiDsp != null) {
-            AmHairlineDivider()
             SettingsNavigationRow(
                 title = stringResource(R.string.hifi_dsp_entry_title),
                 titleColor = AmTheme.colors.labelPrimary,
@@ -170,7 +165,6 @@ internal fun PlaybackSettingsSection(
             )
         }
         if (settings.directBypass) return@AudioSection
-        AmHairlineDivider()
         SettingsLiquidOptionMenuRow(
             title = "响度归一化",
             options = ReplayGainMode.entries,
@@ -181,6 +175,7 @@ internal fun PlaybackSettingsSection(
             triggerTestTag = "settings_replay_gain_trigger",
             optionTestTag = { "settings_replay_gain_${it.name}" },
             anchorId = "settings_replay_gain",
+            modifier = Modifier.padding(horizontal = 16.dp),
         )
         if (settings.replayGainMode != ReplayGainMode.OFF) {
             SettingsSlider(
@@ -191,24 +186,23 @@ internal fun PlaybackSettingsSection(
                 default = PlaybackSettings.DEFAULT_PRE_AMP_DB.toFloat(),
                 origin = 0f,
                 detents = listOf(0f),
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
             )
         }
-        AmHairlineDivider()
         SettingsSlider(
             title = "歌曲交叉淡化", value = settings.crossfadeDurationSec.toFloat(),
             range = PlaybackSettings.MIN_CROSSFADE_DURATION_SEC.toFloat()..PlaybackSettings.MAX_CROSSFADE_DURATION_SEC.toFloat(),
             step = 1f, format = { if (it.roundToInt() == 0) "关闭" else "${it.roundToInt()} 秒" },
             onCommit = { onCrossfade(it.roundToInt()) }, tag = "settings_crossfade",
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
         )
     }
 }
 
 @Composable
-private fun AudioSection(title: String, content: @Composable () -> Unit) {
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        SettingsSectionHeader(title)
-        AmCard(shape = ContinuousRoundedRectangle(18.dp), modifier = Modifier.fillMaxWidth()) {
-            Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) { content() }
-        }
-    }
+private fun AudioSection(title: String, content: @Composable ColumnScope.() -> Unit) {
+    WeiloMochiListSection(
+        header = title,
+        content = content,
+    )
 }

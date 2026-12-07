@@ -5,13 +5,11 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.media.MediaMetadataRetriever
 import android.net.Uri
-import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -24,9 +22,11 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Text
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiActivityIndicator
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIconButton
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiToastHost
+import com.amplayer.navidrome.core.designsystem.mochi.rememberWeiloToastController
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
@@ -55,10 +55,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.role
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
@@ -182,6 +178,7 @@ fun NativeArtworkViewerOverlay(
         var offsetY by remember(target) { mutableFloatStateOf(0f) }
         var viewportSize by remember { mutableStateOf(IntSize.Zero) }
         val closeLabel = stringResource(R.string.artwork_viewer_close)
+        val viewerToastController = rememberWeiloToastController()
 
         Box(
             modifier = Modifier
@@ -225,11 +222,11 @@ fun NativeArtworkViewerOverlay(
                                     isSaving = false
                                     saveGuard.finish()
                                 }
-                                Toast.makeText(
-                                    context,
-                                    if (saved) latestSavedMessage else latestSaveFailedMessage,
-                                    Toast.LENGTH_SHORT,
-                                ).show()
+                                if (saved) {
+                                    viewerToastController.showSuccess(latestSavedMessage)
+                                } else {
+                                    viewerToastController.showError(latestSaveFailedMessage)
+                                }
                             }
                         },
                     )
@@ -302,18 +299,13 @@ fun NativeArtworkViewerOverlay(
                     .statusBarsPadding()
                     .padding(top = 12.dp, end = 16.dp),
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(44.dp)
-                        .testTag("native_artwork_viewer_close")
-                        .semantics {
-                            role = Role.Button
-                            contentDescription = closeLabel
-                        }
-                        .clip(CircleShape)
-                        .background(Color.White.copy(alpha = 0.16f), CircleShape)
-                        .clickable(onClick = onDismiss),
-                    contentAlignment = Alignment.Center,
+                WeiloMochiIconButton(
+                    onClick = onDismiss,
+                    contentDescription = closeLabel,
+                    size = 44.dp,
+                    onDarkGlass = true,
+                    yieldToScroll = false,
+                    modifier = Modifier.testTag("native_artwork_viewer_close"),
                 ) {
                     Image(
                         painter = rememberVectorPainter(AmIcons.Close),
@@ -363,6 +355,10 @@ fun NativeArtworkViewerOverlay(
                         .padding(horizontal = 12.dp, vertical = 5.dp),
                 )
             }
+
+            // Dedicated in-Dialog Dynamic Island notice host so gallery-save feedback renders
+            // above this full-screen Dialog window rather than behind it in the Activity window.
+            WeiloMochiToastHost(controller = viewerToastController)
         }
     }
 }

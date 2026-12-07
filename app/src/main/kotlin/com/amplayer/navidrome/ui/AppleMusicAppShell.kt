@@ -1,7 +1,6 @@
 package com.amplayer.navidrome.ui
 
 import android.net.Uri
-import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
@@ -38,6 +37,10 @@ import com.amplayer.navidrome.core.designsystem.components.LocalAmBottomChromePa
 import com.amplayer.navidrome.core.designsystem.components.LocalAmBrowseBackdropAllowed
 import com.amplayer.navidrome.core.designsystem.components.LocalAmDockBackdropScrollSignal
 import com.amplayer.navidrome.core.designsystem.components.amBottomChromeHeight
+import com.amplayer.navidrome.core.designsystem.mochi.LocalWeiloToastController
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiToastHost
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloToastController
+import com.amplayer.navidrome.core.designsystem.mochi.rememberWeiloToastController
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.designsystem.theme.AmThemeMode
 import com.amplayer.navidrome.core.designsystem.theme.AppleMusicTheme
@@ -158,21 +161,14 @@ fun AppleMusicAppShell(
         customFontFamily = customFontFamily,
     ) {
         val amColors = AmTheme.colors
-        val bridgedM0Colors = remember(amColors) {
-            AmM0Colors(
-                isDark = amColors.isDark,
-                brandPrimary = amColors.brandPrimary,
-                brandContainer = amColors.brandContainer,
-                bgCanvas = amColors.bgCanvas,
-                bgGrouped = amColors.bgGroupedPrimary,
-                surfaceCard = amColors.surfaceCard,
-                surfaceElevated = amColors.surfaceElevated,
-                labelPrimary = amColors.labelPrimary,
-                labelSecondary = amColors.labelSecondary,
-                labelTertiary = amColors.labelTertiary,
-                separatorHairline = amColors.separatorHairline,
-                cardBorder = amColors.artworkBorder,
-            )
+        val toastController = rememberWeiloToastController()
+        DisposableEffect(toastController) {
+            AppToastBridge.current = toastController
+            onDispose {
+                if (AppToastBridge.current === toastController) {
+                    AppToastBridge.current = null
+                }
+            }
         }
 
         val contextMenuState = rememberAmContextMenuState()
@@ -212,7 +208,7 @@ fun AppleMusicAppShell(
             LocalCustomArtworkState provides uiSettingsViewModel.customArtworkState.collectAsStateWithLifecycle().value,
             LocalCustomArtworkController provides customArtworkController,
             LocalWritablePlaylistIdsObserver provides writablePlaylistIdsObserver,
-            LocalAmM0Colors provides bridgedM0Colors,
+            LocalWeiloToastController provides toastController,
             LocalPlaylistActions provides playlistEditorViewModel.editor,
             LocalAmBottomChromePadding provides bottomChromeClearance,
             LocalAmBrowseBackdropAllowed provides isBrowseBackdropAllowed,
@@ -326,6 +322,10 @@ fun AppleMusicAppShell(
                     // Registered LAST so Back dismisses any open Context Menu before Modals or
                     // Now Playing, and isolated so menu open/close never recomposes root shell.
                     AppShellContextMenuBackHandler(contextMenuState = contextMenuState)
+
+                    // Topmost non-blocking iOS 26 Dynamic Island notice host (above browse, dock,
+                    // modals, player sheet, and global dialogs).
+                    WeiloMochiToastHost(controller = toastController)
                 }
             }
         }
@@ -510,16 +510,26 @@ private fun AdaptiveAppShellSystemBarEffect(
     }
 }
 
+/**
+ * Main-thread bridge allowing non-composable action helpers (such as context menu callbacks) to
+ * post notices to the active root [WeiloToastController] when no explicit controller is threaded.
+ */
+internal object AppToastBridge {
+    var current: WeiloToastController? = null
+}
+
 @Composable
 private fun CustomArtworkFeedbackHost(uiSettingsViewModel: UiSettingsViewModel) {
     val context = LocalContext.current
-    LaunchedEffect(uiSettingsViewModel, context) {
+    val toastController = LocalWeiloToastController.current
+    LaunchedEffect(uiSettingsViewModel, context, toastController) {
         uiSettingsViewModel.customArtworkEvents.collect { event ->
-            Toast.makeText(
-                context,
-                context.getString(event.message.toStringRes()),
-                Toast.LENGTH_SHORT,
-            ).show()
+            val message = context.getString(event.message.toStringRes())
+            if (event.isError) {
+                toastController.showError(message)
+            } else {
+                toastController.showSuccess(message)
+            }
         }
     }
 }
@@ -527,19 +537,24 @@ private fun CustomArtworkFeedbackHost(uiSettingsViewModel: UiSettingsViewModel) 
 @Composable
 private fun AlbumPlaybackNoticeHost(libraryBrowseViewModel: LibraryBrowseViewModel) {
     val context = LocalContext.current
-    LaunchedEffect(libraryBrowseViewModel, context) {
+    val toastController = LocalWeiloToastController.current
+    LaunchedEffect(libraryBrowseViewModel, context, toastController) {
         libraryBrowseViewModel.albumPlaybackNotices.collect { notice ->
-            val message = when (notice) {
-                is AlbumPlaybackNotice.PartialCacheFallback -> context.getString(
-                    R.string.album_quick_play_partial_cache_notice,
-                    notice.cachedCount,
-                    notice.expectedCount,
-                )
-                AlbumPlaybackNotice.LoadFailed -> context.getString(
-                    R.string.album_quick_play_load_failed,
-                )
+            when (notice) {
+                is AlbumPlaybackNotice.PartialCacheFallback -> {
+                    val message = context.getString(
+                        R.string.album_quick_play_partial_cache_notice,
+                        notice.cachedCount,
+                        notice.expectedCount,
+                    )
+                    toastController.showInfo(message)
+                }
+                AlbumPlaybackNotice.LoadFailed -> {
+                    toastController.showError(
+                        context.getString(R.string.album_quick_play_load_failed),
+                    )
+                }
             }
-            Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
         }
     }
 }

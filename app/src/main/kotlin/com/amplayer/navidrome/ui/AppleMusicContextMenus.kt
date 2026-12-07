@@ -1,30 +1,16 @@
 package com.amplayer.navidrome.ui
 
 import android.content.Context
-import android.widget.Toast
-import androidx.compose.foundation.Image
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -37,8 +23,14 @@ import com.amplayer.navidrome.core.designsystem.components.AmIcons
 import com.amplayer.navidrome.core.designsystem.cover.CoverArtTier
 import com.amplayer.navidrome.core.designsystem.cover.SubsonicCoverRequest
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiButton
-import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcons
-import com.amplayer.navidrome.core.designsystem.theme.AmShapes
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiDialog
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiDialogScrollContent
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiListCard
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiListRow
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiSheet
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiSheetContent
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloToastController
+import com.amplayer.navidrome.core.designsystem.mochi.weiloDialogAction
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.designsystem.theme.ArtworkPalette
 import com.amplayer.navidrome.core.designsystem.theme.tabularNumbers
@@ -61,6 +53,8 @@ import java.util.Locale
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.toImmutableList
 import ui.feice.mochi.basic.MochiButtonStyle
+import ui.feice.mochi.basic.MochiDialogActionRole
+import ui.feice.mochi.basic.MochiSheetDetent
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -320,6 +314,7 @@ internal fun AmContextMenuState.showSongMenu(
     backdrop: LiquidBackdrop? = null,
     transition: JellyOverlayTransition? = null,
     context: Context? = null,
+    toastController: WeiloToastController? = null,
     isDownloaded: Boolean = false,
     accentColor: Color? = null,
     albumSubtitleFallback: String? = null,
@@ -364,6 +359,7 @@ internal fun AmContextMenuState.showSongMenu(
         spec.actions
     }
 
+    val activeToast = toastController ?: AppToastBridge.current
     show(
         header = null,
         actions = actions,
@@ -394,23 +390,23 @@ internal fun AmContextMenuState.showSongMenu(
                     val albumId = song.albumId?.takeIf { it.isNotBlank() }
                     if (albumId != null && onGoToAlbum != null) {
                         onGoToAlbum(song.serverId, albumId)
-                    } else if (context != null) {
-                        Toast.makeText(context, "暂无可前往的专辑信息", Toast.LENGTH_SHORT).show()
+                    } else {
+                        activeToast?.showInfo("暂无可前往的专辑信息")
                     }
                 }
                 "go_to_artist" -> {
                     if (song.effectiveArtists.isNotEmpty() && onGoToArtists != null) {
                         onGoToArtists(song.serverId, song.effectiveArtists)
-                    } else if (context != null) {
-                        Toast.makeText(context, "暂无可前往的艺人信息", Toast.LENGTH_SHORT).show()
+                    } else {
+                        activeToast?.showInfo("暂无可前往的艺人信息")
                     }
                 }
                 "media_info" -> onShowMediaInfo(song)
                 "share_lyrics" -> {
                     if (onShareLyrics != null) {
                         onShareLyrics()
-                    } else if (context != null) {
-                        Toast.makeText(context, "当前歌曲暂无可分享歌词", Toast.LENGTH_SHORT).show()
+                    } else {
+                        activeToast?.showInfo("当前歌曲暂无可分享歌词")
                     }
                 }
                 "lyrics_controls" -> onOpenLyricsControls?.invoke()
@@ -429,6 +425,7 @@ internal fun AmContextMenuState.showAlbumMenu(
     backdrop: LiquidBackdrop? = null,
     transition: JellyOverlayTransition? = null,
     context: Context? = null,
+    toastController: WeiloToastController? = null,
     isDownloaded: Boolean = false,
     accentColor: Color? = null,
     onPlayNext: ((Album) -> Unit)? = null,
@@ -447,6 +444,7 @@ internal fun AmContextMenuState.showAlbumMenu(
         includePlayNext = onPlayNext != null,
         includePlayLater = onPlayLater != null,
     )
+    val activeToast = toastController ?: AppToastBridge.current
 
     show(
         header = null,
@@ -471,8 +469,8 @@ internal fun AmContextMenuState.showAlbumMenu(
                 "favorite" -> {
                     if (onToggleFavorite != null) {
                         onToggleFavorite(album)
-                    } else if (context != null) {
-                        Toast.makeText(context, "暂不支持收藏此专辑", Toast.LENGTH_SHORT).show()
+                    } else {
+                        activeToast?.showInfo("暂不支持收藏此专辑")
                     }
                 }
                 "share" -> {
@@ -745,65 +743,52 @@ internal fun buildMediaInfoRows(song: Song): List<Pair<String, String>> = buildL
 internal fun MediaInfoDialog(
     song: Song,
     onDismiss: () -> Unit,
+    visible: Boolean = true,
 ) {
     val colors = AmTheme.colors
     val rows = buildMediaInfoRows(song)
 
-    AlertDialog(
+    WeiloMochiDialog(
+        visible = visible,
         onDismissRequest = onDismiss,
-        containerColor = colors.surfaceCard,
-        titleContentColor = colors.labelPrimary,
-        textContentColor = colors.labelSecondary,
-        title = {
-            Text(
-                text = "媒体信息",
-                style = AmTheme.typography.headline,
-                modifier = Modifier.testTag("media_info_dialog_title"),
-            )
-        },
-        text = {
-            Column(
-                modifier = Modifier.verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                rows.forEachIndexed { index, (label, value) ->
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        Text(
-                            text = label,
-                            modifier = Modifier.weight(0.4f),
-                            style = AmTheme.typography.subhead,
-                            color = colors.labelSecondary,
-                        )
-                        Text(
-                            text = value,
-                            modifier = Modifier.weight(0.6f),
-                            style = AmTheme.typography.subhead.tabularNumbers.copy(
-                                fontWeight = FontWeight.Medium,
-                            ),
-                            color = colors.labelPrimary,
-                            textAlign = TextAlign.End,
-                        )
-                    }
-                    if (index < rows.lastIndex) {
-                        AmHairlineDivider()
-                    }
+        title = "媒体信息",
+        actions = listOf(
+            weiloDialogAction(
+                label = "好",
+                role = MochiDialogActionRole.Primary,
+                onClick = onDismiss,
+            ),
+        ),
+        modifier = Modifier.testTag("media_info_dialog_title"),
+    ) {
+        WeiloMochiDialogScrollContent {
+            rows.forEachIndexed { index, (label, value) ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Text(
+                        text = label,
+                        modifier = Modifier.weight(0.4f),
+                        style = AmTheme.typography.subhead,
+                        color = colors.labelSecondary,
+                    )
+                    Text(
+                        text = value,
+                        modifier = Modifier.weight(0.6f),
+                        style = AmTheme.typography.subhead.tabularNumbers.copy(
+                            fontWeight = FontWeight.Medium,
+                        ),
+                        color = colors.labelPrimary,
+                        textAlign = TextAlign.End,
+                    )
+                }
+                if (index < rows.lastIndex) {
+                    AmHairlineDivider()
                 }
             }
-        },
-        confirmButton = {
-            WeiloMochiButton(
-                onClick = onDismiss,
-                style = MochiButtonStyle.Text,
-                minHeight = 40.dp,
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-            ) {
-                Text("好", color = colors.brandPrimary, fontWeight = FontWeight.SemiBold)
-            }
-        },
-    )
+        }
+    }
 }
 
 @Composable
@@ -811,63 +796,41 @@ internal fun MultiArtistPickerDialog(
     artists: ImmutableList<ArtistRef>,
     onSelectArtist: (ArtistRef) -> Unit,
     onDismiss: () -> Unit,
+    visible: Boolean = true,
 ) {
     val colors = AmTheme.colors
-    AlertDialog(
+    WeiloMochiSheet(
+        visible = visible,
         onDismissRequest = onDismiss,
-        containerColor = colors.surfaceCard,
-        titleContentColor = colors.labelPrimary,
-        title = {
-            Text(
-                text = "选择合作艺人",
-                style = AmTheme.typography.headline,
-                modifier = Modifier.testTag("artist_picker_dialog_title"),
-            )
-        },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                artists.forEachIndexed { index, ref ->
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("artist_picker_item_${ref.id}")
-                            .clip(AmShapes.SearchField)
-                            .background(colors.surfaceElevated, AmShapes.SearchField)
-                            .clickable {
-                                onDismiss()
-                                onSelectArtist(ref)
-                            }
-                            .padding(horizontal = 14.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Text(
-                            text = ref.name,
-                            style = AmTheme.typography.body.copy(fontWeight = FontWeight.Medium),
-                            color = colors.labelPrimary,
-                        )
-                        Image(
-                            painter = rememberVectorPainter(WeiloMochiIcons.chevronForward()),
-                            contentDescription = null,
-                            colorFilter = ColorFilter.tint(colors.brandPrimary),
-                            modifier = Modifier.size(16.dp),
-                        )
-                    }
-                    if (index < artists.lastIndex) {
-                        AmHairlineDivider()
-                    }
-                }
-            }
-        },
-        confirmButton = {
+        detents = listOf(MochiSheetDetent.Medium, MochiSheetDetent.Large),
+        initialDetent = MochiSheetDetent.Medium,
+        title = "选择合作艺人",
+        actions = {
             WeiloMochiButton(
                 onClick = onDismiss,
                 style = MochiButtonStyle.Text,
-                minHeight = 40.dp,
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                minHeight = 36.dp,
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
             ) {
-                Text("取消", color = colors.labelSecondary)
+                Text("取消", style = AmTheme.typography.subhead, color = colors.labelSecondary)
             }
         },
-    )
+        modifier = Modifier.testTag("artist_picker_dialog_title"),
+    ) {
+        WeiloMochiSheetContent {
+            WeiloMochiListCard {
+                artists.forEach { ref ->
+                    WeiloMochiListRow(
+                        title = ref.name,
+                        chevron = true,
+                        modifier = Modifier.testTag("artist_picker_item_${ref.id}"),
+                        onClick = {
+                            onDismiss()
+                            onSelectArtist(ref)
+                        },
+                    )
+                }
+            }
+        }
+    }
 }

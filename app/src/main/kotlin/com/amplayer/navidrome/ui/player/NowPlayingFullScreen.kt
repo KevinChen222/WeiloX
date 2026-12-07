@@ -2,7 +2,6 @@ package com.amplayer.navidrome.ui.player
 
 import android.content.Intent
 import android.provider.Settings
-import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
@@ -81,6 +80,7 @@ import com.amplayer.navidrome.core.designsystem.cover.CoverArtTier
 import com.amplayer.navidrome.core.designsystem.cover.SubsonicCoverRequest
 import com.amplayer.navidrome.core.designsystem.cover.cachedHeroPreview
 import com.amplayer.navidrome.core.designsystem.fluid.FluidArtworkBackground
+import com.amplayer.navidrome.core.designsystem.mochi.LocalWeiloToastController
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiSegmentedControl
 import com.amplayer.navidrome.core.designsystem.theme.AmShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
@@ -129,6 +129,7 @@ import com.amplayer.navidrome.ui.common.ShareMediaHelper
 import com.amplayer.navidrome.ui.playlists.LocalPlaylistActions
 import com.amplayer.navidrome.ui.rememberSystemVolumeController
 import com.amplayer.navidrome.ui.showSongMenu
+import com.amplayer.navidrome.ui.showNotice
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlinx.collections.immutable.ImmutableList
@@ -248,6 +249,7 @@ fun NowPlayingFullScreen(
     val density = LocalDensity.current
     val haptics = rememberAmHaptics()
     val contextMenu = LocalAmContextMenuState.current
+    val toastController = LocalWeiloToastController.current
     val playlistActions = LocalPlaylistActions.current
     val revealProvider = LocalMiniPlayerContentRevealProvider.current
     val volumeController = rememberSystemVolumeController()
@@ -644,6 +646,7 @@ fun NowPlayingFullScreen(
                 ambientPalette = ambient.palette,
                 backdrop = nowPlayingMenuBackdrop,
                 context = context,
+                toastController = toastController,
                 isDownloaded = isSongDownloaded,
                 accentColor = colors.brandPrimary,
                 onPlayNext = onPlayNextSong,
@@ -658,7 +661,7 @@ fun NowPlayingFullScreen(
                     if (outcome == SongDownloadActionOutcome.START_DOWNLOAD) {
                         onDownloadSong?.invoke(target)
                     }
-                    Toast.makeText(context, outcome.toastMessage, Toast.LENGTH_SHORT).show()
+                    outcome.showNotice(toastController)
                 },
                 onShare = { target ->
                     ShareMediaHelper.shareSong(context, target)
@@ -697,7 +700,7 @@ fun NowPlayingFullScreen(
                         shareSheetInitialLine = activeLyricsLineIndex.takeIf { it >= 0 }
                         showShareSheet = true
                     } else {
-                        Toast.makeText(context, "当前歌曲暂无可分享歌词", Toast.LENGTH_SHORT).show()
+                        toastController.showInfo("当前歌曲暂无可分享歌词")
                     }
                 },
             )
@@ -1457,7 +1460,7 @@ fun NowPlayingFullScreen(
                     shareSheetInitialLine = activeLyricsLineIndex.takeIf { it >= 0 }
                     showShareSheet = true
                 } else {
-                    Toast.makeText(context, "当前歌曲暂无可分享歌词", Toast.LENGTH_SHORT).show()
+                    toastController.showInfo("当前歌曲暂无可分享歌词")
                 }
             },
             onRetryFetch = {
@@ -1471,7 +1474,7 @@ fun NowPlayingFullScreen(
 
         // In-window sibling overlays rendered outside liquidGlassSource(nowPlayingMenuBackdrop)
         // so live backdrop blur/refraction samples the full Now Playing stage with zero recursion
-        // and zero cross-Window AlertDialog flicker.
+        // and zero cross-Window dialog flicker.
         if (showGoToSheet && currentSong != null) {
             val activeGoToAnchor = if (goToOpenedFromCompactHeader) {
                 compactGoToAnchorRect ?: controlsGoToAnchorRect

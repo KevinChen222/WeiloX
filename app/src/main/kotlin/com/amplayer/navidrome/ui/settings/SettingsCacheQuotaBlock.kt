@@ -1,50 +1,37 @@
 package com.amplayer.navidrome.ui.settings
 
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.expandVertically
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.ColorFilter
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.amplayer.navidrome.core.designsystem.components.AmHairlineDivider
+import com.amplayer.navidrome.core.designsystem.mochi.LocalWeiloToastController
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiButton
-import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcons
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiListDisclosure
 import ui.feice.mochi.basic.MochiButtonStyle
-import com.amplayer.navidrome.core.designsystem.theme.AmMotion
 import com.amplayer.navidrome.core.designsystem.theme.AmShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
-import com.amplayer.navidrome.core.designsystem.theme.rememberScaledMochiSpring
 import com.amplayer.navidrome.core.designsystem.theme.tabularNumbers
 import com.amplayer.navidrome.core.model.CacheRefreshPreset
 import com.amplayer.navidrome.core.model.CacheResourceKind
@@ -107,13 +94,29 @@ internal fun SettingsCacheQuotaBlock(
     extraContent: (@Composable () -> Unit)? = null,
 ) {
     val colors = AmTheme.colors
+    val toastController = LocalWeiloToastController.current
+    var clearRequested by remember { mutableStateOf(false) }
+    LaunchedEffect(isClearing, lastFreedBytes, clearRequested) {
+        if (clearRequested && !isClearing && lastFreedBytes != null) {
+            clearRequested = false
+            val cacheLabel = title.removeSuffix("上限")
+            if (lastFreedBytes > 0L) {
+                toastController.showSuccess(
+                    title = "已清理$cacheLabel",
+                    subtitle = "释放 ${cacheUsageLabel(lastFreedBytes)}",
+                )
+            } else {
+                toastController.showInfo("已清理$cacheLabel")
+            }
+        }
+    }
     val status = formatCacheQuotaStatusText(
         usedBytes = usedBytes,
         isClearing = isClearing,
         lastFreedBytes = lastFreedBytes,
         usageSummarySuffix = usageSummarySuffix,
     )
-    Column(Modifier.fillMaxWidth().testTag(blockTestTag).padding(vertical = 4.dp)) {
+    Column(Modifier.fillMaxWidth().testTag(blockTestTag).padding(horizontal = 16.dp, vertical = 4.dp)) {
         SettingsLiquidOptionMenuRow(
             title = title,
             options = includingCurrent(presets, selectedQuotaMb),
@@ -147,6 +150,7 @@ internal fun SettingsCacheQuotaBlock(
                 modifier = Modifier.testTag(clearTestTag),
                 onClick = {
                     if (!isClearing) {
+                        clearRequested = true
                         onClear()
                     }
                 },
@@ -172,88 +176,48 @@ internal fun OtherCacheBreakdownExpandable(
     val colors = AmTheme.colors
     var expanded by rememberSaveable { mutableStateOf(false) }
 
-    Column(modifier = Modifier.fillMaxWidth()) {
-        Row(
+    WeiloMochiListDisclosure(
+        title = "查看占用明细",
+        expanded = expanded,
+        onExpandedChange = { expanded = it },
+        trailingLabel = if (expanded) "收起" else "展开",
+        modifier = Modifier
+            .testTag("setting_other_cache_breakdown_toggle")
+            .semantics { stateDescription = if (expanded) "已展开" else "已折叠" },
+    ) {
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(min = 44.dp)
+                .padding(horizontal = 16.dp, vertical = 10.dp)
                 .clip(AmShapes.SearchField)
-                .testTag("setting_other_cache_breakdown_toggle")
-                .semantics { stateDescription = if (expanded) "已展开" else "已折叠" }
-                .clickable(role = Role.Button) { expanded = !expanded }
-                .padding(vertical = 6.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
+                .background(colors.surfaceElevated, AmShapes.SearchField)
+                .testTag("setting_other_cache_breakdown_panel")
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
+            OtherCacheBreakdownRow(
+                label = OtherCacheCategory.ARTWORK.displayName,
+                bytes = breakdown.remoteArtworkBytes,
+            )
+            OtherCacheBreakdownRow(
+                label = "刷新校验记录",
+                bytes = breakdown.metadataBytes,
+            )
+            OtherCacheBreakdownRow(
+                label = OtherCacheCategory.LYRICS.displayName,
+                bytes = breakdown.lyricsBytes,
+            )
+            OtherCacheBreakdownRow(
+                label = OtherCacheCategory.PROBE.displayName,
+                bytes = breakdown.probeBytes,
+            )
+            AmHairlineDivider()
             Text(
-                text = "查看占用明细",
-                style = AmTheme.typography.caption1.copy(fontWeight = FontWeight.Medium),
-                color = colors.brandText,
+                text = formatProtectedStorageNote(offlineDownloadsBytes),
+                style = AmTheme.typography.caption1.copy(fontWeight = FontWeight.Normal),
+                color = colors.labelSecondary,
+                modifier = Modifier.testTag("setting_other_cache_protected_note"),
             )
-            val chevronRotation by animateFloatAsState(
-                targetValue = if (expanded) 180f else 0f,
-                animationSpec = rememberScaledMochiSpring(AmMotion.Settle),
-                label = "other_cache_breakdown_chevron",
-            )
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(3.dp),
-            ) {
-                Text(
-                    text = if (expanded) "收起" else "展开",
-                    style = AmTheme.typography.caption1,
-                    color = colors.labelSecondary,
-                )
-                Image(
-                    painter = rememberVectorPainter(WeiloMochiIcons.chevronDown()),
-                    contentDescription = null,
-                    colorFilter = ColorFilter.tint(colors.labelSecondary),
-                    modifier = Modifier
-                        .size(12.dp)
-                        .graphicsLayer { rotationZ = chevronRotation },
-                )
-            }
-        }
-
-        AnimatedVisibility(
-            visible = expanded,
-            enter = expandVertically() + fadeIn(),
-            exit = shrinkVertically() + fadeOut(),
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 4.dp, bottom = 4.dp)
-                    .clip(AmShapes.SearchField)
-                    .background(colors.surfaceElevated, AmShapes.SearchField)
-                    .testTag("setting_other_cache_breakdown_panel")
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                OtherCacheBreakdownRow(
-                    label = OtherCacheCategory.ARTWORK.displayName,
-                    bytes = breakdown.remoteArtworkBytes,
-                )
-                OtherCacheBreakdownRow(
-                    label = "刷新校验记录",
-                    bytes = breakdown.metadataBytes,
-                )
-                OtherCacheBreakdownRow(
-                    label = OtherCacheCategory.LYRICS.displayName,
-                    bytes = breakdown.lyricsBytes,
-                )
-                OtherCacheBreakdownRow(
-                    label = OtherCacheCategory.PROBE.displayName,
-                    bytes = breakdown.probeBytes,
-                )
-                AmHairlineDivider()
-                Text(
-                    text = formatProtectedStorageNote(offlineDownloadsBytes),
-                    style = AmTheme.typography.caption1.copy(fontWeight = FontWeight.Normal),
-                    color = colors.labelSecondary,
-                    modifier = Modifier.testTag("setting_other_cache_protected_note"),
-                )
-            }
         }
     }
 }
@@ -291,113 +255,70 @@ internal fun SettingsCacheRefreshPolicyBlock(
     val colors = AmTheme.colors
     var expanded by rememberSaveable { mutableStateOf(false) }
 
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .testTag("setting_cache_refresh_policy")
-            .padding(vertical = 4.dp),
-    ) {
-        SettingsLiquidOptionMenuRow(
-            title = "刷新策略",
-            options = CacheRefreshPreset.entries,
-            current = selectedPreset,
-            label = { it.displayName },
-            onSelect = onSelectPreset,
-            triggerTestTag = "setting_cache_refresh_policy_trigger",
-            optionTestTag = { "setting_cache_refresh_preset_${it.name.lowercase(Locale.US)}" },
-            anchorId = "setting_cache_refresh_policy",
-        )
+    SettingsLiquidOptionMenuRow(
+        title = "刷新策略",
+        options = CacheRefreshPreset.entries,
+        current = selectedPreset,
+        label = { it.displayName },
+        onSelect = onSelectPreset,
+        rowTestTag = "setting_cache_refresh_policy",
+        triggerTestTag = "setting_cache_refresh_policy_trigger",
+        optionTestTag = { "setting_cache_refresh_preset_${it.name.lowercase(Locale.US)}" },
+        anchorId = "setting_cache_refresh_policy",
+        modifier = Modifier.padding(horizontal = 16.dp),
+    )
 
-        Row(
+    WeiloMochiListDisclosure(
+        title = "查看各类数据最长刷新周期",
+        expanded = expanded,
+        onExpandedChange = { expanded = it },
+        trailingLabel = if (expanded) "收起" else "展开",
+        modifier = Modifier
+            .testTag("setting_cache_refresh_table_toggle")
+            .semantics { stateDescription = if (expanded) "已展开" else "已折叠" },
+    ) {
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(min = 44.dp)
+                .padding(horizontal = 16.dp, vertical = 10.dp)
                 .clip(AmShapes.SearchField)
-                .testTag("setting_cache_refresh_table_toggle")
-                .semantics { stateDescription = if (expanded) "已展开" else "已折叠" }
-                .clickable(role = Role.Button) { expanded = !expanded }
-                .padding(vertical = 6.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
+                .background(colors.surfaceElevated, AmShapes.SearchField)
+                .testTag("setting_cache_refresh_table_panel")
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Text(
-                text = "查看各类数据最长刷新周期",
-                style = AmTheme.typography.caption1.copy(fontWeight = FontWeight.Medium),
-                color = colors.brandText,
-            )
-            val chevronRotation by animateFloatAsState(
-                targetValue = if (expanded) 180f else 0f,
-                animationSpec = rememberScaledMochiSpring(AmMotion.Settle),
-                label = "other_cache_breakdown_chevron",
-            )
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(3.dp),
-            ) {
-                Text(
-                    text = if (expanded) "收起" else "展开",
-                    style = AmTheme.typography.caption1,
-                    color = colors.labelSecondary,
-                )
-                Image(
-                    painter = rememberVectorPainter(WeiloMochiIcons.chevronDown()),
-                    contentDescription = null,
-                    colorFilter = ColorFilter.tint(colors.labelSecondary),
+            val kinds = CacheResourceKind.settingsVisibleKinds
+            kinds.forEachIndexed { index, kind ->
+                Row(
                     modifier = Modifier
-                        .size(12.dp)
-                        .graphicsLayer { rotationZ = chevronRotation },
-                )
-            }
-        }
-
-        AnimatedVisibility(
-            visible = expanded,
-            enter = expandVertically() + fadeIn(),
-            exit = shrinkVertically() + fadeOut(),
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 4.dp, bottom = 4.dp)
-                    .clip(AmShapes.SearchField)
-                    .background(colors.surfaceElevated, AmShapes.SearchField)
-                    .testTag("setting_cache_refresh_table_panel")
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                val kinds = CacheResourceKind.settingsVisibleKinds
-                kinds.forEachIndexed { index, kind ->
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("setting_cache_ttl_${kind.name.lowercase(Locale.US)}"),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
+                        .fillMaxWidth()
+                        .testTag("setting_cache_ttl_${kind.name.lowercase(Locale.US)}"),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(
+                        modifier = Modifier.weight(1f).padding(end = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
-                        Column(
-                            modifier = Modifier.weight(1f).padding(end = 12.dp),
-                            verticalArrangement = Arrangement.spacedBy(2.dp),
-                        ) {
-                            Text(
-                                text = kind.displayName,
-                                style = AmTheme.typography.caption1.copy(fontWeight = FontWeight.Medium),
-                                color = colors.labelPrimary,
-                            )
-                            Text(
-                                text = kind.triggerDescription,
-                                style = AmTheme.typography.caption1.copy(fontWeight = FontWeight.Normal),
-                                color = colors.labelSecondary,
-                            )
-                        }
                         Text(
-                            text = kind.formattedTtl(selectedPreset),
-                            style = AmTheme.typography.caption1.tabularNumbers.copy(fontWeight = FontWeight.SemiBold),
-                            color = colors.brandText,
+                            text = kind.displayName,
+                            style = AmTheme.typography.caption1.copy(fontWeight = FontWeight.Medium),
+                            color = colors.labelPrimary,
+                        )
+                        Text(
+                            text = kind.triggerDescription,
+                            style = AmTheme.typography.caption1.copy(fontWeight = FontWeight.Normal),
+                            color = colors.labelSecondary,
                         )
                     }
-                    if (index < kinds.lastIndex) {
-                        AmHairlineDivider()
-                    }
+                    Text(
+                        text = kind.formattedTtl(selectedPreset),
+                        style = AmTheme.typography.caption1.tabularNumbers.copy(fontWeight = FontWeight.SemiBold),
+                        color = colors.brandText,
+                    )
+                }
+                if (index < kinds.lastIndex) {
+                    AmHairlineDivider()
                 }
             }
         }

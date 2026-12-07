@@ -41,14 +41,16 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.amplayer.navidrome.core.database.DownloadStatus
 import com.amplayer.navidrome.core.database.OfflineDownloadRecord
-import com.amplayer.navidrome.core.designsystem.components.AmCard
-import com.amplayer.navidrome.core.designsystem.components.AmHairlineDivider
 import com.amplayer.navidrome.core.designsystem.components.AmTopChromeMetrics
 import com.amplayer.navidrome.core.designsystem.components.AmTopProgressiveScrim
 import com.amplayer.navidrome.core.designsystem.components.rememberLargeTitleCollapseState
+import com.amplayer.navidrome.core.designsystem.mochi.LocalWeiloToastController
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiButton
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiChip
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiChipGroup
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiListCard
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiListRow
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiListSection
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiProgressBar
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiSwitch
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
@@ -64,7 +66,6 @@ import com.amplayer.navidrome.ui.DetailCornerTopBar
 import com.amplayer.navidrome.ui.ServerConfirmation
 import com.amplayer.navidrome.ui.ServerConfirmationHost
 import com.amplayer.navidrome.ui.resolveDetailCornerGlassSpec
-import com.kyant.capsule.ContinuousRoundedRectangle
 import java.util.Locale
 import kotlinx.collections.immutable.ImmutableList
 
@@ -95,7 +96,7 @@ fun DownloadsScreen(
     isClearingAllDownloads: Boolean = false,
 ) {
     val colors = AmTheme.colors
-    val cardShape = ContinuousRoundedRectangle(16.dp)
+    val toastController = LocalWeiloToastController.current
     val backdrop = rememberLiquidBackdrop()
     val topBarBackdrop = rememberLiquidBackdrop()
     val collapseState = rememberLargeTitleCollapseState(listState)
@@ -125,6 +126,7 @@ fun DownloadsScreen(
                 body = "将从此设备删除全部 ${downloads.size} 首永久离线文件，此操作不可恢复。仅删除本机离线文件，不会影响服务器上的原始文件。",
                 actionLabel = "确认清空",
                 cancelLabel = "取消",
+                holdToConfirm = true,
             )
         },
         backdrop = backdrop,
@@ -133,8 +135,13 @@ fun DownloadsScreen(
         onConfirm = {
             val target = pendingClearTarget
             if (target == null || isClearingAllDownloads) return@ServerConfirmationHost
+            val clearedCount = downloads.size
             pendingClearAllServerId = null
             onDeleteAllDownloads(target)
+            toastController.showSuccess(
+                title = "已清空全部离线下载",
+                subtitle = "共移除 $clearedCount 首本地离线曲目",
+            )
         },
     ) { confirmationVisible ->
         Box(
@@ -173,112 +180,87 @@ fun DownloadsScreen(
 
                 // Pure Offline Mode Card
                 item(key = "offline_mode_card") {
-                    AmCard(shape = cardShape, modifier = Modifier.fillMaxWidth()) {
-                        Row(
+                    WeiloMochiListCard(animateHeight = false) {
+                        WeiloMochiListRow(
+                            title = "纯离线模式",
+                            subtitle = "完全跳过网络探测，毫秒级秒开本地已下载/已缓存曲目",
+                            trailing = {
+                                WeiloMochiSwitch(
+                                    checked = playbackSettings.offlineMode,
+                                    onCheckedChange = null,
+                                    modifier = Modifier.clearAndSetSemantics {},
+                                )
+                            },
                             modifier = Modifier
-                                .fillMaxWidth()
                                 .testTag("downloads_offline_mode_switch")
                                 .toggleable(
                                     value = playbackSettings.offlineMode,
                                     role = Role.Switch,
                                     onValueChange = onSetOfflineMode,
-                                )
-                                .heightIn(min = 48.dp)
-                                .padding(16.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-                                Text(
-                                    text = "纯离线模式",
-                                    style = AmTheme.typography.headline,
-                                    color = colors.labelPrimary,
-                                )
-                                Text(
-                                    text = "完全跳过网络探测，毫秒级秒开本地已下载/已缓存曲目",
-                                    style = AmTheme.typography.caption1,
-                                    color = colors.labelSecondary,
-                                )
-                            }
-                            WeiloMochiSwitch(
-                                checked = playbackSettings.offlineMode,
-                                onCheckedChange = null,
-                                modifier = Modifier.clearAndSetSemantics {},
-                            )
-                        }
+                                ),
+                        )
                     }
                 }
 
                 // Offline Quality & Wi-Fi Only Card
                 item(key = "download_prefs_card") {
-                    AmCard(shape = cardShape, modifier = Modifier.fillMaxWidth()) {
-                        Column(
-                            modifier = Modifier.padding(16.dp),
-                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                    WeiloMochiListSection(
+                        header = "下载策略（filesDir/offline_downloads 独立隔离）",
+                        animateHeight = false,
+                    ) {
+                        WeiloMochiChipGroup(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                            contentPadding = PaddingValues(0.dp),
+                            spacing = 8.dp,
                         ) {
-                            Text(
-                                text = "下载策略（filesDir/offline_downloads 独立隔离）",
-                                style = AmTheme.typography.headline,
-                                color = colors.labelPrimary,
+                            DownloadPill(
+                                label = "原画无损 (RAW)",
+                                selected = playbackSettings.offlineDownloadQuality == OfflineDownloadQuality.ORIGINAL_LOSSLESS,
+                                testTag = "offline_quality_raw",
+                                onClick = { onSetOfflineQuality(OfflineDownloadQuality.ORIGINAL_LOSSLESS) },
                             )
-                            WeiloMochiChipGroup(
-                                modifier = Modifier.fillMaxWidth(),
-                                contentPadding = PaddingValues(0.dp),
-                                spacing = 8.dp,
-                            ) {
-                                DownloadPill(
-                                    label = "原画无损 (RAW)",
-                                    selected = playbackSettings.offlineDownloadQuality == OfflineDownloadQuality.ORIGINAL_LOSSLESS,
-                                    testTag = "offline_quality_raw",
-                                    onClick = { onSetOfflineQuality(OfflineDownloadQuality.ORIGINAL_LOSSLESS) },
-                                )
-                                DownloadPill(
-                                    label = "省流 Opus 160k",
-                                    selected = playbackSettings.offlineDownloadQuality == OfflineDownloadQuality.OPUS_SPACE_SAVER,
-                                    testTag = "offline_quality_opus",
-                                    onClick = { onSetOfflineQuality(OfflineDownloadQuality.OPUS_SPACE_SAVER) },
-                                )
-                            }
-                            AmHairlineDivider()
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .testTag("downloads_wifi_only_switch")
-                                    .toggleable(
-                                        value = playbackSettings.wifiOnlyDownloads,
-                                        role = Role.Switch,
-                                        onValueChange = onSetWifiOnlyDownloads,
-                                    )
-                                    .heightIn(min = 48.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-                                    Text("仅在 Wi-Fi 下下载", style = AmTheme.typography.body, color = colors.labelPrimary)
-                                    Text("切换移动网络时自动暂停离线任务", style = AmTheme.typography.caption1, color = colors.labelSecondary)
-                                }
+                            DownloadPill(
+                                label = "省流 Opus 160k",
+                                selected = playbackSettings.offlineDownloadQuality == OfflineDownloadQuality.OPUS_SPACE_SAVER,
+                                testTag = "offline_quality_opus",
+                                onClick = { onSetOfflineQuality(OfflineDownloadQuality.OPUS_SPACE_SAVER) },
+                            )
+                        }
+                        WeiloMochiListRow(
+                            title = "仅在 Wi-Fi 下下载",
+                            subtitle = "切换移动网络时自动暂停离线任务",
+                            trailing = {
                                 WeiloMochiSwitch(
                                     checked = playbackSettings.wifiOnlyDownloads,
                                     onCheckedChange = null,
                                     modifier = Modifier.clearAndSetSemantics {},
                                 )
-                            }
-                        }
+                            },
+                            modifier = Modifier
+                                .testTag("downloads_wifi_only_switch")
+                                .toggleable(
+                                    value = playbackSettings.wifiOnlyDownloads,
+                                    role = Role.Switch,
+                                    onValueChange = onSetWifiOnlyDownloads,
+                                ),
+                        )
                     }
                 }
 
                 // Stream Cache Quota Card
                 item(key = "stream_cache_card") {
-                    AmCard(shape = cardShape, modifier = Modifier.fillMaxWidth()) {
+                    WeiloMochiListSection(
+                        header = "边听边存缓存（SimpleCache LRU）",
+                        animateHeight = false,
+                    ) {
                         Column(
-                            modifier = Modifier.padding(16.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 14.dp),
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            Text(
-                                text = "边听边存缓存（SimpleCache LRU）",
-                                style = AmTheme.typography.headline,
-                                color = colors.labelPrimary,
-                            )
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -313,9 +295,17 @@ fun DownloadsScreen(
                                     )
                                 }
                             }
-                            AmHairlineDivider()
+                        }
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                        ) {
                             WeiloMochiButton(
-                                onClick = onClearStreamCache,
+                                onClick = {
+                                    onClearStreamCache()
+                                    toastController.showInfo("已清理边听缓存")
+                                },
                                 style = MochiButtonStyle.Text,
                                 minHeight = 36.dp,
                                 contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp),
@@ -516,7 +506,6 @@ private fun DownloadRecordRow(
 ) {
     val record = item.record
     val colors = AmTheme.colors
-    val cardShape = ContinuousRoundedRectangle(14.dp)
     val presentation = resolveDownloadRowPresentation(record)
     val statusColor = when (presentation.statusTone) {
         DownloadStatusTone.COMPLETED -> colors.brandText
@@ -524,7 +513,11 @@ private fun DownloadRecordRow(
         DownloadStatusTone.NEUTRAL -> colors.labelSecondary
     }
 
-    AmCard(shape = cardShape, modifier = Modifier.fillMaxWidth()) {
+    WeiloMochiListCard(
+        showDividers = false,
+        animateHeight = false,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
         Column(
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),

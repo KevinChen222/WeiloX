@@ -1,32 +1,24 @@
 package com.amplayer.navidrome.ui.playlists
 
 import androidx.compose.foundation.Image
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.displayCutoutPadding
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.systemBarsPadding
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -36,31 +28,32 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.LiveRegionMode
-import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import com.amplayer.navidrome.core.database.isDevicePlaylist
 import com.amplayer.navidrome.core.designsystem.components.AmIcons
-import com.amplayer.navidrome.core.designsystem.components.AmPillButton
-import com.amplayer.navidrome.core.designsystem.components.AmTintedPillButton
 import com.amplayer.navidrome.core.designsystem.cover.CoverArtTier
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiActivityIndicator
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiButton
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiDialogTextField
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiListCard
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiListRow
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiRadioRow
-import ui.feice.mochi.basic.MochiButtonStyle
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiSheet
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiSheetContent
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiTipBanner
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloTipBannerTone
 import com.amplayer.navidrome.core.designsystem.theme.AmShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
-import com.amplayer.navidrome.core.liquidglass.components.LiquidGlassButton
-import com.amplayer.navidrome.core.liquidglass.components.liquidGlassSurface
-import com.amplayer.navidrome.core.liquidglass.optics.LocalLiquidBackdrop
 import com.amplayer.navidrome.core.model.Playlist
 import com.amplayer.navidrome.ui.common.PlaylistCoverArtwork
+import ui.feice.mochi.basic.MochiButtonStyle
+import ui.feice.mochi.basic.MochiSheetDetent
+import ui.feice.mochi.basic.rememberMochiSheetState
+import ui.feice.mochi.list.MochiListLeadingStyle
 
 @Composable
 internal fun PlaylistEditorDialog(
@@ -79,88 +72,77 @@ internal fun PlaylistEditorDialog(
     onCreate: (String) -> Unit,
     onSelect: (Playlist) -> Unit,
     onDismiss: () -> Unit,
+    visible: Boolean = true,
 ) {
     val colors = AmTheme.colors
-    Dialog(
+    val detents = remember { listOf(MochiSheetDetent.Medium, MochiSheetDetent.Large) }
+    val sheetState = rememberMochiSheetState(
+        detents = detents,
+        initial = MochiSheetDetent.Medium,
+    )
+    LaunchedEffect(visible, sheetState) {
+        if (visible) {
+            if (!sheetState.isVisible) {
+                sheetState.show()
+            }
+        } else if (sheetState.isVisible) {
+            sheetState.hide()
+        }
+    }
+    LaunchedEffect(visible, busy, sheetState.isVisible) {
+        if (visible && busy && !sheetState.isVisible) {
+            sheetState.show()
+        }
+    }
+
+    WeiloMochiSheet(
+        state = sheetState,
         onDismissRequest = { if (!busy) onDismiss() },
-        properties = DialogProperties(
-            dismissOnBackPress = !busy,
-            dismissOnClickOutside = !busy,
-            decorFitsSystemWindows = false,
-        ),
-    ) {
-        // The activity's backdrop is recorded in a different window.
-        CompositionLocalProvider(LocalLiquidBackdrop provides null) {
-            Column(
-                modifier = Modifier
-                    .systemBarsPadding()
-                    .displayCutoutPadding()
-                    .imePadding()
-                    .padding(vertical = 8.dp)
-                    .widthIn(max = 440.dp)
-                    .fillMaxWidth()
-                    .heightIn(max = 560.dp)
-                    .background(colors.surfaceCard, AmShapes.ContextMenu)
-                    .liquidGlassSurface(
-                        shape = AmShapes.ContextMenu,
-                        tintColor = colors.surfaceElevated.copy(alpha = 0.24f),
-                        borderColor = colors.glassBorderHighlight,
-                    ),
+        title = if (creating) "新建歌单" else "添加到歌单",
+        actions = {
+            WeiloMochiButton(
+                onClick = onDismiss,
+                enabled = !busy,
+                style = MochiButtonStyle.Text,
+                minHeight = 36.dp,
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                yieldToScroll = true,
             ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(start = 16.dp, end = 8.dp, top = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = if (creating) "新建歌单" else "添加到歌单",
-                        modifier = Modifier.weight(1f).semantics { heading() },
-                        color = colors.labelPrimary,
-                        style = AmTheme.typography.headline,
-                    )
-                    WeiloMochiButton(
-                        onClick = onDismiss,
-                        enabled = !busy,
-                        style = MochiButtonStyle.Text,
-                        minHeight = 36.dp,
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                        yieldToScroll = true,
-                    ) {
-                        Text(
-                            text = "取消",
-                            style = AmTheme.typography.subhead,
-                            color = if (busy) colors.labelTertiary else colors.labelSecondary,
-                        )
-                    }
-                }
-                Box(modifier = Modifier.weight(1f, fill = false)) {
-                    if (creating) {
-                        PlaylistEditorCreateForm(
-                            initialName = initialName,
-                            hasSongs = hasSongs,
-                            online = online,
-                            deviceOnly = deviceOnly,
-                            onDeviceOnlyChange = onDeviceOnlyChange,
-                            busy = busy,
-                            error = error,
-                            offerDeviceFallback = offerDeviceFallback,
-                            onDeviceFallback = onDeviceFallback,
-                            onCreate = onCreate,
-                        )
-                    } else {
-                        PlaylistEditorPicker(
-                            hasSongs = hasSongs,
-                            playlists = playlists,
-                            busy = busy,
-                            error = error,
-                            offerDeviceFallback = offerDeviceFallback,
-                            onDeviceFallback = { onDeviceFallback(null) },
-                            onNew = onNew,
-                            onSelect = onSelect,
-                        )
-                    }
-                }
+                Text(
+                    text = "取消",
+                    style = AmTheme.typography.subhead,
+                    color = if (busy) colors.labelTertiary else colors.labelSecondary,
+                )
+            }
+        },
+    ) {
+        WeiloMochiSheetContent(
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            if (creating) {
+                PlaylistEditorCreateForm(
+                    initialName = initialName,
+                    hasSongs = hasSongs,
+                    online = online,
+                    deviceOnly = deviceOnly,
+                    onDeviceOnlyChange = onDeviceOnlyChange,
+                    busy = busy,
+                    error = error,
+                    offerDeviceFallback = offerDeviceFallback,
+                    onDeviceFallback = onDeviceFallback,
+                    onCreate = onCreate,
+                )
+            } else {
+                PlaylistEditorPicker(
+                    hasSongs = hasSongs,
+                    playlists = playlists,
+                    busy = busy,
+                    error = error,
+                    offerDeviceFallback = offerDeviceFallback,
+                    onDeviceFallback = { onDeviceFallback(null) },
+                    onNew = onNew,
+                    onSelect = onSelect,
+                )
             }
         }
     }
@@ -177,45 +159,49 @@ private fun PlaylistEditorPicker(
     onNew: () -> Unit,
     onSelect: (Playlist) -> Unit,
 ) {
-    Column(
-        modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+    val colors = AmTheme.colors
+    WeiloMochiButton(
+        onClick = onNew,
+        enabled = hasSongs && !busy,
+        style = MochiButtonStyle.Tonal,
+        yieldToScroll = true,
+        modifier = Modifier.fillMaxWidth(),
     ) {
-        AmTintedPillButton(
-            text = "新建歌单并添加",
-            onClick = onNew,
-            leadingIcon = AmIcons.Plus,
-            enabled = hasSongs && !busy,
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+        Image(
+            painter = rememberVectorPainter(AmIcons.Plus),
+            contentDescription = null,
+            colorFilter = ColorFilter.tint(
+                if (hasSongs && !busy) colors.brandText else colors.labelTertiary,
+            ),
+            modifier = Modifier.size(16.dp),
         )
-        if (busy || error != null || offerDeviceFallback) {
-            Box(Modifier.padding(horizontal = 12.dp)) {
-                PlaylistEditorStatus(
-                    busy = busy,
-                    busyLabel = if (hasSongs) "正在保存…" else "正在读取专辑曲目…",
-                    error = error,
-                    offerDeviceFallback = offerDeviceFallback,
-                    onDeviceFallback = onDeviceFallback,
-                    retryHint = if (hasSongs && playlists.isNotEmpty()) "再次点选歌单即可重试。" else null,
-                )
-            }
-        }
-        LazyColumn(
-            modifier = Modifier.fillMaxWidth().weight(1f, fill = false),
-            contentPadding = PaddingValues(start = 12.dp, end = 12.dp, bottom = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            if (playlists.isEmpty() && !busy && error == null) {
-                item {
-                    Text(
-                        text = "暂无可添加的歌单",
-                        color = AmTheme.colors.labelSecondary,
-                        style = AmTheme.typography.body,
-                        modifier = Modifier.padding(8.dp),
-                    )
-                }
-            }
-            items(playlists, key = { it.id }) { playlist ->
+        Spacer(modifier = Modifier.width(6.dp))
+        Text(
+            text = "新建歌单并添加",
+            style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.SemiBold),
+            color = if (hasSongs && !busy) colors.brandText else colors.labelTertiary,
+        )
+    }
+    if (busy || error != null || offerDeviceFallback) {
+        PlaylistEditorStatus(
+            busy = busy,
+            busyLabel = if (hasSongs) "正在保存…" else "正在读取专辑曲目…",
+            error = error,
+            offerDeviceFallback = offerDeviceFallback,
+            onDeviceFallback = onDeviceFallback,
+            retryHint = if (hasSongs && playlists.isNotEmpty()) "再次点选歌单即可重试。" else null,
+        )
+    }
+    if (playlists.isEmpty() && !busy && error == null) {
+        Text(
+            text = "暂无可添加的歌单",
+            color = colors.labelSecondary,
+            style = AmTheme.typography.body,
+            modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp),
+        )
+    } else if (playlists.isNotEmpty()) {
+        WeiloMochiListCard(animateHeight = false) {
+            playlists.forEach { playlist ->
                 PlaylistEditorRow(
                     playlist = playlist,
                     enabled = hasSongs && !busy,
@@ -251,53 +237,60 @@ private fun PlaylistEditorCreateForm(
         }
     }
 
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .verticalScroll(rememberScrollState())
-            .padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        WeiloMochiDialogTextField(
-            value = name,
-            onValueChange = { name = it },
-            modifier = Modifier.fillMaxWidth(),
-            label = "歌单名称",
-            placeholder = "歌单名称",
-            enabled = !busy,
-            singleLine = true,
-            applyDialogOutset = false,
-            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-            keyboardActions = KeyboardActions(onDone = { submit() }),
-        )
-        if (online) {
-            Column(Modifier.selectableGroup()) {
-                PlaylistVisibilityOption("服务端私有", !deviceOnly, !busy) { onDeviceOnlyChange(false) }
-                PlaylistVisibilityOption("仅本设备", deviceOnly, !busy) { onDeviceOnlyChange(true) }
-            }
-        } else {
-            Text("仅本设备", color = colors.labelSecondary, style = AmTheme.typography.caption1)
+    WeiloMochiDialogTextField(
+        value = name,
+        onValueChange = { name = it },
+        modifier = Modifier.fillMaxWidth(),
+        label = "歌单名称",
+        placeholder = "歌单名称",
+        enabled = !busy,
+        singleLine = true,
+        applyDialogOutset = false,
+        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+        keyboardActions = KeyboardActions(onDone = { submit() }),
+    )
+    if (online) {
+        WeiloMochiListCard(
+            animateHeight = false,
+            modifier = Modifier.selectableGroup(),
+        ) {
+            PlaylistVisibilityOption("服务端私有", !deviceOnly, !busy) { onDeviceOnlyChange(false) }
+            PlaylistVisibilityOption("仅本设备", deviceOnly, !busy) { onDeviceOnlyChange(true) }
         }
-        PlaylistEditorStatus(
-            busy = busy,
-            busyLabel = "正在保存…",
-            error = error,
-            offerDeviceFallback = offerDeviceFallback && trimmedName.isNotEmpty(),
-            onDeviceFallback = {
-                keyboard?.hide()
-                onDeviceFallback(trimmedName)
-            },
+    } else {
+        Text(
+            text = "仅本设备",
+            color = colors.labelSecondary,
+            style = AmTheme.typography.caption1,
+            modifier = Modifier.padding(horizontal = 4.dp),
         )
-        AmPillButton(
+    }
+    PlaylistEditorStatus(
+        busy = busy,
+        busyLabel = "正在保存…",
+        error = error,
+        offerDeviceFallback = offerDeviceFallback && trimmedName.isNotEmpty(),
+        onDeviceFallback = {
+            keyboard?.hide()
+            onDeviceFallback(trimmedName)
+        },
+    )
+    WeiloMochiButton(
+        onClick = submit,
+        enabled = canSubmit,
+        style = MochiButtonStyle.Filled,
+        yieldToScroll = true,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Text(
             text = when {
                 error != null && hasSongs -> "重试创建并添加"
                 error != null -> "重试创建"
                 hasSongs -> "创建并添加"
                 else -> "创建"
             },
-            onClick = submit,
-            enabled = canSubmit,
-            modifier = Modifier.fillMaxWidth(),
+            style = AmTheme.typography.headline.copy(fontWeight = FontWeight.SemiBold),
+            color = colors.onBrandPrimary,
         )
     }
 }
@@ -329,7 +322,7 @@ private fun PlaylistEditorStatus(
     val colors = AmTheme.colors
     if (busy) {
         Row(
-            modifier = Modifier.padding(8.dp).semantics { liveRegion = LiveRegionMode.Polite },
+            modifier = Modifier.padding(vertical = 6.dp).semantics { liveRegion = LiveRegionMode.Polite },
             horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -338,25 +331,31 @@ private fun PlaylistEditorStatus(
         }
     } else if (error != null || offerDeviceFallback) {
         Column(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+            modifier = Modifier.fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             if (error != null) {
-                Text(
-                    text = error,
+                WeiloMochiTipBanner(
+                    title = error,
+                    message = if (!offerDeviceFallback) retryHint else null,
+                    tone = WeiloTipBannerTone.Error,
+                    actionLabel = if (offerDeviceFallback) "改存为仅本设备歌单" else null,
+                    onAction = if (offerDeviceFallback) onDeviceFallback else null,
                     modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
-                    color = colors.destructive,
-                    style = AmTheme.typography.caption1,
                 )
-            }
-            if (offerDeviceFallback) {
-                AmTintedPillButton(
-                    text = "改存为仅本设备歌单",
+            } else if (offerDeviceFallback) {
+                WeiloMochiButton(
                     onClick = onDeviceFallback,
+                    style = MochiButtonStyle.Tonal,
+                    yieldToScroll = true,
                     modifier = Modifier.fillMaxWidth(),
-                )
-            } else if (retryHint != null) {
-                Text(retryHint, color = colors.labelSecondary, style = AmTheme.typography.caption1)
+                ) {
+                    Text(
+                        text = "改存为仅本设备歌单",
+                        style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.SemiBold),
+                        color = colors.brandText,
+                    )
+                }
             }
         }
     }
@@ -364,40 +363,26 @@ private fun PlaylistEditorStatus(
 
 @Composable
 private fun PlaylistEditorRow(playlist: Playlist, enabled: Boolean, onClick: () -> Unit) {
-    val colors = AmTheme.colors
-    LiquidGlassButton(
-        onClick = onClick,
+    val trackCount = "${playlist.songCount} 首曲目"
+    val subtitle = if (playlist.isDevicePlaylist) "$trackCount · 仅本设备" else trackCount
+    WeiloMochiListRow(
+        title = playlist.name,
+        subtitle = subtitle,
+        chevron = true,
         enabled = enabled,
-        modifier = Modifier.fillMaxWidth(),
-        shape = AmShapes.SearchField,
-        tintColor = colors.surfaceElevated,
-        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-    ) {
-        PlaylistCoverArtwork(
-            playlist = playlist,
-            tier = CoverArtTier.THUMBNAIL_240,
-            contentDescription = null,
-            shape = AmShapes.ArtworkThumb,
-            modifier = Modifier.size(44.dp),
-            placeholderContent = { PlaylistEditorIcon(AmIcons.MusicNote) },
-        )
-        Column(modifier = Modifier.weight(1f).padding(horizontal = 10.dp)) {
-            Text(
-                text = playlist.name,
-                style = AmTheme.typography.body,
-                color = if (enabled) colors.labelPrimary else colors.labelTertiary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+        leadingStyle = MochiListLeadingStyle.Symbol,
+        leading = {
+            PlaylistCoverArtwork(
+                playlist = playlist,
+                tier = CoverArtTier.THUMBNAIL_240,
+                contentDescription = null,
+                shape = AmShapes.ArtworkThumb,
+                modifier = Modifier.size(36.dp),
+                placeholderContent = { PlaylistEditorIcon(AmIcons.MusicNote) },
             )
-            val trackCount = "${playlist.songCount} 首曲目"
-            Text(
-                text = if (playlist.isDevicePlaylist) "$trackCount · 仅本设备" else trackCount,
-                style = AmTheme.typography.caption1,
-                color = colors.labelSecondary,
-            )
-        }
-        PlaylistEditorIcon(AmIcons.ChevronRight)
-    }
+        },
+        onClick = onClick,
+    )
 }
 
 @Composable

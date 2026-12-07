@@ -23,7 +23,6 @@ import com.amplayer.navidrome.core.designsystem.theme.AppleMusicTheme
 import com.amplayer.navidrome.debug.motionlab.ComponentConsistencyLabScene
 import com.amplayer.navidrome.debug.motionlab.ComponentConsistencyLabTags
 import com.amplayer.navidrome.debug.motionlab.MotionLabScreen
-import com.amplayer.navidrome.ui.AmM0Theme
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -37,10 +36,8 @@ class ComponentConsistencyLabUiTest {
     @Test
     fun motionLabScene7_collapsesPhysicsTunerAndReplacesContextMenuPlaceholderIcon() {
         composeRule.setContent {
-            AmM0Theme(darkTheme = true) {
-                AppleMusicTheme(themeMode = AmThemeMode.DARK) {
-                    MotionLabScreen(onDismiss = {})
-                }
+            AppleMusicTheme(themeMode = AmThemeMode.DARK) {
+                MotionLabScreen(onDismiss = {})
             }
         }
 
@@ -70,10 +67,8 @@ class ComponentConsistencyLabUiTest {
     @Test
     fun consistencyScene_rendersAllFourGroupsAndHandlesAllFourTogglesWithoutCrash() {
         composeRule.setContent {
-            AmM0Theme(darkTheme = true) {
-                AppleMusicTheme(themeMode = AmThemeMode.DARK) {
-                    ComponentConsistencyLabScene()
-                }
+            AppleMusicTheme(themeMode = AmThemeMode.DARK) {
+                ComponentConsistencyLabScene()
             }
         }
 
@@ -157,10 +152,8 @@ class ComponentConsistencyLabUiTest {
     @Test
     fun consistencyScene_opensSongAlbumAndTrackMoreMenusCleanlyInLiveAndStaticModes() {
         composeRule.setContent {
-            AmM0Theme(darkTheme = true) {
-                AppleMusicTheme(themeMode = AmThemeMode.DARK) {
-                    ComponentConsistencyLabScene()
-                }
+            AppleMusicTheme(themeMode = AmThemeMode.DARK) {
+                ComponentConsistencyLabScene()
             }
         }
 

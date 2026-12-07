@@ -97,10 +97,8 @@ import com.amplayer.navidrome.core.model.ArtistRef
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.debug.DebugEventRecorder
-import com.amplayer.navidrome.ui.AmM0Colors
 import com.amplayer.navidrome.ui.DetailCornerActionCapsule
 import com.amplayer.navidrome.ui.DetailCornerBackButton
-import com.amplayer.navidrome.ui.LocalAmM0Colors
 import com.amplayer.navidrome.ui.common.AmTrackMoreButton
 import com.amplayer.navidrome.ui.resolveDetailCornerGlassSpec
 import com.amplayer.navidrome.ui.showAlbumMenu
@@ -268,25 +266,8 @@ internal fun ComponentConsistencyLabScene() {
         customFontFamily = AmTheme.customFontFamily,
     ) {
         val amColors = AmTheme.colors
-        val bridgedM0Colors = remember(amColors) {
-            AmM0Colors(
-                isDark = amColors.isDark,
-                brandPrimary = amColors.brandPrimary,
-                brandContainer = amColors.brandContainer,
-                bgCanvas = amColors.bgCanvas,
-                bgGrouped = amColors.bgGroupedPrimary,
-                surfaceCard = amColors.surfaceCard,
-                surfaceElevated = amColors.surfaceElevated,
-                labelPrimary = amColors.labelPrimary,
-                labelSecondary = amColors.labelSecondary,
-                labelTertiary = amColors.labelTertiary,
-                separatorHairline = amColors.separatorHairline,
-                cardBorder = amColors.artworkBorder,
-            )
-        }
 
         CompositionLocalProvider(
-            LocalAmM0Colors provides bridgedM0Colors,
             LocalLiquidBackdrop provides activeBackdrop,
             LocalLiquidGlassTier provides activeGlassTier,
             LocalLiquidGlassPalette provides null,

@@ -1,19 +1,20 @@
 package com.amplayer.navidrome.ui.playlists
 
-import android.widget.Toast
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
-import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import com.amplayer.navidrome.core.database.LibraryRepository
 import com.amplayer.navidrome.core.database.isDevicePlaylist
+import com.amplayer.navidrome.core.designsystem.mochi.LocalWeiloToastController
 import com.amplayer.navidrome.core.model.Playlist
 import com.amplayer.navidrome.core.model.ServerId
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -47,18 +48,37 @@ class PlaylistEditorViewModel @Inject constructor(private val library: LibraryRe
 internal fun PlaylistEditorHost(viewModel: PlaylistEditorViewModel, activeServer: ServerId?) {
     val editor = viewModel.editor
     SideEffect { editor.setServer(activeServer) }
-    val context = LocalContext.current
-    LaunchedEffect(editor, context) {
-        editor.messages.collect { Toast.makeText(context, it, Toast.LENGTH_SHORT).show() }
+    val toastController = LocalWeiloToastController.current
+    LaunchedEffect(editor, toastController) {
+        editor.messages.collect { message ->
+            when {
+                message.startsWith("已创建") ||
+                    message.startsWith("已添加") ||
+                    message.startsWith("服务器已保存") -> toastController.showSuccess(message)
+                message.startsWith("无法") ||
+                    message.startsWith("没有") ||
+                    message.startsWith("请选择") ||
+                    message.startsWith("请切换") ||
+                    message.contains("不匹配") -> toastController.showError(message)
+                else -> toastController.showInfo(message)
+            }
+        }
     }
     val draft by editor.draft.collectAsStateWithLifecycle()
-    val current = draft?.takeIf { it.serverId == activeServer } ?: return
+    val activeDraft = draft?.takeIf { it.serverId == activeServer }
+    var lastDraft by remember { mutableStateOf<PlaylistDraft?>(null) }
+    if (activeDraft != null) {
+        lastDraft = activeDraft
+    }
+    val current = lastDraft ?: return
+    val visible = activeDraft != null
     key(current.serverId) {
-        val playlists = if (current.creating) emptyList() else {
+        val playlists = if (current.creating || !visible) emptyList() else {
             remember(viewModel, current.serverId) { viewModel.writablePlaylists(current.serverId) }
                 .collectAsStateWithLifecycle(initialValue = persistentListOf()).value
         }
         PlaylistEditorDialog(
+            visible = visible,
             creating = current.creating,
             initialName = current.initialName,
             hasSongs = current.songs.isNotEmpty(),

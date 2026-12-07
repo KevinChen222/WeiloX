@@ -31,7 +31,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -61,16 +60,23 @@ import androidx.compose.ui.unit.sp
 import com.amplayer.navidrome.BuildConfig
 import com.amplayer.navidrome.core.contextmenu.AmContextMenuHost
 import com.amplayer.navidrome.core.contextmenu.rememberAmContextMenuState
-import com.amplayer.navidrome.core.designsystem.components.AmCard
-import com.amplayer.navidrome.core.designsystem.components.AmHairlineDivider
 import com.amplayer.navidrome.core.designsystem.components.AmIcons
 import com.amplayer.navidrome.core.designsystem.components.AmTopProgressiveScrim
 import com.amplayer.navidrome.core.designsystem.theme.AmMotion
-import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiButton
+import com.amplayer.navidrome.core.designsystem.mochi.LocalWeiloToastController
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiChip
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiDialog
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcon
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcons
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiListRow
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiListSection
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiSwitch
-import ui.feice.mochi.basic.MochiButtonStyle
+import com.amplayer.navidrome.core.designsystem.mochi.weiloDialogAction
+import com.amplayer.navidrome.core.designsystem.mochi.weiloMochiListColors
+import ui.feice.mochi.basic.MochiDialogActionRole
+import ui.feice.mochi.list.MochiListColors
+import ui.feice.mochi.list.MochiListSectionHeader
+import ui.feice.mochi.shape.MochiRoundedRectangle
 import com.amplayer.navidrome.core.designsystem.theme.AmShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.designsystem.theme.AmThemeMode
@@ -106,7 +112,6 @@ import com.amplayer.navidrome.ui.local.LocalScannerSettingsSection
 import com.amplayer.navidrome.ui.server.extractReadableHost
 import com.amplayer.navidrome.ui.server.resolveActiveEndpoint
 import com.amplayer.navidrome.core.model.EndpointProbeStatus
-import android.widget.Toast
 import com.amplayer.navidrome.ui.player.HifiDspSheet
 import com.amplayer.navidrome.ui.settings.HifiOutputSection
 import com.amplayer.navidrome.ui.settings.NetworkQualitySection
@@ -190,7 +195,7 @@ fun SettingsCenterScreen(
     val context = LocalContext.current
     val density = LocalDensity.current
     val colors = AmTheme.colors
-    val cardShape = AmShapes.ContextMenu
+    val toastController = LocalWeiloToastController.current
     val sheetShape = remember {
         ContinuousRoundedRectangle(
             topStart = 26.dp,
@@ -314,51 +319,46 @@ fun SettingsCenterScreen(
 
             // Appearance: Theme Mode & App Launcher Icon
             item(key = "settings_appearance") {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    SettingsSectionHeader("外观")
-                    AmCard(shape = cardShape, modifier = Modifier.fillMaxWidth()) {
-                        Column(
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
-                        ) {
-                            SettingsLiquidOptionMenuRow(
-                                title = "主题模式",
-                                options = AmThemeMode.entries,
-                                current = themeMode,
-                                label = ::themeModeDisplayName,
-                                onSelect = { next ->
-                                    DebugEventRecorder.log("SETTINGS", "ThemeMode -> ${next.name}")
-                                    onSelectThemeMode(next)
-                                },
-                                rowTestTag = "settings_theme_status",
-                                triggerTestTag = "theme_mode_segmented",
-                                optionTestTag = { "settings_theme_mode_${it.name}" },
-                                anchorId = "settings_theme_mode",
-                            )
+                WeiloMochiListSection(header = "外观") {
+                    SettingsLiquidOptionMenuRow(
+                        title = "主题模式",
+                        options = AmThemeMode.entries,
+                        current = themeMode,
+                        label = ::themeModeDisplayName,
+                        onSelect = { next ->
+                            DebugEventRecorder.log("SETTINGS", "ThemeMode -> ${next.name}")
+                            onSelectThemeMode(next)
+                        },
+                        rowTestTag = "settings_theme_status",
+                        triggerTestTag = "theme_mode_segmented",
+                        optionTestTag = { "settings_theme_mode_${it.name}" },
+                        anchorId = "settings_theme_mode",
+                        modifier = Modifier.padding(horizontal = 16.dp),
+                    )
 
-                            AmHairlineDivider()
-
-                            var activeLauncherIcon by remember(context) {
-                                mutableStateOf(LauncherIconSwitcher.currentIcon(context))
-                            }
-                            Box(modifier = Modifier.padding(vertical = 10.dp)) {
-                                AppLauncherIconSelector(
-                                    selectedIcon = activeLauncherIcon,
-                                    onSelectIcon = { nextIcon ->
-                                        if (LauncherIconSwitcher.applyIcon(context, nextIcon)) {
-                                            activeLauncherIcon = nextIcon
-                                            DebugEventRecorder.log("SETTINGS", "LauncherIcon -> ${nextIcon.name}")
-                                            Toast.makeText(
-                                                context,
-                                                "已切换为${nextIcon.displayLabel}图标，桌面稍后刷新",
-                                                Toast.LENGTH_SHORT,
-                                            ).show()
-                                        } else {
-                                            Toast.makeText(context, "图标切换失败，请重试", Toast.LENGTH_SHORT).show()
-                                        }
-                                    },
-                                )
-                            }
-                        }
+                    var activeLauncherIcon by remember(context) {
+                        mutableStateOf(LauncherIconSwitcher.currentIcon(context))
+                    }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                    ) {
+                        AppLauncherIconSelector(
+                            selectedIcon = activeLauncherIcon,
+                            onSelectIcon = { nextIcon ->
+                                if (LauncherIconSwitcher.applyIcon(context, nextIcon)) {
+                                    activeLauncherIcon = nextIcon
+                                    DebugEventRecorder.log("SETTINGS", "LauncherIcon -> ${nextIcon.name}")
+                                    toastController.showSuccess(
+                                        title = "已切换为${nextIcon.displayLabel}图标",
+                                        subtitle = "桌面图标稍后刷新",
+                                    )
+                                } else {
+                                    toastController.showError("图标切换失败，请重试")
+                                }
+                            },
+                        )
                     }
                 }
             }
@@ -396,210 +396,165 @@ fun SettingsCenterScreen(
 
             // Lyrics
             item(key = "settings_lyrics") {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    SettingsSectionHeader("歌词")
-                    AmCard(shape = cardShape, modifier = Modifier.fillMaxWidth()) {
-                        Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
-                            SettingsToggleRow(
-                                title = "歌词翻译",
-                                checked = lyricsPreferences.showTranslation,
-                                testTag = "settings_lyrics_show_translation",
-                                onCheckedChange = onSetLyricsShowTranslation,
-                            )
-                            AmHairlineDivider()
-                            SettingsToggleRow(
-                                title = "歌词音译",
-                                checked = lyricsPreferences.showRomanization,
-                                testTag = "settings_lyrics_show_romanization",
-                                onCheckedChange = onSetLyricsShowRomanization,
-                            )
-                            AmHairlineDivider()
-                            SettingsToggleRow(
-                                title = "状态栏歌词",
-                                subtitle = "ColorOS 流体云展开卡片原生歌词与第三方状态栏歌词接口",
-                                checked = playbackSettings.statusBarLyricsEnabled,
-                                testTag = "settings_statusbar_lyrics_switch",
-                                onCheckedChange = {
-                                    DebugEventRecorder.log("SETTINGS", "StatusBarLyrics -> $it")
-                                    onSetStatusBarLyricsEnabled(it)
-                                },
-                            )
-                            AmHairlineDivider()
-                            SettingsToggleRow(
-                                title = "锁屏歌词",
-                                subtitle = "锁屏亮屏播放时在系统锁屏媒体卡片副标题显示实时歌词，解锁或息屏自动恢复歌手名",
-                                checked = playbackSettings.lockscreenLyricsEnabled,
-                                testTag = "settings_lockscreen_lyrics_switch",
-                                onCheckedChange = {
-                                    DebugEventRecorder.log("SETTINGS", "LockscreenLyrics -> $it")
-                                    onSetLockscreenLyricsEnabled(it)
-                                },
-                            )
-                            AmHairlineDivider()
-                            SettingsToggleRow(
-                                title = "LRCLIB 在线词库",
-                                checked = lyricsPreferences.enableLrcLib,
-                                testTag = "settings_lyrics_enable_lrclib",
-                                onCheckedChange = onSetLyricsEnableLrcLib,
-                            )
-                            AmHairlineDivider()
-                            SettingsToggleRow(
-                                title = "AMLL 逐字词库",
-                                checked = lyricsPreferences.enableAmllTtmlDb,
-                                testTag = "settings_lyrics_enable_amll",
-                                onCheckedChange = onSetLyricsEnableAmllTtmlDb,
-                            )
-                        }
-                    }
+                WeiloMochiListSection(header = "歌词") {
+                    SettingsToggleRow(
+                        title = "歌词翻译",
+                        checked = lyricsPreferences.showTranslation,
+                        testTag = "settings_lyrics_show_translation",
+                        onCheckedChange = onSetLyricsShowTranslation,
+                    )
+                    SettingsToggleRow(
+                        title = "歌词音译",
+                        checked = lyricsPreferences.showRomanization,
+                        testTag = "settings_lyrics_show_romanization",
+                        onCheckedChange = onSetLyricsShowRomanization,
+                    )
+                    SettingsToggleRow(
+                        title = "状态栏歌词",
+                        subtitle = "ColorOS 流体云展开卡片原生歌词与第三方状态栏歌词接口",
+                        checked = playbackSettings.statusBarLyricsEnabled,
+                        testTag = "settings_statusbar_lyrics_switch",
+                        onCheckedChange = {
+                            DebugEventRecorder.log("SETTINGS", "StatusBarLyrics -> $it")
+                            onSetStatusBarLyricsEnabled(it)
+                        },
+                    )
+                    SettingsToggleRow(
+                        title = "锁屏歌词",
+                        subtitle = "锁屏亮屏播放时在系统锁屏媒体卡片副标题显示实时歌词，解锁或息屏自动恢复歌手名",
+                        checked = playbackSettings.lockscreenLyricsEnabled,
+                        testTag = "settings_lockscreen_lyrics_switch",
+                        onCheckedChange = {
+                            DebugEventRecorder.log("SETTINGS", "LockscreenLyrics -> $it")
+                            onSetLockscreenLyricsEnabled(it)
+                        },
+                    )
+                    SettingsToggleRow(
+                        title = "LRCLIB 在线词库",
+                        checked = lyricsPreferences.enableLrcLib,
+                        testTag = "settings_lyrics_enable_lrclib",
+                        onCheckedChange = onSetLyricsEnableLrcLib,
+                    )
+                    SettingsToggleRow(
+                        title = "AMLL 逐字词库",
+                        checked = lyricsPreferences.enableAmllTtmlDb,
+                        testTag = "settings_lyrics_enable_amll",
+                        onCheckedChange = onSetLyricsEnableAmllTtmlDb,
+                    )
                 }
             }
 
-            // Storage & Cache
+            // Storage & Cache (animateHeight = false avoids competing with nested WeiloMochiListDisclosure)
             item(key = "settings_offline") {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    SettingsSectionHeader("存储与缓存")
-                    AmCard(shape = cardShape, modifier = Modifier.fillMaxWidth()) {
-                        Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
-                            SettingsToggleRow(
-                                title = "离线播放",
-                                checked = playbackSettings.offlineMode,
-                                testTag = "settings_offline_mode_switch",
-                                onCheckedChange = {
-                                    DebugEventRecorder.log("SETTINGS", "OfflineMode -> $it")
-                                    onSetOfflineMode(it)
-                                },
-                            )
-                            AmHairlineDivider()
-                            SettingsCacheQuotaBlock(
-                                title = "歌曲缓存上限",
-                                usedBytes = storageStats.streamCacheBytes,
-                                selectedQuotaMb = playbackSettings.cacheSizeLimitMb,
-                                presets = audioCachePresets,
-                                blockTestTag = "setting_audio_cache_quota",
-                                clearTestTag = "setting_audio_cache_clear",
-                                isClearing = storageStats.isClearingStreamCache,
-                                lastFreedBytes = storageStats.lastStreamCacheFreedBytes,
-                                onSelectQuotaMb = { quotaMb ->
-                                    DebugEventRecorder.log("SETTINGS", "AudioCacheQuotaMb -> $quotaMb")
-                                    onUpdateStreamCacheQuotaMb(quotaMb)
-                                },
-                                onClear = {
-                                    DebugEventRecorder.log("SETTINGS", "ClearAudioCache")
-                                    onClearStreamCache()
-                                },
-                            )
-                            AmHairlineDivider()
-                            SettingsCacheQuotaBlock(
-                                title = "其他缓存上限",
-                                usedBytes = storageStats.otherCacheBytes,
-                                selectedQuotaMb = otherCacheLimitMb,
-                                presets = otherCachePresets,
-                                blockTestTag = "setting_other_cache_quota",
-                                clearTestTag = "setting_other_cache_clear",
-                                isClearing = storageStats.isClearingOtherCache,
-                                lastFreedBytes = storageStats.lastOtherCacheFreedBytes,
-                                usageSummarySuffix = "远程封面、远程歌词与音轨规格探测（清理不会删除已同步的曲库索引、离线下载与本地曲库）",
-                                onSelectQuotaMb = { quotaMb ->
-                                    DebugEventRecorder.log("SETTINGS", "OtherCacheQuotaMb -> $quotaMb")
-                                    onUpdateOtherCacheQuotaMb(quotaMb)
-                                },
-                                onClear = {
-                                    DebugEventRecorder.log("SETTINGS", "ClearOtherCache")
-                                    onClearOtherCache()
-                                },
-                                extraContent = {
-                                    OtherCacheBreakdownExpandable(
-                                        breakdown = storageStats.otherCacheBreakdown,
-                                        offlineDownloadsBytes = storageStats.offlineDownloadsBytes,
-                                    )
-                                },
-                            )
-                            AmHairlineDivider()
-                            SettingsCacheRefreshPolicyBlock(
-                                selectedPreset = cacheRefreshPreset,
-                                onSelectPreset = { preset ->
-                                    DebugEventRecorder.log("SETTINGS", "CacheRefreshPreset -> ${preset.name}")
-                                    onSelectCacheRefreshPreset(preset)
-                                },
-                            )
-                            AmHairlineDivider()
-                            SettingsNavigationRow(
-                                title = "管理下载的音乐",
-                                titleColor = colors.brandText,
-                                trailingText = "已用 ${cacheUsageLabel(storageStats.offlineDownloadsBytes)}",
-                                testTag = "settings_open_downloads",
-                                onClick = onOpenDownloads,
-                            )
-                            if (activeServer != null && !activeServer.isLocalFolder) {
-                                AmHairlineDivider()
-                                SettingsNavigationRow(
-                                    title = "重建当前服务器曲库索引",
-                                    titleColor = colors.labelPrimary,
-                                    testTag = "settings_rebuild_catalog_index",
-                                    onClick = { showRebuildIndexConfirm = true },
-                                )
-                            }
-                        }
+                WeiloMochiListSection(
+                    header = "存储与缓存",
+                    animateHeight = false,
+                ) {
+                    SettingsToggleRow(
+                        title = "离线播放",
+                        checked = playbackSettings.offlineMode,
+                        testTag = "settings_offline_mode_switch",
+                        onCheckedChange = {
+                            DebugEventRecorder.log("SETTINGS", "OfflineMode -> $it")
+                            onSetOfflineMode(it)
+                        },
+                    )
+                    SettingsCacheQuotaBlock(
+                        title = "歌曲缓存上限",
+                        usedBytes = storageStats.streamCacheBytes,
+                        selectedQuotaMb = playbackSettings.cacheSizeLimitMb,
+                        presets = audioCachePresets,
+                        blockTestTag = "setting_audio_cache_quota",
+                        clearTestTag = "setting_audio_cache_clear",
+                        isClearing = storageStats.isClearingStreamCache,
+                        lastFreedBytes = storageStats.lastStreamCacheFreedBytes,
+                        onSelectQuotaMb = { quotaMb ->
+                            DebugEventRecorder.log("SETTINGS", "AudioCacheQuotaMb -> $quotaMb")
+                            onUpdateStreamCacheQuotaMb(quotaMb)
+                        },
+                        onClear = {
+                            DebugEventRecorder.log("SETTINGS", "ClearAudioCache")
+                            onClearStreamCache()
+                        },
+                    )
+                    SettingsCacheQuotaBlock(
+                        title = "其他缓存上限",
+                        usedBytes = storageStats.otherCacheBytes,
+                        selectedQuotaMb = otherCacheLimitMb,
+                        presets = otherCachePresets,
+                        blockTestTag = "setting_other_cache_quota",
+                        clearTestTag = "setting_other_cache_clear",
+                        isClearing = storageStats.isClearingOtherCache,
+                        lastFreedBytes = storageStats.lastOtherCacheFreedBytes,
+                        usageSummarySuffix = "远程封面、远程歌词与音轨规格探测（清理不会删除已同步的曲库索引、离线下载与本地曲库）",
+                        onSelectQuotaMb = { quotaMb ->
+                            DebugEventRecorder.log("SETTINGS", "OtherCacheQuotaMb -> $quotaMb")
+                            onUpdateOtherCacheQuotaMb(quotaMb)
+                        },
+                        onClear = {
+                            DebugEventRecorder.log("SETTINGS", "ClearOtherCache")
+                            onClearOtherCache()
+                        },
+                    )
+                    OtherCacheBreakdownExpandable(
+                        breakdown = storageStats.otherCacheBreakdown,
+                        offlineDownloadsBytes = storageStats.offlineDownloadsBytes,
+                    )
+                    SettingsCacheRefreshPolicyBlock(
+                        selectedPreset = cacheRefreshPreset,
+                        onSelectPreset = { preset ->
+                            DebugEventRecorder.log("SETTINGS", "CacheRefreshPreset -> ${preset.name}")
+                            onSelectCacheRefreshPreset(preset)
+                        },
+                    )
+                    SettingsNavigationRow(
+                        title = "管理下载的音乐",
+                        titleColor = colors.brandText,
+                        trailingText = "已用 ${cacheUsageLabel(storageStats.offlineDownloadsBytes)}",
+                        testTag = "settings_open_downloads",
+                        onClick = onOpenDownloads,
+                    )
+                    if (activeServer != null && !activeServer.isLocalFolder) {
+                        SettingsNavigationRow(
+                            title = "重建当前服务器曲库索引",
+                            titleColor = colors.labelPrimary,
+                            testTag = "settings_rebuild_catalog_index",
+                            onClick = { showRebuildIndexConfirm = true },
+                        )
                     }
                 }
             }
 
             // System Integration
             item(key = "settings_system_compat") {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    SettingsSectionHeader("系统")
-                    AmCard(shape = cardShape, modifier = Modifier.fillMaxWidth()) {
-                        Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
-                            SettingsNavigationRow(
-                                title = "后台保活设置",
-                                titleColor = colors.labelPrimary,
-                                testTag = "settings_coloros_keepalive",
-                                onClick = {
-                                    DebugEventRecorder.log("SETTINGS", "Open ColorOS keep-alive guide")
-                                    if (!ColorOsKeepAliveHelper.openBatteryKeepAliveSettings(context)) {
-                                        Toast.makeText(context, "请在系统设置中打开应用的电池管理", Toast.LENGTH_SHORT).show()
-                                    }
-                                },
-                            )
-                        }
-                    }
+                WeiloMochiListSection(header = "系统") {
+                    SettingsNavigationRow(
+                        title = "后台保活设置",
+                        titleColor = colors.labelPrimary,
+                        testTag = "settings_coloros_keepalive",
+                        onClick = {
+                            DebugEventRecorder.log("SETTINGS", "Open ColorOS keep-alive guide")
+                            if (!ColorOsKeepAliveHelper.openBatteryKeepAliveSettings(context)) {
+                                toastController.showInfo("请在系统设置中打开应用的电池管理")
+                            }
+                        },
+                    )
                 }
             }
 
             // About
             item(key = "settings_about") {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    SettingsSectionHeader("关于")
-                    AmCard(shape = cardShape, modifier = Modifier.fillMaxWidth()) {
-                        Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
-                            SettingsNavigationRow(
-                                title = "开源许可",
-                                titleColor = colors.labelPrimary,
-                                testTag = "settings_open_licenses",
-                                onClick = onOpenLicenses,
-                            )
-                            AmHairlineDivider()
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(min = 46.dp)
-                                    .padding(vertical = 10.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text(
-                                    text = "版本",
-                                    style = AmTheme.typography.body,
-                                    color = colors.labelPrimary,
-                                )
-                                Text(
-                                    text = "v${BuildConfig.VERSION_NAME}",
-                                    style = AmTheme.typography.subhead.tabularNumbers,
-                                    color = colors.labelSecondary,
-                                )
-                            }
-                        }
-                    }
+                WeiloMochiListSection(header = "关于") {
+                    SettingsNavigationRow(
+                        title = "开源许可",
+                        titleColor = colors.labelPrimary,
+                        testTag = "settings_open_licenses",
+                        onClick = onOpenLicenses,
+                    )
+                    WeiloMochiListRow(
+                        title = "版本",
+                        value = "v${BuildConfig.VERSION_NAME}",
+                    )
                 }
             }
         }
@@ -692,53 +647,40 @@ fun SettingsCenterScreen(
         }
     }
 
-    if (showRebuildIndexConfirm && activeServer != null && !activeServer.isLocalFolder) {
-        AlertDialog(
+    val rebuildDialogVisible = showRebuildIndexConfirm && activeServer != null && !activeServer.isLocalFolder
+    var lastRebuildServer by remember { mutableStateOf<ServerConfig?>(null) }
+    if (rebuildDialogVisible) {
+        lastRebuildServer = activeServer
+    }
+    val rebuildTarget = activeServer?.takeIf { !it.isLocalFolder } ?: lastRebuildServer
+    if (rebuildTarget != null) {
+        WeiloMochiDialog(
+            visible = rebuildDialogVisible,
             onDismissRequest = { showRebuildIndexConfirm = false },
-            containerColor = colors.surfaceElevated,
-            titleContentColor = colors.labelPrimary,
-            textContentColor = colors.labelSecondary,
-            title = {
-                Text(
-                    text = "重建曲库索引",
-                    style = AmTheme.typography.headline,
+            title = "重建曲库索引",
+            message = "将清除「${rebuildTarget.name}」的本地曲库索引并重新从服务器同步，不会删除离线下载、收藏、设备歌单与本地曲库。",
+            icon = {
+                WeiloMochiIcon(
+                    spec = WeiloMochiIcons.Refresh,
+                    tint = colors.brandPrimary,
+                    size = 28.dp,
                 )
             },
-            text = {
-                Text(
-                    text = "将清除「${activeServer.name}」的本地曲库索引并重新从服务器同步，不会删除离线下载、收藏、设备歌单与本地曲库。",
-                    style = AmTheme.typography.subhead,
-                )
-            },
-            confirmButton = {
-                WeiloMochiButton(
-                    modifier = Modifier.testTag("settings_rebuild_catalog_confirm"),
-                    style = MochiButtonStyle.Text,
-                    minHeight = 40.dp,
-                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
-                    yieldToScroll = true,
+            actions = listOf(
+                weiloDialogAction(
+                    label = "取消",
+                    role = MochiDialogActionRole.Cancel,
+                ),
+                weiloDialogAction(
+                    label = "重建",
+                    role = MochiDialogActionRole.Destructive,
                     onClick = {
-                        showRebuildIndexConfirm = false
-                        DebugEventRecorder.log("SETTINGS", "RebuildCatalogIndex -> ${activeServer.id.value}")
+                        DebugEventRecorder.log("SETTINGS", "RebuildCatalogIndex -> ${rebuildTarget.id.value}")
                         onRebuildCatalogIndex()
-                        Toast.makeText(context, "正在重建曲库索引…", Toast.LENGTH_SHORT).show()
+                        toastController.showInfo("正在重建曲库索引…")
                     },
-                ) {
-                    Text(text = "重建", style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.SemiBold), color = colors.brandText)
-                }
-            },
-            dismissButton = {
-                WeiloMochiButton(
-                    modifier = Modifier.testTag("settings_rebuild_catalog_cancel"),
-                    style = MochiButtonStyle.Text,
-                    minHeight = 40.dp,
-                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
-                    yieldToScroll = true,
-                    onClick = { showRebuildIndexConfirm = false },
-                ) {
-                    Text(text = "取消", style = AmTheme.typography.subhead, color = colors.labelSecondary)
-                }
-            },
+                ),
+            ),
         )
     }
 
@@ -784,92 +726,53 @@ private fun SettingsMusicSources(
         }
     }
 
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        SettingsSectionHeader("音乐来源与线路")
-        AmCard(
-            shape = AmShapes.ContextMenu,
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Column(modifier = Modifier.fillMaxWidth()) {
-                Row(
+    val leadingTileShape = remember { MochiRoundedRectangle(6.25.dp) }
+    WeiloMochiListSection(header = "音乐来源与线路") {
+        WeiloMochiListRow(
+            title = "管理音乐来源与线路",
+            subtitle = sourceSummary,
+            chevron = true,
+            leading = {
+                Box(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("settings_manage_servers")
-                        .clickable(onClick = onOpenServerManager)
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+                        .size(28.dp)
+                        .background(colors.brandContainer, leadingTileShape),
+                    contentAlignment = Alignment.Center,
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(36.dp)
-                            .background(colors.brandContainer, AmShapes.SearchField),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            imageVector = AmIcons.Library,
-                            contentDescription = null,
-                            tint = colors.brandPrimary,
-                            modifier = Modifier.size(20.dp),
-                        )
-                    }
-                    Column(
-                        modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(2.dp),
-                    ) {
-                        Text(
-                            text = "管理音乐来源与线路",
-                            style = AmTheme.typography.headline,
-                            color = colors.labelPrimary,
-                        )
-                        Text(
-                            text = sourceSummary,
-                            style = AmTheme.typography.caption1.tabularNumbers,
-                            color = colors.labelSecondary,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
                     Icon(
-                        imageVector = AmIcons.ChevronRight,
+                        imageVector = AmIcons.Library,
                         contentDescription = null,
-                        tint = colors.labelTertiary,
+                        tint = colors.brandPrimary,
                         modifier = Modifier.size(16.dp),
                     )
                 }
-                if (activeServer != null && !activeServer.isLocalFolder) {
-                    AmHairlineDivider(startIndent = 16.dp, endIndent = 16.dp)
-                    Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
-                        SettingsToggleRow(
-                            title = "后台曲库同步",
-                            subtitle = "登录后温和分页补全曲库与专辑总数；限流严格的共享服可关闭改用按需拉取",
-                            checked = activeServer.backgroundCatalogSyncEnabled,
-                            testTag = "settings_background_catalog_sync_switch",
-                            onCheckedChange = { enabled ->
-                                DebugEventRecorder.log(
-                                    "SETTINGS",
-                                    "BackgroundCatalogSync(${activeServer.id.value}) -> $enabled",
-                                )
-                                onSetBackgroundCatalogSyncEnabled(activeServer.id, enabled)
-                            },
-                        )
-                    }
-                }
-            }
+            },
+            onClick = onOpenServerManager,
+            modifier = Modifier.testTag("settings_manage_servers"),
+        )
+        if (activeServer != null && !activeServer.isLocalFolder) {
+            SettingsToggleRow(
+                title = "后台曲库同步",
+                subtitle = "登录后温和分页补全曲库与专辑总数；限流严格的共享服可关闭改用按需拉取",
+                checked = activeServer.backgroundCatalogSyncEnabled,
+                testTag = "settings_background_catalog_sync_switch",
+                onCheckedChange = { enabled ->
+                    DebugEventRecorder.log(
+                        "SETTINGS",
+                        "BackgroundCatalogSync(${activeServer.id.value}) -> $enabled",
+                    )
+                    onSetBackgroundCatalogSyncEnabled(activeServer.id, enabled)
+                },
+            )
         }
     }
 }
 
 @Composable
 internal fun SettingsSectionHeader(title: String) {
-    Text(
+    MochiListSectionHeader(
         text = title,
-        style = AmTheme.typography.caption1.copy(
-            fontWeight = FontWeight.Medium,
-            letterSpacing = 0.2.sp,
-        ),
         color = AmTheme.colors.labelSecondary,
-        modifier = Modifier.padding(horizontal = 8.dp),
     )
 }
 
@@ -882,41 +785,32 @@ internal fun SettingsNavigationRow(
     trailingText: String? = null,
     onClick: () -> Unit,
 ) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .heightIn(min = 46.dp)
-            .testTag(testTag)
-            .clickable(enabled = enabled, onClick = onClick)
-            .padding(vertical = 10.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(
-            text = title,
-            style = AmTheme.typography.body,
-            color = if (enabled) titleColor else AmTheme.colors.labelTertiary,
-            modifier = Modifier.weight(1f, fill = false),
-        )
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            if (!trailingText.isNullOrBlank()) {
-                Text(
-                    text = trailingText,
-                    style = AmTheme.typography.subhead.tabularNumbers,
-                    color = AmTheme.colors.labelSecondary,
-                )
-            }
-            Image(
-                painter = rememberVectorPainter(WeiloMochiIcons.chevronForward()),
-                contentDescription = null,
-                colorFilter = ColorFilter.tint(AmTheme.colors.labelTertiary),
-                modifier = Modifier.size(15.dp),
+    val baseColors = weiloMochiListColors()
+    val resolvedColors = remember(baseColors, titleColor) {
+        if (titleColor == baseColors.content) {
+            baseColors
+        } else {
+            MochiListColors(
+                container = baseColors.container,
+                content = titleColor,
+                secondary = baseColors.secondary,
+                divider = baseColors.divider,
+                highlight = baseColors.highlight,
+                accent = baseColors.accent,
+                destructive = baseColors.destructive,
+                chevron = baseColors.chevron,
             )
         }
     }
+    WeiloMochiListRow(
+        title = title,
+        value = trailingText?.takeIf { it.isNotBlank() },
+        chevron = true,
+        enabled = enabled,
+        colors = resolvedColors,
+        onClick = onClick,
+        modifier = Modifier.testTag(testTag),
+    )
 }
 
 @Composable
@@ -928,38 +822,27 @@ internal fun SettingsToggleRow(
     subtitle: String? = null,
     enabled: Boolean = true,
 ) {
-    val colors = AmTheme.colors
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .testTag(testTag)
-            .toggleable(value = checked, enabled = enabled, role = Role.Switch, onValueChange = onCheckedChange)
-            .heightIn(min = 48.dp)
-            .padding(vertical = 4.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-            Text(
-                text = title,
-                style = AmTheme.typography.body,
-                color = colors.labelPrimary,
+    WeiloMochiListRow(
+        title = title,
+        subtitle = subtitle?.takeIf { it.isNotBlank() },
+        enabled = enabled,
+        trailing = {
+            WeiloMochiSwitch(
+                checked = checked,
+                onCheckedChange = null,
+                enabled = enabled,
+                modifier = Modifier.clearAndSetSemantics {},
             )
-            if (!subtitle.isNullOrBlank()) {
-                Text(
-                    text = subtitle,
-                    style = AmTheme.typography.caption1,
-                    color = colors.labelSecondary,
-                )
-            }
-        }
-        WeiloMochiSwitch(
-            checked = checked,
-            onCheckedChange = null,
-            enabled = enabled,
-            modifier = Modifier.clearAndSetSemantics {},
-        )
-    }
+        },
+        modifier = Modifier
+            .testTag(testTag)
+            .toggleable(
+                value = checked,
+                enabled = enabled,
+                role = Role.Switch,
+                onValueChange = onCheckedChange,
+            ),
+    )
 }
 
 

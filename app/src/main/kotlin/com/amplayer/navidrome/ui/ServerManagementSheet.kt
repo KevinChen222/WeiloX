@@ -26,12 +26,9 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
@@ -63,8 +60,15 @@ import androidx.compose.ui.unit.dp
 import com.amplayer.navidrome.R
 import com.amplayer.navidrome.core.contextmenu.resolveAmContextMenuSurfaceTokens
 import com.amplayer.navidrome.core.designsystem.components.AmIcons
+import com.amplayer.navidrome.core.designsystem.mochi.LocalWeiloToastController
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiDialog
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcons
+import com.amplayer.navidrome.core.designsystem.mochi.weiloDialogAction
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
+import ui.feice.mochi.basic.MochiDialogActionRole
+import ui.feice.mochi.list.MochiListDefaults
+import ui.feice.mochi.list.MochiListSectionHeader
+import ui.feice.mochi.shape.MochiRoundedRectangle
 import com.amplayer.navidrome.core.designsystem.theme.tabularNumbers
 import com.amplayer.navidrome.core.liquidglass.optics.LiquidBackdrop
 import com.amplayer.navidrome.core.liquidglass.optics.LocalLiquidBackdrop
@@ -93,7 +97,6 @@ import com.amplayer.navidrome.ui.server.healthToneColor
 import com.amplayer.navidrome.ui.server.resolveServerHealthTone
 import com.amplayer.navidrome.ui.server.routeModeLabel
 import com.kyant.capsule.ContinuousCapsule
-import com.kyant.capsule.ContinuousRoundedRectangle
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
@@ -284,8 +287,27 @@ fun ServerManagementScreen(
     }
 
     val colors = AmTheme.colors
+    val toastController = LocalWeiloToastController.current
     val backdrop = rememberLiquidBackdrop()
     val hasOverlay = deleting != null || resetting != null || showAddSourceMenu || routePickerServer != null
+
+    val selectServerWithToast: (ServerConfig) -> Unit = { targetServer ->
+        onSelectServer(targetServer.id)
+        val routeLabel = if (targetServer.isLocalFolder) {
+            "本机音乐库"
+        } else {
+            val runtime = routeRuntimeStates[targetServer.id]
+            val activeEpId = runtime?.activeEndpointId
+                ?: runtime?.lastSucceededEndpointId
+                ?: targetServer.preferredEndpointId
+            targetServer.resolvedEndpoints().firstOrNull { it.id == activeEpId }?.effectiveLabel
+                ?: targetServer.resolvedEndpoints().firstOrNull()?.effectiveLabel
+        }
+        toastController.showServerSwitch(
+            serverName = targetServer.name,
+            routeLabel = routeLabel,
+        )
+    }
 
     val activeServer = servers.firstOrNull { it.id == activeServerId }
     val otherServers = remember(servers, activeServerId) {
@@ -338,7 +360,7 @@ fun ServerManagementScreen(
                         errorMessage = formState.errorMessage,
                         confirmedLocalFolderRemoval = confirmedLocalFolderRemoval,
                         onBack = goBack,
-                        onSelectAsActive = { onSelectServer(editing.id) },
+                        onSelectAsActive = { selectServerWithToast(editing) },
                         onAddFolder = { folderUri -> onAppendLocalFolder(folderUri, editing.id) },
                         onToggleFolderEnabled = { folderUri, next ->
                             onToggleLocalFolderEnabled(editing.id, folderUri, next)
@@ -391,11 +413,9 @@ fun ServerManagementScreen(
 
                             if (activeServer != null) {
                                 item(key = "active_source_header") {
-                                    Text(
+                                    MochiListSectionHeader(
                                         text = stringResource(R.string.server_settings_section_active),
-                                        style = AmTheme.typography.caption1.copy(fontWeight = FontWeight.SemiBold),
                                         color = colors.labelSecondary,
-                                        modifier = Modifier.padding(horizontal = 4.dp),
                                     )
                                 }
                                 item(key = "active_${activeServer.id.value}") {
@@ -418,11 +438,9 @@ fun ServerManagementScreen(
 
                             if (otherServers.isNotEmpty()) {
                                 item(key = "other_sources_header") {
-                                    Text(
+                                    MochiListSectionHeader(
                                         text = stringResource(R.string.server_settings_section_others),
-                                        style = AmTheme.typography.caption1.copy(fontWeight = FontWeight.SemiBold),
                                         color = colors.labelSecondary,
-                                        modifier = Modifier.padding(horizontal = 4.dp),
                                     )
                                 }
                                 items(otherServers, key = { it.id.value }) { server ->
@@ -435,7 +453,7 @@ fun ServerManagementScreen(
                                             onClearForm()
                                             editId = server.id.value
                                         },
-                                        onSwitchServer = { onSelectServer(server.id) },
+                                        onSwitchServer = { selectServerWithToast(server) },
                                         onQuickRoutePicker = {},
                                     )
                                 }
@@ -507,7 +525,7 @@ fun ServerManagementScreen(
     }
 }
 
-private val ServerCardShape = ContinuousRoundedRectangle(18.dp)
+private val ServerCardShape = MochiRoundedRectangle(MochiListDefaults.SectionCorner)
 
 @Composable
 private fun ServerOverviewTopBar(
@@ -872,13 +890,6 @@ private fun AddSourceOptionRow(
     }
 }
 
-@Composable
-private fun serverBrandTextColor(): Color {
-    val m0 = LocalAmM0Colors.current
-    val am = AmTheme.colors
-    return if (m0.isDark == am.isDark) am.brandText else m0.brandPrimary
-}
-
 /**
  * Thread-safe single-execution guard for dangerous confirmation overlays.
  *
@@ -914,12 +925,14 @@ internal data class ServerConfirmation(
     val actionText: String? = null,
     val cancelText: String? = null,
     val bodyFormatArgs: List<Any> = emptyList(),
+    val holdToConfirm: Boolean = true,
 ) {
     companion object {
         fun deleteLibrary(name: String) = ServerConfirmation(
             R.string.server_settings_delete_server_title,
             R.string.server_settings_delete_server_body,
             name,
+            holdToConfirm = true,
         )
 
         fun deleteLibraryWithImpact(
@@ -935,6 +948,7 @@ internal data class ServerConfirmation(
                 impact.devicePlaylistCount,
                 impact.pendingSyncCount,
             ),
+            holdToConfirm = true,
         )
 
         fun text(
@@ -942,6 +956,7 @@ internal data class ServerConfirmation(
             body: String,
             actionLabel: String,
             cancelLabel: String? = null,
+            holdToConfirm: Boolean = true,
         ) = ServerConfirmation(
             titleRes = 0,
             bodyRes = 0,
@@ -951,11 +966,13 @@ internal data class ServerConfirmation(
             bodyText = body,
             actionText = actionLabel,
             cancelText = cancelLabel,
+            holdToConfirm = holdToConfirm,
         )
     }
 }
 
 @Composable
+@Suppress("UNUSED_PARAMETER")
 internal fun ServerConfirmationHost(
     confirmation: ServerConfirmation?,
     onDismiss: () -> Unit,
@@ -967,38 +984,32 @@ internal fun ServerConfirmationHost(
 ) {
     var rendered by remember { mutableStateOf<ServerConfirmation?>(null) }
     if (confirmation != null) rendered = confirmation
-    val menu = rendered
+    val activeConfirmation = confirmation ?: rendered
+    val visible = confirmation != null
     Box(modifier) {
-        val contentSemantics = if (menu != null) Modifier.clearAndSetSemantics {} else Modifier
+        val contentSemantics = if (visible) Modifier.clearAndSetSemantics {} else Modifier
         Box(Modifier.fillMaxSize().then(contentSemantics)) {
-            content(menu != null)
+            content(visible)
         }
-        if (menu != null) {
-            ServerDestructiveMenu(
-                confirmation = menu,
-                visible = confirmation != null,
+        if (activeConfirmation != null) {
+            ServerDestructiveDialog(
+                confirmation = activeConfirmation,
+                visible = visible,
                 isSubmitting = isSubmitting,
                 onDismiss = onDismiss,
                 onConfirm = onConfirm,
-                onCollapseFinished = { if (confirmation == null) rendered = null },
-                backdrop = backdrop,
             )
         }
     }
 }
 
-private const val ConfirmDeleteTarget = "server_delete_confirm"
-private const val CancelDeleteTarget = "server_delete_cancel"
-
 @Composable
-private fun ServerDestructiveMenu(
+private fun ServerDestructiveDialog(
     confirmation: ServerConfirmation,
     visible: Boolean,
     isSubmitting: Boolean,
     onDismiss: () -> Unit,
     onConfirm: () -> Unit,
-    onCollapseFinished: () -> Unit,
-    backdrop: LiquidBackdrop?,
 ) {
     val title = confirmation.titleText ?: stringResource(confirmation.titleRes)
     val body = confirmation.bodyText ?: if (confirmation.bodyFormatArgs.isNotEmpty()) {
@@ -1008,20 +1019,6 @@ private fun ServerDestructiveMenu(
     }
     val cancelLabel = confirmation.cancelText ?: stringResource(R.string.server_settings_cancel)
     val actionLabel = confirmation.actionText ?: stringResource(confirmation.actionRes)
-    val amColors = AmTheme.colors
-    val isDarkSurface = amColors.isDark || LocalAmM0Colors.current.isDark
-    val palette = LocalLiquidGlassPalette.current
-    val tokens = remember(isDarkSurface, palette) {
-        resolveAmContextMenuSurfaceTokens(isDarkSurface = isDarkSurface, glassPalette = palette)
-    }
-    val destructiveColor = if (amColors.isDark == isDarkSurface) {
-        amColors.destructive
-    } else if (isDarkSurface) {
-        Color(0xFFFF453A)
-    } else {
-        Color(0xFFD70015)
-    }
-    val bodyColor = if (isDarkSurface) tokens.labelSecondary else amColors.labelSecondary
     val actionGuard = remember(confirmation, visible) { ConfirmationActionGuard() }
     var actionCommitted by remember(confirmation, visible) { mutableStateOf(false) }
     val currentVisible by rememberUpdatedState(visible)
@@ -1030,88 +1027,44 @@ private fun ServerDestructiveMenu(
     val currentOnDismiss by rememberUpdatedState(onDismiss)
     val confirmEnabled = visible && !isSubmitting && !actionCommitted
     val cancelEnabled = visible && !actionCommitted
-    val commit: (String) -> Unit = { target ->
-        when (target) {
-            ConfirmDeleteTarget -> {
-                if (actionGuard.tryConfirm(isVisible = currentVisible, isSubmitting = currentIsSubmitting)) {
-                    actionCommitted = true
-                    currentOnConfirm()
-                }
-            }
-            CancelDeleteTarget -> {
-                if (actionGuard.tryDismiss(isVisible = currentVisible)) {
-                    actionCommitted = true
-                    currentOnDismiss()
-                }
-            }
-        }
-    }
-    BackHandler(enabled = visible, onBack = { commit(CancelDeleteTarget) })
-    LiquidMenuOverlayHost(
-        visible = visible,
-        anchor = remember { LiquidMenuAnchor(anchorYFraction = 0.38f, preferredWidthDp = 324f, hideTriggerSource = false) },
-        onDismiss = { commit(CancelDeleteTarget) },
-        onCommitTarget = commit,
-        backdrop = backdrop,
-        isDarkSurface = isDarkSurface,
-        onCollapseFinished = onCollapseFinished,
-        panelTestTag = "server_delete_confirmation",
-        scrimTestTag = "server_delete_outside",
-    ) {
-        Column(
-            modifier = Modifier.fillMaxWidth().heightIn(max = 320.dp)
-                .verticalScroll(rememberScrollState())
-                .semantics { paneTitle = title }
-                .padding(vertical = 8.dp),
-        ) {
-            Text(
-                title,
-                style = AmTheme.typography.headline,
-                color = tokens.labelPrimary,
-                modifier = Modifier.padding(horizontal = 18.dp, vertical = 8.dp).semantics { heading() },
-            )
-            Text(
-                body,
-                style = AmTheme.typography.subhead,
-                color = bodyColor,
-                modifier = Modifier.padding(start = 18.dp, end = 18.dp, bottom = 12.dp).testTag("server_delete_warning"),
-            )
-            HorizontalDivider(Modifier.padding(horizontal = 18.dp), thickness = 0.5.dp, color = tokens.dividerColor)
-            ServerDeleteMenuItem(
-                target = CancelDeleteTarget,
-                label = cancelLabel,
-                color = if (cancelEnabled) tokens.labelPrimary else tokens.labelPrimary.copy(alpha = 0.42f),
-                enabled = cancelEnabled,
-                onClick = commit,
-            )
-            ServerDeleteMenuItem(
-                target = ConfirmDeleteTarget,
-                label = actionLabel,
-                color = if (confirmEnabled) destructiveColor else destructiveColor.copy(alpha = 0.42f),
-                enabled = confirmEnabled,
-                onClick = commit,
-            )
-        }
-    }
-}
 
-@Composable
-private fun ServerDeleteMenuItem(target: String, label: String, color: Color, enabled: Boolean, onClick: (String) -> Unit) {
-    Box(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp).heightIn(min = 46.dp)
-            .testTag(target)
-            .liquidMenuTarget(target, enabled = enabled)
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                enabled = enabled,
-                role = Role.Button,
-                onClick = { onClick(target) },
-            ).padding(horizontal = 12.dp, vertical = 8.dp),
-        contentAlignment = Alignment.CenterStart,
-    ) {
-        Text(label, style = AmTheme.typography.body, color = color)
+    val handleDismiss: () -> Unit = {
+        if (actionGuard.tryDismiss(isVisible = currentVisible)) {
+            actionCommitted = true
+            currentOnDismiss()
+        }
     }
+    val handleConfirm: () -> Unit = {
+        if (actionGuard.tryConfirm(isVisible = currentVisible, isSubmitting = currentIsSubmitting)) {
+            actionCommitted = true
+            currentOnConfirm()
+        }
+    }
+
+    WeiloMochiDialog(
+        visible = visible,
+        onDismissRequest = handleDismiss,
+        title = title,
+        message = body,
+        dismissOnOutsideTap = cancelEnabled,
+        dismissOnBack = cancelEnabled,
+        modifier = Modifier.testTag("server_delete_confirmation"),
+        actions = listOf(
+            weiloDialogAction(
+                label = cancelLabel,
+                role = MochiDialogActionRole.Cancel,
+                enabled = cancelEnabled,
+                onClick = handleDismiss,
+            ),
+            weiloDialogAction(
+                label = actionLabel,
+                role = MochiDialogActionRole.Destructive,
+                holdToConfirm = confirmation.holdToConfirm,
+                enabled = confirmEnabled,
+                onClick = handleConfirm,
+            ),
+        ),
+    )
 }
 
 @Composable
@@ -1122,16 +1075,25 @@ internal fun ServerPageTopBar(
     onAddServer: (() -> Unit)? = null,
     backEnabled: Boolean = true,
 ) {
-    val colors = LocalAmM0Colors.current
-    val brandText = serverBrandTextColor()
-    Box(Modifier.fillMaxWidth().height(48.dp).background(colors.surfaceCard).padding(horizontal = 16.dp)) {
+    val colors = AmTheme.colors
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(52.dp)
+            .background(colors.surfaceCard)
+            .padding(horizontal = 16.dp),
+    ) {
         Row(
-            modifier = Modifier.align(Alignment.CenterStart).height(48.dp).testTag(backTag)
-                .clickable(enabled = backEnabled, role = Role.Button, onClick = onBack).padding(horizontal = 4.dp),
+            modifier = Modifier
+                .align(Alignment.CenterStart)
+                .height(48.dp)
+                .testTag(backTag)
+                .clickable(enabled = backEnabled, role = Role.Button, onClick = onBack)
+                .padding(horizontal = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(2.dp),
         ) {
-            val backTint = if (backEnabled) brandText else colors.labelTertiary
+            val backTint = if (backEnabled) colors.brandText else colors.labelTertiary
             Image(
                 painter = rememberVectorPainter(WeiloMochiIcons.chevronBack()),
                 contentDescription = null,
@@ -1139,13 +1101,21 @@ internal fun ServerPageTopBar(
                 modifier = Modifier.size(18.dp),
             )
             Text(
-                stringResource(R.string.server_settings_back),
-                style = MaterialTheme.typography.titleMedium,
+                text = stringResource(R.string.server_settings_back),
+                style = AmTheme.typography.headline,
                 color = backTint,
             )
         }
-        Text(title, style = MaterialTheme.typography.titleMedium, color = colors.labelPrimary, maxLines = 1,
-            overflow = TextOverflow.Ellipsis, modifier = Modifier.align(Alignment.Center).padding(horizontal = 76.dp))
+        Text(
+            text = title,
+            style = AmTheme.typography.navInlineTitle,
+            color = colors.labelPrimary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier
+                .align(Alignment.Center)
+                .padding(horizontal = 88.dp),
+        )
         if (onAddServer != null) {
             Box(
                 modifier = Modifier
@@ -1155,7 +1125,11 @@ internal fun ServerPageTopBar(
                     .padding(8.dp),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(WeiloMochiIcons.add(), contentDescription = stringResource(R.string.server_settings_add), tint = colors.brandPrimary)
+                Icon(
+                    imageVector = WeiloMochiIcons.add(),
+                    contentDescription = stringResource(R.string.server_settings_add),
+                    tint = colors.brandPrimary,
+                )
             }
         }
     }

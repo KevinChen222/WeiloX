@@ -34,11 +34,10 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.amplayer.navidrome.core.designsystem.components.AmCard
 import com.amplayer.navidrome.core.designsystem.components.AmHairlineDivider
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiButton
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiListSection
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.designsystem.theme.tabularNumbers
 import com.amplayer.navidrome.data.CustomFontManager
@@ -46,13 +45,12 @@ import com.amplayer.navidrome.data.CustomFontValidation
 import com.amplayer.navidrome.ui.CustomFontFeedback
 import com.amplayer.navidrome.ui.CustomFontOperation
 import com.amplayer.navidrome.ui.UiSettingsViewModel
-import com.kyant.capsule.ContinuousRoundedRectangle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import ui.feice.mochi.basic.MochiButtonStyle
+import ui.feice.mochi.shape.MochiRoundedRectangle
 
-private val FontCardShape = ContinuousRoundedRectangle(18.dp)
-private val FontPreviewShape = ContinuousRoundedRectangle(12.dp)
+private val FontPreviewShape = MochiRoundedRectangle(14.dp)
 
 @Composable
 fun CustomFontSettingsSection(
@@ -103,29 +101,16 @@ fun CustomFontSettingsSection(
         if (uri != null) viewModel.importCustomFont(uri)
     }
 
-    Column(
+    WeiloMochiListSection(
+        header = if (showSectionHeader) "字体" else null,
         modifier = modifier
             .fillMaxWidth()
             .testTag("settings_custom_font_section"),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        if (showSectionHeader) {
-            Text(
-                text = "字体",
-                style = AmTheme.typography.caption1.copy(
-                    fontWeight = FontWeight.Medium,
-                    letterSpacing = 0.2.sp,
-                ),
-                color = colors.labelSecondary,
-                modifier = Modifier.padding(horizontal = 8.dp),
-            )
-        }
-
-        AmCard(shape = FontCardShape, modifier = Modifier.fillMaxWidth()) {
-            Column(
-                modifier = Modifier.padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -269,7 +254,6 @@ fun CustomFontSettingsSection(
                         )
                     }
                 }
-            }
         }
     }
 }

@@ -79,6 +79,7 @@ internal fun SettingsSlider(
     format: (Float) -> String,
     onCommit: (Float) -> Unit,
     tag: String,
+    modifier: Modifier = Modifier,
     default: Float? = null,
     origin: Float? = null,
     detents: List<Float> = emptyList(),
@@ -94,7 +95,7 @@ internal fun SettingsSlider(
         }
     }
     val colors = AmTheme.colors
-    Column {
+    Column(modifier = modifier) {
         Row(modifier = Modifier.heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(title, modifier = Modifier.weight(1f), style = AmTheme.typography.body, color = colors.labelPrimary)
             if (default != null && shown != default) {
