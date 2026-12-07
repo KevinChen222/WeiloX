@@ -44,10 +44,17 @@ enum class AppLauncherIcon(
     @param:DrawableRes val foregroundRes: Int,
     @param:ColorRes val backgroundColorRes: Int,
 ) {
+    EIGHT_MAN_W2(
+        aliasSuffix = ".Launcher8ManW2",
+        displayLabel = "8MAN-W2",
+        subtitle = "默认图标",
+        foregroundRes = R.drawable.weilox_8man_w2_icon_foreground,
+        backgroundColorRes = R.color.weilox_8man_w2_icon_background,
+    ),
     EIGHT_MAN_N(
         aliasSuffix = ".Launcher8ManN",
         displayLabel = "8MAN-N",
-        subtitle = "默认图标",
+        subtitle = "备用图标",
         foregroundRes = R.drawable.weilox_8man_n_icon_foreground,
         backgroundColorRes = R.color.weilox_8man_n_icon_background,
     ),
@@ -67,11 +74,12 @@ enum class AppLauncherIcon(
     );
 
     companion object {
-        val DEFAULT: AppLauncherIcon = EIGHT_MAN_N
+        val DEFAULT: AppLauncherIcon = EIGHT_MAN_W2
 
         fun fromNameOrDefault(name: String?): AppLauncherIcon {
             val normalized = name?.trim()?.uppercase() ?: return DEFAULT
             return when (normalized) {
+                EIGHT_MAN_W2.name, "8MAN-W2", "8MAN_W2", "8MAN W2", "LAUNCHER8MANW2" -> EIGHT_MAN_W2
                 EIGHT_MAN_N.name, "8MAN-N", "8MAN_N", "8MAN N", "LAUNCHER8MANN" -> EIGHT_MAN_N
                 EIGHT_MAN_W.name, "8MAN-W", "8MAN_W", "8MAN W", "LAUNCHER8MANW" -> EIGHT_MAN_W
                 EIGHT_MAN.name, "8MAN", "LAUNCHER8MAN" -> EIGHT_MAN
@@ -115,11 +123,13 @@ object LauncherIconSwitcher {
     }
 
     internal fun resolveCurrentIcon(
+        eightManW2State: Int,
         eightManNState: Int,
         eightManWState: Int,
         eightManState: Int,
     ): AppLauncherIcon = resolveCurrentIcon(
         mapOf(
+            AppLauncherIcon.EIGHT_MAN_W2 to eightManW2State,
             AppLauncherIcon.EIGHT_MAN_N to eightManNState,
             AppLauncherIcon.EIGHT_MAN_W to eightManWState,
             AppLauncherIcon.EIGHT_MAN to eightManState,
@@ -158,11 +168,13 @@ object LauncherIconSwitcher {
     }
 
     internal fun resolveReconcileTarget(
+        eightManW2State: Int,
         eightManNState: Int,
         eightManWState: Int,
         eightManState: Int,
     ): AppLauncherIcon? = resolveReconcileTarget(
         mapOf(
+            AppLauncherIcon.EIGHT_MAN_W2 to eightManW2State,
             AppLauncherIcon.EIGHT_MAN_N to eightManNState,
             AppLauncherIcon.EIGHT_MAN_W to eightManWState,
             AppLauncherIcon.EIGHT_MAN to eightManState,
@@ -174,10 +186,12 @@ object LauncherIconSwitcher {
     ): Boolean = resolveReconcileTarget(states) != null
 
     internal fun needsAliasReconcile(
+        eightManW2State: Int,
         eightManNState: Int,
         eightManWState: Int,
         eightManState: Int,
     ): Boolean = resolveReconcileTarget(
+        eightManW2State = eightManW2State,
         eightManNState = eightManNState,
         eightManWState = eightManWState,
         eightManState = eightManState,
@@ -275,45 +289,54 @@ internal fun AppLauncherIconSelector(
             style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.Medium),
             color = colors.labelPrimary,
         )
-        Row(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .selectableGroup(),
-            horizontalArrangement = Arrangement.spacedBy(14.dp),
-            verticalAlignment = Alignment.Top,
+            verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            AppLauncherIcon.entries.forEach { option ->
-                val isSelected = option == selectedIcon
-                WeiloMochiSelectFrame(
-                    selected = isSelected,
-                    onClick = {
-                        if (!isSelected) {
-                            onSelectIcon(option)
-                        }
-                    },
-                    label = option.displayLabel,
-                    showCheck = true,
-                    cornerRadius = 18.dp,
-                    frameModifier = Modifier
-                        .size(ADAPTIVE_ICON_PREVIEW_TILE_SIZE + 12.dp)
-                        .testTag("settings_app_icon_${option.name.lowercase()}"),
+            AppLauncherIcon.entries.chunked(2).forEach { rowIcons ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.Top,
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(colorResource(id = option.backgroundColorRes))
-                            .border(
-                                width = 0.5.dp,
-                                color = Color.Black.copy(alpha = 0.12f),
-                                shape = iconBorderShape,
-                            ),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Image(
-                            painter = painterResource(id = option.foregroundRes),
-                            contentDescription = option.displayLabel,
-                            modifier = Modifier.requiredSize(ADAPTIVE_ICON_FOREGROUND_LAYER_SIZE),
-                        )
+                    rowIcons.forEach { option ->
+                        val isSelected = option == selectedIcon
+                        WeiloMochiSelectFrame(
+                            selected = isSelected,
+                            onClick = {
+                                if (!isSelected) {
+                                    onSelectIcon(option)
+                                }
+                            },
+                            modifier = Modifier.weight(1f),
+                            label = option.displayLabel,
+                            subtitle = option.subtitle,
+                            showCheck = true,
+                            cornerRadius = 18.dp,
+                            frameModifier = Modifier
+                                .size(ADAPTIVE_ICON_PREVIEW_TILE_SIZE + 12.dp)
+                                .testTag("settings_app_icon_${option.name.lowercase()}"),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(colorResource(id = option.backgroundColorRes))
+                                    .border(
+                                        width = 0.5.dp,
+                                        color = Color.Black.copy(alpha = 0.12f),
+                                        shape = iconBorderShape,
+                                    ),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Image(
+                                    painter = painterResource(id = option.foregroundRes),
+                                    contentDescription = option.displayLabel,
+                                    modifier = Modifier.requiredSize(ADAPTIVE_ICON_FOREGROUND_LAYER_SIZE),
+                                )
+                            }
+                        }
                     }
                 }
             }

@@ -33,12 +33,15 @@ To keep the project strictly compliant with `GPL-3.0-or-later`, the following is
 
 ---
 
-## 3. Direct Upstream Maven Dependencies
+## 3. Direct Upstream Maven Dependencies & Vendored Composite Builds
 
-All direct Maven dependencies used across the 15 Gradle modules (`:app`, `:core:model`, `:core:jelly`, `:core:subsonic`, `:core:database`, `:core:playback`, `:core:liquidglass`, `:core:liquidmenu`, `:core:designsystem-am`, `:core:miniplayer`, `:core:contextmenu`, `:core:local-scanner`, `:core:lyrics`, `:core:lyrics-ui`, `:benchmark`) are compatible with `GPL-3.0-or-later`:
+All direct Maven dependencies and vendored composite builds used across the 16 Gradle modules (`:app`, `:core:model`, `:core:media-container`, `:core:jelly`, `:core:subsonic`, `:core:database`, `:core:playback`, `:core:liquidglass`, `:core:liquidmenu`, `:core:designsystem-am`, `:core:miniplayer`, `:core:contextmenu`, `:core:local-scanner`, `:core:lyrics`, `:core:lyrics-ui`, `:benchmark`) plus `third-party/mochi-compose` are compatible with `GPL-3.0-or-later`:
 
 | Library / Artifact | License | Role in Project |
 | :--- | :--- | :--- |
+| **`feice11/mochi-compose`** (`third-party/mochi-compose`: `:mochi-compose`, `:mochi-ios`, `:mochi-icons`) | Apache-2.0 / MIT | Core iOS 26 UI components, G2 continuity geometry (`MochiContinuity`/`MochiConcentric`), spring physics (`MochiSprings`/`MochiMotionTokens`), smooth gradients, Dynamic Island toast, theme reveal, and Ionicons baseline (clean-room composite build) |
+| **`Nevodev/Cresto`** (vendored in `third-party/mochi-compose`) | Apache-2.0 | Exponential rubber-band overscroll physics (`OffsetOverscrollEffect`) |
+| **`ionic-team/ionicons`** `8.1.0` (vendored in `third-party/mochi-compose:mochi-icons`) | MIT | Vector icon assets for iOS 26 UI chrome |
 | **Kotlin Stdlib / `kotlinx.coroutines` / `kotlinx.serialization` / `kotlinx.collections.immutable`** | Apache-2.0 | Language runtime, concurrency, zero-reflection JSON serialization, Compose-stable immutable collections |
 | **AndroidX Jetpack** (`Core`, `Activity`, `Lifecycle`, `Compose`, `Room`, `Paging 3`, `DataStore`, `WorkManager`, `Glance`, `Palette`, `WindowSizeClass`, `Metrics Performance`, `Macrobenchmark`, `ProfileInstaller`) | Apache-2.0 | Native Android UI, offline-first SSOT persistence, pagination, widgets, performance profiling, Baseline Profiles |
 | **AndroidX Media3** (`exoplayer`, `session`, `datasource-okhttp`, `database`) | Apache-2.0 | Background `MediaLibraryService`, audio playback, Gapless pipeline, `SimpleCache`, Android Auto integration |
@@ -55,6 +58,11 @@ All direct Maven dependencies used across the 15 Gradle modules (`:app`, `:core:
 | **`tomakino/lyricon`** / **`xiaowine/Lyric-Getter`** | Apache-2.0 | Optional status-bar / live-island lyric provider APIs |
 | **`HChenX/SuperLyricApi`** | LGPL-2.1 | Optional status-bar lyric provider API |
 | **JUnit 4** (`junit:junit`, test scope only) | EPL-1.0 | JVM unit testing framework |
+
+### Vendored `mochi-compose` Clean-Room Composite Build
+
+- WeiloX integrates **[`feice11/mochi-compose`](https://github.com/feice11/mochi-compose)** as a local Gradle Composite Build (`third-party/mochi-compose`) under **Apache-2.0** (core & iOS modules, plus **Cresto** overscroll) and **MIT** (`ionic-team/ionicons` `8.1.0`).
+- To maintain strict `GPL-3.0-or-later` compatibility, all 5 upstream non-open-source liquid glass files and their shader/uniform drivers were completely removed and replaced with a clean-room **Apache-2.0** implementation built on `io.github.kyant0:backdrop:1.0.6`. Full details and license texts are located in [`third-party/mochi-compose/THIRD_PARTY_NOTICES.md`](./third-party/mochi-compose/THIRD_PARTY_NOTICES.md) and [`third-party/mochi-compose/LICENSE`](./third-party/mochi-compose/LICENSE).
 
 ### Bundled FFmpeg audio fallback
 

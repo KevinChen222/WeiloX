@@ -1,0 +1,1 @@
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android"><background android:drawable="@color/weilox_8man_w2_icon_background"/><foreground android:drawable="@drawable/weilox_8man_w2_icon_foreground"/><monochrome android:drawable="@drawable/weilox_8man_w2_icon_monochrome"/></adaptive-icon>

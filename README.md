@@ -8,7 +8,7 @@
 
 ![Platform](https://img.shields.io/badge/Platform-Android%2010%2B%20(API%2029%2B)-3DDC84?style=flat-square&logo=android&logoColor=white)
 ![Kotlin](https://img.shields.io/badge/Kotlin-2.3.21-7F52FF?style=flat-square&logo=kotlin&logoColor=white)
-![Compose](https://img.shields.io/badge/Jetpack%20Compose-Material%203-4285F4?style=flat-square&logo=jetpackcompose&logoColor=white)
+![Compose](https://img.shields.io/badge/Jetpack%20Compose-Mochi%20iOS%2026-4285F4?style=flat-square&logo=jetpackcompose&logoColor=white)
 ![Media3](https://img.shields.io/badge/Media3-ExoPlayer%201.11.1-0F9D58?style=flat-square)
 ![License](https://img.shields.io/badge/License-GPLv3%2B-blue?style=flat-square)
 
@@ -16,7 +16,7 @@
 
 ---
 
-**WeiloX** 是一款**高仿 Apple Music 视觉与交互体验**的原生 Android 音乐播放器，同时支持 **Navidrome / OpenSubsonic** 音乐服务器与**本地无损音频库**。项目采用 **Kotlin + Jetpack Compose + Material 3 + AndroidX Media3** 独立构建，专注于 120Hz 高刷新率手感、Apple Music 风格的 Liquid Glass 液态玻璃质感、流体背景逐字歌词与离线优先（Offline-First）日常主力听歌体验。
+**WeiloX** 是一款**高仿 Apple Music 视觉与交互体验**的原生 Android 音乐播放器，同时支持 **Navidrome / OpenSubsonic** 音乐服务器与**本地无损音频库**。项目采用 **Kotlin + Jetpack Compose + Mochi Compose（iOS 26 设计基线）+ AndroidX Media3** 独立构建，专注于 120Hz 高刷新率手感、Liquid Glass 液态玻璃质感、流体背景逐字歌词与离线优先（Offline-First）日常主力听歌体验。
 
 > [!NOTE]
 > **项目说明与灵感来源**
@@ -25,10 +25,20 @@
 
 ---
 
-## 共同作者与致谢
+## 核心致谢与共同作者
 
-- 感谢 **[@ha7man88](https://github.com/ha7man88)** 为 WeiloX 设计并贡献应用图标包！
+### 特别致谢：[`feice11/mochi-compose`](https://github.com/feice11/mochi-compose)
+
+WeiloX **`v2.0.0`** 的视觉与交互大重构深度受益于 **[`feice11/mochi-compose`](https://github.com/feice11/mochi-compose)**，在此向作者及全体贡献者致以诚挚感谢：
+
+- **核心 UI 与动效架构基线**：WeiloX `v2.0.0` 以 `mochi-compose` 作为全应用 iOS 26 控件体系（开关、按钮、分段胶囊、分组卡片、底部操作表、选择框等，全仓零 Material 3 控件残留）、**G2 连续曲率几何**（`MochiContinuity` / `MochiConcentric`）、**弹簧物理体系**（`MochiSprings` / `MochiMotionTokens`）、**Cresto 越界阻尼回弹**（`ProvideMochiOverscroll` / `mochiContainedScroll`）、**16 段防色带平滑渐变**（`MochiSmoothGradient`）、**顶部灵动岛提示**（Dynamic Island Toast）、**物理圆角主题揭开动效**（Theme Reveal）与 **Ionicons (MIT)** 图标基线。
+- **GPL-3.0-or-later 净室合规集成**：为严格遵守 `GPL-3.0-or-later` 开源协议，WeiloX 在 `third-party/mochi-compose` 采用纯 **Apache-2.0 / MIT** Composite Build 方式引入，彻底移除上游 5 份非开源液态玻璃着色器文件，并以基于 **`io.github.kyant0:backdrop:1.0.6`**（Apache-2.0）的参数对齐净室实现无缝替代（详见 [`third-party/mochi-compose/THIRD_PARTY_NOTICES.md`](./third-party/mochi-compose/THIRD_PARTY_NOTICES.md) 与 [`NOTICE.md`](./NOTICE.md)）。
+
+### 其他共同作者与致谢
+
+- 感谢 **[@ha7man88](https://github.com/ha7man88)** 为 WeiloX 设计并贡献全新四款应用图标包（`8MAN-W2` / `8MAN-N` / `8MAN-W` / `8MAN`）！
 - 感谢 **[Zennmn/LyricKt](https://github.com/Zennmn/LyricKt)** 在逐字歌词排版、均衡换行、平滑时钟与动效节奏方面带来的开源灵感（WeiloX 的歌词渲染与动效引擎均基于 Kotlin / Jetpack Compose 独立实现）。
+- 感谢 **[Kyant0/AndroidLiquidGlass](https://github.com/Kyant0/AndroidLiquidGlass)**、**[Kyant0/Capsule](https://github.com/Kyant0/Capsule)** 与 **[Nevodev/Cresto](https://github.com/Nevodev/Cresto)** 在液态玻璃光学、G2 超椭圆曲率与越界物理方面的开源贡献。
 - 感谢 **Gemini** 作为 AI 共同作者参与本项目的架构演进、性能优化与开发协作。
 
 ## 友情链接
@@ -77,12 +87,13 @@
 - **120Hz 零重组渲染与精雕排版**：切行零额外重组、PLL 平滑锁相时钟、动态规划均衡换行与中英文微距排版、点击行乐观预览跳转、节奏自适应弹簧滚动、长音节柔和辉光、单曲时间偏移微调、双 5 秒自动隐藏焦点模式与歌词分享卡片。
 - 可选状态栏歌词广播（默认关闭，支持 Lyricon / Lyric-Getter / SuperLyricApi）。
 
-### 6. Liquid Glass 光学与流畅动效体系
-- 100% Jetpack Compose + Material 3 独立实现，内置连续 G2 超椭圆圆角（`Kyant0/Capsule`）、Android 13+ 实时光学液态玻璃折射透镜与**背景深浅自适应顶部渐进模糊**（Android 10–12 自动回退静态磨砂）、单 Pass 解析式 `erf()` AGSL 封面无缝高斯投影与 AGSL 封面流体渐变背景。
-- 独立果冻弹性物理底座、**MiniPlayer 长按直开滑选快捷菜单**与单容器连续形变、卡片锚点跟随液态菜单、沉浸式艺人详情页与 iOS 表单卡片式悬浮设置中心。
+### 6. Mochi Compose iOS 26 界面、Liquid Glass 光学与 120Hz 动效体系
+- **全量 iOS 26 控件与连续几何**：基于 [`feice11/mochi-compose`](https://github.com/feice11/mochi-compose) 构建全应用 iOS 26 控件与 G2 同心圆角几何（`MochiContinuity` / `MochiConcentric`）、全局 **Cresto** 越界阻尼回弹、**16 段防色带平滑渐变**（`MochiSmoothGradient`）、顶部灵动岛提示（Dynamic Island Toast）、四态主题平滑揭开动效与 **Ionicons** 图标基线。
+- **共享 `0.5x` 液态玻璃光学与 120Hz 流畅度**：Android 13+ 实时光学液态玻璃折射透镜与背景深浅自适应反色（Android 10–12 自动回退静态磨砂）、底栏多胶囊共享单条 `0.5x` 离屏融合模糊带、单 Pass 解析式 `erfc()` AGSL 封面无缝高斯投影、AGSL 封面流体渐变背景，以及高频列表硬件圆角裁切快路径。
+- **独立果冻弹性物理与交互细节**：**MiniPlayer 长按直开滑选快捷菜单**与单容器连续果冻形变、分体底栏双弹簧拖尾滑块与 4 态搜索无缝变形、卡片锚点原位齐边展开液态菜单、沉浸式专辑/艺人详情页与悬浮设置中心。
 
-### 7. 桌面小组件、图标切换与备份
-- 提供 **Glance 2×2 / 4×2** 桌面小组件、App Shortcuts、三桌面图标切换（8MAN-N / 8MAN-W / 8MAN），以及基于系统存储访问框架（SAF）的本地备份与恢复。
+### 7. 桌面小组件、四款图标切换与备份
+- 提供 **Glance 2×2 / 4×2** 桌面小组件、App Shortcuts、**四款自适应与主题桌面图标切换**（默认 **`8MAN-W2`**，可选 `8MAN-N` / `8MAN-W` / `8MAN`，支持升级自动收敛防双图标），以及基于系统存储访问框架（SAF）的本地备份与恢复。
 
 ---
 
@@ -119,7 +130,7 @@
 | **Android SDK** | `compileSdk = 36` · `targetSdk = 35` · `minSdk = 29`（Android 10+） |
 | **Gradle / AGP** | Gradle `8.13` · AGP `8.13.2`（已启用 R8 Full Mode） |
 | **Kotlin / KSP** | Kotlin `2.3.21` · KSP `2.3.14` |
-| **UI 框架** | Jetpack Compose BOM `2026.05.01` · Material 3 · Glance `1.2.0` |
+| **UI 框架** | Jetpack Compose BOM `2026.05.01` · Mochi Compose `0.3.0`（Apache-2.0/MIT Composite Build）· Glance `1.2.0` |
 | **音频与网络** | Media3 `1.11.1` · FFmpeg `8.1.2` · OkHttp `5.3.2` · Retrofit `3.0.0` · Ktor `3.4.4` · Coil `3.5.0` |
 | **数据与注入** | Room `2.8.5` · Paging `3.4.2` · DataStore `1.3.0` · WorkManager `2.11.2` · Dagger Hilt `2.58` |
 

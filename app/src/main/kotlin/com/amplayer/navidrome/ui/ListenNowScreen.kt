@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
@@ -29,6 +30,7 @@ import androidx.compose.foundation.text.BasicText
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.compositionLocalOf
@@ -67,10 +69,15 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.paging.compose.LazyPagingItems
@@ -131,6 +138,7 @@ import com.amplayer.navidrome.ui.navigation.computeHeroBottomBlurStripLayout
 import com.amplayer.navidrome.ui.navigation.resolveRootTabReselectOutcome
 import com.amplayer.navidrome.ui.navigation.smoothScrollToTop
 import com.amplayer.navidrome.ui.playlists.LocalPlaylistActions
+import kotlin.math.ceil
 import kotlin.math.roundToInt
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
@@ -1079,6 +1087,108 @@ internal fun HeroAlbumCardEditorialOverlay(
     }
 }
 
+/**
+ * Script-invariant vertical layout metrics for horizontal Home carousels ([AlbumHorizontalCarousel]
+ * and [RecentSongsCarousel]).
+ *
+ * Locking single-line text metrics (`includeFontPadding = false`, [LineHeightStyle.Trim.None],
+ * [LineHeightStyle.Mode.Tight]) together with explicit per-slot and carousel-row heights keeps the
+ * `LazyRow` cross-axis height constant regardless of whether visible cards use Latin or taller CJK
+ * fallback fonts.
+ */
+@Immutable
+internal data class HomeCarouselCardLayoutMetrics(
+    val coverSize: Dp,
+    val verticalSpacing: Dp,
+    val titleSlotHeight: Dp,
+    val artistSlotHeight: Dp,
+    val rowHeight: Dp,
+)
+
+internal object HomeCarouselCardSpec {
+    val AlbumCoverSize: Dp = 156.dp
+    val RecentSongCoverSize: Dp = 136.dp
+    val VerticalSpacing: Dp = 6.dp
+    private val FallbackTitleLineHeight: TextUnit = 19.sp
+    private val FallbackArtistLineHeight: TextUnit = 16.sp
+
+    val TextPlatformStyle: PlatformTextStyle = PlatformTextStyle(includeFontPadding = false)
+    val TextLineHeightStyle: LineHeightStyle = LineHeightStyle(
+        alignment = LineHeightStyle.Alignment.Center,
+        trim = LineHeightStyle.Trim.None,
+        mode = LineHeightStyle.Mode.Tight,
+    )
+
+    fun resolveTitleTextStyle(
+        baseStyle: TextStyle,
+        color: Color,
+    ): TextStyle = baseStyle.copy(
+        fontWeight = FontWeight.Medium,
+        color = color,
+        platformStyle = TextPlatformStyle,
+        lineHeightStyle = TextLineHeightStyle,
+    )
+
+    fun resolveArtistTextStyle(
+        baseStyle: TextStyle,
+        color: Color,
+    ): TextStyle = baseStyle.copy(
+        color = color,
+        platformStyle = TextPlatformStyle,
+        lineHeightStyle = TextLineHeightStyle,
+    )
+
+    fun computeMetrics(
+        coverSize: Dp,
+        titleLineHeight: TextUnit,
+        artistLineHeight: TextUnit,
+        density: Density,
+        verticalSpacing: Dp = VerticalSpacing,
+    ): HomeCarouselCardLayoutMetrics = with(density) {
+        val safeTitleLineHeight = if (titleLineHeight.isSp) titleLineHeight else FallbackTitleLineHeight
+        val safeArtistLineHeight = if (artistLineHeight.isSp) artistLineHeight else FallbackArtistLineHeight
+        val coverPx = coverSize.roundToPx()
+        val spacingPx = verticalSpacing.roundToPx()
+        val titleSlotPx = ceil(safeTitleLineHeight.toPx()).toInt().coerceAtLeast(1)
+        val artistSlotPx = ceil(safeArtistLineHeight.toPx()).toInt().coerceAtLeast(1)
+        val rowHeightPx = coverPx + spacingPx + titleSlotPx + spacingPx + artistSlotPx
+        HomeCarouselCardLayoutMetrics(
+            coverSize = coverSize,
+            verticalSpacing = verticalSpacing,
+            titleSlotHeight = titleSlotPx.toDp(),
+            artistSlotHeight = artistSlotPx.toDp(),
+            rowHeight = rowHeightPx.toDp(),
+        )
+    }
+}
+
+@Composable
+private fun HomeCarouselSingleLineText(
+    text: String,
+    style: TextStyle,
+    slotHeight: Dp,
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(slotHeight),
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        BasicText(
+            text = text,
+            style = style,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier
+                .fillMaxWidth()
+                .wrapContentHeight(
+                    align = Alignment.CenterVertically,
+                    unbounded = true,
+                ),
+        )
+    }
+}
+
 @Composable
 private fun AlbumHorizontalCarousel(
     title: String,
@@ -1091,14 +1201,23 @@ private fun AlbumHorizontalCarousel(
 ) {
     val colors = AmTheme.colors
     val typography = AmTheme.typography
+    val density = LocalDensity.current
     val sectionTitleStyle = remember(typography, colors.labelPrimary) {
         typography.title2.copy(color = colors.labelPrimary)
     }
     val cardTitleStyle = remember(typography, colors.labelPrimary) {
-        typography.subhead.copy(fontWeight = FontWeight.Medium, color = colors.labelPrimary)
+        HomeCarouselCardSpec.resolveTitleTextStyle(typography.subhead, colors.labelPrimary)
     }
     val cardArtistStyle = remember(typography, colors.labelSecondary) {
-        typography.caption1.copy(color = colors.labelSecondary)
+        HomeCarouselCardSpec.resolveArtistTextStyle(typography.caption1, colors.labelSecondary)
+    }
+    val cardMetrics = remember(density, cardTitleStyle.lineHeight, cardArtistStyle.lineHeight) {
+        HomeCarouselCardSpec.computeMetrics(
+            coverSize = HomeCarouselCardSpec.AlbumCoverSize,
+            titleLineHeight = cardTitleStyle.lineHeight,
+            artistLineHeight = cardArtistStyle.lineHeight,
+            density = density,
+        )
     }
     val placeholderIcon = WeiloMochiIcons.musicalNotes(selected = false)
     val cardPlaceholder: @Composable () -> Unit = remember(placeholderIcon, colors.labelTertiary) {
@@ -1123,7 +1242,9 @@ private fun AlbumHorizontalCarousel(
         LazyRow(
             state = rowState,
             overscrollEffect = rowOverscroll,
-            modifier = Modifier.mochiContainedScroll(rowOverscroll),
+            modifier = Modifier
+                .height(cardMetrics.rowHeight)
+                .mochiContainedScroll(rowOverscroll),
             contentPadding = PaddingValues(horizontal = 20.dp),
             horizontalArrangement = Arrangement.spacedBy(14.dp),
         ) {
@@ -1152,14 +1273,15 @@ private fun AlbumHorizontalCarousel(
                 }
                 Column(
                     modifier = Modifier
-                        .width(156.dp)
+                        .width(cardMetrics.coverSize)
+                        .height(cardMetrics.rowHeight)
                         .testTag(sourceKey)
                         .amContextMenuAnchorTrigger(
                             onTap = onTapCard,
                             mergeDescendants = true,
                             onOpenMenu = onOpenCardMenu,
                         ),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(cardMetrics.verticalSpacing),
                 ) {
                     val albumCoverRequest = remember(album) {
                         SubsonicCoverRequest.from(album, CoverArtTier.GRID_400)
@@ -1169,22 +1291,20 @@ private fun AlbumHorizontalCarousel(
                         contentDescription = null,
                         shape = HomeArtworkCardShape,
                         modifier = Modifier
-                            .size(156.dp)
+                            .size(cardMetrics.coverSize)
                             .albumZoomSourceArtwork(sourceKey = sourceKey, boundsRef = boundsRef)
                             .weiloCardPressFeedback(shape = HomeArtworkCardShape),
                         placeholderContent = cardPlaceholder,
                     )
-                    BasicText(
+                    HomeCarouselSingleLineText(
                         text = album.title,
                         style = cardTitleStyle,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+                        slotHeight = cardMetrics.titleSlotHeight,
                     )
-                    BasicText(
+                    HomeCarouselSingleLineText(
                         text = album.displayArtist,
                         style = cardArtistStyle,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+                        slotHeight = cardMetrics.artistSlotHeight,
                     )
                 }
             }
@@ -1201,14 +1321,23 @@ private fun RecentSongsCarousel(
 ) {
     val colors = AmTheme.colors
     val typography = AmTheme.typography
+    val density = LocalDensity.current
     val sectionTitleStyle = remember(typography, colors.labelPrimary) {
         typography.title2.copy(color = colors.labelPrimary)
     }
     val cardTitleStyle = remember(typography, colors.labelPrimary) {
-        typography.subhead.copy(fontWeight = FontWeight.Medium, color = colors.labelPrimary)
+        HomeCarouselCardSpec.resolveTitleTextStyle(typography.subhead, colors.labelPrimary)
     }
     val cardArtistStyle = remember(typography, colors.labelSecondary) {
-        typography.caption1.copy(color = colors.labelSecondary)
+        HomeCarouselCardSpec.resolveArtistTextStyle(typography.caption1, colors.labelSecondary)
+    }
+    val cardMetrics = remember(density, cardTitleStyle.lineHeight, cardArtistStyle.lineHeight) {
+        HomeCarouselCardSpec.computeMetrics(
+            coverSize = HomeCarouselCardSpec.RecentSongCoverSize,
+            titleLineHeight = cardTitleStyle.lineHeight,
+            artistLineHeight = cardArtistStyle.lineHeight,
+            density = density,
+        )
     }
     val placeholderIcon = WeiloMochiIcons.musicalNotes(selected = false)
     val cardPlaceholder: @Composable () -> Unit = remember(placeholderIcon, colors.labelTertiary) {
@@ -1234,7 +1363,9 @@ private fun RecentSongsCarousel(
         LazyRow(
             state = rowState,
             overscrollEffect = rowOverscroll,
-            modifier = Modifier.mochiContainedScroll(rowOverscroll),
+            modifier = Modifier
+                .height(cardMetrics.rowHeight)
+                .mochiContainedScroll(rowOverscroll),
             contentPadding = PaddingValues(horizontal = 20.dp),
             horizontalArrangement = Arrangement.spacedBy(14.dp),
         ) {
@@ -1249,13 +1380,14 @@ private fun RecentSongsCarousel(
                 }
                 Column(
                     modifier = Modifier
-                        .width(136.dp)
+                        .width(cardMetrics.coverSize)
+                        .height(cardMetrics.rowHeight)
                         .amContextMenuAnchorTrigger(
                             onTap = onTapSong,
                             mergeDescendants = true,
                             onOpenMenu = onOpenSongMenu,
                         ),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(cardMetrics.verticalSpacing),
                 ) {
                     val songCoverRequest = remember(song) {
                         SubsonicCoverRequest.from(song, CoverArtTier.THUMBNAIL_240)
@@ -1265,21 +1397,19 @@ private fun RecentSongsCarousel(
                         contentDescription = null,
                         shape = HomeArtworkCardShape,
                         modifier = Modifier
-                            .size(136.dp)
+                            .size(cardMetrics.coverSize)
                             .weiloCardPressFeedback(shape = HomeArtworkCardShape),
                         placeholderContent = cardPlaceholder,
                     )
-                    BasicText(
+                    HomeCarouselSingleLineText(
                         text = song.title,
                         style = cardTitleStyle,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+                        slotHeight = cardMetrics.titleSlotHeight,
                     )
-                    BasicText(
+                    HomeCarouselSingleLineText(
                         text = song.displayArtist,
                         style = cardArtistStyle,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+                        slotHeight = cardMetrics.artistSlotHeight,
                     )
                 }
             }
