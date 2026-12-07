@@ -4,20 +4,20 @@ import android.os.SystemClock
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
@@ -26,21 +26,18 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicText
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Text
-import androidx.compose.material3.pulltorefresh.PullToRefreshBox
-import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
-import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.Stable
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -86,6 +83,7 @@ import com.amplayer.navidrome.core.designsystem.components.AmLargeTitleCollapseS
 import com.amplayer.navidrome.core.designsystem.components.AmLargeTitleHeader
 import com.amplayer.navidrome.core.designsystem.components.AmPinnedGlassTopBar
 import com.amplayer.navidrome.core.designsystem.components.AmTabDestination
+import com.amplayer.navidrome.core.designsystem.components.AmTopChromeMetrics
 import com.amplayer.navidrome.core.designsystem.components.LocalAmBottomChromePadding
 import com.amplayer.navidrome.core.designsystem.components.LocalAmBrowseBackdropAllowed
 import com.amplayer.navidrome.core.contextmenu.LocalAmContextMenuState
@@ -97,6 +95,7 @@ import com.amplayer.navidrome.core.designsystem.cover.SubsonicCoverRequest
 import com.amplayer.navidrome.core.designsystem.cover.toCoilImageRequest
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcons
 import com.amplayer.navidrome.core.designsystem.mochi.weiloCardPressFeedback
+import com.amplayer.navidrome.core.designsystem.mochi.weiloTrackRowPressFeedback
 import com.amplayer.navidrome.core.designsystem.theme.AmArtworkRadii
 import com.amplayer.navidrome.core.designsystem.theme.AmShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
@@ -132,8 +131,15 @@ import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+import ui.feice.mochi.basic.MochiRefreshIndicator
+import ui.feice.mochi.basic.mochiRefreshHold
+import ui.feice.mochi.basic.rememberMochiRefreshState
+import ui.feice.mochi.effect.overscroll.rememberMochiOverscrollEffect
 
 /**
  * Hoisted scroll states for the Home ("主页") screen so returning from Album Detail preserves both
@@ -181,7 +187,6 @@ fun rememberListenNowScrollStates(): ListenNowScrollStates {
  * - Large Title + top-right circular user avatar opening [SettingsCenterScreen].
  * - Free-scrolling Hero Carousel + Recently Added / Recently Played / Frequent / Starred / Random carousels.
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ListenNowScreen(
     activeServer: ServerConfig,
@@ -262,12 +267,29 @@ fun ListenNowScreen(
         }
     }
     val collapseState = rememberLargeTitleCollapseState(listState)
-    val pullRefreshState = rememberPullToRefreshState()
     val scrollToTopActiveRef = remember { BooleanArray(1) }
     val latestIsRefreshing by rememberUpdatedState(isRefreshing)
     val latestOnRefresh by rememberUpdatedState(onRefresh)
     val latestOnScrollMinimizedChanged by rememberUpdatedState(onScrollMinimizedChanged)
     val viewportHeightFallbackPx = with(LocalDensity.current) { 800.dp.toPx() }
+    val overscroll = rememberMochiOverscrollEffect()
+    val refreshState = rememberMochiRefreshState(
+        overscroll = overscroll,
+        listState = listState,
+        onRefresh = {
+            latestOnRefresh()
+            withTimeoutOrNull(250L) {
+                snapshotFlow { latestIsRefreshing }.first { it }
+            }
+            if (latestIsRefreshing) {
+                withTimeoutOrNull(15_000L) {
+                    snapshotFlow { latestIsRefreshing }.first { !it }
+                }
+            } else {
+                delay(250L)
+            }
+        },
+    )
 
     BindDockScrollMinimization(
         listState = listState,
@@ -290,7 +312,7 @@ fun ListenNowScreen(
                     firstVisibleItemIndex = listState.firstVisibleItemIndex,
                     firstVisibleItemScrollOffset = listState.firstVisibleItemScrollOffset,
                     isScrollToTopInProgress = scrollToTopActiveRef[0],
-                    isHomeRefreshing = latestIsRefreshing,
+                    isHomeRefreshing = latestIsRefreshing || refreshState.isRefreshing,
                     isRefreshOnCooldown = isOnCooldown,
                 )
             ) {
@@ -336,30 +358,17 @@ fun ListenNowScreen(
     val homeTopChromeKey = remember { AlbumZoomTopChromeKey() }
 
     CompositionLocalProvider(LocalAlbumZoomTopChromeKey provides homeTopChromeKey) {
-    Box(modifier = modifier.fillMaxSize()) {
-    PullToRefreshBox(
-        isRefreshing = isRefreshing,
-        onRefresh = onRefresh,
-        state = pullRefreshState,
-        indicator = {
-            PullToRefreshDefaults.Indicator(
-                state = pullRefreshState,
-                isRefreshing = isRefreshing,
-                containerColor = colors.surfaceElevated,
-                color = colors.brandPrimary,
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .padding(top = 48.dp),
-            )
-        },
-        modifier = Modifier
+    Box(
+        modifier = modifier
             .fillMaxSize()
             .background(colors.bgCanvas),
     ) {
         LazyColumn(
             state = listState,
+            overscrollEffect = overscroll,
             modifier = Modifier
                 .fillMaxSize()
+                .mochiRefreshHold(refreshState)
                 .background(colors.bgCanvas)
                 .testTag("m0_home_list"),
             contentPadding = PaddingValues(bottom = bottomClearance + 20.dp),
@@ -374,6 +383,7 @@ fun ListenNowScreen(
 
             if (offlineMode) {
                 item(key = "home_offline_banner", contentType = "offline_banner") {
+                    val bannerInteractionSource = remember { MutableInteractionSource() }
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -381,7 +391,17 @@ fun ListenNowScreen(
                             .testTag("home_offline_banner")
                             .clip(AmShapes.Pill)
                             .background(colors.brandContainer, AmShapes.Pill)
-                            .clickable(enabled = onOpenDownloads != null) { onOpenDownloads?.invoke() }
+                            .weiloTrackRowPressFeedback(
+                                shape = AmShapes.Pill,
+                                interactionSource = bannerInteractionSource,
+                                tint = colors.brandPrimary,
+                                enabled = onOpenDownloads != null,
+                            )
+                            .clickable(
+                                interactionSource = bannerInteractionSource,
+                                indication = null,
+                                enabled = onOpenDownloads != null,
+                            ) { onOpenDownloads?.invoke() }
                             .padding(horizontal = 18.dp, vertical = 9.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
@@ -591,7 +611,15 @@ fun ListenNowScreen(
                 .align(Alignment.TopCenter)
                 .albumZoomSourceTopChrome(homeTopChromeKey),
         )
-    }
+
+        MochiRefreshIndicator(
+            state = refreshState,
+            color = colors.brandPrimary,
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .statusBarsPadding()
+                .padding(top = AmTopChromeMetrics.TopOffset),
+        )
     }
     }
 }
@@ -631,11 +659,13 @@ internal fun UserAvatarButton(
     val avatar = remember(path) { path?.takeIf { it.isNotBlank() }?.let(::File) }
     var loaded by remember(avatar) { mutableStateOf(false) }
     val buttonSize = if (isCompact) 30.dp else 36.dp
+    val avatarInteractionSource = remember { MutableInteractionSource() }
     Box(
         modifier = modifier
             .size(buttonSize)
             .testTag("open_settings_avatar")
             .semantics { contentDescription = "打开设置中心" }
+            .weiloCardPressFeedback(shape = CircleShape)
             .clip(CircleShape)
             .background(
                 Brush.linearGradient(
@@ -643,7 +673,11 @@ internal fun UserAvatarButton(
                 ),
                 CircleShape,
             )
-            .clickable(onClick = onClick),
+            .clickable(
+                interactionSource = avatarInteractionSource,
+                indication = null,
+                onClick = onClick,
+            ),
         contentAlignment = Alignment.Center,
     ) {
         if (!loaded) {

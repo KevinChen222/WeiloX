@@ -1,6 +1,7 @@
 package com.amplayer.navidrome.ui
 
 import com.amplayer.navidrome.core.model.AuthMode
+import com.amplayer.navidrome.core.model.LibrarySongSortOrder
 import com.amplayer.navidrome.core.model.ServerConfig
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.ServerKind
@@ -189,6 +190,25 @@ class LibraryCountsAndPagedSongsUiTest {
         assertEquals(199, tailWindow.startIndex)
         assertEquals("s-999", tailWindow.songs[tailWindow.startIndex].id)
         assertEquals("s-800", tailWindow.songs.first().id)
+    }
+
+    @Test
+    fun librarySongsAlphabetIndexOnlyEnablesForAlphabeticalSortsAndMapsHeaderOffsetSafely() {
+        assertTrue(supportsLibrarySongsAlphabetIndex(LibrarySongSortOrder.TITLE_ASC))
+        assertTrue(supportsLibrarySongsAlphabetIndex(LibrarySongSortOrder.ARTIST_ASC))
+        assertFalse(supportsLibrarySongsAlphabetIndex(LibrarySongSortOrder.RECENTLY_ADDED))
+        assertFalse(supportsLibrarySongsAlphabetIndex(LibrarySongSortOrder.RELEASE_YEAR_DESC))
+        assertFalse(supportsLibrarySongsAlphabetIndex(LibrarySongSortOrder.DURATION_DESC))
+
+        assertEquals(27, LibrarySongsIndexLabels.size)
+        assertEquals("A", LibrarySongsIndexLabels.first())
+        assertEquals("#", LibrarySongsIndexLabels.last())
+
+        assertNull(resolveLibrarySongsListIndex(songOffset = 0, loadedItemCount = 0))
+        assertEquals(1, resolveLibrarySongsListIndex(songOffset = 0, loadedItemCount = 400_000))
+        assertEquals(182_432, resolveLibrarySongsListIndex(songOffset = 182_431, loadedItemCount = 400_000))
+        assertEquals(400_000, resolveLibrarySongsListIndex(songOffset = 999_999, loadedItemCount = 400_000))
+        assertEquals(1, resolveLibrarySongsListIndex(songOffset = -5, loadedItemCount = 50))
     }
 
     private fun testSong(id: String): Song = Song(

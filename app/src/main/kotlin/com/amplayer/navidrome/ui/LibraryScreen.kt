@@ -1,16 +1,13 @@
 package com.amplayer.navidrome.ui
 
-import android.graphics.Paint as AndroidPaint
-import android.graphics.Typeface
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.Canvas
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
-import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,7 +16,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -40,14 +36,16 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -58,33 +56,32 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.toRect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
-import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.StrokeJoin
-import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.nativeCanvas
-import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.graphics.vector.path
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
-import androidx.compose.ui.zIndex
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import androidx.paging.compose.LazyPagingItems
 import com.amplayer.navidrome.R
+import com.amplayer.navidrome.core.contextmenu.LocalAmContextMenuState
+import com.amplayer.navidrome.core.contextmenu.amContextMenuAnchorTrigger
 import com.amplayer.navidrome.core.designsystem.components.AmHairlineDivider
 import com.amplayer.navidrome.core.designsystem.components.AmIcons
 import com.amplayer.navidrome.core.designsystem.components.AmLargeTitleHeader
@@ -96,17 +93,19 @@ import com.amplayer.navidrome.core.designsystem.components.AmTopChromeMetrics
 import com.amplayer.navidrome.core.designsystem.components.AmTopProgressiveScrim
 import com.amplayer.navidrome.core.designsystem.components.LocalAmBottomChromePadding
 import com.amplayer.navidrome.core.designsystem.components.LocalAmBrowseBackdropAllowed
-import com.amplayer.navidrome.core.contextmenu.LocalAmContextMenuState
-import com.amplayer.navidrome.core.contextmenu.amContextMenuAnchorTrigger
 import com.amplayer.navidrome.core.designsystem.components.rememberAmHaptics
 import com.amplayer.navidrome.core.designsystem.components.rememberLargeTitleCollapseState
 import com.amplayer.navidrome.core.designsystem.cover.AmCoverArtwork
 import com.amplayer.navidrome.core.designsystem.cover.CoverArtTier
 import com.amplayer.navidrome.core.designsystem.cover.SubsonicCoverRequest
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcons
+import com.amplayer.navidrome.core.designsystem.mochi.weiloMochiListColors
+import com.amplayer.navidrome.core.designsystem.mochi.weiloTrackRowPressFeedback
 import com.amplayer.navidrome.core.designsystem.motion.amElasticPullStretch
+import com.amplayer.navidrome.core.designsystem.theme.AmMotion
 import com.amplayer.navidrome.core.designsystem.theme.AmShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
+import com.amplayer.navidrome.core.designsystem.theme.rememberScaledMochiSpring
 import com.amplayer.navidrome.core.designsystem.theme.tabularNumbers
 import com.amplayer.navidrome.core.jelly.JellyZoomPhase
 import com.amplayer.navidrome.core.liquidglass.components.LiquidGlassButton
@@ -142,7 +141,6 @@ import com.amplayer.navidrome.ui.common.PlaylistCustomCoverPolicy
 import com.amplayer.navidrome.ui.common.rememberCustomImagePicker
 import com.amplayer.navidrome.ui.common.rememberWritablePlaylistIds
 import com.amplayer.navidrome.ui.local.LocalDirectorySortMode
-import com.amplayer.navidrome.ui.local.LocalFolderManagerCard
 import com.amplayer.navidrome.ui.local.LocalFolderNavLocation
 import com.amplayer.navidrome.ui.local.localFolderBrowserItems
 import com.amplayer.navidrome.ui.navigation.AlbumZoomAnchor
@@ -159,6 +157,7 @@ import com.amplayer.navidrome.ui.playlists.LocalPlaylistActions
 import com.amplayer.navidrome.ui.playlists.storageLabel
 import com.amplayer.navidrome.ui.server.QuickSourceSwitcherOverlay
 import com.amplayer.navidrome.ui.server.SourceSwitcherTriggerPill
+import kotlin.math.roundToInt
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.ImmutableSet
 import kotlinx.collections.immutable.persistentListOf
@@ -166,6 +165,14 @@ import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.launch
+import ui.feice.mochi.basic.MochiCheckbox
+import ui.feice.mochi.basic.MochiCheckboxColors
+import ui.feice.mochi.effect.shadow.drawMochiShadow
+import ui.feice.mochi.list.MochiIndexBar
+import ui.feice.mochi.list.MochiIndexBarDefaults
+import ui.feice.mochi.list.MochiListDefaults
+import ui.feice.mochi.shape.MochiRoundedRectangle
+import ui.feice.mochi.theme.MochiTheme
 
 enum class LibrarySubPage {
     ALL_ALBUMS,
@@ -232,6 +239,10 @@ fun rememberLibrarySubPageScrollStates(): LibrarySubPageScrollStates {
 }
 
 private val AzLetters: List<Char> = ('A'..'Z').toList() + '#'
+private val AzLabels: ImmutableList<String> = AzLetters.map { it.toString() }.toImmutableList()
+private val LibraryCategoryCardCorner = 26.dp
+private val LibraryEditCheckSlotWidth = 36.dp
+private val LibraryEditDragHandleWidth = 40.dp
 
 @Composable
 fun LibraryRootScreen(
@@ -413,6 +424,7 @@ fun LibraryRootScreen(
                                     modifier = Modifier.widthIn(max = 104.dp),
                                 )
                             }
+                            val editToggleInteraction = remember { MutableInteractionSource() }
                             Text(
                                 text = if (editMode) "完成" else "编辑",
                                 style = AmTheme.typography.headline,
@@ -420,11 +432,23 @@ fun LibraryRootScreen(
                                 modifier = Modifier
                                     .testTag("library_edit_toggle")
                                     .clip(AmShapes.SearchField)
-                                    .clickable {
+                                    .weiloTrackRowPressFeedback(
+                                        shape = AmShapes.SearchField,
+                                        interactionSource = editToggleInteraction,
+                                        tint = colors.brandPrimary,
+                                    )
+                                    .clickable(
+                                        interactionSource = editToggleInteraction,
+                                        indication = null,
+                                    ) {
                                         haptics.tick()
+                                        if (editMode) {
+                                            draggedCategory = null
+                                            draggedCategoryOffsetY = 0f
+                                        }
                                         editMode = !editMode
                                     }
-                                    .padding(horizontal = 4.dp, vertical = 6.dp),
+                                    .padding(horizontal = 6.dp, vertical = 6.dp),
                             )
                             if (activeServer != null && onOpenSettings != null) {
                                 UserAvatarButton(
@@ -464,105 +488,188 @@ fun LibraryRootScreen(
                     }
                 }
             } else {
-                // Classic Apple Music Library category rows (52dp height, uniform 22dp vector icon, chevron, 0.5dp indented hairline)
-                itemsIndexed(
-                    items = displayedCategories,
-                    key = { _, cat -> "cat_${cat.name}" },
-                ) { index, category ->
-                    val isVisible = category !in hiddenCategories
-                    val isDraggingThis = editMode && draggedCategory == category
-                    val nextCategory = displayedCategories.getOrNull(index + 1)
-                    val hideDividerForDrag = isDraggingThis || (editMode && nextCategory == draggedCategory)
-                    val rowLabel = if (category == LibraryCategoryKey.DOWNLOADS && offlineMode) {
-                        "已下载（离线模式）"
-                    } else {
-                        category.label
+                // iOS 26 inset-grouped 26dp Mochi category card preserving live drag-to-reorder
+                item(key = "library_categories_card") {
+                    val listColors = weiloMochiListColors()
+                    val cardContainerColor = if (colors.isDark) listColors.container else colors.bgGroupedPrimary
+                    val draggedRowContainerColor = if (colors.isDark) colors.surfaceElevated else colors.surfaceCard
+                    val visibleCategoryCount = remember(displayedCategories, hiddenCategories) {
+                        displayedCategories.count { it !in hiddenCategories }
                     }
-                    val countLabel = resolveLibraryCategoryCountLabel(
-                        category = category,
-                        counts = counts,
-                        overview = overview,
-                        realAlbumCount = realAlbumCount,
-                        downloadedCount = downloadedCount,
-                        activeServer = activeServer,
+                    val editControlSpring = rememberScaledMochiSpring(AmMotion.Control)
+                    val editProgressState = animateFloatAsState(
+                        targetValue = if (editMode) 1f else 0f,
+                        animationSpec = editControlSpring,
+                        label = "library_category_edit_progress",
                     )
-                    Column(
+                    val liftedShadowLevel = MochiTheme.shadows.lifted
+                    val resolvedLiftedShadow = remember(liftedShadowLevel, density, colors.isDark) {
+                        liftedShadowLevel.resolve(density = density, dark = colors.isDark)
+                    }
+                    val liftedCornerRadiusPx = with(density) { 18.dp.toPx() }
+                    val categoryCardShape: Shape = remember { MochiRoundedRectangle(MochiListDefaults.SectionCorner) }
+                    val categoryCheckColors = remember(colors.brandPrimary, colors.onBrandPrimary, colors.labelTertiary) {
+                        MochiCheckboxColors(
+                            checked = colors.brandPrimary,
+                            checkmark = colors.onBrandPrimary,
+                            ring = colors.labelTertiary,
+                        )
+                    }
+
+                    Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .zIndex(if (isDraggingThis) 10f else 0f)
-                            .graphicsLayer {
-                                if (isDraggingThis) {
-                                    translationY = draggedCategoryOffsetY
-                                    scaleX = 1.018f
-                                    scaleY = 1.018f
-                                }
-                            },
+                            .padding(horizontal = 20.dp, vertical = 4.dp)
+                            .background(cardContainerColor, categoryCardShape),
                     ) {
-                        LibraryCategoryRow(
-                            icon = category.vectorIcon(),
-                            label = rowLabel,
-                            countLabel = countLabel,
-                            editMode = editMode,
-                            isVisible = isVisible,
-                            isDragging = isDraggingThis,
-                            testTag = "library_cat_${category.name.lowercase()}",
-                            dragHandleTestTag = "library_cat_drag_${category.name.lowercase()}",
-                            onClick = {
-                                if (draggedCategory != null) return@LibraryCategoryRow
-                                haptics.tick()
-                                if (editMode) {
-                                    onToggleCategoryVisible(category)
-                                } else if (category == LibraryCategoryKey.DOWNLOADS) {
-                                    onOpenDownloads?.invoke()
-                                } else {
-                                    onOpenCategory(category)
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            displayedCategories.forEachIndexed { index, category ->
+                                key("cat_${category.name}") {
+                                    val isVisible = category !in hiddenCategories
+                                    val canToggleVisibility = !isVisible || visibleCategoryCount > 1
+                                    val isDraggingThis = editMode && draggedCategory == category
+                                    val nextCategory = displayedCategories.getOrNull(index + 1)
+                                    val isLastRow = index == displayedCategories.lastIndex
+                                    val hideDividerForDrag = isLastRow ||
+                                        isDraggingThis ||
+                                        (editMode && nextCategory == draggedCategory)
+                                    val dragScale by animateFloatAsState(
+                                        targetValue = if (isDraggingThis) 1.02f else 1f,
+                                        animationSpec = editControlSpring,
+                                        label = "library_category_drag_scale",
+                                    )
+                                    val rowShape: Shape = remember(index, displayedCategories.size, categoryCardShape) {
+                                        when {
+                                            displayedCategories.size == 1 -> categoryCardShape
+                                            index == 0 -> RoundedCornerShape(
+                                                topStart = LibraryCategoryCardCorner,
+                                                topEnd = LibraryCategoryCardCorner,
+                                            )
+                                            index == displayedCategories.lastIndex -> RoundedCornerShape(
+                                                bottomStart = LibraryCategoryCardCorner,
+                                                bottomEnd = LibraryCategoryCardCorner,
+                                            )
+                                            else -> RectangleShape
+                                        }
+                                    }
+                                    val rowLabel = if (category == LibraryCategoryKey.DOWNLOADS && offlineMode) {
+                                        "已下载（离线模式）"
+                                    } else {
+                                        category.label
+                                    }
+                                    val countLabel = resolveLibraryCategoryCountLabel(
+                                        category = category,
+                                        counts = counts,
+                                        overview = overview,
+                                        realAlbumCount = realAlbumCount,
+                                        downloadedCount = downloadedCount,
+                                        activeServer = activeServer,
+                                    )
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .zIndex(if (isDraggingThis) 10f else 0f)
+                                            .graphicsLayer {
+                                                if (isDraggingThis) {
+                                                    translationY = draggedCategoryOffsetY
+                                                }
+                                                scaleX = dragScale
+                                                scaleY = dragScale
+                                            }
+                                            .then(
+                                                if (isDraggingThis) {
+                                                    Modifier.drawBehind {
+                                                        drawMochiShadow(
+                                                            rect = size.toRect(),
+                                                            cornerRadius = liftedCornerRadiusPx,
+                                                            shadow = resolvedLiftedShadow,
+                                                            color = Color.Black,
+                                                        )
+                                                    }
+                                                } else {
+                                                    Modifier
+                                                },
+                                            ),
+                                    ) {
+                                        LibraryCategoryRow(
+                                            icon = category.vectorIcon(),
+                                            label = rowLabel,
+                                            countLabel = countLabel,
+                                            editMode = editMode,
+                                            editProgress = { editProgressState.value },
+                                            isVisible = isVisible,
+                                            canToggleVisibility = canToggleVisibility,
+                                            checkColors = categoryCheckColors,
+                                            rowShape = rowShape,
+                                            draggedContainerColor = draggedRowContainerColor,
+                                            isDragging = isDraggingThis,
+                                            testTag = "library_cat_${category.name.lowercase()}",
+                                            dragHandleTestTag = "library_cat_drag_${category.name.lowercase()}",
+                                            onClick = {
+                                                if (draggedCategory != null) return@LibraryCategoryRow
+                                                if (editMode) {
+                                                    if (canToggleVisibility) {
+                                                        haptics.tick()
+                                                        onToggleCategoryVisible(category)
+                                                    }
+                                                } else {
+                                                    haptics.tick()
+                                                    if (category == LibraryCategoryKey.DOWNLOADS) {
+                                                        onOpenDownloads?.invoke()
+                                                    } else {
+                                                        onOpenCategory(category)
+                                                    }
+                                                }
+                                            },
+                                            onDragStart = {
+                                                haptics.tick()
+                                                draggedCategory = category
+                                                draggedCategoryOffsetY = 0f
+                                            },
+                                            onDragDeltaY = { dy ->
+                                                if (draggedCategory != category) return@LibraryCategoryRow
+                                                draggedCategoryOffsetY += dy
+                                                val threshold = categoryRowHeightPx * 0.5f
+                                                var currentIndex = workingCategoryOrder.indexOf(category)
+                                                while (
+                                                    currentIndex in 0 until workingCategoryOrder.lastIndex &&
+                                                    draggedCategoryOffsetY > threshold
+                                                ) {
+                                                    val updated = workingCategoryOrder.toMutableList()
+                                                    val moved = updated.removeAt(currentIndex)
+                                                    updated.add(currentIndex + 1, moved)
+                                                    workingCategoryOrder = updated
+                                                    draggedCategoryOffsetY -= categoryRowHeightPx
+                                                    currentIndex += 1
+                                                    haptics.tick()
+                                                }
+                                                while (currentIndex > 0 && draggedCategoryOffsetY < -threshold) {
+                                                    val updated = workingCategoryOrder.toMutableList()
+                                                    val moved = updated.removeAt(currentIndex)
+                                                    updated.add(currentIndex - 1, moved)
+                                                    workingCategoryOrder = updated
+                                                    draggedCategoryOffsetY += categoryRowHeightPx
+                                                    currentIndex -= 1
+                                                    haptics.tick()
+                                                }
+                                            },
+                                            onDragEnd = {
+                                                if (draggedCategory == category) {
+                                                    val committed = workingCategoryOrder.toList()
+                                                    draggedCategory = null
+                                                    draggedCategoryOffsetY = 0f
+                                                    currentOnReorderCategories(committed)
+                                                }
+                                            },
+                                        )
+                                        if (!hideDividerForDrag) {
+                                            AmHairlineDivider(
+                                                startIndent = 56.dp + LibraryEditCheckSlotWidth * editProgressState.value,
+                                            )
+                                        }
+                                    }
                                 }
-                            },
-                            onDragStart = {
-                                haptics.tick()
-                                draggedCategory = category
-                                draggedCategoryOffsetY = 0f
-                            },
-                            onDragDeltaY = { dy ->
-                                if (draggedCategory != category) return@LibraryCategoryRow
-                                draggedCategoryOffsetY += dy
-                                val threshold = categoryRowHeightPx * 0.5f
-                                var currentIndex = workingCategoryOrder.indexOf(category)
-                                while (
-                                    currentIndex in 0 until workingCategoryOrder.lastIndex &&
-                                    draggedCategoryOffsetY > threshold
-                                ) {
-                                    val updated = workingCategoryOrder.toMutableList()
-                                    val moved = updated.removeAt(currentIndex)
-                                    updated.add(currentIndex + 1, moved)
-                                    workingCategoryOrder = updated
-                                    draggedCategoryOffsetY -= categoryRowHeightPx
-                                    currentIndex += 1
-                                    haptics.tick()
-                                }
-                                while (currentIndex > 0 && draggedCategoryOffsetY < -threshold) {
-                                    val updated = workingCategoryOrder.toMutableList()
-                                    val moved = updated.removeAt(currentIndex)
-                                    updated.add(currentIndex - 1, moved)
-                                    workingCategoryOrder = updated
-                                    draggedCategoryOffsetY += categoryRowHeightPx
-                                    currentIndex -= 1
-                                    haptics.tick()
-                                }
-                            },
-                            onDragEnd = {
-                                if (draggedCategory == category) {
-                                    val committed = workingCategoryOrder.toList()
-                                    draggedCategory = null
-                                    draggedCategoryOffsetY = 0f
-                                    currentOnReorderCategories(committed)
-                                }
-                            },
-                        )
-                        if (!hideDividerForDrag) {
-                            AmHairlineDivider(
-                                startIndent = if (index == displayedCategories.lastIndex) 20.dp else 60.dp,
-                            )
+                            }
                         }
                     }
                 }
@@ -583,13 +690,25 @@ fun LibraryRootScreen(
                             color = colors.labelPrimary,
                         )
                         if (pagedAlbums.itemCount > 0) {
+                            val seeAllInteraction = remember { MutableInteractionSource() }
                             Text(
                                 text = "查看全部",
                                 style = AmTheme.typography.subhead,
                                 color = colors.brandText,
-                                modifier = Modifier.clickable {
-                                    onOpenCategory(LibraryCategoryKey.ALBUMS)
-                                },
+                                modifier = Modifier
+                                    .clip(AmShapes.SearchField)
+                                    .weiloTrackRowPressFeedback(
+                                        shape = AmShapes.SearchField,
+                                        interactionSource = seeAllInteraction,
+                                        tint = colors.brandPrimary,
+                                    )
+                                    .clickable(
+                                        interactionSource = seeAllInteraction,
+                                        indication = null,
+                                    ) {
+                                        onOpenCategory(LibraryCategoryKey.ALBUMS)
+                                    }
+                                    .padding(horizontal = 4.dp, vertical = 2.dp),
                             )
                         }
                     }
@@ -790,7 +909,6 @@ fun LibrarySubPageScreen(
     val customPlaylistCoverLabel = stringResource(R.string.custom_playlist_cover_action)
     val resetPlaylistCoverLabel = stringResource(R.string.reset_playlist_cover_action)
     val scope = rememberCoroutineScope()
-    var activeIndexLetter by remember { mutableStateOf<Char?>(null) }
 
     val activeGridState = when (subPage) {
         LibrarySubPage.ALL_ALBUMS -> scrollStates.albumsGridState
@@ -926,12 +1044,13 @@ fun LibrarySubPageScreen(
         }
     }
 
-    val showAzBar = subPage == LibrarySubPage.ALL_ARTISTS || subPage == LibrarySubPage.ALL_ALBUMS
+    val showAzBar = subPage == LibrarySubPage.ALL_ARTISTS ||
+        (subPage == LibrarySubPage.ALL_ALBUMS && effectiveAlbumSortOrder == LibraryAlbumSortOrder.ALPHABETICAL_BY_NAME)
     val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val topChromeClearance = statusBarTop + AmTopChromeMetrics.TopOffset + AmTopChromeMetrics.ControlRowHeight
     val contentPadding = PaddingValues(
         start = 20.dp,
-        end = 20.dp,
+        end = if (showAzBar) MochiIndexBarDefaults.Width + 6.dp else 20.dp,
         top = topChromeClearance + 10.dp,
         bottom = bottomClearance + 16.dp,
     )
@@ -949,7 +1068,6 @@ fun LibrarySubPageScreen(
         albumZoomController.phase == JellyZoomPhase.SETTLED
     val topBarBackdrop = rememberLiquidBackdrop()
     val appMenuBackdrop = LocalLiquidBackdrop.current
-    val view = LocalView.current
     val haptics = rememberAmHaptics()
     val cornerGlassSpec = remember(colors.isDark) {
         resolveDetailCornerGlassSpec(isLightSurface = !colors.isDark)
@@ -1168,11 +1286,20 @@ fun LibrarySubPageScreen(
                         key = { _, a -> a.id },
                         contentType = { _, _ -> "artist_row" },
                     ) { index, artist ->
+                        val rowInteractionSource = remember { MutableInteractionSource() }
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .testTag("artist_row_${artist.id}")
-                                .clickable { onOpenArtist(artist) }
+                                .clip(AmShapes.ArtworkThumb)
+                                .weiloTrackRowPressFeedback(
+                                    shape = AmShapes.ArtworkThumb,
+                                    interactionSource = rowInteractionSource,
+                                )
+                                .clickable(
+                                    interactionSource = rowInteractionSource,
+                                    indication = null,
+                                ) { onOpenArtist(artist) }
                                 .padding(vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -1220,6 +1347,8 @@ fun LibrarySubPageScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .testTag("playlist_row_${playlist.id}")
+                                .clip(AmShapes.ArtworkThumb)
+                                .weiloTrackRowPressFeedback(shape = AmShapes.ArtworkThumb)
                                 .amContextMenuAnchorTrigger(
                                     onTap = { onOpenPlaylist(playlist) },
                                     onOpenMenu = { anchorY, anchorBounds ->
@@ -1296,11 +1425,20 @@ fun LibrarySubPageScreen(
 
                 LibrarySubPage.ALL_GENRES -> {
                     itemsIndexed(items = overview.genres, key = { _, g -> g.name }) { index, genre ->
+                        val rowInteractionSource = remember { MutableInteractionSource() }
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(50.dp)
-                                .clickable { onOpenGenre(genre.name) },
+                                .clip(AmShapes.ArtworkThumb)
+                                .weiloTrackRowPressFeedback(
+                                    shape = AmShapes.ArtworkThumb,
+                                    interactionSource = rowInteractionSource,
+                                )
+                                .clickable(
+                                    interactionSource = rowInteractionSource,
+                                    indication = null,
+                                ) { onOpenGenre(genre.name) },
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
@@ -1338,6 +1476,8 @@ fun LibrarySubPageScreen(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .clip(AmShapes.ArtworkThumb)
+                                .weiloTrackRowPressFeedback(shape = AmShapes.ArtworkThumb)
                                 .amContextMenuAnchorTrigger(
                                     onTap = { onPlaySong(song) },
                                     onOpenMenu = { anchorY, anchorBounds ->
@@ -1449,11 +1589,20 @@ fun LibrarySubPageScreen(
                     } else {
                         item(key = "folder_all") {
                             val allSelected = activeServer?.musicFolderId == null
+                            val allInteractionSource = remember { MutableInteractionSource() }
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .height(52.dp)
-                                    .clickable { onSelectMusicFolder(null) },
+                                    .clip(AmShapes.ArtworkThumb)
+                                    .weiloTrackRowPressFeedback(
+                                        shape = AmShapes.ArtworkThumb,
+                                        interactionSource = allInteractionSource,
+                                    )
+                                    .clickable(
+                                        interactionSource = allInteractionSource,
+                                        indication = null,
+                                    ) { onSelectMusicFolder(null) },
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.SpaceBetween,
                             ) {
@@ -1477,11 +1626,20 @@ fun LibrarySubPageScreen(
                         }
                         items(items = overview.musicFolders, key = { it.id }) { folder ->
                             val selected = activeServer?.musicFolderId == folder.id
+                            val folderInteractionSource = remember { MutableInteractionSource() }
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .height(52.dp)
-                                    .clickable { onSelectMusicFolder(folder.id) },
+                                    .clip(AmShapes.ArtworkThumb)
+                                    .weiloTrackRowPressFeedback(
+                                        shape = AmShapes.ArtworkThumb,
+                                        interactionSource = folderInteractionSource,
+                                    )
+                                    .clickable(
+                                        interactionSource = folderInteractionSource,
+                                        indication = null,
+                                    ) { onSelectMusicFolder(folder.id) },
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.SpaceBetween,
                             ) {
@@ -1512,13 +1670,13 @@ fun LibrarySubPageScreen(
         }
         }
 
-        // Right-edge draggable A-Z + # quick alphabet index bar with O-Haptics ticks
+        // Right-edge iOS 26 MochiIndexBar (20dp width, systemGestureExclusion, side-offset Pop bubble + MochiBlurText)
         if (showAzBar) {
             val letterMap = if (subPage == LibrarySubPage.ALL_ARTISTS) artistLetterIndexMap else albumLetterIndexMap
-            AlphabetFastIndexBar(
-                activeLetter = activeIndexLetter,
-                onSelectLetter = { letter ->
-                    activeIndexLetter = letter
+            MochiIndexBar(
+                labels = AzLabels,
+                onSelect = { index ->
+                    val letter = AzLetters.getOrNull(index) ?: return@MochiIndexBar
                     val targetIdx = resolveClosestIndex(letterMap, letter)
                     if (targetIdx != null) {
                         scope.launch {
@@ -1529,30 +1687,15 @@ fun LibrarySubPageScreen(
                         }
                     }
                 },
-                onRelease = { activeIndexLetter = null },
                 modifier = Modifier
                     .align(Alignment.CenterEnd)
                     .statusBarsPadding()
-                    .padding(top = AmTopChromeMetrics.TopOffset + AmTopChromeMetrics.ControlRowHeight, bottom = bottomClearance, end = 2.dp),
+                    .padding(
+                        top = AmTopChromeMetrics.TopOffset + AmTopChromeMetrics.ControlRowHeight,
+                        bottom = bottomClearance,
+                    )
+                    .testTag("az_index_bar"),
             )
-        }
-
-        // Floating crimson letter preview bubble while scrubbing A-Z bar
-        activeIndexLetter?.let { letter ->
-            Box(
-                modifier = Modifier
-                    .align(Alignment.Center)
-                    .size(64.dp)
-                    .clip(AmShapes.ArtworkCard)
-                    .background(colors.brandPrimary.copy(alpha = 0.92f), AmShapes.ArtworkCard),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    text = letter.toString(),
-                    style = AmTheme.typography.largeTitle,
-                    color = Color.White,
-                )
-            }
         }
 
         Box(
@@ -1676,107 +1819,6 @@ fun LibrarySubPageScreen(
     }
 }
 
-@Composable
-private fun AlphabetFastIndexBar(
-    activeLetter: Char?,
-    onSelectLetter: (Char) -> Unit,
-    onRelease: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val colors = AmTheme.colors
-    val haptics = rememberAmHaptics()
-    val density = LocalDensity.current
-    val currentOnSelectLetter by rememberUpdatedState(onSelectLetter)
-    val currentOnRelease by rememberUpdatedState(onRelease)
-    val letterStrings = remember { AzLetters.map { it.toString() } }
-    var barHeightPx by remember { mutableStateOf(1) }
-    var lastEmittedLetter by remember { mutableStateOf<Char?>(null) }
-
-    fun emitForY(y: Float) {
-        val fraction = (y / barHeightPx.coerceAtLeast(1)).coerceIn(0f, 0.999f)
-        val idx = (fraction * AzLetters.size).toInt().coerceIn(0, AzLetters.lastIndex)
-        val letter = AzLetters[idx]
-        if (letter != lastEmittedLetter) {
-            lastEmittedLetter = letter
-            haptics.tick()
-            currentOnSelectLetter(letter)
-        }
-    }
-
-    val textSizePx = with(density) { 9.5.sp.toPx() }
-    val visualTrailingHalfWidthPx = with(density) { 6.dp.toPx() }
-    val activeColorArgb = colors.brandPrimary.toArgb()
-    val normalColorArgb = colors.brandPrimary.copy(alpha = if (colors.isDark) 0.78f else 0.84f).toArgb()
-    val normalPaint = remember(textSizePx, normalColorArgb) {
-        AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
-            textAlign = AndroidPaint.Align.CENTER
-            textSize = textSizePx
-            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-            color = normalColorArgb
-        }
-    }
-    val activePaint = remember(textSizePx, activeColorArgb) {
-        AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
-            textAlign = AndroidPaint.Align.CENTER
-            textSize = textSizePx * 1.08f
-            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-            color = activeColorArgb
-        }
-    }
-
-    // Single Canvas leaf replaces 27 Material3 Text composables so entering Artists / Albums avoids
-    // 27 cold TextLayout + CompositionLocal passes during the 120Hz push animation.
-    Canvas(
-        modifier = modifier
-            .width(24.dp)
-            .fillMaxHeight(0.76f)
-            .testTag("az_index_bar")
-            .onSizeChanged { barHeightPx = it.height.coerceAtLeast(1) }
-            .pointerInput(Unit) {
-                detectTapGestures(
-                    onPress = { offset ->
-                        emitForY(offset.y)
-                        tryAwaitRelease()
-                        lastEmittedLetter = null
-                        currentOnRelease()
-                    },
-                )
-            }
-            .pointerInput(Unit) {
-                detectVerticalDragGestures(
-                    onDragStart = { offset -> emitForY(offset.y) },
-                    onVerticalDrag = { change, _ ->
-                        change.consume()
-                        emitForY(change.position.y)
-                    },
-                    onDragEnd = {
-                        lastEmittedLetter = null
-                        currentOnRelease()
-                    },
-                    onDragCancel = {
-                        lastEmittedLetter = null
-                        currentOnRelease()
-                    },
-                )
-            },
-    ) {
-        val count = AzLetters.size
-        if (count == 0 || size.height <= 1f) return@Canvas
-        val slotHeight = size.height / count.toFloat()
-        val centerX = (size.width - visualTrailingHalfWidthPx).coerceIn(0f, size.width)
-        val baselineOffset = (normalPaint.descent() + normalPaint.ascent()) * 0.5f
-        drawIntoCanvas { canvas ->
-            val native = canvas.nativeCanvas
-            for (i in 0 until count) {
-                val letter = AzLetters[i]
-                val paint = if (letter == activeLetter) activePaint else normalPaint
-                val centerY = slotHeight * (i + 0.5f)
-                native.drawText(letterStrings[i], centerX, centerY - baselineOffset, paint)
-            }
-        }
-    }
-}
-
 internal fun indexLetterFor(raw: String): Char {
     val ch = raw.trim().firstOrNull()?.uppercaseChar() ?: return '#'
     return if (ch in 'A'..'Z') ch else '#'
@@ -1861,7 +1903,12 @@ private fun LibraryCategoryRow(
     label: String,
     countLabel: String,
     editMode: Boolean,
+    editProgress: () -> Float,
     isVisible: Boolean,
+    canToggleVisibility: Boolean,
+    checkColors: MochiCheckboxColors,
+    rowShape: Shape,
+    draggedContainerColor: Color,
     testTag: String,
     onClick: () -> Unit,
     isDragging: Boolean = false,
@@ -1874,52 +1921,78 @@ private fun LibraryCategoryRow(
     val currentOnDragStart by rememberUpdatedState(onDragStart)
     val currentOnDragDeltaY by rememberUpdatedState(onDragDeltaY)
     val currentOnDragEnd by rememberUpdatedState(onDragEnd)
+    val rowInteractionSource = remember { MutableInteractionSource() }
+    val showEditSlots by remember(editMode) {
+        derivedStateOf { editMode || editProgress() > 0.001f }
+    }
+    val bounceSpring = rememberScaledMochiSpring(AmMotion.Bounce)
+    val checkBounceScale = remember { Animatable(1f) }
+    var previousVisible by remember { mutableStateOf(isVisible) }
+    LaunchedEffect(isVisible, editMode) {
+        if (editMode && isVisible && !previousVisible) {
+            checkBounceScale.snapTo(0.84f)
+            checkBounceScale.animateTo(1f, bounceSpring)
+        }
+        previousVisible = isVisible
+    }
 
+    val dragShape: Shape = remember { MochiRoundedRectangle(18.dp) }
+    val activeShape = if (isDragging) dragShape else rowShape
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .height(AmTheme.spacing.libraryCategoryRowHeight)
+            .clip(activeShape)
             .then(
                 if (isDragging) {
-                    Modifier
-                        .padding(horizontal = 8.dp)
-                        .clip(AmShapes.ArtworkCard)
-                        .background(colors.surfaceElevated, AmShapes.ArtworkCard)
-                        .padding(horizontal = 12.dp)
+                    Modifier.background(draggedContainerColor, dragShape)
                 } else {
-                    Modifier.padding(horizontal = 20.dp)
+                    Modifier
                 },
             )
+            .weiloTrackRowPressFeedback(
+                shape = activeShape,
+                interactionSource = rowInteractionSource,
+                enabled = !isDragging,
+            )
             .testTag(testTag)
-            .clickable(onClick = onClick),
+            .clickable(
+                interactionSource = rowInteractionSource,
+                indication = null,
+                onClick = onClick,
+            )
+            .padding(horizontal = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        if (editMode) {
+        if (showEditSlots) {
             Box(
                 modifier = Modifier
-                    .size(22.dp)
-                    .clip(CircleShape)
-                    .background(
-                        if (isVisible) colors.brandPrimary else Color.Transparent,
-                        CircleShape,
-                    )
-                    .border(
-                        width = 1.5.dp,
-                        color = if (isVisible) colors.brandPrimary else colors.labelTertiary,
-                        shape = CircleShape,
-                    ),
-                contentAlignment = Alignment.Center,
+                    .layout { measurable, constraints ->
+                        val progress = editProgress().coerceIn(0f, 1f)
+                        val w = (LibraryEditCheckSlotWidth.toPx() * progress).roundToInt().coerceAtLeast(0)
+                        val placeable = measurable.measure(constraints.copy(minWidth = 0))
+                        val h = placeable.height.coerceAtLeast(constraints.minHeight)
+                        layout(w, h) {
+                            placeable.place(0, (h - placeable.height) / 2)
+                        }
+                    }
+                    .clipToBounds(),
+                contentAlignment = Alignment.CenterStart,
             ) {
-                if (isVisible) {
-                    Image(
-                        painter = rememberVectorPainter(WeiloMochiIcons.checkmark()),
-                        contentDescription = null,
-                        colorFilter = ColorFilter.tint(Color.White),
-                        modifier = Modifier.size(13.dp),
-                    )
-                }
+                MochiCheckbox(
+                    checked = isVisible,
+                    onCheckedChange = null,
+                    enabled = canToggleVisibility,
+                    colors = checkColors,
+                    modifier = Modifier.graphicsLayer {
+                        val p = editProgress().coerceIn(0f, 1f)
+                        val s = checkBounceScale.value * (0.85f + 0.15f * p)
+                        alpha = p
+                        scaleX = s
+                        scaleY = s
+                    },
+                )
             }
-            Spacer(modifier = Modifier.width(12.dp))
         }
 
         Box(
@@ -1950,44 +2023,75 @@ private fun LibraryCategoryRow(
                 text = countLabel,
                 style = AmTheme.typography.subhead.tabularNumbers,
                 color = colors.labelSecondary,
+                modifier = Modifier.graphicsLayer {
+                    alpha = (1f - editProgress()).coerceIn(0f, 1f)
+                },
             )
             Spacer(modifier = Modifier.width(6.dp))
         }
-        if (editMode && onDragDeltaY != null) {
+        if (showEditSlots && onDragDeltaY != null) {
             Box(
                 modifier = Modifier
-                    .size(width = 40.dp, height = AmTheme.spacing.libraryCategoryRowHeight)
-                    .then(
-                        if (dragHandleTestTag != null) Modifier.testTag(dragHandleTestTag) else Modifier,
-                    )
-                    .pointerInput(testTag) {
-                        detectDragGestures(
-                            onDragStart = { currentOnDragStart?.invoke() },
-                            onDrag = { change, dragAmount ->
-                                change.consume()
-                                currentOnDragDeltaY?.invoke(dragAmount.y)
-                            },
-                            onDragEnd = { currentOnDragEnd?.invoke() },
-                            onDragCancel = { currentOnDragEnd?.invoke() },
+                    .layout { measurable, constraints ->
+                        val progress = editProgress().coerceIn(0f, 1f)
+                        val w = (LibraryEditDragHandleWidth.toPx() * progress).roundToInt().coerceAtLeast(0)
+                        val placeable = measurable.measure(
+                            constraints.copy(
+                                minWidth = 0,
+                                maxWidth = LibraryEditDragHandleWidth.roundToPx().coerceAtLeast(1),
+                            ),
                         )
-                    },
+                        val h = placeable.height.coerceAtLeast(constraints.minHeight)
+                        layout(w, h) {
+                            placeable.place(w - placeable.width, (h - placeable.height) / 2)
+                        }
+                    }
+                    .clipToBounds(),
                 contentAlignment = Alignment.CenterEnd,
             ) {
-                Image(
-                    painter = rememberVectorPainter(WeiloMochiIcons.reorderThree()),
-                    contentDescription = "拖动排序",
-                    colorFilter = ColorFilter.tint(
-                        if (isDragging) colors.brandPrimary else colors.labelTertiary,
-                    ),
-                    modifier = Modifier.size(20.dp),
-                )
+                Box(
+                    modifier = Modifier
+                        .size(width = LibraryEditDragHandleWidth, height = AmTheme.spacing.libraryCategoryRowHeight)
+                        .then(
+                            if (dragHandleTestTag != null) Modifier.testTag(dragHandleTestTag) else Modifier,
+                        )
+                        .pointerInput(testTag) {
+                            detectDragGestures(
+                                onDragStart = { currentOnDragStart?.invoke() },
+                                onDrag = { change, dragAmount ->
+                                    change.consume()
+                                    currentOnDragDeltaY?.invoke(dragAmount.y)
+                                },
+                                onDragEnd = { currentOnDragEnd?.invoke() },
+                                onDragCancel = { currentOnDragEnd?.invoke() },
+                            )
+                        }
+                        .graphicsLayer {
+                            alpha = editProgress().coerceIn(0f, 1f)
+                        },
+                    contentAlignment = Alignment.CenterEnd,
+                ) {
+                    Image(
+                        painter = rememberVectorPainter(WeiloMochiIcons.reorderThree()),
+                        contentDescription = "拖动排序",
+                        colorFilter = ColorFilter.tint(
+                            if (isDragging) colors.brandPrimary else colors.labelTertiary,
+                        ),
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
             }
-        } else if (!editMode) {
+        }
+        if (!editMode) {
             Image(
                 painter = rememberVectorPainter(WeiloMochiIcons.chevronForward()),
                 contentDescription = null,
                 colorFilter = ColorFilter.tint(colors.labelTertiary),
-                modifier = Modifier.size(16.dp),
+                modifier = Modifier
+                    .size(16.dp)
+                    .graphicsLayer {
+                        alpha = (1f - editProgress()).coerceIn(0f, 1f)
+                    },
             )
         }
     }

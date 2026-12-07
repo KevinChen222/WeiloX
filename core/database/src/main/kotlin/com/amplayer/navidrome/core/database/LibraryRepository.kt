@@ -374,6 +374,17 @@ interface LibraryRepository {
         sortOrder: LibrarySongSortOrder = LibrarySongSortOrder.Default,
     ): Flow<PagingData<Song>> = flowOf(PagingData.empty())
 
+    /**
+     * Resolves the 0-based Paging offset of the first song at or after [initial] (`"A"`..`"Z"` or
+     * `"#"`) for alphabetical [sortOrder] (`TITLE_ASC` / `ARTIST_ASC`) via a lightweight SQLite
+     * `COUNT(*)` query without loading songs into RAM.
+     */
+    suspend fun findSongIndexOffsetForInitial(
+        serverId: ServerId,
+        sortOrder: LibrarySongSortOrder,
+        initial: String,
+    ): Int? = null
+
     /** Observes the total indexed song count for [serverId]. */
     fun observeSongCount(serverId: ServerId): Flow<Int> = flowOf(0)
 

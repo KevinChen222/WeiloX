@@ -2,11 +2,9 @@ package com.amplayer.navidrome.core.lyrics.share
 
 import android.graphics.Bitmap
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -15,6 +13,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
@@ -36,14 +35,37 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.amplayer.navidrome.core.designsystem.components.rememberAmHaptics
 import com.amplayer.navidrome.core.designsystem.cover.SubsonicCoverRequest
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiButton
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiChip
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiChipGroup
+import com.amplayer.navidrome.core.designsystem.mochi.weiloMochiButtonColors
 import com.amplayer.navidrome.core.designsystem.theme.AmShapes
 import com.amplayer.navidrome.core.designsystem.theme.ArtworkPalette
 import com.amplayer.navidrome.core.lyrics.ui.LyricsUiContract
 import com.amplayer.navidrome.core.model.LyricsTrack
+import com.kyant.capsule.ContinuousRoundedRectangle
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import ui.feice.mochi.basic.MochiButtonStyle
+import ui.feice.mochi.effect.content.MochiBlurVisibility
+import ui.feice.mochi.shape.MochiContinuity
+
+private val ShareSheetTopShape by lazy(LazyThreadSafetyMode.PUBLICATION) {
+    ContinuousRoundedRectangle(
+        topStart = AmShapes.SheetTopRadius,
+        topEnd = AmShapes.SheetTopRadius,
+        bottomStart = 0.dp,
+        bottomEnd = 0.dp,
+        continuity = MochiContinuity,
+    )
+}
+
+private enum class ShareExportAction {
+    SAVE_GALLERY,
+    SYSTEM_SHARE,
+}
 
 /**
  * Stable functional interface for asynchronously loading a cover [Bitmap] during share card export.
@@ -89,7 +111,9 @@ fun LyricsShareCardSheet(
     var cardTheme by remember { mutableStateOf(LyricsShareCardTheme.FLUID_DARK) }
     var includeTranslation by remember { mutableStateOf(track.hasTranslation) }
     var statusMessage by remember { mutableStateOf<String?>(null) }
-    var isExporting by remember { mutableStateOf(false) }
+    var lastVisibleStatusMessage by remember { mutableStateOf("") }
+    var activeExportAction by remember { mutableStateOf<ShareExportAction?>(null) }
+    val isExporting = activeExportAction != null
 
     val selectedLines = remember(selectableLines, selectionStart, selectionEnd) {
         if (selectableLines.isEmpty() || selectionStart < 0 || selectionEnd < selectionStart) {
@@ -114,9 +138,24 @@ fun LyricsShareCardSheet(
         )
     }
 
+    val primaryShareColors = weiloMochiButtonColors(
+        style = MochiButtonStyle.Filled,
+        onDarkGlass = true,
+    ).let { base ->
+        remember(base) {
+            base.copy(
+                container = Color.White,
+                content = Color.Black,
+                pressedContainer = Color.White.copy(alpha = 0.88f),
+                glow = Color.White.copy(alpha = 0.30f),
+            )
+        }
+    }
+
     Column(
         modifier = modifier
             .fillMaxSize()
+            .clip(ShareSheetTopShape)
             .background(Color(0xF2121216))
             .statusBarsPadding()
             .navigationBarsPadding()
@@ -129,13 +168,14 @@ fun LyricsShareCardSheet(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(text = "分享歌词", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
-            Box(
-                modifier = Modifier
-                    .clip(AmShapes.Pill)
-                    .background(Color.White.copy(alpha = 0.14f))
-                    .clickable(onClick = onDismiss)
-                    .padding(horizontal = 14.dp, vertical = 7.dp)
-                    .testTag("lyrics_share_close"),
+            WeiloMochiButton(
+                onClick = onDismiss,
+                style = MochiButtonStyle.Tonal,
+                onDarkGlass = true,
+                yieldToScroll = false,
+                minHeight = 34.dp,
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                modifier = Modifier.testTag("lyrics_share_close"),
             ) {
                 Text(text = "完成", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
             }
@@ -153,51 +193,36 @@ fun LyricsShareCardSheet(
 
         Spacer(modifier = Modifier.height(12.dp))
 
-        Row(
+        WeiloMochiChipGroup(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically,
+            contentPadding = PaddingValues(0.dp),
+            spacing = 8.dp,
         ) {
             for (themeOption in LyricsShareCardTheme.entries) {
                 val active = cardTheme == themeOption
-                Box(
-                    modifier = Modifier
-                        .clip(AmShapes.Pill)
-                        .background(if (active) Color.White else Color.White.copy(alpha = 0.14f))
-                        .clickable {
-                            haptics.tick()
-                            cardTheme = themeOption
-                        }
-                        .padding(horizontal = 12.dp, vertical = 6.dp)
-                        .testTag("lyrics_share_theme_${themeOption.name}"),
-                ) {
-                    Text(
-                        text = themeOption.label,
-                        color = if (active) Color.Black else Color.White.copy(alpha = 0.88f),
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                }
+                WeiloMochiChip(
+                    label = themeOption.label,
+                    selected = active,
+                    onDarkGlass = true,
+                    onClick = {
+                        haptics.tick()
+                        cardTheme = themeOption
+                    },
+                    modifier = Modifier.testTag("lyrics_share_theme_${themeOption.name}"),
+                )
             }
             if (track.hasTranslation) {
-                Box(
-                    modifier = Modifier
-                        .clip(AmShapes.Pill)
-                        .background(if (includeTranslation) Color.White else Color.White.copy(alpha = 0.14f))
-                        .clickable {
-                            haptics.tick()
-                            includeTranslation = !includeTranslation
-                        }
-                        .padding(horizontal = 12.dp, vertical = 6.dp)
-                        .testTag("lyrics_share_toggle_translation"),
-                ) {
-                    Text(
-                        text = "含译文",
-                        color = if (includeTranslation) Color.Black else Color.White.copy(alpha = 0.88f),
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                }
+                WeiloMochiChip(
+                    label = "含译文",
+                    selected = includeTranslation,
+                    showCheck = true,
+                    onDarkGlass = true,
+                    onClick = {
+                        haptics.tick()
+                        includeTranslation = !includeTranslation
+                    },
+                    modifier = Modifier.testTag("lyrics_share_toggle_translation"),
+                )
             }
         }
 
@@ -231,13 +256,21 @@ fun LyricsShareCardSheet(
             modifier = Modifier.weight(1f),
         )
 
-        if (!statusMessage.isNullOrBlank()) {
-            Spacer(modifier = Modifier.height(6.dp))
+        val hasStatus = !statusMessage.isNullOrBlank()
+        if (hasStatus) {
+            lastVisibleStatusMessage = statusMessage!!
+        }
+        MochiBlurVisibility(
+            visible = hasStatus,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
             Text(
-                text = statusMessage!!,
+                text = lastVisibleStatusMessage,
                 color = Color.White.copy(alpha = 0.85f),
                 fontSize = 12.sp,
-                modifier = Modifier.testTag("lyrics_share_status"),
+                modifier = Modifier
+                    .padding(top = 6.dp)
+                    .testTag("lyrics_share_status"),
             )
         }
 
@@ -247,63 +280,75 @@ fun LyricsShareCardSheet(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Box(
+            WeiloMochiButton(
+                onClick = {
+                    haptics.confirm()
+                    activeExportAction = ShareExportAction.SAVE_GALLERY
+                    scope.launch {
+                        val coverBmp = runCatching { coverBitmapProvider?.loadCoverBitmap() }.getOrNull()
+                        val cardBmp = withContext(Dispatchers.Default) {
+                            LyricsShareCardRenderer.renderCardBitmap(cardModel, coverBmp)
+                        }
+                        val result = LyricsShareExporter.saveBitmapToGallery(context, cardBmp, songTitle)
+                        cardBmp.recycle()
+                        statusMessage = if (result.isSuccess) "已保存到相册" else "保存失败，请稍后重试"
+                        activeExportAction = null
+                    }
+                },
+                enabled = !isExporting && selectedLines.isNotEmpty(),
+                loading = activeExportAction == ShareExportAction.SAVE_GALLERY,
+                style = MochiButtonStyle.Tonal,
+                onDarkGlass = true,
+                yieldToScroll = false,
+                minHeight = 46.dp,
+                contentPadding = PaddingValues(horizontal = 16.dp),
                 modifier = Modifier
                     .weight(1f)
-                    .height(46.dp)
-                    .clip(AmShapes.Pill)
-                    .background(Color.White.copy(alpha = 0.16f))
-                    .border(0.5.dp, Color.White.copy(alpha = 0.28f), AmShapes.Pill)
-                    .clickable(enabled = !isExporting && selectedLines.isNotEmpty()) {
-                        haptics.confirm()
-                        isExporting = true
-                        scope.launch {
-                            val coverBmp = runCatching { coverBitmapProvider?.loadCoverBitmap() }.getOrNull()
-                            val cardBmp = withContext(Dispatchers.Default) {
-                                LyricsShareCardRenderer.renderCardBitmap(cardModel, coverBmp)
-                            }
-                            val result = LyricsShareExporter.saveBitmapToGallery(context, cardBmp, songTitle)
-                            cardBmp.recycle()
-                            statusMessage = if (result.isSuccess) "已保存到相册" else "保存失败，请稍后重试"
-                            isExporting = false
-                        }
-                    }
                     .testTag("lyrics_share_save_gallery")
                     .semantics { contentDescription = "保存歌词卡片到相册" },
-                contentAlignment = Alignment.Center,
             ) {
+                if (activeExportAction == ShareExportAction.SAVE_GALLERY) {
+                    Spacer(modifier = Modifier.width(8.dp))
+                }
                 Text(text = "保存到相册", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
             }
 
-            Box(
+            WeiloMochiButton(
+                onClick = {
+                    haptics.confirm()
+                    activeExportAction = ShareExportAction.SYSTEM_SHARE
+                    scope.launch {
+                        val coverBmp = runCatching { coverBitmapProvider?.loadCoverBitmap() }.getOrNull()
+                        val cardBmp = withContext(Dispatchers.Default) {
+                            LyricsShareCardRenderer.renderCardBitmap(cardModel, coverBmp)
+                        }
+                        val intentResult = LyricsShareExporter.createShareIntent(context, cardBmp)
+                        cardBmp.recycle()
+                        intentResult.onSuccess { chooser ->
+                            runCatching { context.startActivity(chooser) }
+                                .onFailure { statusMessage = "无法打开系统分享面板" }
+                        }.onFailure {
+                            statusMessage = "生成分享卡片失败"
+                        }
+                        activeExportAction = null
+                    }
+                },
+                enabled = !isExporting && selectedLines.isNotEmpty(),
+                loading = activeExportAction == ShareExportAction.SYSTEM_SHARE,
+                style = MochiButtonStyle.Filled,
+                onDarkGlass = true,
+                yieldToScroll = false,
+                colors = primaryShareColors,
+                minHeight = 46.dp,
+                contentPadding = PaddingValues(horizontal = 16.dp),
                 modifier = Modifier
                     .weight(1f)
-                    .height(46.dp)
-                    .clip(AmShapes.Pill)
-                    .background(Color.White)
-                    .clickable(enabled = !isExporting && selectedLines.isNotEmpty()) {
-                        haptics.confirm()
-                        isExporting = true
-                        scope.launch {
-                            val coverBmp = runCatching { coverBitmapProvider?.loadCoverBitmap() }.getOrNull()
-                            val cardBmp = withContext(Dispatchers.Default) {
-                                LyricsShareCardRenderer.renderCardBitmap(cardModel, coverBmp)
-                            }
-                            val intentResult = LyricsShareExporter.createShareIntent(context, cardBmp)
-                            cardBmp.recycle()
-                            intentResult.onSuccess { chooser ->
-                                runCatching { context.startActivity(chooser) }
-                                    .onFailure { statusMessage = "无法打开系统分享面板" }
-                            }.onFailure {
-                                statusMessage = "生成分享卡片失败"
-                            }
-                            isExporting = false
-                        }
-                    }
                     .testTag("lyrics_share_system_send")
                     .semantics { contentDescription = "分享歌词海报" },
-                contentAlignment = Alignment.Center,
             ) {
+                if (activeExportAction == ShareExportAction.SYSTEM_SHARE) {
+                    Spacer(modifier = Modifier.width(8.dp))
+                }
                 Text(text = "分享海报", color = Color.Black, fontSize = 15.sp, fontWeight = FontWeight.Bold)
             }
         }

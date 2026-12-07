@@ -10,6 +10,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -34,6 +35,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Text
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiActivityIndicator
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiSegmentedControl
+import com.amplayer.navidrome.core.designsystem.mochi.weiloCardPressFeedback
+import com.amplayer.navidrome.core.designsystem.mochi.weiloTrackRowPressFeedback
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -454,13 +457,24 @@ private fun SearchActiveContent(
                             style = AmTheme.typography.headline,
                             color = colors.labelPrimary,
                         )
+                        val clearInteractionSource = remember { MutableInteractionSource() }
                         Text(
                             text = "清除",
                             style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.Medium),
                             color = colors.brandText,
                             modifier = Modifier
                                 .testTag("clear_recent_searches")
-                                .clickable(onClick = onClearRecentSearches)
+                                .clip(AmShapes.SearchField)
+                                .weiloTrackRowPressFeedback(
+                                    shape = AmShapes.SearchField,
+                                    interactionSource = clearInteractionSource,
+                                    tint = colors.brandPrimary,
+                                )
+                                .clickable(
+                                    interactionSource = clearInteractionSource,
+                                    indication = null,
+                                    onClick = onClearRecentSearches,
+                                )
                                 .padding(vertical = 2.dp, horizontal = 4.dp),
                         )
                     }
@@ -471,11 +485,18 @@ private fun SearchActiveContent(
                     key = { idx, term -> "recent_term_${idx}_$term" },
                     contentType = { _, _ -> "recent_search_row" },
                 ) { index, term ->
+                    val recentRowInteraction = remember { MutableInteractionSource() }
                     Column(modifier = Modifier.fillMaxWidth()) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable {
+                                .weiloTrackRowPressFeedback(
+                                    interactionSource = recentRowInteraction,
+                                )
+                                .clickable(
+                                    interactionSource = recentRowInteraction,
+                                    indication = null,
+                                ) {
                                     onSearchQueryChange(term)
                                     onCommitSearch(term)
                                     dismissKeyboard()
@@ -616,10 +637,17 @@ private fun SearchActiveContent(
                         key = { _, a -> "sr_ar_${a.id}" },
                         contentType = { _, _ -> "search_artist_row" },
                     ) { index, artist ->
+                        val artistRowInteraction = remember { MutableInteractionSource() }
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable {
+                                .weiloTrackRowPressFeedback(
+                                    interactionSource = artistRowInteraction,
+                                )
+                                .clickable(
+                                    interactionSource = artistRowInteraction,
+                                    indication = null,
+                                ) {
                                     dismissKeyboard()
                                     onCommitSearch(searchQuery)
                                     onOpenArtist(artist)
@@ -681,6 +709,7 @@ private fun SearchActiveContent(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .weiloTrackRowPressFeedback()
                                 .amContextMenuAnchorTrigger(
                                     onTap = {
                                         dismissKeyboard()
@@ -755,6 +784,7 @@ private fun SearchActiveContent(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .weiloTrackRowPressFeedback()
                                 .amContextMenuAnchorTrigger(
                                     onTap = {
                                         dismissKeyboard()
@@ -830,10 +860,12 @@ private fun GenreBrowseCard(
     modifier: Modifier = Modifier,
 ) {
     val palette = GenreGradientPalettes[abs(genre.name.hashCode()) % GenreGradientPalettes.size]
+    val cardInteractionSource = remember { MutableInteractionSource() }
     Box(
         modifier = modifier
             .height(86.dp)
             .testTag("genre_card_${genre.name}")
+            .weiloCardPressFeedback(shape = AmShapes.ArtworkCard)
             .clip(AmShapes.ArtworkCard)
             .background(
                 Brush.linearGradient(
@@ -841,7 +873,11 @@ private fun GenreBrowseCard(
                 ),
                 AmShapes.ArtworkCard,
             )
-            .clickable(onClick = onClick)
+            .clickable(
+                interactionSource = cardInteractionSource,
+                indication = null,
+                onClick = onClick,
+            )
             .padding(start = 14.dp, end = 12.dp, top = 12.dp, bottom = 14.dp),
     ) {
         if (coverRequest != null) {

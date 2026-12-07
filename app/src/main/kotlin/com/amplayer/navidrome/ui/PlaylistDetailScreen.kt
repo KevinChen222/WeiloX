@@ -74,6 +74,8 @@ import com.amplayer.navidrome.core.designsystem.cover.AmCoverArtwork
 import com.amplayer.navidrome.core.designsystem.cover.CoverArtTier
 import com.amplayer.navidrome.core.designsystem.cover.SubsonicCoverRequest
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcons
+import com.amplayer.navidrome.core.designsystem.mochi.weiloCardPressFeedback
+import com.amplayer.navidrome.core.designsystem.mochi.weiloTrackRowPressFeedback
 import com.amplayer.navidrome.core.designsystem.motion.amElasticPullStretch
 import com.amplayer.navidrome.core.designsystem.theme.AmShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
@@ -275,9 +277,15 @@ fun PlaylistDetailScreen(
                                     }
                                     .then(
                                         if (coverClickable) {
+                                            val heroCoverInteraction = remember { MutableInteractionSource() }
                                             Modifier
+                                                .weiloCardPressFeedback(shape = AmShapes.ArtworkHero)
                                                 .clip(AmShapes.ArtworkHero)
-                                                .clickable(role = Role.Button) {
+                                                .clickable(
+                                                    interactionSource = heroCoverInteraction,
+                                                    indication = null,
+                                                    role = Role.Button,
+                                                ) {
                                                 if (canCustomizeCover && !hasCustomCover) {
                                                     launchCoverPicker()
                                                 } else {
@@ -483,6 +491,7 @@ fun PlaylistDetailScreen(
                                 modifier = Modifier
                                     .weight(1f)
                                     .clip(AmShapes.SearchField)
+                                    .weiloTrackRowPressFeedback(shape = AmShapes.SearchField)
                                     .combinedClickable(
                                         interactionSource = rowInteraction,
                                         indication = rowIndication,

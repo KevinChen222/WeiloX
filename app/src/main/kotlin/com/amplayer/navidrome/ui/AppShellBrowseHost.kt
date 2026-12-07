@@ -819,6 +819,7 @@ private fun LibrarySubRouteHost(
             },
             onGoToArtists = onGoToArtists,
             onShowMediaInfo = libraryBrowseViewModel::showMediaInfo,
+            onFindSongIndexForInitial = libraryBrowseViewModel::findSongIndexOffsetForInitial,
             onScrollMinimizedChanged = navState::updateDockMinimized,
             handleSystemBack = false,
             listState = scrollStates.songsListState,

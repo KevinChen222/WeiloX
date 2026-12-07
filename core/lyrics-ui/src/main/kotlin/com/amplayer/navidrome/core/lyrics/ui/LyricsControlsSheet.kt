@@ -2,17 +2,12 @@ package com.amplayer.navidrome.core.lyrics.ui
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.EaseInOut
-import androidx.compose.animation.core.LinearOutSlowInEasing
-import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -36,24 +31,29 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.amplayer.navidrome.core.designsystem.components.AmIcons
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiButton
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIconButton
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcons
+import com.amplayer.navidrome.core.designsystem.mochi.weiloMochiButtonColors
+import com.amplayer.navidrome.core.designsystem.theme.AmMotion
 import com.amplayer.navidrome.core.designsystem.theme.AmShapes
+import com.amplayer.navidrome.core.designsystem.theme.amConcentricInnerRadius
+import com.amplayer.navidrome.core.designsystem.theme.rememberScaledMochiSpring
 import com.amplayer.navidrome.core.designsystem.theme.tabularNumbers
-import com.amplayer.navidrome.core.liquidglass.components.LiquidGlassButton
-import com.amplayer.navidrome.core.liquidglass.components.LiquidGlassStyle
-import com.amplayer.navidrome.core.liquidglass.optics.LiquidBackdrop
 import com.amplayer.navidrome.core.liquidglass.optics.LiquidBackdropEffects
 import com.amplayer.navidrome.core.liquidglass.optics.LiquidBackdropHighlight
 import com.amplayer.navidrome.core.liquidglass.optics.LocalLiquidBackdrop
@@ -61,11 +61,26 @@ import com.amplayer.navidrome.core.liquidglass.optics.isLiquidGlassLensSupported
 import com.amplayer.navidrome.core.liquidglass.optics.liquidBackdropSurface
 import com.amplayer.navidrome.core.liquidglass.tokens.LocalLiquidGlassTier
 import com.amplayer.navidrome.core.liquidglass.tuning.LocalLiquidGlassTuning
-import com.kyant.capsule.ContinuousRoundedRectangle
+import ui.feice.mochi.anim.MochiMotionTokens
+import ui.feice.mochi.basic.MochiButtonStyle
+import ui.feice.mochi.effect.content.MochiBlurVisibility
+import ui.feice.mochi.shape.mochiBorder
 
 private val SheetActiveInk = Color(0xFF16161B)
-private val SheetCardShape = ContinuousRoundedRectangle(24.dp)
+private val SheetCardShape by lazy(LazyThreadSafetyMode.PUBLICATION) {
+    AmShapes.FloatingSheetCard
+}
 private val SheetSectionDivider = Color.White.copy(alpha = 0.10f)
+
+internal object LyricsControlsSheetTokens {
+    val CardCornerRadius: Dp = AmShapes.FloatingSheetCardRadius
+    val ContentPaddingHorizontal: Dp = 16.dp
+    val ContentPaddingVertical: Dp = 14.dp
+    val ActionButtonCornerRadius: Dp = amConcentricInnerRadius(
+        outer = CardCornerRadius,
+        inset = ContentPaddingVertical,
+    )
+}
 
 internal object LyricsControlsSheetColors {
     val BaseFillColor: Color = Color(0xFF1A1A20)
@@ -105,29 +120,20 @@ fun LyricsControlsSheet(
     val glassTier = LocalLiquidGlassTier.current
     val tuning = LocalLiquidGlassTuning.current
     val surfaceOptics = tuning.optics.surfaceDefault
-    val onArtworkBlur = tuning.optics.onArtworkButton.blurRadius
     val track = uiState.track
     val hasTrack = track != null && !track.isEmpty
     val isSynced = track?.isSynced == true
 
     AnimatedVisibility(
         visible = visible,
-        enter = fadeIn(animationSpec = tween(durationMillis = 180, easing = LinearOutSlowInEasing)),
-        exit = fadeOut(animationSpec = tween(durationMillis = 140, easing = EaseInOut)),
+        enter = fadeIn(animationSpec = MochiMotionTokens.Fade),
+        exit = fadeOut(animationSpec = MochiMotionTokens.FadeOut),
         modifier = modifier.fillMaxSize(),
     ) {
         val scrimInteraction = remember { MutableInteractionSource() }
         val cardInteraction = remember { MutableInteractionSource() }
         val liveFill = remember { LyricsControlsSheetColors.resolveFillColor(isLiveGlass = true) }
         val fallbackFill = remember { LyricsControlsSheetColors.resolveFillColor(isLiveGlass = false) }
-        val fallbackBorderBrush = remember {
-            Brush.verticalGradient(
-                colors = listOf(
-                    LyricsControlsSheetColors.BorderTopColor,
-                    LyricsControlsSheetColors.BorderBottomColor,
-                ),
-            )
-        }
         val lensShapeSupported = remember { isLiquidGlassLensSupportedShape(SheetCardShape) }
 
         Box(
@@ -150,12 +156,12 @@ fun LyricsControlsSheet(
                         enter = scaleIn(
                             initialScale = 0.92f,
                             transformOrigin = TransformOrigin(0.92f, 0f),
-                            animationSpec = tween(durationMillis = 200, easing = LinearOutSlowInEasing),
+                            animationSpec = MochiMotionTokens.Pop,
                         ),
                         exit = scaleOut(
                             targetScale = 0.94f,
                             transformOrigin = TransformOrigin(0.92f, 0f),
-                            animationSpec = tween(durationMillis = 140, easing = EaseInOut),
+                            animationSpec = MochiMotionTokens.Settle,
                         ),
                     )
                     .testTag("lyrics_controls_sheet")
@@ -194,7 +200,11 @@ fun LyricsControlsSheet(
                             this
                                 .clip(SheetCardShape)
                                 .background(color = fallbackFill, shape = SheetCardShape)
-                                .border(width = 0.5.dp, brush = fallbackBorderBrush, shape = SheetCardShape)
+                                .mochiBorder(
+                                    width = 0.5.dp,
+                                    color = LyricsControlsSheetColors.BorderTopColor,
+                                    shape = SheetCardShape,
+                                )
                         },
                     )
                     .clickable(
@@ -202,7 +212,10 @@ fun LyricsControlsSheet(
                         indication = null,
                         onClick = {},
                     )
-                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                    .padding(
+                        horizontal = LyricsControlsSheetTokens.ContentPaddingHorizontal,
+                        vertical = LyricsControlsSheetTokens.ContentPaddingVertical,
+                    ),
             ) {
                 Column(
                     modifier = Modifier.fillMaxWidth(),
@@ -221,25 +234,18 @@ fun LyricsControlsSheet(
                             fontWeight = FontWeight.SemiBold,
                             maxLines = 1,
                         )
-                        LiquidGlassButton(
+                        WeiloMochiIconButton(
                             onClick = onDismiss,
-                            shape = AmShapes.Pill,
-                            style = LiquidGlassStyle.ON_ARTWORK,
-                            tintColor = Color.White.copy(alpha = 0.14f),
-                            backdrop = liquidBackdrop,
-                            blurRadius = onArtworkBlur,
-                            refractionHeight = 6.dp,
-                            refractionAmount = 12.dp,
-                            allowVerticalScrollYield = false,
                             contentDescription = "关闭歌词控件",
-                            contentPadding = PaddingValues(0.dp),
-                            minHeight = 28.dp,
-                            modifier = Modifier.size(28.dp),
+                            size = 30.dp,
+                            style = MochiButtonStyle.Tonal,
+                            onDarkGlass = true,
+                            yieldToScroll = false,
                         ) {
                             Image(
                                 painter = rememberVectorPainter(AmIcons.Close),
                                 contentDescription = null,
-                                colorFilter = ColorFilter.tint(Color.White.copy(alpha = 0.86f)),
+                                colorFilter = ColorFilter.tint(Color.White.copy(alpha = 0.88f)),
                                 modifier = Modifier.size(13.dp),
                             )
                         }
@@ -257,10 +263,10 @@ fun LyricsControlsSheet(
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 SheetSectionTitle(title = "时间偏移")
-                                if (uiState.userOffsetMs != 0L) {
+                                MochiBlurVisibility(visible = uiState.userOffsetMs != 0L) {
                                     Text(
                                         text = "点击数值归零",
-                                        color = Color.White.copy(alpha = 0.48f),
+                                        color = Color.White.copy(alpha = 0.52f),
                                         fontSize = 11.sp,
                                         maxLines = 1,
                                     )
@@ -268,7 +274,6 @@ fun LyricsControlsSheet(
                             }
                             SheetTimingOffsetRow(
                                 userOffsetMs = uiState.userOffsetMs,
-                                backdrop = liquidBackdrop,
                                 onAdjustOffsetMs = onAdjustOffsetMs,
                                 onResetOffsetMs = onResetOffsetMs,
                             )
@@ -286,8 +291,8 @@ fun LyricsControlsSheet(
                             label = "分享歌词",
                             icon = AmIcons.ShareLyrics,
                             enabled = hasTrack,
+                            loading = false,
                             testTag = "lyrics_share_button",
-                            backdrop = liquidBackdrop,
                             onClick = {
                                 onDismiss()
                                 onShareLyrics()
@@ -297,8 +302,8 @@ fun LyricsControlsSheet(
                             label = if (uiState.isLoading) "正在获取歌词…" else "重新获取歌词",
                             icon = WeiloMochiIcons.refresh(),
                             enabled = !uiState.isLoading,
+                            loading = uiState.isLoading,
                             testTag = "lyrics_refresh_button",
-                            backdrop = liquidBackdrop,
                             onClick = onRetryFetch,
                         )
                     }
@@ -332,41 +337,59 @@ private fun SheetDivider() {
 @Composable
 private fun SheetTimingOffsetRow(
     userOffsetMs: Long,
-    backdrop: LiquidBackdrop?,
     onAdjustOffsetMs: (Long) -> Unit,
     onResetOffsetMs: () -> Unit,
 ) {
-    val onArtworkBlur = LocalLiquidGlassTuning.current.optics.onArtworkButton.blurRadius
     val hasOffset = userOffsetMs != 0L
     val formatted = formatOffsetSeconds(userOffsetMs)
+    val valueTintSpec = rememberScaledMochiSpring<Color>(
+        stiffness = AmMotion.Control.stiffness,
+        dampingRatio = AmMotion.Control.dampingRatio,
+    )
     val valueTint by animateColorAsState(
         targetValue = if (hasOffset) SheetActiveInk else Color.White.copy(alpha = 0.90f),
-        animationSpec = spring(dampingRatio = 0.85f, stiffness = 420f),
+        animationSpec = valueTintSpec,
         label = "lyrics_sheet_offset_fg",
     )
+    val tonalColors = weiloMochiButtonColors(
+        style = MochiButtonStyle.Tonal,
+        onDarkGlass = true,
+    )
+    val resetColors = remember(tonalColors, hasOffset) {
+        if (hasOffset) {
+            tonalColors.copy(
+                container = Color.White,
+                content = SheetActiveInk,
+                pressedContainer = Color.White.copy(alpha = 0.88f),
+                glow = Color.White.copy(alpha = 0.28f),
+            )
+        } else {
+            tonalColors.copy(
+                container = Color.White.copy(alpha = 0.18f),
+                disabledContainer = Color.White.copy(alpha = 0.18f),
+                disabledContent = Color.White.copy(alpha = 0.90f),
+            )
+        }
+    }
 
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        LiquidGlassButton(
+        WeiloMochiButton(
             onClick = { onAdjustOffsetMs(-LyricsUiContract.OFFSET_STEP_MS) },
-            shape = AmShapes.Pill,
-            style = LiquidGlassStyle.ON_ARTWORK,
-            tintColor = Color.White.copy(alpha = 0.16f),
-            backdrop = backdrop,
-            blurRadius = onArtworkBlur,
-            refractionHeight = 7.dp,
-            refractionAmount = 14.dp,
-            allowVerticalScrollYield = false,
-            contentDescription = "歌词提前0.1秒",
+            style = MochiButtonStyle.Tonal,
+            onDarkGlass = true,
+            yieldToScroll = false,
+            colors = tonalColors,
             contentPadding = PaddingValues(horizontal = 10.dp),
             minHeight = 36.dp,
             modifier = Modifier
                 .weight(1f)
                 .height(36.dp)
-                .testTag("lyrics_offset_minus"),
+                .testTag("lyrics_offset_minus")
+                .semantics { contentDescription = "歌词提前0.1秒" },
         ) {
             Image(
                 painter = rememberVectorPainter(AmIcons.Minus),
@@ -383,24 +406,20 @@ private fun SheetTimingOffsetRow(
             )
         }
 
-        LiquidGlassButton(
+        WeiloMochiButton(
             onClick = onResetOffsetMs,
             enabled = hasOffset,
-            shape = AmShapes.Pill,
-            style = if (hasOffset) LiquidGlassStyle.PROMINENT_LIGHT else LiquidGlassStyle.ON_ARTWORK,
-            tintColor = if (hasOffset) Color.White else Color.White.copy(alpha = 0.22f),
-            backdrop = backdrop,
-            blurRadius = onArtworkBlur,
-            refractionHeight = 7.dp,
-            refractionAmount = 14.dp,
-            allowVerticalScrollYield = false,
-            contentDescription = "歌词时间偏移 $formatted",
+            style = MochiButtonStyle.Tonal,
+            onDarkGlass = true,
+            yieldToScroll = false,
+            colors = resetColors,
             contentPadding = PaddingValues(horizontal = 10.dp),
             minHeight = 36.dp,
             modifier = Modifier
                 .weight(1f)
                 .height(36.dp)
-                .testTag("lyrics_offset_value"),
+                .testTag("lyrics_offset_value")
+                .semantics { contentDescription = "歌词时间偏移 $formatted" },
         ) {
             Text(
                 text = formatted,
@@ -410,23 +429,19 @@ private fun SheetTimingOffsetRow(
             )
         }
 
-        LiquidGlassButton(
+        WeiloMochiButton(
             onClick = { onAdjustOffsetMs(LyricsUiContract.OFFSET_STEP_MS) },
-            shape = AmShapes.Pill,
-            style = LiquidGlassStyle.ON_ARTWORK,
-            tintColor = Color.White.copy(alpha = 0.16f),
-            backdrop = backdrop,
-            blurRadius = onArtworkBlur,
-            refractionHeight = 7.dp,
-            refractionAmount = 14.dp,
-            allowVerticalScrollYield = false,
-            contentDescription = "歌词延后0.1秒",
+            style = MochiButtonStyle.Tonal,
+            onDarkGlass = true,
+            yieldToScroll = false,
+            colors = tonalColors,
             contentPadding = PaddingValues(horizontal = 10.dp),
             minHeight = 36.dp,
             modifier = Modifier
                 .weight(1f)
                 .height(36.dp)
-                .testTag("lyrics_offset_plus"),
+                .testTag("lyrics_offset_plus")
+                .semantics { contentDescription = "歌词延后0.1秒" },
         ) {
             Image(
                 painter = rememberVectorPainter(AmIcons.Plus),
@@ -450,38 +465,38 @@ private fun SheetActionButton(
     label: String,
     icon: ImageVector,
     enabled: Boolean,
+    loading: Boolean,
     testTag: String,
-    backdrop: LiquidBackdrop?,
     onClick: () -> Unit,
 ) {
-    val contentAlpha = if (enabled) 0.94f else 0.40f
-    val onArtworkBlur = LocalLiquidGlassTuning.current.optics.onArtworkButton.blurRadius
-    LiquidGlassButton(
+    val contentAlpha = if (enabled) 0.94f else 0.48f
+    WeiloMochiButton(
         onClick = onClick,
         enabled = enabled,
-        shape = ContinuousRoundedRectangle(14.dp),
-        style = LiquidGlassStyle.ON_ARTWORK,
-        tintColor = Color.White.copy(alpha = if (enabled) 0.15f else 0.08f),
-        backdrop = backdrop,
-        blurRadius = onArtworkBlur,
-        refractionHeight = 7.dp,
-        refractionAmount = 14.dp,
-        allowVerticalScrollYield = false,
-        contentDescription = label,
+        loading = loading,
+        style = MochiButtonStyle.Tonal,
+        onDarkGlass = true,
+        yieldToScroll = false,
+        cornerRadius = LyricsControlsSheetTokens.ActionButtonCornerRadius,
         contentPadding = PaddingValues(horizontal = 14.dp),
-        minHeight = 40.dp,
+        minHeight = 42.dp,
         modifier = Modifier
             .fillMaxWidth()
-            .height(40.dp)
-            .testTag(testTag),
+            .height(42.dp)
+            .testTag(testTag)
+            .semantics { contentDescription = label },
     ) {
-        Image(
-            painter = rememberVectorPainter(icon),
-            contentDescription = null,
-            colorFilter = ColorFilter.tint(Color.White.copy(alpha = contentAlpha)),
-            modifier = Modifier.size(16.dp),
-        )
-        Spacer(modifier = Modifier.width(8.dp))
+        if (!loading) {
+            Image(
+                painter = rememberVectorPainter(icon),
+                contentDescription = null,
+                colorFilter = ColorFilter.tint(Color.White.copy(alpha = contentAlpha)),
+                modifier = Modifier.size(16.dp),
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+        } else {
+            Spacer(modifier = Modifier.width(8.dp))
+        }
         Text(
             text = label,
             color = Color.White.copy(alpha = contentAlpha),

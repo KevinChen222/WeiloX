@@ -1,5 +1,6 @@
 package com.amplayer.navidrome.core.database.dao
 
+import com.amplayer.navidrome.core.database.repository.resolveSongInitialOffset
 import com.amplayer.navidrome.core.model.LibrarySongSortOrder
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
@@ -7,7 +8,9 @@ import com.amplayer.navidrome.core.model.SongSortComparators
 import java.sql.Connection
 import java.sql.DriverManager
 import java.sql.Types
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Test
 
 class SongAllSortSqlTest {
@@ -139,6 +142,132 @@ class SongAllSortSqlTest {
         }
     }
 
+    @Test
+    fun `initial letter SQLite offset queries match TITLE_ASC and ARTIST_ASC paging order without full-table load`() = runBlocking {
+        DriverManager.getConnection("jdbc:sqlite::memory:").use { connection ->
+            connection.createSongSchema()
+
+            val serverA = ServerId("server-a")
+            val songsA = listOf(
+                Song(id = "s-num", serverId = serverA, title = "1989", displayArtist = "007 Band"),
+                Song(id = "s-a1", serverId = serverA, title = "Alpha", displayArtist = "Charlie"),
+                Song(id = "s-a2", serverId = serverA, title = "apple", displayArtist = "alpha artist"),
+                Song(id = "s-b", serverId = serverA, title = "Bravo", displayArtist = "Beta"),
+                Song(id = "s-d", serverId = serverA, title = "Delta", displayArtist = "Delta Artist"),
+                Song(id = "s-cjk", serverId = serverA, title = "晴天", displayArtist = "周杰伦"),
+            )
+            val otherServerSong = Song(
+                id = "s-other",
+                serverId = ServerId("server-b"),
+                title = "AAA Other",
+                displayArtist = "AAA Other Artist",
+            )
+            connection.insertSongs(songsA + otherServerSong)
+
+            val orderedByTitle = connection.querySongIds(
+                """
+                SELECT id FROM songs
+                WHERE serverId = ?
+                ORDER BY title COLLATE NOCASE ASC, displayArtist COLLATE NOCASE ASC, id ASC
+                """.trimIndent(),
+                serverA.value,
+            )
+            val orderedByArtist = connection.querySongIds(
+                """
+                SELECT id FROM songs
+                WHERE serverId = ?
+                ORDER BY displayArtist COLLATE NOCASE ASC,
+                         COALESCE(albumTitle, '') COLLATE NOCASE ASC,
+                         discNumber ASC,
+                         COALESCE(trackNumber, 2147483647) ASC,
+                         title COLLATE NOCASE ASC,
+                         id ASC
+                """.trimIndent(),
+                serverA.value,
+            )
+
+            suspend fun titleOffset(initial: String): Int? = resolveSongInitialOffset(
+                sortOrder = LibrarySongSortOrder.TITLE_ASC,
+                initial = initial,
+                totalCount = { connection.countSongs(serverA.value) },
+                countBeforePrefix = { prefix -> connection.countSongsBeforePrefix("title", serverA.value, prefix) },
+            )
+
+            suspend fun artistOffset(initial: String): Int? = resolveSongInitialOffset(
+                sortOrder = LibrarySongSortOrder.ARTIST_ASC,
+                initial = initial,
+                totalCount = { connection.countSongs(serverA.value) },
+                countBeforePrefix = { prefix -> connection.countSongsBeforePrefix("displayArtist", serverA.value, prefix) },
+            )
+
+            // TITLE_ASC: ["1989", "Alpha", "apple", "Bravo", "Delta", "晴天"]
+            assertEquals("s-a1", orderedByTitle[titleOffset("A")!!])
+            assertEquals("s-b", orderedByTitle[titleOffset("B")!!])
+            // Missing letter 'C' advances cleanly to next alphabetical track ('Delta')
+            assertEquals("s-d", orderedByTitle[titleOffset("C")!!])
+            assertEquals("s-d", orderedByTitle[titleOffset("d")!!])
+            // '#' lands on non-ASCII section after 'Z' when present
+            assertEquals("s-cjk", orderedByTitle[titleOffset("#")!!])
+            assertEquals("s-cjk", orderedByTitle[titleOffset("Z")!!])
+
+            // ARTIST_ASC: ["007 Band", "alpha artist", "Beta", "Charlie", "Delta Artist", "周杰伦"]
+            assertEquals("s-a2", orderedByArtist[artistOffset("A")!!])
+            assertEquals("s-b", orderedByArtist[artistOffset("B")!!])
+            assertEquals("s-a1", orderedByArtist[artistOffset("C")!!])
+            assertEquals("s-d", orderedByArtist[artistOffset("D")!!])
+            assertEquals("s-cjk", orderedByArtist[artistOffset("#")!!])
+
+            // Non-alphabetical sort orders return null
+            assertNull(
+                resolveSongInitialOffset(
+                    sortOrder = LibrarySongSortOrder.DURATION_DESC,
+                    initial = "A",
+                    totalCount = { 6 },
+                    countBeforePrefix = { 0 },
+                ),
+            )
+            assertNull(
+                resolveSongInitialOffset(
+                    sortOrder = LibrarySongSortOrder.RECENTLY_ADDED,
+                    initial = "A",
+                    totalCount = { 6 },
+                    countBeforePrefix = { 0 },
+                ),
+            )
+        }
+    }
+
+    @Test
+    fun `hash initial falls back to leading digits when no post-Z tracks exist and clamps when only Latin exists`() = runBlocking {
+        // Digits before 'A', no CJK after 'Z' -> '#' jumps to 0
+        val digitsOnlyHash = resolveSongInitialOffset(
+            sortOrder = LibrarySongSortOrder.TITLE_ASC,
+            initial = "#",
+            totalCount = { 3 },
+            countBeforePrefix = { prefix -> if (prefix == "{") 3 else 1 },
+        )
+        assertEquals(0, digitsOnlyHash)
+
+        // Only Latin A..Z tracks -> '#' clamps to last item
+        val latinOnlyHash = resolveSongInitialOffset(
+            sortOrder = LibrarySongSortOrder.TITLE_ASC,
+            initial = "#",
+            totalCount = { 4 },
+            countBeforePrefix = { prefix -> if (prefix == "{") 4 else 0 },
+        )
+        assertEquals(3, latinOnlyHash)
+
+        // Empty server returns null
+        assertNull(
+            resolveSongInitialOffset(
+                sortOrder = LibrarySongSortOrder.TITLE_ASC,
+                initial = "A",
+                totalCount = { 0 },
+                countBeforePrefix = { 0 },
+            ),
+        )
+    }
+
     private fun Connection.createSongSchema() {
         createStatement().use { stmt ->
             stmt.execute(
@@ -195,6 +324,26 @@ class SongAllSortSqlTest {
                 while (rs.next()) {
                     add(rs.getString("id"))
                 }
+            }
+        }
+    }
+
+    private fun Connection.countSongs(serverId: String): Int {
+        prepareStatement("SELECT COUNT(*) FROM songs WHERE serverId = ?").use { stmt ->
+            stmt.setString(1, serverId)
+            stmt.executeQuery().use { rs ->
+                return if (rs.next()) rs.getInt(1) else 0
+            }
+        }
+    }
+
+    private fun Connection.countSongsBeforePrefix(column: String, serverId: String, prefix: String): Int {
+        val sql = "SELECT COUNT(*) FROM songs WHERE serverId = ? AND $column COLLATE NOCASE < ?"
+        prepareStatement(sql).use { stmt ->
+            stmt.setString(1, serverId)
+            stmt.setString(2, prefix)
+            stmt.executeQuery().use { rs ->
+                return if (rs.next()) rs.getInt(1) else 0
             }
         }
     }

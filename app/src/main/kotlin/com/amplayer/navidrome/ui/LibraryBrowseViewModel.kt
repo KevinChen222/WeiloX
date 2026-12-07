@@ -937,6 +937,20 @@ class LibraryBrowseViewModel internal constructor(
         }
     }
 
+    /**
+     * Resolves the 0-based Paging offset for [initial] (`"A"`..`"Z"` or `"#"`) in [LibrarySongsScreen]
+     * using a lightweight SQLite `COUNT(*)` query without loading all songs into RAM.
+     */
+    suspend fun findSongIndexOffsetForInitial(initial: String): Int? {
+        val serverId = activeServer.value?.id ?: return null
+        val sortOrder = _selectedSongSortOrder.value
+        return libraryRepository.findSongIndexOffsetForInitial(
+            serverId = serverId,
+            sortOrder = sortOrder,
+            initial = initial,
+        )
+    }
+
     fun refreshAllSongs(force: Boolean = false) {
         val server = activeServer.value ?: return
         if (server.isLocalFolder) return

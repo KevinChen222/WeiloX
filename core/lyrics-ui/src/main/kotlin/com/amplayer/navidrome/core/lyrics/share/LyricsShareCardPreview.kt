@@ -1,12 +1,14 @@
 package com.amplayer.navidrome.core.lyrics.share
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -16,6 +18,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -30,11 +33,30 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.amplayer.navidrome.core.designsystem.cover.AmCoverArtwork
 import com.amplayer.navidrome.core.designsystem.cover.SubsonicCoverRequest
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiListCard
+import com.amplayer.navidrome.core.designsystem.mochi.weiloCardPressFeedback
+import com.amplayer.navidrome.core.designsystem.mochi.weiloTrackRowPressFeedback
+import com.amplayer.navidrome.core.designsystem.theme.AmShapes
+import com.amplayer.navidrome.core.designsystem.theme.amConcentricInnerRadius
+import com.amplayer.navidrome.core.designsystem.theme.amConcentricShape
 import com.amplayer.navidrome.core.lyrics.ui.LyricsUiContract
 import com.amplayer.navidrome.core.lyrics.ui.LyricsWordLineBreak
 import com.amplayer.navidrome.core.model.LyricLine
-import com.kyant.capsule.ContinuousRoundedRectangle
 import kotlinx.collections.immutable.ImmutableList
+import ui.feice.mochi.shape.mochiBorder
+
+private val SharePreviewCardPadding = 18.dp
+private val SharePreviewArtworkRadius = amConcentricInnerRadius(
+    outer = AmShapes.FloatingSheetCardRadius,
+    inset = SharePreviewCardPadding,
+)
+private val ShareSelectorListPadding = 10.dp
+private val ShareSelectorRowShape by lazy(LazyThreadSafetyMode.PUBLICATION) {
+    amConcentricShape(
+        outer = AmShapes.FloatingSheetCardRadius,
+        inset = ShareSelectorListPadding,
+    )
+}
 
 /**
  * Live Apple Music poster card preview rendered inside [LyricsShareCardSheet].
@@ -67,16 +89,21 @@ internal fun LyricsShareCardPreview(
 
     Column(
         modifier = modifier
-            .clip(ContinuousRoundedRectangle(20.dp))
+            .weiloCardPressFeedback(
+                shape = AmShapes.FloatingSheetCard,
+                scale = 0.985f,
+                follow = 2.dp,
+            )
+            .clip(AmShapes.FloatingSheetCard)
             .background(bgBrush)
-            .border(0.5.dp, Color.White.copy(alpha = 0.22f), ContinuousRoundedRectangle(20.dp))
-            .padding(18.dp),
+            .mochiBorder(0.5.dp, Color.White.copy(alpha = 0.22f), AmShapes.FloatingSheetCard)
+            .padding(SharePreviewCardPadding),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             AmCoverArtwork(
                 request = coverRequest,
                 contentDescription = model.songTitle,
-                cornerRadius = 8.dp,
+                cornerRadius = SharePreviewArtworkRadius,
                 modifier = Modifier.size(44.dp),
             )
             Spacer(modifier = Modifier.width(12.dp))
@@ -152,57 +179,76 @@ internal fun LyricsShareLineSelectorList(
     onLineTap: (Int) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    LazyColumn(
-        modifier = modifier
-            .fillMaxWidth()
-            .testTag("lyrics_share_selector_list"),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
+    WeiloMochiListCard(
+        modifier = modifier.fillMaxWidth(),
+        showDividers = false,
+        animateHeight = false,
+        onDarkGlass = true,
     ) {
-        itemsIndexed(
-            items = lines,
-            key = { idx, line -> "share_${idx}_${line.startTimeMs}" },
-        ) { index, line ->
-            val isSelected = index in selectionStart..selectionEnd
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(ContinuousRoundedRectangle(12.dp))
-                    .background(if (isSelected) Color.White.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.06f))
-                    .border(
-                        width = if (isSelected) 1.dp else 0.5.dp,
-                        color = if (isSelected) Color.White.copy(alpha = 0.55f) else Color.White.copy(alpha = 0.10f),
-                        shape = ContinuousRoundedRectangle(12.dp),
-                    )
-                    .clickable { onLineTap(index) }
-                    .padding(horizontal = 14.dp, vertical = 10.dp)
-                    .testTag("lyrics_share_line_$index"),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = line.text,
-                        color = if (isSelected) Color.White else Color.White.copy(alpha = 0.72f),
-                        style = TextStyle(
-                            fontSize = 15.sp,
-                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                            lineBreak = LyricsWordLineBreak,
-                            hyphens = Hyphens.None,
-                        ),
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    if (includeTranslation && !line.translation.isNullOrBlank()) {
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .clip(AmShapes.FloatingSheetCard)
+                .testTag("lyrics_share_selector_list"),
+            contentPadding = PaddingValues(ShareSelectorListPadding),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            itemsIndexed(
+                items = lines,
+                key = { idx, line -> "share_${idx}_${line.startTimeMs}" },
+            ) { index, line ->
+                val isSelected = index in selectionStart..selectionEnd
+                val rowInteraction = remember { MutableInteractionSource() }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(ShareSelectorRowShape)
+                        .background(if (isSelected) Color.White.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.06f))
+                        .mochiBorder(
+                            width = if (isSelected) 1.dp else 0.5.dp,
+                            color = if (isSelected) Color.White.copy(alpha = 0.55f) else Color.White.copy(alpha = 0.10f),
+                            shape = ShareSelectorRowShape,
+                        )
+                        .weiloTrackRowPressFeedback(
+                            shape = ShareSelectorRowShape,
+                            interactionSource = rowInteraction,
+                            tint = Color.White,
+                            alpha = 0.14f,
+                        )
+                        .clickable(
+                            interactionSource = rowInteraction,
+                            indication = null,
+                        ) { onLineTap(index) }
+                        .padding(horizontal = 14.dp, vertical = 10.dp)
+                        .testTag("lyrics_share_line_$index"),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = line.translation!!,
-                            color = Color.White.copy(alpha = 0.50f),
+                            text = line.text,
+                            color = if (isSelected) Color.White else Color.White.copy(alpha = 0.72f),
                             style = TextStyle(
-                                fontSize = 12.sp,
+                                fontSize = 15.sp,
+                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
                                 lineBreak = LyricsWordLineBreak,
                                 hyphens = Hyphens.None,
                             ),
-                            maxLines = 1,
+                            maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
                         )
+                        if (includeTranslation && !line.translation.isNullOrBlank()) {
+                            Text(
+                                text = line.translation!!,
+                                color = Color.White.copy(alpha = 0.50f),
+                                style = TextStyle(
+                                    fontSize = 12.sp,
+                                    lineBreak = LyricsWordLineBreak,
+                                    hyphens = Hyphens.None,
+                                ),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                     }
                 }
             }

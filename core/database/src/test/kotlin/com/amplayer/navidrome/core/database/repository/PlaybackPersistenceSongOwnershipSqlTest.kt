@@ -784,6 +784,8 @@ class PlaybackPersistenceSongOwnershipSqlTest {
         override suspend fun clearStarredFlagsForFolder(serverId: String, musicFolderId: String) = error("Unused")
         override fun observeStarredCountByServer(serverId: String): Flow<Int> = error("Unused")
         override fun observeSongCountByServer(serverId: String): Flow<Int> = error("Unused")
+        override suspend fun countSongsBeforeTitlePrefix(serverId: String, prefix: String): Int = error("Unused")
+        override suspend fun countSongsBeforeArtistPrefix(serverId: String, prefix: String): Int = error("Unused")
         override fun observeAllSongsByTitle(serverId: String): Flow<List<SongWithRelations>> = error("Unused")
         override fun observeAllSongsByArtist(serverId: String): Flow<List<SongWithRelations>> = error("Unused")
         override fun observeAllSongsByRecentlyAdded(serverId: String): Flow<List<SongWithRelations>> = error("Unused")

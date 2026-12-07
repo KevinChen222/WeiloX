@@ -2,6 +2,7 @@ package com.amplayer.navidrome.ui.downloads
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -53,9 +54,12 @@ import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiListRow
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiListSection
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiProgressBar
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiSwitch
+import com.amplayer.navidrome.core.designsystem.mochi.weiloTrackRowPressFeedback
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.designsystem.theme.tabularNumbers
 import ui.feice.mochi.basic.MochiButtonStyle
+import ui.feice.mochi.list.MochiListDefaults
+import ui.feice.mochi.shape.MochiRoundedRectangle
 import com.amplayer.navidrome.core.liquidglass.optics.liquidGlassSource
 import com.amplayer.navidrome.core.liquidglass.optics.rememberLiquidBackdrop
 import com.amplayer.navidrome.core.model.ServerId
@@ -180,6 +184,8 @@ fun DownloadsScreen(
 
                 // Pure Offline Mode Card
                 item(key = "offline_mode_card") {
+                    val offlineRowInteraction = remember { MutableInteractionSource() }
+                    val offlineRowShape = remember { MochiRoundedRectangle(MochiListDefaults.SectionCorner) }
                     WeiloMochiListCard(animateHeight = false) {
                         WeiloMochiListRow(
                             title = "纯离线模式",
@@ -193,8 +199,14 @@ fun DownloadsScreen(
                             },
                             modifier = Modifier
                                 .testTag("downloads_offline_mode_switch")
+                                .weiloTrackRowPressFeedback(
+                                    shape = offlineRowShape,
+                                    interactionSource = offlineRowInteraction,
+                                )
                                 .toggleable(
                                     value = playbackSettings.offlineMode,
+                                    interactionSource = offlineRowInteraction,
+                                    indication = null,
                                     role = Role.Switch,
                                     onValueChange = onSetOfflineMode,
                                 ),
@@ -228,6 +240,7 @@ fun DownloadsScreen(
                                 onClick = { onSetOfflineQuality(OfflineDownloadQuality.OPUS_SPACE_SAVER) },
                             )
                         }
+                        val wifiRowInteraction = remember { MutableInteractionSource() }
                         WeiloMochiListRow(
                             title = "仅在 Wi-Fi 下下载",
                             subtitle = "切换移动网络时自动暂停离线任务",
@@ -240,8 +253,13 @@ fun DownloadsScreen(
                             },
                             modifier = Modifier
                                 .testTag("downloads_wifi_only_switch")
+                                .weiloTrackRowPressFeedback(
+                                    interactionSource = wifiRowInteraction,
+                                )
                                 .toggleable(
                                     value = playbackSettings.wifiOnlyDownloads,
+                                    interactionSource = wifiRowInteraction,
+                                    indication = null,
                                     role = Role.Switch,
                                     onValueChange = onSetWifiOnlyDownloads,
                                 ),
@@ -513,10 +531,13 @@ private fun DownloadRecordRow(
         DownloadStatusTone.NEUTRAL -> colors.labelSecondary
     }
 
+    val cardShape = remember { MochiRoundedRectangle(MochiListDefaults.SectionCorner) }
     WeiloMochiListCard(
         showDividers = false,
         animateHeight = false,
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .weiloTrackRowPressFeedback(shape = cardShape),
     ) {
         Column(
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),

@@ -305,6 +305,32 @@ interface SongDao {
     @Query("SELECT COUNT(*) FROM songs WHERE serverId = :serverId")
     fun observeSongCountByServer(serverId: String): Flow<Int>
 
+    /**
+     * Lightweight SQLite `COUNT(*)` returning the 0-based row offset in [pagingSourceAllSongsByTitle]
+     * of the first song whose `title COLLATE NOCASE >= :prefix` without loading rows into RAM.
+     */
+    @Query(
+        """
+        SELECT COUNT(*) FROM songs
+        WHERE serverId = :serverId
+          AND title COLLATE NOCASE < :prefix
+        """,
+    )
+    suspend fun countSongsBeforeTitlePrefix(serverId: String, prefix: String): Int
+
+    /**
+     * Lightweight SQLite `COUNT(*)` returning the 0-based row offset in [pagingSourceAllSongsByArtist]
+     * of the first song whose `displayArtist COLLATE NOCASE >= :prefix` without loading rows into RAM.
+     */
+    @Query(
+        """
+        SELECT COUNT(*) FROM songs
+        WHERE serverId = :serverId
+          AND displayArtist COLLATE NOCASE < :prefix
+        """,
+    )
+    suspend fun countSongsBeforeArtistPrefix(serverId: String, prefix: String): Int
+
     @Transaction
     @Query(
         """

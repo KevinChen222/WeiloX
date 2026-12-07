@@ -118,6 +118,7 @@ import com.amplayer.navidrome.core.designsystem.cover.cachedHeroPreview
 import com.amplayer.navidrome.core.designsystem.cover.toCoilImageRequest
 import com.amplayer.navidrome.core.designsystem.motion.amElasticPullStretch
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcons
+import com.amplayer.navidrome.core.designsystem.mochi.weiloTrackRowPressFeedback
 import com.amplayer.navidrome.core.designsystem.theme.AlbumBackdropPalette
 import com.amplayer.navidrome.core.designsystem.theme.AmArtworkRadii
 import com.amplayer.navidrome.core.designsystem.theme.AmShapes
@@ -655,6 +656,7 @@ fun AlbumDetailScreen(
 
                             Spacer(modifier = Modifier.height(3.dp))
 
+                            val artistInteractionSource = remember { MutableInteractionSource() }
                             Text(
                                 text = album.displayArtist,
                                 style = AmTheme.typography.title3.copy(
@@ -670,7 +672,17 @@ fun AlbumDetailScreen(
                                 modifier = Modifier
                                     .testTag("album_detail_artist")
                                     .clip(AmShapes.SearchField)
-                                    .clickable(enabled = album.effectiveArtists.isNotEmpty()) {
+                                    .weiloTrackRowPressFeedback(
+                                        shape = AmShapes.SearchField,
+                                        interactionSource = artistInteractionSource,
+                                        tint = artistInk,
+                                        enabled = album.effectiveArtists.isNotEmpty(),
+                                    )
+                                    .clickable(
+                                        interactionSource = artistInteractionSource,
+                                        indication = null,
+                                        enabled = album.effectiveArtists.isNotEmpty(),
+                                    ) {
                                         onGoToArtists(album.serverId, album.effectiveArtists)
                                     }
                                     .padding(horizontal = 10.dp, vertical = 2.dp),
@@ -1732,6 +1744,11 @@ private fun ImmersiveAlbumTrackRow(
                 .weight(1f)
                 .heightIn(min = ALBUM_TRACK_ROW_HEIGHT)
                 .clip(AmShapes.SearchField)
+                .weiloTrackRowPressFeedback(
+                    shape = AmShapes.SearchField,
+                    tint = if (isLightBackdrop) Color.Black else Color.White,
+                    alpha = if (isLightBackdrop) 0.08f else 0.12f,
+                )
                 .combinedClickable(
                     interactionSource = rowInteraction,
                     indication = rowIndication,

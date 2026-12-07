@@ -27,6 +27,7 @@ import androidx.compose.material3.Text
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiActivityIndicator
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiButton
 import com.amplayer.navidrome.core.designsystem.mochi.weiloMochiButtonColors
+import com.amplayer.navidrome.core.designsystem.mochi.weiloTrackRowPressFeedback
 import androidx.paging.LoadState
 import androidx.paging.compose.LazyPagingItems
 import androidx.compose.runtime.Composable
@@ -34,6 +35,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -88,7 +90,11 @@ import com.amplayer.navidrome.ui.player.formatPlayerTime
 import com.amplayer.navidrome.ui.playlists.LocalPlaylistActions
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.toImmutableList
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 import ui.feice.mochi.basic.MochiButtonStyle
+import ui.feice.mochi.list.MochiIndexBar
+import ui.feice.mochi.list.MochiIndexBarDefaults
 
 private const val LIBRARY_SONGS_SORT_ACTION_PREFIX = "library_songs_sort_"
 private const val LIBRARY_SONGS_ACTION_REFRESH = "library_songs_refresh"
@@ -131,6 +137,22 @@ internal fun resolveLibrarySongSortOrderFromMenuAction(actionId: String): Librar
 }
 
 internal const val PAGED_SONGS_PLAYBACK_WINDOW_MAX: Int = 200
+internal const val LIBRARY_SONGS_HEADER_ITEM_COUNT: Int = 1
+
+internal val LibrarySongsIndexLabels: ImmutableList<String> =
+    (('A'..'Z').map { it.toString() } + "#").toImmutableList()
+
+internal fun supportsLibrarySongsAlphabetIndex(sortOrder: LibrarySongSortOrder): Boolean =
+    sortOrder == LibrarySongSortOrder.TITLE_ASC || sortOrder == LibrarySongSortOrder.ARTIST_ASC
+
+internal fun resolveLibrarySongsListIndex(
+    songOffset: Int,
+    loadedItemCount: Int,
+    headerItemCount: Int = LIBRARY_SONGS_HEADER_ITEM_COUNT,
+): Int? {
+    if (loadedItemCount <= 0) return null
+    return headerItemCount + songOffset.coerceIn(0, loadedItemCount - 1)
+}
 
 internal data class PagedSongPlaybackWindow(
     val songs: List<Song>,
@@ -180,6 +202,7 @@ fun LibrarySongsScreen(
     onGoToAlbum: (ServerId, String) -> Unit,
     onGoToArtists: (ServerId, ImmutableList<ArtistRef>) -> Unit,
     onShowMediaInfo: (Song) -> Unit,
+    onFindSongIndexForInitial: suspend (String) -> Int? = { null },
     onScrollMinimizedChanged: (Boolean) -> Unit = {},
     handleSystemBack: Boolean = true,
     listState: LazyListState = rememberLazyListState(),
@@ -228,6 +251,40 @@ fun LibrarySongsScreen(
     val displaySongCount = maxOf(totalSongCount, loadedCount)
     val isInitialPagingLoad = loadedCount == 0 && pagedSongs.loadState.refresh is LoadState.Loading
     val showLoadingIndicator = isRefreshing || isInitialPagingLoad
+    val showAlphabetIndexBar = supportsLibrarySongsAlphabetIndex(selectedSortOrder) && loadedCount > 0
+
+    val scope = rememberCoroutineScope()
+    val initialOffsetCache = remember(activeServer?.id, selectedSortOrder, displaySongCount) {
+        mutableMapOf<String, Int?>()
+    }
+    var pendingJumpJob by remember { mutableStateOf<Job?>(null) }
+
+    fun jumpToInitial(letter: String) {
+        if (initialOffsetCache.containsKey(letter)) {
+            pendingJumpJob?.cancel()
+            val cachedOffset = initialOffsetCache[letter] ?: return
+            val targetListIndex = resolveLibrarySongsListIndex(
+                songOffset = cachedOffset,
+                loadedItemCount = pagedSongs.itemCount,
+            ) ?: return
+            pendingJumpJob = scope.launch {
+                listState.scrollToItem(targetListIndex)
+            }
+            return
+        }
+        pendingJumpJob?.cancel()
+        pendingJumpJob = scope.launch {
+            val resolvedOffset = onFindSongIndexForInitial(letter)
+            initialOffsetCache[letter] = resolvedOffset
+            val targetListIndex = resolvedOffset?.let { offset ->
+                resolveLibrarySongsListIndex(
+                    songOffset = offset,
+                    loadedItemCount = pagedSongs.itemCount,
+                )
+            } ?: return@launch
+            listState.scrollToItem(targetListIndex)
+        }
+    }
 
     fun launchPlaybackWindow(targetIndex: Int, targetSong: Song?, shuffle: Boolean) {
         val loadedItems = pagedSongs.itemSnapshotList.items
@@ -280,7 +337,7 @@ fun LibrarySongsScreen(
     val topChromeClearance = statusBarTop + AmTopChromeMetrics.TopOffset + AmTopChromeMetrics.ControlRowHeight
     val contentPadding = PaddingValues(
         start = 20.dp,
-        end = 20.dp,
+        end = if (showAlphabetIndexBar) MochiIndexBarDefaults.Width + 6.dp else 20.dp,
         top = topChromeClearance + 10.dp,
         bottom = bottomClearance + 16.dp,
     )
@@ -419,9 +476,22 @@ fun LibrarySongsScreen(
                             "song_oob_$index"
                         }
                     },
-                    contentType = { "library_song_row" },
+                    contentType = { index ->
+                        if (index in 0 until pagedSongs.itemCount && pagedSongs.peek(index) != null) {
+                            "library_song_row"
+                        } else {
+                            "library_song_placeholder"
+                        }
+                    },
                 ) { index ->
-                    val song = pagedSongs.safeGet(index) ?: return@items
+                    val song = pagedSongs.safeGet(index)
+                    if (song == null) {
+                        LibrarySongPlaceholderRow(surfaceColor = colors.surfaceElevated)
+                        if (index < loadedCount - 1) {
+                            AmHairlineDivider(startIndent = 54.dp)
+                        }
+                        return@items
+                    }
                     val isCurrent = song.id == currentPlayingSongId
                     val subtitle = remember(song.displayArtist, song.albumTitle) {
                         val album = song.albumTitle?.takeIf { it.isNotBlank() }
@@ -449,6 +519,11 @@ fun LibrarySongsScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("library_song_row_${song.id}")
+                            .weiloTrackRowPressFeedback(
+                                shape = AmShapes.ArtworkCard,
+                                tint = colors.labelPrimary,
+                                alpha = 0.11f,
+                            )
                             .amContextMenuAnchorTrigger(
                                 onTap = {
                                     haptics.tick()
@@ -594,6 +669,59 @@ fun LibrarySongsScreen(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
+        }
+        if (showAlphabetIndexBar) {
+            MochiIndexBar(
+                labels = LibrarySongsIndexLabels,
+                onSelect = { labelIndex ->
+                    val letter = LibrarySongsIndexLabels.getOrNull(labelIndex) ?: return@MochiIndexBar
+                    jumpToInitial(letter)
+                },
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .padding(top = topChromeClearance + 8.dp, bottom = bottomClearance + 8.dp)
+                    .testTag("az_index_bar"),
+            )
+        }
+    }
+}
+
+@Composable
+private fun LibrarySongPlaceholderRow(
+    surfaceColor: Color,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(60.dp)
+            .padding(vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .size(44.dp)
+                .clip(AmShapes.ArtworkThumb)
+                .background(surfaceColor),
+        )
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth(0.56f)
+                    .height(14.dp)
+                    .clip(AmShapes.Badge)
+                    .background(surfaceColor),
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth(0.36f)
+                    .height(11.dp)
+                    .clip(AmShapes.Badge)
+                    .background(surfaceColor.copy(alpha = 0.72f)),
+            )
         }
     }
 }

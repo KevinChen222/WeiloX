@@ -69,6 +69,7 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
@@ -1509,7 +1510,9 @@ class OfflineFirstLibraryRepository internal constructor(
             config = PagingConfig(
                 pageSize = 60,
                 prefetchDistance = PREFETCH_DISTANCE,
-                enablePlaceholders = false,
+                enablePlaceholders = true,
+                maxSize = 360,
+                jumpThreshold = 180,
             ),
             pagingSourceFactory = {
                 when (sortOrder) {
@@ -1521,6 +1524,29 @@ class OfflineFirstLibraryRepository internal constructor(
                 }
             },
         ).flow.map { pagingData -> pagingData.map { it.toDomain() } }
+    }
+
+    override suspend fun findSongIndexOffsetForInitial(
+        serverId: ServerId,
+        sortOrder: LibrarySongSortOrder,
+        initial: String,
+    ): Int? {
+        val srv = serverId.value
+        val countBefore: suspend (String) -> Int = when (sortOrder) {
+            LibrarySongSortOrder.TITLE_ASC -> { prefix ->
+                songDao.countSongsBeforeTitlePrefix(serverId = srv, prefix = prefix)
+            }
+            LibrarySongSortOrder.ARTIST_ASC -> { prefix ->
+                songDao.countSongsBeforeArtistPrefix(serverId = srv, prefix = prefix)
+            }
+            else -> return null
+        }
+        return resolveSongInitialOffset(
+            sortOrder = sortOrder,
+            initial = initial,
+            totalCount = { songDao.countByServer(srv) },
+            countBeforePrefix = countBefore,
+        )
     }
 
     override fun observeSongCount(serverId: ServerId): Flow<Int> =
@@ -2114,4 +2140,41 @@ class OfflineFirstLibraryRepository internal constructor(
         const val DEFAULT_RATE_LIMIT_BACKOFF_MS = 2_000L
         const val MAX_RATE_LIMIT_BACKOFF_MS = 60_000L
     }
+}
+
+/**
+ * Pure SQLite `COLLATE NOCASE` initial-letter offset mapper for alphabetical song paging.
+ *
+ * Under SQLite `COLLATE NOCASE`, ASCII `'A'..'Z'` fold to `'a'..'z'` (`0x61..0x7A`).
+ * Digits and ASCII punctuation sort before `'A'`, while `'{'` (`0x7B`) and all non-ASCII UTF-8
+ * text (including CJK) sort immediately after `'Z'`.
+ */
+internal suspend fun resolveSongInitialOffset(
+    sortOrder: LibrarySongSortOrder,
+    initial: String,
+    totalCount: suspend () -> Int,
+    countBeforePrefix: suspend (String) -> Int,
+): Int? {
+    if (sortOrder != LibrarySongSortOrder.TITLE_ASC && sortOrder != LibrarySongSortOrder.ARTIST_ASC) {
+        return null
+    }
+    val total = totalCount()
+    if (total <= 0) return null
+    val normalized = initial.trim().uppercase(Locale.ROOT)
+    val firstChar = normalized.firstOrNull() ?: return null
+    val rawOffset = when {
+        firstChar in 'A'..'Z' -> countBeforePrefix(firstChar.toString())
+        firstChar == '#' -> {
+            val afterZ = countBeforePrefix("{")
+            if (afterZ < total) {
+                afterZ
+            } else if (countBeforePrefix("A") > 0) {
+                0
+            } else {
+                total - 1
+            }
+        }
+        else -> return null
+    }
+    return rawOffset.coerceIn(0, total - 1)
 }

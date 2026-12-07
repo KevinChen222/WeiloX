@@ -3,6 +3,8 @@ package com.amplayer.navidrome.core.lyrics.ui
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.unit.dp
+import com.amplayer.navidrome.core.designsystem.theme.AmShapes
+import com.amplayer.navidrome.core.designsystem.theme.amConcentricInnerRadius
 import com.amplayer.navidrome.core.liquidglass.tuning.LiquidOpticsPresets
 import kotlin.math.max
 import kotlin.math.min
@@ -50,6 +52,20 @@ class LyricsControlsSheetTest {
     fun `lyrics sheet and button optics presets stay unified at 4dp blur`() {
         assertEquals(4.dp, LiquidOpticsPresets.Default.surfaceDefault.blurRadius)
         assertEquals(4.dp, LiquidOpticsPresets.Default.onArtworkButton.blurRadius)
+    }
+
+    @Test
+    fun `lyrics controls sheet corners align to FloatingSheetCard and concentric inner actions`() {
+        assertEquals(AmShapes.FloatingSheetCardRadius, LyricsControlsSheetTokens.CardCornerRadius)
+        assertEquals(26.dp, LyricsControlsSheetTokens.CardCornerRadius)
+        assertEquals(
+            amConcentricInnerRadius(
+                outer = AmShapes.FloatingSheetCardRadius,
+                inset = LyricsControlsSheetTokens.ContentPaddingVertical,
+            ),
+            LyricsControlsSheetTokens.ActionButtonCornerRadius,
+        )
+        assertEquals(12.dp, LyricsControlsSheetTokens.ActionButtonCornerRadius)
     }
 
     private fun alphaBlendOver(foreground: Color, background: Color): Color {

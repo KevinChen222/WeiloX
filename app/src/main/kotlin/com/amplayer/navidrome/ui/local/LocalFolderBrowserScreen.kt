@@ -98,6 +98,7 @@ internal fun LazyListScope.localFolderBrowserItems(
             ) {
                 breadcrumbs.forEachIndexed { idx, segment ->
                     val isLast = idx == breadcrumbs.lastIndex
+                    val crumbInteractionSource = remember { MutableInteractionSource() }
                     Text(
                         text = segment.label,
                         style = AmTheme.typography.subhead.copy(
@@ -111,7 +112,15 @@ internal fun LazyListScope.localFolderBrowserItems(
                                 if (isLast) colors.surfaceElevated else colors.brandContainer,
                                 AmShapes.Pill,
                             )
-                            .clickable {
+                            .weiloTrackRowPressFeedback(
+                                shape = AmShapes.Pill,
+                                interactionSource = crumbInteractionSource,
+                                tint = if (isLast) colors.labelPrimary else colors.brandPrimary,
+                            )
+                            .clickable(
+                                interactionSource = crumbInteractionSource,
+                                indication = null,
+                            ) {
                                 onSelectBreadcrumb(
                                     LocalFolderNavLocation(
                                         rootId = segment.rootId,
