@@ -4,6 +4,7 @@ import androidx.compose.foundation.shape.AbsoluteRoundedCornerShape
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Outline
@@ -23,6 +24,7 @@ import com.amplayer.navidrome.core.liquidglass.components.resolveLiquidGlassSurf
 import com.amplayer.navidrome.core.liquidglass.components.resolveStaticFallbackButtonTints
 import com.amplayer.navidrome.core.liquidglass.components.resolveStaticFallbackGlassMaxAlpha
 import com.amplayer.navidrome.core.liquidglass.physics.LiquidGlassOutlineCache
+import com.amplayer.navidrome.core.liquidglass.physics.computeFeatheredGlassVeilEffectiveAlphas
 import com.amplayer.navidrome.core.liquidglass.tokens.GlassSurfaceRole
 import com.amplayer.navidrome.core.liquidglass.tokens.LiquidGlassPalette
 import org.junit.Assert.assertEquals
@@ -1077,5 +1079,266 @@ class LiquidGlassSafetyAndLensTest {
         val darkStroke = resolveLiquidGlassOuterContactStrokeColor(isDarkSurface = true, backdropDarkness = 1f)
         assertEquals(0.08f, lightStroke.alpha, 0.005f)
         assertEquals(0f, darkStroke.alpha, 1e-4f)
+    }
+
+    @Test
+    fun `computeMorphVesselLensUniforms matches resting half-res capsule at lensWeight=1 and bypasses smoothly at 0`() {
+        val miniRect = Rect(left = 48f, top = 2040f, right = 1032f, bottom = 2172f) // 984x132 @ 3x (44dp pill)
+        val restingUniforms = computeMorphVesselLensUniforms(
+            rect = miniRect,
+            cornerRadiusPx = 66f,
+            lensWeight = 1f,
+            samplingScale = 0.5f,
+            blurRadiusPx = 12f,
+            refractionHeightPx = 36f,
+            refractionAmountPx = 72f,
+            depthEffect = true,
+        )
+        assertTrue(restingUniforms.active)
+        assertEquals(miniRect.width * 0.5f, restingUniforms.uSizeX, 1e-4f)
+        assertEquals(miniRect.height * 0.5f, restingUniforms.uSizeY, 1e-4f)
+        assertEquals(-miniRect.left * 0.5f, restingUniforms.uOffsetX, 1e-4f)
+        assertEquals(-miniRect.top * 0.5f, restingUniforms.uOffsetY, 1e-4f)
+        assertEquals(33f, restingUniforms.cornerRadiusScaled, 1e-4f)
+        assertTrue(restingUniforms.depthEffect)
+
+        // Exact parity with computeSafeLiquidGlassEffects -> SharedBlurredBackdropNode scaled refraction
+        val expectedSafe = computeSafeLiquidGlassEffects(
+            widthPx = miniRect.width,
+            heightPx = miniRect.height,
+            blurRadiusPx = 12f,
+            refractionHeightPx = 36f,
+            refractionAmountPx = 72f,
+            shapeSupportedForLens = true,
+        )
+        assertEquals(expectedSafe.refractionHeightPx * 0.5f, restingUniforms.refractionHeightScaled, 1e-4f)
+        assertEquals(-expectedSafe.refractionAmountPx * 0.5f, restingUniforms.refractionAmountSignedScaled, 1e-4f)
+
+        // Smooth dissolve across lensWeight 1 -> 0.005 (linear displacement down to near-zero before bypass)
+        val midUniforms = computeMorphVesselLensUniforms(
+            rect = miniRect,
+            cornerRadiusPx = 66f,
+            lensWeight = 0.5f,
+            samplingScale = 0.5f,
+            blurRadiusPx = 12f,
+            refractionHeightPx = 36f,
+            refractionAmountPx = 72f,
+            depthEffect = true,
+        )
+        assertTrue(midUniforms.active)
+        assertEquals(
+            restingUniforms.refractionAmountSignedScaled * 0.5f,
+            midUniforms.refractionAmountSignedScaled,
+            1e-4f,
+        )
+
+        val tinyUniforms = computeMorphVesselLensUniforms(
+            rect = miniRect,
+            cornerRadiusPx = 66f,
+            lensWeight = 0.005f,
+            samplingScale = 0.5f,
+            blurRadiusPx = 12f,
+            refractionHeightPx = 36f,
+            refractionAmountPx = 72f,
+            depthEffect = true,
+        )
+        assertTrue("Small positive lensWeight above cutoff must still dissolve continuously", tinyUniforms.active)
+        assertTrue(kotlin.math.abs(tinyUniforms.refractionAmountSignedScaled) < 0.25f)
+
+        // Below MORPH_VESSEL_LENS_ACTIVE_MIN_WEIGHT (p >= 0.50f) or invalid inputs -> bypass lens layer cleanly
+        for (weight in listOf(0f, MORPH_VESSEL_LENS_ACTIVE_MIN_WEIGHT, -0.1f, Float.NaN)) {
+            val bypassed = computeMorphVesselLensUniforms(
+                rect = miniRect,
+                cornerRadiusPx = 66f,
+                lensWeight = weight,
+                samplingScale = 0.5f,
+                blurRadiusPx = 12f,
+                refractionHeightPx = 36f,
+                refractionAmountPx = 72f,
+                depthEffect = true,
+            )
+            assertFalse("Expected lens bypass for lensWeight=$weight", bypassed.active)
+        }
+    }
+
+    @Test
+    fun `shouldRebakeMorphVesselBlur skips rebake on pure spring frames and triggers on epoch, size, or recipe change`() {
+        // Steady spring frame after initial bake -> 0 rebakes (0 per-frame Gaussian blurs)
+        assertFalse(
+            shouldRebakeMorphVesselBlur(
+                hasBakedBlur = true,
+                layerWidth = 540,
+                layerHeight = 1181,
+                lastLayerWidth = 540,
+                lastLayerHeight = 1181,
+                blurKey = 24,
+                lastBlurKey = 24,
+                applyVibrancy = true,
+                lastApplyVibrancy = true,
+                layer0DrawEpoch = 12L,
+                lastBakedLayer0DrawEpoch = 12L,
+            ),
+        )
+        // Initial mount always bakes
+        assertTrue(
+            shouldRebakeMorphVesselBlur(
+                hasBakedBlur = false,
+                layerWidth = 540,
+                layerHeight = 1181,
+                lastLayerWidth = 540,
+                lastLayerHeight = 1181,
+                blurKey = 24,
+                lastBlurKey = 24,
+                applyVibrancy = true,
+                lastApplyVibrancy = true,
+                layer0DrawEpoch = 12L,
+                lastBakedLayer0DrawEpoch = 12L,
+            ),
+        )
+        // Layer-0 draw epoch bump forces refresh
+        assertTrue(
+            shouldRebakeMorphVesselBlur(
+                hasBakedBlur = true,
+                layerWidth = 540,
+                layerHeight = 1181,
+                lastLayerWidth = 540,
+                lastLayerHeight = 1181,
+                blurKey = 24,
+                lastBlurKey = 24,
+                applyVibrancy = true,
+                lastApplyVibrancy = true,
+                layer0DrawEpoch = 13L,
+                lastBakedLayer0DrawEpoch = 12L,
+            ),
+        )
+        // Viewport resize, blur radius change, or vibrancy toggle forces refresh
+        assertTrue(
+            shouldRebakeMorphVesselBlur(
+                hasBakedBlur = true,
+                layerWidth = 720,
+                layerHeight = 1181,
+                lastLayerWidth = 540,
+                lastLayerHeight = 1181,
+                blurKey = 24,
+                lastBlurKey = 24,
+                applyVibrancy = true,
+                lastApplyVibrancy = true,
+                layer0DrawEpoch = 12L,
+                lastBakedLayer0DrawEpoch = 12L,
+            ),
+        )
+        assertTrue(
+            shouldRebakeMorphVesselBlur(
+                hasBakedBlur = true,
+                layerWidth = 540,
+                layerHeight = 1181,
+                lastLayerWidth = 540,
+                lastLayerHeight = 1181,
+                blurKey = 30,
+                lastBlurKey = 24,
+                applyVibrancy = true,
+                lastApplyVibrancy = true,
+                layer0DrawEpoch = 12L,
+                lastBakedLayer0DrawEpoch = 12L,
+            ),
+        )
+        assertTrue(
+            shouldRebakeMorphVesselBlur(
+                hasBakedBlur = true,
+                layerWidth = 540,
+                layerHeight = 1181,
+                lastLayerWidth = 540,
+                lastLayerHeight = 1181,
+                blurKey = 24,
+                lastBlurKey = 24,
+                applyVibrancy = false,
+                lastApplyVibrancy = true,
+                layer0DrawEpoch = 12L,
+                lastBakedLayer0DrawEpoch = 12L,
+            ),
+        )
+    }
+
+    @Test
+    fun `computeFeatheredGlassVeilEffectiveAlphas matches two-pass SrcOver stacking exactly`() {
+        for (alpha in listOf(0f, 0.24f, 0.36f, 0.42f, 0.58f, 0.75f, 1f)) {
+            val (edgeAlpha, effectiveBodyAlpha) = computeFeatheredGlassVeilEffectiveAlphas(
+                tintAlpha = alpha,
+                edgeRimFraction = 0.64f,
+            )
+            val expectedEdge = alpha * 0.64f
+            val expectedDelta = alpha - expectedEdge
+            val expectedBody = expectedEdge + expectedDelta * (1f - expectedEdge)
+            assertEquals(expectedEdge, edgeAlpha, 1e-6f)
+            assertEquals(expectedBody, effectiveBodyAlpha, 1e-6f)
+        }
+        // Light-mode resting MiniPlayer 0.42f alpha yields exact 0.37936f effective body alpha (not 0.42f!)
+        val (edge42, body42) = computeFeatheredGlassVeilEffectiveAlphas(0.42f)
+        assertEquals(0.2688f, edge42, 1e-4f)
+        assertEquals(0.37936f, body42, 1e-4f)
+
+        // NaN guard
+        val (nanEdge, nanBody) = computeFeatheredGlassVeilEffectiveAlphas(Float.NaN)
+        assertEquals(0f, nanEdge, 1e-6f)
+        assertEquals(0f, nanBody, 1e-6f)
+    }
+
+    @Test
+    fun `SharedBlurredBackdrop preserves slots while strip is paused and forces one pre-draw commit on dynamic slot change past idle grace`() {
+        val t0 = 20_000_000_000L
+        val activeUntil = t0 + LAYER0_DRAW_ACTIVITY_GRACE_NS
+
+        // Past the 650ms grace window with no epoch bump, pendingSlotRebake = true MUST still trigger
+        // one clean pre-draw commit so dynamically registered capsules never stall transparent on API 37.
+        assertTrue(
+            shouldRefreshSharedBackdropOnPreDraw(
+                layer0DrawEpoch = 9L,
+                lastBakedDrawEpoch = 9L,
+                nowNs = activeUntil + 500_000_000L,
+                layer0ActiveUntilNs = activeUntil,
+                pendingSlotRebake = true,
+            ),
+        )
+        // Once pendingSlotRebake clears to false, idle pre-draw returns false (preserving 0Hz idle)
+        assertFalse(
+            shouldRefreshSharedBackdropOnPreDraw(
+                layer0DrawEpoch = 9L,
+                lastBakedDrawEpoch = 9L,
+                nowNs = activeUntil + 500_000_000L,
+                layer0ActiveUntilNs = activeUntil,
+                pendingSlotRebake = false,
+            ),
+        )
+
+        // Unregister only while both Layer 0 and shared strip are actively recording
+        assertTrue(
+            shouldUnregisterCapsuleFromSharedStrip(
+                registeredInSharedStrip = false,
+                isSourceEnabled = true,
+                hasStripRecorded = true,
+            ),
+        )
+        assertFalse(
+            shouldUnregisterCapsuleFromSharedStrip(
+                registeredInSharedStrip = true,
+                isSourceEnabled = true,
+                hasStripRecorded = true,
+            ),
+        )
+        // Temporarily paused strip (e.g. expanded Now Playing p >= 0.58f) must preserve registered slots
+        assertFalse(
+            shouldUnregisterCapsuleFromSharedStrip(
+                registeredInSharedStrip = false,
+                isSourceEnabled = true,
+                hasStripRecorded = false,
+            ),
+        )
+        assertFalse(
+            shouldUnregisterCapsuleFromSharedStrip(
+                registeredInSharedStrip = false,
+                isSourceEnabled = false,
+                hasStripRecorded = true,
+            ),
+        )
     }
 }

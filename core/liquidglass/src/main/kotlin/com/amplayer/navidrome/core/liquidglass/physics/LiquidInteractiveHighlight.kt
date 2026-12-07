@@ -426,6 +426,24 @@ fun DrawScope.drawLiquidInteractiveHighlight(
 }
 
 /**
+ * Computes the exact `(edgeAlpha, effectiveBodyAlpha)` SrcOver compositing alphas produced by
+ * [drawInsetFeatheredGlassVeil] (`edgeAlpha + deltaAlpha * (1 - edgeAlpha)`), ensuring single-pass
+ * rect veils such as [drawInsetFeatheredGlassVeilInRect] match resting capsules bit-for-bit across
+ * dark and light backdrops with zero interior brightness jump.
+ */
+fun computeFeatheredGlassVeilEffectiveAlphas(
+    tintAlpha: Float,
+    edgeRimFraction: Float = 0.64f,
+): Pair<Float, Float> {
+    val safeAlpha = if (tintAlpha.isFinite()) tintAlpha.coerceIn(0f, 1f) else 0f
+    val clampedRim = if (edgeRimFraction.isFinite()) edgeRimFraction.coerceIn(0.35f, 1f) else 0.64f
+    val edgeAlpha = (safeAlpha * clampedRim).coerceIn(0f, 1f)
+    val deltaAlpha = (safeAlpha - edgeAlpha).coerceAtLeast(0f)
+    val effectiveBodyAlpha = (edgeAlpha + deltaAlpha * (1f - edgeAlpha)).coerceIn(0f, 1f)
+    return edgeAlpha to effectiveBodyAlpha
+}
+
+/**
  * Draws an inset feathered glass veil inside a clipped Liquid Glass surface: keeps the outermost
  * `~3dp` rim band more translucent (`edgeRimFraction`) so underlying content reveals refractive
  * edge contact first before smoothly transitioning into the full frosted interior body.
@@ -454,6 +472,55 @@ fun DrawScope.drawInsetFeatheredGlassVeil(
         1.0f to Color.Transparent,
     )
     drawRect(brush = veilBrush)
+}
+
+/**
+ * Draws a single-pass inset feathered glass veil inside an arbitrary animated [rect] whose
+ * vertical alpha ramp matches [drawInsetFeatheredGlassVeil]'s two-pass SrcOver stacking
+ * bit-for-bit across both the `~3dp` rim transition and the interior body.
+ */
+fun DrawScope.drawInsetFeatheredGlassVeilInRect(
+    rect: Rect,
+    tintColor: Color,
+    edgeRimFraction: Float = 0.64f,
+) {
+    if (
+        !rect.left.isFinite() ||
+        !rect.top.isFinite() ||
+        !rect.width.isFinite() ||
+        !rect.height.isFinite() ||
+        rect.width <= 1f ||
+        rect.height <= 1f ||
+        tintColor.alpha <= 0.001f
+    ) {
+        return
+    }
+    val (edgeAlpha, effectiveBodyAlpha) = computeFeatheredGlassVeilEffectiveAlphas(
+        tintAlpha = tintColor.alpha,
+        edgeRimFraction = edgeRimFraction,
+    )
+    if (effectiveBodyAlpha <= 0.001f) return
+    if (effectiveBodyAlpha - edgeAlpha <= 0.002f) {
+        drawRect(
+            color = tintColor.copy(alpha = edgeAlpha),
+            topLeft = rect.topLeft,
+            size = rect.size,
+        )
+        return
+    }
+    val insetFrac = (3.dp.toPx() / rect.height.coerceAtLeast(1f)).coerceIn(0.04f, 0.24f)
+    drawRect(
+        brush = Brush.verticalGradient(
+            0.0f to tintColor.copy(alpha = edgeAlpha),
+            insetFrac to tintColor.copy(alpha = effectiveBodyAlpha),
+            1f - insetFrac to tintColor.copy(alpha = effectiveBodyAlpha),
+            1.0f to tintColor.copy(alpha = edgeAlpha),
+            startY = rect.top,
+            endY = rect.bottom,
+        ),
+        topLeft = rect.topLeft,
+        size = rect.size,
+    )
 }
 
 /**

@@ -34,6 +34,7 @@ import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.layer.CompositingStrategy as LayerCompositingStrategy
 import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.nativeCanvas
@@ -329,6 +330,588 @@ fun Modifier.liquidBackdropSurface(
             drawContent()
             onDrawFront?.invoke(this)
         }
+}
+
+/**
+ * Per-frame optical geometry evaluated during the draw phase of [Modifier.liquidMorphVesselBackdrop]
+ * so morphing glass containers (such as `:core:miniplayer`'s unified vessel) render exact curved
+ * AGSL edge refraction with zero Compose recomposition and zero per-frame Gaussian blur passes.
+ */
+@Immutable
+data class LiquidMorphVesselLensFrame(
+    val rect: Rect,
+    val cornerRadiusPx: Float,
+    val lensWeight: Float,
+)
+
+internal const val MORPH_VESSEL_LENS_ACTIVE_MIN_WEIGHT: Float = 0.002f
+
+/**
+ * Pure decision gate returning `true` when [LiquidMorphVesselBackdropNode] must re-record its
+ * cached `0.5x` blurred + vibranced [GraphicsLayer] from Layer 0 (initial mount, viewport resize,
+ * blur/vibrancy recipe change, or new Layer-0 draw epoch). Staying `false` across pure spring
+ * frames guarantees zero per-frame Gaussian blur passes and zero `VkImage` reallocations.
+ */
+internal fun shouldRebakeMorphVesselBlur(
+    hasBakedBlur: Boolean,
+    layerWidth: Int,
+    layerHeight: Int,
+    lastLayerWidth: Int,
+    lastLayerHeight: Int,
+    blurKey: Int,
+    lastBlurKey: Int,
+    applyVibrancy: Boolean,
+    lastApplyVibrancy: Boolean,
+    layer0DrawEpoch: Long,
+    lastBakedLayer0DrawEpoch: Long,
+): Boolean =
+    !hasBakedBlur ||
+        layerWidth != lastLayerWidth ||
+        layerHeight != lastLayerHeight ||
+        blurKey != lastBlurKey ||
+        applyVibrancy != lastApplyVibrancy ||
+        layer0DrawEpoch != lastBakedLayer0DrawEpoch
+
+/**
+ * Resolved scaled AGSL lens shader uniforms for a single morph frame. When [active] is `false`
+ * (e.g. `lensWeight <= 0.002f` for `p >= 0.50f` or tiny/invalid rect), the node bypasses the lens
+ * layer and blits the cached blurred layer directly at zero shader cost.
+ */
+@Immutable
+internal data class MorphVesselLensUniforms(
+    val active: Boolean,
+    val uSizeX: Float = 0f,
+    val uSizeY: Float = 0f,
+    val uOffsetX: Float = 0f,
+    val uOffsetY: Float = 0f,
+    val cornerRadiusScaled: Float = 0f,
+    val refractionHeightScaled: Float = 0f,
+    val refractionAmountSignedScaled: Float = 0f,
+    val depthEffect: Boolean = false,
+)
+
+/**
+ * Pure uniform solver mapping a morph vessel's live full-resolution [rect], [cornerRadiusPx], and
+ * [lensWeight] (`0f..1f`) into [samplingScale]-space uniforms for [LIQUID_GLASS_ROUNDED_REFRACTION_AGSL].
+ *
+ * At `lensWeight = 1f` (`p = 0f`), produces bit-identical edge refraction parameters to
+ * [SharedBlurredBackdropNode] / [HalfResLiquidBackdropNode] so resting capsule handoff has zero
+ * rim refraction pop. As `lensWeight -> 0f`, scales displacement linearly to `0px` before
+ * bypassing the shader below [MORPH_VESSEL_LENS_ACTIVE_MIN_WEIGHT].
+ */
+internal fun computeMorphVesselLensUniforms(
+    rect: Rect,
+    cornerRadiusPx: Float,
+    lensWeight: Float,
+    samplingScale: Float,
+    blurRadiusPx: Float,
+    refractionHeightPx: Float,
+    refractionAmountPx: Float,
+    depthEffect: Boolean,
+): MorphVesselLensUniforms {
+    if (
+        !lensWeight.isFinite() ||
+        lensWeight <= MORPH_VESSEL_LENS_ACTIVE_MIN_WEIGHT ||
+        !samplingScale.isFinite() ||
+        samplingScale <= 0f ||
+        !rect.left.isFinite() ||
+        !rect.top.isFinite() ||
+        !rect.width.isFinite() ||
+        !rect.height.isFinite()
+    ) {
+        return MorphVesselLensUniforms(active = false)
+    }
+    val clampedWeight = lensWeight.coerceIn(0f, 1f)
+    val safe = computeSafeLiquidGlassEffects(
+        widthPx = rect.width,
+        heightPx = rect.height,
+        blurRadiusPx = blurRadiusPx,
+        refractionHeightPx = refractionHeightPx,
+        refractionAmountPx = refractionAmountPx,
+        shapeSupportedForLens = true,
+    )
+    if (safe.skipAllEffects || !safe.applyLens) {
+        return MorphVesselLensUniforms(active = false)
+    }
+    val maxR = min(rect.width, rect.height) * 0.5f
+    val safeCorner = if (cornerRadiusPx.isFinite()) cornerRadiusPx.coerceIn(0f, maxR) else 0f
+    val scaledRefrH = safe.refractionHeightPx * samplingScale
+    val scaledRefrAmtSigned = -safe.refractionAmountPx * samplingScale * clampedWeight
+    if (scaledRefrH <= 0.25f || abs(scaledRefrAmtSigned) <= 0.01f) {
+        return MorphVesselLensUniforms(active = false)
+    }
+    return MorphVesselLensUniforms(
+        active = true,
+        uSizeX = rect.width * samplingScale,
+        uSizeY = rect.height * samplingScale,
+        uOffsetX = -rect.left * samplingScale,
+        uOffsetY = -rect.top * samplingScale,
+        cornerRadiusScaled = safeCorner * samplingScale,
+        refractionHeightScaled = scaledRefrH,
+        refractionAmountSignedScaled = scaledRefrAmtSigned,
+        depthEffect = depthEffect,
+    )
+}
+
+/**
+ * Zero-reblur cached `0.5x` backdrop + live-rect AGSL edge refraction modifier for full-viewport
+ * morphing Liquid Glass vessels on API 33+.
+ *
+ * - Records `blur -> 1.5x vibrancy` into an offscreen cached `GraphicsLayer` **once** per mount
+ *   (or only when viewport size, blur recipe, or Layer-0 draw epoch changes), eliminating per-frame
+ *   Gaussian blur and `VkImage` reallocation across 120Hz morph flights.
+ * - While [LiquidMorphVesselLensFrame.lensWeight] > `0.002f`, applies
+ *   [LIQUID_GLASS_ROUNDED_REFRACTION_AGSL] on top of the cached blurred texture so `p = 0f` matches
+ *   resting `MiniPlayerBar` bit-for-bit and dissolves smoothly to `0px` displacement as `lensWeight -> 0f`.
+ * - For `lensWeight <= 0.002f`, bypasses the lens layer and blits the cached blurred layer directly.
+ * - Falls back cleanly to [fallback] on API 29-32, disabled blur, or when no [backdrop] is present.
+ */
+@Composable
+fun Modifier.liquidMorphVesselBackdrop(
+    backdrop: LiquidBackdrop? = LocalLiquidBackdrop.current,
+    blurRadiusPx: Float,
+    refractionHeightPx: Float,
+    refractionAmountPx: Float,
+    depthEffect: Boolean = true,
+    applyVibrancy: Boolean = true,
+    blurEnabled: Boolean = true,
+    glassTier: LiquidGlassTier = LocalLiquidGlassTier.current,
+    lensFrameProvider: () -> LiquidMorphVesselLensFrame?,
+    fallback: (@Composable Modifier.() -> Modifier)? = null,
+): Modifier {
+    val engine = resolveGlassEngine(
+        tier = glassTier,
+        sdkInt = Build.VERSION.SDK_INT,
+        blurEnabled = blurEnabled,
+        hasBackdrop = backdrop != null,
+    )
+    if (
+        engine == ResolvedGlassEngine.LIQUID_GLASS_BACKDROP &&
+        backdrop != null &&
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+    ) {
+        return this.then(
+            LiquidMorphVesselBackdropElement(
+                backdrop = backdrop,
+                blurRadiusPx = blurRadiusPx,
+                refractionHeightPx = refractionHeightPx,
+                refractionAmountPx = refractionAmountPx,
+                depthEffect = depthEffect,
+                applyVibrancy = applyVibrancy,
+                lensFrameProvider = lensFrameProvider,
+            ),
+        )
+    }
+    return if (fallback != null) this.fallback() else this
+}
+
+private class LiquidMorphVesselBackdropElement(
+    val backdrop: LiquidBackdrop,
+    val blurRadiusPx: Float,
+    val refractionHeightPx: Float,
+    val refractionAmountPx: Float,
+    val depthEffect: Boolean,
+    val applyVibrancy: Boolean,
+    val lensFrameProvider: () -> LiquidMorphVesselLensFrame?,
+) : ModifierNodeElement<LiquidMorphVesselBackdropNode>() {
+    override fun create(): LiquidMorphVesselBackdropNode = LiquidMorphVesselBackdropNode(
+        backdrop = backdrop,
+        blurRadiusPx = blurRadiusPx,
+        refractionHeightPx = refractionHeightPx,
+        refractionAmountPx = refractionAmountPx,
+        depthEffect = depthEffect,
+        applyVibrancy = applyVibrancy,
+        lensFrameProvider = lensFrameProvider,
+    )
+
+    override fun update(node: LiquidMorphVesselBackdropNode) {
+        val backdropChanged = node.backdrop !== backdrop
+        val blurChanged = node.blurRadiusPx != blurRadiusPx || node.applyVibrancy != applyVibrancy
+        node.backdrop = backdrop
+        node.blurRadiusPx = blurRadiusPx
+        node.refractionHeightPx = refractionHeightPx
+        node.refractionAmountPx = refractionAmountPx
+        node.depthEffect = depthEffect
+        node.applyVibrancy = applyVibrancy
+        node.lensFrameProvider = lensFrameProvider
+        if (backdropChanged) {
+            node.invalidateBakedBlur()
+        }
+        if (backdropChanged || blurChanged) {
+            node.invalidateDraw()
+        }
+    }
+
+    override fun InspectorInfo.inspectableProperties() {
+        name = "liquidMorphVesselBackdrop"
+    }
+
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is LiquidMorphVesselBackdropElement) return false
+        return backdrop === other.backdrop &&
+            blurRadiusPx == other.blurRadiusPx &&
+            refractionHeightPx == other.refractionHeightPx &&
+            refractionAmountPx == other.refractionAmountPx &&
+            depthEffect == other.depthEffect &&
+            applyVibrancy == other.applyVibrancy &&
+            lensFrameProvider == other.lensFrameProvider
+    }
+
+    override fun hashCode(): Int {
+        var result = System.identityHashCode(backdrop)
+        result = 31 * result + blurRadiusPx.hashCode()
+        result = 31 * result + refractionHeightPx.hashCode()
+        result = 31 * result + refractionAmountPx.hashCode()
+        result = 31 * result + depthEffect.hashCode()
+        result = 31 * result + applyVibrancy.hashCode()
+        result = 31 * result + lensFrameProvider.hashCode()
+        return result
+    }
+}
+
+private class LiquidMorphVesselBackdropNode(
+    var backdrop: LiquidBackdrop,
+    var blurRadiusPx: Float,
+    var refractionHeightPx: Float,
+    var refractionAmountPx: Float,
+    var depthEffect: Boolean,
+    var applyVibrancy: Boolean,
+    var lensFrameProvider: () -> LiquidMorphVesselLensFrame?,
+) : Modifier.Node(), DrawModifierNode, GlobalPositionAwareModifierNode {
+
+    private var blurSourceLayer: GraphicsLayer? = null
+    private var cachedBlurredLayer: GraphicsLayer? = null
+    private var lensLayer: GraphicsLayer? = null
+    private var targetCoordinates: LayoutCoordinates? = null
+
+    private var hasBakedBlur: Boolean = false
+    private var lastLayerWidth: Int = -1
+    private var lastLayerHeight: Int = -1
+    private var lastBlurKey: Int = -1
+    private var lastApplyVibrancy: Boolean = false
+    private var lastBakedLayer0DrawEpoch: Long = -1L
+
+    private var cachedBlurEffect: RenderEffect? = null
+    private var cachedBlurEffectKey: Int = -1
+    private var cachedBlurEffectVibrancy: Boolean = false
+    private var cachedBlurEffectValid: Boolean = false
+
+    private var lensShader: RuntimeShader? = null
+    private var cachedLensEffect: RenderEffect? = null
+    private var cachedLensEffectValid: Boolean = false
+    private var cachedLensSizeXKey: Int = -1
+    private var cachedLensSizeYKey: Int = -1
+    private var cachedLensOffsetXKey: Int = -1
+    private var cachedLensOffsetYKey: Int = -1
+    private var cachedLensCornerKey: Int = -1
+    private var cachedLensRefrHKey: Int = -1
+    private var cachedLensRefrAmtKey: Int = -1
+    private var cachedLensDepth: Boolean = false
+
+    internal fun invalidateBakedBlur() {
+        hasBakedBlur = false
+    }
+
+    override fun onAttach() {
+        val graphicsContext = requireGraphicsContext()
+        blurSourceLayer = graphicsContext.createGraphicsLayer().apply {
+            compositingStrategy = LayerCompositingStrategy.Auto
+        }
+        cachedBlurredLayer = graphicsContext.createGraphicsLayer().apply {
+            compositingStrategy = LayerCompositingStrategy.Offscreen
+        }
+        lensLayer = graphicsContext.createGraphicsLayer().apply {
+            compositingStrategy = LayerCompositingStrategy.Auto
+        }
+        hasBakedBlur = false
+        cachedBlurEffectValid = false
+        cachedLensEffectValid = false
+    }
+
+    override fun onDetach() {
+        val graphicsContext = requireGraphicsContext()
+        lensLayer?.let { graphicsContext.releaseGraphicsLayer(it) }
+        cachedBlurredLayer?.let { graphicsContext.releaseGraphicsLayer(it) }
+        blurSourceLayer?.let { graphicsContext.releaseGraphicsLayer(it) }
+        lensLayer = null
+        cachedBlurredLayer = null
+        blurSourceLayer = null
+        targetCoordinates = null
+        hasBakedBlur = false
+        lastLayerWidth = -1
+        lastLayerHeight = -1
+        lastBlurKey = -1
+        lastBakedLayer0DrawEpoch = -1L
+        cachedBlurEffect = null
+        cachedBlurEffectValid = false
+        lensShader = null
+        cachedLensEffect = null
+        cachedLensEffectValid = false
+    }
+
+    override fun onGloballyPositioned(coordinates: LayoutCoordinates) {
+        if (!coordinates.isAttached) {
+            targetCoordinates = null
+            return
+        }
+        targetCoordinates = coordinates
+        if (!hasBakedBlur) {
+            invalidateDraw()
+        }
+    }
+
+    override fun ContentDrawScope.draw() {
+        val width = size.width
+        val height = size.height
+        val validBounds = width.isFinite() &&
+            height.isFinite() &&
+            min(width, height) >= LIQUID_GLASS_MIN_DIMENSION_PX
+        val blurSrc = blurSourceLayer
+        val cachedBlurred = cachedBlurredLayer
+        val lens = lensLayer
+        val rawBackdrop = backdrop.raw
+        val sourceCoords = rawBackdrop.layerCoordinates
+        val targetCoords = targetCoordinates
+        val canSample = validBounds &&
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            blurSrc != null &&
+            !blurSrc.isReleased &&
+            cachedBlurred != null &&
+            !cachedBlurred.isReleased &&
+            lens != null &&
+            !lens.isReleased &&
+            !LiquidBackdropRecordingGuard.isRecording(backdrop.recordingToken) &&
+            canSampleFreezableBackdrop(
+                isSourceEnabled = rawBackdrop.isSourceEnabled,
+                hasRecorded = rawBackdrop.hasRecorded,
+                isReleased = rawBackdrop.graphicsLayer.isReleased,
+            ) &&
+            sourceCoords != null &&
+            sourceCoords.isAttached &&
+            targetCoords != null &&
+            targetCoords.isAttached
+
+        if (canSample) {
+            val safeBlurPx = if (blurRadiusPx.isFinite() && blurRadiusPx > LIQUID_GLASS_MIN_BLUR_PX) {
+                blurRadiusPx.coerceAtMost(min(width, height) * 0.65f)
+            } else {
+                0f
+            }
+            val samplingScale = resolveBackdropSamplingScale(
+                blurRadiusPx = safeBlurPx,
+                chromaticAberration = false,
+                allowHalfRes = true,
+            )
+            val scaledW = ceil(width * samplingScale).toInt().coerceAtLeast(1)
+            val scaledH = ceil(height * samplingScale).toInt().coerceAtLeast(1)
+            val scaledBlur = safeBlurPx * samplingScale
+            val blurKey = (scaledBlur * 4f).roundToInt()
+
+            if (
+                shouldRebakeMorphVesselBlur(
+                    hasBakedBlur = hasBakedBlur,
+                    layerWidth = scaledW,
+                    layerHeight = scaledH,
+                    lastLayerWidth = lastLayerWidth,
+                    lastLayerHeight = lastLayerHeight,
+                    blurKey = blurKey,
+                    lastBlurKey = lastBlurKey,
+                    applyVibrancy = applyVibrancy,
+                    lastApplyVibrancy = lastApplyVibrancy,
+                    layer0DrawEpoch = rawBackdrop.layer0DrawEpoch,
+                    lastBakedLayer0DrawEpoch = lastBakedLayer0DrawEpoch,
+                )
+            ) {
+                val blurEffect = obtainCachedBlurVibrancyEffect(
+                    scaledBlur = scaledBlur,
+                    blurKey = blurKey,
+                    vibrancy = applyVibrancy,
+                )
+                if (blurSrc.renderEffect !== blurEffect) {
+                    blurSrc.renderEffect = blurEffect
+                }
+                if (cachedBlurred.renderEffect != null) {
+                    cachedBlurred.renderEffect = null
+                }
+
+                val topLeft = try {
+                    sourceCoords.localPositionOf(targetCoords, Offset.Zero)
+                } catch (_: Exception) {
+                    targetCoords.positionInWindow() - sourceCoords.positionInWindow()
+                }
+                val bottomRight = try {
+                    sourceCoords.localPositionOf(targetCoords, Offset(width, height))
+                } catch (_: Exception) {
+                    topLeft + Offset(width, height)
+                }
+                val spanX = bottomRight.x - topLeft.x
+                val spanY = bottomRight.y - topLeft.y
+                val liveScaleX = if (spanX.isFinite() && abs(spanX) > 1f) spanX / width else 1f
+                val liveScaleY = if (spanY.isFinite() && abs(spanY) > 1f) spanY / height else 1f
+
+                val layerSize = IntSize(scaledW, scaledH)
+                blurSrc.record(size = layerSize) {
+                    val invSx = samplingScale / liveScaleX
+                    val invSy = samplingScale / liveScaleY
+                    withTransform({
+                        scale(scaleX = invSx, scaleY = invSy, pivot = Offset.Zero)
+                        translate(left = -topLeft.x, top = -topLeft.y)
+                    }) {
+                        drawLayer(rawBackdrop.graphicsLayer)
+                    }
+                }
+                cachedBlurred.record(size = layerSize) {
+                    drawLayer(blurSrc)
+                }
+                lens.record(size = layerSize) {
+                    drawLayer(cachedBlurred)
+                }
+
+                hasBakedBlur = true
+                lastLayerWidth = scaledW
+                lastLayerHeight = scaledH
+                lastBlurKey = blurKey
+                lastApplyVibrancy = applyVibrancy
+                lastBakedLayer0DrawEpoch = rawBackdrop.layer0DrawEpoch
+            }
+
+            val lensFrame = lensFrameProvider()
+            val uniforms = if (lensFrame != null) {
+                computeMorphVesselLensUniforms(
+                    rect = lensFrame.rect,
+                    cornerRadiusPx = lensFrame.cornerRadiusPx,
+                    lensWeight = lensFrame.lensWeight,
+                    samplingScale = samplingScale,
+                    blurRadiusPx = safeBlurPx,
+                    refractionHeightPx = refractionHeightPx,
+                    refractionAmountPx = refractionAmountPx,
+                    depthEffect = depthEffect,
+                )
+            } else {
+                MorphVesselLensUniforms(active = false)
+            }
+
+            val layerToDraw = if (uniforms.active) {
+                val lensEffect = obtainCachedLensEffect(uniforms)
+                if (lensEffect != null) {
+                    if (lens.renderEffect !== lensEffect) {
+                        lens.renderEffect = lensEffect
+                    }
+                    lens
+                } else {
+                    cachedBlurred
+                }
+            } else {
+                cachedBlurred
+            }
+
+            val invScale = 1f / samplingScale
+            withTransform({
+                scale(scaleX = invScale, scaleY = invScale, pivot = Offset.Zero)
+            }) {
+                drawLayer(layerToDraw)
+            }
+        }
+
+        drawContent()
+    }
+
+    private fun obtainCachedBlurVibrancyEffect(
+        scaledBlur: Float,
+        blurKey: Int,
+        vibrancy: Boolean,
+    ): RenderEffect? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return null
+        if (
+            cachedBlurEffectValid &&
+            cachedBlurEffectKey == blurKey &&
+            cachedBlurEffectVibrancy == vibrancy
+        ) {
+            return cachedBlurEffect
+        }
+        val blurEffect = if (scaledBlur > LIQUID_GLASS_MIN_BLUR_PX) {
+            AndroidRenderEffect.createBlurEffect(
+                scaledBlur,
+                scaledBlur,
+                Shader.TileMode.CLAMP,
+            )
+        } else {
+            null
+        }
+        val vibrancyEffect = if (vibrancy) {
+            AndroidRenderEffect.createColorFilterEffect(SharedVibrantColorFilter)
+        } else {
+            null
+        }
+        // Match SharedBlurredBackdropNode's exact blur -> 1.5x vibrancy order.
+        val chained = when {
+            blurEffect != null && vibrancyEffect != null ->
+                AndroidRenderEffect.createChainEffect(vibrancyEffect, blurEffect)
+            blurEffect != null -> blurEffect
+            vibrancyEffect != null -> vibrancyEffect
+            else -> null
+        }
+        val composed = chained?.asComposeRenderEffect()
+        cachedBlurEffect = composed
+        cachedBlurEffectKey = blurKey
+        cachedBlurEffectVibrancy = vibrancy
+        cachedBlurEffectValid = true
+        return composed
+    }
+
+    private fun obtainCachedLensEffect(uniforms: MorphVesselLensUniforms): RenderEffect? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return null
+        val sizeXKey = (uniforms.uSizeX * 4f).roundToInt()
+        val sizeYKey = (uniforms.uSizeY * 4f).roundToInt()
+        val offsetXKey = (uniforms.uOffsetX * 4f).roundToInt()
+        val offsetYKey = (uniforms.uOffsetY * 4f).roundToInt()
+        val cornerKey = (uniforms.cornerRadiusScaled * 4f).roundToInt()
+        val refrHKey = (uniforms.refractionHeightScaled * 4f).roundToInt()
+        val refrAmtKey = (uniforms.refractionAmountSignedScaled * 4f).roundToInt()
+
+        if (
+            cachedLensEffectValid &&
+            cachedLensSizeXKey == sizeXKey &&
+            cachedLensSizeYKey == sizeYKey &&
+            cachedLensOffsetXKey == offsetXKey &&
+            cachedLensOffsetYKey == offsetYKey &&
+            cachedLensCornerKey == cornerKey &&
+            cachedLensRefrHKey == refrHKey &&
+            cachedLensRefrAmtKey == refrAmtKey &&
+            cachedLensDepth == uniforms.depthEffect
+        ) {
+            return cachedLensEffect
+        }
+
+        val shader = lensShader ?: runCatching {
+            RuntimeShader(LIQUID_GLASS_ROUNDED_REFRACTION_AGSL)
+        }.getOrNull()?.also { lensShader = it } ?: return null
+
+        shader.setFloatUniform("uSize", uniforms.uSizeX, uniforms.uSizeY)
+        shader.setFloatUniform("uOffset", uniforms.uOffsetX, uniforms.uOffsetY)
+        val r = uniforms.cornerRadiusScaled
+        shader.setFloatUniform("uCornerRadii", r, r, r, r)
+        shader.setFloatUniform("uRefractionHeight", uniforms.refractionHeightScaled)
+        shader.setFloatUniform("uRefractionAmount", uniforms.refractionAmountSignedScaled)
+        shader.setFloatUniform("uDepthEffect", if (uniforms.depthEffect) 1f else 0f)
+        // Vibrancy is already baked into cachedBlurredLayer so lensLayer bypass at p >= 0.50f is seamless.
+        shader.setFloatUniform("uVibrancy", 0f)
+
+        // Create a fresh RenderEffect wrapper on quantized uniform changes so Android 13-16 HWUI snapshots uniforms.
+        val effect = AndroidRenderEffect.createRuntimeShaderEffect(shader, "content").asComposeRenderEffect()
+        cachedLensEffect = effect
+        cachedLensEffectValid = true
+        cachedLensSizeXKey = sizeXKey
+        cachedLensSizeYKey = sizeYKey
+        cachedLensOffsetXKey = offsetXKey
+        cachedLensOffsetYKey = offsetYKey
+        cachedLensCornerKey = cornerKey
+        cachedLensRefrHKey = refrHKey
+        cachedLensRefrAmtKey = refrAmtKey
+        cachedLensDepth = uniforms.depthEffect
+        return effect
+    }
 }
 
 private class HalfResLiquidBackdropElement(
@@ -728,8 +1311,16 @@ private class HalfResLiquidBackdropNode(
                     }
                 }
             }
-            if (!registeredInSharedStrip) {
-                sharedBlurredBackdrop?.unregisterCapsule(this@HalfResLiquidBackdropNode)
+            val sharedStrip = sharedBlurredBackdrop
+            if (
+                sharedStrip != null &&
+                shouldUnregisterCapsuleFromSharedStrip(
+                    registeredInSharedStrip = registeredInSharedStrip,
+                    isSourceEnabled = rawBackdrop.isSourceEnabled,
+                    hasStripRecorded = sharedStrip.hasRecorded,
+                )
+            ) {
+                sharedStrip.unregisterCapsule(this@HalfResLiquidBackdropNode)
             }
             onDrawSurface?.invoke(this)
         }

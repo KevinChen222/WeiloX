@@ -113,6 +113,10 @@ class SharedBlurredBackdrop internal constructor() {
     internal var hasRecorded: Boolean = false
     internal var multiCapsuleShaderAvailable: Boolean = true
 
+    /** `true` while this shared strip has a live recorded backdrop available for zero-layer blits. */
+    val isStripActive: Boolean
+        get() = hasRecorded
+
     internal val slots: Array<SharedBackdropCapsuleSlot> =
         Array(MAX_SHARED_BACKDROP_CAPSULES) { SharedBackdropCapsuleSlot() }
     internal var onSlotsChanged: (() -> Unit)? = null
@@ -304,6 +308,18 @@ internal fun canBakeCapsuleIntoSharedStrip(
 }
 
 /**
+ * Pure gate deciding whether a consumer capsule should unregister its slot from
+ * [SharedBlurredBackdrop]. Only unregisters while the shared strip and Layer 0 are actively
+ * recording so temporarily pausing the strip during full-screen overlays preserves registered
+ * dock slots and pre-bakes them immediately upon resume.
+ */
+internal fun shouldUnregisterCapsuleFromSharedStrip(
+    registeredInSharedStrip: Boolean,
+    isSourceEnabled: Boolean,
+    hasStripRecorded: Boolean,
+): Boolean = !registeredInSharedStrip && isSourceEnabled && hasStripRecorded
+
+/**
  * Records a single shared `0.5x` blurred + multi-capsule refracted backdrop strip covering this
  * container's bounds plus [extraMargin] on every side (accommodating press swell and
  * omnidirectional elastic drag pull) BEFORE child capsules draw.
@@ -408,6 +424,7 @@ private class SharedBlurredBackdropNode(
     private var lastScaledBlur: Float = 0f
     private var lastBakedLayer0DrawEpoch: Long = -1L
     private var pendingFullRecord: Boolean = true
+    private var pendingSlotRebake: Boolean = false
     private var cachedBlurKey: Int = -1
     private var cachedBlurEffect: AndroidRenderEffect? = null
     private var multiLensShader: RuntimeShader? = null
@@ -455,8 +472,15 @@ private class SharedBlurredBackdropNode(
                     lastBakedDrawEpoch = lastBakedLayer0DrawEpoch,
                     nowNs = System.nanoTime(),
                     layer0ActiveUntilNs = rawSource.layer0ActiveUntilNs,
+                    pendingSlotRebake = pendingSlotRebake,
                 )
             ) {
+                if (pendingSlotRebake && lastScaledBlur > 0.05f) {
+                    val composedEffect = obtainComposedStripEffect(lastScaledBlur)
+                    if (blurSrc.renderEffect !== composedEffect) {
+                        blurSrc.renderEffect = composedEffect
+                    }
+                }
                 baked.record(
                     density = requireDensity(),
                     layoutDirection = requireLayoutDirection(),
@@ -465,6 +489,7 @@ private class SharedBlurredBackdropNode(
                     drawLayer(blurSrc)
                 }
                 lastBakedLayer0DrawEpoch = rawSource.layer0DrawEpoch
+                pendingSlotRebake = false
             }
         }
         true
@@ -501,6 +526,7 @@ private class SharedBlurredBackdropNode(
         sharedBackdrop.sourceBackdrop = sourceBackdrop
         sharedBackdrop.onSlotsChanged = slotsChangedCallback
         pendingFullRecord = true
+        pendingSlotRebake = false
         cachedEffectValid = false
         val view = runCatching { currentValueOf(LocalView) }.getOrNull()
         attachedView = view
@@ -537,6 +563,7 @@ private class SharedBlurredBackdropNode(
         lastScaledBlur = 0f
         lastBakedLayer0DrawEpoch = -1L
         pendingFullRecord = true
+        pendingSlotRebake = false
         cachedBlurEffect = null
         cachedBlurKey = -1
         multiLensShader = null
@@ -648,6 +675,7 @@ private class SharedBlurredBackdropNode(
             lastLayerSize = layerSize
             lastBakedLayer0DrawEpoch = rawSource.layer0DrawEpoch
             pendingFullRecord = false
+            pendingSlotRebake = false
             sharedBackdrop.sourceBackdrop = sourceBackdrop
             sharedBackdrop.blurredLayer = baked
             sharedBackdrop.stripSize = size
@@ -696,6 +724,10 @@ private class SharedBlurredBackdropNode(
         ) {
             drawLayer(blurSrc)
         }
+        // Schedule one clean pre-draw / host-draw commit outside child RenderNode recording so
+        // Android 17 HWUI always flushes the updated Offscreen VkImage even past the 650ms idle grace.
+        pendingSlotRebake = true
+        invalidateDraw()
     }
 
     private fun obtainComposedStripEffect(scaledBlur: Float): RenderEffect? {

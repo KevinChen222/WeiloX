@@ -93,8 +93,10 @@ internal fun shouldRefreshSharedBackdropOnPreDraw(
     lastBakedDrawEpoch: Long,
     nowNs: Long,
     layer0ActiveUntilNs: Long,
+    pendingSlotRebake: Boolean = false,
 ): Boolean =
-    layer0DrawEpoch != lastBakedDrawEpoch ||
+    pendingSlotRebake ||
+        layer0DrawEpoch != lastBakedDrawEpoch ||
         (layer0ActiveUntilNs > 0L && nowNs <= layer0ActiveUntilNs)
 
 /**

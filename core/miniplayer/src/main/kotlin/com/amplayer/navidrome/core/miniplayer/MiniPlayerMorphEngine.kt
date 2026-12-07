@@ -174,7 +174,10 @@ object MiniPlayerMorphEngine {
     ): Boolean {
         if (!rawProgress.isFinite()) return true
         return if (usesCushionRebound) {
-            abs(rawProgress) <= 0.011f &&
+            // Require sub-quarter-pixel rebound (`|p| <= 0.0012f` -> <= 0.096dp cover dip and
+            // <= 0.06dp dock sympathy) so gentle programmatic tap collapses (`peak = -0.00297`)
+            // finish rebounding smoothly instead of snapping back from peak cushion bottom.
+            abs(rawProgress) <= 0.0012f &&
                 verticalVelocity >= 0f &&
                 abs(verticalVelocity) <= 0.36f
         } else {

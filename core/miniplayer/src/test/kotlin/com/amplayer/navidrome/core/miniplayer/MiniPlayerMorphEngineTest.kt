@@ -286,12 +286,12 @@ class MiniPlayerMorphEngineTest {
             mainFallMs in 280f..360f,
         )
         assertTrue(
-            "Total collapse settle with jelly cushion must finish in 440..620ms (actual=${settleMs}ms)",
-            settleMs in 440f..620f,
+            "Total collapse settle with jelly cushion must finish in 440..780ms (actual=${settleMs}ms)",
+            settleMs in 440f..780f,
         )
         assertTrue(
-            "Collapse bottom cushion tail must be concise (<= 240ms, actual=${cushionTailMs}ms)",
-            cushionTailMs <= 240f,
+            "Collapse bottom cushion tail must stay concise while rebounding to sub-pixel rest (<= 420ms, actual=${cushionTailMs}ms)",
+            cushionTailMs <= 420f,
         )
         assertTrue(
             "Collapse lower breach must emit non-zero containerJelly (scaleX=$maxCollapseJellyScaleX, ty=${maxCollapseJellyYDp}dp)",
@@ -1555,6 +1555,70 @@ class MiniPlayerMorphEngineTest {
                 morphSurfaceAlpha = 1f,
             ),
             1e-6f,
+        )
+    }
+
+    @Test
+    fun `programmatic tap collapse completes upward cushion rebound into sub-pixel rest band instead of snapping at peak dip`() {
+        val cushionBase = MiniPlayerMorphEngine.selectCollapseProfiles(
+            startProgress = 1f,
+            initialVerticalVelocity = 0f,
+        ).vertical
+        val progCollapse = resolveProgrammaticSheetCollapseProfile(
+            initialVelocity = 0f,
+            baseProfile = cushionBase,
+            usesCushionRebound = true,
+        )
+        val traj = AmJellyPhysics.simulateSpringTrajectory(
+            start = 1f,
+            target = 0f,
+            profile = progCollapse,
+            durationSeconds = 1.0f,
+            fps = 120,
+        )
+        val peakMin = traj.minOrNull() ?: 0f
+        val peakIndex = traj.indexOfFirst { it == peakMin }
+        assertTrue("Programmatic collapse must enter subtle negative cushion (peakMin=$peakMin)", peakMin < -0.002f)
+
+        // Must NOT trigger early handoff at the exact peak cushion bottom (~-0.00297, ~0.71px dip)
+        assertFalse(
+            "Early handoff must NOT fire at peak negative cushion bottom ($peakMin)",
+            MiniPlayerMorphEngine.isCollapseReadyForEarlyHandoff(
+                rawProgress = peakMin,
+                verticalVelocity = 0f,
+                usesCushionRebound = true,
+            ),
+        )
+
+        var handoffFrame = -1
+        for (i in peakIndex until traj.size) {
+            val vel = if (i > 0) (traj[i] - traj[i - 1]) * 120f else 0f
+            if (MiniPlayerMorphEngine.isCollapseReadyForEarlyHandoff(traj[i], vel, usesCushionRebound = true)) {
+                handoffFrame = i
+                break
+            }
+        }
+        assertTrue("Programmatic collapse must still hand off cleanly after rebounding", handoffFrame > peakIndex)
+
+        val handoffProgress = traj[handoffFrame]
+        val handoffFrameGeom = MiniPlayerMorphEngine.computeFrame(
+            rawProgress = handoffProgress,
+            direction = MiniPlayerMorphDirection.COLLAPSING,
+            miniContainerRect = miniContainer,
+            miniArtworkRect = miniArtwork,
+            fullContainerRect = fullRect,
+            targetArtworkRect = heroArtwork,
+            miniCornerRadiusPx = 68f,
+            screenCornerRadiusPx = 96f,
+            targetArtworkScale = 1f,
+            targetArtworkCornerDp = 12f,
+            densityPxPerDp = 3f, // 1080p FHD+ 3x density
+            isDragging = false,
+        )
+        val remainingDipPx = abs(handoffFrameGeom.artworkRect.center.y - miniArtwork.center.y)
+        assertTrue(
+            "Remaining cover Y-dip at collapse handoff must be invisible sub-pixel (<= 0.35px @ 3x, actual=${remainingDipPx}px at p=$handoffProgress)",
+            remainingDipPx <= 0.35f,
         )
     }
 }

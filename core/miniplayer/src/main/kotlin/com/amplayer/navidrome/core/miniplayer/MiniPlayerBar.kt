@@ -100,6 +100,7 @@ import com.amplayer.navidrome.core.liquidglass.components.resolveLiquidGlassElev
 import com.amplayer.navidrome.core.liquidglass.components.resolveLiquidGlassOuterContactStrokeColor
 import com.amplayer.navidrome.core.liquidglass.optics.LiquidBackdrop
 import com.amplayer.navidrome.core.liquidglass.optics.LocalLiquidBackdrop
+import com.amplayer.navidrome.core.liquidglass.optics.LocalSharedBlurredBackdrop
 import com.amplayer.navidrome.core.liquidglass.optics.rememberQuantizedBlurEffectPool
 import com.amplayer.navidrome.core.liquidglass.tokens.LiquidGlassTier
 import com.amplayer.navidrome.core.liquidglass.tokens.LocalLiquidGlassEnvironment
@@ -500,6 +501,7 @@ fun MiniPlayerBar(
         { currentDockDarknessProvider?.invoke() ?: backdropDarkness }
     }
     val miniOptics = optics.miniPlayerCapsule
+    val sharedDockBackdrop = LocalSharedBlurredBackdrop.current
 
     Row(
         modifier = modifier
@@ -537,7 +539,11 @@ fun MiniPlayerBar(
                 backdrop = backdrop,
                 refractionHeight = miniOptics.refractionHeight,
                 refractionAmount = miniOptics.refractionAmount,
-                canSampleBackdrop = { !currentHideMiniPlayer() },
+                // Keep MiniPlayer's slot pre-baked inside the active shared dock strip while hidden
+                // during collapse (zero extra layer/blur) so finalizeCollapseHandoff blits warm
+                // refracted pixels on Frame 0, while still pausing per-capsule sampling when the
+                // shared strip itself is paused (p >= 0.58f) or absent.
+                canSampleBackdrop = { !currentHideMiniPlayer() || sharedDockBackdrop?.isStripActive == true },
                 elevationShadow = {
                     resolveLiquidGlassElevationShadow(
                         isDarkSurface = colors.isDark,

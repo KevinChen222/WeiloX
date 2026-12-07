@@ -36,7 +36,6 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.Outline
-import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -68,11 +67,12 @@ import com.amplayer.navidrome.core.designsystem.theme.ArtworkPalette
 import com.amplayer.navidrome.core.liquidglass.components.resolveLiquidGlassElevationShadow
 import com.amplayer.navidrome.core.liquidglass.components.resolveLiquidGlassOuterContactStrokeColor
 import com.amplayer.navidrome.core.liquidglass.optics.LiquidBackdrop
-import com.amplayer.navidrome.core.liquidglass.optics.LiquidBackdropEffects
 import com.amplayer.navidrome.core.liquidglass.optics.LiquidGlassExteriorShadowPainter
+import com.amplayer.navidrome.core.liquidglass.optics.LiquidMorphVesselLensFrame
 import com.amplayer.navidrome.core.liquidglass.optics.LocalLiquidBackdrop
-import com.amplayer.navidrome.core.liquidglass.optics.liquidBackdropSurface
+import com.amplayer.navidrome.core.liquidglass.optics.liquidMorphVesselBackdrop
 import com.amplayer.navidrome.core.liquidglass.physics.drawDualContrastGlassContourInRect
+import com.amplayer.navidrome.core.liquidglass.physics.drawInsetFeatheredGlassVeilInRect
 import com.amplayer.navidrome.core.liquidglass.tokens.LocalLiquidGlassEnvironment
 import com.amplayer.navidrome.core.liquidglass.tokens.LocalLiquidGlassPalette
 import com.amplayer.navidrome.core.liquidglass.tuning.LocalLiquidGlassTuning
@@ -479,13 +479,14 @@ fun UnifiedMiniPlayerHost(
         )
 
         // Layer 2: Fixed-size full-viewport Liquid Glass Morph Vessel.
-        // The inner `liquidBackdropSurface` reads ZERO per-frame progress state so its static
-        // Layer-0 `vibrancy + blur(fixedMorphBlurPx)` RenderNode is recorded ONCE and cached-
-        // composited across all 120Hz expand/collapse frames (0 VkImage resizes, 0 per-frame
-        // 1440p re-blur!), while the outer `graphicsLayer` drives live `DynamicMorphContainerShape`
-        // clipping, `containerJelly` deformation, tint fill, and 45-degree specular rim at 120Hz.
-        val morphBlurDp = optics.miniPlayerCapsule.blurRadius
-        val fixedMorphBlurPx = with(density) { morphBlurDp.toPx() }
+        // The inner `liquidMorphVesselBackdrop` caches a single 0.5x blurred + vibranced backdrop
+        // offscreen layer per mount (0 per-frame Gaussian blur passes, 0 VkImage resizes) and
+        // overlays a live-rect AGSL edge refraction lens while `optical.lensWeight > 0.002f`
+        // (`p < 0.50f`) so `p = 0f` matches resting `MiniPlayerBar` bit-for-bit.
+        val miniOptics = optics.miniPlayerCapsule
+        val fixedMorphBlurPx = with(density) { miniOptics.blurRadius.toPx() }
+        val morphRefractionHeightPx = with(density) { miniOptics.refractionHeight.toPx() }
+        val morphRefractionAmountPx = with(density) { miniOptics.refractionAmount.toPx() }
 
         fun isVesselVisibleOwner(progress: Float = sheetState.progress): Boolean {
             val activeOwner = sheetState.hideRestingMiniPlayer || sheetState.isDragging
@@ -543,7 +544,7 @@ fun UnifiedMiniPlayerHost(
                     if (rect.width <= 2f || rect.height <= 2f) return@drawBehind
                     val shadowSpec = resolveLiquidGlassElevationShadow(
                         isDarkSurface = colors.isDark,
-                        backdropDarkness = backdropDarknessProvider(),
+                        backdropDarkness = currentBackdropDarknessProvider(),
                     )
                     exteriorShadowPainter.drawRect(
                         drawScope = this,
@@ -589,57 +590,45 @@ fun UnifiedMiniPlayerHost(
                 },
         ) {
             if (isVesselBackdropMounted) {
-                // Static blurred backdrop node reading ZERO per-frame spring state so Skia Vulkan
-                // reuses its cached RenderNode across 120Hz frames. When blur radius >= 8px
-                // (e.g. unified 4dp = 12px..16px on FHD+/QHD+), Nyquist theorem guarantees 0.5x
-                // sampling with 0.5x blur radius + 2x bilinear GPU upscale matches full-res blur
-                // while cutting GPU fill-rate and VRAM by 4x (1.12M vs 4.49M pixels on 1440p).
-                val blurPlan = resolveVesselMorphBlurPlan(
-                    requestedBlurPx = fixedMorphBlurPx,
-                    hasBackdrop = backdrop != null,
-                    sdkInt = Build.VERSION.SDK_INT,
-                )
-                val backdropBoxModifier = if (blurPlan.useHalfRes) {
-                    Modifier
-                        .width(this@BoxWithConstraints.maxWidth * 0.5f)
-                        .height(this@BoxWithConstraints.maxHeight * 0.5f)
-                } else {
-                    Modifier.fillMaxSize()
-                }
                 Box(
-                    modifier = backdropBoxModifier.liquidBackdropSurface(
-                        backdrop = backdrop,
-                        shape = { RectangleShape },
-                        effects = { _ ->
-                            LiquidBackdropEffects(
-                                blurRadiusPx = blurPlan.effectiveBlurPx,
-                                refractionHeightPx = 0f,
-                                refractionAmountPx = 0f,
-                                depthEffect = false,
-                                chromaticAberration = false,
-                                applyVibrancy = true,
-                            )
-                        },
-                        layerBlock = if (blurPlan.useHalfRes) {
-                            {
-                                transformOrigin = TransformOrigin(0f, 0f)
-                                scaleX = 2f
-                                scaleY = 2f
-                            }
-                        } else {
-                            null
-                        },
-                        fallback = {
-                            this.drawBehind {
-                                drawRect(currentRestingGlassTokens().fallbackFill)
-                            }
-                        },
-                    ),
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .liquidMorphVesselBackdrop(
+                            backdrop = backdrop,
+                            blurRadiusPx = fixedMorphBlurPx,
+                            refractionHeightPx = morphRefractionHeightPx,
+                            refractionAmountPx = morphRefractionAmountPx,
+                            depthEffect = miniOptics.depthEffect,
+                            applyVibrancy = miniOptics.vibrancy,
+                            lensFrameProvider = {
+                                val f = currentFrame()
+                                val p = sheetState.progress
+                                val optical = MiniPlayerMorphEngine.computeVesselOpticalState(
+                                    progress = p,
+                                    clipContainer = f.clipContainer,
+                                    activeOwner = isVesselVisibleOwner(p),
+                                )
+                                if (optical.vesselLayerAlpha > 0.001f && optical.lensWeight > 0.002f) {
+                                    LiquidMorphVesselLensFrame(
+                                        rect = f.containerRect,
+                                        cornerRadiusPx = f.containerCornerRadiusPx,
+                                        lensWeight = optical.lensWeight,
+                                    )
+                                } else {
+                                    null
+                                }
+                            },
+                            fallback = {
+                                this.drawBehind {
+                                    drawRect(currentRestingGlassTokens().fallbackFill)
+                                }
+                            },
+                        ),
                 )
             }
 
-            // Dynamic inset-feathered glass tint veil (outer contour & specular bevel are drawn
-            // unclipped in Layer 4 so they match MiniPlayerBar's onDrawFront pixel-for-pixel).
+            // Dynamic inset-feathered glass tint veil matching MiniPlayerBar's exact SrcOver alpha
+            // stacking (outer contour & specular bevel are drawn unclipped in Layer 4).
             Spacer(
                 modifier = Modifier
                     .fillMaxSize()
@@ -654,22 +643,10 @@ fun UnifiedMiniPlayerHost(
                         if (optical.vesselLayerAlpha <= 0.001f) return@drawBehind
                         if (backdrop != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                             val restingTokens = currentRestingGlassTokens()
-                            val rect = f.containerRect
                             val fillAlpha = (restingTokens.backdropFill.alpha * f.morphSurfaceAlpha).coerceIn(0f, 1f)
-                            val edgeAlpha = (fillAlpha * 0.64f).coerceIn(0f, 1f)
-                            val insetFrac = (3.dp.toPx() / rect.height.coerceAtLeast(1f)).coerceIn(0.04f, 0.24f)
-                            // Match MiniPlayerBar's inset feathered veil 1:1 so p = 0..0.15 never flashes milky white.
-                            drawRect(
-                                brush = Brush.verticalGradient(
-                                    0.0f to restingTokens.backdropFill.copy(alpha = edgeAlpha),
-                                    insetFrac to restingTokens.backdropFill.copy(alpha = fillAlpha),
-                                    1f - insetFrac to restingTokens.backdropFill.copy(alpha = fillAlpha),
-                                    1.0f to restingTokens.backdropFill.copy(alpha = edgeAlpha),
-                                    startY = rect.top,
-                                    endY = rect.bottom,
-                                ),
-                                topLeft = rect.topLeft,
-                                size = rect.size,
+                            drawInsetFeatheredGlassVeilInRect(
+                                rect = f.containerRect,
+                                tintColor = restingTokens.backdropFill.copy(alpha = fillAlpha),
                             )
                         }
                     },
@@ -1014,7 +991,7 @@ fun UnifiedMiniPlayerHost(
                     val cr = f.containerCornerRadiusPx.coerceIn(0f, maxR)
                     val contactStroke = resolveLiquidGlassOuterContactStrokeColor(
                         isDarkSurface = colors.isDark,
-                        backdropDarkness = backdropDarknessProvider(),
+                        backdropDarkness = currentBackdropDarknessProvider(),
                     )
                     val contactAlpha = (contactStroke.alpha * contourWeight).coerceIn(0f, 1f)
                     if (backdrop != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
