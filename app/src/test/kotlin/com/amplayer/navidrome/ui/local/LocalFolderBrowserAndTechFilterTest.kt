@@ -233,6 +233,11 @@ class LocalFolderBrowserAndTechFilterTest {
                 launch { vm.availableLocalTechFacets.collect {} }
             }
             try {
+                // Wait for activeServer stateIn to hydrate from serverRepository before invoking actions
+                withTimeout(3_000L) {
+                    vm.localDirectoryListing.first { it.folders.isNotEmpty() }
+                }
+
                 // Locate currently playing track's folder
                 vm.locateCurrentPlayingInLocalFolders()
                 val located = withTimeout(3_000L) {
