@@ -9,20 +9,13 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -36,7 +29,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -47,6 +39,9 @@ import androidx.compose.ui.unit.sp
 import com.amplayer.navidrome.R
 import com.amplayer.navidrome.core.designsystem.components.AmHairlineDivider
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcons
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiSlider
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiSwitch
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiTextField
 import com.amplayer.navidrome.core.designsystem.theme.AmShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.designsystem.theme.tabularNumbers
@@ -106,6 +101,7 @@ internal fun HifiDspSheet(
         }
         var showAutoEqImporter by remember { mutableStateOf(false) }
         var autoEqText by remember { mutableStateOf("") }
+        var expandedBandIndex by remember { mutableStateOf<Int?>(0) }
         val autoEqPreview = remember(autoEqText) { HifiDspUiReducer.previewAutoEq(autoEqText) }
         val dspInteractive = !directBypass
 
@@ -167,13 +163,13 @@ internal fun HifiDspSheet(
                                 color = Color(0x99FFFFFF),
                             )
                         }
-                        Switch(
+                        WeiloMochiSwitch(
                             checked = peq.enabled,
                             enabled = dspInteractive,
                             onCheckedChange = { enabled ->
                                 onUpdateDspSettings(dspSettings.copy(parametricEq = peq.copy(enabled = enabled)))
                             },
-                            colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = accentRed),
+                            onDarkGlass = true,
                             modifier = Modifier.testTag("hifi_peq_enable_switch"),
                         )
                     }
@@ -189,7 +185,7 @@ internal fun HifiDspSheet(
                             style = AmTheme.typography.caption1,
                             color = Color(0xCCFFFFFF),
                         )
-                        Slider(
+                        WeiloMochiSlider(
                             value = peq.preampDb.toFloat(),
                             enabled = dspInteractive,
                             onValueChange = { raw ->
@@ -197,7 +193,9 @@ internal fun HifiDspSheet(
                                 onUpdateDspSettings(dspSettings.copy(parametricEq = peq.copy(preampDb = snapped)))
                             },
                             valueRange = -24f..24f,
-                            colors = SliderDefaults.colors(thumbColor = accentRed, activeTrackColor = accentRed),
+                            origin = 0f,
+                            detents = listOf(0f),
+                            onDarkGlass = true,
                             modifier = Modifier.weight(1f).testTag("hifi_peq_preamp_slider"),
                         )
                         Text(
@@ -218,9 +216,11 @@ internal fun HifiDspSheet(
                             enabled = dspInteractive && peq.bands.size < ParametricEqSettings.MAX_BANDS,
                             testTag = "hifi_peq_add_band",
                             onClick = {
+                                val nextIndex = peq.bands.size
                                 onUpdateDspSettings(
                                     dspSettings.copy(parametricEq = HifiDspUiReducer.addDefaultPeqBand(peq)),
                                 )
+                                expandedBandIndex = nextIndex
                             },
                         )
                         DspPill(
@@ -236,21 +236,29 @@ internal fun HifiDspSheet(
                         AutoEqImportCard(
                             text = autoEqText,
                             preview = autoEqPreview,
-                            accentRed = accentRed,
                             onTextChange = { autoEqText = it },
                             onApply = {
                                 onUpdateDspSettings(HifiDspUiReducer.applyAutoEq(dspSettings, autoEqPreview))
+                                expandedBandIndex = 0
                                 showAutoEqImporter = false
                             },
                         )
                     }
 
+                    // Keep collapsed/inactive PEQ bands lightweight so 32 AutoEQ bands never compose 96 sliders at once.
+                    val activeExpandedBand = expandedBandIndex?.takeIf { it in peq.bands.indices }
                     peq.bands.forEachIndexed { index, band ->
+                        val isBandExpanded = peq.enabled && dspInteractive && activeExpandedBand == index
                         PeqBandEditorCard(
                             index = index,
                             band = band,
                             enabled = dspInteractive,
-                            accentRed = accentRed,
+                            expanded = isBandExpanded,
+                            onToggleExpand = {
+                                if (peq.enabled && dspInteractive) {
+                                    expandedBandIndex = if (activeExpandedBand == index) null else index
+                                }
+                            },
                             onUpdate = { updated ->
                                 onUpdateDspSettings(
                                     dspSettings.copy(
@@ -259,6 +267,12 @@ internal fun HifiDspSheet(
                                 )
                             },
                             onRemove = {
+                                expandedBandIndex = when {
+                                    activeExpandedBand == null -> null
+                                    activeExpandedBand == index -> null
+                                    activeExpandedBand > index -> activeExpandedBand - 1
+                                    else -> activeExpandedBand
+                                }
                                 onUpdateDspSettings(
                                     dspSettings.copy(parametricEq = HifiDspUiReducer.removePeqBand(peq, index)),
                                 )
@@ -289,7 +303,6 @@ internal fun HifiDspSheet(
                         value = dspSettings.crossfeed,
                         range = 0f..1f,
                         enabled = dspInteractive,
-                        accentRed = accentRed,
                         testTag = "hifi_crossfeed_slider",
                         onValueChange = { raw ->
                             val snapped = (raw * 20f).roundToInt() / 20f
@@ -303,8 +316,9 @@ internal fun HifiDspSheet(
                         valueText = HifiDspUiReducer.formatBalance(dspSettings.balance),
                         value = dspSettings.balance,
                         range = -1f..1f,
+                        origin = 0f,
+                        detents = listOf(0f),
                         enabled = dspInteractive,
-                        accentRed = accentRed,
                         testTag = "hifi_balance_slider",
                         onValueChange = { raw ->
                             val snapped = (raw * 20f).roundToInt() / 20f
@@ -318,7 +332,6 @@ internal fun HifiDspSheet(
                         subtitle = null,
                         checked = dspSettings.mono,
                         enabled = dspInteractive,
-                        accentRed = accentRed,
                         testTag = "hifi_mono_switch",
                         onCheckedChange = { onUpdateDspSettings(dspSettings.copy(mono = it)) },
                     )
@@ -329,7 +342,6 @@ internal fun HifiDspSheet(
                         subtitle = null,
                         checked = dspSettings.limiter.enabled,
                         enabled = dspInteractive,
-                        accentRed = accentRed,
                         testTag = "hifi_limiter_switch",
                         onCheckedChange = { enabled ->
                             onUpdateDspSettings(
@@ -344,7 +356,6 @@ internal fun HifiDspSheet(
                             value = dspSettings.limiter.thresholdDb.toFloat(),
                             range = -24f..0f,
                             enabled = dspInteractive,
-                            accentRed = accentRed,
                             testTag = "hifi_limiter_threshold_slider",
                             onValueChange = { raw ->
                                 val snapped = ((raw * 2f).roundToInt() / 2.0).coerceIn(-24.0, 0.0)
@@ -361,7 +372,6 @@ internal fun HifiDspSheet(
                         subtitle = null,
                         checked = dspSettings.dither == DitherMode.TPDF,
                         enabled = dspInteractive,
-                        accentRed = accentRed,
                         testTag = "hifi_dither_switch",
                         onCheckedChange = { enabled ->
                             onUpdateDspSettings(
@@ -376,7 +386,6 @@ internal fun HifiDspSheet(
                         subtitle = null,
                         checked = dspSettings.replayGainPreventClipping,
                         enabled = dspInteractive,
-                        accentRed = accentRed,
                         testTag = "hifi_rg_clip_switch",
                         onCheckedChange = {
                             onUpdateDspSettings(dspSettings.copy(replayGainPreventClipping = it))
@@ -391,7 +400,6 @@ internal fun HifiDspSheet(
                     enabled = perDeviceProfilesEnabled,
                     selectedCategory = selectedCategory,
                     profile = HifiDspUiReducer.resolveProfile(perDeviceProfiles, selectedCategory),
-                    accentRed = accentRed,
                     onToggleEnabled = onSetPerDeviceProfilesEnabled,
                     onSelectCategory = { selectedCategory = it },
                     onUpdateProfile = onUpdatePerDeviceProfile,
@@ -404,7 +412,6 @@ internal fun HifiDspSheet(
 private fun AutoEqImportCard(
     text: String,
     preview: AutoEqPreviewUiState,
-    accentRed: Color,
     onTextChange: (String) -> Unit,
     onApply: () -> Unit,
 ) {
@@ -417,31 +424,18 @@ private fun AutoEqImportCard(
             .padding(10.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Box(
+        WeiloMochiTextField(
+            value = text,
+            onValueChange = onTextChange,
+            placeholder = stringResource(R.string.hifi_dsp_peq_autoeq_hint),
+            singleLine = false,
+            maxLines = 6,
+            onDarkGlass = true,
+            textStyle = AmTheme.typography.caption1,
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(min = 76.dp, max = 140.dp)
-                .clip(ContinuousRoundedRectangle(8.dp))
-                .background(Color(0x33000000))
-                .padding(8.dp),
-        ) {
-            if (text.isEmpty()) {
-                Text(
-                    text = stringResource(R.string.hifi_dsp_peq_autoeq_hint),
-                    style = AmTheme.typography.caption1,
-                    color = Color(0x80FFFFFF),
-                )
-            }
-            BasicTextField(
-                value = text,
-                onValueChange = onTextChange,
-                textStyle = AmTheme.typography.caption1.copy(color = Color.White),
-                cursorBrush = SolidColor(accentRed),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("hifi_autoeq_input"),
-            )
-        }
+                .testTag("hifi_autoeq_input"),
+        )
         Text(
             text = if (preview.canApply) {
                 stringResource(R.string.hifi_dsp_peq_autoeq_preview, preview.parsedBandCount, preview.recommendedPreampDb)
@@ -467,10 +461,16 @@ private fun PeqBandEditorCard(
     index: Int,
     band: PeqBand,
     enabled: Boolean,
-    accentRed: Color,
+    expanded: Boolean,
+    onToggleExpand: () -> Unit,
     onUpdate: (PeqBand) -> Unit,
     onRemove: () -> Unit,
 ) {
+    val shortType = when (band.type) {
+        PeqFilterType.PEAK -> "PK"
+        PeqFilterType.LOW_SHELF -> "LS"
+        PeqFilterType.HIGH_SHELF -> "HS"
+    }
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -480,31 +480,60 @@ private fun PeqBandEditorCard(
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("hifi_peq_band_${index}_header")
+                .clickable(enabled = enabled, onClick = onToggleExpand),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             Row(
+                modifier = Modifier.weight(1f),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                Image(
+                    painter = rememberVectorPainter(
+                        if (expanded) WeiloMochiIcons.chevronDown() else WeiloMochiIcons.chevronForward(),
+                    ),
+                    contentDescription = null,
+                    colorFilter = ColorFilter.tint(Color(0x99FFFFFF)),
+                    modifier = Modifier.size(12.dp),
+                )
                 Text(
                     text = "#${index + 1}",
                     style = AmTheme.typography.caption1.tabularNumbers.copy(fontWeight = FontWeight.Bold),
                     color = Color.White,
                 )
-                PeqFilterType.entries.forEach { filterType ->
-                    val shortLabel = when (filterType) {
-                        PeqFilterType.PEAK -> "PK"
-                        PeqFilterType.LOW_SHELF -> "LS"
-                        PeqFilterType.HIGH_SHELF -> "HS"
+                if (expanded) {
+                    PeqFilterType.entries.forEach { filterType ->
+                        val shortLabel = when (filterType) {
+                            PeqFilterType.PEAK -> "PK"
+                            PeqFilterType.LOW_SHELF -> "LS"
+                            PeqFilterType.HIGH_SHELF -> "HS"
+                        }
+                        DspPill(
+                            label = shortLabel,
+                            selected = band.type == filterType,
+                            enabled = enabled,
+                            testTag = "hifi_peq_band_${index}_${filterType.name}",
+                            onClick = { onUpdate(band.copy(type = filterType)) },
+                        )
                     }
-                    DspPill(
-                        label = shortLabel,
-                        selected = band.type == filterType,
-                        enabled = enabled,
-                        testTag = "hifi_peq_band_${index}_${filterType.name}",
-                        onClick = { onUpdate(band.copy(type = filterType)) },
+                } else {
+                    Text(
+                        text = String.format(
+                            Locale.US,
+                            "%s · %s · %+.1fdB · Q%.1f",
+                            shortType,
+                            HifiDspUiReducer.formatFrequency(band.frequencyHz),
+                            band.gainDb,
+                            band.q,
+                        ),
+                        style = AmTheme.typography.caption1.tabularNumbers,
+                        color = Color(0xB3FFFFFF),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
             }
@@ -524,53 +553,54 @@ private fun PeqBandEditorCard(
             }
         }
 
-        // Frequency (log scale 20..20000 Hz)
-        val logMin = ln(20.0)
-        val logMax = ln(20_000.0)
-        val freqPos = ((ln(band.frequencyHz.coerceIn(20.0, 20_000.0)) - logMin) / (logMax - logMin)).toFloat()
-        LabeledSliderRow(
-            label = "Fc",
-            valueText = HifiDspUiReducer.formatFrequency(band.frequencyHz),
-            value = freqPos,
-            range = 0f..1f,
-            enabled = enabled,
-            accentRed = accentRed,
-            testTag = "hifi_peq_band_${index}_freq",
-            onValueChange = { t ->
-                val hz = kotlin.math.E.pow(logMin + t.coerceIn(0f, 1f) * (logMax - logMin))
-                onUpdate(band.copy(frequencyHz = hz.roundToInt().toDouble().coerceIn(20.0, 20_000.0)))
-            },
-        )
+        if (expanded) {
+            // Frequency (log scale 20..20000 Hz)
+            val logMin = ln(20.0)
+            val logMax = ln(20_000.0)
+            val freqPos = ((ln(band.frequencyHz.coerceIn(20.0, 20_000.0)) - logMin) / (logMax - logMin)).toFloat()
+            LabeledSliderRow(
+                label = "Fc",
+                valueText = HifiDspUiReducer.formatFrequency(band.frequencyHz),
+                value = freqPos,
+                range = 0f..1f,
+                enabled = enabled,
+                testTag = "hifi_peq_band_${index}_freq",
+                onValueChange = { t ->
+                    val hz = kotlin.math.E.pow(logMin + t.coerceIn(0f, 1f) * (logMax - logMin))
+                    onUpdate(band.copy(frequencyHz = hz.roundToInt().toDouble().coerceIn(20.0, 20_000.0)))
+                },
+            )
 
-        // Gain (-24..+24 dB)
-        LabeledSliderRow(
-            label = "Gain",
-            valueText = String.format(Locale.US, "%+.1fdB", band.gainDb),
-            value = band.gainDb.toFloat(),
-            range = -24f..24f,
-            enabled = enabled,
-            accentRed = accentRed,
-            testTag = "hifi_peq_band_${index}_gain",
-            onValueChange = { raw ->
-                val snapped = ((raw * 2f).roundToInt() / 2.0).coerceIn(-24.0, 24.0)
-                onUpdate(band.copy(gainDb = snapped))
-            },
-        )
+            // Gain (-24..+24 dB)
+            LabeledSliderRow(
+                label = "Gain",
+                valueText = String.format(Locale.US, "%+.1fdB", band.gainDb),
+                value = band.gainDb.toFloat(),
+                range = -24f..24f,
+                origin = 0f,
+                detents = listOf(0f),
+                enabled = enabled,
+                testTag = "hifi_peq_band_${index}_gain",
+                onValueChange = { raw ->
+                    val snapped = ((raw * 2f).roundToInt() / 2.0).coerceIn(-24.0, 24.0)
+                    onUpdate(band.copy(gainDb = snapped))
+                },
+            )
 
-        // Q (0.1..10.0)
-        LabeledSliderRow(
-            label = "Q",
-            valueText = String.format(Locale.US, "%.1f", band.q),
-            value = band.q.toFloat().coerceIn(0.1f, 10f),
-            range = 0.1f..10f,
-            enabled = enabled,
-            accentRed = accentRed,
-            testTag = "hifi_peq_band_${index}_q",
-            onValueChange = { raw ->
-                val snapped = ((raw * 10f).roundToInt() / 10.0).coerceIn(0.1, 10.0)
-                onUpdate(band.copy(q = snapped))
-            },
-        )
+            // Q (0.1..10.0)
+            LabeledSliderRow(
+                label = "Q",
+                valueText = String.format(Locale.US, "%.1f", band.q),
+                value = band.q.toFloat().coerceIn(0.1f, 10f),
+                range = 0.1f..10f,
+                enabled = enabled,
+                testTag = "hifi_peq_band_${index}_q",
+                onValueChange = { raw ->
+                    val snapped = ((raw * 10f).roundToInt() / 10.0).coerceIn(0.1, 10.0)
+                    onUpdate(band.copy(q = snapped))
+                },
+            )
+        }
     }
 }
 
@@ -579,7 +609,6 @@ private fun PerDeviceProfileSection(
     enabled: Boolean,
     selectedCategory: AudioDeviceCategory,
     profile: PerDeviceAudioProfile,
-    accentRed: Color,
     onToggleEnabled: (Boolean) -> Unit,
     onSelectCategory: (AudioDeviceCategory) -> Unit,
     onUpdateProfile: (PerDeviceAudioProfile) -> Unit,
@@ -595,7 +624,6 @@ private fun PerDeviceProfileSection(
             subtitle = null,
             checked = enabled,
             enabled = true,
-            accentRed = accentRed,
             testTag = "hifi_per_device_enable_switch",
             onCheckedChange = onToggleEnabled,
         )
@@ -626,7 +654,6 @@ private fun PerDeviceProfileSection(
                 subtitle = null,
                 checked = profile.directBypass,
                 enabled = enabled,
-                accentRed = accentRed,
                 testTag = "hifi_device_direct_switch",
                 onCheckedChange = { onUpdateProfile(profile.copy(directBypass = it)) },
             )
@@ -635,7 +662,6 @@ private fun PerDeviceProfileSection(
                 subtitle = null,
                 checked = profile.peq.enabled,
                 enabled = enabled && !profile.directBypass,
-                accentRed = accentRed,
                 testTag = "hifi_device_peq_switch",
                 onCheckedChange = { peqOn ->
                     onUpdateProfile(profile.copy(peq = profile.peq.copy(enabled = peqOn)))
@@ -671,9 +697,10 @@ private fun LabeledSliderRow(
     value: Float,
     range: ClosedFloatingPointRange<Float>,
     enabled: Boolean,
-    accentRed: Color,
     testTag: String,
     onValueChange: (Float) -> Unit,
+    origin: Float? = null,
+    detents: List<Float> = emptyList(),
 ) {
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -688,12 +715,14 @@ private fun LabeledSliderRow(
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.width(68.dp),
         )
-        Slider(
+        WeiloMochiSlider(
             value = value.coerceIn(range),
             enabled = enabled,
             onValueChange = onValueChange,
             valueRange = range,
-            colors = SliderDefaults.colors(thumbColor = accentRed, activeTrackColor = accentRed),
+            origin = origin,
+            detents = detents,
+            onDarkGlass = true,
             modifier = Modifier
                 .weight(1f)
                 .testTag(testTag),
@@ -713,7 +742,6 @@ private fun DspSwitchRow(
     subtitle: String?,
     checked: Boolean,
     enabled: Boolean,
-    accentRed: Color,
     testTag: String,
     onCheckedChange: (Boolean) -> Unit,
 ) {
@@ -728,11 +756,11 @@ private fun DspSwitchRow(
                 Text(text = subtitle, fontSize = 11.sp, color = Color(0x99FFFFFF))
             }
         }
-        Switch(
+        WeiloMochiSwitch(
             checked = checked,
             enabled = enabled,
             onCheckedChange = onCheckedChange,
-            colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = accentRed),
+            onDarkGlass = true,
             modifier = Modifier.testTag(testTag),
         )
     }

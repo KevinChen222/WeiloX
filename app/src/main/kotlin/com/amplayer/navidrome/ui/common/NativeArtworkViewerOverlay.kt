@@ -25,8 +25,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiActivityIndicator
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
@@ -258,7 +258,7 @@ fun NativeArtworkViewerOverlay(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        CircularProgressIndicator(color = Color.White, strokeWidth = 2.dp)
+                        WeiloMochiActivityIndicator(size = 24.dp, color = Color.White)
                         Text(
                             text = stringResource(R.string.artwork_viewer_loading),
                             style = AmTheme.typography.caption1,

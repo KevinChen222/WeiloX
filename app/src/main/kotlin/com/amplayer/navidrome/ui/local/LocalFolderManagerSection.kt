@@ -16,10 +16,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
@@ -35,7 +31,6 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -48,6 +43,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.amplayer.navidrome.core.designsystem.components.AmCard
 import com.amplayer.navidrome.core.designsystem.components.AmHairlineDivider
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiActivityIndicator
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiSwitch
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.designsystem.theme.tabularNumbers
 import com.amplayer.navidrome.local.LocalFolderScanStatus
@@ -334,10 +331,9 @@ fun LocalFolderManagerCard(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            CircularProgressIndicator(
-                                strokeWidth = 2.dp,
+                            WeiloMochiActivityIndicator(
+                                size = 14.dp,
                                 color = colors.brandPrimary,
-                                modifier = Modifier.size(14.dp),
                             )
                             Text(
                                 text = "扫描中…",
@@ -478,14 +474,10 @@ fun LocalFolderItemRow(
             }
         }
 
-        Switch(
+        WeiloMochiSwitch(
             checked = folder.enabled,
             onCheckedChange = onToggleEnabled,
             enabled = actionsEnabled,
-            colors = SwitchDefaults.colors(
-                checkedThumbColor = Color.White,
-                checkedTrackColor = colors.brandPrimary,
-            ),
             modifier = Modifier.semantics {
                 contentDescription = "启用或停用目录 ${folder.displayName}"
             },

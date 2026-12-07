@@ -16,10 +16,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
@@ -44,6 +40,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.amplayer.navidrome.core.designsystem.components.AmHairlineDivider
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcons
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiSlider
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiSwitch
 import com.amplayer.navidrome.core.designsystem.theme.AmShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.designsystem.theme.tabularNumbers
@@ -225,11 +223,12 @@ internal fun PlayerExtrasSheet(
                             style = AmTheme.typography.caption1.tabularNumbers,
                             color = Color(0xB3FFFFFF),
                         )
-                        Slider(
+                        WeiloMochiSlider(
                             value = customMinutes.toFloat(),
                             onValueChange = { customMinutes = it.roundToInt().coerceIn(5, 120) },
                             valueRange = 5f..120f,
-                            colors = SliderDefaults.colors(thumbColor = accentRed, activeTrackColor = accentRed),
+                            detents = listOf(15f, 30f, 45f, 60f, 90f),
+                            onDarkGlass = true,
                             modifier = Modifier.weight(1f),
                         )
                         ExtrasPill(
@@ -316,7 +315,7 @@ internal fun PlayerExtrasSheet(
                                 modifier = Modifier.testTag("crossfade_duration_label"),
                             )
                         }
-                        Switch(
+                        WeiloMochiSwitch(
                             checked = isCrossfadeEnabled,
                             onCheckedChange = { enabled ->
                                 onUpdateCrossfadeDurationSec(
@@ -326,7 +325,7 @@ internal fun PlayerExtrasSheet(
                                     ),
                                 )
                             },
-                            colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = accentRed),
+                            onDarkGlass = true,
                             modifier = Modifier.testTag("crossfade_enable_switch"),
                         )
                     }
@@ -356,7 +355,7 @@ internal fun PlayerExtrasSheet(
                                 style = AmTheme.typography.caption1.tabularNumbers,
                                 color = Color(0x99FFFFFF),
                             )
-                            Slider(
+                            WeiloMochiSlider(
                                 value = crossfadeDurationSec
                                     .coerceIn(1, PlaybackSettings.MAX_CROSSFADE_DURATION_SEC)
                                     .toFloat(),
@@ -369,7 +368,7 @@ internal fun PlayerExtrasSheet(
                                 },
                                 valueRange = 1f..PlaybackSettings.MAX_CROSSFADE_DURATION_SEC.toFloat(),
                                 steps = PlaybackSettings.MAX_CROSSFADE_DURATION_SEC - 2,
-                                colors = SliderDefaults.colors(thumbColor = accentRed, activeTrackColor = accentRed),
+                                onDarkGlass = true,
                                 modifier = Modifier
                                     .weight(1f)
                                     .testTag("crossfade_duration_slider"),
@@ -417,14 +416,15 @@ internal fun PlayerExtrasSheet(
                             )
                         }
                     }
-                    Slider(
+                    WeiloMochiSlider(
                         value = playbackSpeed.coerceIn(0.5f, 2.0f),
                         onValueChange = { raw ->
                             val snapped = (raw * 20f).roundToInt() / 20f
                             onSetPlaybackSpeed(snapped)
                         },
                         valueRange = 0.5f..2.0f,
-                        colors = SliderDefaults.colors(thumbColor = accentRed, activeTrackColor = accentRed),
+                        detents = listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f),
+                        onDarkGlass = true,
                     )
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -435,10 +435,10 @@ internal fun PlayerExtrasSheet(
                             Text("锁定原音高", style = AmTheme.typography.caption1, color = Color.White)
                             Text("关闭后将模拟黑胶变速同步变调", fontSize = 11.sp, color = Color(0x99FFFFFF))
                         }
-                        Switch(
+                        WeiloMochiSwitch(
                             checked = lockPitch,
                             onCheckedChange = onSetLockPitch,
-                            colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = accentRed),
+                            onDarkGlass = true,
                             modifier = Modifier.testTag("lock_pitch_switch"),
                         )
                     }
@@ -458,10 +458,10 @@ internal fun PlayerExtrasSheet(
                             style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.SemiBold),
                             color = Color.White,
                         )
-                        Switch(
+                        WeiloMochiSwitch(
                             checked = eqState.isEnabled,
                             onCheckedChange = onSetEqEnabled,
-                            colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = accentRed),
+                            onDarkGlass = true,
                             modifier = Modifier.testTag("eq_enable_switch"),
                         )
                     }
@@ -498,11 +498,13 @@ internal fun PlayerExtrasSheet(
                                     color = Color(0xCCFFFFFF),
                                     modifier = Modifier.width(46.dp),
                                 )
-                                Slider(
+                                WeiloMochiSlider(
                                     value = band.levelMb.toFloat(),
                                     onValueChange = { onSetEqBandLevel(band.index, it.roundToInt()) },
                                     valueRange = band.minLevelMb.toFloat()..band.maxLevelMb.toFloat(),
-                                    colors = SliderDefaults.colors(thumbColor = accentRed, activeTrackColor = accentRed),
+                                    origin = 0f,
+                                    detents = listOf(0f),
+                                    onDarkGlass = true,
                                     modifier = Modifier.weight(1f),
                                 )
                                 Text(

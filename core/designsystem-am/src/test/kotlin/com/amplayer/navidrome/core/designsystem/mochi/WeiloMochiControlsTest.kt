@@ -1,0 +1,204 @@
+package com.amplayer.navidrome.core.designsystem.mochi
+
+import androidx.compose.ui.graphics.Color
+import com.amplayer.navidrome.core.designsystem.components.RubberBandMath
+import com.amplayer.navidrome.core.designsystem.theme.AmDarkColors
+import com.amplayer.navidrome.core.designsystem.theme.AmLightColors
+import com.amplayer.navidrome.core.designsystem.theme.AmOledBlackColors
+import kotlin.math.abs
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import ui.feice.mochi.basic.MochiProgressDefaults
+import ui.feice.mochi.basic.MochiSliderColors
+import ui.feice.mochi.basic.MochiStepSliderColors
+import ui.feice.mochi.basic.MochiSwitchColors
+import ui.feice.mochi.basic.MochiTextFieldColors
+import ui.feice.mochi.effect.elastic.rubberBand
+
+class WeiloMochiControlsTest {
+
+    @Test
+    fun rubberBandMath_matchesMochiRubberBandSymmetryClampingAndGuards() {
+        val trackWidth = 640f
+        val maxStretch = 36f
+
+        // In-bounds and invalid inputs always return zero deformation
+        for (raw in listOf(0f, 0.25f, 0.5f, 1f, Float.NaN)) {
+            val d = RubberBandMath.computeOverscroll(raw, trackWidth, maxStretch)
+            assertEquals(0f, d.stretchPx, 1e-5f)
+            assertEquals(1f, d.heightScale, 1e-5f)
+            assertEquals(0, d.edgeDirection)
+        }
+        assertEquals(0f, RubberBandMath.computeOverscroll(-0.2f, 0f, maxStretch).stretchPx, 1e-5f)
+        assertEquals(0f, RubberBandMath.computeOverscroll(1.2f, trackWidth, 0f).stretchPx, 1e-5f)
+
+        // Exact alignment with Mochi rubberBand(overshoot, dimension, max)
+        val overshoots = listOf(0.05f, 0.15f, 0.40f, 1.5f, 12.0f)
+        var prevStretch = 0f
+        var prevHeightScale = 1f
+        for (over in overshoots) {
+            val left = RubberBandMath.computeOverscroll(-over, trackWidth, maxStretch)
+            val right = RubberBandMath.computeOverscroll(1f + over, trackWidth, maxStretch)
+            val expectedStretch = abs(rubberBand(over * trackWidth, trackWidth, maxStretch))
+
+            assertEquals(-1, left.edgeDirection)
+            assertEquals(1, right.edgeDirection)
+            assertEquals(expectedStretch, left.stretchPx, 1e-3f)
+            assertEquals(expectedStretch, right.stretchPx, 1e-3f)
+            assertEquals(left.stretchPx, right.stretchPx, 1e-3f)
+            assertEquals(left.heightScale, right.heightScale, 1e-3f)
+
+            assertTrue("Stretch must increase monotonically", left.stretchPx > prevStretch)
+            assertTrue("Stretch must stay strictly below soft max ceiling", left.stretchPx < maxStretch)
+            assertTrue("Height scale must thin monotonically", left.heightScale < prevHeightScale)
+            assertTrue(
+                "Poisson thinning stays >= 1 - POISSON_THINNING_RATIO",
+                left.heightScale >= 1f - RubberBandMath.POISSON_THINNING_RATIO,
+            )
+
+            prevStretch = left.stretchPx
+            prevHeightScale = left.heightScale
+        }
+    }
+
+    @Test
+    fun switchColors_enforcesIos26SystemGreenAndDarkGlassContrast() {
+        val base = MochiSwitchColors(
+            checkedTrack = Color.Blue,
+            uncheckedTrack = Color.Gray,
+            thumb = Color(0xFFEEEEEE),
+            thumbShadow = Color.Black.copy(alpha = 0.22f),
+        )
+
+        val light = resolveWeiloMochiSwitchColors(base, AmLightColors)
+        assertEquals(Color(0xFF34C759), light.checkedTrack)
+        assertEquals(base.uncheckedTrack, light.uncheckedTrack)
+
+        val dark = resolveWeiloMochiSwitchColors(base, AmDarkColors)
+        assertEquals(Color(0xFF30D158), dark.checkedTrack)
+
+        val oled = resolveWeiloMochiSwitchColors(base, AmOledBlackColors)
+        assertEquals(Color(0xFF30D158), oled.checkedTrack)
+
+        // Even under Light theme, onDarkGlass sheets must use Dark system green + crisp translucent white track
+        val lightOnDarkGlass = resolveWeiloMochiSwitchColors(base, AmLightColors, onDarkGlass = true)
+        assertEquals(Color(0xFF30D158), lightOnDarkGlass.checkedTrack)
+        assertEquals(Color.White.copy(alpha = 0.26f), lightOnDarkGlass.uncheckedTrack)
+        assertEquals(Color.White, lightOnDarkGlass.thumb)
+
+        // Optional brand red accent override
+        val brandLight = resolveWeiloMochiSwitchColors(base, AmLightColors, useBrandAccent = true)
+        assertEquals(AmLightColors.brandPrimary, brandLight.checkedTrack)
+
+        val brandOnDarkGlass = resolveWeiloMochiSwitchColors(
+            base,
+            AmLightColors,
+            onDarkGlass = true,
+            useBrandAccent = true,
+        )
+        assertEquals(AmDarkColors.brandPrimary, brandOnDarkGlass.checkedTrack)
+    }
+
+    @Test
+    fun sliderAndStepSliderColors_applyBrandAccentOledDepthAndDarkGlassContrast() {
+        val baseSlider = MochiSliderColors(
+            activeTrack = Color.Blue,
+            inactiveTrack = Color.Gray,
+            thumb = Color(0xFFF5F5F5),
+            thumbShadow = Color.Black.copy(alpha = 0.22f),
+            tick = Color.DarkGray,
+        )
+
+        val lightSlider = resolveWeiloMochiSliderColors(baseSlider, AmLightColors)
+        assertEquals(AmLightColors.brandPrimary, lightSlider.activeTrack)
+        assertEquals(baseSlider.inactiveTrack, lightSlider.inactiveTrack)
+
+        val glassSlider = resolveWeiloMochiSliderColors(baseSlider, AmLightColors, onDarkGlass = true)
+        assertEquals(AmDarkColors.brandPrimary, glassSlider.activeTrack)
+        assertEquals(Color.White.copy(alpha = 0.24f), glassSlider.inactiveTrack)
+        assertEquals(Color.White.copy(alpha = 0.48f), glassSlider.tick)
+        assertEquals(Color.White, glassSlider.thumb)
+
+        val baseStep = MochiStepSliderColors(
+            container = Color.White,
+            fill = Color.Blue,
+            thumb = Color.White,
+            tick = Color.Gray,
+            tickOnFill = Color.White.copy(alpha = 0.28f),
+        )
+        val oledStep = resolveWeiloMochiStepSliderColors(baseStep, AmOledBlackColors)
+        assertEquals(WeiloOledCardSurfaceColor, oledStep.container)
+        assertEquals(AmOledBlackColors.brandPrimary, oledStep.fill)
+
+        val glassStep = resolveWeiloMochiStepSliderColors(baseStep, AmLightColors, onDarkGlass = true)
+        assertEquals(Color.White.copy(alpha = 0.14f), glassStep.container)
+        assertEquals(AmDarkColors.brandPrimary, glassStep.fill)
+    }
+
+    @Test
+    fun textFieldColorsAndMutations_preserveBrandTokensDarkGlassAndMaxLength() {
+        val baseField = MochiTextFieldColors(
+            container = Color(0xFFE5E5EA),
+            content = Color.Black,
+            placeholder = Color.Gray,
+            cursor = Color.Blue,
+            icon = Color.DarkGray,
+            error = Color.Red,
+            errorContainer = Color.Red.copy(alpha = 0.12f),
+            supporting = Color.DarkGray,
+        )
+
+        val lightField = resolveWeiloMochiTextFieldColors(baseField, AmLightColors)
+        assertEquals(AmLightColors.brandPrimary, lightField.cursor)
+        assertEquals(AmLightColors.destructive, lightField.error)
+        assertEquals(baseField.container, lightField.container)
+
+        val oledDialogField = resolveWeiloMochiTextFieldColors(
+            baseField,
+            AmOledBlackColors,
+            isDialogSurface = true,
+        )
+        assertEquals(Color(0xFF1E1E22), oledDialogField.container)
+        assertEquals(AmOledBlackColors.brandPrimary, oledDialogField.cursor)
+
+        val glassField = resolveWeiloMochiTextFieldColors(baseField, AmLightColors, onDarkGlass = true)
+        assertEquals(Color.White, glassField.content)
+        assertEquals(Color.White.copy(alpha = 0.12f), glassField.container)
+        assertEquals(AmDarkColors.brandPrimary, glassField.cursor)
+        assertEquals(AmDarkColors.destructive, glassField.error)
+
+        // Text mutation helpers used by testTag semantics
+        assertEquals("hello world", applyWeiloTextInputMutation("hello ", "world", maxLength = null))
+        assertEquals("hello", applyWeiloTextInputMutation("hel", "lo world", maxLength = 5))
+        assertEquals("", applyWeiloTextInputMutation("abc", "def", maxLength = 0))
+        assertEquals("abc", clampWeiloTextReplacement("abcdef", maxLength = 3))
+        assertEquals("abcdef", clampWeiloTextReplacement("abcdef", maxLength = null))
+    }
+
+    @Test
+    fun progressAndRadioColors_resolveConsistentlyAcrossThemesAndDarkGlass() {
+        val lightProgress = resolveWeiloMochiProgressColors(AmLightColors)
+        assertEquals(AmLightColors.brandPrimary, lightProgress.color)
+        assertEquals(
+            AmLightColors.brandPrimary.copy(alpha = MochiProgressDefaults.TrackAlpha),
+            lightProgress.trackColor,
+        )
+
+        val glassProgress = resolveWeiloMochiProgressColors(AmLightColors, onDarkGlass = true)
+        assertEquals(AmDarkColors.brandPrimary, glassProgress.color)
+        assertEquals(Color.White.copy(alpha = 0.22f), glassProgress.trackColor)
+
+        val lightRadio = resolveWeiloMochiRadioColors(AmLightColors)
+        assertEquals(AmLightColors.brandPrimary, lightRadio.checkbox.checked)
+        assertEquals(AmLightColors.onBrandPrimary, lightRadio.checkbox.checkmark)
+        assertEquals(AmLightColors.labelPrimary, lightRadio.title)
+        assertEquals(AmLightColors.labelSecondary, lightRadio.subtitle)
+
+        val glassRadio = resolveWeiloMochiRadioColors(AmLightColors, onDarkGlass = true)
+        assertEquals(AmDarkColors.brandPrimary, glassRadio.checkbox.checked)
+        assertEquals(Color.White, glassRadio.checkbox.checkmark)
+        assertEquals(Color.White, glassRadio.title)
+        assertEquals(Color.White.copy(alpha = 0.68f), glassRadio.subtitle)
+    }
+}

@@ -8,7 +8,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -26,6 +25,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.amplayer.navidrome.core.designsystem.components.AmCard
 import com.amplayer.navidrome.core.designsystem.components.AmHairlineDivider
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiDialogTextField
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.local.LocalScannerConfig
 import com.amplayer.navidrome.ui.settings.SettingsChoices
@@ -278,16 +278,17 @@ private fun EditRuleDialog(
         onDismissRequest = { if (!saving) onDismiss() },
         title = { Text("${if (original == null) "添加" else "编辑"}${rule.title}") },
         text = {
+            val fieldLabel = if (rule == LocalScannerRuleList.UNSPLIT_ARTISTS) "完整艺术家名称" else "分隔符"
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(
+                WeiloMochiDialogTextField(
                     value = input,
                     onValueChange = { input = it },
                     enabled = !saving,
                     singleLine = true,
-                    label = { Text(if (rule == LocalScannerRuleList.UNSPLIT_ARTISTS) "完整艺术家名称" else "分隔符") },
-                    supportingText = if (input.isNotEmpty() && !valid) {
-                        { Text("条目为空、重复或包含无效字符") }
-                    } else null,
+                    label = fieldLabel,
+                    placeholder = fieldLabel,
+                    error = if (input.isNotEmpty() && !valid) "条目为空、重复或包含无效字符" else null,
+                    applyDialogOutset = true,
                     modifier = Modifier.fillMaxWidth().testTag("local_scanner_rule_input"),
                 )
                 state.saveError?.let { ScannerCaption(it) }

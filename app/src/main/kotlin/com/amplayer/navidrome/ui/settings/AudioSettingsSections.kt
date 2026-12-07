@@ -189,6 +189,8 @@ internal fun PlaybackSettingsSection(
                 step = 0.5f, format = { String.format(Locale.US, "%+.1f dB", it) },
                 onCommit = { onGain((it * 2).roundToInt() / 2.0) }, tag = "settings_preamp",
                 default = PlaybackSettings.DEFAULT_PRE_AMP_DB.toFloat(),
+                origin = 0f,
+                detents = listOf(0f),
             )
         }
         AmHairlineDivider()

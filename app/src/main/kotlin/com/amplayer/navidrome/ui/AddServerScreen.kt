@@ -10,18 +10,14 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -37,10 +33,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.amplayer.navidrome.R
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiActivityIndicator
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiRadioRow
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.liquidglass.optics.liquidGlassSource
 import com.amplayer.navidrome.core.liquidglass.optics.rememberLiquidBackdrop
@@ -530,9 +527,8 @@ internal fun AddServerScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(16.dp),
-                                strokeWidth = 2.dp,
+                            WeiloMochiActivityIndicator(
+                                size = 16.dp,
                                 color = colors.brandPrimary,
                             )
                             Text(
@@ -671,21 +667,11 @@ internal fun AddServerScreen(
 
 @Composable
 private fun FolderOption(name: String, selected: Boolean, enabled: Boolean, tag: String, onSelect: () -> Unit) {
-    val colors = AmTheme.colors
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .selectable(selected, enabled, Role.RadioButton, onClick = onSelect)
-            .testTag(tag)
-            .padding(vertical = 10.dp, horizontal = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        RadioButton(selected = selected, onClick = null, enabled = enabled)
-        Text(
-            text = name,
-            style = AmTheme.typography.subhead,
-            color = if (enabled) colors.labelPrimary else colors.labelSecondary,
-        )
-    }
+    WeiloMochiRadioRow(
+        selected = selected,
+        onClick = onSelect,
+        title = name,
+        enabled = enabled,
+        modifier = Modifier.testTag(tag),
+    )
 }

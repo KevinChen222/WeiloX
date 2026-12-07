@@ -8,12 +8,12 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -26,6 +26,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.amplayer.navidrome.core.contextmenu.AmContextMenuAction
 import com.amplayer.navidrome.core.designsystem.components.AmCard
 import com.amplayer.navidrome.core.designsystem.components.AmIcons
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiActivityIndicator
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.model.ServerKind
 import com.amplayer.navidrome.ui.SettingsSectionHeader
@@ -249,13 +250,31 @@ private fun BackupStatus(state: BackupState) {
         is BackupState.Notice -> state.message
         else -> return
     }
-    Text(
-        status,
-        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
-        style = AmTheme.typography.subhead,
-        color = if (state is BackupState.Notice && state.isError) AmTheme.colors.destructive else AmTheme.colors.labelPrimary,
-    )
     if (state is BackupState.Working) {
-        LinearProgressIndicator(modifier = Modifier.fillMaxWidth(), color = AmTheme.colors.brandPrimary)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            WeiloMochiActivityIndicator(
+                size = 16.dp,
+                color = AmTheme.colors.brandPrimary,
+            )
+            Text(
+                status,
+                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                style = AmTheme.typography.subhead,
+                color = AmTheme.colors.labelPrimary,
+            )
+        }
+    } else {
+        Text(
+            status,
+            modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+            style = AmTheme.typography.subhead,
+            color = if (state is BackupState.Notice && state.isError) AmTheme.colors.destructive else AmTheme.colors.labelPrimary,
+        )
     }
 }

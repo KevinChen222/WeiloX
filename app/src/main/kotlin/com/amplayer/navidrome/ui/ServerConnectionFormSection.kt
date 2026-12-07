@@ -17,9 +17,6 @@ import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -46,10 +43,11 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.amplayer.navidrome.R
 import com.amplayer.navidrome.core.designsystem.components.AmSegmentedControl
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiSwitch
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiTextField
 import com.amplayer.navidrome.core.designsystem.theme.AmShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.designsystem.theme.tabularNumbers
@@ -259,29 +257,23 @@ internal fun ServerAccountFormCard(
             modifier = Modifier.testTag(ServerFormContract.TAG_AUTH_SEGMENTED),
         )
 
-        OutlinedTextField(
+        WeiloMochiTextField(
             value = secret,
             onValueChange = {
                 onSecretChange(it)
                 onAnyInputEdited()
             },
             enabled = enabled,
-            label = {
-                Text(
-                    stringResource(
-                        if (authMode == AuthMode.SUBSONIC_TOKEN_SALT) {
-                            R.string.server_settings_password
-                        } else {
-                            R.string.server_settings_auth_key
-                        },
-                    ),
-                )
-            },
-            supportingText = keepCredentialHint?.let { hint ->
-                { Text(hint, color = colors.labelSecondary) }
-            },
+            label = stringResource(
+                if (authMode == AuthMode.SUBSONIC_TOKEN_SALT) {
+                    R.string.server_settings_password
+                } else {
+                    R.string.server_settings_auth_key
+                },
+            ),
+            supportingText = keepCredentialHint,
             singleLine = true,
-            shape = AmShapes.SearchField,
+            secure = true,
             keyboardOptions = KeyboardOptions(
                 keyboardType = KeyboardType.Password,
                 imeAction = ImeAction.Done,
@@ -292,7 +284,6 @@ internal fun ServerAccountFormCard(
                     onImeDone()
                 },
             ),
-            visualTransformation = PasswordVisualTransformation(),
             modifier = Modifier
                 .fillMaxWidth()
                 .testTag(ServerFormContract.TAG_SECRET_INPUT)
@@ -404,29 +395,23 @@ internal fun ServerConnectionFormCard(
             modifier = Modifier.testTag(ServerFormContract.TAG_AUTH_SEGMENTED),
         )
 
-        OutlinedTextField(
+        WeiloMochiTextField(
             value = secret,
             onValueChange = {
                 onSecretChange(it)
                 onAnyInputEdited()
             },
             enabled = enabled,
-            label = {
-                Text(
-                    stringResource(
-                        if (authMode == AuthMode.SUBSONIC_TOKEN_SALT) {
-                            R.string.server_settings_password
-                        } else {
-                            R.string.server_settings_auth_key
-                        },
-                    ),
-                )
-            },
-            supportingText = keepCredentialHint?.let { hint ->
-                { Text(hint, color = colors.labelSecondary) }
-            },
+            label = stringResource(
+                if (authMode == AuthMode.SUBSONIC_TOKEN_SALT) {
+                    R.string.server_settings_password
+                } else {
+                    R.string.server_settings_auth_key
+                },
+            ),
+            supportingText = keepCredentialHint,
             singleLine = true,
-            shape = AmShapes.SearchField,
+            secure = true,
             keyboardOptions = KeyboardOptions(
                 keyboardType = KeyboardType.Password,
                 imeAction = ImeAction.Done,
@@ -437,7 +422,6 @@ internal fun ServerConnectionFormCard(
                     onImeDone()
                 },
             ),
-            visualTransformation = PasswordVisualTransformation(),
             modifier = Modifier
                 .fillMaxWidth()
                 .testTag(ServerFormContract.TAG_SECRET_INPUT)
@@ -459,17 +443,15 @@ internal fun ServerFormTextField(
     keyboardType: KeyboardType = KeyboardType.Text,
     imeAction: ImeAction = ImeAction.Next,
 ) {
-    val colors = AmTheme.colors
     val focusManager = LocalFocusManager.current
-    OutlinedTextField(
+    WeiloMochiTextField(
         value = value,
         onValueChange = onValueChange,
-        label = { Text(label) },
-        placeholder = placeholder?.let { hint -> { Text(hint) } },
-        supportingText = supportingText?.let { help -> { Text(help, color = colors.labelSecondary) } },
+        label = label,
+        placeholder = placeholder.orEmpty(),
+        supportingText = supportingText,
         enabled = enabled,
         singleLine = true,
-        shape = AmShapes.SearchField,
         keyboardOptions = KeyboardOptions(
             keyboardType = keyboardType,
             imeAction = imeAction,
@@ -525,14 +507,10 @@ internal fun ServerHttpToggleRow(
                 color = colors.labelSecondary,
             )
         }
-        Switch(
+        WeiloMochiSwitch(
             checked = checked,
             onCheckedChange = null,
             enabled = enabled,
-            colors = SwitchDefaults.colors(
-                checkedThumbColor = colors.onBrandPrimary,
-                checkedTrackColor = colors.brandPrimary,
-            ),
             modifier = Modifier.clearAndSetSemantics {},
         )
     }

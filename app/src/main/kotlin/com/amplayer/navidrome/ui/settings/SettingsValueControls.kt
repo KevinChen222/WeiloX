@@ -11,8 +11,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -30,6 +28,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiSlider
 import com.amplayer.navidrome.core.designsystem.theme.AmShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.designsystem.theme.tabularNumbers
@@ -89,6 +88,8 @@ internal fun SettingsSlider(
     onCommit: (Float) -> Unit,
     tag: String,
     default: Float? = null,
+    origin: Float? = null,
+    detents: List<Float> = emptyList(),
 ) {
     var lastSelection by remember(value) { mutableStateOf(value.coerceIn(range)) }
     var draft by remember { mutableStateOf<Float?>(null) }
@@ -111,13 +112,14 @@ internal fun SettingsSlider(
             }
             Text(format(shown), modifier = Modifier.testTag("${tag}_value"), style = AmTheme.typography.subhead.tabularNumbers, color = colors.brandText)
         }
-        Slider(
+        WeiloMochiSlider(
             value = shown,
             valueRange = range,
             steps = ((range.endInclusive - range.start) / step).roundToInt() - 1,
+            origin = origin,
+            detents = detents,
             onValueChange = { draft = snapSetting(it, range, step) },
             onValueChangeFinished = { draft?.let(::finish) },
-            colors = SliderDefaults.colors(thumbColor = colors.brandPrimary, activeTrackColor = colors.brandPrimary),
             modifier = Modifier.fillMaxWidth().testTag("${tag}_slider").semantics {
                 contentDescription = title
                 stateDescription = format(shown)

@@ -25,9 +25,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
-import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -54,6 +51,8 @@ import com.amplayer.navidrome.core.designsystem.components.AmHairlineDivider
 import com.amplayer.navidrome.core.designsystem.components.AmTopChromeMetrics
 import com.amplayer.navidrome.core.designsystem.components.AmTopProgressiveScrim
 import com.amplayer.navidrome.core.designsystem.components.rememberLargeTitleCollapseState
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiProgressBar
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiSwitch
 import com.amplayer.navidrome.core.designsystem.theme.AmShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.designsystem.theme.tabularNumbers
@@ -203,13 +202,9 @@ fun DownloadsScreen(
                                     color = colors.labelSecondary,
                                 )
                             }
-                            Switch(
+                            WeiloMochiSwitch(
                                 checked = playbackSettings.offlineMode,
                                 onCheckedChange = null,
-                                colors = SwitchDefaults.colors(
-                                    checkedThumbColor = Color.White,
-                                    checkedTrackColor = colors.brandPrimary,
-                                ),
                                 modifier = Modifier.clearAndSetSemantics {},
                             )
                         }
@@ -263,13 +258,9 @@ fun DownloadsScreen(
                                     Text("仅在 Wi-Fi 下下载", style = AmTheme.typography.body, color = colors.labelPrimary)
                                     Text("切换移动网络时自动暂停离线任务", style = AmTheme.typography.caption1, color = colors.labelSecondary)
                                 }
-                                Switch(
+                                WeiloMochiSwitch(
                                     checked = playbackSettings.wifiOnlyDownloads,
                                     onCheckedChange = null,
-                                    colors = SwitchDefaults.colors(
-                                        checkedThumbColor = Color.White,
-                                        checkedTrackColor = colors.brandPrimary,
-                                    ),
                                     modifier = Modifier.clearAndSetSemantics {},
                                 )
                             }
@@ -581,8 +572,8 @@ private fun DownloadRecordRow(
             }
             if (presentation.showProgressBar) {
                 val progress = (record.bytesDownloaded.toFloat() / record.totalBytes.toFloat()).coerceIn(0f, 1f)
-                LinearProgressIndicator(
-                    progress = { progress },
+                WeiloMochiProgressBar(
+                    progress = progress,
                     color = colors.brandPrimary,
                     trackColor = colors.surfaceElevated,
                     modifier = Modifier.fillMaxWidth(),

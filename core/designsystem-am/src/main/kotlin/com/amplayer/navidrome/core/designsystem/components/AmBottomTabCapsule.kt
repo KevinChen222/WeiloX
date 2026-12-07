@@ -30,7 +30,10 @@ import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.selection.LocalTextSelectionColors
+import androidx.compose.foundation.text.selection.TextSelectionColors
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -82,10 +85,14 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.util.lerp
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcons
 import com.amplayer.navidrome.core.designsystem.theme.AmColors
+import com.amplayer.navidrome.core.designsystem.theme.AmMotion
 import com.amplayer.navidrome.core.designsystem.theme.AmShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.designsystem.theme.LocalAmMotionConfig
+import com.amplayer.navidrome.core.designsystem.theme.rememberScaledFadeSpec
+import com.amplayer.navidrome.core.designsystem.theme.rememberScaledMochiSpring
 import com.amplayer.navidrome.core.liquidglass.components.LiquidGlassCircleButton
 import com.amplayer.navidrome.core.liquidglass.components.LiquidGlassStyle
 import com.amplayer.navidrome.core.liquidglass.components.liquidGlassSurface
@@ -1652,9 +1659,9 @@ internal fun AmLiquidGlassSearchCapsule(
                 },
         )
 
-        // Leading 🔍 icon smoothly glides from centered circle icon -> search bar leading slot
+        // Leading search icon smoothly glides from centered circle icon -> search bar leading slot
         AmTintedIcon(
-            painter = rememberVectorPainter(AmIcons.Search),
+            painter = rememberVectorPainter(WeiloMochiIcons.search()),
             contentDescription = null,
             tint = iconTint,
             modifier = Modifier
@@ -1670,6 +1677,42 @@ internal fun AmLiquidGlassSearchCapsule(
 
         // Search input / placeholder text revealed inside the expanding capsule
         if (safeContentAlpha > 0.01f) {
+            val placeholderVisible = searchQuery.isEmpty()
+            val placeholderAlphaSpec = rememberScaledFadeSpec(fadeOut = !placeholderVisible)
+            val placeholderAlphaState = animateFloatAsState(
+                targetValue = if (placeholderVisible) 1f else 0f,
+                animationSpec = placeholderAlphaSpec,
+                label = "dock_search_placeholder_alpha",
+            )
+            val showPlaceholder by remember {
+                derivedStateOf { placeholderVisible || placeholderAlphaState.value > 0.001f }
+            }
+            val placeholderSettled by remember {
+                derivedStateOf { placeholderVisible && placeholderAlphaState.value >= 0.999f }
+            }
+
+            val clearVisible = isSearchMode && isSearchActive && searchQuery.isNotEmpty()
+            val clearScaleSpec = rememberScaledMochiSpring(
+                if (clearVisible) AmMotion.Pop else AmMotion.Control,
+            )
+            val clearAlphaSpec = rememberScaledFadeSpec(fadeOut = !clearVisible)
+            val clearScaleState = animateFloatAsState(
+                targetValue = if (clearVisible) 1f else 0f,
+                animationSpec = clearScaleSpec,
+                label = "dock_search_clear_scale",
+            )
+            val clearAlphaState = animateFloatAsState(
+                targetValue = if (clearVisible) 1f else 0f,
+                animationSpec = clearAlphaSpec,
+                label = "dock_search_clear_alpha",
+            )
+            val showClear by remember {
+                derivedStateOf {
+                    clearVisible || clearScaleState.value > 0.001f || clearAlphaState.value > 0.001f
+                }
+            }
+            val closeIcon = WeiloMochiIcons.close()
+
             Row(
                 modifier = Modifier
                     .fillMaxSize()
@@ -1682,13 +1725,20 @@ internal fun AmLiquidGlassSearchCapsule(
                     modifier = Modifier.weight(1f),
                     contentAlignment = Alignment.CenterStart,
                 ) {
-                    if (searchQuery.isEmpty()) {
+                    if (showPlaceholder) {
                         BasicText(
                             text = placeholderText,
                             color = ColorProducer { readForeground().placeholderInk },
                             style = AmTheme.typography.body,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
+                            modifier = if (placeholderSettled) {
+                                Modifier
+                            } else {
+                                Modifier.graphicsLayer {
+                                    alpha = placeholderAlphaState.value.coerceIn(0f, 1f)
+                                }
+                            },
                         )
                     }
                     if (isSearchMode && isSearchActive) {
@@ -1696,7 +1746,7 @@ internal fun AmLiquidGlassSearchCapsule(
                             value = searchQuery,
                             onValueChange = onSearchQueryChange,
                             ink = ColorProducer { readForeground().primaryInk },
-                            cursorBrush = SolidColor(colors.brandPrimary),
+                            accentColor = colors.brandPrimary,
                             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                             keyboardActions = KeyboardActions(
                                 onSearch = {
@@ -1722,27 +1772,49 @@ internal fun AmLiquidGlassSearchCapsule(
                 }
 
                 // Inline quick clear-text icon inside the pill when typing so user can clear text
-                // without leaving Active Search, while the external circular ✕ exits Active Search.
-                if (isSearchMode && isSearchActive && searchQuery.isNotEmpty()) {
+                // without leaving Active Search, aligned with MochiSearchBar Pop/Control + Fade/FadeOut.
+                if (showClear) {
+                    val clearBadgeColor = if (colors.isDark) {
+                        Color.White.copy(alpha = 0.22f)
+                    } else {
+                        Color.Black.copy(alpha = 0.14f)
+                    }
                     Box(
                         modifier = Modifier
                             .size(22.dp)
-                            .testTag("m1_search_clear")
-                            .clip(CircleShape)
-                            .background(
-                                if (colors.isDark) Color.White.copy(alpha = 0.20f) else Color.Black.copy(alpha = 0.14f),
-                                CircleShape,
+                            .then(
+                                if (clearVisible) {
+                                    Modifier
+                                        .testTag("m1_search_clear")
+                                        .semantics {
+                                            role = Role.Button
+                                            contentDescription = "清空关键词"
+                                        }
+                                        .clickable(
+                                            interactionSource = remember { MutableInteractionSource() },
+                                            indication = null,
+                                        ) {
+                                            haptics.tick()
+                                            onSearchQueryChange("")
+                                        }
+                                } else {
+                                    Modifier
+                                },
                             )
-                            .clickable {
-                                haptics.tick()
-                                onSearchQueryChange("")
-                            },
+                            .graphicsLayer {
+                                val s = (0.5f + 0.5f * clearScaleState.value).coerceAtLeast(0f)
+                                scaleX = s
+                                scaleY = s
+                                alpha = clearAlphaState.value.coerceIn(0f, 1f)
+                            }
+                            .clip(CircleShape)
+                            .background(clearBadgeColor, CircleShape),
                         contentAlignment = Alignment.Center,
                     ) {
-                        Image(
-                            painter = rememberVectorPainter(AmIcons.Close),
-                            contentDescription = "清空关键词",
-                            colorFilter = ColorFilter.tint(colors.labelPrimary),
+                        AmTintedIcon(
+                            painter = rememberVectorPainter(closeIcon),
+                            contentDescription = null,
+                            tint = ColorProducer { readForeground().primaryInk },
                             modifier = Modifier.size(11.dp),
                         )
                     }
@@ -1758,21 +1830,30 @@ private fun AmDockSearchInput(
     value: String,
     onValueChange: (String) -> Unit,
     ink: ColorProducer,
-    cursorBrush: Brush,
+    accentColor: Color,
     keyboardOptions: KeyboardOptions,
     keyboardActions: KeyboardActions,
     modifier: Modifier = Modifier,
 ) {
-    BasicTextField(
-        value = value,
-        onValueChange = onValueChange,
-        singleLine = true,
-        textStyle = AmTheme.typography.body.copy(color = if (value.isEmpty()) Color.Unspecified else ink()),
-        cursorBrush = cursorBrush,
-        keyboardOptions = keyboardOptions,
-        keyboardActions = keyboardActions,
-        modifier = modifier,
-    )
+    val cursorBrush = remember(accentColor) { SolidColor(accentColor) }
+    val selectionColors = remember(accentColor) {
+        TextSelectionColors(
+            handleColor = accentColor,
+            backgroundColor = accentColor.copy(alpha = 0.30f),
+        )
+    }
+    CompositionLocalProvider(LocalTextSelectionColors provides selectionColors) {
+        BasicTextField(
+            value = value,
+            onValueChange = onValueChange,
+            singleLine = true,
+            textStyle = AmTheme.typography.body.copy(color = if (value.isEmpty()) Color.Unspecified else ink()),
+            cursorBrush = cursorBrush,
+            keyboardOptions = keyboardOptions,
+            keyboardActions = keyboardActions,
+            modifier = modifier,
+        )
+    }
 }
 
 /**
@@ -1823,7 +1904,7 @@ internal fun AmCircularGlassCloseButton(
         modifier = modifier.testTag("dock_search_close"),
     ) {
         AmTintedIcon(
-            painter = rememberVectorPainter(AmIcons.Close),
+            painter = rememberVectorPainter(WeiloMochiIcons.close()),
             contentDescription = null,
             tint = ColorProducer { readForeground().primaryInk },
             modifier = Modifier.size(iconSize),

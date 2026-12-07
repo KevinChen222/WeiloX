@@ -23,8 +23,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiActivityIndicator
 import androidx.paging.LoadState
 import androidx.paging.compose.LazyPagingItems
 import androidx.compose.runtime.Composable
@@ -327,9 +327,8 @@ fun LibrarySongsScreen(
                             modifier = Modifier.testTag("library_songs_summary"),
                         )
                         if (showLoadingIndicator) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(16.dp),
-                                strokeWidth = 2.dp,
+                            WeiloMochiActivityIndicator(
+                                size = 16.dp,
                                 color = colors.brandPrimary,
                             )
                         }
@@ -375,9 +374,8 @@ fun LibrarySongsScreen(
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         if (showLoadingIndicator) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(22.dp),
-                                strokeWidth = 2.dp,
+                            WeiloMochiActivityIndicator(
+                                size = 22.dp,
                                 color = colors.brandPrimary,
                             )
                             Text(
@@ -532,9 +530,8 @@ fun LibrarySongsScreen(
                                 .padding(vertical = 16.dp),
                             contentAlignment = Alignment.Center,
                         ) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(20.dp),
-                                strokeWidth = 2.dp,
+                            WeiloMochiActivityIndicator(
+                                size = 20.dp,
                                 color = colors.brandPrimary,
                             )
                         }

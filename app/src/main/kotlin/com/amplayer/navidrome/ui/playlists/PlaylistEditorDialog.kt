@@ -18,14 +18,10 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -41,7 +37,6 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.LiveRegionMode
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
@@ -55,6 +50,9 @@ import com.amplayer.navidrome.core.designsystem.components.AmIcons
 import com.amplayer.navidrome.core.designsystem.components.AmPillButton
 import com.amplayer.navidrome.core.designsystem.components.AmTintedPillButton
 import com.amplayer.navidrome.core.designsystem.cover.CoverArtTier
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiActivityIndicator
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiDialogTextField
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiRadioRow
 import com.amplayer.navidrome.core.designsystem.theme.AmShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.liquidglass.components.LiquidGlassButton
@@ -248,15 +246,15 @@ private fun PlaylistEditorCreateForm(
             .padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        OutlinedTextField(
+        WeiloMochiDialogTextField(
             value = name,
             onValueChange = { name = it },
             modifier = Modifier.fillMaxWidth(),
+            label = "歌单名称",
+            placeholder = "歌单名称",
             enabled = !busy,
             singleLine = true,
-            label = { Text("歌单名称") },
-            textStyle = AmTheme.typography.body,
-            shape = AmShapes.SearchField,
+            applyDialogOutset = false,
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
             keyboardActions = KeyboardActions(onDone = { submit() }),
         )
@@ -299,28 +297,12 @@ private fun PlaylistVisibilityOption(
     enabled: Boolean,
     onClick: () -> Unit,
 ) {
-    val colors = AmTheme.colors
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .heightIn(min = 48.dp)
-            .selectable(
-                selected = selected,
-                enabled = enabled,
-                role = Role.RadioButton,
-                onClick = { if (!selected) onClick() },
-            )
-            .padding(horizontal = 8.dp, vertical = 4.dp),
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        RadioButton(selected = selected, enabled = enabled, onClick = null)
-        Text(
-            text = label,
-            style = AmTheme.typography.body,
-            color = if (enabled) colors.labelPrimary else colors.labelTertiary,
-        )
-    }
+    WeiloMochiRadioRow(
+        selected = selected,
+        onClick = { if (!selected) onClick() },
+        title = label,
+        enabled = enabled,
+    )
 }
 
 @Composable
@@ -339,7 +321,7 @@ private fun PlaylistEditorStatus(
             horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            CircularProgressIndicator(Modifier.size(18.dp), color = colors.brandPrimary, strokeWidth = 2.dp)
+            WeiloMochiActivityIndicator(size = 18.dp, color = colors.brandPrimary)
             Text(busyLabel, color = colors.labelSecondary, style = AmTheme.typography.body)
         }
     } else if (error != null || offerDeviceFallback) {

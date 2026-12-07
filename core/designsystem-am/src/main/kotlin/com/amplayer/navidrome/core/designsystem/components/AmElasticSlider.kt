@@ -1,7 +1,6 @@
 package com.amplayer.navidrome.core.designsystem.components
 
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -10,12 +9,9 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -35,10 +31,15 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.lerp
+import com.amplayer.navidrome.core.designsystem.theme.AmMotion
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
+import com.amplayer.navidrome.core.designsystem.theme.rememberScaledMochiSpring
 import kotlin.math.abs
-import kotlin.math.exp
 import kotlinx.coroutines.launch
+import ui.feice.mochi.anim.mochiReduceMotion
+import ui.feice.mochi.effect.elastic.rubberBand
+import ui.feice.mochi.utils.MochiHapticProfile
+import ui.feice.mochi.utils.rememberMochiHaptics
 
 /**
  * Overscroll deformation parameters computed by [RubberBandMath.computeOverscroll].
@@ -55,23 +56,25 @@ data class OverscrollDeformation(
 )
 
 /**
- * Pure Kotlin rubber-band overscroll math (`APPLE_MUSIC_UI_SPEC.md` §2.5).
+ * Pure Kotlin rubber-band overscroll math backed by Mochi's UIScrollView `rubberBand` curve
+ * (`c = 0.55` + soft `maxStretchPx` ceiling) with Poisson volume-conserving track thinning.
  */
 @Immutable
 object RubberBandMath {
     const val POISSON_THINNING_RATIO: Float = 0.24f
     const val DAMPING_WIDTH_FACTOR: Float = 0.35f
+    const val MOCHI_RUBBER_BAND_COEFFICIENT: Float = 0.55f
 
     /**
      * Computes bounded monotonic overscroll stretch & Poisson track thinning when [rawFraction]
-     * moves past `0f` or `1f`.
+     * moves past `0f` or `1f` via Mochi [rubberBand].
      */
     fun computeOverscroll(
         rawFraction: Float,
         trackWidthPx: Float,
         maxStretchPx: Float,
     ): OverscrollDeformation {
-        if (trackWidthPx <= 0f || maxStretchPx <= 0f || rawFraction in 0f..1f) {
+        if (rawFraction.isNaN() || trackWidthPx <= 0f || maxStretchPx <= 0f || rawFraction in 0f..1f) {
             return OverscrollDeformation(
                 stretchPx = 0f,
                 heightScale = 1f,
@@ -79,12 +82,20 @@ object RubberBandMath {
             )
         }
         val edgeDirection = if (rawFraction < 0f) -1 else 1
-        val overFraction = if (rawFraction < 0f) -rawFraction else (rawFraction - 1f)
-        val overPx = overFraction * trackWidthPx
-        val decayDenom = (DAMPING_WIDTH_FACTOR * trackWidthPx).coerceAtLeast(1f)
-        val normalized = (1.0 - exp((-overPx / decayDenom).toDouble())).toFloat().coerceIn(0f, 1f)
-        val stretchPx = maxStretchPx * normalized
-        val heightScale = (1f - POISSON_THINNING_RATIO * normalized).coerceIn(1f - POISSON_THINNING_RATIO, 1f)
+        val overshootPx = if (rawFraction < 0f) {
+            rawFraction * trackWidthPx
+        } else {
+            (rawFraction - 1f) * trackWidthPx
+        }
+        val signedStretch = rubberBand(
+            overshoot = overshootPx,
+            dimension = trackWidthPx,
+            max = maxStretchPx,
+        )
+        val stretchPx = abs(signedStretch).coerceIn(0f, maxStretchPx)
+        val normalized = (stretchPx / maxStretchPx).coerceIn(0f, 1f)
+        val heightScale = (1f - POISSON_THINNING_RATIO * normalized)
+            .coerceIn(1f - POISSON_THINNING_RATIO, 1f)
         return OverscrollDeformation(
             stretchPx = stretchPx,
             heightScale = heightScale,
@@ -94,14 +105,17 @@ object RubberBandMath {
 }
 
 /**
- * Apple Music elastic thickening + relative-delta + rubber-band overscroll scrubber
- * (`APPLE_MUSIC_UI_SPEC.md` §2.5):
- * - No circular thumb; resting `4dp` capsule track springs to `10dp` immediately on touch.
- * - Pressing anywhere inside the `36dp` hit target never jumps the value; horizontal dragging
+ * Apple Music thumb-less elastic thickening + relative-delta + Mochi rubber-band overscroll
+ * scrubber:
+ * - No circular thumb; resting capsule track springs smoothly to [activeTrackHeight] on touch
+ *   using [AmMotion.PressDown] (`0.62f / 815.67f`) and rebounds with [AmMotion.PressRelease]
+ *   (`0.62f / 273.40f`), honoring `LocalJellyTimeScale` and `LocalMochiReduceMotion`.
+ * - Pressing anywhere inside [touchTargetHeight] never jumps the value; horizontal dragging
  *   applies relative delta `startFraction + (x - downX) / trackWidth`.
- * - Dragging past `0f` or `1f` triggers logarithmic rubber-band track elongation with Poisson
- *   thinning and a single boundary [AmHapticController.segmentTick], springing cleanly back on release.
- * - Reads [value] strictly inside `Canvas`, keeping parent recompositions at **0** during playback.
+ * - Dragging past `0f` or `1f` applies Mochi [rubberBand] elongation with Poisson thinning and
+ *   deduplicated boundary [MochiHaptics.tick], springing cleanly back on release.
+ * - Reads [value] strictly inside `Canvas` / semantics / pointer-down, keeping parent
+ *   recompositions at **0** during high-frequency playback ticks.
  */
 @Composable
 fun AmElasticSlider(
@@ -117,21 +131,27 @@ fun AmElasticSlider(
     activeTrackColor: Color = AmTheme.colors.onArtworkPrimary,
     inactiveTrackColor: Color = AmTheme.colors.onArtworkTrackInactive,
     onActiveStateChanged: ((Boolean) -> Unit)? = null,
+    hapticProfile: MochiHapticProfile = MochiHapticProfile.IosLike,
 ) {
-    val haptics = rememberAmHaptics()
+    val mochiHaptics = rememberMochiHaptics(profile = hapticProfile)
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
+    val reduceMotion = mochiReduceMotion()
+    val pressDownSpec = rememberScaledMochiSpring(AmMotion.PressDown)
+    val pressReleaseSpec = rememberScaledMochiSpring(AmMotion.PressRelease)
 
     val currentValueProvider by rememberUpdatedState(value)
     val currentOnValueChange by rememberUpdatedState(onValueChange)
     val currentOnFinished by rememberUpdatedState(onValueChangeFinished)
     val currentOnActiveChanged by rememberUpdatedState(onActiveStateChanged)
+    val currentHaptics by rememberUpdatedState(mochiHaptics)
+    val currentReduceMotion by rememberUpdatedState(reduceMotion)
+    val currentPressDownSpec by rememberUpdatedState(pressDownSpec)
+    val currentPressReleaseSpec by rememberUpdatedState(pressReleaseSpec)
 
     val activeProgressAnim = remember { Animatable(0f) }
     val overscrollSignedAnim = remember { Animatable(0f) }
     val outlinePath = remember { Path() }
-    var isScrubbing by remember { mutableStateOf(false) }
-    var lastEdgeHaptic by remember { mutableIntStateOf(0) }
 
     val maxStretchPx = with(density) { maxOverscrollStretch.toPx() }
     val inactiveHeightPx = with(density) { inactiveTrackHeight.toPx() }
@@ -143,7 +163,7 @@ fun AmElasticSlider(
             .height(touchTargetHeight)
             .graphicsLayer {
                 val expand = activeProgressAnim.value.coerceIn(0f, 1.15f)
-                val barScale = lerp(1f, 1.04f, expand)
+                val barScale = if (currentReduceMotion) 1f else lerp(1f, 1.04f, expand)
                 scaleX = barScale
                 scaleY = barScale
             }
@@ -164,14 +184,14 @@ fun AmElasticSlider(
                     var rawFraction = startFraction
                     var lastClamped = startFraction
                     var totalDragPx = 0f
+                    var engagedScrub = false
+                    var lastBoundaryEdge = 0
 
-                    isScrubbing = true
-                    lastEdgeHaptic = 0
                     currentOnActiveChanged?.invoke(true)
                     scope.launch {
                         activeProgressAnim.animateTo(
                             targetValue = 1f,
-                            animationSpec = spring(dampingRatio = 0.60f, stiffness = 220f),
+                            animationSpec = currentPressDownSpec,
                         )
                     }
 
@@ -189,33 +209,63 @@ fun AmElasticSlider(
                             val deltaX = change.positionChange().x
                             if (deltaX != 0f) {
                                 change.consume()
+                                if (!engagedScrub) {
+                                    engagedScrub = true
+                                    currentHaptics.tapOpen()
+                                }
                                 totalDragPx += abs(deltaX)
                                 rawFraction += deltaX / widthPx
                                 val clamped = rawFraction.coerceIn(0f, 1f)
+                                val hitBoundaryEdge = when {
+                                    clamped == 0f && lastClamped > 0f -> -1
+                                    clamped == 1f && lastClamped < 1f -> 1
+                                    else -> 0
+                                }
                                 if (clamped != lastClamped) {
                                     lastClamped = clamped
                                     currentOnValueChange(clamped)
                                 }
 
-                                val deformation = RubberBandMath.computeOverscroll(
-                                    rawFraction = rawFraction,
-                                    trackWidthPx = widthPx,
-                                    maxStretchPx = maxStretchPx,
-                                )
-                                if (deformation.edgeDirection != 0 && deformation.edgeDirection != lastEdgeHaptic) {
-                                    lastEdgeHaptic = deformation.edgeDirection
-                                    haptics.segmentTick()
-                                } else if (deformation.edgeDirection == 0) {
-                                    lastEdgeHaptic = 0
+                                val deformation = if (currentReduceMotion) {
+                                    OverscrollDeformation(
+                                        stretchPx = 0f,
+                                        heightScale = 1f,
+                                        edgeDirection = when {
+                                            rawFraction < 0f -> -1
+                                            rawFraction > 1f -> 1
+                                            else -> 0
+                                        },
+                                    )
+                                } else {
+                                    RubberBandMath.computeOverscroll(
+                                        rawFraction = rawFraction,
+                                        trackWidthPx = widthPx,
+                                        maxStretchPx = maxStretchPx,
+                                    )
                                 }
-                                scope.launch {
-                                    overscrollSignedAnim.snapTo(deformation.stretchPx * deformation.edgeDirection)
+
+                                val activeEdge = when {
+                                    deformation.edgeDirection != 0 -> deformation.edgeDirection
+                                    hitBoundaryEdge != 0 -> hitBoundaryEdge
+                                    clamped > 0f && clamped < 1f -> 0
+                                    else -> lastBoundaryEdge
+                                }
+                                if (activeEdge != 0 && activeEdge != lastBoundaryEdge) {
+                                    lastBoundaryEdge = activeEdge
+                                    currentHaptics.tick()
+                                } else if (activeEdge == 0) {
+                                    lastBoundaryEdge = 0
+                                }
+
+                                val targetOverscroll = deformation.stretchPx * deformation.edgeDirection
+                                if (overscrollSignedAnim.value != targetOverscroll) {
+                                    scope.launch {
+                                        overscrollSignedAnim.snapTo(targetOverscroll)
+                                    }
                                 }
                             }
                         }
                     } finally {
-                        isScrubbing = false
-                        lastEdgeHaptic = 0
                         currentOnActiveChanged?.invoke(false)
                         if (completedNormally && totalDragPx > 0f) {
                             currentOnFinished?.invoke(lastClamped)
@@ -223,13 +273,13 @@ fun AmElasticSlider(
                         scope.launch {
                             activeProgressAnim.animateTo(
                                 targetValue = 0f,
-                                animationSpec = spring(dampingRatio = 0.65f, stiffness = 240f),
+                                animationSpec = currentPressReleaseSpec,
                             )
                         }
                         scope.launch {
                             overscrollSignedAnim.animateTo(
                                 targetValue = 0f,
-                                animationSpec = spring(dampingRatio = 0.72f, stiffness = 520f),
+                                animationSpec = currentPressReleaseSpec,
                             )
                         }
                     }
@@ -242,7 +292,7 @@ fun AmElasticSlider(
         val stretchNorm = if (maxStretchPx > 0f) (stretchAbs / maxStretchPx).coerceIn(0f, 1f) else 0f
         val poissonScale = 1f - RubberBandMath.POISSON_THINNING_RATIO * stretchNorm
 
-        val baseHeight = lerp(inactiveHeightPx, activeHeightPx, activeT.coerceAtMost(1f))
+        val baseHeight = lerp(inactiveHeightPx, activeHeightPx, activeT.coerceAtMost(1.08f))
         val effectiveHeight = (baseHeight * poissonScale).coerceAtLeast(2.dp.toPx())
         val trackTop = (size.height - effectiveHeight) * 0.5f
 

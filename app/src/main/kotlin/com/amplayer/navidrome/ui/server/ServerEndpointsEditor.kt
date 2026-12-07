@@ -13,10 +13,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -38,6 +35,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.amplayer.navidrome.R
 import com.amplayer.navidrome.core.designsystem.components.AmSegmentedControl
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiActivityIndicator
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiSwitch
 import com.amplayer.navidrome.core.designsystem.theme.AmShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.designsystem.theme.tabularNumbers
@@ -136,9 +135,8 @@ internal fun ServerStatusAndRoutingCard(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     if (isProbing) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(13.dp),
-                            strokeWidth = 2.dp,
+                        WeiloMochiActivityIndicator(
+                            size = 14.dp,
                             color = colors.brandPrimary,
                         )
                     }
@@ -511,14 +509,10 @@ private fun ServerEndpointRowCard(
 
             if (totalCount > 1 || !endpoint.enabled) {
                 val toggleDesc = endpoint.effectiveLabel.ifBlank { "#${index + 1}" }
-                Switch(
+                WeiloMochiSwitch(
                     checked = endpoint.enabled,
                     onCheckedChange = onToggleEnabled,
                     enabled = enabled,
-                    colors = SwitchDefaults.colors(
-                        checkedThumbColor = colors.onBrandPrimary,
-                        checkedTrackColor = colors.brandPrimary,
-                    ),
                     modifier = Modifier
                         .testTag("server_endpoint_switch_${endpoint.id}")
                         .semantics { contentDescription = toggleDesc },
@@ -557,9 +551,8 @@ private fun ServerEndpointRowCard(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 if (health?.status == EndpointProbeStatus.TESTING) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(12.dp),
-                        strokeWidth = 1.8.dp,
+                    WeiloMochiActivityIndicator(
+                        size = 12.dp,
                         color = colors.brandPrimary,
                     )
                 } else {

@@ -1,6 +1,6 @@
 # WeiloX × Mochi Compose（iOS 26 基线）一周重构方案
 
-> **重构进度**：第一轮（Day 1，`v1.58` / `versionCode = 59`，§1.3 **选项 1 已拍板锁定**）与第二轮（Day 2，`v1.59` / `versionCode = 60`，全局 iOS 26 圆角/弹簧/主题/图标/高光形变底座与 0 裸字符图标）已完成；下一轮待办：**第三轮（Day 3）**。
+> **重构进度**：第一轮（Day 1，`v1.58` / `versionCode = 59`，§1.3 **选项 1 已拍板锁定**）、第二轮（Day 2，`v1.59` / `versionCode = 60`，全局 iOS 26 圆角/弹簧/主题/图标/高光形变底座与 0 裸字符图标）与第三轮（Day 3，`v1.60` / `versionCode = 61`，全仓原子控件 Mochi 化与 `AmElasticSlider` 橡皮筋升级、0 M3 原子控件残留）已完成；下一轮待办：**第四轮（Day 4）**。
 >
 > 本文档为 **WeiloX** 全面引入 [`feice11/mochi-compose`](https://github.com/feice11/mochi-compose) 作为 iOS 26 组件与动效统一开发基线的 **7 天可执行重构方案**。全案基于 WeiloX 现行 16 模块代码库（基线 `1.57` / `versionCode = 58`）与 `mochi-compose`（`v0.3.0` / `0.4.0-SNAPSHOT`）源码逐项盘点编制，覆盖架构边界、合规决策、全局规范、20 项核心需求、16 项隐性遗漏点、7 天排期与质量红线验收标准。
 

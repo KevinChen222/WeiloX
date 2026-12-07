@@ -15,7 +15,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyGridScope
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -52,6 +51,7 @@ import com.amplayer.navidrome.core.designsystem.components.AmIcons
 import com.amplayer.navidrome.core.designsystem.cover.AmCoverArtwork
 import com.amplayer.navidrome.core.designsystem.cover.CoverArtTier
 import com.amplayer.navidrome.core.designsystem.cover.SubsonicCoverRequest
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiActivityIndicator
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcons
 import com.amplayer.navidrome.core.designsystem.mochi.weiloCardPressFeedback
 import com.amplayer.navidrome.core.designsystem.theme.AmArtworkRadii
@@ -250,9 +250,8 @@ internal fun LazyGridScope.libraryAllAlbumsGridItems(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 if (isRefreshing) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(18.dp),
-                        strokeWidth = 2.dp,
+                    WeiloMochiActivityIndicator(
+                        size = 18.dp,
                         color = colors.brandPrimary,
                     )
                     Spacer(modifier = Modifier.width(10.dp))
@@ -376,9 +375,8 @@ internal fun LazyGridScope.libraryGenreAlbumsGridItems(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 if (isRefreshing) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(18.dp),
-                        strokeWidth = 2.dp,
+                    WeiloMochiActivityIndicator(
+                        size = 18.dp,
                         color = colors.brandPrimary,
                     )
                     Spacer(modifier = Modifier.width(10.dp))
