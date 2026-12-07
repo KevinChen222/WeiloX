@@ -82,6 +82,12 @@ object MiniPlayerMorphEngine {
     /** Progress below which specular rim highlight smoothly ramps in from `0f` to resting `1f`. */
     const val VESSEL_HIGHLIGHT_ENGAGE_PROGRESS: Float = 0.70f
 
+    /** Progress below which the morph vessel's analytical exterior shadow begins blooming in (`0f -> 1f`). */
+    const val VESSEL_SHADOW_ENGAGE_PROGRESS: Float = 0.48f
+
+    /** Progress at or below which the morph vessel's exterior shadow reaches full `1f` parity before landing. */
+    const val VESSEL_SHADOW_FULL_PROGRESS: Float = 0.04f
+
     /** Expanded sheet stays open on release only when dragged down less than ~12% (`p > 0.88f`). */
     const val EXPANDED_KEEP_THRESHOLD: Float = 0.88f
 
@@ -540,6 +546,27 @@ object MiniPlayerMorphEngine {
             lensWeight = lensWeight,
             highlightWeight = highlightWeight,
         )
+    }
+
+    /**
+     * Computes the C2-continuous exterior drop shadow opacity (`0f..1f`) for the morph vessel so
+     * the analytical `erfc()` halo blooms smoothly from [VESSEL_SHADOW_ENGAGE_PROGRESS] (`0.48f`)
+     * to full `1f` at [VESSEL_SHADOW_FULL_PROGRESS] (`0.04f`) before landing and handoff, matching
+     * [MiniPlayerBar] pixel-for-pixel with zero delayed pop-in.
+     */
+    fun computeVesselExteriorShadowAlpha(
+        progress: Float,
+        vesselLayerAlpha: Float,
+        morphSurfaceAlpha: Float,
+    ): Float {
+        if (!vesselLayerAlpha.isFinite() || !morphSurfaceAlpha.isFinite()) return 0f
+        val p = if (progress.isFinite()) progress.coerceIn(0f, 1f) else 0f
+        val span = (VESSEL_SHADOW_ENGAGE_PROGRESS - VESSEL_SHADOW_FULL_PROGRESS).coerceAtLeast(1e-4f)
+        val ramp = 1f - AmJellyPhysics.smootherstep(
+            ((p - VESSEL_SHADOW_FULL_PROGRESS) / span).coerceIn(0f, 1f),
+        )
+        return (vesselLayerAlpha.coerceIn(0f, 1f) * morphSurfaceAlpha.coerceIn(0f, 1f) * ramp)
+            .coerceIn(0f, 1f)
     }
 
     /**

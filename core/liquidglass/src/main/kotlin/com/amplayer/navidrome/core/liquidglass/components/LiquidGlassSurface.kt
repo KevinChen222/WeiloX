@@ -131,61 +131,55 @@ fun Modifier.liquidGlassSurface(
         canSampleBackdrop = canSampleBackdrop?.let { gate -> { gate() } },
         onDrawBehind = if (elevationShadow != null && exteriorShadowPainter != null) {
             {
-                if (canSampleBackdrop?.invoke() != false) {
-                    val spec = elevationShadow()
-                    if (spec != null) {
-                        exteriorShadowPainter.draw(
-                            drawScope = this,
-                            shape = shape,
-                            shadow = spec,
-                        )
-                    }
+                val spec = elevationShadow()
+                if (spec != null) {
+                    exteriorShadowPainter.draw(
+                        drawScope = this,
+                        shape = shape,
+                        shadow = spec,
+                    )
                 }
             }
         } else {
             null
         },
         onDrawSurface = {
-            if (canSampleBackdrop?.invoke() != false) {
-                val resolvedTint = tintColorProvider?.invoke() ?: appearance.tintColor
-                drawInsetFeatheredGlassVeil(
-                    tintColor = resolvedTint,
-                    outlineCache = outlineCache,
-                )
-            }
+            val resolvedTint = tintColorProvider?.invoke() ?: appearance.tintColor
+            drawInsetFeatheredGlassVeil(
+                tintColor = resolvedTint,
+                outlineCache = outlineCache,
+            )
         },
         onDrawFront = if (showBorder || hasOuterContactStroke) {
             {
-                if (canSampleBackdrop?.invoke() != false) {
-                    val fastRoundRect = isPillShape || useFastRoundRect?.invoke() == true
-                    if (showBorder && lensShapeSupported) {
-                        drawDualContrastGlassContour(
-                            shape = shape,
-                            isLightSurface = !env.isDark,
-                            edgeBoost = 0f,
-                            tuning = highlightTuning,
-                            outlineCache = outlineCache,
-                            useFastRoundRect = fastRoundRect,
-                            includeSpecularHighlight = useInlineContour,
+                val fastRoundRect = isPillShape || useFastRoundRect?.invoke() == true
+                if (showBorder && lensShapeSupported) {
+                    drawDualContrastGlassContour(
+                        shape = shape,
+                        isLightSurface = !env.isDark,
+                        edgeBoost = 0f,
+                        tuning = highlightTuning,
+                        outlineCache = outlineCache,
+                        useFastRoundRect = fastRoundRect,
+                        includeSpecularHighlight = useInlineContour,
+                    )
+                }
+                val contactColor = outerContactStrokeColorProvider?.invoke() ?: outerContactStrokeColor
+                if (contactColor.isSpecified && contactColor.alpha > 0.001f) {
+                    if (fastRoundRect && isPillShape) {
+                        val r = size.minDimension * 0.5f
+                        drawRoundRect(
+                            color = contactColor,
+                            cornerRadius = CornerRadius(r, r),
+                            style = Stroke(width = 0.5.dp.toPx()),
                         )
-                    }
-                    val contactColor = outerContactStrokeColorProvider?.invoke() ?: outerContactStrokeColor
-                    if (contactColor.isSpecified && contactColor.alpha > 0.001f) {
-                        if (fastRoundRect && isPillShape) {
-                            val r = size.minDimension * 0.5f
-                            drawRoundRect(
-                                color = contactColor,
-                                cornerRadius = CornerRadius(r, r),
-                                style = Stroke(width = 0.5.dp.toPx()),
-                            )
-                        } else {
-                            val outline = outlineCache.getOuterOutline(shape, size, layoutDirection, this)
-                            drawOutline(
-                                outline = outline,
-                                color = contactColor,
-                                style = Stroke(width = 0.5.dp.toPx()),
-                            )
-                        }
+                    } else {
+                        val outline = outlineCache.getOuterOutline(shape, size, layoutDirection, this)
+                        drawOutline(
+                            outline = outline,
+                            color = contactColor,
+                            style = Stroke(width = 0.5.dp.toPx()),
+                        )
                     }
                 }
             }
@@ -200,7 +194,7 @@ fun Modifier.liquidGlassSurface(
                     resolveStaticFallbackGlassMaxAlpha(isDark = env.isDark),
                 ),
             )
-            val shadowSpec = if (canSampleBackdrop?.invoke() == false) null else elevationShadow?.invoke()
+            val shadowSpec = elevationShadow?.invoke()
             val withShadow = if (shadowSpec != null && shadowSpec.alpha > 0.001f && shadowSpec.radius > 0.dp) {
                 val shadowColor = shadowSpec.color.copy(
                     alpha = (shadowSpec.color.alpha * shadowSpec.alpha).coerceIn(0f, 1f),
@@ -314,6 +308,39 @@ fun resolveLiquidGlassOuterContactStrokeColor(
     val alpha = (0.08f * (1f - darkness)).coerceIn(0f, 0.08f)
     return if (alpha <= 0.001f) Color.Transparent else Color.Black.copy(alpha = alpha)
 }
+
+/**
+ * Decouples visual chrome (analytical exterior shadow, translucent glass veil, dual-contrast
+ * contour, and specular rim) from [canSampleBackdrop]. Pausing backdrop sampling during navigation
+ * transitions skips only offscreen backdrop capture and blur/lens shaders so visible glass
+ * surfaces render with shadow and contour from Frame 0 instead of popping in after transition end.
+ */
+@Immutable
+data class LiquidGlassBackdropGatePolicy(
+    val sampleBackdropAndEffects: Boolean,
+    val drawExteriorShadow: Boolean,
+    val drawSurfaceVeil: Boolean,
+    val drawFrontContour: Boolean,
+)
+
+private val BACKDROP_GATE_POLICY_ACTIVE = LiquidGlassBackdropGatePolicy(
+    sampleBackdropAndEffects = true,
+    drawExteriorShadow = true,
+    drawSurfaceVeil = true,
+    drawFrontContour = true,
+)
+
+private val BACKDROP_GATE_POLICY_PAUSED = LiquidGlassBackdropGatePolicy(
+    sampleBackdropAndEffects = false,
+    drawExteriorShadow = true,
+    drawSurfaceVeil = true,
+    drawFrontContour = true,
+)
+
+fun resolveLiquidGlassBackdropGatePolicy(
+    canSampleBackdrop: Boolean,
+): LiquidGlassBackdropGatePolicy =
+    if (canSampleBackdrop) BACKDROP_GATE_POLICY_ACTIVE else BACKDROP_GATE_POLICY_PAUSED
 
 @Immutable
 data class LiquidGlassSurfaceAppearance(

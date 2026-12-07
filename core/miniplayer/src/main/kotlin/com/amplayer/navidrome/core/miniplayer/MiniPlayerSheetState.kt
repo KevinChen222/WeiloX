@@ -133,6 +133,7 @@ class MiniPlayerSheetState(
             runExpandSpringAndLatch(
                 myEpoch = myEpoch,
                 initialVelocity = liveVel,
+                isProgrammatic = true,
             )
         }
     }
@@ -154,6 +155,7 @@ class MiniPlayerSheetState(
                 myEpoch = myEpoch,
                 startProgress = startP,
                 initialVelocity = liveVel,
+                isProgrammatic = true,
             )
         }
     }
@@ -220,12 +222,14 @@ class MiniPlayerSheetState(
                 runExpandSpringAndLatch(
                     myEpoch = myEpoch,
                     initialVelocity = normalizedVelocity,
+                    isProgrammatic = false,
                 )
             } else {
                 runCollapseSpringAndHandOffCleanly(
                     myEpoch = myEpoch,
                     startProgress = p,
                     initialVelocity = normalizedVelocity,
+                    isProgrammatic = false,
                 )
             }
         }
@@ -234,8 +238,13 @@ class MiniPlayerSheetState(
     private suspend fun runExpandSpringAndLatch(
         myEpoch: Long,
         initialVelocity: Float,
+        isProgrammatic: Boolean,
     ) {
-        val adaptiveProfile = resolveAdaptiveSheetExpandProfile(initialVelocity)
+        val adaptiveProfile = if (isProgrammatic) {
+            resolveProgrammaticSheetExpandProfile(initialVelocity)
+        } else {
+            resolveAdaptiveSheetExpandProfile(initialVelocity)
+        }
         animatable.animateTo(
             targetValue = 1f,
             animationSpec = adaptiveProfile.toSpringSpec(motionConfig),
@@ -259,6 +268,7 @@ class MiniPlayerSheetState(
         myEpoch: Long,
         startProgress: Float,
         initialVelocity: Float,
+        isProgrammatic: Boolean,
     ) {
         val profiles = MiniPlayerMorphEngine.selectCollapseProfiles(
             startProgress = startProgress,
@@ -276,7 +286,13 @@ class MiniPlayerSheetState(
             return
         }
 
-        val adaptiveVerticalProfile = if (profiles.usesCushionRebound) {
+        val adaptiveVerticalProfile = if (isProgrammatic) {
+            resolveProgrammaticSheetCollapseProfile(
+                initialVelocity = initialVelocity,
+                baseProfile = profiles.vertical,
+                usesCushionRebound = profiles.usesCushionRebound,
+            )
+        } else if (profiles.usesCushionRebound) {
             resolveAdaptiveSheetCollapseProfile(
                 initialVelocity = initialVelocity,
                 baseProfile = profiles.vertical,
@@ -332,9 +348,45 @@ class MiniPlayerSheetState(
 }
 
 /**
- * Computes a velocity-adaptive expand spring profile: calm, unhurried stiffness (`92f`, damping
- * `0.88f`) on tap or slow release, scaling smoothly up to `148f` (damping `0.78f`) on brisk
- * upward flings so the sheet tracks release momentum naturally.
+ * Speed multiplier for programmatic tap-to-open (`expand()`) and back/button close (`collapse()`).
+ * Harmonic oscillator scaling (`k' = k * 1.2^2 = 1.44 * k`) with identical `dampingRatio` speeds
+ * response by exact `1.2x` without altering bounce character or interactive drag-release physics.
+ */
+internal const val PROGRAMMATIC_SHEET_SPEED_MULTIPLIER: Float = 1.2f
+internal const val PROGRAMMATIC_SHEET_STIFFNESS_MULTIPLIER: Float =
+    PROGRAMMATIC_SHEET_SPEED_MULTIPLIER * PROGRAMMATIC_SHEET_SPEED_MULTIPLIER
+
+/**
+ * Computes the `1.2x` faster programmatic expand spring profile (`k' = 1.44 * k`, same damping).
+ */
+internal fun resolveProgrammaticSheetExpandProfile(initialVelocity: Float): AmJellySpringProfile {
+    val base = resolveAdaptiveSheetExpandProfile(initialVelocity)
+    return base.copy(stiffness = base.stiffness * PROGRAMMATIC_SHEET_STIFFNESS_MULTIPLIER)
+}
+
+/**
+ * Computes the `1.2x` faster programmatic collapse spring profile (`k' = 1.44 * k`, same damping).
+ */
+internal fun resolveProgrammaticSheetCollapseProfile(
+    initialVelocity: Float,
+    baseProfile: AmJellySpringProfile = MiniPlayerMorphEngine.CollapseVerticalProfile,
+    usesCushionRebound: Boolean = true,
+): AmJellySpringProfile {
+    val base = if (usesCushionRebound) {
+        resolveAdaptiveSheetCollapseProfile(
+            initialVelocity = initialVelocity,
+            baseProfile = baseProfile,
+        )
+    } else {
+        baseProfile
+    }
+    return base.copy(stiffness = base.stiffness * PROGRAMMATIC_SHEET_STIFFNESS_MULTIPLIER)
+}
+
+/**
+ * Computes a velocity-adaptive expand spring profile for interactive drag releases: calm stiffness
+ * (`92f`, damping `0.88f`) on slow release, scaling smoothly up to `148f` (damping `0.78f`) on
+ * brisk upward flings so the sheet tracks release momentum naturally.
  */
 internal fun resolveAdaptiveSheetExpandProfile(initialVelocity: Float): AmJellySpringProfile {
     val speed = if (initialVelocity.isFinite()) abs(initialVelocity) else 0f

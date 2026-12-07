@@ -1413,4 +1413,148 @@ class MiniPlayerMorphEngineTest {
         assertEquals(0.88f, tapCollapse.dampingRatio, 1e-4f)
         assertTrue("Fast downward flick collapse must be stiffer than tap", fastCollapse.stiffness > tapCollapse.stiffness)
     }
+
+    @Test
+    fun `programmatic expand and collapse springs scale stiffness by 1_44x (1_2x faster) while drag-release stays unchanged`() {
+        assertEquals(1.2f, PROGRAMMATIC_SHEET_SPEED_MULTIPLIER, 1e-6f)
+        assertEquals(1.44f, PROGRAMMATIC_SHEET_STIFFNESS_MULTIPLIER, 1e-6f)
+
+        // 1. Programmatic expand scales stiffness by exact 1.44x and preserves damping & threshold
+        for (vel in listOf(0f, 1.5f, 4.5f)) {
+            val dragExpand = resolveAdaptiveSheetExpandProfile(vel)
+            val progExpand = resolveProgrammaticSheetExpandProfile(vel)
+            assertEquals(dragExpand.dampingRatio, progExpand.dampingRatio, 1e-6f)
+            assertEquals(dragExpand.visibilityThreshold, progExpand.visibilityThreshold, 1e-6f)
+            assertEquals(dragExpand.stiffness * 1.44f, progExpand.stiffness, 1e-3f)
+        }
+
+        // 2. Programmatic collapse scales stiffness by exact 1.44x for both cushion and quick-settle branches
+        val cushionBase = MiniPlayerMorphEngine.selectCollapseProfiles(startProgress = 1f, initialVerticalVelocity = 0f).vertical
+        for (vel in listOf(0f, -2.0f, -4.5f)) {
+            val dragCollapse = resolveAdaptiveSheetCollapseProfile(vel, cushionBase)
+            val progCollapse = resolveProgrammaticSheetCollapseProfile(
+                initialVelocity = vel,
+                baseProfile = cushionBase,
+                usesCushionRebound = true,
+            )
+            assertEquals(dragCollapse.dampingRatio, progCollapse.dampingRatio, 1e-6f)
+            assertEquals(dragCollapse.visibilityThreshold, progCollapse.visibilityThreshold, 1e-6f)
+            assertEquals(dragCollapse.stiffness * 1.44f, progCollapse.stiffness, 1e-3f)
+        }
+        val quickBase = MiniPlayerMorphEngine.CollapseQuickSettleProfile
+        val progQuick = resolveProgrammaticSheetCollapseProfile(
+            initialVelocity = 0f,
+            baseProfile = quickBase,
+            usesCushionRebound = false,
+        )
+        assertEquals(quickBase.dampingRatio, progQuick.dampingRatio, 1e-6f)
+        assertEquals(quickBase.stiffness * 1.44f, progQuick.stiffness, 1e-3f)
+
+        // 3. Simulated 120Hz tap expand/collapse trajectories complete ~1.2x faster with clean handoff
+        val baseTapExpand = resolveAdaptiveSheetExpandProfile(0f)
+        val progTapExpand = resolveProgrammaticSheetExpandProfile(0f)
+        val baseExpandTraj = AmJellyPhysics.simulateSpringTrajectory(0f, 1f, baseTapExpand, durationSeconds = 1.0f, fps = 120)
+        val progExpandTraj = AmJellyPhysics.simulateSpringTrajectory(0f, 1f, progTapExpand, durationSeconds = 1.0f, fps = 120)
+        val baseExpand95 = baseExpandTraj.indexOfFirst { it >= 0.95f }
+        val progExpand95 = progExpandTraj.indexOfFirst { it >= 0.95f }
+        assertTrue(baseExpand95 > 0 && progExpand95 > 0)
+        val expandSpeedup = baseExpand95.toFloat() / progExpand95.toFloat()
+        assertTrue("Programmatic expand must be ~1.2x faster (actual=${expandSpeedup}x)", expandSpeedup in 1.15f..1.25f)
+
+        val baseTapCollapse = resolveAdaptiveSheetCollapseProfile(0f, cushionBase)
+        val progTapCollapse = resolveProgrammaticSheetCollapseProfile(0f, cushionBase, usesCushionRebound = true)
+        val baseCollapseTraj = AmJellyPhysics.simulateSpringTrajectory(1f, 0f, baseTapCollapse, durationSeconds = 1.0f, fps = 120)
+        val progCollapseTraj = AmJellyPhysics.simulateSpringTrajectory(1f, 0f, progTapCollapse, durationSeconds = 1.0f, fps = 120)
+        val baseCollapse05 = baseCollapseTraj.indexOfFirst { it <= 0.05f }
+        val progCollapse05 = progCollapseTraj.indexOfFirst { it <= 0.05f }
+        assertTrue(baseCollapse05 > 0 && progCollapse05 > 0)
+        val collapseSpeedup = baseCollapse05.toFloat() / progCollapse05.toFloat()
+        assertTrue("Programmatic collapse must be ~1.2x faster (actual=${collapseSpeedup}x)", collapseSpeedup in 1.15f..1.25f)
+    }
+
+    @Test
+    fun `vessel exterior shadow blooms smoothly from p=0_48 to full 1_0 parity before landing with zero handoff pop`() {
+        // Above VESSEL_SHADOW_ENGAGE_PROGRESS (0.48f), shadow is 0f
+        assertEquals(
+            0f,
+            MiniPlayerMorphEngine.computeVesselExteriorShadowAlpha(
+                progress = MiniPlayerMorphEngine.VESSEL_SHADOW_ENGAGE_PROGRESS,
+                vesselLayerAlpha = 1f,
+                morphSurfaceAlpha = 1f,
+            ),
+            1e-6f,
+        )
+        assertEquals(
+            0f,
+            MiniPlayerMorphEngine.computeVesselExteriorShadowAlpha(
+                progress = 0.85f,
+                vesselLayerAlpha = 1f,
+                morphSurfaceAlpha = 1f,
+            ),
+            1e-6f,
+        )
+
+        // Strictly monotonic C2-smooth bloom across p: 0.48 -> 0.04
+        val steps = 220
+        var prevAlpha = 0f
+        var prevDelta = 0f
+        var maxDelta = 0f
+        var maxSecondDiff = 0f
+        for (i in 0..steps) {
+            val p = MiniPlayerMorphEngine.VESSEL_SHADOW_ENGAGE_PROGRESS -
+                (i.toFloat() / steps.toFloat()) *
+                (MiniPlayerMorphEngine.VESSEL_SHADOW_ENGAGE_PROGRESS - MiniPlayerMorphEngine.VESSEL_SHADOW_FULL_PROGRESS)
+            val a = MiniPlayerMorphEngine.computeVesselExteriorShadowAlpha(
+                progress = p,
+                vesselLayerAlpha = 1f,
+                morphSurfaceAlpha = 1f,
+            )
+            assertTrue("Shadow alpha must increase monotonically during collapse at p=$p", a >= prevAlpha - 1e-6f)
+            val delta = a - prevAlpha
+            if (delta > maxDelta) maxDelta = delta
+            if (i > 1) {
+                val secondDiff = abs(delta - prevDelta)
+                if (secondDiff > maxSecondDiff) maxSecondDiff = secondDiff
+            }
+            prevDelta = delta
+            prevAlpha = a
+        }
+        assertTrue("Shadow ramp max step must stay silky smooth (actual=$maxDelta)", maxDelta <= 0.01f)
+        assertTrue("Shadow ramp must be C2-smooth with zero kink (actual=$maxSecondDiff)", maxSecondDiff <= 0.0004f)
+
+        // At and below VESSEL_SHADOW_FULL_PROGRESS (0.04f) including resting p=0 and cushion p<0,
+        // exterior shadow is already locked at 1.0f matching MiniPlayerBar before finalizeCollapseHandoff().
+        for (p in listOf(MiniPlayerMorphEngine.VESSEL_SHADOW_FULL_PROGRESS, 0.02f, 0f, -0.05f)) {
+            assertEquals(
+                "Exterior shadow must reach full 1.0 parity before handoff at p=$p",
+                1f,
+                MiniPlayerMorphEngine.computeVesselExteriorShadowAlpha(
+                    progress = p,
+                    vesselLayerAlpha = 1f,
+                    morphSurfaceAlpha = 1f,
+                ),
+                1e-6f,
+            )
+        }
+
+        // Respects vesselLayerAlpha / morphSurfaceAlpha and guards NaN safely
+        assertEquals(
+            0f,
+            MiniPlayerMorphEngine.computeVesselExteriorShadowAlpha(
+                progress = 0f,
+                vesselLayerAlpha = 0f,
+                morphSurfaceAlpha = 1f,
+            ),
+            1e-6f,
+        )
+        assertEquals(
+            0f,
+            MiniPlayerMorphEngine.computeVesselExteriorShadowAlpha(
+                progress = 0f,
+                vesselLayerAlpha = Float.NaN,
+                morphSurfaceAlpha = 1f,
+            ),
+            1e-6f,
+        )
+    }
 }

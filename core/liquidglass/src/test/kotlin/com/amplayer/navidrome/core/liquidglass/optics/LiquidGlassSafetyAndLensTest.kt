@@ -16,6 +16,9 @@ import com.amplayer.navidrome.core.liquidglass.components.LIQUID_GLASS_STATIC_FA
 import com.amplayer.navidrome.core.liquidglass.components.LIQUID_GLASS_STATIC_FALLBACK_MAX_ALPHA_LIGHT
 import com.amplayer.navidrome.core.liquidglass.components.LiquidGlassStyle
 import com.amplayer.navidrome.core.liquidglass.components.resolveDynamicButtonTints
+import com.amplayer.navidrome.core.liquidglass.components.resolveLiquidGlassBackdropGatePolicy
+import com.amplayer.navidrome.core.liquidglass.components.resolveLiquidGlassElevationShadow
+import com.amplayer.navidrome.core.liquidglass.components.resolveLiquidGlassOuterContactStrokeColor
 import com.amplayer.navidrome.core.liquidglass.components.resolveLiquidGlassSurfaceAppearance
 import com.amplayer.navidrome.core.liquidglass.components.resolveStaticFallbackButtonTints
 import com.amplayer.navidrome.core.liquidglass.components.resolveStaticFallbackGlassMaxAlpha
@@ -1039,5 +1042,40 @@ class LiquidGlassSafetyAndLensTest {
         assertFalse(canSampleFreezableBackdrop(isSourceEnabled = false, hasRecorded = true, isReleased = false))
         assertFalse(canSampleFreezableBackdrop(isSourceEnabled = true, hasRecorded = false, isReleased = false))
         assertFalse(canSampleFreezableBackdrop(isSourceEnabled = true, hasRecorded = true, isReleased = true))
+    }
+
+    @Test
+    fun `resolveLiquidGlassBackdropGatePolicy keeps shadow, veil, and contour active when backdrop sampling is paused`() {
+        val paused = resolveLiquidGlassBackdropGatePolicy(canSampleBackdrop = false)
+        assertFalse("Paused gate must skip offscreen backdrop sampling & blur effects", paused.sampleBackdropAndEffects)
+        assertTrue("Paused gate must keep exterior shadow active from Frame 0", paused.drawExteriorShadow)
+        assertTrue("Paused gate must keep translucent glass veil active from Frame 0", paused.drawSurfaceVeil)
+        assertTrue("Paused gate must keep dual-contrast front contour active from Frame 0", paused.drawFrontContour)
+
+        val active = resolveLiquidGlassBackdropGatePolicy(canSampleBackdrop = true)
+        assertTrue(active.sampleBackdropAndEffects)
+        assertTrue(active.drawExteriorShadow)
+        assertTrue(active.drawSurfaceVeil)
+        assertTrue(active.drawFrontContour)
+        assertTrue(
+            "Policy lookup must return cached zero-allocation singleton instances",
+            paused === resolveLiquidGlassBackdropGatePolicy(false) &&
+                active === resolveLiquidGlassBackdropGatePolicy(true),
+        )
+
+        // Resting elevation shadow & outer contact stroke remain finite & calibrated across light/dark/NaN
+        val lightShadow = resolveLiquidGlassElevationShadow(isDarkSurface = false, backdropDarkness = 0f)
+        val darkShadow = resolveLiquidGlassElevationShadow(isDarkSurface = true, backdropDarkness = 1f)
+        val nanShadow = resolveLiquidGlassElevationShadow(isDarkSurface = false, backdropDarkness = Float.NaN)
+        assertEquals(12f, lightShadow.radius.value, 1e-4f)
+        assertEquals(0.12f, lightShadow.color.alpha, 0.005f)
+        assertEquals(10f, darkShadow.radius.value, 1e-4f)
+        assertEquals(0.20f, darkShadow.color.alpha, 0.005f)
+        assertEquals(lightShadow, nanShadow)
+
+        val lightStroke = resolveLiquidGlassOuterContactStrokeColor(isDarkSurface = false, backdropDarkness = 0f)
+        val darkStroke = resolveLiquidGlassOuterContactStrokeColor(isDarkSurface = true, backdropDarkness = 1f)
+        assertEquals(0.08f, lightStroke.alpha, 0.005f)
+        assertEquals(0f, darkStroke.alpha, 1e-4f)
     }
 }

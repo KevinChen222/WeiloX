@@ -5,6 +5,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Stable
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
@@ -27,6 +28,7 @@ import com.amplayer.navidrome.core.liquidglass.tuning.LiquidPressHighlightTuning
 import com.kyant.capsule.ContinuousCapsule
 import kotlin.math.PI
 import kotlin.math.cos
+import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
@@ -634,6 +636,125 @@ fun DrawScope.drawDualContrastGlassContour(
                 drawOutline(
                     outline = insetOutline,
                     color = Color.Black.copy(alpha = innerDepthAlpha),
+                    style = Stroke(width = 0.5.dp.toPx()),
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Draws the exact same dual-contrast glass contour (0.75dp dark outer stroke + diagonal Fresnel
+ * specular ring + 2.2dp inset bevel ring) as [drawDualContrastGlassContour] for an arbitrary
+ * animated [rect] and uniform [cornerRadiusPx], scaled cleanly by [alphaMultiplier].
+ *
+ * Used by morphing glass containers (such as `:core:miniplayer`'s unified vessel) so their front
+ * rim matches resting [liquidGlassSurface] pixel-for-pixel before handoff.
+ */
+fun DrawScope.drawDualContrastGlassContourInRect(
+    rect: Rect,
+    cornerRadiusPx: Float,
+    isLightSurface: Boolean,
+    edgeBoost: Float = 0f,
+    tuning: LiquidPressHighlightTuning = LiquidPressHighlightTuning.Default,
+    includeSpecularHighlight: Boolean = false,
+    alphaMultiplier: Float = 1f,
+) {
+    val weight = if (alphaMultiplier.isFinite()) alphaMultiplier.coerceIn(0f, 1f) else 0f
+    if (weight <= 0.002f || rect.width <= 2f || rect.height <= 2f) return
+    val clampedBoost = edgeBoost.coerceIn(0f, 1f)
+    val maxR = min(rect.width, rect.height) * 0.5f
+    val cr = if (cornerRadiusPx.isFinite()) cornerRadiusPx.coerceIn(0f, maxR) else 0f
+    val outerCorner = CornerRadius(cr, cr)
+
+    val darkStrokeAlpha = (
+        (if (isLightSurface) tuning.contourDarkAlphaLight else tuning.contourDarkAlphaDark) * weight
+        ).coerceIn(0f, 1f)
+    if (darkStrokeAlpha > 0.001f) {
+        drawRoundRect(
+            color = Color.Black.copy(alpha = darkStrokeAlpha),
+            topLeft = rect.topLeft,
+            size = rect.size,
+            cornerRadius = outerCorner,
+            style = Stroke(width = 0.75.dp.toPx()),
+        )
+    }
+
+    val topWhiteAlpha = tuning.scaledAlpha(
+        lerp(
+            if (isLightSurface) tuning.contourWhiteTopBaseLight else tuning.contourWhiteTopBaseDark,
+            if (isLightSurface) tuning.contourWhiteTopPeakLight else tuning.contourWhiteTopPeakDark,
+            clampedBoost,
+        ),
+    )
+    val bottomWhiteAlpha = tuning.scaledAlpha(
+        lerp(
+            if (isLightSurface) tuning.contourWhiteBottomBaseLight else tuning.contourWhiteBottomBaseDark,
+            if (isLightSurface) tuning.contourWhiteBottomPeakLight else tuning.contourWhiteBottomPeakDark,
+            clampedBoost,
+        ),
+    )
+    val specularLift = if (includeSpecularHighlight) 0.08f else 0f
+    if (topWhiteAlpha > 0.001f || bottomWhiteAlpha > 0.001f || specularLift > 0.001f) {
+        val outerPeak = ((topWhiteAlpha * 1.25f + specularLift).coerceIn(0f, 0.72f) * weight).coerceIn(0f, 1f)
+        val outerReflected = ((bottomWhiteAlpha * 1.35f + specularLift * 0.65f).coerceIn(0f, 0.50f) * weight)
+            .coerceIn(0f, 1f)
+        val outerMid = ((topWhiteAlpha * 1.25f + specularLift).coerceIn(0f, 0.72f) * 0.16f)
+            .coerceIn(0f, 0.14f) * weight
+        if (outerPeak > 0.001f || outerReflected > 0.001f) {
+            drawRoundRect(
+                brush = Brush.linearGradient(
+                    0.00f to Color.White.copy(alpha = outerPeak),
+                    0.38f to Color.White.copy(alpha = outerMid.coerceIn(0f, 1f)),
+                    0.62f to Color.White.copy(alpha = outerMid.coerceIn(0f, 1f)),
+                    1.00f to Color.White.copy(alpha = outerReflected),
+                    start = rect.topLeft,
+                    end = rect.bottomRight,
+                ),
+                topLeft = rect.topLeft,
+                size = rect.size,
+                cornerRadius = outerCorner,
+                style = Stroke(width = lerp(0.85.dp.toPx(), 1.30.dp.toPx(), clampedBoost)),
+            )
+        }
+
+        val ringInsetPx = 2.2.dp.toPx()
+        if (min(rect.width, rect.height) > ringInsetPx * 4f) {
+            val insetLeft = rect.left + ringInsetPx
+            val insetTop = rect.top + ringInsetPx
+            val insetW = rect.width - ringInsetPx * 2f
+            val insetH = rect.height - ringInsetPx * 2f
+            val innerR = (cr - ringInsetPx).coerceIn(0f, min(insetW, insetH) * 0.5f)
+            val innerCorner = CornerRadius(innerR, innerR)
+            val insetTopLeft = Offset(insetLeft, insetTop)
+            val insetSize = Size(insetW, insetH)
+            val insetBottomRight = Offset(insetLeft + insetW, insetTop + insetH)
+
+            val innerPeak = ((topWhiteAlpha * 0.58f).coerceIn(0f, 0.34f) * weight).coerceIn(0f, 1f)
+            val innerReflect = ((bottomWhiteAlpha * 0.65f).coerceIn(0f, 0.24f) * weight).coerceIn(0f, 1f)
+            if (innerPeak > 0.002f) {
+                drawRoundRect(
+                    brush = Brush.linearGradient(
+                        0.00f to Color.White.copy(alpha = innerPeak),
+                        0.45f to Color.Transparent,
+                        0.68f to Color.Transparent,
+                        1.00f to Color.White.copy(alpha = innerReflect),
+                        start = insetTopLeft,
+                        end = insetBottomRight,
+                    ),
+                    topLeft = insetTopLeft,
+                    size = insetSize,
+                    cornerRadius = innerCorner,
+                    style = Stroke(width = 0.85.dp.toPx()),
+                )
+            }
+            val innerDepthAlpha = ((if (isLightSurface) 0.045f else 0.085f) * weight).coerceIn(0f, 1f)
+            if (innerDepthAlpha > 0.001f) {
+                drawRoundRect(
+                    color = Color.Black.copy(alpha = innerDepthAlpha),
+                    topLeft = insetTopLeft,
+                    size = insetSize,
+                    cornerRadius = innerCorner,
                     style = Stroke(width = 0.5.dp.toPx()),
                 )
             }

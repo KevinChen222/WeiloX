@@ -69,8 +69,10 @@ import com.amplayer.navidrome.core.liquidglass.components.resolveLiquidGlassElev
 import com.amplayer.navidrome.core.liquidglass.components.resolveLiquidGlassOuterContactStrokeColor
 import com.amplayer.navidrome.core.liquidglass.optics.LiquidBackdrop
 import com.amplayer.navidrome.core.liquidglass.optics.LiquidBackdropEffects
+import com.amplayer.navidrome.core.liquidglass.optics.LiquidGlassExteriorShadowPainter
 import com.amplayer.navidrome.core.liquidglass.optics.LocalLiquidBackdrop
 import com.amplayer.navidrome.core.liquidglass.optics.liquidBackdropSurface
+import com.amplayer.navidrome.core.liquidglass.physics.drawDualContrastGlassContourInRect
 import com.amplayer.navidrome.core.liquidglass.tokens.LocalLiquidGlassEnvironment
 import com.amplayer.navidrome.core.liquidglass.tokens.LocalLiquidGlassPalette
 import com.amplayer.navidrome.core.liquidglass.tuning.LocalLiquidGlassTuning
@@ -228,7 +230,9 @@ fun UnifiedMiniPlayerHost(
     val colors = AmTheme.colors
     val dynamicGlassPalette = LocalLiquidGlassPalette.current
     val glassEnv = LocalLiquidGlassEnvironment.current
-    val optics = LocalLiquidGlassTuning.current.optics
+    val glassTuning = LocalLiquidGlassTuning.current
+    val optics = glassTuning.optics
+    val highlightTuning = glassTuning.pressHighlight
     val settleVelocityPx = with(density) {
         MiniPlayerMorphEngine.SETTLE_VELOCITY_THRESHOLD_DP.dp.toPx()
     }
@@ -500,9 +504,10 @@ fun UnifiedMiniPlayerHost(
             }
         }
 
-        // Layer 1.5: Soft outer elevation shadow matching MiniPlayerBar at p = 0f and smoothly
-        // dissolving as the morph vessel expands, rendered with hardware analytical round-rects
-        // (zero per-frame VkImage reallocation or offscreen shader pass).
+        // Layer 1.5: Exact analytical Gaussian `erfc()` exterior drop shadow matching MiniPlayerBar
+        // 1:1 via shared LiquidGlassExteriorShadowPainter (zero offscreen FBO, symmetric 4-sided
+        // falloff), blooming smoothly across p = 0.48 -> 0.04 so handoff has zero shadow pop-in.
+        val exteriorShadowPainter = remember { LiquidGlassExteriorShadowPainter() }
         Spacer(
             modifier = Modifier
                 .fillMaxSize()
@@ -528,8 +533,11 @@ fun UnifiedMiniPlayerHost(
                         clipContainer = f.clipContainer,
                         activeOwner = isVesselVisibleOwner(p),
                     )
-                    val shadowFade = optical.vesselLayerAlpha * f.morphSurfaceAlpha *
-                        (1f - AmJellyPhysics.smoothstep((p / 0.28f).coerceIn(0f, 1f)))
+                    val shadowFade = MiniPlayerMorphEngine.computeVesselExteriorShadowAlpha(
+                        progress = p,
+                        vesselLayerAlpha = optical.vesselLayerAlpha,
+                        morphSurfaceAlpha = f.morphSurfaceAlpha,
+                    )
                     if (shadowFade <= 0.004f) return@drawBehind
                     val rect = f.containerRect
                     if (rect.width <= 2f || rect.height <= 2f) return@drawBehind
@@ -537,27 +545,12 @@ fun UnifiedMiniPlayerHost(
                         isDarkSurface = colors.isDark,
                         backdropDarkness = backdropDarknessProvider(),
                     )
-                    val baseAlpha = (shadowSpec.color.alpha * shadowSpec.alpha * shadowFade).coerceIn(0f, 0.36f)
-                    if (baseAlpha <= 0.002f) return@drawBehind
-                    val maxR = (minOf(rect.width, rect.height) * 0.5f).coerceAtLeast(0f)
-                    val cr = f.containerCornerRadiusPx.coerceIn(0f, maxR)
-                    val offsetY = 2.dp.toPx()
-                    val radiusPx = shadowSpec.radius.toPx()
-                    // 3-band concentric analytical falloff approximates the 12dp diffuse shadow
-                    val bands = floatArrayOf(0.22f, 0.52f, 0.88f)
-                    val weights = floatArrayOf(0.38f, 0.24f, 0.11f)
-                    for (i in bands.indices) {
-                        val spread = radiusPx * bands[i]
-                        val bandAlpha = (baseAlpha * weights[i]).coerceIn(0f, 1f)
-                        if (bandAlpha > 0.001f) {
-                            drawRoundRect(
-                                color = Color.Black.copy(alpha = bandAlpha),
-                                topLeft = Offset(rect.left - spread * 0.5f, rect.top - spread * 0.35f + offsetY),
-                                size = Size(rect.width + spread, rect.height + spread * 0.85f),
-                                cornerRadius = CornerRadius(cr + spread * 0.5f, cr + spread * 0.5f),
-                            )
-                        }
-                    }
+                    exteriorShadowPainter.drawRect(
+                        drawScope = this,
+                        rect = rect,
+                        cornerRadiusPx = f.containerCornerRadiusPx,
+                        shadow = shadowSpec.copy(alpha = shadowSpec.alpha * shadowFade),
+                    )
                 },
         )
 
@@ -645,7 +638,8 @@ fun UnifiedMiniPlayerHost(
                 )
             }
 
-            // Dynamic glass tint fill & hardware analytical 45-degree specular rim highlight
+            // Dynamic inset-feathered glass tint veil (outer contour & specular bevel are drawn
+            // unclipped in Layer 4 so they match MiniPlayerBar's onDrawFront pixel-for-pixel).
             Spacer(
                 modifier = Modifier
                     .fillMaxSize()
@@ -658,11 +652,9 @@ fun UnifiedMiniPlayerHost(
                             activeOwner = isVesselVisibleOwner(p),
                         )
                         if (optical.vesselLayerAlpha <= 0.001f) return@drawBehind
-                        val restingTokens = currentRestingGlassTokens()
-                        val rect = f.containerRect
-                        val maxR = (minOf(rect.width, rect.height) * 0.5f).coerceAtLeast(0f)
-                        val cr = f.containerCornerRadiusPx.coerceIn(0f, maxR)
                         if (backdrop != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            val restingTokens = currentRestingGlassTokens()
+                            val rect = f.containerRect
                             val fillAlpha = (restingTokens.backdropFill.alpha * f.morphSurfaceAlpha).coerceIn(0f, 1f)
                             val edgeAlpha = (fillAlpha * 0.64f).coerceIn(0f, 1f)
                             val insetFrac = (3.dp.toPx() / rect.height.coerceAtLeast(1f)).coerceIn(0.04f, 0.24f)
@@ -679,62 +671,6 @@ fun UnifiedMiniPlayerHost(
                                 topLeft = rect.topLeft,
                                 size = rect.size,
                             )
-                            val rimAlpha = (optics.surfaceHighlightAlpha * optics.surfaceHighlightColorAlpha *
-                                optical.highlightWeight * f.morphSurfaceAlpha).coerceIn(0f, 0.55f)
-                            if (rimAlpha > 0.004f && rect.width > 2f && rect.height > 2f) {
-                                drawRoundRect(
-                                    brush = Brush.linearGradient(
-                                        0.0f to Color.White.copy(alpha = rimAlpha),
-                                        0.42f to Color.White.copy(alpha = rimAlpha * 0.16f),
-                                        0.62f to Color.White.copy(alpha = rimAlpha * 0.12f),
-                                        1.0f to Color.White.copy(alpha = rimAlpha * 0.68f),
-                                        start = rect.topLeft,
-                                        end = rect.bottomRight,
-                                    ),
-                                    topLeft = rect.topLeft,
-                                    size = rect.size,
-                                    cornerRadius = CornerRadius(cr, cr),
-                                    style = Stroke(width = optics.surfaceHighlightWidth.toPx()),
-                                )
-                            }
-                            val contactStroke = resolveLiquidGlassOuterContactStrokeColor(
-                                isDarkSurface = colors.isDark,
-                                backdropDarkness = backdropDarknessProvider(),
-                            )
-                            val contactAlpha = (contactStroke.alpha * optical.highlightWeight * f.morphSurfaceAlpha)
-                                .coerceIn(0f, 1f)
-                            if (contactAlpha > 0.002f && rect.width > 2f && rect.height > 2f) {
-                                drawRoundRect(
-                                    color = contactStroke.copy(alpha = contactAlpha),
-                                    topLeft = rect.topLeft,
-                                    size = rect.size,
-                                    cornerRadius = CornerRadius(cr, cr),
-                                    style = Stroke(width = 0.5.dp.toPx()),
-                                )
-                            }
-                        } else {
-                            val borderWeight = optical.highlightWeight * f.morphSurfaceAlpha
-                            if (borderWeight > 0.01f && rect.width > 2f && rect.height > 2f) {
-                                val borderBrush = Brush.verticalGradient(
-                                    colors = listOf(
-                                        restingTokens.fallbackBorderTop.copy(
-                                            alpha = restingTokens.fallbackBorderTop.alpha * borderWeight,
-                                        ),
-                                        restingTokens.fallbackBorderBottom.copy(
-                                            alpha = restingTokens.fallbackBorderBottom.alpha * borderWeight,
-                                        ),
-                                    ),
-                                    startY = rect.top,
-                                    endY = rect.bottom,
-                                )
-                                drawRoundRect(
-                                    brush = borderBrush,
-                                    topLeft = rect.topLeft,
-                                    size = rect.size,
-                                    cornerRadius = CornerRadius(cr, cr),
-                                    style = Stroke(width = 0.5.dp.toPx()),
-                                )
-                            }
                         }
                     },
             )
@@ -1041,6 +977,98 @@ fun UnifiedMiniPlayerHost(
                 }
             }
         }
+
+        // Layer 4: Unclipped front dual-contrast glass contour (0.75dp dark contour + Fresnel
+        // specular ring + 2.2dp inset bevel ring + 0.5dp contact hairline) matching MiniPlayerBar's
+        // onDrawFront 1:1 before finalizeCollapseHandoff() so there is zero rim/ring pop-in.
+        Spacer(
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    val f = currentFrame()
+                    val rect = f.containerRect
+                    val jelly = f.containerJelly
+                    val applyJellyTranslationY = sheetState.morphDirection != MiniPlayerMorphDirection.COLLAPSING
+                    transformOrigin = TransformOrigin(
+                        pivotFractionX = (rect.center.x / size.width.coerceAtLeast(1f)).coerceIn(0f, 1f),
+                        pivotFractionY = (rect.center.y / size.height.coerceAtLeast(1f)).coerceIn(0f, 1f),
+                    )
+                    translationX = jelly.translationXDp.dp.toPx()
+                    translationY = if (applyJellyTranslationY) jelly.translationYDp.dp.toPx() else 0f
+                    scaleX = jelly.scaleX
+                    scaleY = jelly.scaleY
+                }
+                .drawBehind {
+                    val f = currentFrame()
+                    val p = sheetState.progress
+                    val optical = MiniPlayerMorphEngine.computeVesselOpticalState(
+                        progress = p,
+                        clipContainer = f.clipContainer,
+                        activeOwner = isVesselVisibleOwner(p),
+                    )
+                    val contourWeight = (optical.highlightWeight * f.morphSurfaceAlpha).coerceIn(0f, 1f)
+                    if (optical.vesselLayerAlpha <= 0.001f || contourWeight <= 0.002f) return@drawBehind
+                    val rect = f.containerRect
+                    if (rect.width <= 2f || rect.height <= 2f) return@drawBehind
+                    val maxR = (minOf(rect.width, rect.height) * 0.5f).coerceAtLeast(0f)
+                    val cr = f.containerCornerRadiusPx.coerceIn(0f, maxR)
+                    val contactStroke = resolveLiquidGlassOuterContactStrokeColor(
+                        isDarkSurface = colors.isDark,
+                        backdropDarkness = backdropDarknessProvider(),
+                    )
+                    val contactAlpha = (contactStroke.alpha * contourWeight).coerceIn(0f, 1f)
+                    if (backdrop != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        drawDualContrastGlassContourInRect(
+                            rect = rect,
+                            cornerRadiusPx = cr,
+                            isLightSurface = !colors.isDark,
+                            edgeBoost = 0f,
+                            tuning = highlightTuning,
+                            includeSpecularHighlight = true,
+                            alphaMultiplier = contourWeight,
+                        )
+                        if (contactAlpha > 0.002f) {
+                            drawRoundRect(
+                                color = contactStroke.copy(alpha = contactAlpha),
+                                topLeft = rect.topLeft,
+                                size = rect.size,
+                                cornerRadius = CornerRadius(cr, cr),
+                                style = Stroke(width = 0.5.dp.toPx()),
+                            )
+                        }
+                    } else {
+                        val restingTokens = currentRestingGlassTokens()
+                        val borderBrush = Brush.verticalGradient(
+                            colors = listOf(
+                                restingTokens.fallbackBorderTop.copy(
+                                    alpha = restingTokens.fallbackBorderTop.alpha * contourWeight,
+                                ),
+                                restingTokens.fallbackBorderBottom.copy(
+                                    alpha = restingTokens.fallbackBorderBottom.alpha * contourWeight,
+                                ),
+                            ),
+                            startY = rect.top,
+                            endY = rect.bottom,
+                        )
+                        drawRoundRect(
+                            brush = borderBrush,
+                            topLeft = rect.topLeft,
+                            size = rect.size,
+                            cornerRadius = CornerRadius(cr, cr),
+                            style = Stroke(width = 0.5.dp.toPx()),
+                        )
+                        if (contactAlpha > 0.002f) {
+                            drawRoundRect(
+                                color = contactStroke.copy(alpha = contactAlpha),
+                                topLeft = rect.topLeft,
+                                size = rect.size,
+                                cornerRadius = CornerRadius(cr, cr),
+                                style = Stroke(width = 0.5.dp.toPx()),
+                            )
+                        }
+                    }
+                },
+        )
     }
 }
 

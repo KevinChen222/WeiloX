@@ -369,7 +369,7 @@ private fun Modifier.liquidGlassButtonVisualLayer(
             }
         },
         highlight = {
-            if (!lensSupported || canSampleBackdrop?.invoke() == false) {
+            if (!lensSupported) {
                 null
             } else {
                 val boost = state.pressProgress.coerceIn(0f, 1f)
@@ -406,21 +406,17 @@ private fun Modifier.liquidGlassButtonVisualLayer(
             }
         },
         shadow = {
-            if (canSampleBackdrop?.invoke() == false) {
-                null
-            } else {
-                val boost = state.pressProgress.coerceIn(0f, 1f)
-                val resting = resolveLiquidGlassElevationShadow(
-                    isDarkSurface = env.isDark && !isLightSurface,
-                )
-                LiquidBackdropShadow(
-                    radius = lerp(resting.radius.value, resting.radius.value + 4f, boost).dp,
-                    color = Color.Black.copy(
-                        alpha = lerp(resting.color.alpha, (resting.color.alpha + 0.08f).coerceAtMost(0.28f), boost),
-                    ),
-                    alpha = 1f,
-                )
-            }
+            val boost = state.pressProgress.coerceIn(0f, 1f)
+            val resting = resolveLiquidGlassElevationShadow(
+                isDarkSurface = env.isDark && !isLightSurface,
+            )
+            LiquidBackdropShadow(
+                radius = lerp(resting.radius.value, resting.radius.value + 4f, boost).dp,
+                color = Color.Black.copy(
+                    alpha = lerp(resting.color.alpha, (resting.color.alpha + 0.08f).coerceAtMost(0.28f), boost),
+                ),
+                alpha = 1f,
+            )
         },
         canSampleBackdrop = canSampleBackdrop?.let { gate -> { gate() } },
         layerBlock = {
@@ -432,7 +428,6 @@ private fun Modifier.liquidGlassButtonVisualLayer(
             transformOrigin = TransformOrigin(def.pivotX, def.pivotY)
         },
         onDrawSurface = {
-            if (canSampleBackdrop?.invoke() == false) return@liquidBackdropSurface
             val tint = tintColorProvider?.invoke() ?: tintColor
             val tints = if (tint == tintColor) liveTints else resolveLiveTints(tint)
             if (style == LiquidGlassStyle.PROMINENT_TINTED && tint.isSpecified) {

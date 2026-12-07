@@ -890,7 +890,7 @@ private class HalfResLiquidBackdropNode(
  *   eliminating per-capsule offscreen `shadowLayer` FBOs, `BlurMaskFilter`, and `DstOut` masks.
  * - **API 29-32**: quantized `BlurMaskFilter` fallback with cached filter reuse.
  */
-internal class LiquidGlassExteriorShadowPainter {
+class LiquidGlassExteriorShadowPainter {
     private val agslShader: RuntimeShader? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
         runCatching { RuntimeShader(LIQUID_GLASS_EXTERIOR_SHADOW_AGSL) }.getOrNull()
     } else {
@@ -908,6 +908,75 @@ internal class LiquidGlassExteriorShadowPainter {
         shape: Shape,
         shadow: LiquidBackdropShadow,
     ) {
+        val width = drawScope.size.width
+        val height = drawScope.size.height
+        if (width <= 2f || height <= 2f) return
+        resolveCornerRadiiInto(shape, drawScope.size, drawScope, radiiBuf)
+        drawInternal(
+            drawScope = drawScope,
+            left = 0f,
+            top = 0f,
+            width = width,
+            height = height,
+            c0 = radiiBuf[0],
+            c1 = radiiBuf[1],
+            c2 = radiiBuf[2],
+            c3 = radiiBuf[3],
+            shadow = shadow,
+        )
+    }
+
+    /**
+     * Draws the identical analytical exterior drop shadow around an arbitrary [rect] with uniform
+     * [cornerRadiusPx] (used by morph containers so handoff to resting [liquidGlassSurface] has
+     * exact pixel parity with zero shadow jump).
+     */
+    fun drawRect(
+        drawScope: DrawScope,
+        rect: Rect,
+        cornerRadiusPx: Float,
+        shadow: LiquidBackdropShadow,
+    ) {
+        val width = rect.width
+        val height = rect.height
+        if (
+            !rect.left.isFinite() ||
+            !rect.top.isFinite() ||
+            !width.isFinite() ||
+            !height.isFinite() ||
+            width <= 2f ||
+            height <= 2f
+        ) {
+            return
+        }
+        val maxR = min(width, height) * 0.5f
+        val r = if (cornerRadiusPx.isFinite()) cornerRadiusPx.coerceIn(0f, maxR) else 0f
+        drawInternal(
+            drawScope = drawScope,
+            left = rect.left,
+            top = rect.top,
+            width = width,
+            height = height,
+            c0 = r,
+            c1 = r,
+            c2 = r,
+            c3 = r,
+            shadow = shadow,
+        )
+    }
+
+    private fun drawInternal(
+        drawScope: DrawScope,
+        left: Float,
+        top: Float,
+        width: Float,
+        height: Float,
+        c0: Float,
+        c1: Float,
+        c2: Float,
+        c3: Float,
+        shadow: LiquidBackdropShadow,
+    ) {
         val effectiveAlpha = (shadow.color.alpha * shadow.alpha).let {
             if (it.isFinite()) it.coerceIn(0f, 1f) else 0f
         }
@@ -916,23 +985,20 @@ internal class LiquidGlassExteriorShadowPainter {
             effectiveAlpha <= 0.002f ||
             !radiusPx.isFinite() ||
             radiusPx <= 0.5f ||
-            drawScope.size.width <= 2f ||
-            drawScope.size.height <= 2f
+            width <= 2f ||
+            height <= 2f
         ) {
             return
         }
-        resolveCornerRadiiInto(shape, drawScope.size, drawScope, radiiBuf)
-        val width = drawScope.size.width
-        val height = drawScope.size.height
 
         val shader = agslShader
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && shader != null) {
             // Matches Skia BlurMaskFilter(radius, NORMAL): sigma = radius * 0.57735 + 0.5
             val sigma = (radiusPx * 0.57735f + 0.5f).coerceAtLeast(1f)
             val pad = (sigma * 3.0f).coerceAtLeast(radiusPx * 1.75f)
-            shader.setFloatUniform("uRectCenter", width * 0.5f, height * 0.5f)
+            shader.setFloatUniform("uRectCenter", left + width * 0.5f, top + height * 0.5f)
             shader.setFloatUniform("uHalfSize", width * 0.5f, height * 0.5f)
-            shader.setFloatUniform("uCornerRadii", radiiBuf[0], radiiBuf[1], radiiBuf[2], radiiBuf[3])
+            shader.setFloatUniform("uCornerRadii", c0, c1, c2, c3)
             shader.setFloatUniform("uSigma", sigma)
             shader.setFloatUniform(
                 "uShadowColor",
@@ -947,7 +1013,13 @@ internal class LiquidGlassExteriorShadowPainter {
             paint.maskFilter = null
             paint.alpha = 255
             drawScope.drawIntoCanvas { canvas ->
-                canvas.nativeCanvas.drawRect(-pad, -pad, width + pad, height + pad, paint)
+                canvas.nativeCanvas.drawRect(
+                    left - pad,
+                    top - pad,
+                    left + width + pad,
+                    top + height + pad,
+                    paint,
+                )
             }
             return
         }
@@ -965,9 +1037,16 @@ internal class LiquidGlassExteriorShadowPainter {
             (shadow.color.green * 255f).roundToInt().coerceIn(0, 255),
             (shadow.color.blue * 255f).roundToInt().coerceIn(0, 255),
         )
-        val uniformCorner = radiiBuf[0]
         drawScope.drawIntoCanvas { canvas ->
-            canvas.nativeCanvas.drawRoundRect(0f, 0f, width, height, uniformCorner, uniformCorner, paint)
+            canvas.nativeCanvas.drawRoundRect(
+                left,
+                top,
+                left + width,
+                top + height,
+                c0,
+                c0,
+                paint,
+            )
         }
     }
 }
