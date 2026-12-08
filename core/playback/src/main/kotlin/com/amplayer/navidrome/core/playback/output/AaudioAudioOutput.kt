@@ -41,6 +41,15 @@ internal class AaudioAudioOutput(
     private var hasWrittenAudio = false
 
     @Volatile
+    private var hasAttemptedWrite = false
+
+    @Volatile
+    private var isPlaying = false
+
+    private var stallBaselinePositionUs = -1L
+    private var stallWatchStartNanos = -1L
+
+    @Volatile
     private var currentDeviceId = initialDeviceId
 
     @Volatile
@@ -58,13 +67,22 @@ internal class AaudioAudioOutput(
         if (released) return
         val result = backend.play(streamHandle)
         if (result != AaudioNativeBridge.AAUDIO_OK) {
+            isPlaying = false
             markStartFailed()
+        } else {
+            isPlaying = true
+            if (hasAttemptedWrite && stallWatchStartNanos < 0L) {
+                stallBaselinePositionUs = backend.getPositionUs(streamHandle).coerceAtLeast(0L)
+                stallWatchStartNanos = nanoTime()
+            }
         }
         refreshTelemetry()
     }
 
     override fun pause() {
         if (released) return
+        isPlaying = false
+        resetStallWatch()
         backend.pause(streamHandle)
         refreshTelemetry()
     }
@@ -86,6 +104,11 @@ internal class AaudioAudioOutput(
         // same bytes indefinitely, while consuming it would count a frame we never queued.
         if (remaining % frameBytes != 0) {
             throw AudioOutput.WriteException(AudioTrack.ERROR_BAD_VALUE, false)
+        }
+        hasAttemptedWrite = true
+        if (isPlaying && stallWatchStartNanos < 0L) {
+            stallBaselinePositionUs = backend.getPositionUs(streamHandle).coerceAtLeast(0L)
+            stallWatchStartNanos = nanoTime()
         }
 
         val written = when {
@@ -135,9 +158,13 @@ internal class AaudioAudioOutput(
         if (written > 0) {
             hasWrittenAudio = true
             buffer.position(buffer.position() + written)
+            val now = nanoTime()
+            if (isPlaying && stallWatchStartNanos < 0L) {
+                stallBaselinePositionUs = backend.getPositionUs(streamHandle).coerceAtLeast(0L)
+                stallWatchStartNanos = now
+            }
             // Use the existing playback work to sample. Backpressure retries and idle time do
             // not trigger a stats JNI call or schedule any extra work.
-            val now = nanoTime()
             if (now - lastTelemetrySampleNanos >= TELEMETRY_INTERVAL_NANOS) {
                 refreshTelemetry(now)
             }
@@ -148,6 +175,10 @@ internal class AaudioAudioOutput(
 
     override fun flush() {
         if (released) return
+        isPlaying = false
+        hasWrittenAudio = false
+        hasAttemptedWrite = false
+        resetStallWatch()
         val result = backend.flush(streamHandle)
         if (result != AaudioNativeBridge.AAUDIO_OK) {
             markStartFailed()
@@ -157,6 +188,8 @@ internal class AaudioAudioOutput(
 
     override fun stop() {
         if (released) return
+        isPlaying = false
+        resetStallWatch()
         // The native stream keeps consuming PCM until getPositionUs observes playout of the tail.
         backend.stop(streamHandle)
         refreshTelemetry()
@@ -165,6 +198,8 @@ internal class AaudioAudioOutput(
     override fun release() {
         if (released) return
         released = true
+        isPlaying = false
+        resetStallWatch()
         backend.close(streamHandle)
         onReleased()
         listeners.forEach { it.onReleased() }
@@ -190,8 +225,14 @@ internal class AaudioAudioOutput(
         (lastInfo?.bufferSizeFrames?.toLong() ?: (outputConfig.bufferSize / frameBytes).toLong())
             .coerceAtLeast(1L)
 
-    override fun getPositionUs(): Long =
-        if (released) 0L else backend.getPositionUs(streamHandle).coerceAtLeast(0L)
+    override fun getPositionUs(): Long {
+        if (released) return 0L
+        val pos = backend.getPositionUs(streamHandle).coerceAtLeast(0L)
+        if (isPlaying && hasAttemptedWrite) {
+            observePositionProgress(pos)
+        }
+        return pos
+    }
 
     override fun getPlaybackParameters(): PlaybackParameters = playbackParameters
 
@@ -199,7 +240,9 @@ internal class AaudioAudioOutput(
         when {
             released -> false
             startFailed -> true
-            else -> backend.isStalled(streamHandle)
+            backend.isStalled(streamHandle) -> true
+            isPlaying && hasAttemptedWrite && checkPlayheadStalled() -> true
+            else -> false
         }
 
     override fun addListener(listener: AudioOutput.Listener) {
@@ -279,7 +322,32 @@ internal class AaudioAudioOutput(
         }
     }
 
+    private fun resetStallWatch() {
+        stallBaselinePositionUs = -1L
+        stallWatchStartNanos = -1L
+    }
+
+    private fun observePositionProgress(positionUs: Long, now: Long = nanoTime()) {
+        if (stallWatchStartNanos < 0L || positionUs != stallBaselinePositionUs) {
+            stallBaselinePositionUs = positionUs
+            stallWatchStartNanos = now
+        }
+    }
+
+    private fun checkPlayheadStalled(): Boolean {
+        val now = nanoTime()
+        val pos = backend.getPositionUs(streamHandle).coerceAtLeast(0L)
+        observePositionProgress(pos, now)
+        val elapsed = now - stallWatchStartNanos
+        if (elapsed >= STALL_TIMEOUT_NANOS && pos == stallBaselinePositionUs) {
+            markStartFailed()
+            return true
+        }
+        return false
+    }
+
     private companion object {
         const val TELEMETRY_INTERVAL_NANOS = 1_000_000_000L
+        const val STALL_TIMEOUT_NANOS = 1_500_000_000L
     }
 }

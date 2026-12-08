@@ -2,6 +2,7 @@ package com.amplayer.navidrome.core.playback.dsp
 
 import android.content.Context
 import android.os.Handler
+import androidx.media3.common.C
 import androidx.media3.common.util.Log
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.decoder.ffmpeg.FfmpegAudioRenderer
@@ -15,6 +16,9 @@ import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.AudioTrackAudioOutputProvider
 import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
+import com.amplayer.navidrome.core.model.AudioDeviceCategory
+import com.amplayer.navidrome.core.playback.PlaybackOutputDeviceCapabilities
+import com.amplayer.navidrome.core.playback.PlaybackOutputRoutes
 
 /**
  * Shared decoded PCM path, independent of the media source or decoder used by each player.
@@ -60,7 +64,9 @@ internal class AmRenderersFactory(
     ) {
         val ffmpeg = try {
             if (FfmpegLibrary.isAvailable()) {
-                FfmpegAudioRenderer(eventHandler, eventListener, audioSink)
+                FfmpegAudioRenderer(eventHandler, eventListener, audioSink) {
+                    shouldPreferPcm32ForUsbDac(PlaybackOutputRoutes.currentTargetCapabilities())
+                }
             } else {
                 Log.w("AmRenderersFactory", "FFmpeg audio decoder unavailable on this device")
                 null
@@ -89,6 +95,9 @@ internal class AmRenderersFactory(
             dspChain = dspChain,
             onOutputCreated = onOutputCreated,
             processPcm16 = true,
+            capabilitiesProvider = PlaybackOutputRoutes::currentTargetCapabilities,
+            dopWriteAllowed = PlaybackOutputRoutes::isDopAllowedNow,
+            onDopSinkInvalidated = PlaybackOutputRoutes::notifyDopInvalidatedMidStream,
         )
         val sink = DefaultAudioSink.Builder(context)
             .setEnableFloatOutput(enableFloatOutput)
@@ -98,4 +107,13 @@ internal class AmRenderersFactory(
             .build()
         return PlaybackPcmSink(sink, outputProvider, onDecodedPcmConfigured, pcmChain)
     }
+}
+
+internal fun shouldPreferPcm32ForUsbDac(capabilities: PlaybackOutputDeviceCapabilities?): Boolean {
+    if (capabilities == null || capabilities.category != AudioDeviceCategory.USB_DAC) return false
+    val hasBitPerfect32 = capabilities.bitPerfectFormats.any { it.pcmEncoding == C.ENCODING_PCM_32BIT }
+    val hasBitPerfect24 = capabilities.bitPerfectFormats.any { it.pcmEncoding == C.ENCODING_PCM_24BIT }
+    if (hasBitPerfect32 && !hasBitPerfect24) return true
+    return C.ENCODING_PCM_32BIT in capabilities.supportedPcmEncodings &&
+        C.ENCODING_PCM_24BIT !in capabilities.supportedPcmEncodings
 }

@@ -16,6 +16,7 @@ import com.amplayer.navidrome.core.playback.PlaybackAudioOutput
 import com.amplayer.navidrome.core.playback.PlaybackAudioTelemetry
 import com.amplayer.navidrome.core.playback.PlaybackOutputDevice
 import com.amplayer.navidrome.core.playback.PlaybackPcmChanges
+import com.amplayer.navidrome.core.playback.PlaybackPcmEncoding
 import com.amplayer.navidrome.core.playback.PlaybackUiState
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -114,8 +115,12 @@ internal fun signalPathOutputRows(
         add(R.string.signal_xrun_count row xruns.toString())
     }
     when (telemetry?.dsdDeliveryMode) {
-        DsdDeliveryMode.DSD_TO_PCM ->
+        DsdDeliveryMode.DSD_TO_PCM -> {
             add(R.string.signal_dsd_delivery.localized(R.string.signal_dsd_delivery_pcm))
+            (telemetry.dopFallbackReason ?: device?.dopFallbackReason)
+                ?.takeIf { it.isNotBlank() }
+                ?.let { reason -> add(R.string.signal_dsd_dop_fallback row reason) }
+        }
         DsdDeliveryMode.DOP ->
             add(R.string.signal_dsd_delivery.localized(R.string.signal_dsd_delivery_dop))
         DsdDeliveryMode.NONE, null -> Unit
@@ -160,6 +165,22 @@ internal fun signalPathRouteRows(
     }
     add(R.string.signal_device.localized(route))
     device?.productName?.let { add(R.string.signal_device_name row it) }
+    if (route == R.string.signal_usb) {
+        formatSupportedRates(device?.supportedSampleRatesHz.orEmpty())?.let { rates ->
+            add(R.string.signal_dac_supported_rates row rates)
+        }
+        formatSupportedEncodings(device?.supportedPcmEncodings.orEmpty())?.let { depths ->
+            add(R.string.signal_dac_supported_depths row depths)
+        }
+        val bitPerfectSupport = device?.supportsBitPerfectMixer ?: telemetry?.supportsBitPerfectMixer
+        if (bitPerfectSupport != null) {
+            add(
+                R.string.signal_dac_bit_perfect_support.localized(
+                    if (bitPerfectSupport) R.string.signal_dac_bit_perfect_yes else R.string.signal_dac_bit_perfect_no,
+                ),
+            )
+        }
+    }
     val mixerStatus = device?.mixerStatus?.takeUnless {
         it == MixerNegotiationStatus.NOT_APPLICABLE && telemetry?.mixerStatus != null
     } ?: telemetry?.mixerStatus
@@ -186,5 +207,71 @@ internal fun signalPathRouteRows(
             add(R.string.signal_bt_codec.localized(R.string.signal_system_unavailable))
         }
     }
-    add(R.string.signal_hardware_format.localized(R.string.signal_system_unavailable))
+    val hwFormat = formatObservedHardwareFormat(
+        hardwareSampleRateHz = device?.hardwareSampleRateHz ?: telemetry?.hardwareSampleRateHz,
+        hardwarePcmEncoding = device?.hardwarePcmEncoding ?: telemetry?.hardwarePcmEncoding,
+        negotiatedSampleRateHz = device?.negotiatedSampleRateHz ?: telemetry?.negotiatedSampleRateHz,
+        negotiatedPcmEncoding = device?.negotiatedPcmEncoding ?: telemetry?.negotiatedPcmEncoding,
+    )
+    if (hwFormat != null) {
+        add(R.string.signal_hardware_format row hwFormat)
+    } else {
+        add(R.string.signal_hardware_format.localized(R.string.signal_system_unavailable))
+    }
+}
+
+private fun formatObservedHardwareFormat(
+    hardwareSampleRateHz: Int?,
+    hardwarePcmEncoding: PlaybackPcmEncoding?,
+    negotiatedSampleRateHz: Int?,
+    negotiatedPcmEncoding: PlaybackPcmEncoding?,
+): String? {
+    val rate = hardwareSampleRateHz?.takeIf { it > 0 } ?: negotiatedSampleRateHz?.takeIf { it > 0 }
+    val encoding = hardwarePcmEncoding ?: negotiatedPcmEncoding
+    if (rate == null && encoding == null) return null
+    return listOfNotNull(rate?.let { "$it Hz" }, encoding?.label).joinToString(" · ")
+}
+
+internal fun formatSupportedRates(ratesHz: List<Int>): String? {
+    val valid = ratesHz.filter { it > 0 }.distinct().sorted()
+    if (valid.isEmpty()) return null
+    val allKhz = valid.all { it >= 1_000 }
+    if (!allKhz) return valid.joinToString(" / ") { "$it Hz" }
+    val labels = valid.map { hz ->
+        if (hz % 1_000 == 0) {
+            (hz / 1_000).toString()
+        } else {
+            val tenths = hz / 100
+            if (hz % 100 == 0) "${tenths / 10}.${tenths % 10}" else String.format(java.util.Locale.US, "%.2f", hz / 1000.0)
+        }
+    }
+    return "${labels.joinToString(" / ")} kHz"
+}
+
+internal fun formatSupportedEncodings(encodings: List<PlaybackPcmEncoding>): String? {
+    if (encodings.isEmpty()) return null
+    val integerDepths = encodings
+        .filter { !it.isFloatEncoding() }
+        .map { it.bitDepth }
+        .distinct()
+        .sorted()
+    val hasFloat = encodings.any { it.isFloatEncoding() }
+    val parts = buildList {
+        if (integerDepths.isNotEmpty()) {
+            add("${integerDepths.joinToString(" / ")}-bit")
+        }
+        if (hasFloat) {
+            add("Float")
+        }
+    }
+    return parts.takeIf { it.isNotEmpty() }?.joinToString(" · ")
+}
+
+private fun PlaybackPcmEncoding.isFloatEncoding(): Boolean = when (this) {
+    PlaybackPcmEncoding.PCM_FLOAT,
+    PlaybackPcmEncoding.PCM_FLOAT_BIG_ENDIAN,
+    PlaybackPcmEncoding.PCM_DOUBLE,
+    PlaybackPcmEncoding.PCM_DOUBLE_BIG_ENDIAN,
+    -> true
+    else -> false
 }

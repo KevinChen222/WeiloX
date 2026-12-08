@@ -298,7 +298,7 @@ public final class FfmpegAudioDecoder
       if (cookie != null && cookie.length == 8) {
         // The local extractor appends a little-endian depth to FFmpeg's six-byte APE config.
         int bits = (cookie[6] & 0xFF) | ((cookie[7] & 0xFF) << 8);
-        if (bits == 8 || bits == 16 || bits == 24) {
+        if (bits == 8 || bits == 16 || bits == 24 || bits == 32) {
           return bits;
         }
       }

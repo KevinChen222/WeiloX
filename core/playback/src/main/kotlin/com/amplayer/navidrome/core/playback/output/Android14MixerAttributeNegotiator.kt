@@ -13,6 +13,7 @@ import androidx.media3.exoplayer.audio.AudioOutputProvider
 import com.amplayer.navidrome.core.model.AudioDeviceCategory
 import com.amplayer.navidrome.core.model.AudioOutputBackendPreference
 import com.amplayer.navidrome.core.model.MixerNegotiationStatus
+import com.amplayer.navidrome.core.playback.BitPerfectPcmFormat
 import com.amplayer.navidrome.core.playback.categorizeAudioDeviceType
 
 internal data class MixerCandidate(
@@ -30,12 +31,18 @@ internal data class MixerNegotiationResult(
 )
 
 internal object MixerAttributeSelector {
+    /**
+     * Selects a preferred USB mixer candidate. By default only [AudioMixerAttributes.MIXER_BEHAVIOR_BIT_PERFECT]
+     * candidates are installed via `setPreferredMixerAttributes`; requesting `MIXER_BEHAVIOR_DEFAULT`
+     * does not bypass the system mixer and can trigger OEM `hifi_playback` handle leaks / routing stalls.
+     */
     fun selectPreferredCandidate(
         candidates: List<MixerCandidate>,
         targetSampleRateHz: Int,
         targetPcmEncoding: Int,
         targetChannelMask: Int,
-        preferBitPerfect: Boolean,
+        preferBitPerfect: Boolean = true,
+        allowDefaultMixerFallback: Boolean = false,
     ): MixerNegotiationResult {
         if (candidates.isEmpty()) return MixerNegotiationResult(MixerNegotiationStatus.NOT_APPLICABLE)
         val exact = candidates.filter {
@@ -43,8 +50,15 @@ internal object MixerAttributeSelector {
                 it.channelMask == targetChannelMask
         }
         val chosen = (if (preferBitPerfect) exact.firstOrNull { it.isBitPerfect } else null)
-            ?: exact.firstOrNull { !it.isBitPerfect }
-            ?: return MixerNegotiationResult(MixerNegotiationStatus.DEFAULT_MIXER, detail = "No exact USB mixer format")
+            ?: (if (allowDefaultMixerFallback) exact.firstOrNull { !it.isBitPerfect } else null)
+        if (chosen == null) {
+            val detail = if (candidates.none { it.isBitPerfect }) {
+                "USB HAL does not expose Bit-Perfect mixer"
+            } else {
+                "No exact Bit-Perfect USB mixer format"
+            }
+            return MixerNegotiationResult(MixerNegotiationStatus.DEFAULT_MIXER, detail = detail)
+        }
         val status = if (chosen.isBitPerfect) MixerNegotiationStatus.BIT_PERFECT_ACTIVE
             else MixerNegotiationStatus.NATIVE_RATE_MATCHED
         val mode = if (chosen.isBitPerfect) "Bit-Perfect" else "Native Rate"
@@ -59,9 +73,18 @@ internal object MixerAttributeSelector {
     }
 }
 
-/** AudioManager preferences are shared by the app. Only the current output may clear its lease. */
+/**
+ * AudioManager preferences are shared by the app. Only the current output may clear its lease.
+ * Renewing an identical `(deviceId, candidate)` lease updates its generation in place without
+ * churning `clearPreferredMixerAttributes` / `setPreferredMixerAttributes` across consecutive tracks.
+ */
 internal class MixerPreferenceSession {
-    private data class Lease(val generation: Long, val deviceId: Int, val clearPreference: () -> Boolean)
+    private data class Lease(
+        val generation: Long,
+        val deviceId: Int,
+        val candidate: MixerCandidate,
+        val clearPreference: () -> Boolean,
+    )
     private var lease: Lease? = null
 
     fun apply(
@@ -71,12 +94,26 @@ internal class MixerPreferenceSession {
         set: (MixerCandidate) -> Boolean,
         clearPreference: () -> Boolean,
     ): MixerNegotiationResult {
-        if (!clear()) return failed("Unable to clear the previous USB mixer preference")
+        val existing = lease
+        if (existing != null && existing.deviceId != deviceId && !clear()) {
+            return failed("Unable to clear the previous USB mixer preference")
+        }
         val result = runCatching(select).getOrElse {
+            clear()
             return failed(it.message ?: "Unable to query supported USB mixer attributes")
         }
-        val candidate = result.selectedCandidate ?: return result
-        lease = Lease(generation, deviceId, clearPreference)
+        val candidate = result.selectedCandidate
+        if (candidate == null) {
+            if (!clear()) return failed("Unable to clear the previous USB mixer preference")
+            return result
+        }
+        val current = lease
+        if (current != null && current.deviceId == deviceId && current.candidate == candidate) {
+            lease = current.copy(generation = generation)
+            return result.copy(deviceId = deviceId)
+        }
+        if (!clear()) return failed("Unable to clear the previous USB mixer preference")
+        lease = Lease(generation, deviceId, candidate, clearPreference)
         val applied = runCatching { set(candidate) }
         if (applied.getOrNull() == true) return result.copy(deviceId = deviceId)
         clear(generation)
@@ -101,16 +138,29 @@ internal class MixerPreferenceSession {
 }
 
 @UnstableApi
+internal interface UsbMixerNegotiator {
+    fun isAvailable(): Boolean
+    fun negotiate(
+        generation: Long,
+        device: AudioDeviceInfo?,
+        config: AudioOutputProvider.OutputConfig,
+        routing: AaudioRoutingKey,
+    ): MixerNegotiationResult
+    fun clear(generation: Long? = null): Boolean
+    fun onRouteChanged(deviceId: Int?, disconnectedIds: Set<Int>)
+}
+
+@UnstableApi
 internal class Android14MixerAttributeNegotiator(
     private val audioManager: AudioManager?,
     private val sdkIntProvider: () -> Int = { Build.VERSION.SDK_INT },
-) {
+) : UsbMixerNegotiator {
     // Calls are serialized by the primary output provider.
     private val session = MixerPreferenceSession()
 
-    fun isAvailable(): Boolean = sdkIntProvider() >= 34 && audioManager != null
+    override fun isAvailable(): Boolean = sdkIntProvider() >= 34 && audioManager != null
 
-    fun negotiate(
+    override fun negotiate(
         generation: Long,
         device: AudioDeviceInfo?,
         config: AudioOutputProvider.OutputConfig,
@@ -120,26 +170,28 @@ internal class Android14MixerAttributeNegotiator(
         val manager = audioManager ?: return MixerNegotiationResult(MixerNegotiationStatus.NOT_APPLICABLE)
         if (device == null || !device.isSink ||
             !shouldRequestUsbMixer(routing, categorizeAudioDeviceType(device.type))
-        ) return MixerNegotiationResult(MixerNegotiationStatus.NOT_APPLICABLE)
-        val encoding = when (config.encoding) {
-            C.ENCODING_PCM_8BIT -> AudioFormat.ENCODING_PCM_8BIT
-            C.ENCODING_PCM_16BIT -> AudioFormat.ENCODING_PCM_16BIT
-            C.ENCODING_PCM_24BIT -> AudioFormat.ENCODING_PCM_24BIT_PACKED
-            C.ENCODING_PCM_32BIT -> AudioFormat.ENCODING_PCM_32BIT
-            C.ENCODING_PCM_FLOAT -> AudioFormat.ENCODING_PCM_FLOAT
-            else -> return MixerNegotiationResult(MixerNegotiationStatus.NOT_APPLICABLE)
+        ) {
+            session.clear()
+            return MixerNegotiationResult(MixerNegotiationStatus.NOT_APPLICABLE)
+        }
+        val encoding = media3ToPlatformPcmEncoding(config.encoding) ?: run {
+            session.clear()
+            return MixerNegotiationResult(MixerNegotiationStatus.NOT_APPLICABLE)
         }
         if (config.isOffload || config.isTunneling || routing.playbackSpeedActive ||
             config.virtualDeviceId != C.INDEX_UNSET || config.sampleRate <= 0 || config.channelMask == 0 ||
             config.audioAttributes.usage != C.USAGE_MEDIA
-        ) return MixerNegotiationResult(MixerNegotiationStatus.NOT_APPLICABLE)
+        ) {
+            session.clear()
+            return MixerNegotiationResult(MixerNegotiationStatus.NOT_APPLICABLE)
+        }
 
         return Api34Impl.apply(manager, device, config, encoding, generation, session)
     }
 
-    fun clear(generation: Long? = null) = session.clear(generation)
+    override fun clear(generation: Long?) = session.clear(generation)
 
-    fun onRouteChanged(deviceId: Int?, disconnectedIds: Set<Int>) = session.onRouteChanged(deviceId, disconnectedIds)
+    override fun onRouteChanged(deviceId: Int?, disconnectedIds: Set<Int>) = session.onRouteChanged(deviceId, disconnectedIds)
 
     @RequiresApi(34)
     private object Api34Impl {
@@ -169,14 +221,65 @@ internal class Android14MixerAttributeNegotiator(
                         MixerCandidate(format.sampleRate, format.encoding, format.channelMask, isBitPerfect) to item
                     }.toMap()
                     MixerAttributeSelector.selectPreferredCandidate(
-                        supported.keys.toList(), config.sampleRate, encoding, config.channelMask, preferBitPerfect = true,
+                        candidates = supported.keys.toList(),
+                        targetSampleRateHz = config.sampleRate,
+                        targetPcmEncoding = encoding,
+                        targetChannelMask = config.channelMask,
+                        preferBitPerfect = true,
+                        allowDefaultMixerFallback = false,
                     )
                 },
                 set = { manager.setPreferredMixerAttributes(attrs, device, supported.getValue(it)) },
                 clearPreference = { manager.clearPreferredMixerAttributes(attrs, device) },
             )
         }
+
+        fun probeBitPerfectFormats(manager: AudioManager, device: AudioDeviceInfo): List<BitPerfectPcmFormat> =
+            runCatching {
+                manager.getSupportedMixerAttributes(device).mapNotNull { item ->
+                    if (item.mixerBehavior != AudioMixerAttributes.MIXER_BEHAVIOR_BIT_PERFECT) return@mapNotNull null
+                    val format = item.format
+                    if (format.channelIndexMask != 0 || format.sampleRate <= 0 || format.channelMask == 0) {
+                        return@mapNotNull null
+                    }
+                    val media3Encoding = platformToMedia3PcmEncoding(format.encoding) ?: return@mapNotNull null
+                    BitPerfectPcmFormat(
+                        sampleRateHz = format.sampleRate,
+                        pcmEncoding = media3Encoding,
+                        channelMask = format.channelMask,
+                    )
+                }.distinct()
+            }.getOrDefault(emptyList())
     }
+
+    companion object {
+        fun probeSupportedBitPerfectFormats(
+            audioManager: AudioManager?,
+            device: AudioDeviceInfo?,
+            sdkInt: Int = Build.VERSION.SDK_INT,
+        ): List<BitPerfectPcmFormat>? {
+            if (sdkInt < 34 || audioManager == null || device == null || !device.isSink) return null
+            return Api34Impl.probeBitPerfectFormats(audioManager, device)
+        }
+    }
+}
+
+internal fun media3ToPlatformPcmEncoding(media3Encoding: Int): Int? = when (media3Encoding) {
+    C.ENCODING_PCM_8BIT -> AudioFormat.ENCODING_PCM_8BIT
+    C.ENCODING_PCM_16BIT -> AudioFormat.ENCODING_PCM_16BIT
+    C.ENCODING_PCM_24BIT -> AudioFormat.ENCODING_PCM_24BIT_PACKED
+    C.ENCODING_PCM_32BIT -> AudioFormat.ENCODING_PCM_32BIT
+    C.ENCODING_PCM_FLOAT -> AudioFormat.ENCODING_PCM_FLOAT
+    else -> null
+}
+
+internal fun platformToMedia3PcmEncoding(platformEncoding: Int): Int? = when (platformEncoding) {
+    AudioFormat.ENCODING_PCM_8BIT -> C.ENCODING_PCM_8BIT
+    AudioFormat.ENCODING_PCM_16BIT -> C.ENCODING_PCM_16BIT
+    AudioFormat.ENCODING_PCM_24BIT_PACKED -> C.ENCODING_PCM_24BIT
+    AudioFormat.ENCODING_PCM_32BIT -> C.ENCODING_PCM_32BIT
+    AudioFormat.ENCODING_PCM_FLOAT -> C.ENCODING_PCM_FLOAT
+    else -> null
 }
 
 internal fun shouldRequestUsbMixer(routing: AaudioRoutingKey, category: AudioDeviceCategory?): Boolean =

@@ -35,6 +35,7 @@ import androidx.media3.exoplayer.audio.AudioRendererEventListener;
 import androidx.media3.exoplayer.audio.AudioSink;
 import androidx.media3.exoplayer.audio.DecoderAudioRenderer;
 import androidx.media3.exoplayer.audio.DefaultAudioSink;
+import java.util.function.BooleanSupplier;
 import java.util.function.IntUnaryOperator;
 
 /** Decodes and renders audio using FFmpeg. */
@@ -48,6 +49,8 @@ public final class FfmpegAudioRenderer extends DecoderAudioRenderer<FfmpegAudioD
 
   /** The default input buffer size. */
   private static final int DEFAULT_INPUT_BUFFER_SIZE = 960 * 6;
+
+  private final BooleanSupplier preferPcm32ForWideInteger;
 
   /**
    * @deprecated Use {@link #FfmpegAudioRenderer(Context)} instead.
@@ -121,7 +124,16 @@ public final class FfmpegAudioRenderer extends DecoderAudioRenderer<FfmpegAudioD
       @Nullable Handler eventHandler,
       @Nullable AudioRendererEventListener eventListener,
       AudioSink audioSink) {
+    this(eventHandler, eventListener, audioSink, () -> false);
+  }
+
+  public FfmpegAudioRenderer(
+      @Nullable Handler eventHandler,
+      @Nullable AudioRendererEventListener eventListener,
+      AudioSink audioSink,
+      BooleanSupplier preferPcm32ForWideInteger) {
     super(eventHandler, eventListener, audioSink);
+    this.preferPcm32ForWideInteger = checkNotNull(preferPcm32ForWideInteger);
   }
 
   @Override
@@ -178,11 +190,22 @@ public final class FfmpegAudioRenderer extends DecoderAudioRenderer<FfmpegAudioD
     return selectOutputEncoding(
         format,
         encoding -> getSinkFormatSupport(
-            Util.getPcmFormat(encoding, format.channelCount, format.sampleRate)));
+            Util.getPcmFormat(encoding, format.channelCount, format.sampleRate)),
+        preferPcm32ForWideInteger.getAsBoolean());
   }
 
   static @C.PcmEncoding int selectOutputEncoding(Format format, IntUnaryOperator sinkSupport) {
+    return selectOutputEncoding(format, sinkSupport, /* preferPcm32ForWideInteger= */ false);
+  }
+
+  static @C.PcmEncoding int selectOutputEncoding(
+      Format format, IntUnaryOperator sinkSupport, boolean preferPcm32ForWideInteger) {
     int sourceBits = FfmpegLibrary.getSourceBitDepth(format);
+    if (preferPcm32ForWideInteger
+        && sourceBits > 16
+        && sinkSupport.applyAsInt(C.ENCODING_PCM_32BIT) == SINK_FORMAT_SUPPORTED_DIRECTLY) {
+      return C.ENCODING_PCM_32BIT;
+    }
     if (sourceBits > 16 && sourceBits <= 24
         && sinkSupport.applyAsInt(C.ENCODING_PCM_24BIT) == SINK_FORMAT_SUPPORTED_DIRECTLY) {
       return C.ENCODING_PCM_24BIT;

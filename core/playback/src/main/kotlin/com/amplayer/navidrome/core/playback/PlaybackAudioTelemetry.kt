@@ -27,6 +27,13 @@ data class PlaybackAudioTelemetry(
     /** Hardware values reported by the active AAudio endpoint, when available. */
     val hardwareSampleRateHz: Int? = null,
     val hardwarePcmEncoding: PlaybackPcmEncoding? = null,
+    /** Negotiated USB mixer format (e.g. Android 14+ Bit-Perfect), when active. */
+    val negotiatedSampleRateHz: Int? = null,
+    val negotiatedPcmEncoding: PlaybackPcmEncoding? = null,
+    /** Whether the routed USB DAC HAL advertises Android 14+ Bit-Perfect mixer support. */
+    val supportsBitPerfectMixer: Boolean? = null,
+    /** Honest diagnostic reason when user-requested DoP falls back to DSD→PCM. */
+    val dopFallbackReason: String? = null,
 )
 
 enum class PlaybackAudioSourceKind { LOCAL_FILE, OFFLINE_DOWNLOAD, STREAM_OR_CACHE }

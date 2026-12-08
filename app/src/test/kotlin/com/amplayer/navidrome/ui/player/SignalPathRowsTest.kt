@@ -288,4 +288,52 @@ class SignalPathRowsTest {
         ).sourceRows.toMap()
         assertEquals("11.2896 MHz (DSD256)", dsd256[R.string.signal_sample_rate]?.literal)
     }
+
+    @Test
+    fun usbDacCapabilitiesNegotiatedHardwareFormatAndDopFallbackRenderInSignalPath() {
+        val device = PlaybackOutputDevice(
+            type = AudioDeviceInfo.TYPE_USB_HEADSET,
+            productName = "USB-Audio - SIMGOT DEW0",
+            category = AudioDeviceCategory.USB_DAC,
+            supportedSampleRatesHz = listOf(44_100, 48_000, 96_000, 192_000),
+            supportedPcmEncodings = listOf(
+                PlaybackPcmEncoding.PCM_16_BIT,
+                PlaybackPcmEncoding.PCM_24_BIT,
+                PlaybackPcmEncoding.PCM_32_BIT,
+                PlaybackPcmEncoding.PCM_FLOAT,
+            ),
+            supportsBitPerfectMixer = false,
+            mixerStatus = MixerNegotiationStatus.DEFAULT_MIXER,
+            backendKind = OutputBackendKind.AUDIOTRACK,
+            dopFallbackReason = "HAL does not expose Bit-Perfect mixer",
+        )
+        val output = PlaybackAudioOutput(44_100, 2, PlaybackPcmEncoding.PCM_FLOAT)
+        val changes = PlaybackPcmChanges.between(output, output)
+        val telemetry = PlaybackAudioTelemetry(
+            queueItemId = "dsd-fallback",
+            dsdDeliveryMode = DsdDeliveryMode.DSD_TO_PCM,
+            supportsBitPerfectMixer = false,
+            dopFallbackReason = "HAL does not expose Bit-Perfect mixer",
+        )
+        val outputRows = signalPathOutputRows(output, changes, device = device, telemetry = telemetry).toMap()
+        assertEquals(R.string.signal_dsd_delivery_pcm, outputRows[R.string.signal_dsd_delivery]?.resource)
+        assertEquals("HAL does not expose Bit-Perfect mixer", outputRows[R.string.signal_dsd_dop_fallback]?.literal)
+
+        val routeRows = signalPathRouteRows(device, telemetry).toMap()
+        assertEquals("44.1 / 48 / 96 / 192 kHz", routeRows[R.string.signal_dac_supported_rates]?.literal)
+        assertEquals("16 / 24 / 32-bit · Float", routeRows[R.string.signal_dac_supported_depths]?.literal)
+        assertEquals(R.string.signal_dac_bit_perfect_no, routeRows[R.string.signal_dac_bit_perfect_support]?.resource)
+        assertEquals(R.string.signal_system_unavailable, routeRows[R.string.signal_hardware_format]?.resource)
+
+        // When Bit-Perfect negotiated or AAudio hardware format is observed, render it instead of unavailable.
+        val bitPerfectDevice = device.copy(
+            supportsBitPerfectMixer = true,
+            mixerStatus = MixerNegotiationStatus.BIT_PERFECT_ACTIVE,
+            negotiatedSampleRateHz = 192_000,
+            negotiatedPcmEncoding = PlaybackPcmEncoding.PCM_32_BIT,
+        )
+        val bpRows = signalPathRouteRows(bitPerfectDevice).toMap()
+        assertEquals(R.string.signal_dac_bit_perfect_yes, bpRows[R.string.signal_dac_bit_perfect_support]?.resource)
+        assertEquals("192000 Hz · PCM 32 bit", bpRows[R.string.signal_hardware_format]?.literal)
+    }
 }

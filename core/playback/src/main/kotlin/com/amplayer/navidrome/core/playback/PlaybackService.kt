@@ -107,6 +107,12 @@ class PlaybackService : MediaLibraryService() {
             primaryOutputProvider?.onRouteChanged(deviceId, disconnectedIds)
             secondaryOutputProvider?.onRouteChanged(deviceId, disconnectedIds)
         }
+        PlaybackOutputRoutes.bindDopRuntime(
+            settingsProvider = { playbackEngine.currentPlaybackSettings },
+            volumeProvider = { playbackEngine.currentPlayerVolume },
+            onInvalidatedMidStream = { playbackEngine.onDopInvalidatedMidStream() },
+            isMixerBlockedForDevice = { deviceId -> primaryOutputProvider?.isMixerBlockedForDevice(deviceId) == true },
+        )
         val audioAnalytics = PlaybackAudioAnalytics()
         val decoderRetry = AudioDecoderRetryState()
         val primary = buildConfiguredExoPlayer(
@@ -277,9 +283,13 @@ class PlaybackService : MediaLibraryService() {
             .apply {
                 audioAnalytics?.let { setAnalyticsCollector(it) }
                 decoderRetry?.let { retry ->
-                    setTrackSelector(AudioDecoderRetryTrackSelector(applicationContext, retry) {
-                        playbackEngine.currentPlaybackSettings.directBypass
-                    })
+                    setTrackSelector(
+                        AudioDecoderRetryTrackSelector(
+                            context = applicationContext,
+                            retry = retry,
+                            directPlayback = { playbackEngine.currentPlaybackSettings.directBypass },
+                        ),
+                    )
                 }
             }
             .setMediaSourceFactory(mediaSourceFactory)

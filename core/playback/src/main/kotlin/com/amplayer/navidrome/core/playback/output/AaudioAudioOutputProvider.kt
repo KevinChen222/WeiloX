@@ -2,20 +2,25 @@ package com.amplayer.navidrome.core.playback.output
 
 import android.media.AudioDeviceInfo
 import android.media.AudioFormat
+import android.media.AudioTrack
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import androidx.media3.common.C
 import androidx.media3.common.util.Clock
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.common.util.Util
 import androidx.media3.exoplayer.audio.AudioOutput
 import androidx.media3.exoplayer.audio.AudioOutputProvider
+import androidx.media3.exoplayer.audio.AudioTrackAudioOutput
 import androidx.media3.exoplayer.audio.ForwardingAudioOutput
 import com.amplayer.navidrome.core.model.AudioDeviceCategory
 import com.amplayer.navidrome.core.model.AudioOutputBackendPreference
 import com.amplayer.navidrome.core.model.MixerNegotiationStatus
 import com.amplayer.navidrome.core.playback.categorizeAudioDeviceType
+import java.nio.ByteBuffer
 import java.util.concurrent.CopyOnWriteArraySet
+import java.util.concurrent.atomic.AtomicBoolean
 
 internal data class AaudioRoutingKey(
     val preference: AudioOutputBackendPreference,
@@ -68,7 +73,7 @@ internal class AaudioAudioOutputProvider(
     private val fallback: AudioOutputProvider,
     private val nativeBackend: AaudioNativeBackend = AaudioNativeBridge,
     private val routingStateProvider: () -> AaudioRoutingKey,
-    private val mixerNegotiator: Android14MixerAttributeNegotiator? = null,
+    private val mixerNegotiator: UsbMixerNegotiator? = null,
     private val routedDeviceProvider: () -> AudioDeviceInfo? = { null },
     private val onAaudioStreamInfo: (AaudioStreamInfo) -> Unit = {},
     private val onOutputCreated: (AudioOutput, MixerNegotiationResult) -> Unit = { _, _ -> },
@@ -79,9 +84,19 @@ internal class AaudioAudioOutputProvider(
     },
     private val deviceIdResolver: (AudioDeviceInfo?) -> Int? = { it?.id },
     private val mainThreadDispatcher: (() -> Unit) -> Unit = { action -> Handler(Looper.getMainLooper()).post(action) },
+    private val elapsedRealtimeMs: () -> Long = SystemClock::elapsedRealtime,
+    private val mixerStallTimeoutMs: Long = DEFAULT_MIXER_STALL_TIMEOUT_MS,
+    private val stoppedTrackGraceMs: Long = DEFAULT_STOPPED_TRACK_GRACE_MS,
+    private val deferMixerClearUntilReleased: (AudioOutput) -> Boolean = { it is AudioTrackAudioOutput },
+    private val audioTrackPlayStateReader: (AudioOutput) -> Int? = { output ->
+        (output as? AudioTrackAudioOutput)?.audioTrack?.let { track ->
+            runCatching { track.playState }.getOrNull()
+        }
+    },
 ) : AudioOutputProvider {
     private val listeners = CopyOnWriteArraySet<AudioOutputProvider.Listener>()
     private val failedAaudioDeviceKeys = mutableSetOf<Int>()
+    private val failedMixerDeviceKeys = mutableSetOf<Int>()
     private var preferredDevice: AudioDeviceInfo? = null
     private var formatAllowsAaudio = true
     private var outputGeneration = 0L
@@ -116,8 +131,8 @@ internal class AaudioAudioOutputProvider(
         val targetDevice = explicitDevice ?: routedDeviceProvider()
         if (released) throw AudioOutputProvider.InitializationException()
         val targetDeviceId = deviceIdResolver(targetDevice)
-        val previousMixerCleared = mixerNegotiator?.clear() != false
         if (!config.usePlaybackParameters && canOpenAaudio(config, routing, targetDevice)) {
+            mixerNegotiator?.clear()
             val category = deviceCategoryResolver(targetDevice)
             val requestedDeviceId = AaudioOutputRoutingDecision.resolveRequestedDeviceId(explicitDevice?.id)
             val channels = Integer.bitCount(config.channelMask)
@@ -151,21 +166,34 @@ internal class AaudioAudioOutputProvider(
                 )
                 created = true
                 dispatchForOutput(generation) { onOutputCreated(output, noMixerResult()) }
-                return trackGeneration(output, generation, route, routing)
+                return trackGeneration(
+                    output = output,
+                    generation = generation,
+                    route = route,
+                    routing = routing,
+                    mixerActive = false,
+                    targetDeviceId = targetDeviceId,
+                )
             }
             markAaudioFailed(generation, targetDeviceId)
         }
 
-        var mixer = if (previousMixerCleared) {
-            mixerNegotiator?.negotiate(generation, targetDevice, config, routing) ?: noMixerResult()
+        val mixerDeviceKey = failureKeyFor(targetDeviceId)
+        var mixer = if (mixerDeviceKey in failedMixerDeviceKeys) {
+            mixerNegotiator?.clear()
+            MixerNegotiationResult(
+                MixerNegotiationStatus.FAILED_FALLBACK,
+                detail = "USB mixer bypassed after stall on this device",
+            )
         } else {
-            MixerNegotiationResult(MixerNegotiationStatus.FAILED_FALLBACK, detail = "Unable to clear previous USB mixer preference")
+            mixerNegotiator?.negotiate(generation, targetDevice, config, routing) ?: noMixerResult()
         }
         val output = try {
             try {
                 fallback.getAudioOutput(config)
             } catch (error: AudioOutputProvider.InitializationException) {
                 if (mixer.selectedCandidate == null || mixerNegotiator?.clear(generation) != true) throw error
+                failedMixerDeviceKeys += mixerDeviceKey
                 mixer = MixerNegotiationResult(
                     MixerNegotiationStatus.FAILED_FALLBACK,
                     detail = "AudioTrack could not open with USB mixer preferences",
@@ -177,10 +205,23 @@ internal class AaudioAudioOutputProvider(
             dispatchForOutput(generation) { onMixerInvalidated() }
             throw error
         }
+        // Pin the negotiated USB DAC sink directly on the underlying AudioOutput so AudioPolicy
+        // routes the track to the same endpoint that owns the mixer lease.
+        if (targetDevice != null && mixer.selectedCandidate != null) {
+            runCatching { output.setPreferredDevice(targetDevice) }
+        }
+        val mixerActive = mixer.selectedCandidate != null
         dispatchForOutput(generation) {
             onOutputCreated(output, if (route == routingGeneration) mixer else noMixerResult())
         }
-        return trackGeneration(output, generation, route, routing)
+        return trackGeneration(
+            output = output,
+            generation = generation,
+            route = route,
+            routing = routing,
+            mixerActive = mixerActive,
+            targetDeviceId = targetDeviceId,
+        )
     }
 
     private fun canOpenAaudio(
@@ -213,13 +254,145 @@ internal class AaudioAudioOutputProvider(
         generation: Long,
         route: Long,
         routing: AaudioRoutingKey,
+        mixerActive: Boolean,
+        targetDeviceId: Int?,
     ): AudioOutput = object : ForwardingAudioOutput(output) {
+        private val leaseCleared = AtomicBoolean(false)
+        private val deferClear = mixerActive && deferMixerClearUntilReleased(output)
+        private val releaseListener = object : AudioOutput.Listener {
+            override fun onPositionAdvancing(playoutStartSystemTimeMs: Long) = Unit
+            override fun onOffloadDataRequest() = Unit
+            override fun onOffloadPresentationEnded() = Unit
+            override fun onUnderrun() = Unit
+            override fun onReleased() {
+                clearGenerationLease()
+            }
+        }
+
+        @Volatile
+        private var isPlaying = false
+
+        @Volatile
+        private var hasAttemptedWrite = false
+
+        @Volatile
+        private var mixerStallTripped = false
+
+        private var baselinePositionUs = -1L
+        private var stallWatchStartMs = -1L
+
+        init {
+            if (deferClear) {
+                runCatching { output.addListener(releaseListener) }
+            }
+        }
+
+        private fun clearGenerationLease() {
+            if (!leaseCleared.compareAndSet(false, true)) return
+            synchronized(this@AaudioAudioOutputProvider) {
+                mixerNegotiator?.clear(generation)
+                if (generation == outputGeneration) outputGeneration++
+            }
+        }
+
+        private fun resetStallWatch() {
+            baselinePositionUs = -1L
+            stallWatchStartMs = -1L
+        }
+
+        private fun observePosition(posUs: Long, nowMs: Long = elapsedRealtimeMs()) {
+            if (stallWatchStartMs < 0L || posUs != baselinePositionUs) {
+                baselinePositionUs = posUs
+                stallWatchStartMs = nowMs
+            }
+        }
+
+        private fun checkMixerStalled(): Boolean {
+            if (mixerStallTripped) return true
+            val nowMs = elapsedRealtimeMs()
+            val posUs = runCatching { super.getPositionUs() }.getOrDefault(0L)
+            observePosition(posUs, nowMs)
+            val elapsedMs = nowMs - stallWatchStartMs
+            if (elapsedMs < 0L) return false
+            val playState = audioTrackPlayStateReader(output)
+            val stoppedWhilePlaying = playState == AudioTrack.PLAYSTATE_STOPPED && elapsedMs >= stoppedTrackGraceMs
+            val headFrozen = posUs == baselinePositionUs && elapsedMs >= mixerStallTimeoutMs
+            if (!stoppedWhilePlaying && !headFrozen) return false
+            mixerStallTripped = true
+            onMixerOutputStalled(generation, targetDeviceId)
+            return true
+        }
+
+        override fun play() {
+            super.play()
+            if (mixerActive && !mixerStallTripped) {
+                isPlaying = true
+                if (hasAttemptedWrite && stallWatchStartMs < 0L) {
+                    val posUs = runCatching { super.getPositionUs() }.getOrDefault(0L)
+                    observePosition(posUs)
+                }
+            }
+        }
+
+        override fun pause() {
+            isPlaying = false
+            resetStallWatch()
+            super.pause()
+        }
+
+        override fun stop() {
+            isPlaying = false
+            resetStallWatch()
+            super.stop()
+        }
+
+        override fun flush() {
+            isPlaying = false
+            hasAttemptedWrite = false
+            resetStallWatch()
+            super.flush()
+        }
+
+        override fun write(
+            buffer: ByteBuffer,
+            encodedAccessUnitCount: Int,
+            presentationTimeUs: Long,
+        ): Boolean {
+            if (mixerStallTripped) {
+                throw AudioOutput.WriteException(AudioTrack.ERROR_DEAD_OBJECT, true)
+            }
+            val before = buffer.remaining()
+            if (before > 0) {
+                hasAttemptedWrite = true
+            }
+            val complete = super.write(buffer, encodedAccessUnitCount, presentationTimeUs)
+            if (mixerActive && isPlaying && hasAttemptedWrite && stallWatchStartMs < 0L) {
+                val posUs = runCatching { super.getPositionUs() }.getOrDefault(0L)
+                observePosition(posUs)
+            }
+            return complete
+        }
+
+        override fun getPositionUs(): Long {
+            val posUs = super.getPositionUs()
+            if (mixerActive && isPlaying && hasAttemptedWrite) {
+                observePosition(posUs)
+            }
+            return posUs
+        }
+
+        override fun isStalled(): Boolean {
+            if (super.isStalled()) return true
+            if (mixerActive && isPlaying && hasAttemptedWrite && checkMixerStalled()) return true
+            return false
+        }
+
         override fun canReuseAudioOutput(
             previousOutputConfig: AudioOutputProvider.OutputConfig,
             nextFormatConfig: AudioOutputProvider.FormatConfig,
             nextOutputConfig: AudioOutputProvider.OutputConfig,
         ): Boolean = synchronized(this@AaudioAudioOutputProvider) {
-            !released && route == routingGeneration && routing == routingStateProvider() &&
+            !released && !mixerStallTripped && route == routingGeneration && routing == routingStateProvider() &&
                 super.canReuseAudioOutput(previousOutputConfig, nextFormatConfig, nextOutputConfig)
         }
 
@@ -234,12 +407,13 @@ internal class AaudioAudioOutputProvider(
         }
 
         override fun release() {
+            isPlaying = false
+            resetStallWatch()
             try {
                 super.release()
             } finally {
-                synchronized(this@AaudioAudioOutputProvider) {
-                    mixerNegotiator?.clear(generation)
-                    if (generation == outputGeneration) outputGeneration++
+                if (!deferClear || mixerStallTripped) {
+                    clearGenerationLease()
                 }
                 mainThreadDispatcher { if (!released) onOutputReleased(output) }
             }
@@ -251,6 +425,8 @@ internal class AaudioAudioOutputProvider(
         if (released) return
         failedAaudioDeviceKeys.removeAll(disconnectedIds)
         failedAaudioDeviceKeys.remove(DEFAULT_DEVICE_FAILURE_KEY)
+        failedMixerDeviceKeys.removeAll(disconnectedIds)
+        failedMixerDeviceKeys.remove(DEFAULT_DEVICE_FAILURE_KEY)
         if (preferredDevice?.id in disconnectedIds) preferredDevice = null
         routingGeneration++
         mixerNegotiator?.onRouteChanged(deviceId, disconnectedIds)
@@ -263,6 +439,20 @@ internal class AaudioAudioOutputProvider(
         routingGeneration++
         mixerNegotiator?.clear()
         dispatchForOutput(outputGeneration, onMixerInvalidated)
+        notifyFormatSupportChanged()
+    }
+
+    @Synchronized
+    fun isMixerBlockedForDevice(deviceId: Int?): Boolean =
+        failureKeyFor(deviceId) in failedMixerDeviceKeys
+
+    @Synchronized
+    private fun onMixerOutputStalled(generation: Long, targetDeviceId: Int?) {
+        if (released || generation != outputGeneration) return
+        failedMixerDeviceKeys += failureKeyFor(targetDeviceId)
+        routingGeneration++
+        mixerNegotiator?.clear(generation)
+        dispatchForOutput(generation, onMixerInvalidated)
         notifyFormatSupportChanged()
     }
 
@@ -309,11 +499,14 @@ internal class AaudioAudioOutputProvider(
         released = true
         mixerNegotiator?.clear()
         failedAaudioDeviceKeys.clear()
+        failedMixerDeviceKeys.clear()
         listeners.clear()
         fallback.release()
     }
 
     private companion object {
         const val DEFAULT_DEVICE_FAILURE_KEY = 0
+        const val DEFAULT_MIXER_STALL_TIMEOUT_MS = 1_500L
+        const val DEFAULT_STOPPED_TRACK_GRACE_MS = 500L
     }
 }

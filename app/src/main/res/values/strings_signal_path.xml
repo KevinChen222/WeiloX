@@ -114,4 +114,10 @@
     <string name="signal_dsd_delivery">DSD delivery</string>
     <string name="signal_dsd_delivery_pcm">PCM</string>
     <string name="signal_dsd_delivery_dop">DoP</string>
+    <string name="signal_dsd_dop_fallback">DoP fallback reason</string>
+    <string name="signal_dac_supported_rates">DAC supported rates</string>
+    <string name="signal_dac_supported_depths">DAC supported bit depths</string>
+    <string name="signal_dac_bit_perfect_support">HAL Bit-Perfect support</string>
+    <string name="signal_dac_bit_perfect_yes">Supported</string>
+    <string name="signal_dac_bit_perfect_no">Not exposed by device HAL</string>
 </resources>

@@ -71,13 +71,14 @@ public final class FfmpegMetadataTest {
   @Test
   public void apeUsesLocalCookieDepth() {
     for (String mime : List.of("audio/ape", "audio/x-ape")) {
-      for (int bits : new int[] {8, 16, 24}) {
+      for (int bits : new int[] {8, 16, 24, 32}) {
         byte[] cookie = ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN)
             .putShort((short) 3990).putShort((short) 2000).putShort((short) 0)
             .putShort((short) bits).array();
         Format ape = format(mime, cookie);
         assertEquals(bits, FfmpegLibrary.getSourceBitDepth(ape));
-        assertEquals(bits <= 16 ? C.ENCODING_PCM_16BIT : C.ENCODING_PCM_24BIT,
+        int expected = bits <= 16 ? C.ENCODING_PCM_16BIT : (bits <= 24 ? C.ENCODING_PCM_24BIT : C.ENCODING_PCM_32BIT);
+        assertEquals(expected,
             FfmpegAudioRenderer.selectOutputEncoding(ape, encoding -> SINK_FORMAT_SUPPORTED_DIRECTLY));
         assertArrayEquals(cookie, FfmpegAudioDecoder.getExtraData(mime, ape.initializationData));
         assertEquals(Format.NO_VALUE, FfmpegLibrary.getSourceBitDepth(
@@ -86,6 +87,20 @@ public final class FfmpegMetadataTest {
         assertEquals(Format.NO_VALUE, FfmpegLibrary.getSourceBitDepth(format(mime, cookie)));
       }
     }
+  }
+
+  @Test
+  public void preferPcm32OutputsDirectS32For24BitSourcesWhenSupported() {
+    Format flac24 = format(MimeTypes.AUDIO_FLAC, flacStreamInfo(24));
+    assertEquals(C.ENCODING_PCM_32BIT,
+        FfmpegAudioRenderer.selectOutputEncoding(flac24, encoding -> SINK_FORMAT_SUPPORTED_DIRECTLY, true));
+    assertEquals(C.ENCODING_PCM_24BIT,
+        FfmpegAudioRenderer.selectOutputEncoding(flac24,
+            encoding -> encoding == C.ENCODING_PCM_32BIT ? SINK_FORMAT_UNSUPPORTED : SINK_FORMAT_SUPPORTED_DIRECTLY,
+            true));
+    Format flac16 = format(MimeTypes.AUDIO_FLAC, flacStreamInfo(16));
+    assertEquals(C.ENCODING_PCM_16BIT,
+        FfmpegAudioRenderer.selectOutputEncoding(flac16, encoding -> SINK_FORMAT_SUPPORTED_DIRECTLY, true));
   }
 
   @Test

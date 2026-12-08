@@ -7,6 +7,7 @@ import android.os.Handler
 import androidx.media3.common.C
 import androidx.media3.common.Format
 import androidx.media3.common.MimeTypes
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.common.util.Util
 import androidx.media3.decoder.ffmpeg.FfmpegAudioRenderer
@@ -35,7 +36,33 @@ internal class SourceDepthMediaCodecAudioRenderer(
     enableDecoderFallback, eventHandler, eventListener, pcm24Sink,
 ) {
     override fun onOutputFormatChanged(format: Format, mediaFormat: MediaFormat?) {
-        pcm24Sink.sourceBitDepth = FfmpegLibrary.getSourceBitDepth(format)
+        val sourceBits = FfmpegLibrary.getSourceBitDepth(format)
+        pcm24Sink.sourceBitDepth = sourceBits
+        val actualOutputEncoding = when {
+            mediaFormat != null && mediaFormat.containsKey(MediaFormat.KEY_PCM_ENCODING) ->
+                mediaFormat.getInteger(MediaFormat.KEY_PCM_ENCODING)
+            mediaFormat != null -> C.ENCODING_PCM_16BIT
+            else -> format.pcmEncoding
+        }
+        if (shouldRejectTruncatedPlatformOutput(
+                sourceBitDepth = sourceBits,
+                outputPcmEncoding = actualOutputEncoding,
+                cryptoType = format.cryptoType,
+                drmInitDataPresent = format.drmInitData != null,
+                supportsHighPrecisionSink = {
+                    sink.decodedPcmSupport(format, C.ENCODING_PCM_24BIT) != AudioSink.SINK_FORMAT_UNSUPPORTED ||
+                        sink.decodedPcmSupport(format, C.ENCODING_PCM_32BIT) != AudioSink.SINK_FORMAT_UNSUPPORTED ||
+                        sink.decodedPcmSupport(format, C.ENCODING_PCM_FLOAT) != AudioSink.SINK_FORMAT_UNSUPPORTED
+                },
+                ffmpegSupport = { ffmpeg?.supportsFormat(format) },
+            )
+        ) {
+            throw createRendererException(
+                IllegalStateException("Platform decoder silently truncated $sourceBits-bit lossless audio to 16-bit PCM"),
+                format,
+                PlaybackException.ERROR_CODE_DECODING_FAILED,
+            )
+        }
         super.onOutputFormatChanged(format, mediaFormat)
     }
 
@@ -45,6 +72,26 @@ internal class SourceDepthMediaCodecAudioRenderer(
             supportsPcm32 = { sink.decodedPcmSupport(format, C.ENCODING_PCM_32BIT) == AudioSink.SINK_FORMAT_SUPPORTED_DIRECTLY },
             ffmpegSupport = { ffmpeg?.supportsFormat(format) },
         )
+}
+
+@UnstableApi
+internal fun shouldRejectTruncatedPlatformOutput(
+    sourceBitDepth: Int,
+    outputPcmEncoding: Int,
+    cryptoType: Int,
+    drmInitDataPresent: Boolean,
+    supportsHighPrecisionSink: () -> Boolean,
+    ffmpegSupport: () -> Int?,
+): Boolean {
+    if (sourceBitDepth <= 16 || outputPcmEncoding != C.ENCODING_PCM_16BIT ||
+        cryptoType != C.CRYPTO_TYPE_NONE || drmInitDataPresent || !supportsHighPrecisionSink()
+    ) return false
+    val softwareSupport = try {
+        ffmpegSupport()
+    } catch (_: LinkageError) {
+        null
+    }
+    return softwareSupport != null && RendererCapabilities.getFormatSupport(softwareSupport) == C.FORMAT_HANDLED
 }
 
 @UnstableApi

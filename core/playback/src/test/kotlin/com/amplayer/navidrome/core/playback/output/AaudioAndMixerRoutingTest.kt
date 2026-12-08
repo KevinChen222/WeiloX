@@ -14,6 +14,7 @@ import androidx.media3.exoplayer.audio.AudioOutputProvider
 import com.amplayer.navidrome.core.model.AudioDeviceCategory
 import com.amplayer.navidrome.core.model.AudioOutputBackendPreference
 import com.amplayer.navidrome.core.model.DsdDeliveryMode
+import com.amplayer.navidrome.core.model.DsdOutputMode
 import com.amplayer.navidrome.core.model.DspSettings
 import com.amplayer.navidrome.core.model.MixerNegotiationStatus
 import com.amplayer.navidrome.core.model.ParametricEqSettings
@@ -21,8 +22,10 @@ import com.amplayer.navidrome.core.model.PerDeviceAudioProfile
 import com.amplayer.navidrome.core.model.PeqBand
 import com.amplayer.navidrome.core.model.PeqFilterType
 import com.amplayer.navidrome.core.model.ReplayGainMode
+import com.amplayer.navidrome.core.playback.BitPerfectPcmFormat
 import com.amplayer.navidrome.core.playback.OutputDeviceDescriptor
 import com.amplayer.navidrome.core.playback.OutputDeviceSelector
+import com.amplayer.navidrome.core.playback.PlaybackOutputDeviceCapabilities
 import com.amplayer.navidrome.core.playback.PlaybackOutputRoutes
 import com.amplayer.navidrome.core.playback.PlaybackSettings
 import com.amplayer.navidrome.core.playback.categorizeAudioDeviceType
@@ -132,19 +135,74 @@ class AaudioAndMixerRoutingTest {
             exact.copy(channelMask = AudioFormat.CHANNEL_OUT_MONO),
             exact.copy(channelMask = AudioFormat.CHANNEL_OUT_BACK_LEFT or AudioFormat.CHANNEL_OUT_BACK_RIGHT),
         )
-        fun select(candidates: List<MixerCandidate>, preferBitPerfect: Boolean = true) =
-            MixerAttributeSelector.selectPreferredCandidate(
-                candidates, exact.sampleRateHz, exact.encoding, exact.channelMask, preferBitPerfect,
-            )
+        fun select(
+            candidates: List<MixerCandidate>,
+            preferBitPerfect: Boolean = true,
+            allowDefaultMixerFallback: Boolean = false,
+        ) = MixerAttributeSelector.selectPreferredCandidate(
+            candidates = candidates,
+            targetSampleRateHz = exact.sampleRateHz,
+            targetPcmEncoding = exact.encoding,
+            targetChannelMask = exact.channelMask,
+            preferBitPerfect = preferBitPerfect,
+            allowDefaultMixerFallback = allowDefaultMixerFallback,
+        )
 
         val nativeRate = exact.copy(isBitPerfect = false)
         assertEquals(MixerNegotiationStatus.BIT_PERFECT_ACTIVE, select(mismatches + nativeRate + exact).status)
         assertEquals(exact, select(mismatches + exact).selectedCandidate)
-        assertEquals(MixerNegotiationStatus.NATIVE_RATE_MATCHED, select(mismatches + nativeRate).status)
-        assertEquals(nativeRate, select(listOf(exact, nativeRate), preferBitPerfect = false).selectedCandidate)
+        // By default, MIXER_BEHAVIOR_DEFAULT-only HALs must NOT override the system mixer.
+        val defaultOnlyResult = select(mismatches + nativeRate)
+        assertEquals(MixerNegotiationStatus.DEFAULT_MIXER, defaultOnlyResult.status)
+        assertNull(defaultOnlyResult.selectedCandidate)
+        assertTrue(defaultOnlyResult.detail.orEmpty().contains("Bit-Perfect"))
+        // Explicit opt-in still preserves legacy native-rate selection math if needed.
+        assertEquals(
+            MixerNegotiationStatus.NATIVE_RATE_MATCHED,
+            select(mismatches + nativeRate, allowDefaultMixerFallback = true).status,
+        )
+        assertEquals(
+            nativeRate,
+            select(listOf(exact, nativeRate), preferBitPerfect = false, allowDefaultMixerFallback = true).selectedCandidate,
+        )
         assertEquals(MixerNegotiationStatus.DEFAULT_MIXER, select(mismatches).status)
         assertNull(select(mismatches).selectedCandidate)
         assertEquals(MixerNegotiationStatus.NOT_APPLICABLE, select(emptyList()).status)
+    }
+
+    @Test
+    fun mixerPreferenceSessionReusesIdenticalLeaseWithoutChurn() {
+        val session = MixerPreferenceSession()
+        val actions = mutableListOf<String>()
+        val c96 = bitPerfectSelection()
+        val c44 = MixerNegotiationResult(
+            MixerNegotiationStatus.BIT_PERFECT_ACTIVE,
+            MixerCandidate(44_100, AudioFormat.ENCODING_PCM_24BIT_PACKED, AudioFormat.CHANNEL_OUT_STEREO, true),
+        )
+
+        fun apply(generation: Long, result: MixerNegotiationResult) = session.apply(
+            generation = generation,
+            deviceId = 7,
+            select = { result },
+            set = { actions += "set ${it.sampleRateHz}"; true },
+            clearPreference = { actions += "clear"; true },
+        )
+
+        assertEquals(7, apply(1, c96).deviceId)
+        // Same device + same Bit-Perfect candidate renews generation without clear/set churn.
+        assertEquals(7, apply(2, c96).deviceId)
+        // Old generation 1 release must be ignored now that generation 2 owns the lease.
+        assertTrue(session.clear(1))
+        assertEquals(listOf("set 96000"), actions)
+
+        // Switching sample rate clears old preference once and sets the new one.
+        assertEquals(7, apply(3, c44).deviceId)
+        assertEquals(listOf("set 96000", "clear", "set 44100"), actions)
+
+        // Selecting a track with no Bit-Perfect candidate clears the lease.
+        val noCandidate = apply(4, MixerNegotiationResult(MixerNegotiationStatus.DEFAULT_MIXER))
+        assertEquals(MixerNegotiationStatus.DEFAULT_MIXER, noCandidate.status)
+        assertEquals(listOf("set 96000", "clear", "set 44100", "clear"), actions)
     }
 
     @Test
@@ -217,14 +275,93 @@ class AaudioAndMixerRoutingTest {
 
     @Test
     @UnstableApi
-    fun productionDopGateAlwaysConvertsToPcm() {
-        for (rate in listOf(0, 2_822_400, 5_644_800, 11_289_600)) {
-            val decision = PlaybackOutputRoutes.evaluateDopGate(rate)
-            assertFalse(decision.allowed)
-            assertEquals(DsdDeliveryMode.DSD_TO_PCM, decision.deliveryMode)
-            assertNull(decision.targetSampleRateHz)
-            assertNull(decision.targetPcmEncoding)
-            assertTrue(decision.reason.contains("converting DSD to PCM"))
+    fun productionDopGateAlwaysConvertsToPcmWhenUnboundOrWithoutBitPerfect() {
+        PlaybackOutputRoutes.stop()
+        try {
+            for (rate in listOf(0, 2_822_400, 5_644_800, 11_289_600)) {
+                val decision = PlaybackOutputRoutes.evaluateDopGate(rate)
+                assertFalse(decision.allowed)
+                assertEquals(DsdDeliveryMode.DSD_TO_PCM, decision.deliveryMode)
+                assertNull(decision.targetSampleRateHz)
+                assertNull(decision.targetPcmEncoding)
+                assertTrue(decision.reason.contains("converting DSD to PCM"))
+            }
+
+            // USB DAC without Bit-Perfect HAL support (e.g. MTK hifi_playback) must fail closed.
+            var settings = PlaybackSettings(
+                directBypass = true,
+                dsdOutputMode = DsdOutputMode.DOP_WHEN_VERIFIED_BIT_PERFECT,
+            )
+            var volume = 1.0f
+            var invalidations = 0
+            PlaybackOutputRoutes.bindDopRuntime(
+                settingsProvider = { settings },
+                volumeProvider = { volume },
+                onInvalidatedMidStream = { invalidations++ },
+            )
+            PlaybackOutputRoutes.setTargetCapabilitiesForTesting(
+                PlaybackOutputDeviceCapabilities(
+                    deviceId = 3201,
+                    category = AudioDeviceCategory.USB_DAC,
+                    supportedSampleRatesHz = listOf(44_100, 48_000, 96_000, 192_000),
+                    supportedPcmEncodings = listOf(C.ENCODING_PCM_16BIT, C.ENCODING_PCM_24BIT, C.ENCODING_PCM_32BIT),
+                    supportedBitDepths = listOf(16, 24, 32),
+                    supportsBitPerfectMixer = false,
+                    bitPerfectFormats = emptyList(),
+                ),
+            )
+            val mtkDecision = PlaybackOutputRoutes.evaluateDopGate(2_822_400)
+            assertFalse(mtkDecision.allowed)
+            assertFalse(PlaybackOutputRoutes.isDopAllowedNow(2_822_400))
+            assertTrue(mtkDecision.reason.contains("Bit-Perfect"))
+
+            // Mono-only Bit-Perfect format must NOT pass stereo DoP.
+            PlaybackOutputRoutes.setTargetCapabilitiesForTesting(
+                PlaybackOutputDeviceCapabilities(
+                    deviceId = 3203,
+                    category = AudioDeviceCategory.USB_DAC,
+                    supportedSampleRatesHz = listOf(176_400),
+                    supportedPcmEncodings = listOf(C.ENCODING_PCM_32BIT),
+                    supportedBitDepths = listOf(32),
+                    supportsBitPerfectMixer = true,
+                    bitPerfectFormats = listOf(
+                        BitPerfectPcmFormat(176_400, C.ENCODING_PCM_32BIT, AudioFormat.CHANNEL_OUT_MONO),
+                    ),
+                ),
+            )
+            assertFalse(PlaybackOutputRoutes.isDopAllowedNow(2_822_400))
+            assertFalse(PlaybackOutputRoutes.isDopAllowedNow())
+            assertFalse(PlaybackOutputRoutes.evaluateDopGate(2_822_400).allowed)
+
+            // Verified Bit-Perfect USB DAC supporting 176.4 kHz 32-bit allows DSD64 DoP.
+            PlaybackOutputRoutes.setTargetCapabilitiesForTesting(
+                PlaybackOutputDeviceCapabilities(
+                    deviceId = 3202,
+                    category = AudioDeviceCategory.USB_DAC,
+                    supportedSampleRatesHz = listOf(44_100, 48_000, 176_400, 192_000),
+                    supportedPcmEncodings = listOf(C.ENCODING_PCM_24BIT, C.ENCODING_PCM_32BIT),
+                    supportedBitDepths = listOf(24, 32),
+                    supportsBitPerfectMixer = true,
+                    bitPerfectFormats = listOf(
+                        BitPerfectPcmFormat(176_400, C.ENCODING_PCM_32BIT, AudioFormat.CHANNEL_OUT_STEREO),
+                    ),
+                ),
+            )
+            val allowedDecision = PlaybackOutputRoutes.evaluateDopGate(2_822_400)
+            assertTrue(allowedDecision.allowed)
+            assertEquals(DsdDeliveryMode.DOP, allowedDecision.deliveryMode)
+            assertEquals(176_400, allowedDecision.targetSampleRateHz)
+            assertEquals(C.ENCODING_PCM_32BIT, allowedDecision.targetPcmEncoding)
+            assertTrue(PlaybackOutputRoutes.isDopAllowedNow(2_822_400))
+
+            // Non-unity volume immediately fails closed.
+            volume = 0.8f
+            assertFalse(PlaybackOutputRoutes.isDopAllowedNow(2_822_400))
+            assertFalse(PlaybackOutputRoutes.evaluateDopGate(2_822_400).allowed)
+            PlaybackOutputRoutes.notifyDopInvalidatedMidStream()
+            assertEquals(1, invalidations)
+        } finally {
+            PlaybackOutputRoutes.stop()
         }
     }
 
@@ -661,6 +798,300 @@ class AaudioAndMixerRoutingTest {
         provider.release()
     }
 
+    @Test
+    @UnstableApi
+    fun deferredMixerClearWaitsForAsyncAudioOutputReleaseAndIgnoresStaleGeneration() {
+        val clearGenerations = mutableListOf<Long?>()
+        var negotiateCount = 0
+        val negotiator = object : UsbMixerNegotiator {
+            override fun isAvailable(): Boolean = true
+            override fun negotiate(
+                generation: Long,
+                device: AudioDeviceInfo?,
+                config: AudioOutputProvider.OutputConfig,
+                routing: AaudioRoutingKey,
+            ): MixerNegotiationResult {
+                negotiateCount++
+                return bitPerfectSelection().copy(deviceId = 3201)
+            }
+
+            override fun clear(generation: Long?): Boolean {
+                clearGenerations += generation
+                return true
+            }
+
+            override fun onRouteChanged(deviceId: Int?, disconnectedIds: Set<Int>) = Unit
+        }
+
+        val createdOutputs = mutableListOf<FakeTrackOutput>()
+        val provider = AaudioAudioOutputProvider(
+            fallback = proxyAudioOutputProvider(stereoFloat44kConfig()) {
+                FakeTrackOutput().also { createdOutputs += it }
+            },
+            routingStateProvider = { AaudioRoutingKey(AudioOutputBackendPreference.ANDROID14_BIT_PERFECT, true, false) },
+            mixerNegotiator = negotiator,
+            deviceCategoryResolver = { AudioDeviceCategory.USB_DAC },
+            deviceIdResolver = { 3201 },
+            mainThreadDispatcher = { it() },
+            deferMixerClearUntilReleased = { true },
+        )
+
+        val first = provider.getAudioOutput(stereoFloat44kConfig())
+        assertEquals(1, negotiateCount)
+        first.release()
+        // Async AudioTrack release has not finished yet -> clearPreferredMixerAttributes must be deferred.
+        assertTrue(clearGenerations.isEmpty())
+        createdOutputs.first().dispatchOnReleased()
+        assertEquals(listOf<Long?>(1L), clearGenerations)
+
+        // Second output: if already released after a third output took over, onReleased passes old generation.
+        val second = provider.getAudioOutput(stereoFloat44kConfig())
+        second.release()
+        provider.getAudioOutput(stereoFloat44kConfig())
+        createdOutputs[1].dispatchOnReleased()
+        assertEquals(listOf<Long?>(1L, 3L), clearGenerations)
+        provider.release()
+    }
+
+    @Test
+    @UnstableApi
+    fun stalledMixerAudioTrackTripsPerDeviceCircuitBreakerAndFallsBackCleanly() {
+        var nowMs = 1_000L
+        var playState = AudioTrack.PLAYSTATE_PLAYING
+        var negotiateCalls = 0
+        var clearCalls = 0
+        var mixerInvalidations = 0
+        var formatChanges = 0
+        val negotiator = object : UsbMixerNegotiator {
+            override fun isAvailable(): Boolean = true
+            override fun negotiate(
+                generation: Long,
+                device: AudioDeviceInfo?,
+                config: AudioOutputProvider.OutputConfig,
+                routing: AaudioRoutingKey,
+            ): MixerNegotiationResult {
+                negotiateCalls++
+                return bitPerfectSelection().copy(deviceId = 3201)
+            }
+
+            override fun clear(generation: Long?): Boolean {
+                clearCalls++
+                return true
+            }
+
+            override fun onRouteChanged(deviceId: Int?, disconnectedIds: Set<Int>) = Unit
+        }
+
+        val fakeOutputs = mutableListOf<FakeTrackOutput>()
+        val provider = AaudioAudioOutputProvider(
+            fallback = proxyAudioOutputProvider(stereoFloat44kConfig()) {
+                FakeTrackOutput().also { fakeOutputs += it }
+            },
+            routingStateProvider = { AaudioRoutingKey(AudioOutputBackendPreference.ANDROID14_BIT_PERFECT, true, false) },
+            mixerNegotiator = negotiator,
+            onMixerInvalidated = { mixerInvalidations++ },
+            deviceCategoryResolver = { AudioDeviceCategory.USB_DAC },
+            deviceIdResolver = { 3201 },
+            mainThreadDispatcher = { it() },
+            elapsedRealtimeMs = { nowMs },
+            mixerStallTimeoutMs = 1_500L,
+            stoppedTrackGraceMs = 500L,
+            deferMixerClearUntilReleased = { false },
+            audioTrackPlayStateReader = { playState },
+        )
+        provider.addListener(AudioOutputProvider.Listener { formatChanges++ })
+
+        // Case 1: Playhead advances normally — and backward reset after track restore does NOT falsely stall.
+        val healthy = provider.getAudioOutput(stereoFloat44kConfig())
+        healthy.play()
+        val pcm = ByteBuffer.allocateDirect(64)
+        assertTrue(healthy.write(pcm, 1, 0L))
+        nowMs += 1_000L
+        fakeOutputs.last().currentPositionUs = 500_000L
+        assertFalse(healthy.isStalled())
+        nowMs += 1_000L
+        fakeOutputs.last().currentPositionUs = 1_500_000L
+        assertFalse(healthy.isStalled())
+        // Simulate internal AudioTrack restore resetting playhead back to 0 and resuming normally.
+        nowMs += 1_000L
+        fakeOutputs.last().currentPositionUs = 0L
+        assertFalse(healthy.isStalled())
+        nowMs += 1_000L
+        fakeOutputs.last().currentPositionUs = 200_000L
+        assertFalse(healthy.isStalled())
+        healthy.release()
+
+        // Case 2: Wedged track refusing writes from byte 0 (returns false, 0 bytes consumed) STILL arms watchdog.
+        val zeroWriteStalled = provider.getAudioOutput(stereoFloat44kConfig())
+        fakeOutputs.last().refuseWrites = true
+        assertEquals(2, negotiateCalls)
+        zeroWriteStalled.play()
+        pcm.rewind()
+        assertFalse(zeroWriteStalled.write(pcm, 1, 0L))
+        nowMs += 1_400L
+        assertFalse(zeroWriteStalled.isStalled())
+        nowMs += 100L
+        assertTrue(zeroWriteStalled.isStalled())
+        assertTrue(provider.isMixerBlockedForDevice(3201))
+        assertTrue(clearCalls >= 1)
+        assertTrue(mixerInvalidations >= 1)
+        assertTrue(formatChanges >= 1)
+        zeroWriteStalled.release()
+
+        // Next output on same USB DAC bypasses mixer negotiation (falls back to plain AudioTrack).
+        val recovered = provider.getAudioOutput(stereoFloat44kConfig())
+        assertEquals(2, negotiateCalls)
+        recovered.play()
+        pcm.rewind()
+        assertTrue(recovered.write(pcm, 1, 0L))
+        nowMs += 5_000L
+        assertFalse(recovered.isStalled())
+        recovered.release()
+
+        // Disconnecting USB DAC resets circuit breaker; STOPPED track after play() stalls at 500ms grace.
+        provider.onRouteChanged(null, setOf(3201))
+        assertFalse(provider.isMixerBlockedForDevice(3201))
+        playState = AudioTrack.PLAYSTATE_STOPPED
+        val stopped = provider.getAudioOutput(stereoFloat44kConfig())
+        assertEquals(3, negotiateCalls)
+        stopped.play()
+        pcm.rewind()
+        assertTrue(stopped.write(pcm, 1, 0L))
+        nowMs += 500L
+        assertTrue(stopped.isStalled())
+        assertTrue(provider.isMixerBlockedForDevice(3201))
+        stopped.release()
+        provider.release()
+    }
+
+    @Test
+    @UnstableApi
+    fun stalledAaudioStreamTripsPlayheadWatchdogAndCircuitBreaker() {
+        var nowNanos = 1_000_000_000L
+        var startFailedCount = 0
+        var rerouteCount = 0
+        val backend = FakeAaudioNativeBackend(onOpen = { _, _, _, _, _, _, _, _ -> 77L }, writeZero = true)
+        val output = AaudioAudioOutput(
+            backend = backend,
+            streamHandle = 77L,
+            outputConfig = stereoFloat44kConfig(),
+            routingSnapshot = AaudioRoutingKey(AudioOutputBackendPreference.AAUDIO_LOW_LATENCY, false, false),
+            initialDeviceId = 0,
+            onInfoUpdated = {},
+            onReleased = {},
+            onRerouteRequested = { rerouteCount++ },
+            onStartFailed = { startFailedCount++ },
+            nanoTime = { nowNanos },
+        )
+        output.play()
+        val pcm = ByteBuffer.allocateDirect(64)
+        // Even if write returns 0 bytes on byte 0, the stall watchdog must arm and trip at 1.5s.
+        assertFalse(output.write(pcm, 1, 0L))
+        nowNanos += 1_000_000_000L
+        assertFalse(output.isStalled())
+        nowNanos += 500_000_000L
+        assertTrue(output.isStalled())
+        assertEquals(1, startFailedCount)
+        assertEquals(1, rerouteCount)
+        output.release()
+    }
+
+    @Test
+    fun outputDeviceSelectorTieBreaksMultipleUsbSinksAndBuildsCapabilities() {
+        val usbSinks = listOf(
+            OutputDeviceDescriptor(id = 10, type = AudioDeviceInfo.TYPE_USB_ACCESSORY),
+            OutputDeviceDescriptor(id = 11, type = AudioDeviceInfo.TYPE_USB_DEVICE, supportsBitPerfect = true),
+            OutputDeviceDescriptor(id = 12, type = AudioDeviceInfo.TYPE_USB_HEADSET, isMediaRouted = true),
+        )
+        // Media-routed USB sink wins over non-routed USB sinks.
+        assertEquals(12, OutputDeviceSelector.selectBestMediaOutputId(usbSinks))
+
+        // When media-routed tie exists (or API < 33), Bit-Perfect capability wins.
+        val tieBreakByBitPerfect = listOf(
+            OutputDeviceDescriptor(id = 20, type = AudioDeviceInfo.TYPE_USB_HEADSET, supportsBitPerfect = false),
+            OutputDeviceDescriptor(id = 21, type = AudioDeviceInfo.TYPE_USB_DEVICE, supportsBitPerfect = true),
+        )
+        assertEquals(21, OutputDeviceSelector.selectBestMediaOutputId(tieBreakByBitPerfect))
+
+        // Capability merger deduplicates and orders rates, encodings, and bit depths.
+        val caps = PlaybackOutputRoutes.buildDeviceCapabilities(
+            deviceId = 3201,
+            category = AudioDeviceCategory.USB_DAC,
+            legacySampleRates = listOf(48_000, 44_100, 0),
+            legacyEncodings = listOf(AudioFormat.ENCODING_PCM_16BIT, AudioFormat.ENCODING_PCM_24BIT_PACKED),
+            profileSampleRates = listOf(96_000, 192_000),
+            profileEncodings = listOf(AudioFormat.ENCODING_PCM_32BIT, AudioFormat.ENCODING_PCM_FLOAT),
+            bitPerfectFormats = listOf(
+                BitPerfectPcmFormat(0, C.ENCODING_PCM_16BIT, AudioFormat.CHANNEL_OUT_STEREO),
+                BitPerfectPcmFormat(-48_000, C.ENCODING_PCM_16BIT, AudioFormat.CHANNEL_OUT_STEREO),
+                BitPerfectPcmFormat(192_000, C.ENCODING_PCM_32BIT, AudioFormat.CHANNEL_OUT_STEREO),
+            ),
+        )
+        assertEquals(listOf(44_100, 48_000, 96_000, 192_000), caps.supportedSampleRatesHz)
+        assertEquals(
+            listOf(C.ENCODING_PCM_16BIT, C.ENCODING_PCM_24BIT, C.ENCODING_PCM_32BIT, C.ENCODING_PCM_FLOAT),
+            caps.supportedPcmEncodings,
+        )
+        assertEquals(listOf(16, 24, 32), caps.supportedBitDepths)
+        assertTrue(caps.supportsBitPerfectMixer)
+
+        // Leased mixer telemetry stays intact when actualDeviceId is still unobserved (null),
+        // and only clears once an actual conflicting routedDevice id is observed.
+        val leased = bitPerfectSelection().copy(deviceId = 3201)
+        assertEquals(
+            MixerNegotiationStatus.BIT_PERFECT_ACTIVE,
+            PlaybackOutputRoutes.resolveEffectiveMixer(leased, actualDeviceId = null).status,
+        )
+        assertEquals(
+            MixerNegotiationStatus.BIT_PERFECT_ACTIVE,
+            PlaybackOutputRoutes.resolveEffectiveMixer(leased, actualDeviceId = 3201).status,
+        )
+        assertEquals(
+            MixerNegotiationStatus.NOT_APPLICABLE,
+            PlaybackOutputRoutes.resolveEffectiveMixer(leased, actualDeviceId = 9999).status,
+        )
+    }
+
+    @UnstableApi
+    private class FakeTrackOutput : AudioOutput {
+        private val listeners = mutableListOf<AudioOutput.Listener>()
+        var currentPositionUs: Long = 0L
+        var refuseWrites: Boolean = false
+
+        fun dispatchOnReleased() {
+            listeners.toList().forEach { it.onReleased() }
+        }
+
+        override fun write(buffer: ByteBuffer, encodedAccessUnitCount: Int, presentationTimeUs: Long): Boolean {
+            if (refuseWrites) return false
+            buffer.position(buffer.limit())
+            return true
+        }
+
+        override fun play() = Unit
+        override fun pause() = Unit
+        override fun flush() = Unit
+        override fun stop() = Unit
+        override fun release() = Unit
+        override fun setVolume(volume: Float) = Unit
+        override fun isOffloadedPlayback(): Boolean = false
+        override fun getAudioSessionId(): Int = C.AUDIO_SESSION_ID_UNSET
+        override fun getSampleRate(): Int = 44_100
+        override fun getBufferSizeInFrames(): Long = 2048L
+        override fun getPositionUs(): Long = currentPositionUs
+        override fun getPlaybackParameters(): androidx.media3.common.PlaybackParameters =
+            androidx.media3.common.PlaybackParameters.DEFAULT
+        override fun isStalled(): Boolean = false
+        override fun addListener(listener: AudioOutput.Listener) { listeners += listener }
+        override fun removeListener(listener: AudioOutput.Listener) { listeners -= listener }
+        override fun setPlaybackParameters(playbackParameters: androidx.media3.common.PlaybackParameters) = Unit
+        override fun setOffloadDelayPadding(delayInFrames: Int, paddingInFrames: Int) = Unit
+        override fun setOffloadEndOfStream() = Unit
+        override fun attachAuxEffect(effectId: Int) = Unit
+        override fun setAuxEffectSendLevel(level: Float) = Unit
+        override fun setPreferredDevice(audioDeviceInfo: AudioDeviceInfo?) = Unit
+    }
+
     @UnstableApi
     private fun stereoFloatFormat(): AudioOutputProvider.FormatConfig = AudioOutputProvider.FormatConfig.Builder(
         Format.Builder()
@@ -715,6 +1146,7 @@ class AaudioAndMixerRoutingTest {
         private val onOpen: (Int, Int, Int, Boolean, Boolean, Int, Int, Int) -> Long,
         private val playResult: Int = AaudioNativeBridge.AAUDIO_OK,
         private val streamDeviceId: Int = 0,
+        private val writeZero: Boolean = false,
     ) : AaudioNativeBackend {
         var xRunCount = 0
 
@@ -746,7 +1178,7 @@ class AaudioAndMixerRoutingTest {
             byteArray: ByteArray?,
             offsetBytes: Int,
             sizeBytes: Int,
-        ): Int = sizeBytes
+        ): Int = if (writeZero) 0 else sizeBytes
 
         override fun play(handle: Long): Int = playResult
         override fun pause(handle: Long): Int = AaudioNativeBridge.AAUDIO_OK

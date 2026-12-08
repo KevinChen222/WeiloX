@@ -15,6 +15,7 @@ import androidx.media3.extractor.SeekPoint
 import androidx.media3.extractor.TrackOutput
 import com.amplayer.navidrome.core.model.DsdDeliveryMode
 import com.amplayer.navidrome.core.playback.DsdDeliveryObservation
+import com.amplayer.navidrome.core.playback.PlaybackOutputRoutes
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.PI
@@ -31,6 +32,7 @@ import kotlin.math.sin
 internal class DsdExtractor(
     private val dopGateProvider: ((dsdSampleRateHz: Int) -> DopGateDecision)? = null,
     private val onDopInvalidatedMidStream: (() -> Unit)? = null,
+    private val supportedSampleRatesProvider: (() -> List<Int>)? = null,
 ) : Extractor {
 
     internal enum class ContainerKind { DSF, DFF }
@@ -368,7 +370,7 @@ internal class DsdExtractor(
         val dataLimit = minOf(totalFileSize, input.length.takeIf { it >= 0 } ?: totalFileSize,
             metadataStart.takeIf { it > 0 } ?: totalFileSize)
         val payloadBytes = minOf(dataChunkSize - 12L, (dataLimit - dataStart).coerceAtLeast(0L))
-        val spec = resolveDeliverySpec(dsdRate)
+        val spec = resolveDeliverySpec(dsdRate, maxDecimationBytes = blockSize.coerceAtMost(32))
         val decBytes = spec.decimationBytesPerSample
         if (blockSize % decBytes != 0) {
             throw ParserException.createForUnsupportedContainerFeature("Misaligned DSF channel blocks")
@@ -518,7 +520,7 @@ internal class DsdExtractor(
         )
     }
 
-    private fun resolveDeliverySpec(dsdSampleRateHz: Int): DeliverySpec {
+    private fun resolveDeliverySpec(dsdSampleRateHz: Int, maxDecimationBytes: Int = 32): DeliverySpec {
         val gate = dopGateProvider?.invoke(dsdSampleRateHz)
         if (gate != null && gate.allowed && gate.targetSampleRateHz != null && gate.targetPcmEncoding != null) {
             return DeliverySpec(
@@ -528,7 +530,17 @@ internal class DsdExtractor(
                 deliveryMode = DsdDeliveryMode.DOP,
             )
         }
-        val (pcmRate, decBytes) = resolveTargetPcmRate(dsdSampleRateHz)
+        val supportedRates = supportedSampleRatesProvider?.invoke()
+            ?: if (dopGateProvider != null) {
+                PlaybackOutputRoutes.currentTargetCapabilities()?.supportedSampleRatesHz.orEmpty()
+            } else {
+                emptyList()
+            }
+        val (pcmRate, decBytes) = resolveTargetPcmRate(
+            dsdSampleRateHz = dsdSampleRateHz,
+            supportedSampleRatesHz = supportedRates,
+            maxDecimationBytes = maxDecimationBytes,
+        )
         return DeliverySpec(
             pcmSampleRateHz = pcmRate,
             decimationBytesPerSample = decBytes,
@@ -569,14 +581,41 @@ internal class DsdExtractor(
         private const val CMPR_MAGIC = 0x434D5052 // "CMPR"
 
         /**
-         * Maps DSD sampling rate to target PCM Float rate and decimation bytes per sample:
-         * - DSD64 (2.8224 / 3.072 MHz) -> 88.2 / 96 kHz (4 DSD bytes = 32 bits per PCM sample)
-         * - DSD128 (5.6448 / 6.144 MHz) -> 176.4 / 192 kHz (4 DSD bytes = 32 bits per PCM sample)
-         * - DSD256+ (11.2896+ MHz) -> 176.4 / 192 kHz (8+ DSD bytes per PCM sample)
+         * Maps DSD sampling rate to target PCM Float rate and decimation bytes per sample.
+         * When [supportedSampleRatesHz] is provided (e.g. from a connected USB DAC), prefers the
+         * highest exact power-of-two decimation rate (>= 32x) directly supported by the DAC
+         * (up to 384 kHz) so DSD avoids unnecessary OS resampling or unsupported rates.
          */
-        internal fun resolveTargetPcmRate(dsdSampleRateHz: Int): Pair<Int, Int> {
+        internal fun resolveTargetPcmRate(
+            dsdSampleRateHz: Int,
+            supportedSampleRatesHz: List<Int> = emptyList(),
+            maxDecimationBytes: Int = 32,
+        ): Pair<Int, Int> {
+            val cappedMaxDec = maxDecimationBytes.coerceIn(4, 32)
+            val validSupported = supportedSampleRatesHz.filter { it in 1..384_000 }.toSet()
+            if (validSupported.isNotEmpty()) {
+                var decBytes = 4
+                while (decBytes <= cappedMaxDec) {
+                    val ratio = decBytes * 8
+                    if (dsdSampleRateHz % ratio == 0) {
+                        val pcmRate = dsdSampleRateHz / ratio
+                        if (pcmRate in validSupported) {
+                            return pcmRate to decBytes
+                        }
+                    }
+                    decBytes *= 2
+                }
+                val maxRate = validSupported.max().coerceIn(44_100, 384_000)
+                var dec = 4
+                while (dsdSampleRateHz > maxRate * (dec * 8) && dec < cappedMaxDec) dec *= 2
+                val ratio = dec * 8
+                val pcmRate = dsdSampleRateHz / ratio
+                if (pcmRate in 1..384_000 && dsdSampleRateHz % ratio == 0) {
+                    return pcmRate to dec
+                }
+            }
             var decBytes = 4
-            while (dsdSampleRateHz > 192_000 * (decBytes * 8) && decBytes < 32) decBytes *= 2
+            while (dsdSampleRateHz > 192_000 * (decBytes * 8) && decBytes < cappedMaxDec) decBytes *= 2
             val ratio = decBytes * 8
             val pcmRate = dsdSampleRateHz / ratio
             if (pcmRate !in 1..192_000 || dsdSampleRateHz % ratio != 0) {

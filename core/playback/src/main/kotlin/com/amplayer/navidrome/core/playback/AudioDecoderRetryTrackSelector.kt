@@ -15,6 +15,7 @@ import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.exoplayer.trackselection.TrackSelector
 import androidx.media3.exoplayer.trackselection.TrackSelectorResult
 import androidx.media3.exoplayer.upstream.BandwidthMeter
+import com.amplayer.navidrome.core.model.AudioDeviceCategory
 
 /** Lets normal mapping select FFmpeg for the retry period while preserving renderer indices. */
 @UnstableApi
@@ -22,6 +23,9 @@ internal class AudioDecoderRetryTrackSelector(
     context: Context,
     private val retry: AudioDecoderRetryState,
     private val directPlayback: () -> Boolean,
+    private val preferFfmpegForLossless: () -> Boolean = {
+        PlaybackOutputRoutes.activeCategory.value == AudioDeviceCategory.USB_DAC
+    },
 ) : TrackSelector() {
     private val delegate = DefaultTrackSelector(context)
     private val period = Timeline.Period()
@@ -42,7 +46,7 @@ internal class AudioDecoderRetryTrackSelector(
         }
         val capabilities = if (failedFormat != null) {
             ffmpegRetryCapabilities(rendererCapabilities, failedFormat)
-        } else if (directPlayback()) {
+        } else if (directPlayback() || preferFfmpegForLossless()) {
             directLosslessCapabilities(rendererCapabilities)
         } else {
             rendererCapabilities
@@ -69,7 +73,12 @@ internal class AudioDecoderRetryTrackSelector(
     override fun getRendererCapabilitiesListener(): RendererCapabilities.Listener? = delegate.rendererCapabilitiesListener
 }
 
-/** MediaCodecAudioRenderer requests float. Full-width integer sources can exceed its 24-bit precision. */
+/**
+ * In Direct or USB DAC playback, prefer bundled FFmpeg for integer lossless formats whose bit depth
+ * is known from headers (16/20/24/32-bit FLAC/ALAC/APE/WavPack). This avoids OEM MediaCodec
+ * Float32 round-trips and silent 24->16-bit truncation while keeping platform decoders for formats
+ * without declared integer depth.
+ */
 @UnstableApi
 internal fun directLosslessCapabilities(capabilities: Array<RendererCapabilities>): Array<RendererCapabilities> {
     val ffmpeg = capabilities.firstOrNull { it.name == FFMPEG_AUDIO_RENDERER } ?: return capabilities
@@ -77,7 +86,7 @@ internal fun directLosslessCapabilities(capabilities: Array<RendererCapabilities
         val renderer = capabilities[index]
         if (renderer.name != MEDIA_CODEC_AUDIO_RENDERER) renderer else object : RendererCapabilities by renderer {
             override fun supportsFormat(format: Format): Int =
-                if (format.cryptoType == C.CRYPTO_TYPE_NONE && FfmpegLibrary.getSourceBitDepth(format) > 24 &&
+                if (format.cryptoType == C.CRYPTO_TYPE_NONE && FfmpegLibrary.getSourceBitDepth(format) > 0 &&
                     RendererCapabilities.getFormatSupport(ffmpeg.supportsFormat(format)) == C.FORMAT_HANDLED
                 ) RendererCapabilities.create(C.FORMAT_UNSUPPORTED_TYPE) else renderer.supportsFormat(format)
         }

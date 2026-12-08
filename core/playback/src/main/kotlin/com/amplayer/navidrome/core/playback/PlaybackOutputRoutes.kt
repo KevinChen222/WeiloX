@@ -4,7 +4,9 @@ import android.content.Context
 import android.media.AudioAttributes as PlatformAudioAttributes
 import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
+import android.media.AudioFormat
 import android.media.AudioManager
+import android.media.AudioProfile
 import android.media.AudioRouting
 import android.media.AudioTrack
 import android.os.Build
@@ -12,23 +14,46 @@ import android.os.Handler
 import android.os.Looper
 import androidx.annotation.OptIn
 import androidx.annotation.RequiresApi
+import androidx.media3.common.C
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.audio.AudioOutput
 import androidx.media3.exoplayer.audio.AudioTrackAudioOutput
 import com.amplayer.navidrome.core.model.AudioDeviceCategory
+import com.amplayer.navidrome.core.model.DsdOutputMode
 import com.amplayer.navidrome.core.model.MixerNegotiationStatus
 import com.amplayer.navidrome.core.model.OutputBackendKind
 import com.amplayer.navidrome.core.playback.media.dsd.DopGateDecision
+import com.amplayer.navidrome.core.playback.media.dsd.DopGateInput
+import com.amplayer.navidrome.core.playback.media.dsd.DopSafetyGate
 import com.amplayer.navidrome.core.playback.output.AaudioAudioOutput
 import com.amplayer.navidrome.core.playback.output.AaudioStreamInfo
+import com.amplayer.navidrome.core.playback.output.Android14MixerAttributeNegotiator
 import com.amplayer.navidrome.core.playback.output.BluetoothCodecObserver
 import com.amplayer.navidrome.core.playback.output.MixerNegotiationResult
+import com.amplayer.navidrome.core.playback.output.platformToMedia3PcmEncoding
+import kotlin.math.abs
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+
+data class BitPerfectPcmFormat(
+    val sampleRateHz: Int,
+    val pcmEncoding: Int,
+    val channelMask: Int,
+)
+
+data class PlaybackOutputDeviceCapabilities(
+    val deviceId: Int? = null,
+    val category: AudioDeviceCategory = AudioDeviceCategory.OTHER,
+    val supportedSampleRatesHz: List<Int> = emptyList(),
+    val supportedPcmEncodings: List<Int> = emptyList(),
+    val supportedBitDepths: List<Int> = emptyList(),
+    val supportsBitPerfectMixer: Boolean = false,
+    val bitPerfectFormats: List<BitPerfectPcmFormat> = emptyList(),
+)
 
 data class PlaybackOutputDevice(
     val type: Int,
@@ -43,6 +68,11 @@ data class PlaybackOutputDevice(
     val xRunCount: Int? = null,
     val hardwareSampleRateHz: Int? = null,
     val hardwarePcmEncoding: PlaybackPcmEncoding? = null,
+    val supportedPcmEncodings: List<PlaybackPcmEncoding> = emptyList(),
+    val supportsBitPerfectMixer: Boolean? = null,
+    val negotiatedSampleRateHz: Int? = null,
+    val negotiatedPcmEncoding: PlaybackPcmEncoding? = null,
+    val dopFallbackReason: String? = null,
 )
 
 fun categorizeAudioDeviceType(type: Int): AudioDeviceCategory = when (type) {
@@ -77,6 +107,8 @@ internal data class OutputDeviceDescriptor(
     val id: Int,
     val type: Int,
     val isSink: Boolean = true,
+    val isMediaRouted: Boolean = false,
+    val supportsBitPerfect: Boolean = false,
 )
 
 internal object OutputDeviceSelector {
@@ -88,7 +120,14 @@ internal object OutputDeviceSelector {
         if (preferredDeviceId != null && preferredDeviceId > 0) {
             sinks.firstOrNull { it.id == preferredDeviceId }?.let { return it.id }
         }
-        return sinks.minByOrNull { mediaOutputRank(it.type) }?.id
+        return sinks.minWithOrNull(
+            compareBy<OutputDeviceDescriptor>(
+                { mediaOutputRank(it.type) },
+                { if (it.isMediaRouted) 0 else 1 },
+                { if (it.supportsBitPerfect) 0 else 1 },
+                { usbSubRank(it.type) },
+            ),
+        )?.id
     }
 
     internal fun mediaOutputRank(type: Int): Int = when (categorizeAudioDeviceType(type)) {
@@ -111,6 +150,13 @@ internal object OutputDeviceSelector {
             else -> 5
         }
     }
+
+    private fun usbSubRank(type: Int): Int = when (type) {
+        AudioDeviceInfo.TYPE_USB_HEADSET -> 0
+        AudioDeviceInfo.TYPE_USB_DEVICE -> 1
+        AudioDeviceInfo.TYPE_USB_ACCESSORY -> 2
+        else -> 3
+    }
 }
 
 /** Service-owned route observation. Primary output callbacks and lifecycle calls run on main. */
@@ -118,11 +164,13 @@ internal object OutputDeviceSelector {
 object PlaybackOutputRoutes {
     private data class RouteState(
         val device: AudioDeviceInfo? = null,
+        val capabilities: PlaybackOutputDeviceCapabilities? = null,
         val actualDeviceId: Int? = null,
         val track: AudioTrack? = null,
         val aaudioInfo: AaudioStreamInfo? = null,
         val backendKind: OutputBackendKind? = null,
         val mixer: MixerNegotiationResult = noMixerResult(),
+        val dopFallbackReason: String? = null,
     )
 
     private val routeState = MutableStateFlow(RouteState())
@@ -133,6 +181,24 @@ object PlaybackOutputRoutes {
     @Volatile
     private var targetDevice: AudioDeviceInfo? = null
 
+    @Volatile
+    private var targetCapabilities: PlaybackOutputDeviceCapabilities? = null
+
+    @Volatile
+    private var dopSettingsProvider: (() -> PlaybackSettings)? = null
+
+    @Volatile
+    private var dopVolumeProvider: (() -> Float)? = null
+
+    @Volatile
+    private var dopInvalidatedCallback: (() -> Unit)? = null
+
+    @Volatile
+    private var mixerBlockedChecker: ((Int?) -> Boolean)? = null
+
+    @Volatile
+    private var lastDopFallbackReason: String? = null
+
     private var systemDevice: AudioDeviceInfo? = null
     private var connectedDevices = emptyList<AudioDeviceInfo>()
     private var deviceCallback: AudioDeviceCallback? = null
@@ -142,16 +208,139 @@ object PlaybackOutputRoutes {
     private var bluetoothObserver: BluetoothCodecObserver? = null
     private var routeChanged: ((Int?, Set<Int>) -> Unit)? = null
 
-    // Extractor pre-read runs before an output exists and can only choose safe PCM conversion.
-    @Suppress("UNUSED_PARAMETER")
-    internal fun evaluateDopGate(dsdSampleRateHz: Int): DopGateDecision = DopGateDecision(
-        allowed = false,
-        reason = "Verified DoP output is unavailable on the generic sink; converting DSD to PCM",
-    )
+    internal fun bindDopRuntime(
+        settingsProvider: () -> PlaybackSettings,
+        volumeProvider: () -> Float,
+        onInvalidatedMidStream: () -> Unit,
+        isMixerBlockedForDevice: (Int?) -> Boolean = { false },
+    ) {
+        dopSettingsProvider = settingsProvider
+        dopVolumeProvider = volumeProvider
+        dopInvalidatedCallback = onInvalidatedMidStream
+        mixerBlockedChecker = isMixerBlockedForDevice
+    }
 
-    // Compatibility with callers in PlaybackEngine and SubsonicMediaSourceFactory.
-    internal fun resetDopProbeCache() = Unit
-    internal fun notifyDopInvalidatedMidStream() = Unit
+    internal fun currentTargetCapabilities(): PlaybackOutputDeviceCapabilities? = targetCapabilities
+
+    internal fun setTargetCapabilitiesForTesting(capabilities: PlaybackOutputDeviceCapabilities?) {
+        targetCapabilities = capabilities
+        routeState.value = routeState.value.copy(capabilities = capabilities)
+        _activeCategory.value = capabilities?.category
+    }
+
+    internal fun isDopAllowedNow(dsdSampleRateHz: Int? = null): Boolean {
+        val settings = dopSettingsProvider?.invoke() ?: return false
+        if (settings.dsdOutputMode != DsdOutputMode.DOP_WHEN_VERIFIED_BIT_PERFECT) return false
+        if (!settings.directBypass) return false
+        if (abs(settings.playbackSpeed - 1.0f) > 1e-5f) return false
+        val volume = dopVolumeProvider?.invoke() ?: 1.0f
+        if (abs(volume - 1.0f) > 1e-5f) return false
+        val caps = targetCapabilities ?: return false
+        if (caps.category != AudioDeviceCategory.USB_DAC || !caps.supportsBitPerfectMixer) return false
+        if (mixerBlockedChecker?.invoke(caps.deviceId) == true) return false
+        val activeMixer = routeState.value.mixer
+        if (activeMixer.status == MixerNegotiationStatus.FAILED_FALLBACK) return false
+        if (dsdSampleRateHz != null) {
+            if (dsdSampleRateHz <= 0 || dsdSampleRateHz % 16 != 0) return false
+            val dopRate = dsdSampleRateHz / 16
+            if (dopRate < 176_400) return false
+            return caps.bitPerfectFormats.any {
+                it.sampleRateHz == dopRate &&
+                    it.channelMask == AudioFormat.CHANNEL_OUT_STEREO &&
+                    (it.pcmEncoding == C.ENCODING_PCM_32BIT || it.pcmEncoding == C.ENCODING_PCM_24BIT)
+            }
+        }
+        return caps.bitPerfectFormats.any {
+            it.channelMask == AudioFormat.CHANNEL_OUT_STEREO &&
+                (it.pcmEncoding == C.ENCODING_PCM_32BIT || it.pcmEncoding == C.ENCODING_PCM_24BIT)
+        }
+    }
+
+    internal fun evaluateDopGate(dsdSampleRateHz: Int): DopGateDecision {
+        val settings = dopSettingsProvider?.invoke()
+            ?: return DopGateDecision(
+                allowed = false,
+                reason = "Verified DoP output is unavailable on the generic sink; converting DSD to PCM",
+            )
+        val caps = targetCapabilities
+        val volume = dopVolumeProvider?.invoke() ?: 1.0f
+        val state = routeState.value
+        val requiredDopRate = if (dsdSampleRateHz > 0 && dsdSampleRateHz % 16 == 0) dsdSampleRateHz / 16 else -1
+        val mixerBlocked = mixerBlockedChecker?.invoke(caps?.deviceId) == true
+
+        val matchingBitPerfect = if (!mixerBlocked && caps != null && requiredDopRate >= 176_400) {
+            caps.bitPerfectFormats.firstOrNull {
+                it.sampleRateHz == requiredDopRate &&
+                    it.channelMask == AudioFormat.CHANNEL_OUT_STEREO &&
+                    it.pcmEncoding == C.ENCODING_PCM_32BIT
+            } ?: caps.bitPerfectFormats.firstOrNull {
+                it.sampleRateHz == requiredDopRate &&
+                    it.channelMask == AudioFormat.CHANNEL_OUT_STEREO &&
+                    it.pcmEncoding == C.ENCODING_PCM_24BIT
+            }
+        } else {
+            null
+        }
+
+        val activeMixer = state.mixer
+        val effectiveMixerStatus = when {
+            mixerBlocked || activeMixer.status == MixerNegotiationStatus.FAILED_FALLBACK ->
+                MixerNegotiationStatus.FAILED_FALLBACK
+            activeMixer.status == MixerNegotiationStatus.BIT_PERFECT_ACTIVE ->
+                MixerNegotiationStatus.BIT_PERFECT_ACTIVE
+            matchingBitPerfect != null ->
+                MixerNegotiationStatus.BIT_PERFECT_ACTIVE
+            caps?.category == AudioDeviceCategory.USB_DAC ->
+                MixerNegotiationStatus.DEFAULT_MIXER
+            else -> activeMixer.status
+        }
+
+        val decision = DopSafetyGate.evaluate(
+            DopGateInput(
+                dsdOutputMode = settings.dsdOutputMode,
+                directBypass = settings.directBypass,
+                playbackSpeed = settings.playbackSpeed,
+                playerVolume = volume,
+                deviceCategory = caps?.category ?: state.device?.let { categorizeAudioDeviceType(it.type) },
+                mixerStatus = effectiveMixerStatus,
+                dsdSampleRateHz = dsdSampleRateHz,
+                supportedSampleRatesHz = caps?.supportedSampleRatesHz.orEmpty(),
+                supportedPcmEncodings = caps?.supportedPcmEncodings.orEmpty(),
+                negotiatedMixerSampleRateHz = matchingBitPerfect?.sampleRateHz
+                    ?: activeMixer.selectedCandidate?.sampleRateHz,
+                negotiatedMixerEncoding = matchingBitPerfect?.pcmEncoding
+                    ?: activeMixer.selectedCandidate?.encoding,
+            ),
+        )
+        val fallbackReason = if (!decision.allowed && settings.dsdOutputMode == DsdOutputMode.DOP_WHEN_VERIFIED_BIT_PERFECT) {
+            decision.reason
+        } else {
+            null
+        }
+        lastDopFallbackReason = fallbackReason
+        if (routeState.value.dopFallbackReason != fallbackReason) {
+            routeState.value = routeState.value.copy(dopFallbackReason = fallbackReason)
+        }
+        return decision
+    }
+
+    internal fun resetDopProbeCache() {
+        lastDopFallbackReason = null
+        if (routeState.value.dopFallbackReason != null) {
+            routeState.value = routeState.value.copy(dopFallbackReason = null)
+        }
+        targetDevice?.let { device ->
+            val probed = probeDeviceCapabilities(device, audioManager)
+            targetCapabilities = probed
+            if (routeState.value.device?.id == device.id) {
+                routeState.value = routeState.value.copy(capabilities = probed)
+            }
+        }
+    }
+
+    internal fun notifyDopInvalidatedMidStream() {
+        dopInvalidatedCallback?.invoke()
+    }
 
     internal fun start(
         context: Context,
@@ -191,6 +380,12 @@ object PlaybackOutputRoutes {
         connectedDevices = emptyList()
         systemDevice = null
         targetDevice = null
+        targetCapabilities = null
+        dopSettingsProvider = null
+        dopVolumeProvider = null
+        dopInvalidatedCallback = null
+        mixerBlockedChecker = null
+        lastDopFallbackReason = null
         bluetoothObserver?.stop()
         bluetoothObserver = null
         bluetoothCodecLabel.value = null
@@ -209,7 +404,15 @@ object PlaybackOutputRoutes {
         val backend = if (output is AaudioAudioOutput) {
             info?.backendKind ?: OutputBackendKind.AAUDIO_LEGACY_LOW_LATENCY
         } else OutputBackendKind.AUDIOTRACK
-        updateOutputRoute(RouteState(track = track, aaudioInfo = info, backendKind = backend, mixer = mixer))
+        updateOutputRoute(
+            RouteState(
+                track = track,
+                aaudioInfo = info,
+                backendKind = backend,
+                mixer = mixer,
+                dopFallbackReason = lastDopFallbackReason,
+            ),
+        )
         if (track != null) {
             val listener = AudioRouting.OnRoutingChangedListener {
                 if (activeOutput === output) updateOutputRoute(routeState.value)
@@ -224,7 +427,14 @@ object PlaybackOutputRoutes {
         if (activeOutput !== output) return
         detachTrack()
         activeOutput = null
-        publishRoute(RouteState(device = systemDevice))
+        val device = systemDevice
+        publishRoute(
+            RouteState(
+                device = device,
+                capabilities = probeDeviceCapabilities(device, audioManager),
+                dopFallbackReason = lastDopFallbackReason,
+            ),
+        )
     }
 
     internal fun onAaudioInfoUpdated(info: AaudioStreamInfo) {
@@ -251,10 +461,14 @@ object PlaybackOutputRoutes {
         val active = if (Build.VERSION.SDK_INT >= 33) {
             Api33MediaDevices.getForMedia(manager).filter { device -> connectedDevices.any { it.id == device.id } }
         } else emptyList()
-        val nextSystemDevice = bestDevice(active) ?: bestDevice(connectedDevices)
+        val activeIds = active.map { it.id }.toSet()
+        val nextSystemDevice = bestDevice(connectedDevices, activeIds, manager)
         val changed = systemDevice?.id != nextSystemDevice?.id
         systemDevice = nextSystemDevice
-        if (changed || targetDevice == null || targetDevice?.id in disconnectedIds) targetDevice = nextSystemDevice
+        if (changed || targetDevice == null || targetDevice?.id in disconnectedIds) {
+            targetDevice = nextSystemDevice
+        }
+        targetCapabilities = probeDeviceCapabilities(targetDevice, manager)
         val current = routeState.value
         val negotiationLost = current.mixer.deviceId?.let { it in disconnectedIds || changed && it != targetDevice?.id } == true
         val info = current.aaudioInfo?.takeUnless { it.deviceId in disconnectedIds }
@@ -275,13 +489,22 @@ object PlaybackOutputRoutes {
         val switched = actual != null && routeState.value.actualDeviceId?.let { it != actual.id } == true
         if (updateTarget && actual != null && (mixerMismatch || switched)) {
             targetDevice = actual
+            targetCapabilities = probeDeviceCapabilities(actual, audioManager)
             routeChanged?.invoke(actual.id, emptySet())
+        }
+        val resolvedDevice = actual ?: systemDevice
+        val resolvedCaps = when {
+            resolvedDevice == null -> null
+            resolvedDevice.id == targetDevice?.id && targetCapabilities != null -> targetCapabilities
+            else -> probeDeviceCapabilities(resolvedDevice, audioManager)
         }
         publishRoute(
             state.copy(
-                device = actual ?: systemDevice,
+                device = resolvedDevice,
+                capabilities = resolvedCaps,
                 actualDeviceId = actual?.id,
                 mixer = if (mixerMismatch) noMixerResult() else mixer,
+                dopFallbackReason = lastDopFallbackReason,
             ),
         )
     }
@@ -296,8 +519,25 @@ object PlaybackOutputRoutes {
         _activeCategory.value = device?.let { categorizeAudioDeviceType(it.type) }
     }
 
-    private fun bestDevice(devices: List<AudioDeviceInfo>): AudioDeviceInfo? {
-        val bestId = OutputDeviceSelector.selectBestMediaOutputId(devices.map { OutputDeviceDescriptor(it.id, it.type, it.isSink) })
+    private fun bestDevice(
+        devices: List<AudioDeviceInfo>,
+        activeMediaIds: Set<Int>,
+        manager: AudioManager?,
+    ): AudioDeviceInfo? {
+        val bestId = OutputDeviceSelector.selectBestMediaOutputId(
+            devices.map { device ->
+                val category = categorizeAudioDeviceType(device.type)
+                val supportsBitPerfect = category == AudioDeviceCategory.USB_DAC &&
+                    Android14MixerAttributeNegotiator.probeSupportedBitPerfectFormats(manager, device).orEmpty().isNotEmpty()
+                OutputDeviceDescriptor(
+                    id = device.id,
+                    type = device.type,
+                    isSink = device.isSink,
+                    isMediaRouted = device.id in activeMediaIds,
+                    supportsBitPerfect = supportsBitPerfect,
+                )
+            },
+        )
         return devices.firstOrNull { it.id == bestId }
     }
 
@@ -310,21 +550,118 @@ object PlaybackOutputRoutes {
         val backend = state.backendKind
         if (device == null && backend == null) return null
         val type = device?.type ?: AudioDeviceInfo.TYPE_UNKNOWN
+        val category = categorizeAudioDeviceType(type)
         val info = state.aaudioInfo?.takeUnless { it.isDisconnected }
-        val mixer = state.mixer.takeIf { it.deviceId == null || it.deviceId == state.actualDeviceId } ?: noMixerResult()
+        // Preserve leased mixer telemetry until an actual conflicting routedDevice is observed.
+        val mixer = resolveEffectiveMixer(state.mixer, state.actualDeviceId)
+        val caps = state.capabilities
+        val rates = caps?.supportedSampleRatesHz?.takeIf { it.isNotEmpty() }
+            ?: device?.sampleRates?.toList()?.filter { it > 0 }?.distinct()?.sorted().orEmpty()
+        val encodings = caps?.supportedPcmEncodings?.mapNotNull(::pcmEncoding).orEmpty()
+        val supportsBitPerfect = if (Build.VERSION.SDK_INT >= 34 && category == AudioDeviceCategory.USB_DAC && caps != null) {
+            caps.supportsBitPerfectMixer
+        } else {
+            null
+        }
+        val negotiatedCandidate = mixer.selectedCandidate
+        val negotiatedEncoding = negotiatedCandidate?.encoding?.let(::platformToMedia3PcmEncoding)?.let(::pcmEncoding)
+        val hardwareRate = info?.hardwareSampleRate?.takeIf { it > 0 }
+            ?: negotiatedCandidate?.takeIf { it.isBitPerfect }?.sampleRateHz
+        val hardwareEncoding = info?.hardwarePcmEncoding?.let(::pcmEncoding)
+            ?: negotiatedEncoding?.takeIf { negotiatedCandidate.isBitPerfect }
         return PlaybackOutputDevice(
             type = type,
             productName = device?.productName?.toString()?.takeIf(String::isNotBlank),
+            category = category,
             bluetoothCodecLabel = btCodec.takeIf { type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP },
-            supportedSampleRatesHz = device?.sampleRates?.toList()?.sorted().orEmpty(),
+            supportedSampleRatesHz = rates,
             mixerStatus = mixer.status,
             mixerDetail = mixer.detail,
             backendKind = backend,
             bufferCapacityFrames = info?.bufferCapacityFrames ?: state.track?.safeBufferCapacityFrames(),
             xRunCount = info?.xRunCount ?: state.track?.safeUnderrunCount(),
-            hardwareSampleRateHz = info?.hardwareSampleRate?.takeIf { it > 0 },
-            hardwarePcmEncoding = info?.hardwarePcmEncoding?.let(::pcmEncoding),
+            hardwareSampleRateHz = hardwareRate,
+            hardwarePcmEncoding = hardwareEncoding,
+            supportedPcmEncodings = encodings,
+            supportsBitPerfectMixer = supportsBitPerfect,
+            negotiatedSampleRateHz = negotiatedCandidate?.sampleRateHz,
+            negotiatedPcmEncoding = negotiatedEncoding,
+            dopFallbackReason = state.dopFallbackReason,
         )
+    }
+
+    internal fun resolveEffectiveMixer(
+        mixer: MixerNegotiationResult,
+        actualDeviceId: Int?,
+    ): MixerNegotiationResult = mixer.takeIf {
+        it.deviceId == null || actualDeviceId == null || it.deviceId == actualDeviceId
+    } ?: noMixerResult()
+
+    internal fun buildDeviceCapabilities(
+        deviceId: Int?,
+        category: AudioDeviceCategory,
+        legacySampleRates: List<Int>,
+        legacyEncodings: List<Int>,
+        profileSampleRates: List<Int> = emptyList(),
+        profileEncodings: List<Int> = emptyList(),
+        bitPerfectFormats: List<BitPerfectPcmFormat> = emptyList(),
+    ): PlaybackOutputDeviceCapabilities {
+        val rates = buildSet {
+            legacySampleRates.filterTo(this) { it > 0 }
+            profileSampleRates.filterTo(this) { it > 0 }
+            bitPerfectFormats.asSequence().map { it.sampleRateHz }.filterTo(this) { it > 0 }
+        }.sorted()
+        val encodings = buildSet {
+            legacyEncodings.mapNotNullTo(this, ::platformToMedia3PcmEncoding)
+            profileEncodings.mapNotNullTo(this, ::platformToMedia3PcmEncoding)
+            bitPerfectFormats.mapTo(this) { it.pcmEncoding }
+        }.sortedBy(::pcmEncodingOrder)
+        val bitDepths = encodings.mapNotNull { pcmEncoding(it)?.bitDepth }.distinct().sorted()
+        return PlaybackOutputDeviceCapabilities(
+            deviceId = deviceId,
+            category = category,
+            supportedSampleRatesHz = rates,
+            supportedPcmEncodings = encodings,
+            supportedBitDepths = bitDepths,
+            supportsBitPerfectMixer = bitPerfectFormats.isNotEmpty(),
+            bitPerfectFormats = bitPerfectFormats,
+        )
+    }
+
+    private fun probeDeviceCapabilities(
+        device: AudioDeviceInfo?,
+        manager: AudioManager?,
+    ): PlaybackOutputDeviceCapabilities? {
+        if (device == null || !device.isSink) return null
+        val category = categorizeAudioDeviceType(device.type)
+        val profileRates = mutableListOf<Int>()
+        val profileEncodings = mutableListOf<Int>()
+        if (Build.VERSION.SDK_INT >= 31) {
+            Api31AudioProfiles.collectLinearPcm(device, profileRates, profileEncodings)
+        }
+        val bitPerfectFormats = if (category == AudioDeviceCategory.USB_DAC || category == AudioDeviceCategory.WIRED) {
+            Android14MixerAttributeNegotiator.probeSupportedBitPerfectFormats(manager, device).orEmpty()
+        } else {
+            emptyList()
+        }
+        return buildDeviceCapabilities(
+            deviceId = device.id,
+            category = category,
+            legacySampleRates = runCatching { device.sampleRates.toList() }.getOrDefault(emptyList()),
+            legacyEncodings = runCatching { device.encodings.toList() }.getOrDefault(emptyList()),
+            profileSampleRates = profileRates,
+            profileEncodings = profileEncodings,
+            bitPerfectFormats = bitPerfectFormats,
+        )
+    }
+
+    private fun pcmEncodingOrder(media3Encoding: Int): Int = when (media3Encoding) {
+        C.ENCODING_PCM_8BIT -> 0
+        C.ENCODING_PCM_16BIT -> 1
+        C.ENCODING_PCM_24BIT -> 2
+        C.ENCODING_PCM_32BIT -> 3
+        C.ENCODING_PCM_FLOAT -> 4
+        else -> 5
     }
 
     private fun AudioTrack.safeRoutedDevice(): AudioDeviceInfo? =
@@ -335,6 +672,26 @@ object PlaybackOutputRoutes {
 
     private fun AudioTrack.safeUnderrunCount(): Int? =
         runCatching { if (state == AudioTrack.STATE_INITIALIZED) underrunCount else null }.getOrNull()
+
+    @RequiresApi(31)
+    private object Api31AudioProfiles {
+        fun collectLinearPcm(
+            device: AudioDeviceInfo,
+            outRates: MutableList<Int>,
+            outEncodings: MutableList<Int>,
+        ) {
+            runCatching {
+                for (profile in device.audioProfiles) {
+                    if (profile.encapsulationType != AudioProfile.AUDIO_ENCAPSULATION_TYPE_NONE) continue
+                    if (platformToMedia3PcmEncoding(profile.format) == null) continue
+                    outEncodings += profile.format
+                    for (rate in profile.sampleRates) {
+                        if (rate > 0) outRates += rate
+                    }
+                }
+            }
+        }
+    }
 
     @RequiresApi(33)
     private object Api33MediaDevices {

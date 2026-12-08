@@ -14,14 +14,25 @@ internal object CodecFloatRepackedTo24
 
 /** Restores packed PCM24 when a platform decoder returns float for an integer source. */
 @UnstableApi
-internal class CodecPcm24AudioSink(delegate: AudioSink) : ForwardingAudioSink(delegate) {
+internal class CodecPcm24AudioSink(
+    delegate: AudioSink,
+    private val onSilentTruncationDetected: ((sourceBitDepth: Int) -> Unit)? = null,
+) : ForwardingAudioSink(delegate) {
     var sourceBitDepth = 0
+    var wasSilentlyTruncated = false
+        private set
     private var floatConfig: AudioSinkConfig? = null
     private var pendingInput: ByteBuffer? = null
     private var packed = ByteBuffer.allocateDirect(0).order(ByteOrder.LITTLE_ENDIAN)
 
     override fun configure(config: AudioSinkConfig) {
         val format = config.format
+        wasSilentlyTruncated = sourceBitDepth > 16 &&
+            format.sampleMimeType == MimeTypes.AUDIO_RAW &&
+            format.pcmEncoding == C.ENCODING_PCM_16BIT
+        if (wasSilentlyTruncated) {
+            onSilentTruncationDetected?.invoke(sourceBitDepth)
+        }
         if (sourceBitDepth in 17..24 && format.sampleMimeType == MimeTypes.AUDIO_RAW &&
             format.pcmEncoding == C.ENCODING_PCM_FLOAT && format.channelCount > 0
         ) {
@@ -84,5 +95,6 @@ internal class CodecPcm24AudioSink(delegate: AudioSink) : ForwardingAudioSink(de
         pendingInput = null
         floatConfig = null
         sourceBitDepth = 0
+        wasSilentlyTruncated = false
     }
 }

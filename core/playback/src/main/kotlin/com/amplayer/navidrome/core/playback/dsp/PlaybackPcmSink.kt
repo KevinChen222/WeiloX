@@ -8,6 +8,8 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.common.util.Util
 import androidx.media3.exoplayer.audio.AudioOffloadSupport
 import androidx.media3.exoplayer.audio.AudioSink
+import com.amplayer.navidrome.core.model.DsdDeliveryMode
+import com.amplayer.navidrome.core.playback.DsdDeliveryObservation
 import com.google.common.primitives.ImmutableIntArray
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -71,6 +73,11 @@ internal class PlaybackPcmSink(
         }
         deferredConfig = null
         val format = audioSinkConfig.format
+        val dsdObs = format.customData as? DsdDeliveryObservation
+        outputs.setCurrentStreamDop(
+            isDop = dsdObs?.mode == DsdDeliveryMode.DOP,
+            dsdSampleRateHz = dsdObs?.sourceSampleRateHz,
+        )
         val wide = usesWideCarrier(format)
         val channelMapping = audioSinkConfig.outputChannelMapping
         // An even number of packed PCM24 samples fills whole PCM16 slots. With no remapping,
@@ -197,6 +204,7 @@ internal class PlaybackPcmSink(
 
     override fun reset() {
         deferredConfig = null
+        outputs.setCurrentStreamDop(isDop = false, dsdSampleRateHz = null)
         super.reset()
         finishInput(consumed = false)
         pcmChain.configuringEncoding = C.ENCODING_INVALID

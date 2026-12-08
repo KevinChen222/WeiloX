@@ -114,4 +114,10 @@
     <string name="signal_dsd_delivery">DSD 输出方式</string>
     <string name="signal_dsd_delivery_pcm">PCM</string>
     <string name="signal_dsd_delivery_dop">DoP</string>
+    <string name="signal_dsd_dop_fallback">DoP 回退原因</string>
+    <string name="signal_dac_supported_rates">DAC 支持采样率</string>
+    <string name="signal_dac_supported_depths">DAC 支持位深</string>
+    <string name="signal_dac_bit_perfect_support">系统 HAL 位精确直通</string>
+    <string name="signal_dac_bit_perfect_yes">支持</string>
+    <string name="signal_dac_bit_perfect_no">设备 HAL 未开放</string>
 </resources>
