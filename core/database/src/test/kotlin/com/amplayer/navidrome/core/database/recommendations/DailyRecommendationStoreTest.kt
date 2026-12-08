@@ -4,6 +4,7 @@ import com.amplayer.navidrome.core.database.dao.AlbumSignalRow
 import com.amplayer.navidrome.core.database.dao.DailyRecommendationDao
 import com.amplayer.navidrome.core.database.dao.DailyRecommendationEventRow
 import com.amplayer.navidrome.core.database.dao.DailyRecommendationItemKey
+import com.amplayer.navidrome.core.database.dao.ExposedSongDayRow
 import com.amplayer.navidrome.core.database.dao.LegacyHistoryRow
 import com.amplayer.navidrome.core.database.dao.SongDao
 import com.amplayer.navidrome.core.database.entity.AlbumArtistCrossRef
@@ -556,6 +557,143 @@ class DailyRecommendationStoreTest {
         }
     }
 
+    @Test
+    fun `readInput returns recentExposureDaysAgo within 45 days using latest day and excluding today without write tx`() = runTest {
+        var txCount = 0
+        withStore(onTransaction = { txCount++ }) { conn, store, _ ->
+            val allSongIds = listOf("s-expired", "s-edge45", "s-multi", "s-today-past", "s-today-only", "s-folder", "s-local")
+            for (id in allSongIds) {
+                conn.insertSong(serverA.value, id, "Title $id")
+            }
+            conn.insertFolderMembership(serverA.value, "s-folder", "f1")
+            conn.insertFolderMembership(serverA.value, "s-today-only", "f1")
+
+            val token = requireNotNull(store.activate(serverA))
+            suspend fun publishDay(folderKey: String, folderId: String?, targetDay: Long, songIds: List<String>) {
+                val c = requireNotNull(store.prepare(serverA, folderKey, targetDay, token))
+                val generatedAt = now - (day - targetDay) * DAY_MS
+                assertTrue(
+                    store.publish(
+                        claim = c,
+                        generatedAtMs = generatedAt,
+                        zoneId = "UTC",
+                        manualOrdinal = 0,
+                        algorithmVersion = 2,
+                        provisional = false,
+                        songIds = songIds,
+                        folderId = folderId,
+                        enabledRootIds = emptyList(),
+                    ),
+                )
+            }
+
+            publishDay("all", null, day - 46, listOf("s-expired"))
+            publishDay("all", null, day - 45, listOf("s-edge45"))
+            publishDay("all", null, day - 20, listOf("s-multi"))
+            publishDay("all", null, day - 12, listOf("s-today-past"))
+            publishDay("all", null, day - 3, listOf("s-multi"))
+            publishDay("all", null, day, listOf("s-today-only", "s-today-past"))
+
+            val claimAll = requireNotNull(store.prepare(serverA, "all", day, token))
+            txCount = 0
+            val inputsAll = store.readInput(claimAll, null, emptyList(), nowMs = now)
+            assertEquals("readInput must remain strictly read-only", 0, txCount)
+            assertEquals(
+                mapOf(
+                    "s-multi" to 3,
+                    "s-today-past" to 12,
+                    "s-edge45" to 45,
+                ),
+                inputsAll.recentExposureDaysAgo,
+            )
+            assertEquals(setOf("s-multi", "s-today-past", "s-edge45"), inputsAll.exposedIds)
+
+            // Folder scope check
+            publishDay("folder:f1", "f1", day - 7, listOf("s-folder"))
+            publishDay("folder:f1", "f1", day, listOf("s-today-only"))
+            val claimFolder = requireNotNull(store.prepare(serverA, "folder:f1", day, token))
+            val inputsFolder = store.readInput(claimFolder, "f1", emptyList(), nowMs = now)
+            assertEquals(mapOf("s-folder" to 7), inputsFolder.recentExposureDaysAgo)
+            assertEquals(setOf("s-folder"), inputsFolder.exposedIds)
+
+            // Local scope check
+            conn.insertLocalRoot(localServer.value, "root-1")
+            conn.insertSong(localServer.value, "l-past", "Local Past")
+            conn.insertSong(localServer.value, "l-today", "Local Today")
+            conn.insertLocalEntry(localServer.value, "root-1", "l-past")
+            conn.insertLocalEntry(localServer.value, "root-1", "l-today")
+            val localToken = requireNotNull(store.activate(localServer))
+            val localPastClaim = requireNotNull(store.prepare(localServer, "local", day - 19, localToken))
+            assertTrue(
+                store.publish(
+                    claim = localPastClaim,
+                    generatedAtMs = now - 19 * DAY_MS,
+                    zoneId = "UTC",
+                    manualOrdinal = 0,
+                    algorithmVersion = 2,
+                    provisional = false,
+                    songIds = listOf("l-past"),
+                    folderId = null,
+                    enabledRootIds = listOf("root-1"),
+                ),
+            )
+            val localTodayClaim = requireNotNull(store.prepare(localServer, "local", day, localToken))
+            assertTrue(
+                store.publish(
+                    claim = localTodayClaim,
+                    generatedAtMs = now,
+                    zoneId = "UTC",
+                    manualOrdinal = 0,
+                    algorithmVersion = 2,
+                    provisional = false,
+                    songIds = listOf("l-today"),
+                    folderId = null,
+                    enabledRootIds = listOf("root-1"),
+                ),
+            )
+            val localReadClaim = requireNotNull(store.prepare(localServer, "local", day, localToken))
+            val localInputs = store.readInput(localReadClaim, null, listOf("root-1"), nowMs = now)
+            assertEquals(mapOf("l-past" to 19), localInputs.recentExposureDaysAgo)
+        }
+    }
+
+    @Test
+    fun `prune retains 45 days of snapshots and removes older snapshots`() = runTest {
+        assertEquals(45, DailyRecommendationStore.SNAPSHOT_RETENTION_DAYS)
+        withStore { conn, store, _ ->
+            conn.insertSong(serverA.value, "s1", "Track 1")
+            val token = requireNotNull(store.activate(serverA))
+
+            // Publish 47 consecutive days: (day - 46) .. day
+            for (offset in 46 downTo 0) {
+                val targetDay = day - offset
+                val claim = requireNotNull(store.prepare(serverA, "all", targetDay, token))
+                assertTrue(
+                    store.publish(
+                        claim = claim,
+                        generatedAtMs = now - offset * DAY_MS,
+                        zoneId = "UTC",
+                        manualOrdinal = 0,
+                        algorithmVersion = 2,
+                        provisional = false,
+                        songIds = listOf("s1"),
+                        folderId = null,
+                        enabledRootIds = emptyList(),
+                    ),
+                )
+            }
+
+            store.prune(serverA, day, now)
+            val remainingDays = conn.querySnapshotDays(serverA.value, "all")
+            assertEquals(45, remainingDays.size)
+            assertEquals((day - 44..day).toList(), remainingDays)
+            assertFalse("day - 46 must be pruned", (day - 46) in remainingDays)
+            assertTrue("day - 44 must be retained", (day - 44) in remainingDays)
+            assertTrue("day - 30 must be retained", (day - 30) in remainingDays)
+            assertTrue("today must be retained", day in remainingDays)
+        }
+    }
+
     private suspend fun withStore(
         onTransaction: () -> Unit = {},
         block: suspend (Connection, DailyRecommendationStore, () -> Unit) -> Unit,
@@ -754,6 +892,18 @@ class DailyRecommendationStoreTest {
             stmt.setLong(3, day)
             stmt.executeQuery().use { rs ->
                 return buildList { while (rs.next()) add(rs.getInt(1)) }
+            }
+        }
+    }
+
+    private fun Connection.querySnapshotDays(serverId: String, folderKey: String): List<Long> {
+        prepareStatement(
+            "SELECT day FROM daily_reco_snapshots WHERE serverId = ? AND folderKey = ? ORDER BY day ASC",
+        ).use { stmt ->
+            stmt.setString(1, serverId)
+            stmt.setString(2, folderKey)
+            stmt.executeQuery().use { rs ->
+                return buildList { while (rs.next()) add(rs.getLong(1)) }
             }
         }
     }
@@ -1178,6 +1328,79 @@ private class JdbcDailyRecommendationDao(private val conn: Connection) : DailyRe
     override suspend fun exposedIdsFolder(serverId: String, folderKey: String, folderId: String, day: Long, firstDay: Long, limit: Int): List<String> = emptyList()
     override suspend fun exposedIdsLocal(serverId: String, folderKey: String, enabledRootIds: List<String>, day: Long, firstDay: Long, limit: Int): List<String> = emptyList()
 
+    override suspend fun exposedSongDaysAll(
+        serverId: String,
+        folderKey: String,
+        day: Long,
+        firstDay: Long,
+        limit: Int,
+    ): List<ExposedSongDayRow> = query(
+        """
+        SELECT i.songId AS songId, MAX(i.day) AS lastDay
+        FROM daily_reco_items AS i
+        INNER JOIN daily_reco_snapshots AS h
+          ON h.serverId = i.serverId AND h.folderKey = i.folderKey AND h.day = i.day
+        WHERE i.serverId = ? AND i.folderKey = ? AND i.day < ? AND i.day >= ?
+        GROUP BY i.songId
+        ORDER BY lastDay DESC, i.songId ASC
+        LIMIT ?
+        """.trimIndent(),
+        serverId, folderKey, day, firstDay, limit,
+    ) { ExposedSongDayRow(it.getString("songId"), it.getLong("lastDay")) }
+
+    override suspend fun exposedSongDaysFolder(
+        serverId: String,
+        folderKey: String,
+        folderId: String,
+        day: Long,
+        firstDay: Long,
+        limit: Int,
+    ): List<ExposedSongDayRow> = query(
+        """
+        SELECT i.songId AS songId, MAX(i.day) AS lastDay
+        FROM daily_reco_items AS i
+        INNER JOIN daily_reco_snapshots AS h
+          ON h.serverId = i.serverId AND h.folderKey = i.folderKey AND h.day = i.day
+        INNER JOIN daily_reco_folder_membership AS m
+          ON m.serverId = i.serverId AND m.songId = i.songId AND m.folderId = ?
+        WHERE i.serverId = ? AND i.folderKey = ? AND i.day < ? AND i.day >= ?
+        GROUP BY i.songId
+        ORDER BY lastDay DESC, i.songId ASC
+        LIMIT ?
+        """.trimIndent(),
+        folderId, serverId, folderKey, day, firstDay, limit,
+    ) { ExposedSongDayRow(it.getString("songId"), it.getLong("lastDay")) }
+
+    override suspend fun exposedSongDaysLocal(
+        serverId: String,
+        folderKey: String,
+        enabledRootIds: List<String>,
+        day: Long,
+        firstDay: Long,
+        limit: Int,
+    ): List<ExposedSongDayRow> = if (enabledRootIds.isEmpty()) {
+        emptyList()
+    } else {
+        query(
+            """
+            SELECT i.songId AS songId, MAX(i.day) AS lastDay
+            FROM daily_reco_items AS i
+            INNER JOIN daily_reco_snapshots AS h
+              ON h.serverId = i.serverId AND h.folderKey = i.folderKey AND h.day = i.day
+            INNER JOIN local_root_entries AS e
+              ON e.serverId = i.serverId AND e.itemId = i.songId AND e.kind = 'song'
+            INNER JOIN local_root_snapshots AS rs
+              ON rs.serverId = e.serverId AND rs.rootId = e.rootId AND rs.pendingReconnect = 0
+            WHERE i.serverId = ? AND i.folderKey = ? AND i.day < ? AND i.day >= ?
+              AND e.rootId IN (${placeholders(enabledRootIds.size)})
+            GROUP BY i.songId
+            ORDER BY lastDay DESC, i.songId ASC
+            LIMIT ?
+            """.trimIndent(),
+            listOf<Any?>(serverId, folderKey, day, firstDay) + enabledRootIds + listOf<Any?>(limit),
+        ) { ExposedSongDayRow(it.getString("songId"), it.getLong("lastDay")) }
+    }
+
     override suspend fun upsertListenEvent(event: DailyRecommendationListenEventEntity) {
         update(
             """
@@ -1246,9 +1469,26 @@ private class JdbcDailyRecommendationDao(private val conn: Connection) : DailyRe
         }
     }
 
-    override suspend fun deleteOldSnapshots(serverId: String, oldestDay: Long, cutoffMs: Long): Int = 0
-    override suspend fun folderKeys(serverId: String): List<String> = emptyList()
-    override suspend fun trimSnapshots(serverId: String, folderKey: String, day: Long, maxSnapshots: Int): Int = 0
+    override suspend fun deleteOldSnapshots(serverId: String, oldestDay: Long, cutoffMs: Long): Int = update(
+        "DELETE FROM daily_reco_snapshots WHERE serverId = ? AND day < ? AND generatedAtMs < ?",
+        serverId, oldestDay, cutoffMs,
+    )
+
+    override suspend fun folderKeys(serverId: String): List<String> = query(
+        "SELECT folderKey FROM daily_reco_scope_state WHERE serverId = ?",
+        serverId,
+    ) { it.getString(1) }
+
+    override suspend fun trimSnapshots(serverId: String, folderKey: String, day: Long, maxSnapshots: Int): Int = update(
+        """
+        DELETE FROM daily_reco_snapshots WHERE serverId = ? AND folderKey = ? AND day IN (
+            SELECT day FROM daily_reco_snapshots WHERE serverId = ? AND folderKey = ?
+            ORDER BY CASE WHEN day <= ? THEN day END DESC, day ASC
+            LIMIT -1 OFFSET ?
+        )
+        """.trimIndent(),
+        serverId, folderKey, serverId, folderKey, day, maxSnapshots,
+    )
     override suspend fun deleteExpiredListenEvents(serverId: String, cutoffMs: Long, batchSize: Int): Int = update(
         """
         DELETE FROM daily_reco_listen_events WHERE serverId = ? AND eventId IN (

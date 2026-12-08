@@ -80,6 +80,12 @@ data class DailyRecommendationWeights(
     val residualArtistDislikeWeight: Double = 0.50,
     val residualGenreDislikeWeight: Double = 0.35,
 
+    // Exposure cooldown & linear recovery
+    val exposureCooldownDays: Int = 30,
+    val exposureRecoveryDays: Int = 15,
+    val exposureCooldownPenalty: Double = 6.0,
+    val exposureRecoveryPenalty: Double = 0.85,
+
     // Slot ordering & BPM transition
     val bpmTransitionBonusMax: Double = 0.18,
     val bpmTransitionScoreGap: Double = 0.25,
@@ -98,5 +104,9 @@ data class DailyRecommendationWeights(
         require(serverFrequencyLogCap > 0.0) { "serverFrequencyLogCap must be > 0" }
         require(albumHeatLogCap > 0.0) { "albumHeatLogCap must be > 0" }
         require(serverPlayedMinRetention in 0.0..1.0) { "serverPlayedMinRetention must be in 0.0..1.0" }
+        require(exposureCooldownDays >= 0) { "exposureCooldownDays must be >= 0" }
+        require(exposureRecoveryDays >= 0) { "exposureRecoveryDays must be >= 0" }
+        require(exposureCooldownPenalty >= 0.0) { "exposureCooldownPenalty must be >= 0" }
+        require(exposureRecoveryPenalty >= 0.0) { "exposureRecoveryPenalty must be >= 0" }
     }
 }

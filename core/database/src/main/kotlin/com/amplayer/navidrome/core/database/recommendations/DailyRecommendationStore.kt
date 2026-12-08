@@ -201,18 +201,26 @@ class DailyRecommendationStore private constructor(
         } else {
             emptyMap()
         }
-        val exposedIds = when {
+        val exposedRows = when {
             claim.serverId.isLocalFolderId -> {
                 if (folderId != null || normalizedRoots.isEmpty()) emptyList()
-                else dao.exposedIdsLocal(server, claim.folderKey, normalizedRoots, claim.day, claim.day - EXPOSURE_DAYS, MAX_EXPOSED_IDS)
+                else dao.exposedSongDaysLocal(server, claim.folderKey, normalizedRoots, claim.day, claim.day - EXPOSURE_DAYS, MAX_EXPOSED_IDS)
             }
-            folderId == null -> dao.exposedIdsAll(
+            folderId == null -> dao.exposedSongDaysAll(
                 server, claim.folderKey, claim.day, claim.day - EXPOSURE_DAYS, MAX_EXPOSED_IDS,
             )
             !claim.folderKey.matchesFolder(folderId) -> emptyList()
-            else -> dao.exposedIdsFolder(
+            else -> dao.exposedSongDaysFolder(
                 server, claim.folderKey, folderId, claim.day, claim.day - EXPOSURE_DAYS, MAX_EXPOSED_IDS,
             )
+        }
+        val recentExposureDaysAgo = buildMap<String, Int>(exposedRows.size) {
+            for (row in exposedRows) {
+                val daysAgo = claim.day - row.lastDay
+                if (daysAgo in 1L..EXPOSURE_DAYS) {
+                    put(row.songId, daysAgo.toInt())
+                }
+            }
         }
         val userPlaylistIds = when {
             claim.serverId.isLocalFolderId -> dao.userPlaylistSongIdsLocal(server, normalizedRoots, MAX_PLAYLIST_SIGNALS)
@@ -288,7 +296,7 @@ class DailyRecommendationStore private constructor(
         return RecommendationInputs(
             songs = candidateSongs,
             events = (nonDislikeEvents + dislikeEvents).map(DailyRecommendationEventRow::toModel),
-            exposedIds = exposedIds.toSet(),
+            exposedIds = recentExposureDaysAgo.keys,
             nextCursor = sampled.lastOrNull(),
             albumSignals = albumSignals,
             starredArtistIds = starredArtistIds,
@@ -296,6 +304,7 @@ class DailyRecommendationStore private constructor(
             legacyHistoryTimestamps = legacyHistory,
             signalSongs = signalSongs,
             accountScopeKey = accountScopeKey?.takeUnless(String::isBlank),
+            recentExposureDaysAgo = recentExposureDaysAgo,
         )
     }
 
@@ -901,8 +910,8 @@ class DailyRecommendationStore private constructor(
     suspend fun prune(serverId: ServerId, day: Long, nowMs: Long) {
         inTransaction {
             val server = serverId.value
-            dao.deleteOldSnapshots(server, day - SNAPSHOT_DAYS + 1, nowMs - SNAPSHOT_DAYS * DAY_MS)
-            dao.folderKeys(server).forEach { dao.trimSnapshots(server, it, day, SNAPSHOT_DAYS) }
+            dao.deleteOldSnapshots(server, day - SNAPSHOT_RETENTION_DAYS + 1, nowMs - SNAPSHOT_RETENTION_DAYS * DAY_MS)
+            dao.folderKeys(server).forEach { dao.trimSnapshots(server, it, day, SNAPSHOT_RETENTION_DAYS) }
             val expired = dao.deleteExpiredListenEvents(server, nowMs - EVENT_RETENTION_MS, EVENT_PRUNE_BATCH)
             if (expired < EVENT_PRUNE_BATCH) {
                 dao.trimListenEvents(server, MAX_STORED_EVENTS, EVENT_PRUNE_BATCH - expired)
@@ -1080,8 +1089,9 @@ class DailyRecommendationStore private constructor(
         private const val CATALOG_SIGNAL_LIMIT = 8
         private const val SAMPLE_SIZE = 256
         private const val SIGNAL_SIZE = 64
+        internal const val SNAPSHOT_RETENTION_DAYS = 45
         private const val MAX_EVENTS = 4096
-        private const val MAX_EXPOSED_IDS = 512
+        private const val MAX_EXPOSED_IDS = 2048
         private const val MAX_STARRED_SIGNALS = 512
         private const val MAX_PLAYLIST_SIGNALS = 512
         private const val MAX_LEGACY_HISTORY = 256
@@ -1091,8 +1101,7 @@ class DailyRecommendationStore private constructor(
         private const val MAX_HERO_ALBUMS = 8
         private const val MAX_SUPPLEMENT = 40
         private const val MAX_MANUAL_ORDINAL = 3
-        private const val SNAPSHOT_DAYS = 14
-        private const val EXPOSURE_DAYS = 3L
+        private const val EXPOSURE_DAYS = 45L
         private const val MAX_STORED_EVENTS = 20_000
         private const val EVENT_PRUNE_BATCH = 512
         private const val BIND_BATCH = 200
@@ -1174,6 +1183,7 @@ data class RecommendationInputs(
     val legacyHistoryTimestamps: Map<String, Long> = emptyMap(),
     val signalSongs: List<Song> = emptyList(),
     val accountScopeKey: String? = null,
+    val recentExposureDaysAgo: Map<String, Int> = emptyMap(),
 ) {
     companion object {
         val EMPTY = RecommendationInputs(emptyList(), emptyList(), emptySet())

@@ -70,10 +70,12 @@ class SubsonicPlaylistWriteTest {
     }
 
     @Test
-    fun `createPlaylist with playlistId replaces existing playlist tracks without privacy deletion`() = runTest {
+    fun `createPlaylist with playlistId verifies private target sends public false and replaces tracks`() = runTest {
         MockWebServer().use { server ->
             val api = client(server, formPost = true, serverType = "other")
-            server.enqueue(playlist(""", "public":true, "entry":[{"id":"s1","title":"One"},{"id":"s2","title":"Two"}]"""))
+            server.enqueue(playlist())
+            server.enqueue(playlist(""", "public":false, "entry":[{"id":"s1","title":"One"},{"id":"s2","title":"Two"}]"""))
+            server.enqueue(playlist(""", "public":false"""))
             server.enqueue(ok())
             server.enqueue(playlist(""", "entry":[{"id":"s3","title":"Three"}]"""))
 
@@ -84,7 +86,12 @@ class SubsonicPlaylistWriteTest {
                 playlistId = "playlist",
             )
             assertEquals("playlist", replaced.playlist.id)
+            assertFalse(replaced.playlist.isPublic)
             assertEquals(listOf("s1", "s2"), replaced.songs.map { it.id })
+
+            val preCheckReq = server.takeNextRequest()
+            assertEquals("/navidrome/rest/getPlaylist", preCheckReq.requestUrl?.encodedPath)
+            assertEquals(listOf("playlist"), preCheckReq.formParams()["id"])
 
             val replaceReq = server.takeNextRequest()
             assertEquals("POST", replaceReq.method)
@@ -92,8 +99,8 @@ class SubsonicPlaylistWriteTest {
             val replaceParams = replaceReq.formParams()
             assertEquals(listOf("playlist"), replaceParams["playlistId"])
             assertEquals(listOf("Daily Mix"), replaceParams["name"])
+            assertEquals(listOf("false"), replaceParams["public"])
             assertEquals(listOf("s1", "s2"), replaceParams["songId"])
-            assertNull(replaceParams["public"])
 
             val fallbackLoaded = api.createPlaylist(
                 serverId = serverId,
@@ -102,20 +109,123 @@ class SubsonicPlaylistWriteTest {
                 playlistId = "playlist",
             )
             assertEquals(listOf("s3"), fallbackLoaded.songs.map { it.id })
+            val fallbackPreCheck = server.takeNextRequest()
+            assertEquals("/navidrome/rest/getPlaylist", fallbackPreCheck.requestUrl?.encodedPath)
+            assertEquals(listOf("playlist"), fallbackPreCheck.formParams()["id"])
             val legacyReplaceParams = server.takeNextRequest().formParams()
             assertEquals(listOf("playlist"), legacyReplaceParams["playlistId"])
             assertNull(legacyReplaceParams["name"])
+            assertEquals(listOf("false"), legacyReplaceParams["public"])
             assertEquals(listOf("s3"), legacyReplaceParams["songId"])
             val getReq = server.takeNextRequest()
             assertEquals("/navidrome/rest/getPlaylist", getReq.requestUrl?.encodedPath)
             assertEquals(listOf("playlist"), getReq.formParams()["id"])
-            assertEquals(3, server.requestCount)
+            assertEquals(5, server.requestCount)
 
             val blankIdError = runCatching {
                 api.createPlaylist(serverId, name = "Daily Mix", songIds = listOf("s1"), playlistId = "   ")
             }.exceptionOrNull()
             assertTrue(blankIdError is IllegalArgumentException)
-            assertEquals(3, server.requestCount)
+            assertEquals(5, server.requestCount)
+        }
+    }
+
+    @Test
+    fun `createPlaylist with playlistId refuses to overwrite an existing public playlist`() = runTest {
+        MockWebServer().use { server ->
+            val api = client(server, formPost = true)
+            server.enqueue(playlist(""", "public":true"""))
+
+            val error = runCatching {
+                api.createPlaylist(
+                    serverId = serverId,
+                    name = "Daily Mix",
+                    songIds = listOf("s1"),
+                    playlistId = "playlist",
+                )
+            }.exceptionOrNull()
+
+            assertTrue(error is PlaylistPrivacyException)
+            error as PlaylistPrivacyException
+            assertEquals("playlist", error.playlistId)
+            val preCheck = server.takeNextRequest()
+            assertEquals("/navidrome/rest/getPlaylist", preCheck.requestUrl?.encodedPath)
+            assertEquals(listOf("playlist"), preCheck.formParams()["id"])
+            assertEquals(1, server.requestCount)
+        }
+    }
+
+    @Test
+    fun `createPlaylist with playlistId forces relock to private when direct response turns public`() = runTest {
+        for (relockAllowed in listOf(true, false)) {
+            MockWebServer().use { server ->
+                val api = client(server, formPost = true)
+                server.enqueue(playlist(""", "public":false"""))
+                server.enqueue(playlist(""", "public":true, "entry":[{"id":"s1","title":"One"}]"""))
+                server.enqueue(if (relockAllowed) ok() else MockResponse().setResponseCode(403))
+
+                val error = runCatching {
+                    api.createPlaylist(
+                        serverId = serverId,
+                        name = "Daily Mix",
+                        songIds = listOf("s1"),
+                        playlistId = "playlist",
+                    )
+                }.exceptionOrNull()
+
+                assertTrue(error is PlaylistPrivacyException)
+                error as PlaylistPrivacyException
+                assertEquals("playlist", error.playlistId)
+                assertEquals(!relockAllowed, (error.cause as? SubsonicApiException)?.isAuthorizationError == true)
+
+                assertEquals("/navidrome/rest/getPlaylist", server.takeNextRequest().requestUrl?.encodedPath)
+                val writeReq = server.takeNextRequest()
+                assertEquals("/navidrome/rest/createPlaylist", writeReq.requestUrl?.encodedPath)
+                assertEquals(listOf("false"), writeReq.formParams()["public"])
+                val relockReq = server.takeNextRequest()
+                assertEquals("/navidrome/rest/updatePlaylist", relockReq.requestUrl?.encodedPath)
+                val relockParams = relockReq.formParams()
+                assertEquals(listOf("playlist"), relockParams["playlistId"])
+                assertEquals(listOf("false"), relockParams["public"])
+                assertEquals(3, server.requestCount)
+            }
+        }
+    }
+
+    @Test
+    fun `createPlaylist with playlistId forces relock to private when fallback getPlaylist returns public`() = runTest {
+        MockWebServer().use { server ->
+            val api = client(server, formPost = true)
+            server.enqueue(playlist(""", "public":false"""))
+            server.enqueue(ok())
+            server.enqueue(playlist(""", "public":true, "entry":[{"id":"s1","title":"One"}]"""))
+            server.enqueue(ok())
+
+            val error = runCatching {
+                api.createPlaylist(
+                    serverId = serverId,
+                    name = "Daily Mix",
+                    songIds = listOf("s1"),
+                    playlistId = "playlist",
+                )
+            }.exceptionOrNull()
+
+            assertTrue(error is PlaylistPrivacyException)
+            error as PlaylistPrivacyException
+            assertEquals("playlist", error.playlistId)
+            assertNull(error.cause)
+
+            assertEquals("/navidrome/rest/getPlaylist", server.takeNextRequest().requestUrl?.encodedPath)
+            val writeReq = server.takeNextRequest()
+            assertEquals("/navidrome/rest/createPlaylist", writeReq.requestUrl?.encodedPath)
+            assertEquals(listOf("false"), writeReq.formParams()["public"])
+            assertEquals("/navidrome/rest/getPlaylist", server.takeNextRequest().requestUrl?.encodedPath)
+            val relockReq = server.takeNextRequest()
+            assertEquals("/navidrome/rest/updatePlaylist", relockReq.requestUrl?.encodedPath)
+            val relockParams = relockReq.formParams()
+            assertEquals(listOf("playlist"), relockParams["playlistId"])
+            assertEquals(listOf("false"), relockParams["public"])
+            assertEquals(4, server.requestCount)
         }
     }
 

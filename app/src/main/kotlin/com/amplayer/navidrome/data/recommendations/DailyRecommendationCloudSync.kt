@@ -8,6 +8,7 @@ import com.amplayer.navidrome.core.model.Playlist
 import com.amplayer.navidrome.core.model.ServerConfig
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
+import com.amplayer.navidrome.core.subsonic.PlaylistPrivacyException
 import com.amplayer.navidrome.core.subsonic.SubsonicApiClient
 import com.amplayer.navidrome.core.subsonic.SubsonicUrlNormalizer
 import com.amplayer.navidrome.util.runCatchingCancellable
@@ -164,6 +165,7 @@ internal class DailyRecommendationCloudSync internal constructor(
                 )
                 if (dislikePlaylist != null) {
                     val detail = api.getPlaylist(server.id, dislikePlaylist.id)
+                    if (detail.playlist.isPublic) return@runCatchingCancellable
                     val remoteIds = detail.songs
                         .asSequence()
                         .filter { it.serverId == server.id && it.id.isNotBlank() }
@@ -178,6 +180,7 @@ internal class DailyRecommendationCloudSync internal constructor(
                         api.updatePlaylist(
                             serverId = server.id,
                             playlistId = dislikePlaylist.id,
+                            isPublic = false,
                             songIdsToAdd = missingOnRemote,
                         )
                     }
@@ -218,6 +221,7 @@ internal class DailyRecommendationCloudSync internal constructor(
                 ) ?: return@runCatchingCancellable RemoteAdoptOutcome()
 
                 val detail = api.getPlaylist(server.id, recoPlaylist.id)
+                if (detail.playlist.isPublic) return@runCatchingCancellable RemoteAdoptOutcome()
                 val meta = parseComment(detail.playlist.comment)
                 val todayYyyyMmDd = epochDayToYyyyMmDd(day)
                 val scopedSongs = detail.songs.filter { song ->
@@ -306,16 +310,19 @@ internal class DailyRecommendationCloudSync internal constructor(
                         name = DailyRecommendationStore.DAILY_RECO_PLAYLIST_NAME,
                         songIds = songIds,
                     )
+                    if (created.playlist.isPublic) return@runCatchingCancellable PublishVerifyOutcome.Skipped
                     api.updatePlaylist(
                         serverId = server.id,
                         playlistId = created.playlist.id,
                         comment = comment,
+                        isPublic = false,
                     )
                     created.playlist.id
                 }
 
                 // Immediate read-back to converge concurrent multi-device writers.
                 val readBack = api.getPlaylist(server.id, targetPlaylistId)
+                if (readBack.playlist.isPublic) return@runCatchingCancellable PublishVerifyOutcome.Skipped
                 val remoteMeta = parseComment(readBack.playlist.comment)
                 val readBackSongs = readBack.songs.filter { it.serverId == server.id && it.id.isNotBlank() }
                 if (remoteMeta != null &&
@@ -363,6 +370,7 @@ internal class DailyRecommendationCloudSync internal constructor(
                 if (recoPlaylist != null) {
                     runCatchingCancellable {
                         val detail = api.getPlaylist(server.id, recoPlaylist.id)
+                        if (detail.playlist.isPublic) return@runCatchingCancellable
                         val indexesToRemove = detail.songs.mapIndexedNotNull { index, song ->
                             index.takeIf { song.id == songId }
                         }
@@ -370,6 +378,7 @@ internal class DailyRecommendationCloudSync internal constructor(
                             api.updatePlaylist(
                                 serverId = server.id,
                                 playlistId = recoPlaylist.id,
+                                isPublic = false,
                                 songIndexesToRemove = indexesToRemove,
                             )
                         }
@@ -383,10 +392,12 @@ internal class DailyRecommendationCloudSync internal constructor(
                 )
                 if (dislikePlaylist != null) {
                     val detail = api.getPlaylist(server.id, dislikePlaylist.id)
+                    if (detail.playlist.isPublic) return@runCatchingCancellable
                     if (detail.songs.none { it.id == songId }) {
                         api.updatePlaylist(
                             serverId = server.id,
                             playlistId = dislikePlaylist.id,
+                            isPublic = false,
                             songIdsToAdd = listOf(songId),
                         )
                     }
@@ -415,22 +426,31 @@ internal class DailyRecommendationCloudSync internal constructor(
                 playlistId = playlistId,
             )
             val resolvedId = replaced.playlist.id.ifBlank { playlistId }
+            if (replaced.playlist.isPublic) {
+                throw PlaylistPrivacyException(resolvedId, "Refusing to update a public playlist.")
+            }
             api.updatePlaylist(
                 serverId = serverId,
                 playlistId = resolvedId,
                 comment = comment,
+                isPublic = false,
             )
             resolvedId
         }
         replacedByCreate.getOrNull()?.let { return it }
+        (replacedByCreate.exceptionOrNull() as? PlaylistPrivacyException)?.let { throw it }
 
         // Fallback for servers that reject createPlaylist(playlistId=...): remove old + add new.
         val current = api.getPlaylist(serverId, playlistId)
+        if (current.playlist.isPublic) {
+            throw PlaylistPrivacyException(playlistId, "Refusing to overwrite a public playlist.")
+        }
         val removeIndexes = current.songs.indices.toList()
         api.updatePlaylist(
             serverId = serverId,
             playlistId = playlistId,
             comment = comment,
+            isPublic = false,
             songIdsToAdd = songIds,
             songIndexesToRemove = removeIndexes,
         )
@@ -523,6 +543,7 @@ internal class DailyRecommendationCloudSync internal constructor(
             if (expectedUser.isEmpty()) return null
             return playlists.firstOrNull { playlist ->
                 playlist.name == name &&
+                    !playlist.isPublic &&
                     playlist.owner?.trim().equals(expectedUser, ignoreCase = true)
             }
         }

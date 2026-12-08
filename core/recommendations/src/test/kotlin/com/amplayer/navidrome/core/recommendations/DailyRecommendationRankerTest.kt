@@ -791,6 +791,127 @@ class DailyRecommendationRankerTest {
         assertEquals("fresh-fav", result.first().id)
     }
 
+    @Test
+    fun cooldownIsolatesExposedFavoritesFor30DaysWhenNonCooldownPoolSufficient() {
+        val freshPool = (1..26).map { i ->
+            song("fresh-$i", artist = "fresh-art-$i", album = "fresh-alb-$i", genre = "Genre-${i % 6}")
+        }
+        val cooledDay1 = song("cool-1", artist = "c-art-1").copy(isStarred = true, playCount = 200, userRating = 5)
+        val cooledDay15 = song("cool-15", artist = "c-art-2").copy(isStarred = true, playCount = 200, userRating = 5)
+        val cooledDay29 = song("cool-29", artist = "c-art-3").copy(isStarred = true, playCount = 200, userRating = 5)
+        val cooledDay30 = song("cool-30", artist = "c-art-4").copy(isStarred = true, playCount = 200, userRating = 5)
+        val cooledSongs = listOf(cooledDay1, cooledDay15, cooledDay29, cooledDay30)
+        val events = cooledSongs.map { s ->
+            ListenSignal(s.id, now - 5 * DAY_MS, 180_000L, false, ListenOutcome.COMPLETED)
+        }
+        val exposureMap = mapOf(
+            "cool-1" to 1,
+            "cool-15" to 15,
+            "cool-29" to 29,
+            "cool-30" to 30,
+        )
+
+        // Baseline without exposure: all 4 high-affinity favorites enter the mix.
+        val baselineIds = rank(input(freshPool + cooledSongs, events)).map(Song::id).toSet()
+        assertTrue(baselineIds.containsAll(exposureMap.keys))
+
+        // With 1..30 day exposures and >= 24 non-cooldown candidates, zero cooled songs may appear.
+        val cooledResult = rank(
+            input(freshPool + cooledSongs, events).copy(
+                exposedIds = exposureMap.keys,
+                recentExposureDaysAgo = exposureMap,
+            ),
+        )
+        assertEquals(24, cooledResult.size)
+        val resultIds = cooledResult.map(Song::id).toSet()
+        for (cooledId in exposureMap.keys) {
+            assertTrue("Song $cooledId within 30-day cooldown must be isolated", cooledId !in resultIds)
+        }
+    }
+
+    @Test
+    fun recoveryWindowReAdmitsAfter30DaysWithSmoothLinearDecay() {
+        val freshPool = (1..26).map { i ->
+            song("fresh-$i", artist = "fresh-art-$i", album = "fresh-alb-$i", genre = "Genre-${i % 6}")
+        }
+        val day31Star = song("recovered-31", artist = "rec-art").copy(isStarred = true, playCount = 50)
+        val admitted = rank(
+            input(freshPool + day31Star).copy(
+                exposedIds = setOf("recovered-31"),
+                recentExposureDaysAgo = mapOf("recovered-31" to 31),
+            ),
+        ).map(Song::id)
+        assertEquals(24, admitted.size)
+        assertTrue("Song at 31 days ago must re-enter regular pool", "recovered-31" in admitted)
+
+        // Smooth linear recovery: day 45 must strictly outrank day 31 in both ID directions.
+        val alpha = song("alpha", artist = "art-a").copy(isStarred = true)
+        val beta = song("beta", artist = "art-b").copy(isStarred = true)
+        val base = input(listOf(alpha, beta))
+
+        val betaOlder = rank(
+            base.copy(
+                exposedIds = setOf("alpha", "beta"),
+                recentExposureDaysAgo = mapOf("alpha" to 31, "beta" to 45),
+            ),
+        )
+        assertEquals("beta", betaOlder.first().id)
+
+        val alphaOlder = rank(
+            base.copy(
+                exposedIds = setOf("alpha", "beta"),
+                recentExposureDaysAgo = mapOf("alpha" to 45, "beta" to 31),
+            ),
+        )
+        assertEquals("alpha", alphaOlder.first().id)
+
+        // Past 45 days (day 46) decay reaches zero and strictly outranks day 31.
+        val fullyRecovered = rank(
+            base.copy(
+                exposedIds = setOf("alpha", "beta"),
+                recentExposureDaysAgo = mapOf("alpha" to 31, "beta" to 46),
+            ),
+        )
+        assertEquals("beta", fullyRecovered.first().id)
+    }
+
+    @Test
+    fun smallLibraryFallsBackToCooldownPoolAndPrefersOlderExposures() {
+        // Case 1: total < 24 (6 fresh + 4 cooled 25d ago + 4 cooled 2d ago = 14)
+        val fresh6 = (1..6).map { song("fresh-$it", artist = "f-$it", album = "fa-$it") }
+        val olderCooled4 = (1..4).map { song("cool25-$it", artist = "o-$it", album = "oa-$it") }
+        val newerCooled4 = (1..4).map { song("cool2-$it", artist = "n-$it", album = "na-$it").copy(isStarred = true) }
+        val smallExposure = olderCooled4.associate { it.id to 25 } + newerCooled4.associate { it.id to 2 }
+
+        val smallResult = rank(
+            input(fresh6 + newerCooled4 + olderCooled4).copy(
+                exposedIds = smallExposure.keys,
+                recentExposureDaysAgo = smallExposure,
+            ),
+        ).map(Song::id)
+        assertEquals(14, smallResult.size)
+        assertEquals(fresh6.map(Song::id).toSet(), smallResult.take(6).toSet())
+        assertEquals(olderCooled4.map(Song::id).toSet(), smallResult.subList(6, 10).toSet())
+        assertEquals(newerCooled4.map(Song::id).toSet(), smallResult.subList(10, 14).toSet())
+
+        // Case 2: non-cooldown < 24, total >= 24 (10 fresh + 10 cooled 25d + 10 cooled 2d = 30)
+        val fresh10 = (1..10).map { song("f10-$it", artist = "f10-$it", album = "fa10-$it") }
+        val older10 = (1..10).map { song("o25-$it", artist = "o25-$it", album = "oa25-$it") }
+        val newer10 = (1..10).map { song("n2-$it", artist = "n2-$it", album = "na2-$it") }
+        val partialExposure = older10.associate { it.id to 25 } + newer10.associate { it.id to 2 }
+
+        val partialResult = rank(
+            input(fresh10 + newer10 + older10).copy(
+                exposedIds = partialExposure.keys,
+                recentExposureDaysAgo = partialExposure,
+            ),
+        ).map(Song::id)
+        assertEquals(24, partialResult.size)
+        assertEquals(fresh10.map(Song::id).toSet(), partialResult.take(10).toSet())
+        assertEquals(older10.map(Song::id).toSet(), partialResult.subList(10, 20).toSet())
+        assertTrue(partialResult.subList(20, 24).all { it.startsWith("n2-") })
+    }
+
     private fun song(id: String, artist: String? = null, album: String? = null, genre: String? = null) = Song(
         id = id, serverId = server, title = id, displayArtist = "", artistId = artist, albumId = album,
         genres = if (genre == null) persistentListOf() else persistentListOf(genre), durationMs = 180_000,

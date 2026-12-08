@@ -75,7 +75,7 @@ data class RankInput(
     val manualOrdinal: Int,
     val songs: List<Song>,
     val events: List<ListenSignal>,
-    val exposedIds: Set<String>,
+    val exposedIds: Set<String> = emptySet(),
     val algorithmVersion: Int = 1,
     val zoneId: ZoneId = ZoneOffset.UTC,
     val albumSignals: Map<String, AlbumSignal> = emptyMap(),
@@ -87,6 +87,7 @@ data class RankInput(
     val songSignals: Map<String, SongServerSignal> = emptyMap(),
     val accountScopeKey: String? = null,
     val weights: DailyRecommendationWeights = DailyRecommendationWeights(),
+    val recentExposureDaysAgo: Map<String, Int> = emptyMap(),
 ) {
     init {
         require(folderKey.isNotBlank()) { "RankInput folderKey must not be blank" }
@@ -198,6 +199,7 @@ object DailyRecommendationRanker {
         val genreKeys: Set<String>,
         val albumKey: String?,
         val reasonCode: String,
+        val inCooldown: Boolean,
     )
 
     private data class SelectedSlot(
@@ -658,10 +660,12 @@ object DailyRecommendationRanker {
             else -> 0.0
         }
 
-        val exposed = if (song.id in input.exposedIds) 1.0 else 0.0
+        val exposureDaysAgo = effectiveExposureDaysAgo(song.id, input)
+        val inCooldown = exposureDaysAgo != null && exposureDaysAgo in 1..weights.exposureCooldownDays
+        val exposurePenalty = computeExposurePenalty(exposureDaysAgo, weights)
         val explore = when {
             frequency > 0.0 -> 0.0
-            exposed == 0.0 -> 1.0
+            !inCooldown -> 1.0
             else -> weights.exploreExposedFactor
         }
 
@@ -673,11 +677,6 @@ object DailyRecommendationRanker {
             weights.recentListenPenalty + weights.familiarRecentListenExtraPenalty
         } else {
             weights.recentListenPenalty
-        }
-        val effectiveExposedPenalty = if (familiar) {
-            weights.exposedPenalty + weights.familiarExposedExtraPenalty
-        } else {
-            weights.exposedPenalty
         }
         val durationPenalty = durationAnomalyPenalty(song, weights)
         val residualDislikePenalty = computeResidualDislikePenalty(primaryArtist, genres, affinity, weights)
@@ -700,7 +699,7 @@ object DailyRecommendationRanker {
             ratingAdjustment -
             weights.skipPenaltyWeight * skipPenalty -
             effectiveRecentListenPenalty * recentListen -
-            effectiveExposedPenalty * exposed -
+            exposurePenalty -
             durationPenalty -
             residualDislikePenalty +
             weights.tieBreakWeight * unitHash(tieBreak)
@@ -742,7 +741,28 @@ object DailyRecommendationRanker {
             genreKeys = genres,
             albumKey = albumKey(song, primaryArtist),
             reasonCode = reasonCode,
+            inCooldown = inCooldown,
         )
+    }
+
+    private fun effectiveExposureDaysAgo(songId: String, input: RankInput): Int? {
+        val explicit = input.recentExposureDaysAgo[songId]
+        if (explicit != null) return explicit.takeIf { it > 0 }
+        return if (songId in input.exposedIds) 1 else null
+    }
+
+    private fun computeExposurePenalty(daysAgo: Int?, weights: DailyRecommendationWeights): Double {
+        if (daysAgo == null || daysAgo <= 0) return 0.0
+        val cooldownDays = weights.exposureCooldownDays
+        if (daysAgo <= cooldownDays) {
+            return weights.exposureCooldownPenalty * (1.0 - daysAgo.toDouble() / (cooldownDays + 1.0))
+        }
+        val recoveryDays = weights.exposureRecoveryDays
+        val recoveryEnd = cooldownDays + recoveryDays
+        if (daysAgo <= recoveryEnd) {
+            return weights.exposureRecoveryPenalty * (1.0 - (daysAgo - cooldownDays).toDouble() / (recoveryDays + 1.0))
+        }
+        return 0.0
     }
 
     private fun computeServerFrequency(
@@ -862,33 +882,60 @@ object DailyRecommendationRanker {
     }
 
     private fun select(candidates: List<Candidate>, weights: DailyRecommendationWeights): List<SelectedSlot> {
-        val familiar = candidates.filter { it.familiar }
-        val lanes = mapOf(
-            Lane.FAMILIAR to familiar,
-            Lane.ADJACENT to candidates.filter { it.adjacent }.sortedBy { it.familiar },
-            Lane.EXPLORE to candidates.filterNot { it.familiar }.sortedBy { it.adjacent },
-        )
+        val primary = candidates.filterNot { it.inCooldown }
+        val cooldown = candidates.filter { it.inCooldown }
         val state = SelectionState()
-        // Reserve slots first; an exhausted lane must not consume another lane's quota or
-        // relax diversity while there are still strict choices in the full pool.
-        if (familiar.isNotEmpty()) {
-            schedule.forEachIndexed { slot, lane ->
-                fillSlot(slot, lanes.getValue(lane), state, ConstraintLevel.STRICT, forcedLane = lane, weights = weights)
+
+        if (primary.isNotEmpty()) {
+            selectFromPool(primary, state, weights, reserveLanes = true)
+        }
+        if (cooldown.isNotEmpty() && state.selectedIds.size < MAX_RESULTS) {
+            compactSlots(state)
+            selectFromPool(cooldown, state, weights, reserveLanes = false)
+        }
+        return state.slots.filterNotNull()
+    }
+
+    private fun selectFromPool(
+        pool: List<Candidate>,
+        state: SelectionState,
+        weights: DailyRecommendationWeights,
+        reserveLanes: Boolean,
+    ) {
+        val targetSelected = minOf(MAX_RESULTS, state.selectedIds.size + pool.size)
+        if (reserveLanes) {
+            val familiar = pool.filter { it.familiar }
+            if (familiar.isNotEmpty()) {
+                val lanes = mapOf(
+                    Lane.FAMILIAR to familiar,
+                    Lane.ADJACENT to pool.filter { it.adjacent }.sortedBy { it.familiar },
+                    Lane.EXPLORE to pool.filterNot { it.familiar }.sortedBy { it.adjacent },
+                )
+                // Reserve slots first; an exhausted lane must not consume another lane's quota or
+                // relax diversity while there are still strict choices in the full pool.
+                schedule.forEachIndexed { slot, lane ->
+                    if (state.slots[slot] == null) {
+                        fillSlot(slot, lanes.getValue(lane), state, ConstraintLevel.STRICT, forcedLane = lane, weights = weights)
+                    }
+                }
             }
         }
         for (level in ConstraintLevel.entries) {
             for (slot in state.slots.indices) {
                 if (state.slots[slot] == null) {
-                    fillSlot(slot, candidates, state, level, forcedLane = null, weights = weights)
+                    fillSlot(slot, pool, state, level, forcedLane = null, weights = weights)
                 }
             }
-            if (state.selectedIds.size == MAX_RESULTS || state.selectedIds.size == candidates.size) break
+            if (state.selectedIds.size >= targetSelected) break
             // Append any later relaxed choices after the ordered, stricter selections.
-            val ordered = state.slots.filterNotNull()
-            state.slots.fill(null)
-            ordered.forEachIndexed { index, chosen -> state.slots[index] = chosen }
+            compactSlots(state)
         }
-        return state.slots.filterNotNull()
+    }
+
+    private fun compactSlots(state: SelectionState) {
+        val ordered = state.slots.filterNotNull()
+        state.slots.fill(null)
+        ordered.forEachIndexed { index, chosen -> state.slots[index] = chosen }
     }
 
     private fun fillSlot(

@@ -539,6 +539,71 @@ interface DailyRecommendationDao {
     )
     suspend fun exposedIdsLocal(serverId: String, folderKey: String, enabledRootIds: List<String>, day: Long, firstDay: Long, limit: Int): List<String>
 
+    @Query(
+        """
+        SELECT i.songId AS songId, MAX(i.day) AS lastDay
+        FROM daily_reco_items AS i
+        INNER JOIN daily_reco_snapshots AS h
+          ON h.serverId = i.serverId AND h.folderKey = i.folderKey AND h.day = i.day
+        WHERE i.serverId = :serverId AND i.folderKey = :folderKey
+          AND i.day < :day AND i.day >= :firstDay
+        GROUP BY i.songId
+        ORDER BY lastDay DESC, i.songId ASC
+        LIMIT :limit
+        """,
+    )
+    suspend fun exposedSongDaysAll(serverId: String, folderKey: String, day: Long, firstDay: Long, limit: Int): List<ExposedSongDayRow>
+
+    @Query(
+        """
+        SELECT i.songId AS songId, MAX(i.day) AS lastDay
+        FROM daily_reco_items AS i
+        INNER JOIN daily_reco_snapshots AS h
+          ON h.serverId = i.serverId AND h.folderKey = i.folderKey AND h.day = i.day
+        INNER JOIN daily_reco_folder_membership AS m
+          ON m.serverId = i.serverId AND m.songId = i.songId AND m.folderId = :folderId
+        WHERE i.serverId = :serverId AND i.folderKey = :folderKey
+          AND i.day < :day AND i.day >= :firstDay
+        GROUP BY i.songId
+        ORDER BY lastDay DESC, i.songId ASC
+        LIMIT :limit
+        """,
+    )
+    suspend fun exposedSongDaysFolder(
+        serverId: String,
+        folderKey: String,
+        folderId: String,
+        day: Long,
+        firstDay: Long,
+        limit: Int,
+    ): List<ExposedSongDayRow>
+
+    @Query(
+        """
+        SELECT i.songId AS songId, MAX(i.day) AS lastDay
+        FROM daily_reco_items AS i
+        INNER JOIN daily_reco_snapshots AS h
+          ON h.serverId = i.serverId AND h.folderKey = i.folderKey AND h.day = i.day
+        INNER JOIN local_root_entries AS e
+          ON e.serverId = i.serverId AND e.itemId = i.songId AND e.kind = 'song'
+        INNER JOIN local_root_snapshots AS rs
+          ON rs.serverId = e.serverId AND rs.rootId = e.rootId AND rs.pendingReconnect = 0
+        WHERE i.serverId = :serverId AND i.folderKey = :folderKey
+          AND i.day < :day AND i.day >= :firstDay AND e.rootId IN (:enabledRootIds)
+        GROUP BY i.songId
+        ORDER BY lastDay DESC, i.songId ASC
+        LIMIT :limit
+        """,
+    )
+    suspend fun exposedSongDaysLocal(
+        serverId: String,
+        folderKey: String,
+        enabledRootIds: List<String>,
+        day: Long,
+        firstDay: Long,
+        limit: Int,
+    ): List<ExposedSongDayRow>
+
     @Upsert
     suspend fun upsertListenEvent(event: DailyRecommendationListenEventEntity)
 
@@ -766,4 +831,9 @@ data class AlbumSignalRow(
 data class LegacyHistoryRow(
     val songId: String,
     val playedAtEpochMs: Long,
+)
+
+data class ExposedSongDayRow(
+    val songId: String,
+    val lastDay: Long,
 )

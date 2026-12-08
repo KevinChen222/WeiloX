@@ -350,6 +350,22 @@ internal class DefaultSubsonicApiClient(
 
         val secret = requireSecret(serverId)
         val pinnedEndpoint = httpExecutor.preferredEndpoint(server)
+        if (playlistId != null) {
+            val existing = httpExecutor.executeAuthenticated(
+                server = server,
+                secret = secret,
+                endpoint = "getPlaylist",
+                endpointParams = listOf("id" to playlistId),
+                singleAttemptEndpoint = pinnedEndpoint,
+            ).playlist ?: throw IllegalStateException("Subsonic getPlaylist response missing 'playlist' payload")
+            if (existing.public == true) {
+                throw PlaylistPrivacyException(
+                    playlistId = existing.id?.contentOrNull?.takeIf { it.isNotBlank() } ?: playlistId,
+                    message = "Refusing to overwrite a public playlist.",
+                )
+            }
+        }
+
         val response = httpExecutor.executeAuthenticated(
             server = server,
             secret = secret,
@@ -360,23 +376,45 @@ internal class DefaultSubsonicApiClient(
                     name.takeIf { it.isNotBlank() }?.let { add("name" to it) }
                 } else {
                     add("name" to name)
-                    add("public" to "false")
                 }
+                add("public" to "false")
                 songIds.forEach { add("songId" to it) }
             },
             singleAttemptEndpoint = pinnedEndpoint,
         )
         val dto = response.playlist
         if (playlistId != null) {
-            if (dto != null) return SubsonicMappers.toPlaylistWithSongs(dto, serverId)
-            val refreshed = httpExecutor.executeAuthenticated(
+            val resultDto = dto ?: httpExecutor.executeAuthenticated(
                 server = server,
                 secret = secret,
                 endpoint = "getPlaylist",
                 endpointParams = listOf("id" to playlistId),
                 singleAttemptEndpoint = pinnedEndpoint,
             ).playlist ?: throw IllegalStateException("Subsonic getPlaylist response missing 'playlist' payload")
-            return SubsonicMappers.toPlaylistWithSongs(refreshed, serverId)
+            val resolvedId = resultDto.id?.contentOrNull?.takeIf { it.isNotBlank() } ?: playlistId
+            if (resultDto.public == true) {
+                val relock = withContext(NonCancellable) {
+                    runCatching {
+                        httpExecutor.executeAuthenticated(
+                            server = server,
+                            secret = secret,
+                            endpoint = "updatePlaylist",
+                            endpointParams = listOf("playlistId" to resolvedId, "public" to "false"),
+                            singleAttemptEndpoint = pinnedEndpoint,
+                        )
+                    }
+                }
+                throw PlaylistPrivacyException(
+                    playlistId = resolvedId,
+                    message = if (relock.isSuccess) {
+                        "Overwritten playlist became public. Privacy was forced back to private."
+                    } else {
+                        "Overwritten playlist became public and could not be forced back to private."
+                    },
+                    cause = relock.exceptionOrNull(),
+                )
+            }
+            return SubsonicMappers.toPlaylistWithSongs(resultDto, serverId)
         }
 
         val createdId = dto?.id?.contentOrNull?.takeIf { it.isNotBlank() }

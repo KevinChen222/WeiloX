@@ -572,6 +572,7 @@ internal class RoomDailyRecommendationsData @Inject constructor(
                     )
                 },
                 exposedIds = inputs.exposedIds,
+                recentExposureDaysAgo = inputs.recentExposureDaysAgo,
                 algorithmVersion = ALGORITHM_VERSION,
                 zoneId = clock.zone(),
                 albumSignals = inputs.albumSignals.mapValues { (_, row) ->

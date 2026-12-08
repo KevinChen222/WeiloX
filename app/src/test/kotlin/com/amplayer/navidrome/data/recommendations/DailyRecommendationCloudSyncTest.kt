@@ -12,6 +12,7 @@ import com.amplayer.navidrome.core.model.ServerConfig
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.ServerKind
 import com.amplayer.navidrome.core.model.Song
+import com.amplayer.navidrome.core.subsonic.PlaylistPrivacyException
 import com.amplayer.navidrome.core.subsonic.SubsonicApiClient
 import com.amplayer.navidrome.core.subsonic.model.AlbumListType
 import com.amplayer.navidrome.core.subsonic.model.AlbumWithSongs
@@ -431,6 +432,284 @@ class DailyRecommendationCloudSyncTest {
         assertEquals(listOf("Late Night Jazz", "Workout Mix"), overview.playlists.map(Playlist::name))
     }
 
+    @Test
+    fun `privacy lock ignores public system playlists in listing and prefers owned private match`() = runTest {
+        val publicReco = Playlist(
+            id = "pl-public-reco",
+            serverId = serverId,
+            name = DailyRecommendationStore.DAILY_RECO_PLAYLIST_NAME,
+            owner = "alice",
+            isPublic = true,
+            comment = DailyRecommendationCloudSync.formatComment(
+                DailyRecommendationCloudComment(
+                    day = todayYyyyMmDd,
+                    tz = "Asia/Shanghai",
+                    alg = 2,
+                    ord = 0,
+                    gen = "dev-a",
+                    at = 1_733_550_000_000L,
+                ),
+            ),
+        )
+        assertNull(
+            DailyRecommendationCloudSync.findOwnedSystemPlaylist(
+                playlists = listOf(publicReco),
+                username = "alice",
+                name = DailyRecommendationStore.DAILY_RECO_PLAYLIST_NAME,
+            ),
+        )
+
+        val apiOnlyPublic = FakeCloudApi()
+        apiOnlyPublic.putPlaylist(publicReco, listOf(song("pub-1")))
+        val storeOnlyPublic = FakeSyncStore()
+        val syncOnlyPublic = createSync(apiOnlyPublic, storeOnlyPublic, deviceTag = "dev-b")
+        val adoptPublicOnly = syncOnlyPublic.tryAdoptRemoteDailySnapshot(
+            server = server,
+            scope = scope,
+            day = todayEpochDay,
+            localOrdinal = 0,
+            nowMs = 1_733_550_010_000L,
+        )
+        assertNull(adoptPublicOnly.adoptedSnapshot)
+        assertNull(adoptPublicOnly.existingPlaylistId)
+        assertTrue(storeOnlyPublic.adoptedCalls.isEmpty())
+
+        val privateReco = publicReco.copy(id = "pl-private-reco", isPublic = false)
+        assertEquals(
+            "pl-private-reco",
+            DailyRecommendationCloudSync.findOwnedSystemPlaylist(
+                playlists = listOf(publicReco, privateReco),
+                username = "alice",
+                name = DailyRecommendationStore.DAILY_RECO_PLAYLIST_NAME,
+            )?.id,
+        )
+    }
+
+    @Test
+    fun `privacy lock refuses to adopt or update when getPlaylist detail is public`() = runTest {
+        val recoListedPrivate = Playlist(
+            id = "pl-reco",
+            serverId = serverId,
+            name = DailyRecommendationStore.DAILY_RECO_PLAYLIST_NAME,
+            owner = "alice",
+            isPublic = false,
+            comment = DailyRecommendationCloudSync.formatComment(
+                DailyRecommendationCloudComment(
+                    day = todayYyyyMmDd,
+                    tz = "Asia/Shanghai",
+                    alg = 2,
+                    ord = 0,
+                    gen = "dev-a",
+                    at = 1_733_550_000_000L,
+                ),
+            ),
+        )
+        val dislikeListedPrivate = Playlist(
+            id = "pl-dislike",
+            serverId = serverId,
+            name = DailyRecommendationStore.DAILY_RECO_DISLIKE_PLAYLIST_NAME,
+            owner = "alice",
+            isPublic = false,
+        )
+
+        // 1. tryAdoptRemoteDailySnapshot refuses public detail even when list showed private.
+        run {
+            val api = FakeCloudApi()
+            val store = FakeSyncStore()
+            val sync = createSync(api, store, deviceTag = "dev-b")
+            api.putPlaylist(recoListedPrivate, listOf(song("s1")))
+            api.readBackOverride = PlaylistWithSongs(
+                playlist = recoListedPrivate.copy(isPublic = true),
+                songs = persistentListOf(song("s1")),
+            )
+            val outcome = sync.tryAdoptRemoteDailySnapshot(
+                server = server,
+                scope = scope,
+                day = todayEpochDay,
+                localOrdinal = 0,
+                nowMs = 1_733_550_010_000L,
+            )
+            assertNull(outcome.adoptedSnapshot)
+            assertNull(outcome.existingPlaylistId)
+            assertTrue(store.adoptedCalls.isEmpty())
+        }
+
+        // 2. syncSignalsAndDislikes refuses to merge or write when dislike detail is public.
+        run {
+            val api = FakeCloudApi()
+            val store = FakeSyncStore(initialDislikes = mutableSetOf("local-bad"))
+            val sync = createSync(api, store, deviceTag = "dev-b")
+            api.putPlaylist(dislikeListedPrivate, listOf(song("remote-bad")))
+            api.readBackOverride = PlaylistWithSongs(
+                playlist = dislikeListedPrivate.copy(isPublic = true),
+                songs = persistentListOf(song("remote-bad")),
+            )
+            sync.syncSignalsAndDislikes(server = server, nowMs = 1_733_550_010_000L)
+            assertFalse("remote-bad" in store.dislikes)
+            assertTrue(api.updateCalls.isEmpty())
+        }
+
+        // 3. syncDislike refuses to update either playlist if getPlaylist detail is public.
+        run {
+            val api = FakeCloudApi()
+            val store = FakeSyncStore()
+            val sync = createSync(api, store, deviceTag = "dev-b")
+            api.putPlaylist(recoListedPrivate, listOf(song("hate-1")))
+            api.putPlaylist(dislikeListedPrivate, listOf(song("earlier-bad")))
+            api.getPlaylistOverrides["pl-reco"] = PlaylistWithSongs(
+                playlist = recoListedPrivate.copy(isPublic = true),
+                songs = persistentListOf(song("hate-1")),
+            )
+            api.getPlaylistOverrides["pl-dislike"] = PlaylistWithSongs(
+                playlist = dislikeListedPrivate.copy(isPublic = true),
+                songs = persistentListOf(song("earlier-bad")),
+            )
+            sync.syncDislike(server = server, songId = "hate-1")
+            assertTrue(api.updateCalls.isEmpty())
+        }
+
+        // 4. publishAndVerifyDailySnapshot skips and does not fall back on PlaylistPrivacyException or public fallback detail.
+        run {
+            val api = FakeCloudApi().apply {
+                throwPrivacyOnCreateWithPlaylistId = true
+            }
+            val store = FakeSyncStore()
+            val sync = createSync(api, store, deviceTag = "dev-b")
+            api.putPlaylist(recoListedPrivate, listOf(song("old")))
+            val outcome = sync.publishAndVerifyDailySnapshot(
+                server = server,
+                scope = scope,
+                day = todayEpochDay,
+                manualOrdinal = 1,
+                algorithmVersion = 2,
+                songs = listOf(song("fresh-1")),
+                nowMs = 1_733_550_020_000L,
+                zoneId = zone,
+                existingPlaylistId = "pl-reco",
+            )
+            assertEquals(PublishVerifyOutcome.Skipped, outcome)
+            assertTrue(api.updateCalls.isEmpty())
+        }
+
+        run {
+            val api = FakeCloudApi().apply { failCreateWithPlaylistId = true }
+            val store = FakeSyncStore()
+            val sync = createSync(api, store, deviceTag = "dev-b")
+            api.putPlaylist(recoListedPrivate.copy(isPublic = true), listOf(song("old")))
+            val outcome = sync.publishAndVerifyDailySnapshot(
+                server = server,
+                scope = scope,
+                day = todayEpochDay,
+                manualOrdinal = 1,
+                algorithmVersion = 2,
+                songs = listOf(song("fresh-1")),
+                nowMs = 1_733_550_020_000L,
+                zoneId = zone,
+                existingPlaylistId = "pl-reco",
+            )
+            assertEquals(PublishVerifyOutcome.Skipped, outcome)
+            assertTrue(api.updateCalls.isEmpty())
+        }
+
+        // 5. publishAndVerifyDailySnapshot refuses to adopt peer when readBack detail is public.
+        run {
+            val api = FakeCloudApi()
+            val store = FakeSyncStore()
+            val sync = createSync(api, store, deviceTag = "dev-b")
+            api.putPlaylist(recoListedPrivate, listOf(song("old")))
+            api.readBackOverride = PlaylistWithSongs(
+                playlist = recoListedPrivate.copy(isPublic = true),
+                songs = persistentListOf(song("peer-1")),
+            )
+            val outcome = sync.publishAndVerifyDailySnapshot(
+                server = server,
+                scope = scope,
+                day = todayEpochDay,
+                manualOrdinal = 0,
+                algorithmVersion = 2,
+                songs = listOf(song("local-1")),
+                nowMs = 1_733_550_020_000L,
+                zoneId = zone,
+                existingPlaylistId = "pl-reco",
+            )
+            assertEquals(PublishVerifyOutcome.Skipped, outcome)
+            assertTrue(store.adoptedCalls.isEmpty())
+        }
+    }
+
+    @Test
+    fun `all updatePlaylist calls across daily recommendation sync explicitly pass isPublic false`() = runTest {
+        val api = FakeCloudApi()
+        val store = FakeSyncStore(initialDislikes = mutableSetOf("local-bad"))
+        val sync = createSync(api, store, deviceTag = "dev-a")
+
+        // 1. publishAndVerifyDailySnapshot creating a new playlist -> updatePlaylist(comment, isPublic = false)
+        val createdOutcome = sync.publishAndVerifyDailySnapshot(
+            server = server,
+            scope = scope,
+            day = todayEpochDay,
+            manualOrdinal = 0,
+            algorithmVersion = 2,
+            songs = listOf(song("s1"), song("hate-1")),
+            nowMs = 1_733_550_000_000L,
+            zoneId = zone,
+        )
+        assertTrue(createdOutcome is PublishVerifyOutcome.Published)
+        val recoId = (createdOutcome as PublishVerifyOutcome.Published).playlistId
+
+        // 2. publishAndVerifyDailySnapshot overwriting existing via createPlaylist(playlistId) -> updatePlaylist(comment, isPublic = false)
+        val replacedOutcome = sync.publishAndVerifyDailySnapshot(
+            server = server,
+            scope = scope,
+            day = todayEpochDay,
+            manualOrdinal = 1,
+            algorithmVersion = 2,
+            songs = listOf(song("s2"), song("hate-1")),
+            nowMs = 1_733_550_010_000L,
+            zoneId = zone,
+            existingPlaylistId = recoId,
+        )
+        assertTrue(replacedOutcome is PublishVerifyOutcome.Published)
+
+        // 3. publishAndVerifyDailySnapshot fallback overwrite -> updatePlaylist(comment, isPublic = false, add/remove)
+        api.failCreateWithPlaylistId = true
+        val fallbackOutcome = sync.publishAndVerifyDailySnapshot(
+            server = server,
+            scope = scope,
+            day = todayEpochDay,
+            manualOrdinal = 2,
+            algorithmVersion = 2,
+            songs = listOf(song("s3"), song("hate-1")),
+            nowMs = 1_733_550_020_000L,
+            zoneId = zone,
+            existingPlaylistId = recoId,
+        )
+        assertTrue(fallbackOutcome is PublishVerifyOutcome.Published)
+        api.failCreateWithPlaylistId = false
+
+        // 4. syncSignalsAndDislikes adding missing local dislikes -> updatePlaylist(isPublic = false, songIdsToAdd)
+        api.putPlaylist(
+            Playlist(
+                id = "pl-dislike",
+                serverId = serverId,
+                name = DailyRecommendationStore.DAILY_RECO_DISLIKE_PLAYLIST_NAME,
+                owner = "alice",
+                isPublic = false,
+            ),
+            listOf(song("remote-bad")),
+        )
+        sync.syncSignalsAndDislikes(server = server, nowMs = 1_733_550_030_000L)
+
+        // 5 & 6. syncDislike removing from reco + appending to dislike -> two updatePlaylist(isPublic = false) calls
+        sync.syncDislike(server = server, songId = "hate-1")
+
+        assertEquals(6, api.updateCalls.size)
+        assertTrue(
+            "Expected every updatePlaylist call to pass isPublic = false, got: ${api.updateCalls}",
+            api.updateCalls.all { it.isPublic == false },
+        )
+    }
+
     private fun createSync(
         api: SubsonicApiClient,
         store: DailyRecommendationSyncStore,
@@ -498,11 +777,23 @@ class DailyRecommendationCloudSyncTest {
         override suspend fun listDislikedSongIds(serverId: ServerId): Set<String> = dislikes.toSet()
     }
 
+    private data class UpdateCall(
+        val playlistId: String,
+        val name: String?,
+        val comment: String?,
+        val isPublic: Boolean?,
+        val songIdsToAdd: List<String>,
+        val songIndexesToRemove: List<Int>,
+    )
+
     private class FakeCloudApi : SubsonicApiClient {
         private val playlists = LinkedHashMap<String, Playlist>()
         private val playlistSongs = LinkedHashMap<String, MutableList<Song>>()
         private var nextId = 1
+        val updateCalls = mutableListOf<UpdateCall>()
+        val getPlaylistOverrides = LinkedHashMap<String, PlaylistWithSongs>()
         var failCreateWithPlaylistId = false
+        var throwPrivacyOnCreateWithPlaylistId = false
         var readBackOverride: PlaylistWithSongs? = null
         var throwOnAllCalls: Exception? = null
 
@@ -522,6 +813,7 @@ class DailyRecommendationCloudSyncTest {
 
         override suspend fun getPlaylist(serverId: ServerId, playlistId: String): PlaylistWithSongs {
             checkFailure()
+            getPlaylistOverrides[playlistId]?.let { return it }
             readBackOverride?.let { override ->
                 if (override.playlist.id == playlistId) return override
             }
@@ -537,6 +829,9 @@ class DailyRecommendationCloudSyncTest {
             playlistId: String?,
         ): PlaylistWithSongs {
             checkFailure()
+            if (playlistId != null && throwPrivacyOnCreateWithPlaylistId) {
+                throw PlaylistPrivacyException(playlistId, "Refusing to overwrite a public playlist.")
+            }
             if (playlistId != null && failCreateWithPlaylistId) {
                 throw UnsupportedOperationException("createPlaylist replace unsupported")
             }
@@ -564,6 +859,14 @@ class DailyRecommendationCloudSyncTest {
             songIndexesToRemove: List<Int>,
         ) {
             checkFailure()
+            updateCalls += UpdateCall(
+                playlistId = playlistId,
+                name = name,
+                comment = comment,
+                isPublic = isPublic,
+                songIdsToAdd = songIdsToAdd,
+                songIndexesToRemove = songIndexesToRemove,
+            )
             val pl = checkNotNull(playlists[playlistId]) { "Missing playlist $playlistId" }
             val tracks = playlistSongs.getOrPut(playlistId) { mutableListOf() }
             if (songIndexesToRemove.isNotEmpty()) {

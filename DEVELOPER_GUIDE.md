@@ -9,7 +9,7 @@
 > - 若仓库根目录存在本地未入库的 `DEVELOPER_GUIDE.local.md`（受 `.gitignore` 忽略），本机开发与 AI 协作时请**一并读取并遵守**其中的本机交付、设备调试与子代理协作约定；切勿将本机路径、端口、密钥或私有工作流写回本公开文档。
 > - **文档保鲜与防截断纪律（硬性）**：**每次功能/架构/配置更新都必须同步更新本文档**；更新时必须顺手排查并**删去已过时、被替代或重复的旧条目**，用现行架构与结论替换历史过程，以单次读取零截断、要求表达清晰完整为准（建议控制在 **500 行以内**），避免文档无限膨胀。
 
-1. **当前版本与自动递增**：当前版本 **`2.0.6`**（`versionCode = 71`，`app/build.gradle.kts`）。后续日常代码/功能/动效更新交付时，自动递增 `versionName` 末位并同步 `versionCode` **`+1`**，且必须同步更新并精简本文档。
+1. **当前版本与自动递增**：当前版本 **`2.0.7`**（`versionCode = 72`，`app/build.gradle.kts`）。后续日常代码/功能/动效更新交付时，自动递增 `versionName` 末位并同步 `versionCode` **`+1`**，且必须同步更新并精简本文档。
 2. **标准构建与发布顺序**：
    - ① 本地运行全模块/相关模块 JVM 单测，编译 `arm64-v8a` Debug + Release APK（含 `:app:lintVitalRelease`）；本地存在未入库的 `keystore.properties`（或对应 `SIGNING_KEYSTORE_*` 环境变量）时，`:app:assembleRelease` 自动使用正式发布 Keystore（v2+v3）签名，与 GitHub Release 保持同签；未配置时回退 `debug` 签名，CI 侧由仓库 `SIGNING_KEYSTORE_*` Secrets 重签；
    - ② 同步更新 `DEVELOPER_GUIDE.md`（删除过期旧述，已实现功能直接融入主体架构章节），提交时在 commit 信息中简要说明本次更新内容，并**默认仅推送至 `origin/main`**（https://github.com/KevinChen222/WeiloX），**不自动或默认触发 `gh workflow run "Build APK"`**；
@@ -207,9 +207,9 @@ flowchart LR
    - **MiniPlayer ↔ 播放页**：单一 `MiniPlayerSheetState` + `MiniPlayerMorphEngine` 驱动非对称果冻形变与硬件圆角裁切下的自然比例严格等比飞行封面（`scaleX == scaleY`，全程零拉伸、收缩/拖拽原子交接零重影）；`finalizeCollapseHandoff` 同帧原子切换零双层叠暗。
    - **Liquid Glass 分层隔离**：Layer 0、5 处门控真 `4.dp` 吸顶栏、详情页与全屏播放页各自维护独立 `LiquidBackdrop`，配合尺寸钳位与 per-backdrop identity token 嵌套防递归守卫保证形变与吸顶滚动全程通透零闪烁。
 6. **每日推荐与服务器多端同步（`DailyRecommendationRanker` + `DailyRecommendationCloudSync`）**：
-   - **纯函数排序与永久 `DISLIKE`**：`:core:recommendations` 的 `DailyRecommendationRanker` + `DailyRecommendationWeights` 综合全量听歌事件（含池外 `signalSongs`）、收藏/歌单、以及服务器 `songs.playedAtEpochMs` / `userRating` 信号（以 `max()` 去重融合，避免本地与远端重复计分），输出确定性按日分道榜单；永久 `DISLIKE` 不受 90 天窗口裁剪限制，始终硬过滤对应曲目并扣减艺人/流派/专辑偏好。
+   - **纯函数排序、30 天防重复冷却与永久 `DISLIKE`**：`:core:recommendations` 的 `DailyRecommendationRanker` + `DailyRecommendationWeights` 综合全量听歌事件（含池外 `signalSongs`）、收藏/歌单、以及服务器 `songs.playedAtEpochMs` / `userRating` 信号（以 `max()` 去重融合，避免本地与远端重复计分），输出确定性按日分道榜单；永久 `DISLIKE` 不受 90 天窗口裁剪限制，始终硬过滤对应曲目并扣减艺人/流派/专辑偏好。历史快照保留 45 天，30 天内已推荐曲目进入强衰减冷却池且两阶段选曲优先避开（小曲库非冷却候选不足 24 首时按距今最久回退补齐），第 31–45 天重回常规池线性恢复。
    - **服务器信号刷新与乐观更新**：`LibraryRepository.refreshRecommendationServerSignals` 按 **6 小时节流**拉取远端近期播放、常听与高评分信号入库；`ScrobbleRecommendationSync` / `RecommendationListenTracker` 在播放达标后落库并经 `scrobble` ACK 乐观更新 `songs.playedAtEpochMs` 与播放次数。
-   - **多端云同步与并发收敛**：`DailyRecommendationCloudSync` 在 OpenSubsonic 侧维护两条受隔离的系统歌单——**`WeiloX·每日推荐`** 采用先生成者发布、后进入端直接采纳、并发生成时读回元数据按时间戳 `at` 较早者胜出的幂等收敛策略；**`WeiloX·不推荐`** 与本地永久 `DISLIKE` 集合双向同步。两条系统歌单在资料库/歌单列表与搜索 UI 中全程隔离隐藏，且每日推荐额外融合每日常规发现召回保证冷启动与老用户均有新鲜度。
+   - **多端云同步、并发收敛与系统歌单严格隐私锁**：`DailyRecommendationCloudSync` 在 OpenSubsonic 侧维护两条受隔离的系统歌单——**`WeiloX·每日推荐`** 采用先生成者发布、后进入端直接采纳、并发生成时读回元数据按时间戳 `at` 较早者胜出的幂等收敛策略；**`WeiloX·不推荐`** 与本地永久 `DISLIKE` 集合双向同步。两条系统歌单全程受严格隐私锁约束：列表匹配与 `getPlaylist` 读回均拒绝任何公开歌单（`!isPublic`），`DefaultSubsonicApiClient.createPlaylist(playlistId)` 覆写前校验非公开并附带 `public=false`，写后若检测到 `public=true` 立即在 `NonCancellable` 中尝试调用 `updatePlaylist(public=false)` 锁回私有并抛 `PlaylistPrivacyException`，全部 `updatePlaylist` 显式传入 `isPublic=false`。两条系统歌单在资料库/歌单列表与搜索 UI 中全程隔离隐藏，且每日推荐额外融合每日常规发现召回保证冷启动与老用户均有新鲜度。
 
 ---
 
