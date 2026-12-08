@@ -134,16 +134,18 @@ internal class DailyRecommendationSnapshotExporter internal constructor(
         return suggestedFileName(active.name, nowMsProvider(), zoneProvider())
     }
 
+    /** [onProgress] receives the running count of exported songs after each batch. */
     suspend fun exportActiveServerToUri(
         context: Context,
         uri: Uri,
+        onProgress: (songsWritten: Int) -> Unit = {},
     ): SnapshotExportSummary = withContext(Dispatchers.IO) {
         val server = servers.activeServer.first()
             ?: throw IllegalStateException("No active server available for recommendation snapshot export")
         val output = context.contentResolver.openOutputStream(uri, "wt")
             ?: throw IllegalStateException("Unable to open snapshot output stream")
         output.use { stream ->
-            exportServerToStream(server, stream)
+            exportServerToStream(server, stream, onProgress)
         }
     }
 
@@ -158,6 +160,7 @@ internal class DailyRecommendationSnapshotExporter internal constructor(
     internal suspend fun exportServerToStream(
         server: ServerConfig,
         outputStream: OutputStream,
+        onProgress: (songsWritten: Int) -> Unit = {},
     ): SnapshotExportSummary = withContext(Dispatchers.IO) {
         val nowMs = nowMsProvider()
         val zoneId = zoneProvider()
@@ -186,6 +189,7 @@ internal class DailyRecommendationSnapshotExporter internal constructor(
         val counting = CountingOutputStream(outputStream)
         var songCount = 0
         var albumCount = 0
+        var written = 0
         RecommendationDebugSnapshotCodec.writeStreamingGzip(
             outputStream = counting,
             serverName = server.name,
@@ -210,6 +214,8 @@ internal class DailyRecommendationSnapshotExporter internal constructor(
                     for (song in batch) {
                         emit(song.toSnapshotSong())
                     }
+                    written += batch.size
+                    onProgress(written)
                 }
             },
             writeAlbums = { emit ->
@@ -258,7 +264,7 @@ internal class DailyRecommendationSnapshotExporter internal constructor(
     }
 
     companion object {
-        private const val EXPORT_BATCH_SIZE = 500
+        private const val EXPORT_BATCH_SIZE = 1000
         private val FILE_DATE_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyyMMdd", Locale.ROOT)
         private val SAFE_FILENAME_CHARS = Regex("[^A-Za-z0-9._-]+")
 

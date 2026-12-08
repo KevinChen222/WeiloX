@@ -839,7 +839,128 @@ interface DailyRecommendationDao {
         """,
     )
     suspend fun playableLocalIds(serverId: String, enabledRootIds: List<String>, songIds: List<String>): List<String>
+
+    // Targeted recall reads short windows from the (serverId, genreName) and (serverId, artistId)
+    // indexes; rowid bounds locate day-seeded window starts without scanning the whole key range.
+    @Query("SELECT MIN(rowid) AS minRowId, MAX(rowid) AS maxRowId FROM song_genre_cross_ref WHERE serverId = :serverId AND genreName = :genreName")
+    suspend fun genreRowIdRange(serverId: String, genreName: String): RowIdRange
+
+    @Query(
+        """
+        SELECT MIN(rowid) AS minRowId, MAX(rowid) AS maxRowId FROM song_artist_cross_ref
+        WHERE serverId = :serverId AND artistId = :artistId AND role = 'ARTIST'
+        """,
+    )
+    suspend fun artistRowIdRange(serverId: String, artistId: String): RowIdRange
+
+    @Query(
+        """
+        SELECT x.songId FROM song_genre_cross_ref AS x
+        WHERE x.serverId = :serverId AND x.genreName = :genreName AND x.rowid >= :fromRowId
+        ORDER BY x.rowid ASC
+        LIMIT :limit
+        """,
+    )
+    suspend fun genreWindowAll(serverId: String, genreName: String, fromRowId: Long, limit: Int): List<String>
+
+    @Query(
+        """
+        SELECT x.songId FROM song_genre_cross_ref AS x
+        INNER JOIN daily_reco_folder_membership AS m
+          ON m.serverId = x.serverId AND m.songId = x.songId AND m.folderId = :folderId
+        WHERE x.serverId = :serverId AND x.genreName = :genreName AND x.rowid >= :fromRowId
+        ORDER BY x.rowid ASC
+        LIMIT :limit
+        """,
+    )
+    suspend fun genreWindowFolder(serverId: String, folderId: String, genreName: String, fromRowId: Long, limit: Int): List<String>
+
+    @Query(
+        """
+        SELECT x.songId FROM song_genre_cross_ref AS x
+        WHERE x.serverId = :serverId AND x.genreName = :genreName AND x.rowid >= :fromRowId AND EXISTS (
+            SELECT 1 FROM local_root_entries AS e
+            INNER JOIN local_root_snapshots AS rs
+              ON rs.serverId = e.serverId AND rs.rootId = e.rootId AND rs.pendingReconnect = 0
+            WHERE e.serverId = x.serverId AND e.itemId = x.songId AND e.kind = 'song'
+              AND e.rootId IN (:enabledRootIds)
+        )
+        ORDER BY x.rowid ASC
+        LIMIT :limit
+        """,
+    )
+    suspend fun genreWindowLocal(serverId: String, enabledRootIds: List<String>, genreName: String, fromRowId: Long, limit: Int): List<String>
+
+    @Query(
+        """
+        SELECT x.songId FROM song_artist_cross_ref AS x
+        WHERE x.serverId = :serverId AND x.artistId = :artistId AND x.role = 'ARTIST' AND x.rowid >= :fromRowId
+        ORDER BY x.rowid ASC
+        LIMIT :limit
+        """,
+    )
+    suspend fun artistWindowAll(serverId: String, artistId: String, fromRowId: Long, limit: Int): List<String>
+
+    @Query(
+        """
+        SELECT x.songId FROM song_artist_cross_ref AS x
+        INNER JOIN daily_reco_folder_membership AS m
+          ON m.serverId = x.serverId AND m.songId = x.songId AND m.folderId = :folderId
+        WHERE x.serverId = :serverId AND x.artistId = :artistId AND x.role = 'ARTIST' AND x.rowid >= :fromRowId
+        ORDER BY x.rowid ASC
+        LIMIT :limit
+        """,
+    )
+    suspend fun artistWindowFolder(serverId: String, folderId: String, artistId: String, fromRowId: Long, limit: Int): List<String>
+
+    @Query(
+        """
+        SELECT x.songId FROM song_artist_cross_ref AS x
+        WHERE x.serverId = :serverId AND x.artistId = :artistId AND x.role = 'ARTIST' AND x.rowid >= :fromRowId AND EXISTS (
+            SELECT 1 FROM local_root_entries AS e
+            INNER JOIN local_root_snapshots AS rs
+              ON rs.serverId = e.serverId AND rs.rootId = e.rootId AND rs.pendingReconnect = 0
+            WHERE e.serverId = x.serverId AND e.itemId = x.songId AND e.kind = 'song'
+              AND e.rootId IN (:enabledRootIds)
+        )
+        ORDER BY x.rowid ASC
+        LIMIT :limit
+        """,
+    )
+    suspend fun artistWindowLocal(serverId: String, enabledRootIds: List<String>, artistId: String, fromRowId: Long, limit: Int): List<String>
+
+    @Query(
+        """
+        SELECT genreName, COUNT(*) AS songCount FROM song_genre_cross_ref
+        WHERE serverId = :serverId AND genreName IN (:genreNames)
+        GROUP BY genreName
+        """,
+    )
+    suspend fun genreSongCounts(serverId: String, genreNames: List<String>): List<GenreSongCountRow>
+
+    @Query("SELECT COUNT(*) FROM songs WHERE serverId = :serverId")
+    suspend fun songCount(serverId: String): Int
+
+    @Query("SELECT * FROM songs WHERE serverId = :serverId AND id > :after ORDER BY id ASC LIMIT :limit")
+    suspend fun songPageAll(serverId: String, after: String, limit: Int): List<SongEntity>
+
+    @Query("SELECT * FROM song_artist_cross_ref WHERE serverId = :serverId AND songId > :after AND songId <= :last")
+    suspend fun artistRefsInRange(serverId: String, after: String, last: String): List<SongArtistCrossRef>
+
+    @Query("SELECT * FROM song_genre_cross_ref WHERE serverId = :serverId AND songId > :after AND songId <= :last")
+    suspend fun genreRefsInRange(serverId: String, after: String, last: String): List<SongGenreCrossRef>
 }
+
+data class RowIdRange(
+    val minRowId: Long?,
+    val maxRowId: Long?,
+)
+
+data class GenreSongCountRow(
+    val genreName: String,
+    val songCount: Int,
+)
+
 
 data class DailyRecommendationItemKey(
     val position: Int,

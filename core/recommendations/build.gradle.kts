@@ -11,6 +11,8 @@ dependencies {
 }
 
 tasks.withType<Test>().configureEach {
+    // Full-catalog offline snapshots (hundreds of thousands of songs) are decoded in memory.
+    maxHeapSize = "4g"
     val snapshotPath = providers.gradleProperty("recoSnapshot").orNull
     if (!snapshotPath.isNullOrBlank()) {
         systemProperty("recoSnapshot", snapshotPath)
@@ -27,5 +29,11 @@ tasks.withType<Test>().configureEach {
     }
     providers.gradleProperty("recoManualOrdinal").orNull?.let {
         systemProperty("recoManualOrdinal", it)
+    }
+    providers.gradleProperty("recoMode").orNull?.let {
+        systemProperty("recoMode", it)
+    }
+    providers.gradleProperty("recoReplayDays").orNull?.let {
+        systemProperty("recoReplayDays", it)
     }
 }

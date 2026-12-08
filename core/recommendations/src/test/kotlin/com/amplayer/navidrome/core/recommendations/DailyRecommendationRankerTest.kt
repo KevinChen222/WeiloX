@@ -69,11 +69,12 @@ class DailyRecommendationRankerTest {
     }
 
     @Test
-    fun reservesFamiliarAdjacentAndExploreSlotsWhenAllAreAvailable() {
-        val familiar = (1..12).map { song("f-$it", genre = "seed-$it").copy(isStarred = true) }
-        val adjacent = (1..12).map { song("a-$it", genre = "seed-$it") }
-        val explore = (1..12).map { song("e-$it") }
-        val expectedLanes = "fae".repeat(6) + "fa".repeat(2) + "ff"
+    fun reservesExploreSlotsFirstThenAlternatesFamiliarAndAdjacent() {
+        // Adjacent songs share artist and genre with a favourite; explore songs are by new artists.
+        val familiar = (1..12).map { song("f-$it", artist = "art-$it", genre = "seed-$it").copy(isStarred = true) }
+        val adjacent = (1..12).map { song("a-$it", artist = "art-$it", genre = "seed-$it") }
+        val explore = (1..12).map { song("e-$it", artist = "new-$it") }
+        val expectedLanes = "e".repeat(6) + "fa".repeat(8) + "ff"
         assertEquals(expectedLanes, rank(input(familiar + adjacent + explore)).joinToString("") { it.id.take(1) })
     }
 
@@ -124,7 +125,8 @@ class DailyRecommendationRankerTest {
         val songs = listOf(song("one"), song("two"))
         val base = input(songs)
         val onlineCount = songs[1].copy(playCount = 100)
-        assertEquals(onlineCount, rank(base.copy(songs = listOf(songs[0], onlineCount))).first())
+        val online = DailyRecommendationRanker.rankWithAffinity(base.copy(songs = listOf(songs[0], onlineCount)))
+        assertEquals("FAMILIAR", online.items.single { it.song.id == onlineCount.id }.lane)
         val local = ServerId("local:test")
         val localInput = base.copy(serverId = local, folderKey = "local", songs = songs.map { it.copy(serverId = local) })
         val expected = rank(localInput).map(Song::id)
@@ -156,15 +158,27 @@ class DailyRecommendationRankerTest {
     }
 
     @Test
-    fun skipPenaltyStopsAfter14DaysAndQuarantineStopsAfter7Days() {
+    fun skippedFavoriteRestsForFatigueCooldownThenReturns() {
         val input = input(listOf(song("one").copy(isStarred = true), song("two").copy(isStarred = true)))
         val baseline = rank(input)
         val id = baseline.first().id
         fun withSkips(vararg ages: Long) = rank(input.copy(events = ages.map { event(id, now - it, skip = true) }))
-        assertEquals(baseline.reversed(), withSkips(14 * DAY_MS))
-        assertEquals(baseline, withSkips(14 * DAY_MS + 1))
-        assertEquals(listOf(baseline.last()), withSkips(7 * DAY_MS, 7 * DAY_MS - 1))
-        assertEquals(baseline.toSet(), withSkips(7 * DAY_MS + 1, 7 * DAY_MS - 1).toSet())
+        val cooldownMs = DailyRecommendationWeights().fatigueSkipCooldownDays * DAY_MS
+        assertEquals(listOf(baseline.last()), withSkips(cooldownMs))
+        assertEquals(baseline, withSkips(cooldownMs + 1))
+    }
+
+    @Test
+    fun skippedOrAbandonedUnlikedSongIsNotOfferedAgain() {
+        val songs = (1..6).map { song("track-$it", artist = "artist-$it") }
+        val target = songs.first().id
+        for (outcome in listOf(ListenOutcome.EARLY_SKIP, ListenOutcome.MID_ABANDON)) {
+            val events = listOf(ListenSignal(target, now - 60 * DAY_MS, 20_000, outcome == ListenOutcome.EARLY_SKIP, outcome))
+            assertTrue(rank(input(songs, events)).none { it.id == target })
+        }
+        // A QUALIFIED play shorter than the short-play limit counts as a cut-off.
+        val shortPlay = listOf(ListenSignal(target, now - 3 * DAY_MS, 30_000, false, ListenOutcome.QUALIFIED))
+        assertTrue(rank(input(songs, shortPlay)).none { it.id == target })
     }
 
     @Test
@@ -200,7 +214,8 @@ class DailyRecommendationRankerTest {
         val baseline = rank(input)
         val edge = now - 90 * DAY_MS
         val id = baseline.last().id
-        assertEquals(id, rank(input.copy(events = listOf(event(id, edge)))).first().id)
+        val atEdge = DailyRecommendationRanker.rankWithAffinity(input.copy(events = listOf(event(id, edge))))
+        assertEquals("FAMILIAR", atEdge.items.single { it.song.id == id }.lane)
         assertEquals(baseline, rank(input.copy(events = listOf(event(id, edge - 1)))))
         assertEquals(baseline, rank(input.copy(events = listOf(ListenSignal(id, now, 0, false)))))
     }
@@ -229,12 +244,36 @@ class DailyRecommendationRankerTest {
         val guest = ArtistRef("guest-id", "Guest")
         val studio = song("studio").copy(title = "Track", musicBrainzId = "release-id",
             artists = persistentListOf(ArtistRef("artist-A", "A"), guest))
-        val live = studio.copy(id = "live", releaseVersion = "live")
+        val deluxe = studio.copy(id = "deluxe", releaseVersion = "deluxe")
         val remaster = studio.copy(id = "remaster", releaseVersion = "remaster")
         val otherArtist = studio.copy(id = "other-artist", artists = persistentListOf(ArtistRef("artist-a", "a"), guest))
         val otherSong = studio.copy(id = "other-title", title = "Other track")
-        val songs = listOf(studio, live, remaster, otherArtist, otherSong)
+        val songs = listOf(studio, deluxe, remaster, otherArtist, otherSong)
         assertEquals(songs.toSet(), rank(input(songs)).toSet())
+    }
+
+    @Test
+    fun unwantedVersionsAreFilteredUnlessTheListenerChoseThem() {
+        val variants = listOf(
+            song("live").copy(title = "Song (Live at Wembley)"),
+            song("remix").copy(title = "Song - Club Remix"),
+            song("inst").copy(title = "Song (Inst.)"),
+            song("karaoke").copy(title = "Song [Off Vocal]"),
+            song("voice").copy(title = "Voice-Over Intro"),
+            song("interview").copy(title = "Artist Interview #4"),
+            song("demo").copy(title = "Song (Demo)"),
+            song("orchestra").copy(title = "Song (Orchestra Version)"),
+            song("live-album").copy(title = "Song", albumTitle = "Live at Budokan"),
+        )
+        val keepers = listOf(
+            song("original").copy(title = "Song"),
+            song("deliver").copy(title = "Deliver (Remastered 2011)"),
+            song("acoustic").copy(title = "Song (Acoustic)"),
+        )
+        val ranked = rank(input(variants + keepers)).map(Song::id).toSet()
+        assertEquals(keepers.map(Song::id).toSet(), ranked)
+        val chosen = variants.first().copy(isStarred = true)
+        assertTrue(chosen.id in rank(input(listOf(chosen) + keepers)).map(Song::id))
     }
 
     @Test
@@ -320,9 +359,9 @@ class DailyRecommendationRankerTest {
                 listOf(oldStarA, oldStarB),
                 events = listOf(
                     // Heard 29 days ago -> suppresses nostalgia bounce, only +0.51 decayed weight (~0.18 log freq)
-                    ListenSignal(oldStarA.id, now - 29 * DAY_MS, 40_000, false, ListenOutcome.QUALIFIED),
+                    ListenSignal(oldStarA.id, now - 29 * DAY_MS, 120_000, false, ListenOutcome.QUALIFIED),
                     // Heard 31 days ago -> eligible for +0.20 nostalgia bounce with nearly identical decayed weight!
-                    ListenSignal(oldStarB.id, now - 31 * DAY_MS, 40_000, false, ListenOutcome.QUALIFIED),
+                    ListenSignal(oldStarB.id, now - 31 * DAY_MS, 120_000, false, ListenOutcome.QUALIFIED),
                 ),
             ),
         )
@@ -375,15 +414,15 @@ class DailyRecommendationRankerTest {
         val result = DailyRecommendationRanker.rankWithAffinity(
             input(listOf(neutral, genreSibling, inPlaylist)).copy(userPlaylistSongIds = setOf("pl-1")),
         )
-        assertEquals("pl-1", result.songs[0].id)
-        assertEquals("PLAYLIST", result.items[0].reasonCode)
-        assertEquals("pl-sibling", result.songs[1].id)
+        val ids = result.songs.map(Song::id)
+        assertEquals("PLAYLIST", result.items.single { it.song.id == "pl-1" }.reasonCode)
+        assertTrue(ids.indexOf("pl-sibling") < ids.indexOf("neutral"))
         assertTrue(result.artistAffinity.containsKey("id:pl-artist"))
         assertTrue(result.genreAffinity.containsKey("genre:shoegaze"))
     }
 
     @Test
-    fun extendedListenOutcomesOrderWeightsAndMidAbandonOnlySoftPenalizes() {
+    fun extendedListenOutcomesOrderWeightsAndMidAbandonExcludesUnlikedSong() {
         val ts = now - 5 * DAY_MS // outside 48h recent cooldown
         val replay = song("replay")
         val completed = song("completed")
@@ -397,19 +436,19 @@ class DailyRecommendationRankerTest {
             ListenSignal("replay", ts, 180_000, false, ListenOutcome.REPLAY),
             ListenSignal("completed", ts, 160_000, false, ListenOutcome.COMPLETED),
             ListenSignal("add-pl", ts, 0, false, ListenOutcome.ADD_TO_PLAYLIST),
-            ListenSignal("qualified", ts, 40_000, false, ListenOutcome.QUALIFIED),
+            ListenSignal("qualified", ts, 120_000, false, ListenOutcome.QUALIFIED),
             ListenSignal("play-next", ts, 0, false, ListenOutcome.PLAY_NEXT),
-            // Two MID_ABANDON events in 7 days must NOT hard-exclude the song!
+            // An abandoned song the listener never otherwise enjoyed is not offered again.
             ListenSignal("mid-abandon", now - DAY_MS, 25_000, false, ListenOutcome.MID_ABANDON),
             ListenSignal("mid-abandon", now - 2 * DAY_MS, 25_000, false, ListenOutcome.MID_ABANDON),
         )
         val result = rank(input(listOf(neutral, midAbandon, playNext, qualified, addToPlaylist, completed, replay), events))
         val ids = result.map(Song::id)
-        assertTrue("MID_ABANDON must remain in pool", "mid-abandon" in ids)
+        assertTrue("Abandoned unliked song must be excluded", "mid-abandon" !in ids)
         assertTrue(ids.indexOf("replay") < ids.indexOf("qualified"))
         assertTrue(ids.indexOf("completed") < ids.indexOf("qualified"))
         assertTrue(ids.indexOf("add-pl") < ids.indexOf("play-next"))
-        assertTrue(ids.indexOf("neutral") < ids.indexOf("mid-abandon"))
+        assertTrue("neutral" in ids)
     }
 
     @Test
@@ -513,12 +552,13 @@ class DailyRecommendationRankerTest {
         val cold = DailyRecommendationRanker.rankWithAffinity(
             input(listOf(other, legacySibling, legacyFav)).copy(legacyHistoryTimestamps = legacyMap),
         )
-        assertEquals("legacy-fav", cold.songs.first().id)
+        assertEquals("FAMILIAR", cold.items.single { it.song.id == "legacy-fav" }.lane)
+        assertTrue(cold.songs.indexOf(legacyFav) < cold.songs.indexOf(legacySibling))
         assertTrue(cold.artistAffinity.containsKey("id:legacy-art"))
 
         // Once >= 10 accepted positive events exist, legacy history is ignored
         val fillerSongs = (1..10).map { song("filler-$it", artist = "filler-art-$it", genre = "Jazz") }
-        val tenPositiveEvents = fillerSongs.map { ListenSignal(it.id, now - 5 * DAY_MS, 40_000, false, ListenOutcome.QUALIFIED) }
+        val tenPositiveEvents = fillerSongs.map { ListenSignal(it.id, now - 5 * DAY_MS, 120_000, false, ListenOutcome.QUALIFIED) }
         val warm = DailyRecommendationRanker.rankWithAffinity(
             input(fillerSongs + listOf(other, legacySibling, legacyFav), tenPositiveEvents)
                 .copy(legacyHistoryTimestamps = legacyMap),
@@ -696,13 +736,13 @@ class DailyRecommendationRankerTest {
         assertEquals(listOf("recent", "stale", "ancient"), ordered)
 
         // Retention floor keeps ancient high-play track positive (> 0 frequency vs unplayed)
-        val floorCheck = rank(
+        val floorCheck = DailyRecommendationRanker.rankWithAffinity(
             input(listOf(unplayed, ancientPlayed)).copy(
                 songSignals = mapOf("ancient" to SongServerSignal(playedAtEpochMs = now - 1_800 * DAY_MS)),
                 weights = DailyRecommendationWeights(exploreWeight = 0.0),
             ),
-        ).map(Song::id)
-        assertEquals("ancient", floorCheck.first())
+        )
+        assertEquals("FAMILIAR", floorCheck.items.single { it.song.id == "ancient" }.lane)
 
         // Null playedAtEpochMs falls back to full base playCount formula (equivalent to age = 0)
         val nullVsStale = rank(
@@ -820,6 +860,7 @@ class DailyRecommendationRankerTest {
             input(freshPool + cooledSongs, events).copy(
                 exposedIds = exposureMap.keys,
                 recentExposureDaysAgo = exposureMap,
+                weights = fullCooldownWeights,
             ),
         )
         assertEquals(24, cooledResult.size)
@@ -847,7 +888,7 @@ class DailyRecommendationRankerTest {
         // Smooth linear recovery: day 45 must strictly outrank day 31 in both ID directions.
         val alpha = song("alpha", artist = "art-a").copy(isStarred = true)
         val beta = song("beta", artist = "art-b").copy(isStarred = true)
-        val base = input(listOf(alpha, beta))
+        val base = input(listOf(alpha, beta)).copy(weights = fullCooldownWeights)
 
         val betaOlder = rank(
             base.copy(
@@ -912,12 +953,67 @@ class DailyRecommendationRankerTest {
         assertTrue(partialResult.subList(20, 24).all { it.startsWith("n2-") })
     }
 
+    // Familiar songs normally rotate on a shorter cooldown; these weights test the full window.
+    private val fullCooldownWeights = DailyRecommendationWeights(familiarExposureCooldownDays = 30)
+
+    @Test
+    fun familiarSongsOutsidePlaylistsRotateOnShortCooldownWhilePlaylistSongsWait30Days() {
+        val fresh = (1..30).map { song("fresh-$it", artist = "fresh-art-$it", album = "fresh-alb-$it") }
+        val favorite = song("fav", artist = "fav-art").copy(isStarred = true)
+        val listed = song("listed", artist = "listed-art")
+        val cooldown = DailyRecommendationWeights().familiarExposureCooldownDays
+        fun ranked(daysAgo: Int) = rank(
+            input(fresh + favorite + listed).copy(
+                userPlaylistSongIds = setOf("listed"),
+                exposedIds = setOf("fav", "listed"),
+                recentExposureDaysAgo = mapOf("fav" to daysAgo, "listed" to daysAgo),
+            ),
+        ).map(Song::id)
+        assertTrue("fav" !in ranked(cooldown))
+        assertTrue("fav" in ranked(cooldown + 1))
+        assertTrue("listed" !in ranked(cooldown + 1))
+        assertTrue("listed" !in ranked(30))
+        assertTrue("listed" in ranked(31))
+    }
+
+    @Test
+    fun perArtistCapAndExploreGenreCapHoldInLargePools() {
+        val favorites = (1..4).map { song("fav-$it", artist = "big", genre = "Pop").copy(isStarred = true) }
+        val sameArtist = (1..10).map { song("big-$it", artist = "big", genre = "Pop") }
+        val discoveries = (1..20).map { song("new-$it", artist = "new-$it", genre = "Pop") } +
+            (1..20).map { song("other-$it", artist = "other-$it", genre = "Rock") }
+        val result = DailyRecommendationRanker.rankWithAffinity(
+            input(favorites + sameArtist + discoveries).copy(starredArtistIds = emptySet()),
+        )
+        assertEquals(24, result.items.size)
+        assertTrue(result.songs.count { it.artistId == "big" } <= 2)
+        val explore = result.items.take(6)
+        assertTrue(explore.all { it.lane == "EXPLORE" })
+        assertTrue(explore.count { it.song.primaryGenre == "Pop" } <= 2)
+        assertEquals(explore.size, explore.map { it.song.artistId }.toSet().size)
+    }
+
+    @Test
+    fun languageBiasShiftsDiscoveriesFromJapaneseToEnglish() {
+        val seeds = (1..4).map { song("seed-$it", artist = "seed-art-$it", genre = "Pop").copy(isStarred = true) }
+        val japanese = (1..6).map { song("ja-$it", artist = "ja-art-$it", genre = "Pop").copy(title = "うた$it") }
+        val english = (1..6).map { song("en-$it", artist = "en-art-$it", genre = "Pop").copy(title = "Song $it") }
+        val pool = seeds + japanese + english
+        fun japaneseCount(weights: DailyRecommendationWeights) =
+            rank(input(pool).copy(weights = weights)).take(2).count { it.id.startsWith("ja-") }
+        assertEquals(0, japaneseCount(DailyRecommendationWeights(languageBias = mapOf("ja" to -1.0))))
+        assertEquals(2, japaneseCount(DailyRecommendationWeights(languageBias = mapOf("ja" to 1.0))))
+        assertEquals("ja", RecommendationTrackTraits.languageKey(japanese.first()))
+        assertEquals("en", RecommendationTrackTraits.languageKey(english.first()))
+    }
+
     private fun song(id: String, artist: String? = null, album: String? = null, genre: String? = null) = Song(
         id = id, serverId = server, title = id, displayArtist = "", artistId = artist, albumId = album,
         genres = if (genre == null) persistentListOf() else persistentListOf(genre), durationMs = 180_000,
     )
 
-    private fun event(id: String, at: Long, skip: Boolean = false) = ListenSignal(id, at, if (skip) 1_500 else 35_000, skip)
+    // A full listen: 120 s of a 180 s track is well past the short-play threshold.
+    private fun event(id: String, at: Long, skip: Boolean = false) = ListenSignal(id, at, if (skip) 1_500 else 120_000, skip)
 
     private fun input(songs: List<Song>, events: List<ListenSignal> = emptyList()) = RankInput(
         server, "all", now / DAY_MS, now, 0, songs, events, emptySet(),

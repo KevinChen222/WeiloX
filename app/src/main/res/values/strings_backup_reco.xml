@@ -9,6 +9,7 @@
     <string name="settings_reco_snapshot_export_title">Export Recommendation Snapshot</string>
     <string name="settings_reco_snapshot_export_subtitle">Export active library metadata &amp; listening profile (.json.gz, no passwords or URLs)</string>
     <string name="settings_reco_snapshot_export_working">Exporting recommendation diagnostic snapshot…</string>
+    <string name="settings_reco_snapshot_export_progress">Exporting recommendation diagnostic snapshot… %1$d songs written</string>
     <string name="settings_reco_snapshot_export_no_server">Please configure and select a music source first.</string>
     <string name="settings_reco_snapshot_export_failed">Snapshot export failed. Please check storage permissions and retry.</string>
     <string name="settings_reco_snapshot_export_success">Exported snapshot for "%1$s" (%2$d songs, %3$d listening records, %4$s).</string>

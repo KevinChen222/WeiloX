@@ -309,6 +309,87 @@ class DailyRecommendationStore private constructor(
         )
     }
 
+    /**
+     * Reads targeted-recall candidates: for each [requests] entry, short windows of songs sharing
+     * the artist or genre key, each starting at the requested fraction of the key's index range.
+     * Results are scoped like [readInput]; callers merge and dedupe them with the base pool.
+     */
+    suspend fun readTargetedCandidates(
+        claim: RecommendationClaim,
+        folderId: String?,
+        enabledRootIds: List<String>,
+        requests: List<TargetedWindowRequest>,
+    ): List<Song> {
+        if (requests.isEmpty() || !isCurrentClaim(claim)) return emptyList()
+        val server = claim.serverId.value
+        val normalizedRoots = enabledRootIds.filter { it.isNotBlank() }.distinct()
+        if (!claim.serverId.matchesScope(claim.folderKey, folderId) ||
+            claim.serverId.isLocalFolderId && normalizedRoots.isEmpty()
+        ) return emptyList()
+        val ids = LinkedHashSet<String>()
+        for (request in requests) {
+            val range = when (request.kind) {
+                TargetedWindowRequest.Kind.ARTIST -> dao.artistRowIdRange(server, request.key)
+                TargetedWindowRequest.Kind.GENRE -> dao.genreRowIdRange(server, request.key)
+            }
+            val min = range.minRowId ?: continue
+            val max = range.maxRowId ?: continue
+            for (fraction in request.windowStarts) {
+                val from = min + ((max - min + 1) * fraction.coerceIn(0.0, 1.0)).toLong().coerceAtMost(max - min)
+                var window = readWindow(claim, folderId, normalizedRoots, request, from, request.windowSize)
+                // A window starting near the end of the range wraps to its beginning.
+                if (window.size < request.windowSize && from > min) {
+                    window = window + readWindow(claim, folderId, normalizedRoots, request, min, request.windowSize - window.size)
+                }
+                ids += window
+            }
+        }
+        if (ids.isEmpty() || !isCurrentClaim(claim)) return emptyList()
+        return readScopedSongs(server, ids.toList())
+    }
+
+    private suspend fun readWindow(
+        claim: RecommendationClaim,
+        folderId: String?,
+        roots: List<String>,
+        request: TargetedWindowRequest,
+        fromRowId: Long,
+        limit: Int,
+    ): List<String> {
+        val server = claim.serverId.value
+        return when (request.kind) {
+            TargetedWindowRequest.Kind.ARTIST -> when {
+                claim.serverId.isLocalFolderId -> dao.artistWindowLocal(server, roots, request.key, fromRowId, limit)
+                folderId == null -> dao.artistWindowAll(server, request.key, fromRowId, limit)
+                else -> dao.artistWindowFolder(server, folderId, request.key, fromRowId, limit)
+            }
+            TargetedWindowRequest.Kind.GENRE -> when {
+                claim.serverId.isLocalFolderId -> dao.genreWindowLocal(server, roots, request.key, fromRowId, limit)
+                folderId == null -> dao.genreWindowAll(server, request.key, fromRowId, limit)
+                else -> dao.genreWindowFolder(server, folderId, request.key, fromRowId, limit)
+            }
+        }
+    }
+
+    /** Reads song metadata by id for [serverId], skipping ids that are no longer stored. */
+    suspend fun readSongs(serverId: ServerId, ids: Collection<String>): List<Song> =
+        if (ids.isEmpty()) emptyList() else readScopedSongs(serverId.value, ids.distinct())
+
+    /**
+     * Server-wide song counts for the given raw genre names plus the server's total song count,
+     * used to estimate how broad each genre is in the catalog.
+     */
+    suspend fun genreCatalogCounts(serverId: ServerId, genreNames: Collection<String>): GenreCatalogCounts {
+        val names = genreNames.filter(String::isNotBlank).distinct()
+        if (names.isEmpty()) return GenreCatalogCounts(0, emptyMap())
+        val server = serverId.value
+        val counts = HashMap<String, Int>(names.size)
+        names.chunked(BIND_BATCH).forEach { chunk ->
+            dao.genreSongCounts(server, chunk).forEach { counts[it.genreName] = it.songCount }
+        }
+        return GenreCatalogCounts(dao.songCount(server), counts)
+    }
+
     suspend fun publish(
         claim: RecommendationClaim,
         generatedAtMs: Long,
@@ -1096,6 +1177,9 @@ class DailyRecommendationStore private constructor(
         }
         val server = serverId.value
         val pageSize = batchSize.coerceIn(1, SNAPSHOT_EXPORT_MAX_BATCH)
+        if (!serverId.isLocalFolderId && folderId == null) {
+            return forEachServerSongPage(server, pageSize, consumer)
+        }
         var after = ""
         var total = 0
         while (true) {
@@ -1113,6 +1197,29 @@ class DailyRecommendationStore private constructor(
             val nextAfter = ids.last()
             if (ids.size < pageSize || nextAfter <= after) break
             after = nextAfter
+        }
+        return total
+    }
+
+    // Whole-server export: one keyset page of songs plus their artist and genre rows by id range,
+    // three indexed range queries per page instead of per-id IN lists.
+    private suspend fun forEachServerSongPage(
+        server: String,
+        pageSize: Int,
+        consumer: suspend (List<Song>) -> Unit,
+    ): Int {
+        var after = ""
+        var total = 0
+        while (true) {
+            val entities = dao.songPageAll(server, after, pageSize)
+            if (entities.isEmpty()) break
+            val last = entities.last().id
+            val artists = dao.artistRefsInRange(server, after, last).groupBy { it.songId }
+            val genres = dao.genreRefsInRange(server, after, last).groupBy { it.songId }
+            consumer(entities.map { SongWithRelations(it, artists[it.id].orEmpty(), genres[it.id].orEmpty()).toDomain() })
+            total += entities.size
+            if (entities.size < pageSize || last <= after) break
+            after = last
         }
         return total
     }
@@ -1434,11 +1541,30 @@ data class RecommendationInputs(
     val signalSongs: List<Song> = emptyList(),
     val accountScopeKey: String? = null,
     val recentExposureDaysAgo: Map<String, Int> = emptyMap(),
+    /** Metadata of recently exposed songs, for cross-day artist rotation. */
+    val recentExposedSongs: List<Song> = emptyList(),
+    /** Catalog share per ranker genre key, for genre specificity weighting. */
+    val genreCatalogShare: Map<String, Double> = emptyMap(),
 ) {
     companion object {
         val EMPTY = RecommendationInputs(emptyList(), emptyList(), emptySet())
     }
 }
+
+/** One targeted-recall seed: read [windowStarts].size windows of [windowSize] songs sharing [key]. */
+data class TargetedWindowRequest(
+    val kind: Kind,
+    val key: String,
+    val windowStarts: List<Double>,
+    val windowSize: Int,
+) {
+    enum class Kind { ARTIST, GENRE }
+}
+
+data class GenreCatalogCounts(
+    val totalSongs: Int,
+    val songsByGenreName: Map<String, Int>,
+)
 
 data class RecommendationSnapshotSignals(
     val samplingCursor: String?,

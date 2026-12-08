@@ -21,6 +21,8 @@ import org.junit.Test
  *   -PrecoFullCatalog=false \
  *   --no-daemon
  * ```
+ * `-PrecoMode=sampled|targeted|full` selects the candidate mode (overrides `-PrecoFullCatalog`);
+ * `replayConfiguredSnapshot` additionally takes `-PrecoReplayDays=N` for a multi-day replay.
  */
 class OfflineSnapshotEvaluatorTest {
 
@@ -42,7 +44,7 @@ class OfflineSnapshotEvaluatorTest {
         val report = OfflineRecommendationEvaluator.evaluate(
             snapshot = snapshot,
             options = OfflineEvaluationOptions(
-                mode = if (fullCatalog) OfflineCandidateMode.FULL_CATALOG else OfflineCandidateMode.PRODUCTION_SAMPLED,
+                mode = configuredMode(),
                 dayOverride = dayOverride,
                 manualOrdinal = manualOrdinal,
             ),
@@ -53,6 +55,45 @@ class OfflineSnapshotEvaluatorTest {
         if (snapshot.songs.isNotEmpty()) {
             assertTrue("Expected at least one ranked song from non-empty snapshot", report.ranking.items.isNotEmpty())
         }
+    }
+
+    @Test
+    fun replayConfiguredSnapshot() {
+        val snapshotPath = System.getProperty("recoSnapshot")?.trim().orEmpty()
+        val days = System.getProperty("recoReplayDays")?.trim()?.toIntOrNull() ?: 0
+        Assume.assumeTrue(
+            "Pass -PrecoSnapshot=... and -PrecoReplayDays=N to replay an exported snapshot over N days",
+            snapshotPath.isNotEmpty() && days > 0,
+        )
+        val prepared = OfflineRecommendationEvaluator.prepare(RecommendationDebugSnapshotCodec.readGzip(Path.of(snapshotPath)))
+        val mode = configuredMode()
+        val results = OfflineReplaySimulator.replay(prepared, days, OfflineEvaluationOptions(mode = mode))
+        println(OfflineReplaySimulator.format(results, prepared.snapshot.userPlaylistSongIds.toSet()))
+        assertTrue(results.all { it.report.diversity.dislikedHitCount == 0 })
+    }
+
+    private fun configuredMode(): OfflineCandidateMode {
+        System.getProperty("recoMode")?.trim()?.takeIf(String::isNotEmpty)?.let { raw ->
+            return when (raw.lowercase()) {
+                "full", "full_catalog" -> OfflineCandidateMode.FULL_CATALOG
+                "targeted", "targeted_recall" -> OfflineCandidateMode.TARGETED_RECALL
+                else -> OfflineCandidateMode.PRODUCTION_SAMPLED
+            }
+        }
+        val fullCatalog = System.getProperty("recoFullCatalog")?.trim().equals("true", ignoreCase = true)
+        return if (fullCatalog) OfflineCandidateMode.FULL_CATALOG else OfflineCandidateMode.PRODUCTION_SAMPLED
+    }
+
+    @Test
+    fun profileConfiguredSnapshot() {
+        val snapshotPath = System.getProperty("recoSnapshot")?.trim().orEmpty()
+        Assume.assumeTrue(
+            "Pass -PrecoSnapshot=/abs/path/to/snapshot.json.gz to profile an exported snapshot",
+            snapshotPath.isNotEmpty(),
+        )
+        val path = Path.of(snapshotPath)
+        assertTrue("Snapshot file does not exist: $snapshotPath", Files.isRegularFile(path))
+        println(OfflineRecommendationEvaluator.formatSignalProfile(RecommendationDebugSnapshotCodec.readGzip(path)))
     }
 
     @Test

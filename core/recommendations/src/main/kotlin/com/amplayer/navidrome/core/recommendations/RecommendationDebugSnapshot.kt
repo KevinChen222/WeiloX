@@ -5,6 +5,7 @@ import com.amplayer.navidrome.core.model.LocalCuePlaybackPath
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
 import java.io.BufferedInputStream
+import java.io.BufferedOutputStream
 import java.io.BufferedWriter
 import java.io.InputStream
 import java.io.OutputStream
@@ -13,6 +14,7 @@ import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.nio.file.Path
 import java.security.MessageDigest
+import java.util.zip.Deflater
 import java.util.zip.GZIPInputStream
 import java.util.zip.GZIPOutputStream
 import kotlinx.collections.immutable.toImmutableList
@@ -205,6 +207,9 @@ object RecommendationDebugSnapshotCodec {
     private val eventListSerializer = ListSerializer(SnapshotListenEvent.serializer())
     private val longMapSerializer = MapSerializer(String.serializer(), Long.serializer())
     private val intMapSerializer = MapSerializer(String.serializer(), Int.serializer())
+    private const val STREAM_BUFFER_BYTES = 128 * 1024
+    private const val DEFLATE_BUFFER_BYTES = 64 * 1024
+    private const val WRITER_BUFFER_CHARS = 64 * 1024
 
     /**
      * Streams a complete `.json.gz` snapshot to [outputStream] while keeping memory bounded to
@@ -227,8 +232,13 @@ object RecommendationDebugSnapshotCodec {
         writeSongs: suspend ((SnapshotSong) -> Unit) -> Unit,
         writeAlbums: suspend ((SnapshotAlbum) -> Unit) -> Unit,
     ) {
-        GZIPOutputStream(outputStream, 16 * 1024).use { gzip ->
-            BufferedWriter(OutputStreamWriter(gzip, StandardCharsets.UTF_8), 32 * 1024).use { writer ->
+        // Diagnostic exports favour throughput over compression ratio.
+        object : GZIPOutputStream(BufferedOutputStream(outputStream, STREAM_BUFFER_BYTES), DEFLATE_BUFFER_BYTES) {
+            init {
+                def.setLevel(Deflater.BEST_SPEED)
+            }
+        }.use { gzip ->
+            BufferedWriter(OutputStreamWriter(gzip, StandardCharsets.UTF_8), WRITER_BUFFER_CHARS).use { writer ->
                 writer.write("{\"schemaVersion\":")
                 writer.write(RecommendationDebugSnapshot.CURRENT_SCHEMA_VERSION.toString())
                 writer.write(",\"serverName\":")

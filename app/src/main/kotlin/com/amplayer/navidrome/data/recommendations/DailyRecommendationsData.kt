@@ -14,6 +14,7 @@ import com.amplayer.navidrome.core.database.entity.DailyRecommendationListenEven
 import com.amplayer.navidrome.core.database.recommendations.DailyRecommendationStore
 import com.amplayer.navidrome.core.database.recommendations.PublishedDailyItem
 import com.amplayer.navidrome.core.database.recommendations.RecommendationInputs
+import com.amplayer.navidrome.core.database.recommendations.TargetedWindowRequest
 import com.amplayer.navidrome.core.model.Album
 import com.amplayer.navidrome.core.model.EndpointRouteMode
 import com.amplayer.navidrome.core.model.ServerConfig
@@ -26,10 +27,12 @@ import com.amplayer.navidrome.core.playback.network.NetworkStreamPolicy
 import com.amplayer.navidrome.core.recommendations.AlbumSignal
 import com.amplayer.navidrome.core.recommendations.DailyRankingResult
 import com.amplayer.navidrome.core.recommendations.DailyRecommendationRanker
+import com.amplayer.navidrome.core.recommendations.DailyRecommendationWeights
 import com.amplayer.navidrome.core.recommendations.ListenOutcome
 import com.amplayer.navidrome.core.recommendations.ListenSignal
 import com.amplayer.navidrome.core.recommendations.RankInput
 import com.amplayer.navidrome.core.recommendations.SongServerSignal
+import com.amplayer.navidrome.core.recommendations.TargetedRecallPlanner
 import com.amplayer.navidrome.core.subsonic.ServerRepository
 import com.amplayer.navidrome.core.subsonic.SubsonicApiClient
 import com.amplayer.navidrome.core.subsonic.SubsonicApiException
@@ -80,7 +83,7 @@ internal data class DailyScope(val serverId: ServerId, val folderKey: String, va
     }
 }
 
-internal const val DAILY_RECOMMENDATIONS_ALGORITHM_VERSION = 2
+internal const val DAILY_RECOMMENDATIONS_ALGORITHM_VERSION = 3
 
 internal data class DailySnapshot(
     val day: Long,
@@ -355,14 +358,7 @@ internal class RoomDailyRecommendationsData @Inject constructor(
 
         // Stage 3: Read local Room candidate pool and rank locally first.
         var claim = store.prepare(scope.serverId, scope.folderKey, day, token) ?: return false
-        val input = store.readInput(
-            claim = claim,
-            folderId = scope.folderId,
-            enabledRootIds = scope.roots,
-            nowMs = clock.nowMs(),
-            zoneId = clock.zone(),
-            accountScopeKey = accountScopeKey,
-        )
+        val input = readRankingInput(claim, scope, day, clock, accountScopeKey)
         if (!valid()) return false
 
         val ordinal = (previous?.manualOrdinal ?: 0) + if (kind == DailyBuildKind.MANUAL) 1 else 0
@@ -440,14 +436,7 @@ internal class RoomDailyRecommendationsData @Inject constructor(
                     claim = store.prepare(scope.serverId, scope.folderKey, day, token) ?: return true
                 }
                 if (remoteValid() && store.admitSupplement(claim, discovered.songs, isCurrent = remoteValid)) {
-                    val augmentedInput = store.readInput(
-                        claim = claim,
-                        folderId = scope.folderId,
-                        enabledRootIds = scope.roots,
-                        nowMs = clock.nowMs(),
-                        zoneId = clock.zone(),
-                        accountScopeKey = accountScopeKey,
-                    )
+                    val augmentedInput = readRankingInput(claim, scope, day, clock, accountScopeKey)
                     val augmented = rankCandidates(
                         scope = scope,
                         day = day,
@@ -575,6 +564,63 @@ internal class RoomDailyRecommendationsData @Inject constructor(
         )
     }
 
+    /**
+     * Reads the stored candidate pool, then adds targeted-recall songs for the listener's top
+     * artists and genres, recently exposed song metadata for artist rotation, and catalog genre
+     * shares for genre specificity.
+     */
+    private suspend fun readRankingInput(
+        claim: com.amplayer.navidrome.core.database.recommendations.RecommendationClaim,
+        scope: DailyScope,
+        day: Long,
+        clock: DailyClock,
+        accountScopeKey: String?,
+    ): RecommendationInputs {
+        val base = store.readInput(
+            claim = claim,
+            folderId = scope.folderId,
+            enabledRootIds = scope.roots,
+            nowMs = clock.nowMs(),
+            zoneId = clock.zone(),
+            accountScopeKey = accountScopeKey,
+        )
+        if (base.songs.isEmpty()) return base
+        val plan = TargetedRecallPlanner.plan(
+            knownSongs = base.songs + base.signalSongs,
+            starredArtistIds = base.starredArtistIds,
+            userPlaylistSongIds = base.userPlaylistSongIds,
+            events = base.events.map { it.toListenSignal() },
+            legacySongIds = base.legacyHistoryTimestamps.keys,
+            seedText = TargetedRecallPlanner.seedText(scope.serverId.value, scope.folderKey, day),
+        )
+        val requests = plan.artists.map { TargetedWindowRequest(TargetedWindowRequest.Kind.ARTIST, it.key, it.windowStarts, it.windowSize) } +
+            plan.genres.map { TargetedWindowRequest(TargetedWindowRequest.Kind.GENRE, it.key, it.windowStarts, it.windowSize) }
+        val baseIds = base.songs.mapTo(HashSet(base.songs.size)) { it.id }
+        val targeted = store.readTargetedCandidates(claim, scope.folderId, scope.roots, requests)
+            .filter { it.id !in baseIds }
+            .distinctBy { it.id }
+        val songs = base.songs + targeted
+        val rotationWindow = RANKING_WEIGHTS.artistFatigueWindowDays
+        val exposedSongs = store.readSongs(
+            scope.serverId,
+            base.recentExposureDaysAgo.filterValues { it in 1..rotationWindow }.keys,
+        )
+        val genreCounts = store.genreCatalogCounts(scope.serverId, songs.flatMap { it.genres }.toSet())
+        return base.copy(
+            songs = songs,
+            recentExposedSongs = exposedSongs,
+            genreCatalogShare = TargetedRecallPlanner.genreCatalogShare(genreCounts.songsByGenreName, genreCounts.totalSongs),
+        )
+    }
+
+    private fun com.amplayer.navidrome.core.database.recommendations.RecommendationListenEvent.toListenSignal() = ListenSignal(
+        songId = songId,
+        occurredAtMs = occurredAtMs,
+        heardMs = heardMs,
+        earlySkip = earlySkip,
+        outcome = mapListenOutcome(outcome, earlySkip),
+    )
+
     private suspend fun rankCandidates(
         scope: DailyScope,
         day: Long,
@@ -593,17 +639,12 @@ internal class RoomDailyRecommendationsData @Inject constructor(
                 nowMs = clock.nowMs(),
                 manualOrdinal = ordinal,
                 songs = inputs.songs,
-                events = inputs.events.map {
-                    ListenSignal(
-                        songId = it.songId,
-                        occurredAtMs = it.occurredAtMs,
-                        heardMs = it.heardMs,
-                        earlySkip = it.earlySkip,
-                        outcome = mapListenOutcome(it.outcome, it.earlySkip),
-                    )
-                },
+                events = inputs.events.map { it.toListenSignal() },
                 exposedIds = inputs.exposedIds,
                 recentExposureDaysAgo = inputs.recentExposureDaysAgo,
+                recentExposedSongs = inputs.recentExposedSongs,
+                genreCatalogShare = inputs.genreCatalogShare,
+                weights = RANKING_WEIGHTS,
                 algorithmVersion = ALGORITHM_VERSION,
                 zoneId = clock.zone(),
                 albumSignals = inputs.albumSignals.mapValues { (_, row) ->
@@ -959,6 +1000,7 @@ internal class RoomDailyRecommendationsData @Inject constructor(
 
     private companion object {
         const val ALGORITHM_VERSION = DAILY_RECOMMENDATIONS_ALGORITHM_VERSION
+        private val RANKING_WEIGHTS = DailyRecommendationWeights()
         const val MINIMUM_LIST_SIZE = 8
         const val SUPPLEMENT_MAX_SONGS = 40
         const val SIMILAR_SONGS_PAGE_SIZE = 20

@@ -6,7 +6,9 @@ import com.amplayer.navidrome.core.database.dao.DailyRecommendationDao
 import com.amplayer.navidrome.core.database.dao.DailyRecommendationEventRow
 import com.amplayer.navidrome.core.database.dao.DailyRecommendationItemKey
 import com.amplayer.navidrome.core.database.dao.ExposedSongDayRow
+import com.amplayer.navidrome.core.database.dao.GenreSongCountRow
 import com.amplayer.navidrome.core.database.dao.LegacyHistoryRow
+import com.amplayer.navidrome.core.database.dao.RowIdRange
 import com.amplayer.navidrome.core.database.dao.SongDao
 import com.amplayer.navidrome.core.database.entity.AlbumArtistCrossRef
 import com.amplayer.navidrome.core.database.entity.AlbumEntity
@@ -860,6 +862,49 @@ class DailyRecommendationStoreTest {
             assertEquals(setOf("ev-1", "ev-dis"), signals.listenEvents.map { it.eventId }.toSet())
             assertEquals(mapOf("s-03" to (now - 3 * DAY_MS)), signals.legacyHistory)
             assertEquals(mapOf("s-04" to 2), signals.recentExposureDaysAgo)
+        }
+    }
+
+    @Test
+    fun `targeted recall reads scoped artist and genre windows and genre counts`() = runTest {
+        withStore { conn, store, _ ->
+            for (i in 1..12) {
+                val id = "s-%02d".format(i)
+                conn.insertSong(serverA.value, id, "Song $i")
+                conn.insertSongGenre(serverA.value, id, if (i <= 8) "Jazz" else "Rock")
+                conn.exec(
+                    "INSERT INTO song_artist_cross_ref (serverId, songId, artistId, artistName, role, position) VALUES (?, ?, ?, ?, 'ARTIST', 0)",
+                    serverA.value, id, if (i % 2 == 0) "even" else "odd", "Artist",
+                )
+            }
+            conn.insertSong(serverB.value, "s-01", "Foreign")
+            conn.insertSongGenre(serverB.value, "s-01", "Jazz")
+
+            val token = requireNotNull(store.activate(serverA))
+            val claim = requireNotNull(store.prepare(serverA, "all", day, token))
+            val jazzFromEnd = store.readTargetedCandidates(
+                claim, null, emptyList(),
+                listOf(TargetedWindowRequest(TargetedWindowRequest.Kind.GENRE, "Jazz", listOf(0.99), windowSize = 3)),
+            ).map(Song::id)
+            // A window starting at the last Jazz row wraps to the first rows of the same genre.
+            assertEquals(listOf("s-08", "s-01", "s-02"), jazzFromEnd)
+
+            val evenFromStart = store.readTargetedCandidates(
+                claim, null, emptyList(),
+                listOf(TargetedWindowRequest(TargetedWindowRequest.Kind.ARTIST, "even", listOf(0.0), windowSize = 2)),
+            ).map(Song::id)
+            assertEquals(listOf("s-02", "s-04"), evenFromStart)
+
+            val missing = store.readTargetedCandidates(
+                claim, null, emptyList(),
+                listOf(TargetedWindowRequest(TargetedWindowRequest.Kind.GENRE, "Polka", listOf(0.5), windowSize = 4)),
+            )
+            assertTrue(missing.isEmpty())
+
+            val counts = store.genreCatalogCounts(serverA, listOf("Jazz", "Rock", "Polka"))
+            assertEquals(12, counts.totalSongs)
+            assertEquals(mapOf("Jazz" to 8, "Rock" to 4), counts.songsByGenreName)
+            assertEquals(listOf("s-03"), store.readSongs(serverA, listOf("s-03", "missing")).map(Song::id))
         }
     }
 
@@ -1772,4 +1817,82 @@ private class JdbcDailyRecommendationDao(private val conn: Connection) : DailyRe
             year = rs.getObject("year")?.let { (it as Number).toInt() },
         )
     }
+
+    private fun rowIdRange(sql: String, vararg args: Any?): RowIdRange = query(sql, *args) { rs ->
+        RowIdRange(rs.getObject(1)?.let { (it as Number).toLong() }, rs.getObject(2)?.let { (it as Number).toLong() })
+    }.single()
+
+    override suspend fun genreRowIdRange(serverId: String, genreName: String): RowIdRange = rowIdRange(
+        "SELECT MIN(rowid), MAX(rowid) FROM song_genre_cross_ref WHERE serverId = ? AND genreName = ?", serverId, genreName,
+    )
+
+    override suspend fun artistRowIdRange(serverId: String, artistId: String): RowIdRange = rowIdRange(
+        "SELECT MIN(rowid), MAX(rowid) FROM song_artist_cross_ref WHERE serverId = ? AND artistId = ? AND role = 'ARTIST'", serverId, artistId,
+    )
+
+    override suspend fun genreWindowAll(serverId: String, genreName: String, fromRowId: Long, limit: Int): List<String> = query(
+        "SELECT x.songId FROM song_genre_cross_ref AS x WHERE x.serverId = ? AND x.genreName = ? AND x.rowid >= ? ORDER BY x.rowid ASC LIMIT ?",
+        serverId, genreName, fromRowId, limit,
+    ) { it.getString(1) }
+
+    override suspend fun genreWindowFolder(serverId: String, folderId: String, genreName: String, fromRowId: Long, limit: Int): List<String> = query(
+        "SELECT x.songId FROM song_genre_cross_ref AS x INNER JOIN daily_reco_folder_membership AS m ON m.serverId = x.serverId AND m.songId = x.songId AND m.folderId = ? WHERE x.serverId = ? AND x.genreName = ? AND x.rowid >= ? ORDER BY x.rowid ASC LIMIT ?",
+        folderId, serverId, genreName, fromRowId, limit,
+    ) { it.getString(1) }
+
+    override suspend fun genreWindowLocal(serverId: String, enabledRootIds: List<String>, genreName: String, fromRowId: Long, limit: Int): List<String> =
+        if (enabledRootIds.isEmpty()) emptyList() else query(
+            """
+            SELECT x.songId FROM song_genre_cross_ref AS x WHERE x.serverId = ? AND x.genreName = ? AND x.rowid >= ? AND EXISTS (
+                SELECT 1 FROM local_root_entries AS e
+                INNER JOIN local_root_snapshots AS rs ON rs.serverId = e.serverId AND rs.rootId = e.rootId AND rs.pendingReconnect = 0
+                WHERE e.serverId = x.serverId AND e.itemId = x.songId AND e.kind = 'song' AND e.rootId IN (${placeholders(enabledRootIds.size)})
+            )
+            ORDER BY x.rowid ASC LIMIT ?
+            """.trimIndent(),
+            listOf<Any?>(serverId, genreName, fromRowId) + enabledRootIds + listOf<Any?>(limit),
+        ) { it.getString(1) }
+
+    override suspend fun artistWindowAll(serverId: String, artistId: String, fromRowId: Long, limit: Int): List<String> = query(
+        "SELECT x.songId FROM song_artist_cross_ref AS x WHERE x.serverId = ? AND x.artistId = ? AND x.role = 'ARTIST' AND x.rowid >= ? ORDER BY x.rowid ASC LIMIT ?",
+        serverId, artistId, fromRowId, limit,
+    ) { it.getString(1) }
+
+    override suspend fun artistWindowFolder(serverId: String, folderId: String, artistId: String, fromRowId: Long, limit: Int): List<String> = query(
+        "SELECT x.songId FROM song_artist_cross_ref AS x INNER JOIN daily_reco_folder_membership AS m ON m.serverId = x.serverId AND m.songId = x.songId AND m.folderId = ? WHERE x.serverId = ? AND x.artistId = ? AND x.role = 'ARTIST' AND x.rowid >= ? ORDER BY x.rowid ASC LIMIT ?",
+        folderId, serverId, artistId, fromRowId, limit,
+    ) { it.getString(1) }
+
+    override suspend fun artistWindowLocal(serverId: String, enabledRootIds: List<String>, artistId: String, fromRowId: Long, limit: Int): List<String> =
+        if (enabledRootIds.isEmpty()) emptyList() else query(
+            """
+            SELECT x.songId FROM song_artist_cross_ref AS x WHERE x.serverId = ? AND x.artistId = ? AND x.role = 'ARTIST' AND x.rowid >= ? AND EXISTS (
+                SELECT 1 FROM local_root_entries AS e
+                INNER JOIN local_root_snapshots AS rs ON rs.serverId = e.serverId AND rs.rootId = e.rootId AND rs.pendingReconnect = 0
+                WHERE e.serverId = x.serverId AND e.itemId = x.songId AND e.kind = 'song' AND e.rootId IN (${placeholders(enabledRootIds.size)})
+            )
+            ORDER BY x.rowid ASC LIMIT ?
+            """.trimIndent(),
+            listOf<Any?>(serverId, artistId, fromRowId) + enabledRootIds + listOf<Any?>(limit),
+        ) { it.getString(1) }
+
+    override suspend fun genreSongCounts(serverId: String, genreNames: List<String>): List<GenreSongCountRow> =
+        if (genreNames.isEmpty()) emptyList() else query(
+            "SELECT genreName, COUNT(*) FROM song_genre_cross_ref WHERE serverId = ? AND genreName IN (${placeholders(genreNames.size)}) GROUP BY genreName",
+            listOf<Any?>(serverId) + genreNames,
+        ) { GenreSongCountRow(it.getString(1), it.getInt(2)) }
+
+    override suspend fun songCount(serverId: String): Int =
+        query("SELECT COUNT(*) FROM songs WHERE serverId = ?", serverId) { it.getInt(1) }.single()
+
+    override suspend fun songPageAll(serverId: String, after: String, limit: Int): List<SongEntity> =
+        scopedSongs(serverId, candidateIdsAll(serverId, after, limit)).sortedBy { it.id }
+
+    override suspend fun artistRefsInRange(serverId: String, after: String, last: String): List<SongArtistCrossRef> = query(
+        "SELECT * FROM song_artist_cross_ref WHERE serverId = ? AND songId > ? AND songId <= ?", serverId, after, last,
+    ) { SongArtistCrossRef(it.getString("serverId"), it.getString("songId"), it.getString("artistId"), it.getString("artistName"), it.getString("role"), it.getInt("position")) }
+
+    override suspend fun genreRefsInRange(serverId: String, after: String, last: String): List<SongGenreCrossRef> = query(
+        "SELECT * FROM song_genre_cross_ref WHERE serverId = ? AND songId > ? AND songId <= ?", serverId, after, last,
+    ) { SongGenreCrossRef(it.getString("serverId"), it.getString("songId"), it.getString("genreName"), it.getInt("position")) }
 }

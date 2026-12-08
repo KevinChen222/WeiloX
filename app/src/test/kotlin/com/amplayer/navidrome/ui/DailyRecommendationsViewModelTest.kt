@@ -6,6 +6,7 @@ import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.ServerKind
 import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.subsonic.ServerRepository
+import com.amplayer.navidrome.data.recommendations.DAILY_RECOMMENDATIONS_ALGORITHM_VERSION
 import com.amplayer.navidrome.data.recommendations.DailyBuild
 import com.amplayer.navidrome.data.recommendations.DailyBuildKind
 import com.amplayer.navidrome.data.recommendations.DailyClock
@@ -468,7 +469,7 @@ class DailyRecommendationsViewModelTest {
             revision: Long = 1,
             manualOrdinal: Int = 0,
             albums: List<Album> = emptyList(),
-            algorithmVersion: Int = 2,
+            algorithmVersion: Int = DAILY_RECOMMENDATIONS_ALGORITHM_VERSION,
         ): DailySnapshot = DailySnapshot(
             day = INSTANT.atZone(ZONE).toLocalDate().toEpochDay(),
             revision = revision,

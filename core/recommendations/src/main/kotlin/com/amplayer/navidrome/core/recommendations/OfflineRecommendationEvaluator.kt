@@ -16,14 +16,26 @@ enum class OfflineCandidateMode {
 
     /** Evaluates `DailyRecommendationRanker` across every song in the snapshot for comparison. */
     FULL_CATALOG,
+
+    /**
+     * Production sampling plus index-friendly targeted recall: songs of the listener's top seed
+     * artists and top seed genres, read as several short id-ordered windows at day-seeded offsets.
+     */
+    TARGETED_RECALL,
 }
 
 data class OfflineEvaluationOptions(
     val mode: OfflineCandidateMode = OfflineCandidateMode.PRODUCTION_SAMPLED,
     val dayOverride: Long? = null,
     val manualOrdinal: Int = 0,
-    val algorithmVersion: Int = 2,
+    val algorithmVersion: Int = 3,
     val weights: DailyRecommendationWeights = DailyRecommendationWeights(),
+    /** Replaces the snapshot export time, e.g. when replaying later days. */
+    val nowMsOverride: Long? = null,
+    /** Replaces the snapshot's 45-day exposure history (songId to days ago). */
+    val exposureOverride: Map<String, Int>? = null,
+    /** Replaces the snapshot's production sampling cursor. */
+    val cursorOverride: String? = null,
 )
 
 data class OfflineDatasetStats(
@@ -57,6 +69,10 @@ data class OfflineDiversityMetrics(
     val unplayedCount: Int,
     val recentExposureOverlapCount: Int,
     val dislikedHitCount: Int,
+    val unlabeledCount: Int = 0,
+    val classicalCount: Int = 0,
+    val soundtrackCount: Int = 0,
+    val versionVariantCount: Int = 0,
 )
 
 data class OfflineEvaluationReport(
@@ -69,7 +85,63 @@ data class OfflineEvaluationReport(
     val ranking: DailyRankingResult,
     val diversity: OfflineDiversityMetrics,
     val artistNameByKey: Map<String, String>,
+    /** Production cursor value after this day's sampling (last sampled id). */
+    val nextCursor: String? = null,
 )
+
+/** Day-independent snapshot preparation shared across repeated evaluations of one snapshot. */
+class PreparedSnapshot internal constructor(
+    val snapshot: RecommendationDebugSnapshot,
+    internal val serverId: ServerId,
+    internal val isLocal: Boolean,
+    internal val zoneId: ZoneId,
+    internal val allSongsSorted: List<Song>,
+    internal val songById: Map<String, Song>,
+    internal val albumSignalById: Map<String, AlbumSignal>,
+    internal val artistNameByKey: Map<String, String>,
+) {
+    internal val starredPool: List<Song> by lazy {
+        allSongsSorted.filter { it.isStarred }
+            .sortedWith(compareByDescending<Song> { it.starredAtEpochMs ?: 0L }.thenByDescending { it.id })
+    }
+    internal val frequentPool: List<Song> by lazy {
+        allSongsSorted.filter { it.playCount > 0L }
+            .sortedWith(compareByDescending<Song> { it.playCount }.thenByDescending { it.id })
+    }
+    internal val newestPool: List<Song> by lazy {
+        allSongsSorted.filter { it.createdAtEpochMs != null }
+            .sortedWith(compareByDescending<Song> { it.createdAtEpochMs ?: Long.MIN_VALUE }.thenByDescending { it.id })
+    }
+
+    /** Catalog share per ranker genre key (`genre:` + NFKC case-folded name). */
+    internal val genreCatalogShare: Map<String, Double> by lazy {
+        val counts = HashMap<String, Int>()
+        for (song in allSongsSorted) {
+            song.genres.filter(String::isNotBlank).distinct().forEach { counts[it] = (counts[it] ?: 0) + 1 }
+        }
+        TargetedRecallPlanner.genreCatalogShare(counts, allSongsSorted.size)
+    }
+
+    /** Song ids per artist id, ascending by id. */
+    internal val songIdsByArtist: Map<String, List<String>> by lazy {
+        val result = HashMap<String, MutableList<String>>()
+        for (song in allSongsSorted) {
+            val ids = song.artists.map { it.id }.ifEmpty { listOfNotNull(song.artistId) }
+            ids.distinct().forEach { result.getOrPut(it) { mutableListOf() } += song.id }
+        }
+        result
+    }
+
+    /** Song ids per raw genre name, ascending by id. */
+    internal val songIdsByGenre: Map<String, List<String>> by lazy {
+        val result = HashMap<String, MutableList<String>>()
+        for (song in allSongsSorted) {
+            song.genres.filter(String::isNotBlank).distinct()
+                .forEach { result.getOrPut(it) { mutableListOf() } += song.id }
+        }
+        result
+    }
+}
 
 /**
  * Pure-JVM offline evaluator that loads a [RecommendationDebugSnapshot], assembles a [RankInput]
@@ -94,6 +166,7 @@ object OfflineRecommendationEvaluator {
     private const val FNV_OFFSET = -3750763034362895579L
     private const val FNV_PRIME = 1_099_511_628_211L
 
+
     private val PLAYBACK_POSITIVE_OUTCOMES = setOf(
         ListenOutcome.QUALIFIED,
         ListenOutcome.COMPLETED,
@@ -111,15 +184,13 @@ object OfflineRecommendationEvaluator {
     fun evaluate(
         snapshot: RecommendationDebugSnapshot,
         options: OfflineEvaluationOptions = OfflineEvaluationOptions(),
-    ): OfflineEvaluationReport {
+    ): OfflineEvaluationReport = evaluate(prepare(snapshot), options)
+
+    fun prepare(snapshot: RecommendationDebugSnapshot): PreparedSnapshot {
         val isLocal = snapshot.serverKind.equals("LOCAL_FOLDER", ignoreCase = true) ||
             snapshot.folderKey == "local"
         val serverId = if (isLocal) ServerId("local:snapshot") else ServerId("snapshot:${snapshot.serverName.ifBlank { "server" }}")
         val zoneId = runCatching { ZoneId.of(snapshot.zoneId) }.getOrDefault(ZoneOffset.UTC)
-        val nowMs = snapshot.exportedAtEpochMs.coerceAtLeast(0L)
-        val evaluatedDay = options.dayOverride
-            ?: Instant.ofEpochMilli(nowMs).atZone(zoneId).toLocalDate().toEpochDay()
-
         val allSongsSorted = snapshot.songs
             .asSequence()
             .filter { it.id.isNotBlank() }
@@ -127,7 +198,34 @@ object OfflineRecommendationEvaluator {
             .sortedBy { it.id }
             .map { it.toDomain(serverId) }
             .toList()
-        val songById = allSongsSorted.associateBy { it.id }
+        return PreparedSnapshot(
+            snapshot = snapshot,
+            serverId = serverId,
+            isLocal = isLocal,
+            zoneId = zoneId,
+            allSongsSorted = allSongsSorted,
+            songById = allSongsSorted.associateBy { it.id },
+            albumSignalById = snapshot.albums.associate { alb ->
+                alb.id to AlbumSignal(isStarred = alb.isStarred, playCount = alb.playCount, year = alb.year)
+            },
+            artistNameByKey = buildArtistNameLookup(allSongsSorted),
+        )
+    }
+
+    fun evaluate(
+        prepared: PreparedSnapshot,
+        options: OfflineEvaluationOptions = OfflineEvaluationOptions(),
+    ): OfflineEvaluationReport {
+        val snapshot = prepared.snapshot
+        val isLocal = prepared.isLocal
+        val serverId = prepared.serverId
+        val zoneId = prepared.zoneId
+        val nowMs = (options.nowMsOverride ?: snapshot.exportedAtEpochMs).coerceAtLeast(0L)
+        val evaluatedDay = options.dayOverride
+            ?: Instant.ofEpochMilli(nowMs).atZone(zoneId).toLocalDate().toEpochDay()
+
+        val allSongsSorted = prepared.allSongsSorted
+        val songById = prepared.songById
 
         val cutoff = nowMs - EVENT_RETENTION_MS
         val parsedEvents = snapshot.listenEvents
@@ -172,7 +270,7 @@ object OfflineRecommendationEvaluator {
             emptyMap()
         }
 
-        val recentExposureDaysAgo: Map<String, Int> = snapshot.recentExposureDaysAgo.entries
+        val recentExposureDaysAgo: Map<String, Int> = (options.exposureOverride ?: snapshot.recentExposureDaysAgo).entries
             .asSequence()
             .filter { (songId, daysAgo) -> songId in songById && daysAgo in 1..EXPOSURE_DAYS }
             .sortedWith(compareBy<Map.Entry<String, Int>> { it.value }.thenBy { it.key })
@@ -186,26 +284,26 @@ object OfflineRecommendationEvaluator {
             .take(MAX_PLAYLIST_SIGNALS)
             .toList()
 
-        val (candidateSongs, signalSongs) = when (options.mode) {
-            OfflineCandidateMode.FULL_CATALOG -> allSongsSorted to emptyList()
-            OfflineCandidateMode.PRODUCTION_SAMPLED -> assembleProductionCandidates(
-                serverId = serverId,
+        val production = when (options.mode) {
+            OfflineCandidateMode.FULL_CATALOG -> null
+            OfflineCandidateMode.PRODUCTION_SAMPLED,
+            OfflineCandidateMode.TARGETED_RECALL,
+            -> assembleProductionCandidates(
+                prepared = prepared,
                 folderKey = snapshot.folderKey,
                 day = evaluatedDay,
-                isLocal = isLocal,
-                cursor = snapshot.samplingCursor.orEmpty(),
-                allSongsSorted = allSongsSorted,
-                songById = songById,
+                cursor = options.cursorOverride ?: snapshot.samplingCursor.orEmpty(),
                 nonDislikeEvents = nonDislikeEvents,
                 dislikeEvents = dislikeEvents,
                 legacyHistory = legacyHistory,
                 userPlaylistIds = userPlaylistIds,
+                targeted = options.mode == OfflineCandidateMode.TARGETED_RECALL,
             )
         }
+        val candidateSongs = production?.candidates ?: allSongsSorted
+        val signalSongs = production?.signalSongs ?: emptyList()
 
-        val albumSignalById = snapshot.albums.associate { alb ->
-            alb.id to AlbumSignal(isStarred = alb.isStarred, playCount = alb.playCount, year = alb.year)
-        }
+        val albumSignalById = prepared.albumSignalById
         val usedAlbumIds = (candidateSongs.asSequence() + signalSongs.asSequence())
             .mapNotNull { it.albumId?.takeIf(String::isNotBlank) }
             .toSet()
@@ -244,6 +342,8 @@ object OfflineRecommendationEvaluator {
             events = listenSignals,
             exposedIds = recentExposureDaysAgo.keys,
             recentExposureDaysAgo = recentExposureDaysAgo,
+            recentExposedSongs = recentExposureDaysAgo.keys.mapNotNull(songById::get),
+            genreCatalogShare = prepared.genreCatalogShare,
             algorithmVersion = options.algorithmVersion,
             zoneId = zoneId,
             albumSignals = scopedAlbumSignals,
@@ -279,9 +379,8 @@ object OfflineRecommendationEvaluator {
             items = ranking.items,
             recentExposureDaysAgo = recentExposureDaysAgo,
             dislikedSongIds = dislikedIds,
+            albumSignals = albumSignalById,
         )
-
-        val artistNameByKey = buildArtistNameLookup(allSongsSorted)
 
         return OfflineEvaluationReport(
             snapshot = snapshot,
@@ -292,7 +391,8 @@ object OfflineRecommendationEvaluator {
             stats = stats,
             ranking = ranking,
             diversity = diversity,
-            artistNameByKey = artistNameByKey,
+            artistNameByKey = prepared.artistNameByKey,
+            nextCursor = production?.nextCursor,
         )
     }
 
@@ -346,6 +446,12 @@ object OfflineRecommendationEvaluator {
             "$k=${fmtScore(w)}"
         })
         val bpmPeaks = report.ranking.bpmPeaks
+        appendLine("Style Aversion : " + report.ranking.styleAversion.entries.take(10).joinToString(", ") { (k, w) ->
+            "${k.removePrefix("genre:")}=-${fmtScore(w)}"
+        }.ifEmpty { "(none)" })
+        appendLine("Artist Aversion: " + report.ranking.artistAversion.entries.take(10).joinToString(", ") { (k, w) ->
+            "${report.artistNameByKey[k] ?: k}=-${fmtScore(w)}"
+        }.ifEmpty { "(none)" })
         appendLine("BPM Peaks      : " + if (bpmPeaks.isEmpty()) "(none)" else bpmPeaks.joinToString(", ") { peak ->
             String.format(Locale.ROOT, "%.1f BPM (strength=%.3f)", peak.center, peak.strength)
         })
@@ -391,22 +497,163 @@ object OfflineRecommendationEvaluator {
         appendLine("Albums         : unique=${d.uniqueAlbums}, maxPerAlbum=${d.maxSongsPerAlbum}")
         appendLine("Genres         : unique=${d.uniqueGenres}, maxPerGenre=${d.maxSongsPerGenre}")
         appendLine("Mix Balance    : starred=${d.starredCount}, unplayed(playCount=0)=${d.unplayedCount}, recentExposure45dOverlap=${d.recentExposureOverlapCount}, dislikedHits=${d.dislikedHitCount}")
+        appendLine("Content Types  : unlabeled(noGenre&noYear)=${d.unlabeledCount}, classical=${d.classicalCount}, soundtrack/anime/game=${d.soundtrackCount}, remix/live/inst/spoken=${d.versionVariantCount}")
         appendLine("========================================================================")
     }
 
+    /**
+     * Renders every raw user signal in [snapshot] (starred songs and artists, playlist songs,
+     * listen events grouped by outcome, legacy history, exposures) with song metadata, plus the
+     * dislike breakdown and catalog tag coverage used to judge ranking quality.
+     */
+    fun formatSignalProfile(snapshot: RecommendationDebugSnapshot): String = buildString {
+        val songById = HashMap<String, SnapshotSong>(snapshot.songs.size * 2)
+        snapshot.songs.forEach { songById.putIfAbsent(it.id, it) }
+        val albumYear = snapshot.albums.associate { it.id to it.year }
+
+        fun yearOf(song: SnapshotSong): Int? = song.year?.takeIf { it in 1900..2100 }
+            ?: song.originalReleaseDate?.trim()?.take(4)?.toIntOrNull()?.takeIf { it in 1900..2100 }
+            ?: song.albumId?.let(albumYear::get)?.takeIf { it in 1900..2100 }
+
+        fun describe(song: SnapshotSong?, id: String): String {
+            if (song == null) return "<missing $id>"
+            val genre = song.genres.joinToString("/").ifEmpty { "-" }
+            val minutes = song.durationMs / 60_000L
+            val seconds = (song.durationMs / 1_000L) % 60L
+            return String.format(
+                Locale.ROOT,
+                "%-30s | %-22s | %-24s | %-4s | %-18s | %2d:%02d | plays=%d",
+                truncate(song.title, 30),
+                truncate(song.displayArtist, 22),
+                truncate(song.albumTitle.orEmpty().ifEmpty { "-" }, 24),
+                yearOf(song)?.toString() ?: "-",
+                truncate(genre, 18),
+                minutes,
+                seconds,
+                song.playCount,
+            )
+        }
+
+        fun <K> topCounts(keys: List<K>, limit: Int): String = keys
+            .groupingBy { it }
+            .eachCount()
+            .entries
+            .sortedWith(compareByDescending<Map.Entry<K, Int>> { it.value }.thenBy { it.key.toString() })
+            .take(limit)
+            .joinToString(", ") { "${it.key}=${it.value}" }
+            .ifEmpty { "(none)" }
+
+        fun genreLabel(song: SnapshotSong): String = song.genres.firstOrNull()?.trim()?.takeIf(String::isNotEmpty) ?: "(no genre)"
+        fun decadeLabel(song: SnapshotSong): String = yearOf(song)?.let { "${it / 10 * 10}s" } ?: "(no year)"
+
+        appendLine("========================================================================")
+        appendLine(" Snapshot Signal Profile")
+        appendLine("========================================================================")
+        val total = snapshot.songs.size.coerceAtLeast(1)
+        val noGenre = snapshot.songs.count { it.genres.none(String::isNotBlank) }
+        val noYear = snapshot.songs.count { yearOf(it) == null }
+        val bothMissing = snapshot.songs.count { it.genres.none(String::isNotBlank) && yearOf(it) == null }
+        appendLine(
+            String.format(
+                Locale.ROOT,
+                "Catalog        : songs=%d, noGenre=%d (%.1f%%), noYear=%d (%.1f%%), noGenre&noYear=%d (%.1f%%), withBpm=%d",
+                snapshot.songs.size, noGenre, noGenre * 100.0 / total, noYear, noYear * 100.0 / total,
+                bothMissing, bothMissing * 100.0 / total, snapshot.songs.count { (it.bpm ?: 0) > 0 },
+            ),
+        )
+        appendLine("Catalog Genres : " + topCounts(snapshot.songs.map(::genreLabel), 25))
+        appendLine("Catalog Decades: " + topCounts(snapshot.songs.map(::decadeLabel), 12))
+        appendLine()
+
+        val starred = snapshot.songs.filter { it.isStarred }.sortedByDescending { it.starredAtEpochMs ?: 0L }
+        appendLine("--- Starred Songs (${starred.size}) ---")
+        starred.forEach { appendLine("  ${describe(it, it.id)}") }
+        appendLine()
+
+        val songsByArtistId = HashMap<String, MutableList<SnapshotSong>>()
+        snapshot.songs.forEach { song ->
+            val ids = song.artists.map { it.id }.ifEmpty { listOfNotNull(song.artistId) }
+            ids.distinct().forEach { songsByArtistId.getOrPut(it) { mutableListOf() } += song }
+        }
+        val heardIds = (snapshot.listenEvents.map { it.songId } + snapshot.legacyHistory.keys).toHashSet()
+        appendLine("--- Starred Artists (${snapshot.starredArtistIds.size}) ---")
+        snapshot.starredArtistIds.forEach { artistId ->
+            val songs = songsByArtistId[artistId].orEmpty()
+            val name = songs.firstNotNullOfOrNull { s -> s.artists.firstOrNull { it.id == artistId }?.name }
+                ?: songs.firstOrNull()?.displayArtist ?: "<unknown>"
+            val unheard = songs.count { it.id !in heardIds && it.playCount == 0L }
+            appendLine("  ${truncate(name, 28)} | catalogSongs=${songs.size}, unheard=$unheard | genres: ${topCounts(songs.map(::genreLabel), 4)}")
+        }
+        appendLine()
+
+        appendLine("--- User Playlist Songs (${snapshot.userPlaylistSongIds.size}) ---")
+        snapshot.userPlaylistSongIds.forEach { appendLine("  ${describe(songById[it], it)}") }
+        appendLine()
+
+        val events = snapshot.listenEvents.sortedByDescending { it.occurredAtMs }
+        appendLine("--- Listen Events (${events.size}) by outcome ---")
+        for ((outcome, group) in events.groupBy { it.outcome.uppercase(Locale.ROOT) }.entries.sortedByDescending { it.value.size }) {
+            appendLine("[$outcome] ${group.size}")
+            group.forEach { ev ->
+                val date = Instant.ofEpochMilli(ev.occurredAtMs).toString().take(10)
+                appendLine("  $date heard=${ev.heardMs / 1000}s | ${describe(songById[ev.songId], ev.songId)}")
+            }
+        }
+        appendLine()
+
+        val disliked = events.filter { it.outcome.equals("DISLIKE", ignoreCase = true) }
+            .mapNotNull { songById[it.songId] }
+            .distinctBy { it.id }
+        appendLine("--- DISLIKE Distribution (${disliked.size} songs) ---")
+        appendLine("By Genre       : " + topCounts(disliked.map(::genreLabel), 20))
+        appendLine("By Decade      : " + topCounts(disliked.map(::decadeLabel), 12))
+        appendLine("By Artist      : " + topCounts(disliked.map { it.displayArtist.ifBlank { "-" } }, 20))
+        appendLine("By Album       : " + topCounts(disliked.map { it.albumTitle.orEmpty().ifBlank { "-" } }, 20))
+        appendLine("noGenre&noYear : ${disliked.count { it.genres.none(String::isNotBlank) && yearOf(it) == null }}")
+        appendLine()
+
+        val positive = events.filter { parseOutcome(it.outcome)?.let(POSITIVE_OUTCOMES::contains) == true }
+            .mapNotNull { songById[it.songId] }
+        appendLine("--- Positive Events Distribution (${positive.size} events) ---")
+        appendLine("By Genre       : " + topCounts(positive.map(::genreLabel), 15))
+        appendLine("By Decade      : " + topCounts(positive.map(::decadeLabel), 10))
+        appendLine("By Artist      : " + topCounts(positive.map { it.displayArtist.ifBlank { "-" } }, 15))
+        appendLine()
+
+        val legacy = snapshot.legacyHistory.keys.mapNotNull(songById::get)
+        appendLine("--- Legacy History (${snapshot.legacyHistory.size}, inCatalog=${legacy.size}) ---")
+        appendLine("By Genre       : " + topCounts(legacy.map(::genreLabel), 15))
+        appendLine("By Decade      : " + topCounts(legacy.map(::decadeLabel), 10))
+        appendLine("By Artist      : " + topCounts(legacy.map { it.displayArtist.ifBlank { "-" } }, 20))
+        appendLine()
+
+        appendLine("--- Recent Exposures (${snapshot.recentExposureDaysAgo.size}) ---")
+        snapshot.recentExposureDaysAgo.entries.sortedBy { it.value }.forEach { (id, days) ->
+            appendLine("  d-$days | ${describe(songById[id], id)}")
+        }
+        appendLine("========================================================================")
+    }
+
+    private class ProductionCandidates(
+        val candidates: List<Song>,
+        val signalSongs: List<Song>,
+        val nextCursor: String?,
+    )
+
     private fun assembleProductionCandidates(
-        serverId: ServerId,
+        prepared: PreparedSnapshot,
         folderKey: String,
         day: Long,
-        isLocal: Boolean,
         cursor: String,
-        allSongsSorted: List<Song>,
-        songById: Map<String, Song>,
         nonDislikeEvents: List<ParsedEvent>,
         dislikeEvents: List<ParsedEvent>,
         legacyHistory: Map<String, Long>,
         userPlaylistIds: List<String>,
-    ): Pair<List<Song>, List<Song>> {
+        targeted: Boolean,
+    ): ProductionCandidates {
+        val serverId = prepared.serverId
+        val allSongsSorted = prepared.allSongsSorted
+        val songById = prepared.songById
         val tail = allSongsSorted
             .asSequence()
             .filter { it.id > cursor }
@@ -433,55 +680,98 @@ object OfflineRecommendationEvaluator {
             .take(SIGNAL_SIZE)
             .toList()
         val legacyCandidates = legacyHistory.keys.take(SIGNAL_SIZE)
-        val starredPool = allSongsSorted
-            .asSequence()
-            .filter { it.isStarred }
-            .sortedWith(compareByDescending<Song> { it.starredAtEpochMs ?: 0L }.thenByDescending { it.id })
-            .take(MAX_STARRED_SIGNALS)
-            .map { it.id }
-            .toList()
+        val starredPool = prepared.starredPool.asSequence().take(MAX_STARRED_SIGNALS).map { it.id }.toList()
         val starredSeed = stableHash(serverId.value, folderKey, day.toString(), "starred")
         val playlistSeed = stableHash(serverId.value, folderKey, day.toString(), "playlist")
         val starredCandidates = sampleStarredCandidates(starredPool, SIGNAL_SIZE, starredSeed)
         val playlistCandidates = deterministicSample(userPlaylistIds, SIGNAL_SIZE, playlistSeed)
-        val frequentCandidates = if (isLocal) {
+        val frequentCandidates = if (prepared.isLocal) {
             emptyList()
         } else {
-            allSongsSorted
-                .asSequence()
-                .filter { it.playCount > 0L }
-                .sortedWith(compareByDescending<Song> { it.playCount }.thenByDescending { it.id })
-                .take(SIGNAL_SIZE)
-                .map { it.id }
-                .toList()
+            prepared.frequentPool.asSequence().take(SIGNAL_SIZE).map { it.id }.toList()
         }
-        val newestCandidates = allSongsSorted
-            .asSequence()
-            .filter { it.createdAtEpochMs != null }
-            .sortedWith(compareByDescending<Song> { it.createdAtEpochMs ?: Long.MIN_VALUE }.thenByDescending { it.id })
-            .take(SIGNAL_SIZE)
-            .map { it.id }
-            .toList()
+        val newestCandidates = prepared.newestPool.asSequence().take(SIGNAL_SIZE).map { it.id }.toList()
 
         val signals = recent + starredCandidates + frequentCandidates + newestCandidates + playlistCandidates + legacyCandidates
-        val candidateIds = (signals + sampled).distinct()
-        val candidateIdSet = candidateIds.toHashSet()
+        val baseIds = (signals + sampled).distinct()
+        val baseIdSet = baseIds.toHashSet()
         val extraSignalIds = buildList {
             val seen = HashSet<String>()
             fun addExtra(songId: String) {
-                if (songId !in candidateIdSet && seen.add(songId)) add(songId)
+                if (songId !in baseIdSet && seen.add(songId)) add(songId)
             }
             nonDislikeEvents.forEach { addExtra(it.songId) }
             dislikeEvents.forEach { addExtra(it.songId) }
             legacyHistory.keys.forEach { addExtra(it) }
         }
-        return candidateIds.mapNotNull(songById::get) to extraSignalIds.mapNotNull(songById::get)
+        val baseSongs = baseIds.mapNotNull(songById::get)
+        val signalSongs = extraSignalIds.mapNotNull(songById::get)
+        val targetedSongs = if (targeted) {
+            targetedRecall(
+                prepared = prepared,
+                seedText = TargetedRecallPlanner.seedText(serverId.value, folderKey, day),
+                knownSongs = baseSongs + signalSongs,
+                events = (nonDislikeEvents + dislikeEvents).map { it.toSignal() },
+                legacySongIds = legacyHistory.keys,
+                userPlaylistIds = userPlaylistIds.toSet(),
+            ).filter { it.id !in baseIdSet }
+        } else {
+            emptyList()
+        }
+        return ProductionCandidates(
+            candidates = baseSongs + targetedSongs,
+            signalSongs = signalSongs,
+            nextCursor = sampled.lastOrNull(),
+        )
     }
+
+    /**
+     * Mirrors production targeted recall with [TargetedRecallPlanner]. Production reads each window
+     * from the cross-ref index in storage order starting at the planned fraction of its rowid range;
+     * offline, the same fraction indexes the key's id-sorted song list.
+     */
+    private fun targetedRecall(
+        prepared: PreparedSnapshot,
+        seedText: String,
+        knownSongs: List<Song>,
+        events: List<ListenSignal>,
+        legacySongIds: Collection<String>,
+        userPlaylistIds: Set<String>,
+    ): List<Song> {
+        val plan = TargetedRecallPlanner.plan(
+            knownSongs = knownSongs,
+            starredArtistIds = prepared.snapshot.starredArtistIds,
+            userPlaylistSongIds = userPlaylistIds,
+            events = events,
+            legacySongIds = legacySongIds,
+            seedText = seedText,
+        )
+        val result = LinkedHashSet<String>()
+        fun readWindows(seed: TargetedRecallPlanner.Seed, ids: List<String>?) {
+            if (ids.isNullOrEmpty()) return
+            for (start in seed.windowStarts) {
+                val offset = (start * ids.size).toInt().coerceIn(0, ids.size - 1)
+                for (step in 0 until minOf(seed.windowSize, ids.size)) result += ids[(offset + step) % ids.size]
+            }
+        }
+        plan.artists.forEach { readWindows(it, prepared.songIdsByArtist[it.key]) }
+        plan.genres.forEach { readWindows(it, prepared.songIdsByGenre[it.key]) }
+        return result.mapNotNull(prepared.songById::get)
+    }
+
+    private fun ParsedEvent.toSignal(): ListenSignal = ListenSignal(
+        songId = songId,
+        occurredAtMs = occurredAtMs,
+        heardMs = heardMs,
+        earlySkip = outcome == ListenOutcome.EARLY_SKIP,
+        outcome = outcome,
+    )
 
     private fun computeDiversityMetrics(
         items: List<RankedDailySong>,
         recentExposureDaysAgo: Map<String, Int>,
         dislikedSongIds: Set<String>,
+        albumSignals: Map<String, AlbumSignal> = emptyMap(),
     ): OfflineDiversityMetrics {
         val laneCounts = LinkedHashMap<String, Int>()
         val reasonCounts = LinkedHashMap<String, Int>()
@@ -494,9 +784,21 @@ object OfflineRecommendationEvaluator {
         var unplayed = 0
         var exposureOverlap = 0
         var dislikedHits = 0
+        var unlabeled = 0
+        var classical = 0
+        var soundtrack = 0
+        var variants = 0
 
         for (item in items) {
             val song = item.song
+            val year = song.year?.takeIf { it in 1900..2100 }
+                ?: song.originalReleaseDate?.trim()?.take(4)?.toIntOrNull()?.takeIf { it in 1900..2100 }
+                ?: song.albumId?.let(albumSignals::get)?.year?.takeIf { it in 1900..2100 }
+            val categories = RecommendationTrackTraits.categoryKeys(song, year)
+            if (RecommendationTrackTraits.CATEGORY_UNLABELED in categories) unlabeled++
+            if (RecommendationTrackTraits.CATEGORY_CLASSICAL in categories) classical++
+            if (RecommendationTrackTraits.CATEGORY_SOUNDTRACK in categories) soundtrack++
+            if (RecommendationTrackTraits.isVersionVariant(song)) variants++
             laneCounts[item.lane] = (laneCounts[item.lane] ?: 0) + 1
             reasonCounts[item.reasonCode] = (reasonCounts[item.reasonCode] ?: 0) + 1
             val artistKey = primaryArtistKey(song)
@@ -538,6 +840,10 @@ object OfflineRecommendationEvaluator {
             unplayedCount = unplayed,
             recentExposureOverlapCount = exposureOverlap,
             dislikedHitCount = dislikedHits,
+            unlabeledCount = unlabeled,
+            classicalCount = classical,
+            soundtrackCount = soundtrack,
+            versionVariantCount = variants,
         )
     }
 

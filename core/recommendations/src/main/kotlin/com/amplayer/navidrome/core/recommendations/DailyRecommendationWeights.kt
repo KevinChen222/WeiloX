@@ -10,13 +10,13 @@ data class DailyRecommendationWeights(
     // Event base weights & half-lives
     val replayEventWeight: Double = 1.50,
     val completedEventWeight: Double = 1.35,
-    val addToPlaylistEventWeight: Double = 1.20,
+    val addToPlaylistEventWeight: Double = 2.50,
     val qualifiedEventWeight: Double = 1.00,
     val playNextEventWeight: Double = 0.85,
     val earlySkipEventWeight: Double = 1.00,
     val midAbandonEventWeight: Double = 0.35,
     val positiveEventHalfLifeDays: Double = 30.0,
-    val addToPlaylistHalfLifeDays: Double = 45.0,
+    val addToPlaylistHalfLifeDays: Double = 60.0,
     val earlySkipHalfLifeDays: Double = 7.0,
     val midAbandonHalfLifeDays: Double = 14.0,
 
@@ -24,9 +24,17 @@ data class DailyRecommendationWeights(
     val legacyHistoryWeight: Double = 0.45,
     val legacyHistoryHalfLifeDays: Double = 60.0,
     val starredTagWeight: Double = 0.35,
-    val playlistTagWeight: Double = 0.45,
-    val dislikeAffinityPenalty: Double = 0.35,
-    val unabsorbedDislikeCap: Double = 0.70,
+    val playlistTagWeight: Double = 0.80,
+    // Raw negative style evidence per signal, subtracted from the positive tag weight before
+    // saturation. Skip-style signals only count on songs without their own positive history.
+    val dislikeAffinityPenalty: Double = 1.35,
+    val earlySkipStyleWeight: Double = 0.60,
+    val midAbandonStyleWeight: Double = 0.45,
+    val shortPlayStyleWeight: Double = 0.30,
+    // A QUALIFIED play counts as a short play when both limits are below these thresholds.
+    val shortPlayMaxHeardMs: Long = 45_000L,
+    val shortPlayMaxFraction: Double = 0.35,
+    val unabsorbedDislikeCap: Double = 0.85,
     val decadeBleedFactor: Double = 0.35,
     val affinitySaturationK: Double = 4.0,
     val bpmPeakSaturationK: Double = 2.0,
@@ -77,14 +85,40 @@ data class DailyRecommendationWeights(
     val durationShortPenalty: Double = 1.60,
     val durationVeryLongPenalty: Double = 2.20,
     val durationLongPenalty: Double = 1.20,
-    val residualArtistDislikeWeight: Double = 0.50,
-    val residualGenreDislikeWeight: Double = 0.35,
+    val residualArtistDislikeWeight: Double = 0.90,
+    val residualGenreDislikeWeight: Double = 1.00,
+
+    // Songs in a user playlist are never re-recommended within this many days of exposure.
+    val playlistRepeatCooldownDays: Int = 30,
 
     // Exposure cooldown & linear recovery
     val exposureCooldownDays: Int = 30,
     val exposureRecoveryDays: Int = 15,
     val exposureCooldownPenalty: Double = 6.0,
     val exposureRecoveryPenalty: Double = 0.85,
+    // Familiar songs outside user playlists use this shorter cooldown.
+    val familiarExposureCooldownDays: Int = 7,
+
+    // Cross-day artist rotation: penalty grows with the number of the
+    // artist's songs exposed within the window, reaching the full weight at the saturation count.
+    val artistFatigueWindowDays: Int = 7,
+    val artistFatigueWeight: Double = 1.20,
+    val artistFatigueSaturation: Double = 6.0,
+
+    // At most this many discovery slots may share one genre or style category.
+    val exploreGenreCap: Int = 2,
+    // At most this many songs by one primary artist per daily slate (relaxed only when a small
+    // library cannot fill the slate otherwise).
+    val maxSongsPerArtist: Int = 2,
+    // A liked song the listener cut off is treated as overplayed and rests this long.
+    val fatigueSkipCooldownDays: Int = 21,
+    // Genre affinity is scaled by ln(1/share)/ln(1/reference), clamped to [floor, 1]: genres at or
+    // below the reference catalog share keep full weight, broader genres are damped.
+    val genreSpecificityReferenceShare: Double = 0.12,
+    val genreSpecificityFloor: Double = 0.35,
+    // Score offset by inferred track language (see RecommendationTrackTraits.languageKey) for
+    // songs outside the familiar lane: Japanese a little less, Latin-script (mostly English) more.
+    val languageBias: Map<String, Double> = mapOf("ja" to -0.06, "en" to 0.01),
 
     // Slot ordering & BPM transition
     val bpmTransitionBonusMax: Double = 0.18,

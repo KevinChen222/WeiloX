@@ -88,7 +88,9 @@ class DailyRecommendationEvaluationTest {
             preferredGenres = preferredGenres,
             dislikedSongIds = dislikedSongs,
             days = REPLAY_DAYS,
-            weights = DailyRecommendationWeights(),
+            // Familiar songs normally rotate after a shorter cooldown; this replay checks the full
+            // 30-day window across every lane.
+            weights = DailyRecommendationWeights(familiarExposureCooldownDays = 30),
             simulateDailyFeedback = true,
         )
 
@@ -96,7 +98,7 @@ class DailyRecommendationEvaluationTest {
         assertEquals("30-day rolling repeat count must be zero across 35-day replay", 0, metrics.repeatsWithin30Days)
         assertEquals("30-day repeat rate must be 0.0", 0.0, metrics.repeatRate30Days, 0.0)
         assertEquals("Permanently disliked tracks must never surface", 0, metrics.dislikedHits)
-        assertTrue("Max per-artist tracks per day (${metrics.maxArtistPerDay}) must be <= 3", metrics.maxArtistPerDay <= 3)
+        assertTrue("Max per-artist tracks per day (${metrics.maxArtistPerDay}) must be <= 2", metrics.maxArtistPerDay <= 2)
         assertTrue("Max per-album tracks per day (${metrics.maxAlbumPerDay}) must be <= 2", metrics.maxAlbumPerDay <= 2)
         assertTrue("Max per-genre tracks per day (${metrics.maxGenrePerDay}) must be <= 6", metrics.maxGenrePerDay <= 6)
         assertEquals("Adjacent same-artist tracks must be zero across all days", 0, metrics.adjacentSameArtistViolations)

@@ -149,7 +149,15 @@ internal class BackupViewModel @Inject constructor(
             progress = context.getString(R.string.settings_reco_snapshot_export_working),
             failure = context.getString(R.string.settings_reco_snapshot_export_failed),
         ) {
-            val summary = snapshotExporter.exportActiveServerToUri(context, uri)
+            var lastReported = 0
+            val summary = snapshotExporter.exportActiveServerToUri(context, uri) { written ->
+                if (written - lastReported >= SNAPSHOT_PROGRESS_STEP) {
+                    lastReported = written
+                    mutableState.value = BackupState.Working(
+                        context.getString(R.string.settings_reco_snapshot_export_progress, written),
+                    )
+                }
+            }
             BackupState.Notice(
                 context.getString(
                     R.string.settings_reco_snapshot_export_success,
@@ -215,6 +223,8 @@ internal class BackupViewModel @Inject constructor(
         }
     }
 }
+
+private const val SNAPSHOT_PROGRESS_STEP = 5_000
 
 internal fun formatSnapshotByteSize(bytes: Long): String = when {
     bytes >= 1024L * 1024L -> String.format(Locale.ROOT, "%.1f MB", bytes / (1024.0 * 1024.0))
