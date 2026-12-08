@@ -92,7 +92,7 @@ class BackupManagerTest {
         val decoded = BackupManager.decode(encoded).getOrThrow()
         assertEquals(original, decoded)
         assertEquals(settings, decoded.copy(servers = emptyList()))
-        assertEquals(3, decoded.schemaVersion)
+        assertEquals(4, decoded.schemaVersion)
         assertTrue(encoded.contains(password))
         assertTrue(encoded.contains(apiKey))
         assertFalse(decoded.toString().contains(password))
@@ -178,7 +178,7 @@ class BackupManagerTest {
 
         val encoded = BackupManager.encode(payload)
         val decoded = BackupManager.decode(encoded).getOrThrow()
-        assertEquals(3, decoded.schemaVersion)
+        assertEquals(4, decoded.schemaVersion)
         assertEquals(1024, decoded.otherCacheLimitMb)
         assertEquals("FAST", decoded.cacheRefreshPresetName)
 
@@ -302,9 +302,9 @@ class BackupManagerTest {
         assertTrue(V2DowngradeIssueKind.MIXED_HTTP_POLICY in decision.issues.single().reasons)
         assertTrue(V2DowngradeIssueKind.MIXED_TLS_MODES in decision.issues.single().reasons)
 
-        // Full v3 retains all 3 endpoints
-        assertEquals(3, decision.v3Payload.schemaVersion)
-        assertEquals(3, decision.v3Payload.servers.single().endpoints.size)
+        // Full v4 retains all 3 endpoints
+        assertEquals(4, decision.fullPayload.schemaVersion)
+        assertEquals(3, decision.fullPayload.servers.single().endpoints.size)
 
         // Primary-only v2 uses preferred endpoint ("ep-public") with its exact TLS/HTTP policy
         assertEquals(2, decision.primaryOnlyV2Payload.schemaVersion)
@@ -648,6 +648,127 @@ class BackupManagerTest {
         val target = TestServerRepository()
         BackupManager.restoreServers(decoded, target)
         assertFalse(target.restored.single().config.backgroundCatalogSyncEnabled)
+    }
+
+    @Test
+    fun legacyV3BackupDecodesAndRestoresMultiEndpointRouteModeCleanly() = runBlocking {
+        val v3Json = """
+            {
+              "schemaVersion": 3,
+              "exportedAtEpochMs": 1735000000000,
+              "themeModeName": "DARK",
+              "otherCacheLimitMb": 512,
+              "cacheRefreshPresetName": "FAST",
+              "servers": [{
+                "id": "v3-server",
+                "name": "Legacy V3 NAS",
+                "primaryUrl": "https://nas.example.com",
+                "username": "alice",
+                "authModeName": "SUBSONIC_TOKEN_SALT",
+                "isActive": true,
+                "credential": "<password>",
+                "routeModeName": "PREFER_PINNED",
+                "preferredEndpointId": "ep-2",
+                "endpoints": [
+                  { "id": "ep-1", "label": "LAN", "url": "https://lan.example.com", "enabled": true, "networkScopeName": "WIFI_OR_LAN" },
+                  { "id": "ep-2", "label": "WAN", "url": "https://nas.example.com", "enabled": true, "networkScopeName": "CELLULAR" }
+                ]
+              }]
+            }
+        """.trimIndent()
+
+        val decoded = BackupManager.decode(v3Json).getOrThrow()
+        assertEquals(3, decoded.schemaVersion)
+        assertTrue(decoded.listeningProfiles.isEmpty())
+        val target = TestServerRepository()
+        BackupManager.restoreServers(decoded, target)
+        val restored = target.restored.single().config
+        assertEquals(EndpointRouteMode.PREFER_PINNED, restored.routeMode)
+        assertEquals("ep-2", restored.preferredEndpointId)
+        assertEquals(2, restored.endpoints.size)
+    }
+
+    @Test
+    fun v4ListeningProfilesRoundTripStripOnV2DowngradeRejectInvalidAndFit20kEvents() = runBlocking {
+        val server = ServerConfig(
+            id = ServerId("srv-v4"),
+            name = "Mefun",
+            primaryUrl = "https://music.example.com:4533/navidrome",
+            username = "Kevin",
+            isActive = true,
+        )
+        val canonicalKey = BackupManager.computeCanonicalServerKey(
+            kind = server.kind,
+            primaryUrl = server.primaryUrl,
+            username = server.username,
+        )
+        val profile = BackupListeningProfile(
+            serverId = server.id.value,
+            serverName = server.name,
+            serverKindName = ServerKind.SUBSONIC.name,
+            canonicalServerKey = canonicalKey,
+            events = listOf(
+                BackupListenEvent("ev-1", "song-1", 1_735_000_000_000L, 180_000L, "COMPLETED"),
+                BackupListenEvent("ev-dis", "song-2", 1_700_000_000_000L, 0L, "DISLIKE"),
+            ),
+        )
+        val v4Payload = BackupManager.withServers(
+            AmPlayerBackupPayload(
+                exportedAtEpochMs = 1_735_000_000_000L,
+                listeningProfiles = listOf(profile),
+            ),
+            TestServerRepository(listOf(ServerBackupEntry(server, "pw-secret"))),
+        )
+
+        val encoded = BackupManager.encode(v4Payload)
+        val decoded = BackupManager.decode(encoded).getOrThrow()
+        assertEquals(4, decoded.schemaVersion)
+        assertEquals(listOf(profile), decoded.listeningProfiles)
+
+        // V2 downgrade strips listeningProfiles cleanly
+        val v2Assessment = BackupManager.assessV2Export(v4Payload)
+        assertTrue(v2Assessment is V2ExportAssessment.Lossless)
+        val v2 = (v2Assessment as V2ExportAssessment.Lossless).payload
+        assertEquals(2, v2.schemaVersion)
+        assertTrue("v2 downgrade must strip v4 listeningProfiles", v2.listeningProfiles.isEmpty())
+
+        // Invalid listening events must fail validation before confirmation
+        val badProfiles = listOf(
+            profile.copy(serverKindName = "UNKNOWN_KIND"),
+            profile.copy(events = listOf(BackupListenEvent("", "song-1", 10L, 0L, "COMPLETED"))),
+            profile.copy(events = listOf(BackupListenEvent("e1", "", 10L, 0L, "COMPLETED"))),
+            profile.copy(events = listOf(BackupListenEvent("e1", "s1", -1L, 0L, "COMPLETED"))),
+            profile.copy(events = listOf(BackupListenEvent("e1", "s1", 10L, -5L, "COMPLETED"))),
+            profile.copy(events = listOf(BackupListenEvent("e1", "s1", 10L, 0L, "BOGUS_OUTCOME"))),
+        )
+        for (bad in badProfiles) {
+            val badJson = BackupManager.encode(v4Payload.copy(listeningProfiles = listOf(bad)))
+            assertTrue("Invalid listening profile must be rejected: $bad", BackupManager.decode(badJson).isFailure)
+        }
+
+        // Cross-device server matching: matches by canonicalServerKey even when server UUID differs
+        val differentUuidServer = server.copy(
+            id = ServerId("brand-new-device-uuid"),
+            primaryUrl = "https://MUSIC.EXAMPLE.COM:4533/navidrome/rest/",
+            username = "kevin",
+        )
+        val validatedProfile = BackupManager.prepareRestorePlan(decoded).listeningProfiles.single()
+        assertEquals(
+            ServerId("brand-new-device-uuid"),
+            BackupManager.resolveListeningProfileTargetServerId(validatedProfile, listOf(differentUuidServer)),
+        )
+
+        // 20,000 listening events must fit well under MAX_BACKUP_BYTES
+        val twentyThousand = List(20_000) { idx ->
+            BackupListenEvent("ev-$idx", "song-${idx % 5000}", 1_735_000_000_000L - idx * 1000L, 180_000L, "COMPLETED")
+        }
+        val largeEncoded = BackupManager.encode(
+            v4Payload.copy(listeningProfiles = listOf(profile.copy(events = twentyThousand))),
+        ).toByteArray(Charsets.UTF_8)
+        assertTrue(
+            "20,000 events (${largeEncoded.size} bytes) must fit comfortably within MAX_BACKUP_BYTES (${BackupManager.MAX_BACKUP_BYTES})",
+            largeEncoded.size < BackupManager.MAX_BACKUP_BYTES,
+        )
     }
 
     private class TestServerRepository(private val entries: List<ServerBackupEntry> = emptyList()) : ServerRepository {

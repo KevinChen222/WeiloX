@@ -3,6 +3,7 @@ package com.amplayer.navidrome.core.database.recommendations
 import androidx.room.withTransaction
 import com.amplayer.navidrome.core.database.AmPlayerDatabase
 import com.amplayer.navidrome.core.database.dao.AlbumSignalRow
+import com.amplayer.navidrome.core.database.dao.AlbumSnapshotRow
 import com.amplayer.navidrome.core.database.dao.DailyRecommendationDao
 import com.amplayer.navidrome.core.database.dao.DailyRecommendationEventRow
 import com.amplayer.navidrome.core.database.dao.SongDao
@@ -928,6 +929,219 @@ class DailyRecommendationStore private constructor(
     suspend fun listDislikedSongIds(serverId: ServerId): Set<String> =
         dao.allDislikedSongIds(serverId.value).toSet()
 
+    /**
+     * Exports bounded local listening behavior for backup: 90-day non-DISLIKE events (capped at
+     * [MAX_STORED_EVENTS]) plus all permanent `DISLIKE` records, without requiring catalog rows
+     * to be present locally.
+     */
+    suspend fun exportListeningEvents(
+        serverId: ServerId,
+        nowMs: Long = System.currentTimeMillis(),
+    ): List<RecommendationListenEvent> = inTransaction {
+        val server = serverId.value
+        val safeNow = nowMs.coerceAtLeast(0L)
+        val cutoff = (safeNow - EVENT_RETENTION_MS).coerceAtLeast(0L)
+        val nonDislike = dao.exportNonDislikeEvents(server, cutoff, safeNow, MAX_STORED_EVENTS)
+        val dislikes = dao.exportDislikeEvents(server)
+        (nonDislike + dislikes).map(DailyRecommendationEventRow::toModel)
+    }
+
+    /**
+     * Idempotently imports listening behavior events from a backup into [serverId]. Activates
+     * the recommendation source if missing or previously revoked, preserves existing records, and
+     * deduplicates by `eventId`. Returns the number of upserted events.
+     */
+    suspend fun importListeningEvents(
+        serverId: ServerId,
+        events: List<RecommendationListenEvent>,
+    ): Int {
+        if (events.isEmpty()) return 0
+        val deduplicated = LinkedHashMap<String, RecommendationListenEvent>(events.size)
+        for (event in events) {
+            val cleanId = event.eventId.trim()
+            val cleanSongId = event.songId.trim()
+            if (cleanId.isEmpty() || cleanSongId.isEmpty() || event.occurredAtMs < 0L || event.heardMs < 0L) continue
+            if (event.outcome !in ALL_OUTCOMES) continue
+            deduplicated[cleanId] = event.copy(eventId = cleanId, songId = cleanSongId)
+        }
+        if (deduplicated.isEmpty()) return 0
+        val (dislikes, nonDislikes) = deduplicated.values.partition {
+            it.outcome == DailyRecommendationListenEventEntity.DISLIKE
+        }
+        val boundedNonDislikes = if (nonDislikes.size <= MAX_STORED_EVENTS) {
+            nonDislikes
+        } else {
+            nonDislikes
+                .sortedWith(compareByDescending<RecommendationListenEvent> { it.occurredAtMs }.thenByDescending { it.eventId })
+                .take(MAX_STORED_EVENTS)
+        }
+        val toWrite = boundedNonDislikes + dislikes
+        if (toWrite.isEmpty()) return 0
+        return inTransaction {
+            val server = serverId.value
+            val existingSource = dao.source(server)
+            if (existingSource == null || existingSource.state != DailyRecommendationSourceEntity.ACTIVE) {
+                dao.upsertSource(sourceRow(serverId, newToken(), DailyRecommendationSourceEntity.ACTIVE))
+            }
+            toWrite.chunked(BIND_BATCH).forEach { chunk ->
+                dao.upsertListenEvents(
+                    chunk.map { ev ->
+                        DailyRecommendationListenEventEntity(
+                            serverId = server,
+                            eventId = ev.eventId,
+                            songId = ev.songId,
+                            occurredAtMs = ev.occurredAtMs,
+                            outcome = ev.outcome,
+                            heardMs = ev.heardMs,
+                        )
+                    },
+                )
+            }
+            toWrite.size
+        }
+    }
+
+    /**
+     * Reads all non-catalog recommendation signals for diagnostic snapshot export (cursor,
+     * starred artists, user playlists, 90-day + permanent DISLIKE listen events, 180-day legacy
+     * history, and 45-day exposure history) strictly scoped to `(serverId, folderKey)`.
+     */
+    suspend fun readSnapshotSignals(
+        serverId: ServerId,
+        folderKey: String,
+        folderId: String?,
+        enabledRootIds: List<String>,
+        nowMs: Long = System.currentTimeMillis(),
+        zoneId: ZoneId = ZoneOffset.UTC,
+    ): RecommendationSnapshotSignals {
+        requireValidFolderKey(folderKey)
+        val normalizedRoots = enabledRootIds.filter { it.isNotBlank() }.distinct()
+        if (!serverId.matchesScope(folderKey, folderId) ||
+            (serverId.isLocalFolderId && normalizedRoots.isEmpty())
+        ) {
+            return RecommendationSnapshotSignals.EMPTY
+        }
+        val server = serverId.value
+        val safeNow = nowMs.coerceAtLeast(0L)
+        val day = Instant.ofEpochMilli(safeNow).atZone(zoneId).toLocalDate().toEpochDay()
+        val cutoff = (safeNow - EVENT_RETENTION_MS).coerceAtLeast(0L)
+        val legacyCutoff = (safeNow - LEGACY_HISTORY_RETENTION_MS).coerceAtLeast(0L)
+
+        return inTransaction {
+            val samplingCursor = dao.scope(server, folderKey)?.samplingCursor
+            val starredArtistIds = dao.starredArtistIds(server)
+            val userPlaylistSongIds = when {
+                serverId.isLocalFolderId -> dao.userPlaylistSongIdsLocal(server, normalizedRoots, MAX_PLAYLIST_SIGNALS)
+                folderId == null -> dao.userPlaylistSongIdsAll(server, MAX_PLAYLIST_SIGNALS)
+                else -> dao.userPlaylistSongIdsFolder(server, folderId, MAX_PLAYLIST_SIGNALS)
+            }
+            val nonDislikeEvents = when {
+                serverId.isLocalFolderId -> dao.listenEventsLocal(server, normalizedRoots, cutoff, safeNow, MAX_STORED_EVENTS)
+                folderId == null -> dao.listenEvents(server, cutoff, safeNow, MAX_STORED_EVENTS)
+                else -> dao.listenEventsFolder(server, folderId, cutoff, safeNow, MAX_STORED_EVENTS)
+            }
+            val dislikeEvents = when {
+                serverId.isLocalFolderId -> dao.dislikeEventsLocal(server, normalizedRoots, safeNow)
+                folderId == null -> dao.dislikeEvents(server, safeNow)
+                else -> dao.dislikeEventsFolder(server, folderId, safeNow)
+            }
+            val legacyRows = when {
+                serverId.isLocalFolderId -> dao.legacyHistoryLocal(server, normalizedRoots, legacyCutoff, safeNow, MAX_LEGACY_HISTORY)
+                folderId == null -> dao.legacyHistoryAll(server, legacyCutoff, safeNow, MAX_LEGACY_HISTORY)
+                else -> dao.legacyHistoryFolder(server, folderId, legacyCutoff, safeNow, MAX_LEGACY_HISTORY)
+            }
+            val exposedRows = when {
+                serverId.isLocalFolderId -> dao.exposedSongDaysLocal(server, folderKey, normalizedRoots, day, day - EXPOSURE_DAYS, MAX_EXPOSED_IDS)
+                folderId == null -> dao.exposedSongDaysAll(server, folderKey, day, day - EXPOSURE_DAYS, MAX_EXPOSED_IDS)
+                else -> dao.exposedSongDaysFolder(server, folderKey, folderId, day, day - EXPOSURE_DAYS, MAX_EXPOSED_IDS)
+            }
+            val recentExposureDaysAgo = buildMap<String, Int>(exposedRows.size) {
+                for (row in exposedRows) {
+                    val daysAgo = day - row.lastDay
+                    if (daysAgo in 1L..EXPOSURE_DAYS) {
+                        put(row.songId, daysAgo.toInt())
+                    }
+                }
+            }
+
+            RecommendationSnapshotSignals(
+                samplingCursor = samplingCursor,
+                starredArtistIds = starredArtistIds,
+                userPlaylistSongIds = userPlaylistSongIds,
+                listenEvents = (nonDislikeEvents + dislikeEvents).map(DailyRecommendationEventRow::toModel),
+                legacyHistory = legacyRows.associate { it.songId to it.playedAtEpochMs },
+                recentExposureDaysAgo = recentExposureDaysAgo,
+            )
+        }
+    }
+
+    /**
+     * Streams all scoped songs for [serverId] in keyset-paginated chunks so large libraries can be
+     * exported to `.json.gz` without holding the full catalog in memory. Returns total songs visited.
+     */
+    suspend fun forEachScopedSongBatch(
+        serverId: ServerId,
+        folderKey: String,
+        folderId: String?,
+        enabledRootIds: List<String>,
+        batchSize: Int = SNAPSHOT_EXPORT_BATCH,
+        consumer: suspend (List<Song>) -> Unit,
+    ): Int {
+        requireValidFolderKey(folderKey)
+        val normalizedRoots = enabledRootIds.filter { it.isNotBlank() }.distinct()
+        if (!serverId.matchesScope(folderKey, folderId) ||
+            (serverId.isLocalFolderId && normalizedRoots.isEmpty())
+        ) {
+            return 0
+        }
+        val server = serverId.value
+        val pageSize = batchSize.coerceIn(1, SNAPSHOT_EXPORT_MAX_BATCH)
+        var after = ""
+        var total = 0
+        while (true) {
+            val ids = when {
+                serverId.isLocalFolderId -> dao.candidateIdsLocal(server, normalizedRoots, after, pageSize)
+                folderId == null -> dao.candidateIdsAll(server, after, pageSize)
+                else -> dao.candidateIdsFolder(server, folderId, after, pageSize)
+            }
+            if (ids.isEmpty()) break
+            val batch = readScopedSongs(server, ids)
+            if (batch.isNotEmpty()) {
+                consumer(batch)
+                total += batch.size
+            }
+            val nextAfter = ids.last()
+            if (ids.size < pageSize || nextAfter <= after) break
+            after = nextAfter
+        }
+        return total
+    }
+
+    /**
+     * Streams all album metadata rows for [serverId] in keyset-paginated chunks. Returns total
+     * albums visited.
+     */
+    suspend fun forEachAlbumSnapshotBatch(
+        serverId: ServerId,
+        batchSize: Int = SNAPSHOT_EXPORT_BATCH,
+        consumer: suspend (List<AlbumSnapshotRow>) -> Unit,
+    ): Int {
+        val server = serverId.value
+        val pageSize = batchSize.coerceIn(1, SNAPSHOT_EXPORT_MAX_BATCH)
+        var after = ""
+        var total = 0
+        while (true) {
+            val rows = dao.albumSnapshotBatch(server, after, pageSize)
+            if (rows.isEmpty()) break
+            consumer(rows)
+            total += rows.size
+            val nextAfter = rows.last().id
+            if (rows.size < pageSize || nextAfter <= after) break
+            after = nextAfter
+        }
+        return total
+    }
+
     private suspend fun guardedWrite(isCurrent: () -> Boolean, write: suspend () -> Boolean): Boolean = try {
         inTransaction {
             if (!isCurrent()) return@inTransaction false
@@ -1139,6 +1353,8 @@ class DailyRecommendationStore private constructor(
         private const val MAX_STORED_EVENTS = 20_000
         private const val EVENT_PRUNE_BATCH = 512
         private const val BIND_BATCH = 200
+        private const val SNAPSHOT_EXPORT_BATCH = 500
+        private const val SNAPSHOT_EXPORT_MAX_BATCH = 1000
         private const val DAY_MS = 24L * 60L * 60L * 1_000L
         private const val EVENT_RETENTION_MS = 90L * DAY_MS
         private const val LEGACY_HISTORY_RETENTION_MS = 180L * DAY_MS
@@ -1221,6 +1437,26 @@ data class RecommendationInputs(
 ) {
     companion object {
         val EMPTY = RecommendationInputs(emptyList(), emptyList(), emptySet())
+    }
+}
+
+data class RecommendationSnapshotSignals(
+    val samplingCursor: String?,
+    val starredArtistIds: List<String>,
+    val userPlaylistSongIds: List<String>,
+    val listenEvents: List<RecommendationListenEvent>,
+    val legacyHistory: Map<String, Long>,
+    val recentExposureDaysAgo: Map<String, Int>,
+) {
+    companion object {
+        val EMPTY = RecommendationSnapshotSignals(
+            samplingCursor = null,
+            starredArtistIds = emptyList(),
+            userPlaylistSongIds = emptyList(),
+            listenEvents = emptyList(),
+            legacyHistory = emptyMap(),
+            recentExposureDaysAgo = emptyMap(),
+        )
     }
 }
 

@@ -177,6 +177,7 @@ internal fun LazyGridScope.libraryAllAlbumsGridItems(
     onOpenAlbumWithAnchor: ((Album, AlbumZoomAnchor) -> Unit)?,
     onPlayAlbumQuick: (Album, AlbumQuickPlayMode) -> Unit,
     onGoToArtists: (ServerId, ImmutableList<ArtistRef>) -> Unit,
+    onToggleFavoriteAlbum: ((Album) -> Unit)? = null,
     isLocalServer: Boolean = false,
     localTechFilter: LibraryTechFilter = LibraryTechFilter(),
     localTechFacets: LocalTechFacets = LocalTechFacets(),
@@ -328,6 +329,7 @@ internal fun LazyGridScope.libraryAllAlbumsGridItems(
                                 onPlayNext = { onPlayAlbumQuick(it, AlbumQuickPlayMode.PLAY_NEXT) },
                                 onPlayLater = { onPlayAlbumQuick(it, AlbumQuickPlayMode.PLAY_LATER) },
                                 onOpenDetail = openDetail,
+                                onToggleFavorite = onToggleFavoriteAlbum,
                                 onGoToArtists = onGoToArtists,
                             )
                         },
@@ -349,6 +351,7 @@ internal fun LazyGridScope.libraryAllAlbumsGridItems(
                                 onPlayNext = { onPlayAlbumQuick(it, AlbumQuickPlayMode.PLAY_NEXT) },
                                 onPlayLater = { onPlayAlbumQuick(it, AlbumQuickPlayMode.PLAY_LATER) },
                                 onOpenDetail = openDetail,
+                                onToggleFavorite = onToggleFavoriteAlbum,
                                 onGoToArtists = onGoToArtists,
                             )
                         },
@@ -374,6 +377,7 @@ internal fun LazyGridScope.libraryGenreAlbumsGridItems(
     onOpenAlbumWithAnchor: ((Album, AlbumZoomAnchor) -> Unit)?,
     onPlayAlbumQuick: (Album, AlbumQuickPlayMode) -> Unit,
     onGoToArtists: (ServerId, ImmutableList<ArtistRef>) -> Unit,
+    onToggleFavoriteAlbum: ((Album) -> Unit)? = null,
 ) {
     val count = pagedGenreAlbums?.itemCount ?: 0
     if (count == 0) {
@@ -431,6 +435,7 @@ internal fun LazyGridScope.libraryGenreAlbumsGridItems(
                             onPlayNext = { onPlayAlbumQuick(it, AlbumQuickPlayMode.PLAY_NEXT) },
                             onPlayLater = { onPlayAlbumQuick(it, AlbumQuickPlayMode.PLAY_LATER) },
                             onOpenDetail = openDetail,
+                            onToggleFavorite = onToggleFavoriteAlbum,
                             onGoToArtists = onGoToArtists,
                         )
                     },

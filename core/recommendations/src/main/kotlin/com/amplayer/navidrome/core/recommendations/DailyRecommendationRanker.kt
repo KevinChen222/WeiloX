@@ -96,10 +96,19 @@ data class RankInput(
     }
 }
 
+data class BpmAffinityPeak(
+    val center: Double,
+    val strength: Double,
+)
+
 data class DailyRankingResult(
     val items: List<RankedDailySong>,
     val artistAffinity: Map<String, Double>,
     val genreAffinity: Map<String, Double>,
+    val decadeAffinity: Map<Int, Double> = emptyMap(),
+    val composerAffinity: Map<String, Double> = emptyMap(),
+    val labelAffinity: Map<String, Double> = emptyMap(),
+    val bpmPeaks: List<BpmAffinityPeak> = emptyList(),
 ) {
     val songs: List<Song>
         get() = items.map { it.song }
@@ -280,6 +289,15 @@ object DailyRecommendationRanker {
             },
             artistAffinity = affinity.artists.topWeights(64),
             genreAffinity = affinity.genres.topWeights(32),
+            decadeAffinity = affinity.decades.entries
+                .asSequence()
+                .filter { it.value > 0.0 }
+                .sortedWith(compareByDescending<Map.Entry<Int, Double>> { it.value }.thenBy { it.key })
+                .take(16)
+                .associate { it.key to it.value },
+            composerAffinity = affinity.composers.topWeights(32),
+            labelAffinity = affinity.labels.topWeights(32),
+            bpmPeaks = affinity.bpmPeaks.map { BpmAffinityPeak(center = it.center, strength = it.strength) },
         )
     }
 

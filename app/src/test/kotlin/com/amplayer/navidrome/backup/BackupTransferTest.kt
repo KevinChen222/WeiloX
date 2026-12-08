@@ -1,6 +1,8 @@
 package com.amplayer.navidrome.backup
 
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import com.amplayer.navidrome.core.database.entity.DailyRecommendationListenEventEntity
+import com.amplayer.navidrome.core.database.recommendations.RecommendationListenEvent
 import com.amplayer.navidrome.core.designsystem.theme.AmThemeMode
 import com.amplayer.navidrome.core.lyrics.data.LyricsPreferences
 import com.amplayer.navidrome.core.lyrics.data.LyricsPreferencesRepository
@@ -433,7 +435,7 @@ class BackupTransferTest {
         )
 
         val exported = sourceTransfer.snapshot()
-        assertEquals(3, exported.schemaVersion)
+        assertEquals(4, exported.schemaVersion)
         assertEquals(768, exported.otherCacheLimitMb)
         assertEquals("DATA_SAVER", exported.cacheRefreshPresetName)
 
@@ -481,6 +483,110 @@ class BackupTransferTest {
             val migratedPayload = BackupManager.decode(legacyImageCacheJson).getOrThrow()
             targetTransfer.restore(migratedPayload)
             assertEquals(512, targetUiPrefs.preferences.first().otherCacheLimitMb)
+        }
+    }
+
+    @Test
+    fun v4SnapshotAndRestoreRebindsListeningProfileAcrossNewDeviceUuidIdempotently() = withTempUiPrefs { sourceUiPrefs ->
+        val fixedNow = 1_735_000_000_000L
+        val sourceServer = ServerConfig(
+            id = ServerId("old-phone-uuid"),
+            name = "Mefun",
+            primaryUrl = "https://music.example.com:4533/navidrome",
+            username = "Alice",
+            isActive = true,
+        )
+        val sourceListeningStore = InMemoryListeningProfileBackupStore(
+            initial = mapOf(
+                sourceServer.id to listOf(
+                    RecommendationListenEvent("ev-1", "s-1", fixedNow - 1000L, 195_000L, false, DailyRecommendationListenEventEntity.COMPLETED),
+                    RecommendationListenEvent("ev-dislike", "s-bad", fixedNow - 200L * 86_400_000L, 0L, false, DailyRecommendationListenEventEntity.DISLIKE),
+                ),
+            ),
+        )
+        val sourceTransfer = BackupTransfer(
+            uiPreferences = sourceUiPrefs,
+            playback = InMemoryPlaybackSettingsRepository(),
+            lyrics = InMemoryLyricsPreferencesRepository(),
+            servers = IdempotentServerRepository(listOf(ServerBackupEntry(sourceServer, "secret"))),
+            listeningStore = sourceListeningStore,
+            nowMsProvider = { fixedNow },
+        )
+
+        val exported = sourceTransfer.snapshot()
+        assertEquals(4, exported.schemaVersion)
+        assertEquals(1, exported.listeningProfiles.size)
+        assertEquals(2, exported.listeningProfiles.single().events.size)
+
+        // V2 downgrade strips listeningProfiles cleanly
+        val v2Assessment = sourceTransfer.prepareV2Export()
+        assertTrue(v2Assessment is V2ExportAssessment.Lossless)
+        assertTrue((v2Assessment as V2ExportAssessment.Lossless).payload.listeningProfiles.isEmpty())
+
+        // Restore onto a new device where the user already configured the same server under a DIFFERENT UUID
+        runWithTempUiPrefs { targetUiPrefs ->
+            val newDeviceServer = sourceServer.copy(
+                id = ServerId("new-phone-uuid"),
+                primaryUrl = "https://MUSIC.EXAMPLE.COM:4533/navidrome/",
+                username = "alice",
+            )
+            val targetServerRepo = IdempotentServerRepository(
+                initial = listOf(ServerBackupEntry(newDeviceServer, "secret")),
+            )
+            val existingLocalEvent = RecommendationListenEvent(
+                "ev-existing-new-phone", "s-local", fixedNow - 500L, 120_000L, false, DailyRecommendationListenEventEntity.QUALIFIED,
+            )
+            val targetListeningStore = InMemoryListeningProfileBackupStore(
+                initial = mapOf(newDeviceServer.id to listOf(existingLocalEvent)),
+            )
+            val targetTransfer = BackupTransfer(
+                uiPreferences = targetUiPrefs,
+                playback = InMemoryPlaybackSettingsRepository(),
+                lyrics = InMemoryLyricsPreferencesRepository(),
+                servers = targetServerRepo,
+                listeningStore = targetListeningStore,
+            )
+
+            // Simulate a v4 payload carrying only preferences + listeningProfiles (without overwriting server UUID)
+            val decoded = BackupManager.decode(
+                BackupManager.encode(exported.copy(servers = emptyList())),
+            ).getOrThrow()
+            targetTransfer.restore(decoded)
+            // Idempotent repeat restore
+            targetTransfer.restore(decoded)
+
+            val mergedEvents = targetListeningStore.eventsFor(newDeviceServer.id)
+            assertEquals(
+                setOf("ev-1", "ev-dislike", "ev-existing-new-phone"),
+                mergedEvents.map { it.eventId }.toSet(),
+            )
+        }
+    }
+
+    private class InMemoryListeningProfileBackupStore(
+        initial: Map<ServerId, List<RecommendationListenEvent>> = emptyMap(),
+    ) : ListeningProfileBackupStore {
+        private val byServer = LinkedHashMap<ServerId, LinkedHashMap<String, RecommendationListenEvent>>().apply {
+            for ((serverId, list) in initial) {
+                val map = LinkedHashMap<String, RecommendationListenEvent>()
+                list.forEach { map[it.eventId] = it }
+                put(serverId, map)
+            }
+        }
+
+        fun eventsFor(serverId: ServerId): List<RecommendationListenEvent> =
+            byServer[serverId]?.values?.toList().orEmpty()
+
+        override suspend fun exportListeningEvents(serverId: ServerId, nowMs: Long): List<RecommendationListenEvent> =
+            eventsFor(serverId)
+
+        override suspend fun importListeningEvents(
+            serverId: ServerId,
+            events: List<RecommendationListenEvent>,
+        ): Int {
+            val map = byServer.getOrPut(serverId) { LinkedHashMap() }
+            events.forEach { map[it.eventId] = it }
+            return events.size
         }
     }
 

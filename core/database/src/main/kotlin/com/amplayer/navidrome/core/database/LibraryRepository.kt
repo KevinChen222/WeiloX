@@ -180,6 +180,15 @@ interface LibraryRepository {
 
     fun observeStarred(serverId: ServerId): Flow<StarredItems>
 
+    fun observeStarredSongs(serverId: ServerId): Flow<ImmutableList<Song>> =
+        observeStarred(serverId).map { it.songs }.distinctUntilChanged()
+
+    fun observeStarredAlbums(serverId: ServerId): Flow<ImmutableList<Album>> =
+        observeStarred(serverId).map { it.albums }.distinctUntilChanged()
+
+    fun observeStarredArtists(serverId: ServerId): Flow<ImmutableList<Artist>> =
+        observeStarred(serverId).map { it.artists }.distinctUntilChanged()
+
     suspend fun refreshStarred(
         serverId: ServerId,
         musicFolderId: String? = null,

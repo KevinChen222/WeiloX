@@ -71,6 +71,7 @@ import com.amplayer.navidrome.core.designsystem.components.rememberAmHaptics
 import com.amplayer.navidrome.core.designsystem.components.rememberFavoritePopScale
 import com.amplayer.navidrome.core.designsystem.cover.CoverArtTier
 import com.amplayer.navidrome.core.designsystem.cover.SubsonicCoverRequest
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcons
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.designsystem.theme.tabularNumbers
 import com.amplayer.navidrome.core.liquidglass.components.liquidInteractiveGlass
@@ -630,8 +631,8 @@ private fun NowPlayingTrackInfoRow(
             horizontalArrangement = Arrangement.spacedBy(NOW_PLAYING_CIRCLE_BUTTON_GAP),
         ) {
             CircularArtworkPillButton(
-                icon = if (isStarred) NowPlayingIcons.StarFilled else NowPlayingIcons.StarOutline,
-                contentDescription = if (isStarred) "取消收藏" else "喜爱",
+                icon = WeiloMochiIcons.star(selected = isStarred),
+                contentDescription = if (isStarred) "取消收藏" else "收藏",
                 tint = if (isStarred) Color.White else Color.White.copy(alpha = 0.92f),
                 activeBg = isStarred,
                 extraScaleProvider = favoriteScale,

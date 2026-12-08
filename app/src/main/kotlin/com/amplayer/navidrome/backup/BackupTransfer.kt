@@ -1,7 +1,11 @@
 package com.amplayer.navidrome.backup
 
+import com.amplayer.navidrome.core.database.recommendations.DailyRecommendationStore
+import com.amplayer.navidrome.core.database.recommendations.RecommendationListenEvent
 import com.amplayer.navidrome.core.designsystem.theme.AmThemeMode
 import com.amplayer.navidrome.core.lyrics.data.LyricsPreferencesRepository
+import com.amplayer.navidrome.core.model.ServerId
+import com.amplayer.navidrome.core.model.ServerKind
 import com.amplayer.navidrome.core.playback.PlaybackSettings
 import com.amplayer.navidrome.core.playback.PlaybackSettingsRepository
 import com.amplayer.navidrome.core.subsonic.ServerRepository
@@ -16,6 +20,7 @@ internal enum class BackupRestoreStage {
     APPEARANCE,
     LYRICS,
     SERVERS,
+    LISTENING_PROFILE,
 }
 
 /**
@@ -31,22 +36,66 @@ internal class BackupRestoreException(
     cause,
 )
 
-internal class BackupTransfer @Inject constructor(
+/** Narrow persistence contract for reading and idempotently importing listening behavior profiles. */
+internal interface ListeningProfileBackupStore {
+    suspend fun exportListeningEvents(serverId: ServerId, nowMs: Long): List<RecommendationListenEvent>
+    suspend fun importListeningEvents(serverId: ServerId, events: List<RecommendationListenEvent>): Int
+
+    companion object {
+        val NoOp: ListeningProfileBackupStore = object : ListeningProfileBackupStore {
+            override suspend fun exportListeningEvents(serverId: ServerId, nowMs: Long): List<RecommendationListenEvent> =
+                emptyList()
+
+            override suspend fun importListeningEvents(
+                serverId: ServerId,
+                events: List<RecommendationListenEvent>,
+            ): Int = 0
+        }
+    }
+}
+
+internal class BackupTransfer internal constructor(
     private val uiPreferences: AppUiPreferencesRepository,
     private val playback: PlaybackSettingsRepository,
     private val lyrics: LyricsPreferencesRepository,
     private val servers: ServerRepository,
+    private val listeningStore: ListeningProfileBackupStore = ListeningProfileBackupStore.NoOp,
+    private val nowMsProvider: () -> Long = System::currentTimeMillis,
 ) {
+    @Inject
+    constructor(
+        uiPreferences: AppUiPreferencesRepository,
+        playback: PlaybackSettingsRepository,
+        lyrics: LyricsPreferencesRepository,
+        servers: ServerRepository,
+        recommendationStore: DailyRecommendationStore,
+    ) : this(
+        uiPreferences = uiPreferences,
+        playback = playback,
+        lyrics = lyrics,
+        servers = servers,
+        listeningStore = object : ListeningProfileBackupStore {
+            override suspend fun exportListeningEvents(serverId: ServerId, nowMs: Long): List<RecommendationListenEvent> =
+                recommendationStore.exportListeningEvents(serverId, nowMs)
+
+            override suspend fun importListeningEvents(
+                serverId: ServerId,
+                events: List<RecommendationListenEvent>,
+            ): Int = recommendationStore.importListeningEvents(serverId, events)
+        },
+    )
+
     suspend fun snapshot(): AmPlayerBackupPayload {
         val ui = uiPreferences.preferences.first()
         val audio = playback.settings.first()
         val lyricsPrefs = lyrics.currentPreferences()
         val themeMode = runCatching { decodeBackupThemeMode(ui.themeModeName) }
             .getOrDefault(AmThemeMode.SYSTEM)
-        return BackupManager.withServers(
+        val exportedAt = nowMsProvider()
+        val baseWithServers = BackupManager.withServers(
             AmPlayerBackupPayload(
                 schemaVersion = AmPlayerBackupPayload.CURRENT_SCHEMA_VERSION,
-                exportedAtEpochMs = System.currentTimeMillis(),
+                exportedAtEpochMs = exportedAt,
                 themeModeName = encodeBackupThemeMode(themeMode),
                 glassTierName = ui.glassTierName,
                 wifiProfileKey = audio.wifiProfile.cacheKeySegment,
@@ -64,6 +113,36 @@ internal class BackupTransfer @Inject constructor(
             ),
             servers,
         )
+        val listeningProfiles = buildList {
+            for (profile in baseWithServers.servers) {
+                val rawId = profile.id?.takeIf(String::isNotBlank) ?: continue
+                val kind = ServerKind.entries.find { it.name == profile.kindName } ?: ServerKind.SUBSONIC
+                val events = listeningStore.exportListeningEvents(ServerId(rawId), exportedAt)
+                if (events.isEmpty()) continue
+                add(
+                    BackupListeningProfile(
+                        serverId = rawId,
+                        serverName = profile.name,
+                        serverKindName = kind.name,
+                        canonicalServerKey = BackupManager.computeCanonicalServerKey(
+                            kind = kind,
+                            primaryUrl = profile.primaryUrl,
+                            username = profile.username,
+                        ),
+                        events = events.map { ev ->
+                            BackupListenEvent(
+                                id = ev.eventId,
+                                songId = ev.songId,
+                                at = ev.occurredAtMs,
+                                heardMs = ev.heardMs,
+                                outcome = ev.outcome,
+                            )
+                        },
+                    ),
+                )
+            }
+        }
+        return baseWithServers.copy(listeningProfiles = listeningProfiles)
     }
 
     suspend fun prepareV2Export(): V2ExportAssessment =
@@ -107,6 +186,22 @@ internal class BackupTransfer @Inject constructor(
                 BackupManager.restoreValidatedServers(plan.serverEntries, servers)
             }
             applied += BackupRestoreStage.SERVERS
+        }
+
+        if (plan.listeningProfiles.isNotEmpty()) {
+            runStage(BackupRestoreStage.LISTENING_PROFILE, applied) {
+                val availableServers = servers.servers.first().ifEmpty {
+                    plan.serverEntries.map { it.config }
+                }
+                for (profile in plan.listeningProfiles) {
+                    val targetServerId = BackupManager.resolveListeningProfileTargetServerId(
+                        profile = profile,
+                        targetServers = availableServers,
+                    ) ?: continue
+                    listeningStore.importListeningEvents(targetServerId, profile.events)
+                }
+            }
+            applied += BackupRestoreStage.LISTENING_PROFILE
         }
     }
 

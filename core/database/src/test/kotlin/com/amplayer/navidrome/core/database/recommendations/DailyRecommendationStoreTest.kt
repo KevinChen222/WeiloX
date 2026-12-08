@@ -1,6 +1,7 @@
 package com.amplayer.navidrome.core.database.recommendations
 
 import com.amplayer.navidrome.core.database.dao.AlbumSignalRow
+import com.amplayer.navidrome.core.database.dao.AlbumSnapshotRow
 import com.amplayer.navidrome.core.database.dao.DailyRecommendationDao
 import com.amplayer.navidrome.core.database.dao.DailyRecommendationEventRow
 import com.amplayer.navidrome.core.database.dao.DailyRecommendationItemKey
@@ -751,6 +752,114 @@ class DailyRecommendationStoreTest {
             assertTrue("day - 44 must be retained", (day - 44) in remainingDays)
             assertTrue("day - 30 must be retained", (day - 30) in remainingDays)
             assertTrue("today must be retained", day in remainingDays)
+        }
+    }
+
+    @Test
+    fun `exportListeningEvents and importListeningEvents preserve 90-day events plus permanent dislikes idempotently`() = runTest {
+        withStore { conn, store, _ ->
+            val tokenA = requireNotNull(store.activate(serverA))
+            // Seed events on serverA without even requiring songs in catalog (backup resilience)
+            store.recordListen(serverA, tokenA, "ev-recent", "song-1", now - 10 * DAY_MS, 180_000L, DailyRecommendationListenEventEntity.COMPLETED)
+            store.recordListen(serverA, tokenA, "ev-expired", "song-2", now - 95 * DAY_MS, 120_000L, DailyRecommendationListenEventEntity.QUALIFIED)
+            store.recordListen(serverA, tokenA, "ev-old-dislike", "song-3", now - 365 * DAY_MS, 0L, DailyRecommendationListenEventEntity.DISLIKE)
+            store.recordListen(serverA, tokenA, "ev-skip", "song-4", now - 2 * DAY_MS, 5_000L, DailyRecommendationListenEventEntity.EARLY_SKIP)
+
+            val exported = store.exportListeningEvents(serverA, nowMs = now)
+            assertEquals(setOf("ev-recent", "ev-old-dislike", "ev-skip"), exported.map { it.eventId }.toSet())
+            assertFalse("Non-DISLIKE events older than 90 days must be pruned on export", exported.any { it.eventId == "ev-expired" })
+            assertTrue("Permanent DISLIKE older than 90 days must be retained on export", exported.any { it.eventId == "ev-old-dislike" })
+
+            // Import into a brand-new serverB (no prior active source) and verify activation + idempotency
+            val importedCount1 = store.importListeningEvents(serverB, exported)
+            assertEquals(3, importedCount1)
+            assertTrue("Target source must be activated on import", store.tokenFor(serverB) != null)
+
+            // Add an existing local event on serverB, then re-import the same backup -> existing preserved & no duplicates
+            val tokenB = requireNotNull(store.tokenFor(serverB))
+            store.recordListen(serverB, tokenB, "ev-existing-b", "song-9", now - 1 * DAY_MS, 200_000L, DailyRecommendationListenEventEntity.REPLAY)
+            val importedCount2 = store.importListeningEvents(serverB, exported)
+            assertEquals(3, importedCount2)
+
+            val afterB = store.exportListeningEvents(serverB, nowMs = now)
+            assertEquals(setOf("ev-recent", "ev-old-dislike", "ev-skip", "ev-existing-b"), afterB.map { it.eventId }.toSet())
+            assertEquals(setOf("song-3"), store.listDislikedSongIds(serverB))
+
+            // Revoke serverB and re-import -> re-activates cleanly
+            store.revoke(serverB)
+            assertEquals(null, store.tokenFor(serverB))
+            assertEquals(3, store.importListeningEvents(serverB, exported))
+            assertTrue(store.tokenFor(serverB) != null)
+        }
+    }
+
+    @Test
+    fun `snapshot export helpers stream scoped songs, albums, and signals accurately in bounded batches`() = runTest {
+        withStore { conn, store, _ ->
+            conn.insertAlbum(serverA.value, "alb-1", "Album One", "Artist 1", isStarred = true, playCount = 12, year = 2001)
+            conn.insertAlbum(serverA.value, "alb-2", "Album Two", "Artist 2", isStarred = false, playCount = 3, year = 2020)
+            conn.insertAlbum(serverB.value, "alb-foreign", "Foreign", "Other")
+            conn.insertArtist(serverA.value, "art-1", "Artist 1", isStarred = true)
+            for (i in 1..7) {
+                val id = "s-%02d".format(i)
+                conn.insertSong(serverA.value, id, "Song $i", albumId = if (i <= 4) "alb-1" else "alb-2", isStarred = i == 1, bpm = 110 + i)
+                conn.insertSongGenre(serverA.value, id, "Jazz")
+            }
+            conn.insertSong(serverB.value, "s-foreign", "Foreign Song")
+            conn.insertPlaylist(serverA.value, "pl-1", "My Mix", isSmart = false)
+            conn.insertPlaylistSong(serverA.value, "pl-1", "s-02", 0)
+            conn.insertListeningHistory(serverA.value, "s-03", now - 3 * DAY_MS)
+
+            val token = requireNotNull(store.activate(serverA))
+            store.recordListen(serverA, token, "ev-1", "s-01", now - 2 * DAY_MS, 180_000L, DailyRecommendationListenEventEntity.COMPLETED)
+            store.recordListen(serverA, token, "ev-dis", "s-07", now - 200 * DAY_MS, 0L, DailyRecommendationListenEventEntity.DISLIKE)
+
+            val claim = requireNotNull(store.prepare(serverA, "all", day - 2, token))
+            assertTrue(
+                store.publishItems(
+                    claim = claim,
+                    generatedAtMs = now - 2 * DAY_MS,
+                    zoneId = "UTC",
+                    manualOrdinal = 0,
+                    algorithmVersion = 2,
+                    provisional = false,
+                    items = listOf(PublishedDailyItem("s-04", "EXPLORE", "DISCOVERY")),
+                    folderId = null,
+                    enabledRootIds = emptyList(),
+                    nextCursor = "s-04",
+                ),
+            )
+
+            val collectedSongs = mutableListOf<Song>()
+            var songBatches = 0
+            val totalSongs = store.forEachScopedSongBatch(serverA, "all", null, emptyList(), batchSize = 3) { batch ->
+                songBatches++
+                collectedSongs += batch
+            }
+            assertEquals(7, totalSongs)
+            assertEquals(3, songBatches)
+            assertEquals((1..7).map { "s-%02d".format(it) }, collectedSongs.map { it.id })
+            assertTrue(collectedSongs.all { it.genres.contains("Jazz") })
+
+            val collectedAlbums = mutableListOf<AlbumSnapshotRow>()
+            var albumBatches = 0
+            val totalAlbums = store.forEachAlbumSnapshotBatch(serverA, batchSize = 1) { batch ->
+                albumBatches++
+                collectedAlbums += batch
+            }
+            assertEquals(2, totalAlbums)
+            assertEquals(2, albumBatches)
+            assertEquals(listOf("alb-1", "alb-2"), collectedAlbums.map { it.id })
+            assertEquals("Album One", collectedAlbums[0].title)
+            assertEquals(true, collectedAlbums[0].isStarred)
+
+            val signals = store.readSnapshotSignals(serverA, "all", null, emptyList(), nowMs = now, zoneId = ZoneOffset.UTC)
+            assertEquals("s-04", signals.samplingCursor)
+            assertEquals(listOf("art-1"), signals.starredArtistIds)
+            assertEquals(listOf("s-02"), signals.userPlaylistSongIds)
+            assertEquals(setOf("ev-1", "ev-dis"), signals.listenEvents.map { it.eventId }.toSet())
+            assertEquals(mapOf("s-03" to (now - 3 * DAY_MS)), signals.legacyHistory)
+            assertEquals(mapOf("s-04" to 2), signals.recentExposureDaysAgo)
         }
     }
 
@@ -1618,4 +1727,49 @@ private class JdbcDailyRecommendationDao(private val conn: Connection) : DailyRe
         "SELECT DISTINCT songId FROM daily_reco_listen_events WHERE serverId = ? AND outcome = 'DISLIKE'",
         serverId,
     ) { it.getString(1) }
+
+    override suspend fun exportNonDislikeEvents(
+        serverId: String,
+        cutoffMs: Long,
+        nowMs: Long,
+        limit: Int,
+    ): List<DailyRecommendationEventRow> = query(
+        """
+        SELECT eventId, songId, occurredAtMs, heardMs, outcome
+        FROM daily_reco_listen_events
+        WHERE serverId = ? AND outcome != 'DISLIKE' AND occurredAtMs BETWEEN ? AND ?
+        ORDER BY occurredAtMs DESC, eventId DESC
+        LIMIT ?
+        """.trimIndent(),
+        serverId, cutoffMs, nowMs, limit,
+    ) { DailyRecommendationEventRow(it.getString("eventId"), it.getString("songId"), it.getLong("occurredAtMs"), it.getLong("heardMs"), it.getString("outcome")) }
+
+    override suspend fun exportDislikeEvents(serverId: String): List<DailyRecommendationEventRow> = query(
+        """
+        SELECT eventId, songId, occurredAtMs, heardMs, outcome
+        FROM daily_reco_listen_events
+        WHERE serverId = ? AND outcome = 'DISLIKE'
+        ORDER BY occurredAtMs DESC, eventId DESC
+        """.trimIndent(),
+        serverId,
+    ) { DailyRecommendationEventRow(it.getString("eventId"), it.getString("songId"), it.getLong("occurredAtMs"), it.getLong("heardMs"), it.getString("outcome")) }
+
+    override suspend fun albumSnapshotBatch(serverId: String, after: String, limit: Int): List<AlbumSnapshotRow> = query(
+        """
+        SELECT id, title, isStarred, playCount, year
+        FROM albums
+        WHERE serverId = ? AND id > ?
+        ORDER BY id ASC
+        LIMIT ?
+        """.trimIndent(),
+        serverId, after, limit,
+    ) { rs ->
+        AlbumSnapshotRow(
+            id = rs.getString("id"),
+            title = rs.getString("title"),
+            isStarred = rs.getInt("isStarred") != 0,
+            playCount = rs.getLong("playCount"),
+            year = rs.getObject("year")?.let { (it as Number).toInt() },
+        )
+    }
 }

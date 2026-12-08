@@ -949,16 +949,31 @@ class OfflineFirstLibraryRepository internal constructor(
     }
 
     override fun observeStarred(serverId: ServerId): Flow<StarredItems> = combine(
-        artistDao.observeStarredArtists(serverId.value),
-        albumDao.observeStarredAlbums(serverId.value),
-        songDao.observeStarredSongs(serverId.value),
+        observeStarredArtists(serverId),
+        observeStarredAlbums(serverId),
+        observeStarredSongs(serverId),
     ) { artists, albums, songs ->
         StarredItems(
-            artists = artists.map { it.toDomain() }.toImmutableList(),
-            albums = albums.map { it.toDomain() }.toImmutableList(),
-            songs = songs.map { it.toDomain() }.toImmutableList(),
+            artists = artists,
+            albums = albums,
+            songs = songs,
         )
     }
+
+    override fun observeStarredSongs(serverId: ServerId): Flow<ImmutableList<Song>> =
+        songDao.observeStarredSongs(serverId.value)
+            .map { songs -> songs.map { it.toDomain() }.toImmutableList() }
+            .distinctUntilChanged()
+
+    override fun observeStarredAlbums(serverId: ServerId): Flow<ImmutableList<Album>> =
+        albumDao.observeStarredAlbums(serverId.value)
+            .map { albums -> albums.map { it.toDomain() }.toImmutableList() }
+            .distinctUntilChanged()
+
+    override fun observeStarredArtists(serverId: ServerId): Flow<ImmutableList<Artist>> =
+        artistDao.observeStarredArtists(serverId.value)
+            .map { artists -> artists.map { it.toDomain() }.toImmutableList() }
+            .distinctUntilChanged()
 
     override suspend fun refreshStarred(
         serverId: ServerId,
@@ -1036,14 +1051,25 @@ class OfflineFirstLibraryRepository internal constructor(
                 starred.albums.all { it.serverId == serverId } &&
                 starred.songs.all { it.serverId == serverId },
         ) { "Favorites belong to a different server" }
-        database.withTransaction {
+        runInTransaction {
             if (syncMutationDao.getPendingStarMutations(serverId.value, limit = 1).isNotEmpty() || !isCurrent()) {
                 throw StarReconciliationDeferred()
             }
             if (otherCacheRepository.currentGeneration() != startGen ||
                 catalogGeneration(serverId) != startCatalogGen
             ) {
-                return@withTransaction
+                return@runInTransaction
+            }
+            val existingArtistsById = if (starred.artists.isNotEmpty()) {
+                HashMap<String, com.amplayer.navidrome.core.database.entity.ArtistEntity>(starred.artists.size).apply {
+                    starred.artists.map { it.id }.chunked(SQLITE_SAFE_IN_CLAUSE_LIMIT).forEach { chunk ->
+                        artistDao.getArtistsByIds(serverId.value, chunk).forEach { existing ->
+                            put(existing.id, existing)
+                        }
+                    }
+                }
+            } else {
+                emptyMap()
             }
             if (musicFolderId == null) {
                 artistDao.clearStarredFlags(serverId.value)
@@ -1054,7 +1080,18 @@ class OfflineFirstLibraryRepository internal constructor(
                 songDao.clearStarredFlagsForFolder(serverId.value, musicFolderId)
             }
             if (starred.artists.isNotEmpty()) {
-                artistDao.upsertArtists(starred.artists.map { it.copy(isStarred = true).toEntity() })
+                val mergedStarredArtists = starred.artists.map { incoming ->
+                    val entity = incoming.copy(isStarred = true).toEntity()
+                    val existing = existingArtistsById[entity.id] ?: return@map entity
+                    entity.copy(
+                        sortName = entity.sortName?.takeIf { it.isNotBlank() } ?: existing.sortName,
+                        coverArtId = entity.coverArtId?.takeIf { it.isNotBlank() } ?: existing.coverArtId,
+                        artistImageUrl = entity.artistImageUrl?.takeIf { it.isNotBlank() } ?: existing.artistImageUrl,
+                        albumCount = if (entity.albumCount > 0) entity.albumCount else existing.albumCount,
+                        starredAtEpochMs = entity.starredAtEpochMs ?: existing.starredAtEpochMs,
+                    )
+                }
+                artistDao.upsertArtists(mergedStarredArtists)
             }
             if (starred.albums.isNotEmpty()) {
                 val starredAlbums = normalizeAlbumsFolder(

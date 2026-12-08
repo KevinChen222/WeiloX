@@ -712,6 +712,7 @@ private fun SearchActiveContent(
                                             onPlayNext = { onPlayAlbumQuick(it, AlbumQuickPlayMode.PLAY_NEXT) },
                                             onPlayLater = { onPlayAlbumQuick(it, AlbumQuickPlayMode.PLAY_LATER) },
                                             onOpenDetail = onOpenAlbum,
+                                            onToggleFavorite = songActions::toggleStarAlbum,
                                             onAddToPlaylist = { target ->
                                                 dismissKeyboard()
                                                 playlistActions.addAlbum(target)

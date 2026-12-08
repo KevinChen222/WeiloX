@@ -2,6 +2,8 @@ package com.amplayer.navidrome.backup
 
 import android.content.Context
 import android.net.Uri
+import com.amplayer.navidrome.core.database.entity.DailyRecommendationListenEventEntity
+import com.amplayer.navidrome.core.database.recommendations.RecommendationListenEvent
 import com.amplayer.navidrome.core.designsystem.theme.AmThemeMode
 import com.amplayer.navidrome.core.model.AudioFormat
 import com.amplayer.navidrome.core.model.AuthMode
@@ -27,6 +29,7 @@ import com.amplayer.navidrome.core.subsonic.tls.CertificateFingerprint
 import com.amplayer.navidrome.core.subsonic.validateServerBackup
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
+import java.util.Locale
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.collections.immutable.toImmutableMap
 import kotlinx.serialization.Serializable
@@ -43,6 +46,8 @@ import kotlinx.serialization.json.intOrNull
  * - v2: Portable plaintext server credentials with ordered fallback URLs and server-wide TLS/HTTP.
  * - v3: Multi-endpoint per-route metadata (labels, order, network scope, per-route HTTP & TOFU TLS),
  *   route selection mode (`routeMode`, `preferredEndpointId`), plus Other Cache quota & refresh preset.
+ * - v4: Per-server local listening behavior profile (90-day recommendation events + all permanent
+ *   `DISLIKE` records) mapped by both `serverId` and canonical server key for cross-device restore.
  */
 @Serializable
 data class AmPlayerBackupPayload(
@@ -64,13 +69,36 @@ data class AmPlayerBackupPayload(
     val imageCacheLimitMb: Int? = null,
     val servers: List<BackupServerProfile> = emptyList(),
     val directBypass: Boolean? = null,
+    val listeningProfiles: List<BackupListeningProfile> = emptyList(),
 ) {
     companion object {
         const val LEGACY_V1_SCHEMA_VERSION = 1
         const val V2_SCHEMA_VERSION = 2
-        const val CURRENT_SCHEMA_VERSION = 3
+        const val V3_SCHEMA_VERSION = 3
+        const val CURRENT_SCHEMA_VERSION = 4
     }
 }
+
+@Serializable
+data class BackupListeningProfile(
+    val serverId: String? = null,
+    val serverName: String = "",
+    val serverKindName: String = ServerKind.SUBSONIC.name,
+    val canonicalServerKey: String? = null,
+    val events: List<BackupListenEvent> = emptyList(),
+) {
+    override fun toString(): String =
+        "BackupListeningProfile(serverId=$serverId, serverKindName=$serverKindName, eventCount=${events.size})"
+}
+
+@Serializable
+data class BackupListenEvent(
+    val id: String,
+    val songId: String,
+    val at: Long,
+    val heardMs: Long = 0L,
+    val outcome: String,
+)
 
 @Serializable
 data class BackupServerEndpoint(
@@ -136,7 +164,7 @@ sealed interface V2ExportAssessment {
     data class Lossless(val payload: AmPlayerBackupPayload) : V2ExportAssessment
 
     data class RequiresDecision(
-        val v3Payload: AmPlayerBackupPayload,
+        val fullPayload: AmPlayerBackupPayload,
         val primaryOnlyV2Payload: AmPlayerBackupPayload,
         val issues: List<V2ServerDowngradeIssue>,
     ) : V2ExportAssessment
@@ -144,8 +172,18 @@ sealed interface V2ExportAssessment {
 
 object BackupManager {
     private const val LEGACY_SCHEMA_VERSION = AmPlayerBackupPayload.LEGACY_V1_SCHEMA_VERSION
-    internal const val MAX_BACKUP_BYTES = 2 * 1024 * 1024
+    internal const val MAX_BACKUP_BYTES = 16 * 1024 * 1024
     private val sha256HexRegex = Regex("[0-9A-F]{64}")
+    private val validListenOutcomes = setOf(
+        DailyRecommendationListenEventEntity.QUALIFIED,
+        DailyRecommendationListenEventEntity.COMPLETED,
+        DailyRecommendationListenEventEntity.REPLAY,
+        DailyRecommendationListenEventEntity.PLAY_NEXT,
+        DailyRecommendationListenEventEntity.ADD_TO_PLAYLIST,
+        DailyRecommendationListenEventEntity.MID_ABANDON,
+        DailyRecommendationListenEventEntity.EARLY_SKIP,
+        DailyRecommendationListenEventEntity.DISLIKE,
+    )
     private val preferenceKeys = setOf(
         "themeModeName", "glassTierName", "wifiProfileKey", "cellularProfileKey",
         "replayGainModeName", "replayGainPreAmpDb", "crossfadeDurationSec",
@@ -157,8 +195,18 @@ object BackupManager {
         ignoreUnknownKeys = true
         encodeDefaults = true
     }
+    private val compactJson = Json {
+        prettyPrint = false
+        ignoreUnknownKeys = true
+        encodeDefaults = true
+    }
 
-    fun encode(payload: AmPlayerBackupPayload): String = json.encodeToString(payload)
+    fun encode(payload: AmPlayerBackupPayload): String =
+        if (payload.listeningProfiles.any { it.events.isNotEmpty() }) {
+            compactJson.encodeToString(payload)
+        } else {
+            json.encodeToString(payload)
+        }
 
     fun decode(rawJson: String): Result<AmPlayerBackupPayload> = runCatching {
         val document = parseDocument { json.parseToJsonElement(rawJson) } as? JsonObject
@@ -240,12 +288,13 @@ object BackupManager {
             otherCacheLimitMb = null,
             cacheRefreshPresetName = null,
             imageCacheLimitMb = null,
+            listeningProfiles = emptyList(),
         )
         return if (issues.isEmpty()) {
             V2ExportAssessment.Lossless(baseV2.copy(servers = losslessServers))
         } else {
             V2ExportAssessment.RequiresDecision(
-                v3Payload = v3Payload.copy(schemaVersion = AmPlayerBackupPayload.CURRENT_SCHEMA_VERSION),
+                fullPayload = v3Payload.copy(schemaVersion = AmPlayerBackupPayload.CURRENT_SCHEMA_VERSION),
                 primaryOnlyV2Payload = baseV2.copy(servers = primaryOnlyServers),
                 issues = issues,
             )
@@ -281,6 +330,7 @@ object BackupManager {
         }
         val cacheRefreshPreset = payload.cacheRefreshPresetName?.let(::decodeBackupCacheRefreshPreset)
         val serverEntries = validatedEntries(payload)
+        val listeningProfiles = validatedListeningProfiles(payload)
         return ValidatedBackupRestorePlan(
             schemaVersion = payload.schemaVersion,
             themeMode = themeMode,
@@ -298,6 +348,7 @@ object BackupManager {
             otherCacheLimitMb = otherCacheLimitMb,
             cacheRefreshPreset = cacheRefreshPreset,
             serverEntries = serverEntries,
+            listeningProfiles = listeningProfiles,
         )
     }
 
@@ -320,6 +371,106 @@ object BackupManager {
         return normalizeAndValidateServerBackup(
             payload.servers.map { it.toEntry(schemaVersion = payload.schemaVersion) },
         )
+    }
+
+    private fun validatedListeningProfiles(payload: AmPlayerBackupPayload): List<ValidatedListeningProfile> {
+        if (payload.schemaVersion < AmPlayerBackupPayload.CURRENT_SCHEMA_VERSION || payload.listeningProfiles.isEmpty()) {
+            return emptyList()
+        }
+        return payload.listeningProfiles.mapNotNull { profile ->
+            val kind = requireNotNull(ServerKind.entries.find { it.name == profile.serverKindName }) {
+                "Unsupported backup listening profile serverKindName"
+            }
+            val events = profile.events.map { ev ->
+                val cleanId = ev.id.trim()
+                val cleanSongId = ev.songId.trim()
+                require(cleanId.isNotEmpty()) { "Backup listening event ID must not be blank" }
+                require(cleanSongId.isNotEmpty()) { "Backup listening event songId must not be blank" }
+                require(ev.at >= 0L) { "Backup listening event timestamp must be >= 0" }
+                require(ev.heardMs >= 0L) { "Backup listening event heardMs must be >= 0" }
+                require(ev.outcome in validListenOutcomes) { "Unsupported backup listening event outcome" }
+                RecommendationListenEvent(
+                    eventId = cleanId,
+                    songId = cleanSongId,
+                    occurredAtMs = ev.at,
+                    heardMs = ev.heardMs,
+                    earlySkip = ev.outcome == DailyRecommendationListenEventEntity.EARLY_SKIP,
+                    outcome = ev.outcome,
+                )
+            }
+            if (events.isEmpty()) return@mapNotNull null
+            ValidatedListeningProfile(
+                serverId = profile.serverId?.trim()?.takeIf(String::isNotEmpty)?.let(::ServerId),
+                serverName = profile.serverName.trim(),
+                serverKind = kind,
+                canonicalServerKey = profile.canonicalServerKey?.trim()?.takeIf(String::isNotEmpty),
+                events = events,
+            )
+        }
+    }
+
+    /**
+     * Computes a canonical cross-device server key `(normalizedUrl|lowercaseUsername)` for remote
+     * servers so listening profiles re-bind cleanly even if server UUIDs differ across devices.
+     */
+    internal fun computeCanonicalServerKey(
+        kind: ServerKind,
+        primaryUrl: String,
+        username: String,
+    ): String? {
+        if (kind == ServerKind.LOCAL_FOLDER) return null
+        val user = username.trim().lowercase(Locale.ROOT)
+        val url = primaryUrl.trim()
+        if (user.isEmpty() || url.isEmpty()) return null
+        val normalizedUrl = runCatching {
+            SubsonicUrlNormalizer.canonicalEndpointKey(url, allowInsecureHttp = true)
+        }.getOrElse {
+            url.lowercase(Locale.ROOT).trimEnd('/')
+        }
+        return "$normalizedUrl|$user"
+    }
+
+    internal fun computeAllCanonicalServerKeys(config: ServerConfig): Set<String> {
+        if (config.isLocalFolder) return emptySet()
+        val urls = buildList {
+            add(config.primaryUrl)
+            config.resolvedEndpoints().forEach { add(it.url) }
+            config.fallbackUrls.forEach { add(it) }
+            config.fallbackUrl?.let { add(it) }
+        }
+        return urls.mapNotNull { url ->
+            computeCanonicalServerKey(config.kind, url, config.username)
+        }.toSet()
+    }
+
+    internal fun resolveListeningProfileTargetServerId(
+        profile: ValidatedListeningProfile,
+        targetServers: List<ServerConfig>,
+    ): ServerId? {
+        if (targetServers.isEmpty()) return null
+        val sameKindServers = targetServers.filter { it.kind == profile.serverKind }
+        if (sameKindServers.isEmpty()) return null
+
+        // 1. Exact serverId match
+        if (profile.serverId != null) {
+            sameKindServers.firstOrNull { it.id == profile.serverId }?.let { return it.id }
+        }
+        // 2. Canonical (normalizedUrl|username) match across primary & fallback endpoints
+        val key = profile.canonicalServerKey
+        if (key != null && profile.serverKind != ServerKind.LOCAL_FOLDER) {
+            sameKindServers.firstOrNull { config ->
+                key in computeAllCanonicalServerKeys(config)
+            }?.let { return it.id }
+        }
+        // 3. Local-folder fallback (singleton local library or name match)
+        if (profile.serverKind == ServerKind.LOCAL_FOLDER) {
+            sameKindServers.singleOrNull()?.let { return it.id }
+            if (profile.serverName.isNotEmpty()) {
+                sameKindServers.firstOrNull { it.name.equals(profile.serverName, ignoreCase = true) }
+                    ?.let { return it.id }
+            }
+        }
+        return null
     }
 
     private fun requireSupportedVersion(version: Int) {
@@ -534,7 +685,7 @@ private fun BackupServerProfile.toEntry(schemaVersion: Int): ServerBackupEntry {
         )
     }
 
-    val routeMode = if (schemaVersion >= AmPlayerBackupPayload.CURRENT_SCHEMA_VERSION) {
+    val routeMode = if (schemaVersion >= AmPlayerBackupPayload.V3_SCHEMA_VERSION) {
         decodeBackupRouteMode(routeModeName)
     } else {
         EndpointRouteMode.AUTO
@@ -662,6 +813,14 @@ private fun BackupServerCapabilities.toDomain(): OpenSubsonicCapabilities = Open
     supportedExtensions = supportedExtensions.mapValues { it.value.toImmutableList() }.toImmutableMap(),
 )
 
+internal data class ValidatedListeningProfile(
+    val serverId: ServerId?,
+    val serverName: String,
+    val serverKind: ServerKind,
+    val canonicalServerKey: String?,
+    val events: List<RecommendationListenEvent>,
+)
+
 internal data class ValidatedBackupRestorePlan(
     val schemaVersion: Int,
     val themeMode: AmThemeMode,
@@ -679,9 +838,10 @@ internal data class ValidatedBackupRestorePlan(
     val otherCacheLimitMb: Int? = null,
     val cacheRefreshPreset: CacheRefreshPreset? = null,
     val serverEntries: List<ServerBackupEntry>,
+    val listeningProfiles: List<ValidatedListeningProfile> = emptyList(),
 ) {
     override fun toString(): String =
-        "ValidatedBackupRestorePlan(schemaVersion=$schemaVersion, serverCount=${serverEntries.size})"
+        "ValidatedBackupRestorePlan(schemaVersion=$schemaVersion, serverCount=${serverEntries.size}, listeningProfileCount=${listeningProfiles.size})"
 }
 
 /** Stable published wire codec for [ReplayGainMode] decoupled from Kotlin enum constant names. */

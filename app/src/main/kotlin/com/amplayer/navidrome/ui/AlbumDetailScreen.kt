@@ -1758,16 +1758,19 @@ private fun ImmersiveAlbumTrackRow(
                 ),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            // Left outer gutter (0..20dp) reserved for the 6dp starred indicator dot (centered at x=10dp)
+            // Left outer gutter (0..20dp) reserved for the starred Mochi Star indicator (centered at x=10dp)
             Box(
                 modifier = Modifier.width(ALBUM_CONTENT_HORIZONTAL_PADDING),
                 contentAlignment = Alignment.Center,
             ) {
                 if (song.isStarred) {
-                    Box(
+                    Image(
+                        painter = rememberVectorPainter(WeiloMochiIcons.star(selected = true)),
+                        contentDescription = null,
+                        colorFilter = ColorFilter.tint(secondaryColor),
                         modifier = Modifier
-                            .size(6.dp)
-                            .background(secondaryColor, CircleShape),
+                            .size(10.dp)
+                            .testTag("track_row_star_${song.id}"),
                     )
                 }
             }

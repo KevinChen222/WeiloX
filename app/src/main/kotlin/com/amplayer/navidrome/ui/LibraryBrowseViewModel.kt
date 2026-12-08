@@ -99,6 +99,15 @@ enum class AlbumQuickPlayMode {
 }
 
 @Immutable
+enum class FavoritesCategory(
+    val testTagSuffix: String,
+) {
+    SONGS("songs"),
+    ALBUMS("albums"),
+    ARTISTS("artists"),
+}
+
+@Immutable
 data class LibraryCountsState(
     val playlistCount: Int = 0,
     val artistCount: Int = 0,
@@ -581,6 +590,42 @@ class LibraryBrowseViewModel internal constructor(
             started = SharingStarted.WhileSubscribed(5_000L),
             initialValue = persistentListOf(),
         )
+
+    /** Focused favorites observer (songs, albums, artists) so Favorites avoids full [libraryOverview]. */
+    val starredItems: StateFlow<StarredItems> = activeServer
+        .map { it?.id }
+        .distinctUntilChanged()
+        .flatMapLatest { serverId ->
+            if (serverId == null) flowOf(StarredItems())
+            else libraryRepository.observeStarred(serverId)
+        }
+        .stateIn(
+            scope = scope,
+            started = SharingStarted.WhileSubscribed(5_000L),
+            initialValue = StarredItems(),
+        )
+
+    private val _selectedFavoritesCategory = MutableStateFlow(FavoritesCategory.SONGS)
+    val selectedFavoritesCategory: StateFlow<FavoritesCategory> = _selectedFavoritesCategory.asStateFlow()
+
+    fun selectFavoritesCategory(category: FavoritesCategory) {
+        _selectedFavoritesCategory.value = category
+    }
+
+    /** Reconciles starred songs, albums, and artists from OpenSubsonic `getStarred2` when stale. */
+    fun ensureStarredFresh(force: Boolean = false) {
+        val server = activeServer.value ?: return
+        if (server.isLocalFolder) return
+        val epoch = sessionCoordinator.currentEpoch()
+        scope.launch {
+            if (!sessionCoordinator.isSessionCurrent(epoch, server.id)) return@launch
+            libraryRepository.reconcileStarred(
+                serverId = server.id,
+                musicFolderId = server.musicFolderId,
+                afterQueueDrain = force,
+            )
+        }
+    }
 
     /** Paging 3 stream over all indexed songs for [LibrarySongsScreen] without loading 400k rows into RAM. */
     val pagedAllSongs: Flow<PagingData<Song>> = combine(

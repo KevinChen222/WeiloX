@@ -484,6 +484,38 @@ interface DailyRecommendationDao {
 
     @Query(
         """
+        SELECT eventId, songId, occurredAtMs, heardMs, outcome
+        FROM daily_reco_listen_events
+        WHERE serverId = :serverId AND outcome != 'DISLIKE' AND occurredAtMs BETWEEN :cutoffMs AND :nowMs
+        ORDER BY occurredAtMs DESC, eventId DESC
+        LIMIT :limit
+        """,
+    )
+    suspend fun exportNonDislikeEvents(serverId: String, cutoffMs: Long, nowMs: Long, limit: Int): List<DailyRecommendationEventRow>
+
+    @Query(
+        """
+        SELECT eventId, songId, occurredAtMs, heardMs, outcome
+        FROM daily_reco_listen_events
+        WHERE serverId = :serverId AND outcome = 'DISLIKE'
+        ORDER BY occurredAtMs DESC, eventId DESC
+        """,
+    )
+    suspend fun exportDislikeEvents(serverId: String): List<DailyRecommendationEventRow>
+
+    @Query(
+        """
+        SELECT id, title, isStarred, playCount, year
+        FROM albums
+        WHERE serverId = :serverId AND id > :after
+        ORDER BY id ASC
+        LIMIT :limit
+        """,
+    )
+    suspend fun albumSnapshotBatch(serverId: String, after: String, limit: Int): List<AlbumSnapshotRow>
+
+    @Query(
+        """
         SELECT DISTINCT songId
         FROM daily_reco_listen_events
         WHERE serverId = :serverId AND outcome = 'DISLIKE'
@@ -839,4 +871,12 @@ data class LegacyHistoryRow(
 data class ExposedSongDayRow(
     val songId: String,
     val lastDay: Long,
+)
+
+data class AlbumSnapshotRow(
+    val id: String,
+    val title: String,
+    val isStarred: Boolean,
+    val playCount: Long,
+    val year: Int?,
 )

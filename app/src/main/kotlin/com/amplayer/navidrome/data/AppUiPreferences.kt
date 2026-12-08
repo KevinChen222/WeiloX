@@ -48,7 +48,7 @@ enum class LibraryCategoryKey(
     ALBUMS("专辑"),
     SONGS("单曲"),
     GENRES("流派"),
-    STARRED("红心挚爱"),
+    STARRED("我的收藏"),
     MUSIC_FOLDERS("音乐文件夹"),
     ;
 

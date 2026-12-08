@@ -6,6 +6,7 @@ import androidx.core.content.pm.ShortcutInfoCompat
 import androidx.core.content.pm.ShortcutManagerCompat
 import androidx.core.graphics.drawable.IconCompat
 import com.amplayer.navidrome.MainActivity
+import com.amplayer.navidrome.R
 
 /**
  * Static + dynamic App Shortcuts contract (`M6.10`):
@@ -41,8 +42,8 @@ object AmAppShortcuts {
                     )
                     .build(),
                 ShortcutInfoCompat.Builder(context, "dyn_shuffle_favorites")
-                    .setShortLabel("随机红心")
-                    .setLongLabel("随机播放红心挚爱")
+                    .setShortLabel(context.getString(R.string.shortcut_shuffle_fav_short))
+                    .setLongLabel(context.getString(R.string.shortcut_shuffle_fav_long))
                     .setIcon(icon)
                     .setIntent(
                         Intent(context, MainActivity::class.java).apply {

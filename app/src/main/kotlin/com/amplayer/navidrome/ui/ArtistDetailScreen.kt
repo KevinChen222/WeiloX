@@ -112,6 +112,7 @@ import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.subsonic.model.ArtistWithAlbums
 import com.amplayer.navidrome.ui.common.LocalCustomArtworkController
 import com.amplayer.navidrome.ui.common.LocalCustomArtworkState
+import com.amplayer.navidrome.ui.common.LocalSongActions
 import com.amplayer.navidrome.ui.common.rememberCustomImagePicker
 import com.amplayer.navidrome.ui.navigation.AlbumTileBoundsRef
 import com.amplayer.navidrome.ui.navigation.AlbumZoomAnchor
@@ -176,6 +177,7 @@ fun ArtistDetailScreen(
     val contextMenu = LocalAmContextMenuState.current
     val appMenuBackdrop = LocalLiquidBackdrop.current
     val playlistActions = LocalPlaylistActions.current
+    val songActions = LocalSongActions.current
     val customArtworkState = LocalCustomArtworkState.current
     val customArtworkController = LocalCustomArtworkController.current
 
@@ -534,7 +536,7 @@ fun ArtistDetailScreen(
                                 ) {
                                     Image(
                                         painter = rememberVectorPainter(
-                                            if (isStarred) AmIcons.StarFilled else AmIcons.StarOutline,
+                                            WeiloMochiIcons.star(selected = isStarred),
                                         ),
                                         contentDescription = null,
                                         colorFilter = ColorFilter.tint(
@@ -601,6 +603,7 @@ fun ArtistDetailScreen(
                                             onPlayNext = { onPlayAlbumQuick(it, AlbumQuickPlayMode.PLAY_NEXT) },
                                             onPlayLater = { onPlayAlbumQuick(it, AlbumQuickPlayMode.PLAY_LATER) },
                                             onOpenDetail = openLatestReleaseTile,
+                                            onToggleFavorite = songActions::toggleStarAlbum,
                                             onAddToPlaylist = playlistActions::addAlbum,
                                             onGoToArtists = onGoToArtists,
                                         )
@@ -787,6 +790,7 @@ fun ArtistDetailScreen(
                                                         onPlayNext = { onPlayAlbumQuick(it, AlbumQuickPlayMode.PLAY_NEXT) },
                                                         onPlayLater = { onPlayAlbumQuick(it, AlbumQuickPlayMode.PLAY_LATER) },
                                                         onOpenDetail = openAlbumTile,
+                                                        onToggleFavorite = songActions::toggleStarAlbum,
                                                         onAddToPlaylist = playlistActions::addAlbum,
                                                         onGoToArtists = onGoToArtists,
                                                     )

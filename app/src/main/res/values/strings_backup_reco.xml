@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_backup_menu_export_v4">Export Backup (v4)</string>
+    <string name="settings_backup_menu_export_v2">Export Compatible Backup (v2)</string>
+    <string name="settings_backup_menu_import">Restore from Backup</string>
+    <string name="settings_backup_downgrade_export_v4">Export v4 (Recommended)</string>
+    <string name="settings_backup_downgrade_export_v2">Export Compatible Primary Route (v2)</string>
+    <string name="settings_backup_restore_listening_suffix"> Also imports %1$d local listening behavior records (90-day plays and permanent dislikes).</string>
+    <string name="settings_reco_snapshot_export_title">Export Recommendation Snapshot</string>
+    <string name="settings_reco_snapshot_export_subtitle">Export active library metadata &amp; listening profile (.json.gz, no passwords or URLs)</string>
+    <string name="settings_reco_snapshot_export_working">Exporting recommendation diagnostic snapshot…</string>
+    <string name="settings_reco_snapshot_export_no_server">Please configure and select a music source first.</string>
+    <string name="settings_reco_snapshot_export_failed">Snapshot export failed. Please check storage permissions and retry.</string>
+    <string name="settings_reco_snapshot_export_success">Exported snapshot for "%1$s" (%2$d songs, %3$d listening records, %4$s).</string>
+</resources>

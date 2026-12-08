@@ -1024,18 +1024,32 @@ private fun LibrarySubRouteHost(
         }
 
         LibrarySubPage.STARRED -> {
-            val overview by libraryBrowseViewModel.libraryOverview.collectAsStateWithLifecycle()
+            val starred by libraryBrowseViewModel.starredItems.collectAsStateWithLifecycle()
+            val selectedCategory by libraryBrowseViewModel.selectedFavoritesCategory.collectAsStateWithLifecycle()
             val trackIndicator by libraryBrowseViewModel.activeTrackIndicator.collectAsStateWithLifecycle()
 
             LibraryStarredScreen(
-                starredSongs = overview.starred.songs,
+                starredSongs = starred.songs,
+                starredAlbums = starred.albums,
+                starredArtists = starred.artists,
+                selectedCategory = selectedCategory,
+                onSelectCategory = libraryBrowseViewModel::selectFavoritesCategory,
                 currentPlayingSongId = trackIndicator.songId,
                 isPlaying = trackIndicator.isPlaying,
                 onBack = navigator::popRoute,
-                onPlaySong = { song -> libraryBrowseViewModel.playSongs(listOf(song)) },
+                onPlaySongsAtIndex = { songs, startIndex, shuffle ->
+                    libraryBrowseViewModel.playSongs(songs, startIndex = startIndex, shuffle = shuffle)
+                },
+                onOpenAlbum = navigator::openAlbum,
+                onOpenAlbumWithAnchor = onOpenAlbumWithZoom,
+                onPlayAlbumQuick = libraryBrowseViewModel::playAlbumByFetch,
+                onOpenArtist = navigator::openArtist,
+                onToggleFavoriteAlbum = libraryBrowseViewModel::toggleFavoriteAlbum,
+                onToggleFavoriteArtist = libraryBrowseViewModel::toggleFavoriteArtist,
+                onEnsureFresh = { libraryBrowseViewModel.ensureStarredFresh(force = false) },
                 onScrollMinimizedChanged = navState::updateDockMinimized,
                 handleSystemBack = false,
-                listState = scrollStates.starredListState,
+                gridState = scrollStates.starredGridState,
             )
         }
 

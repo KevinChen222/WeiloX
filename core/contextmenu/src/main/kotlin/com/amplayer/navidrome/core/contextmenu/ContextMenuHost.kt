@@ -36,6 +36,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
@@ -47,6 +48,7 @@ import androidx.compose.ui.unit.sp
 import com.amplayer.navidrome.core.designsystem.components.AmIcons
 import com.amplayer.navidrome.core.designsystem.components.rememberAmHaptics
 import com.amplayer.navidrome.core.designsystem.cover.AmCoverArtwork
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcons
 import com.amplayer.navidrome.core.designsystem.theme.AmShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.designsystem.theme.toLiquidGlassPalette
@@ -414,8 +416,9 @@ private fun ContextMenuQuickActionStrip(
                         .padding(horizontal = 4.dp),
                 ) {
                     if (action.icon != null) {
+                        val resolvedIcon = resolveContextMenuDisplayIcon(action.icon)
                         Image(
-                            painter = rememberVectorPainter(action.icon),
+                            painter = rememberVectorPainter(resolvedIcon),
                             contentDescription = null,
                             colorFilter = ColorFilter.tint(iconTint),
                             modifier = Modifier.size(22.dp),
@@ -526,8 +529,9 @@ private fun ContextMenuActionList(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     if (action.icon != null) {
+                        val resolvedIcon = resolveContextMenuDisplayIcon(action.icon)
                         Image(
-                            painter = rememberVectorPainter(action.icon),
+                            painter = rememberVectorPainter(resolvedIcon),
                             contentDescription = null,
                             colorFilter = ColorFilter.tint(iconTint),
                             modifier = Modifier.size(20.dp),
@@ -717,4 +721,15 @@ fun Modifier.amContextMenuAnchorTrigger(
             onOpenMenu(centerYFraction, boundsInRoot)
         },
     )
+}
+
+/**
+ * Resolves fallback star vectors passed from non-Composable menu builders onto Mochi's optically
+ * normalized Star glyphs (`WeiloMochiIcons.star`) so every context menu shares the unified Star UI.
+ */
+@Composable
+private fun resolveContextMenuDisplayIcon(icon: ImageVector): ImageVector = when (icon) {
+    AmIcons.StarFilled -> WeiloMochiIcons.star(selected = true)
+    AmIcons.StarOutline -> WeiloMochiIcons.star(selected = false)
+    else -> icon
 }

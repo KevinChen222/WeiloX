@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_backup_menu_export_v4">导出备份 (v4)</string>
+    <string name="settings_backup_menu_export_v2">导出兼容备份 (v2)</string>
+    <string name="settings_backup_menu_import">从备份恢复</string>
+    <string name="settings_backup_downgrade_export_v4">导出 v4（推荐）</string>
+    <string name="settings_backup_downgrade_export_v2">仅导出兼容主线 (v2)</string>
+    <string name="settings_backup_restore_listening_suffix">同时将恢复 %1$d 条本地听歌偏好记录（含 90 天听歌行为与永久不推荐）。</string>
+    <string name="settings_reco_snapshot_export_title">导出推荐诊断快照</string>
+    <string name="settings_reco_snapshot_export_subtitle">导出当前曲库元数据与本地听歌记录（.json.gz，不含密码与网址）</string>
+    <string name="settings_reco_snapshot_export_working">正在导出推荐诊断快照…</string>
+    <string name="settings_reco_snapshot_export_no_server">请先添加并选择音乐来源。</string>
+    <string name="settings_reco_snapshot_export_failed">导出推荐诊断快照失败，请检查保存位置后重试。</string>
+    <string name="settings_reco_snapshot_export_success">已导出「%1$s」推荐诊断快照（%2$d 首歌曲，%3$d 条听歌记录，%4$s）。</string>
+</resources>

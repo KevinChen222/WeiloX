@@ -53,6 +53,8 @@ import com.amplayer.navidrome.core.jelly.JellyZoomPhase
 import com.amplayer.navidrome.core.liquidglass.optics.LocalLiquidBackdrop
 import com.amplayer.navidrome.core.liquidglass.optics.rememberLiquidBackdrop
 import com.amplayer.navidrome.core.liquidglass.tokens.LocalLiquidGlassTier
+import com.amplayer.navidrome.core.model.Album
+import com.amplayer.navidrome.core.model.Artist
 import com.amplayer.navidrome.core.model.ArtistRef
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
@@ -242,6 +244,8 @@ fun AppleMusicAppShell(
                 override fun playLater(song: Song) = libraryBrowseViewModel.playLater(song)
                 override fun playSingleSongOnly(song: Song) = libraryBrowseViewModel.playSingleSongOnly(song)
                 override fun toggleStar(song: Song) = libraryBrowseViewModel.toggleFavorite(song)
+                override fun toggleStarAlbum(album: Album) = libraryBrowseViewModel.toggleFavoriteAlbum(album)
+                override fun toggleStarArtist(artist: Artist) = libraryBrowseViewModel.toggleFavoriteArtist(artist)
                 override fun showMediaInfo(song: Song) = libraryBrowseViewModel.showMediaInfo(song)
                 override fun goToAlbum(serverId: ServerId, albumId: String) =
                     shellNavigator.openAlbumById(serverId, albumId)

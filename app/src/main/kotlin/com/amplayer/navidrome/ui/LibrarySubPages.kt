@@ -8,16 +8,22 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items as gridItems
+import androidx.compose.foundation.lazy.grid.itemsIndexed as gridItemsIndexed
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -37,9 +43,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -56,7 +67,11 @@ import com.amplayer.navidrome.core.designsystem.components.rememberLargeTitleCol
 import com.amplayer.navidrome.core.designsystem.cover.AmCoverArtwork
 import com.amplayer.navidrome.core.designsystem.cover.CoverArtTier
 import com.amplayer.navidrome.core.designsystem.cover.SubsonicCoverRequest
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiButton
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcon
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcons
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiSegmentedControl
+import com.amplayer.navidrome.core.designsystem.mochi.weiloMochiButtonColors
 import com.amplayer.navidrome.core.designsystem.mochi.weiloTrackRowPressFeedback
 import com.amplayer.navidrome.core.designsystem.theme.AmHardwareShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmShapes
@@ -83,6 +98,7 @@ import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.data.LibraryAlbumViewMode
 import com.amplayer.navidrome.local.LocalFolderManifestCodec
 import com.amplayer.navidrome.local.LocalFolderStats
+import com.amplayer.navidrome.ui.common.AmTrackMoreButton
 import com.amplayer.navidrome.ui.common.ArtistAvatarArtwork
 import com.amplayer.navidrome.ui.common.LocalCustomArtworkController
 import com.amplayer.navidrome.ui.common.LocalCustomArtworkState
@@ -104,6 +120,8 @@ import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.persistentMapOf
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.launch
+import ui.feice.mochi.basic.MochiButtonStyle
+import ui.feice.mochi.basic.MochiEmptyState
 
 @Composable
 internal fun LibraryAlbumsScreen(
@@ -284,6 +302,7 @@ internal fun LibraryAlbumsScreen(
                 onOpenAlbumWithAnchor = onOpenAlbumWithAnchor,
                 onPlayAlbumQuick = onPlayAlbumQuick,
                 onGoToArtists = songActions::goToArtists,
+                onToggleFavoriteAlbum = songActions::toggleStarAlbum,
                 isLocalServer = activeServer?.isLocalFolder == true,
                 localTechFilter = localTechFilter,
                 localTechFacets = localTechFacets,
@@ -389,6 +408,7 @@ internal fun LibraryGenreAlbumsScreen(
                 onOpenAlbumWithAnchor = onOpenAlbumWithAnchor,
                 onPlayAlbumQuick = onPlayAlbumQuick,
                 onGoToArtists = songActions::goToArtists,
+                onToggleFavoriteAlbum = songActions::toggleStarAlbum,
             )
         }
     }
@@ -784,13 +804,24 @@ internal fun LibraryGenresScreen(
 @Composable
 internal fun LibraryStarredScreen(
     starredSongs: ImmutableList<Song>,
+    starredAlbums: ImmutableList<Album> = persistentListOf(),
+    starredArtists: ImmutableList<Artist> = persistentListOf(),
+    selectedCategory: FavoritesCategory = FavoritesCategory.SONGS,
+    onSelectCategory: (FavoritesCategory) -> Unit = {},
     currentPlayingSongId: String?,
     isPlaying: Boolean,
     onBack: () -> Unit,
-    onPlaySong: (Song) -> Unit,
+    onPlaySongsAtIndex: (songs: List<Song>, startIndex: Int, shuffle: Boolean) -> Unit,
+    onOpenAlbum: (Album) -> Unit = {},
+    onOpenAlbumWithAnchor: ((Album, AlbumZoomAnchor) -> Unit)? = null,
+    onPlayAlbumQuick: (Album, AlbumQuickPlayMode) -> Unit = { _, _ -> },
+    onOpenArtist: (Artist) -> Unit = {},
+    onToggleFavoriteAlbum: (Album) -> Unit = {},
+    onToggleFavoriteArtist: (Artist) -> Unit = {},
+    onEnsureFresh: () -> Unit = {},
     onScrollMinimizedChanged: (Boolean) -> Unit = {},
     handleSystemBack: Boolean = true,
-    listState: LazyListState = rememberLazyListState(),
+    gridState: LazyGridState = rememberLazyGridState(),
     modifier: Modifier = Modifier,
 ) {
     val colors = AmTheme.colors
@@ -798,48 +829,186 @@ internal fun LibraryStarredScreen(
     val contextMenu = LocalAmContextMenuState.current
     val playlistActions = LocalPlaylistActions.current
     val songActions = LocalSongActions.current
+    val appMenuBackdrop = LocalLiquidBackdrop.current
+    val haptics = rememberAmHaptics()
+
+    LaunchedEffect(Unit) {
+        onEnsureFresh()
+    }
+
+    var previousCategory by remember { mutableStateOf(selectedCategory) }
+    LaunchedEffect(selectedCategory) {
+        if (previousCategory != selectedCategory) {
+            previousCategory = selectedCategory
+            if (gridState.firstVisibleItemIndex > 0 || gridState.firstVisibleItemScrollOffset > 0) {
+                gridState.scrollToItem(0)
+            }
+        }
+    }
 
     BindDockScrollMinimization(
-        listState = listState,
+        gridState = gridState,
         onScrollMinimizedChanged = onScrollMinimizedChanged,
         allowUpwardExpand = true,
     )
-    val collapseState = rememberLargeTitleCollapseState(listState)
+    val collapseState = rememberLargeTitleCollapseState(gridState)
+
+    val pageTitle = stringResource(R.string.favorites_title)
+    val songsTabLabel = stringResource(R.string.favorites_tab_songs)
+    val albumsTabLabel = stringResource(R.string.favorites_tab_albums)
+    val artistsTabLabel = stringResource(R.string.favorites_tab_artists)
+    val categoryLabels = remember(songsTabLabel, albumsTabLabel, artistsTabLabel) {
+        listOf(songsTabLabel, albumsTabLabel, artistsTabLabel)
+    }
+    val playAllLabel = stringResource(R.string.favorites_play_all)
+    val shuffleAllLabel = stringResource(R.string.favorites_shuffle_all)
+    val unstarLabel = stringResource(R.string.favorites_action_unstar)
+    val starLabel = stringResource(R.string.favorites_action_star)
+    val openArtistLabel = stringResource(R.string.favorites_action_open_artist)
+    val moreActionsLabel = stringResource(R.string.favorites_more_actions)
+    val filledStarIcon = WeiloMochiIcons.star(selected = true)
 
     LibrarySubPageScaffold(
-        pageTitle = "红心挚爱",
+        pageTitle = pageTitle,
         testTag = "library_subpage_starred",
         collapseState = collapseState,
         onBack = onBack,
         handleSystemBack = handleSystemBack,
         modifier = modifier,
     ) { contentPadding ->
-        LazyColumn(
-            state = listState,
-            modifier = Modifier.fillMaxSize(),
+        val artistNameStyle = AmTheme.typography.body.copy(color = colors.labelPrimary)
+        val artistCountStyle = AmTheme.typography.caption1.tabularNumbers.copy(color = colors.labelSecondary)
+        val monogramStyle = AmTheme.typography.headline.copy(color = colors.brandText)
+
+        LazyVerticalGrid(
+            columns = GridCells.Fixed(2),
+            state = gridState,
+            modifier = Modifier
+                .fillMaxSize()
+                .testTag("favorites_grid"),
             contentPadding = contentPadding,
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
+            verticalArrangement = Arrangement.spacedBy(0.dp),
         ) {
-            item(key = "subpage_large_title") {
+            item(
+                key = "subpage_large_title",
+                span = { GridItemSpan(maxLineSpan) },
+            ) {
                 LibrarySubPageLargeTitle(
-                    title = "红心挚爱",
+                    title = pageTitle,
                     collapseState = collapseState,
-                    bottomPadding = 10.dp,
+                    bottomPadding = 12.dp,
                 )
             }
-            itemsIndexed(items = starredSongs, key = { _, s -> s.id }) { index, song ->
-                val isCurrent = song.id == currentPlayingSongId
-                Row(
+
+            item(
+                key = "favorites_category_segmented",
+                span = { GridItemSpan(maxLineSpan) },
+            ) {
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(AmHardwareShapes.ListThumb)
-                        .weiloTrackRowPressFeedback(shape = AmHardwareShapes.ListThumb)
-                        .amContextMenuAnchorTrigger(
-                            onTap = { onPlaySong(song) },
-                            onOpenMenu = { anchorY, anchorBounds ->
+                        .padding(bottom = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    WeiloMochiSegmentedControl(
+                        items = categoryLabels,
+                        selectedIndex = selectedCategory.ordinal,
+                        onSelect = { idx ->
+                            FavoritesCategory.entries.getOrNull(idx)?.let(onSelectCategory)
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("favorites_category_segmented"),
+                        optionTestTag = { idx ->
+                            "favorites_tab_${FavoritesCategory.entries[idx].testTagSuffix}"
+                        },
+                    )
+                    val summaryText = when (selectedCategory) {
+                        FavoritesCategory.SONGS -> stringResource(R.string.favorites_songs_count, starredSongs.size)
+                        FavoritesCategory.ALBUMS -> stringResource(R.string.favorites_albums_count, starredAlbums.size)
+                        FavoritesCategory.ARTISTS -> stringResource(R.string.favorites_artists_count, starredArtists.size)
+                    }
+                    Text(
+                        text = summaryText,
+                        style = AmTheme.typography.subhead.tabularNumbers,
+                        color = colors.labelSecondary,
+                        modifier = Modifier.testTag("favorites_category_summary"),
+                    )
+                }
+            }
+
+            when (selectedCategory) {
+                FavoritesCategory.SONGS -> {
+                    if (starredSongs.isEmpty()) {
+                        item(
+                            key = "favorites_empty_songs",
+                            span = { GridItemSpan(maxLineSpan) },
+                        ) {
+                            MochiEmptyState(
+                                title = stringResource(R.string.favorites_empty_songs_title),
+                                message = stringResource(R.string.favorites_empty_songs_message),
+                                icon = {
+                                    WeiloMochiIcon(
+                                        spec = WeiloMochiIcons.Star,
+                                        selected = false,
+                                        size = 40.dp,
+                                    )
+                                },
+                                modifier = Modifier
+                                    .padding(top = 24.dp)
+                                    .testTag("favorites_empty_songs"),
+                            )
+                        }
+                    } else {
+                        item(
+                            key = "favorites_songs_actions",
+                            span = { GridItemSpan(maxLineSpan) },
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(bottom = 12.dp),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                FavoritesPrimaryActionButton(
+                                    label = playAllLabel,
+                                    icon = AmIcons.Play,
+                                    testTag = "favorites_songs_play_all",
+                                    onClick = {
+                                        haptics.tick()
+                                        onPlaySongsAtIndex(starredSongs, 0, false)
+                                    },
+                                    modifier = Modifier.weight(1f),
+                                )
+                                FavoritesPrimaryActionButton(
+                                    label = shuffleAllLabel,
+                                    icon = AmIcons.Shuffle,
+                                    testTag = "favorites_songs_shuffle_all",
+                                    onClick = {
+                                        haptics.tick()
+                                        onPlaySongsAtIndex(starredSongs, 0, true)
+                                    },
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                        }
+
+                        gridItemsIndexed(
+                            items = starredSongs,
+                            key = { _, song -> "fav_song_${song.id}" },
+                            span = { _, _ -> GridItemSpan(maxLineSpan) },
+                            contentType = { _, _ -> "favorite_song_row" },
+                        ) { index, song ->
+                            val isCurrent = song.id == currentPlayingSongId
+                            val openSongMenu: (Float, Rect) -> Unit = { anchorY, anchorBounds ->
                                 contextMenu?.showSongMenu(
                                     song = song,
                                     anchorYFraction = anchorY,
                                     anchorBoundsInRoot = anchorBounds,
+                                    isDarkSurface = colors.isDark,
+                                    backdrop = appMenuBackdrop,
+                                    accentColor = colors.brandPrimary,
                                     onPlaySingleSongOnly = songActions::playSingleSongOnly,
                                     onPlayNext = songActions::playNext,
                                     onPlayLater = songActions::playLater,
@@ -850,53 +1019,334 @@ internal fun LibraryStarredScreen(
                                     onGoToArtists = songActions::goToArtists,
                                     onShowMediaInfo = songActions::showMediaInfo,
                                 )
-                            },
-                        )
-                        .padding(vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    AmCoverArtwork(
-                        request = SubsonicCoverRequest.from(song, CoverArtTier.THUMBNAIL_240),
-                        contentDescription = song.title,
-                        shape = AmShapes.ArtworkThumb,
-                        deferColdLoad = isNavTransitioning,
-                        modifier = Modifier.size(44.dp),
-                    )
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = song.title,
-                            style = AmTheme.typography.body.copy(
-                                fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal,
-                            ),
-                            color = if (isCurrent) colors.brandText else colors.labelPrimary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Text(
-                            text = song.displayArtist,
-                            style = AmTheme.typography.caption1,
-                            color = colors.labelSecondary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    if (isCurrent) {
-                        AmNowPlayingEqualizerBars(isPlaying = isPlaying)
-                    } else {
-                        Image(
-                            painter = rememberVectorPainter(WeiloMochiIcons.heart(selected = false)),
-                            contentDescription = null,
-                            colorFilter = ColorFilter.tint(colors.brandPrimary.copy(alpha = 0.85f)),
-                            modifier = Modifier.size(16.dp),
-                        )
+                            }
+                            Column(modifier = Modifier.fillMaxWidth()) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("favorite_song_row_${song.id}"),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clip(AmHardwareShapes.ListThumb)
+                                            .weiloTrackRowPressFeedback(shape = AmHardwareShapes.ListThumb)
+                                            .amContextMenuAnchorTrigger(
+                                                onTap = { onPlaySongsAtIndex(starredSongs, index, false) },
+                                                onOpenMenu = openSongMenu,
+                                            )
+                                            .padding(vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    ) {
+                                        AmCoverArtwork(
+                                            request = SubsonicCoverRequest.from(song, CoverArtTier.THUMBNAIL_240),
+                                            contentDescription = song.title,
+                                            shape = AmShapes.ArtworkThumb,
+                                            deferColdLoad = isNavTransitioning,
+                                            modifier = Modifier.size(44.dp),
+                                        )
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = song.title,
+                                                style = AmTheme.typography.body.copy(
+                                                    fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal,
+                                                ),
+                                                color = if (isCurrent) colors.brandText else colors.labelPrimary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            Text(
+                                                text = song.displayArtist,
+                                                style = AmTheme.typography.caption1,
+                                                color = colors.labelSecondary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                        if (isCurrent) {
+                                            AmNowPlayingEqualizerBars(isPlaying = isPlaying)
+                                        }
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .size(34.dp)
+                                            .clip(CircleShape)
+                                            .testTag("favorite_song_star_${song.id}")
+                                            .semantics {
+                                                role = Role.Button
+                                                contentDescription = unstarLabel
+                                            }
+                                            .clickable {
+                                                haptics.tick()
+                                                songActions.toggleStar(song)
+                                            },
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Image(
+                                            painter = rememberVectorPainter(filledStarIcon),
+                                            contentDescription = null,
+                                            colorFilter = ColorFilter.tint(colors.brandPrimary),
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                    }
+                                    AmTrackMoreButton(
+                                        tint = colors.labelSecondary,
+                                        onOpenMenu = { anchorY, anchorBounds ->
+                                            haptics.tick()
+                                            openSongMenu(anchorY, anchorBounds)
+                                        },
+                                        testTag = "favorite_song_more_${song.id}",
+                                        contentDescription = moreActionsLabel,
+                                        onClickLabel = moreActionsLabel,
+                                    )
+                                }
+                                if (index < starredSongs.lastIndex) {
+                                    AmHairlineDivider(startIndent = 54.dp)
+                                }
+                            }
+                        }
                     }
                 }
-                if (index < starredSongs.lastIndex) {
-                    AmHairlineDivider(startIndent = 54.dp)
+
+                FavoritesCategory.ALBUMS -> {
+                    if (starredAlbums.isEmpty()) {
+                        item(
+                            key = "favorites_empty_albums",
+                            span = { GridItemSpan(maxLineSpan) },
+                        ) {
+                            MochiEmptyState(
+                                title = stringResource(R.string.favorites_empty_albums_title),
+                                message = stringResource(R.string.favorites_empty_albums_message),
+                                icon = {
+                                    WeiloMochiIcon(
+                                        spec = WeiloMochiIcons.Star,
+                                        selected = false,
+                                        size = 40.dp,
+                                    )
+                                },
+                                modifier = Modifier
+                                    .padding(top = 24.dp)
+                                    .testTag("favorites_empty_albums"),
+                            )
+                        }
+                    } else {
+                        gridItems(
+                            items = starredAlbums,
+                            key = { album -> "fav_album_${album.id}" },
+                            contentType = { "favorite_album_card" },
+                        ) { album ->
+                            LibraryGridAlbumCard(
+                                album = album,
+                                sourceKey = "library_favorites_album_${album.id}",
+                                onOpenAlbum = onOpenAlbum,
+                                onOpenAlbumWithAnchor = onOpenAlbumWithAnchor,
+                                deferColdLoad = isNavTransitioning,
+                                onLongPress = { anchorY, anchorBounds, openDetail ->
+                                    contextMenu?.showAlbumMenu(
+                                        album = album,
+                                        anchorYFraction = anchorY,
+                                        anchorBoundsInRoot = anchorBounds,
+                                        isDarkSurface = colors.isDark,
+                                        backdrop = appMenuBackdrop,
+                                        accentColor = colors.brandPrimary,
+                                        onAddToPlaylist = playlistActions::addAlbum,
+                                        onPlayNext = { onPlayAlbumQuick(it, AlbumQuickPlayMode.PLAY_NEXT) },
+                                        onPlayLater = { onPlayAlbumQuick(it, AlbumQuickPlayMode.PLAY_LATER) },
+                                        onOpenDetail = openDetail,
+                                        onToggleFavorite = onToggleFavoriteAlbum,
+                                        onGoToArtists = songActions::goToArtists,
+                                    )
+                                },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(bottom = 16.dp),
+                            )
+                        }
+                    }
+                }
+
+                FavoritesCategory.ARTISTS -> {
+                    if (starredArtists.isEmpty()) {
+                        item(
+                            key = "favorites_empty_artists",
+                            span = { GridItemSpan(maxLineSpan) },
+                        ) {
+                            MochiEmptyState(
+                                title = stringResource(R.string.favorites_empty_artists_title),
+                                message = stringResource(R.string.favorites_empty_artists_message),
+                                icon = {
+                                    WeiloMochiIcon(
+                                        spec = WeiloMochiIcons.Star,
+                                        selected = false,
+                                        size = 40.dp,
+                                    )
+                                },
+                                modifier = Modifier
+                                    .padding(top = 24.dp)
+                                    .testTag("favorites_empty_artists"),
+                            )
+                        }
+                    } else {
+                        gridItemsIndexed(
+                            items = starredArtists,
+                            key = { _, artist -> "fav_artist_${artist.id}" },
+                            span = { _, _ -> GridItemSpan(maxLineSpan) },
+                            contentType = { _, _ -> "favorite_artist_row" },
+                        ) { index, artist ->
+                            val openArtistMenu: (Float, Rect) -> Unit = { anchorY, anchorBounds ->
+                                contextMenu?.showFavoriteArtistMenu(
+                                    artist = artist,
+                                    activeTint = colors.brandPrimary,
+                                    anchorYFraction = anchorY,
+                                    anchorBoundsInRoot = anchorBounds,
+                                    isDarkSurface = colors.isDark,
+                                    backdrop = appMenuBackdrop,
+                                    openLabel = openArtistLabel,
+                                    unstarLabel = unstarLabel,
+                                    starLabel = starLabel,
+                                    onOpenArtist = onOpenArtist,
+                                    onToggleFavorite = onToggleFavoriteArtist,
+                                )
+                            }
+                            Column(modifier = Modifier.fillMaxWidth()) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("favorite_artist_row_${artist.id}"),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clip(AmHardwareShapes.ListThumb)
+                                            .weiloTrackRowPressFeedback(shape = AmHardwareShapes.ListThumb)
+                                            .amContextMenuAnchorTrigger(
+                                                onTap = { onOpenArtist(artist) },
+                                                onOpenMenu = openArtistMenu,
+                                            )
+                                            .padding(vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    ) {
+                                        ArtistAvatarArtwork(
+                                            artist = artist,
+                                            tier = CoverArtTier.THUMBNAIL_240,
+                                            contentDescription = artist.name,
+                                            shape = CircleShape,
+                                            deferColdLoad = isNavTransitioning,
+                                            modifier = Modifier.size(46.dp),
+                                            placeholderContent = {
+                                                BasicText(
+                                                    text = artist.name.take(1).uppercase(),
+                                                    style = monogramStyle,
+                                                )
+                                            },
+                                        )
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            BasicText(
+                                                text = artist.name,
+                                                style = artistNameStyle,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            if (artist.albumCount > 0) {
+                                                BasicText(
+                                                    text = stringResource(R.string.favorites_albums_count, artist.albumCount),
+                                                    style = artistCountStyle,
+                                                    maxLines = 1,
+                                                )
+                                            }
+                                        }
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .size(34.dp)
+                                            .clip(CircleShape)
+                                            .testTag("favorite_artist_star_${artist.id}")
+                                            .semantics {
+                                                role = Role.Button
+                                                contentDescription = unstarLabel
+                                            }
+                                            .clickable {
+                                                haptics.tick()
+                                                onToggleFavoriteArtist(artist)
+                                            },
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Image(
+                                            painter = rememberVectorPainter(filledStarIcon),
+                                            contentDescription = null,
+                                            colorFilter = ColorFilter.tint(colors.brandPrimary),
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                    }
+                                    AmTrackMoreButton(
+                                        tint = colors.labelSecondary,
+                                        onOpenMenu = { anchorY, anchorBounds ->
+                                            haptics.tick()
+                                            openArtistMenu(anchorY, anchorBounds)
+                                        },
+                                        testTag = "favorite_artist_more_${artist.id}",
+                                        contentDescription = moreActionsLabel,
+                                        onClickLabel = moreActionsLabel,
+                                    )
+                                }
+                                if (index < starredArtists.lastIndex) {
+                                    AmHairlineDivider(startIndent = 58.dp)
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun FavoritesPrimaryActionButton(
+    label: String,
+    icon: ImageVector,
+    testTag: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = AmTheme.colors
+    val baseTonal = weiloMochiButtonColors(style = MochiButtonStyle.Tonal)
+    val buttonColors = remember(baseTonal, colors) {
+        baseTonal.copy(
+            container = colors.surfaceElevated,
+            content = colors.brandPrimary,
+            pressedContainer = colors.brandPrimary.copy(alpha = 0.12f),
+            glow = colors.brandPrimary.copy(alpha = 0.18f),
+        )
+    }
+    WeiloMochiButton(
+        onClick = onClick,
+        modifier = modifier.testTag(testTag),
+        style = MochiButtonStyle.Tonal,
+        minHeight = 44.dp,
+        contentPadding = PaddingValues(horizontal = 16.dp),
+        colors = buttonColors,
+    ) {
+        Image(
+            painter = rememberVectorPainter(icon),
+            contentDescription = null,
+            colorFilter = ColorFilter.tint(colors.brandPrimary),
+            modifier = Modifier.size(16.dp),
+        )
+        Spacer(modifier = Modifier.width(8.dp))
+        Text(
+            text = label,
+            style = AmTheme.typography.headline,
+            color = colors.brandPrimary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 

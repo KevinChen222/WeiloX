@@ -153,11 +153,11 @@ class LibraryCountsAndPagedSongsUiTest {
         assertFalse(shouldCollectFullLibraryOverview(LibrarySubPage.GENRE_ALBUMS, isLocalFolder = false))
         assertFalse(shouldCollectFullLibraryOverview(LibrarySubPage.ALL_SONGS, isLocalFolder = false))
         assertFalse(shouldCollectFullLibraryOverview(LibrarySubPage.ALL_GENRES, isLocalFolder = false))
+        assertFalse(shouldCollectFullLibraryOverview(LibrarySubPage.STARRED, isLocalFolder = false))
         assertFalse(shouldCollectFullLibraryOverview(LibrarySubPage.MUSIC_FOLDERS, isLocalFolder = true))
 
         assertTrue(shouldCollectFullLibraryOverview(LibrarySubPage.ALL_ARTISTS, isLocalFolder = false))
         assertTrue(shouldCollectFullLibraryOverview(LibrarySubPage.ALL_PLAYLISTS, isLocalFolder = false))
-        assertTrue(shouldCollectFullLibraryOverview(LibrarySubPage.STARRED, isLocalFolder = false))
         assertTrue(shouldCollectFullLibraryOverview(LibrarySubPage.MUSIC_FOLDERS, isLocalFolder = false))
     }
 

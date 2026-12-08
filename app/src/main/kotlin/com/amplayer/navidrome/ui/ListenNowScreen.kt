@@ -252,6 +252,7 @@ fun ListenNowScreen(
                 onPlayNext = { onPlayAlbumQuick(it, AlbumQuickPlayMode.PLAY_NEXT) },
                 onPlayLater = { onPlayAlbumQuick(it, AlbumQuickPlayMode.PLAY_LATER) },
                 onOpenDetail = onOpenAlbum,
+                onToggleFavorite = songActions::toggleStarAlbum,
                 onAddToPlaylist = playlistActions::addAlbum,
                 onGoToArtists = songActions::goToArtists,
             )
@@ -609,7 +610,7 @@ fun ListenNowScreen(
             if (listenNow.starredAlbums.isNotEmpty()) {
                 item(key = "section_starred", contentType = "album_carousel") {
                     AlbumHorizontalCarousel(
-                        title = "红心挚爱",
+                        title = stringResource(R.string.favorites_title),
                         albums = listenNow.starredAlbums,
                         testTagPrefix = "starred_album_",
                         rowState = scrollStates.starred,

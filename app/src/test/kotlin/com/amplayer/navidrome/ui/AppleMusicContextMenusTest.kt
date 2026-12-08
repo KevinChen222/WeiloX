@@ -8,6 +8,7 @@ import com.amplayer.navidrome.core.designsystem.components.AmIcons
 import com.amplayer.navidrome.core.liquidmenu.LiquidMenuVerticalPreference
 import com.amplayer.navidrome.core.lyrics.ui.LyricsUiState
 import com.amplayer.navidrome.core.model.Album
+import com.amplayer.navidrome.core.model.Artist
 import com.amplayer.navidrome.core.model.ArtistRef
 import com.amplayer.navidrome.core.model.LocalCuePlaybackPath
 import com.amplayer.navidrome.core.model.LyricLine
@@ -76,7 +77,7 @@ class AppleMusicContextMenusTest {
             spec.quickActions.map { it.id },
         )
         assertEquals(
-            listOf("添加", "喜爱", "共享"),
+            listOf("添加", "已收藏", "共享"),
             spec.quickActions.map { it.label },
         )
         assertEquals(
@@ -140,7 +141,7 @@ class AppleMusicContextMenusTest {
             spec.quickActions.map { it.id },
         )
         assertEquals(
-            listOf("添加", "喜爱", "共享"),
+            listOf("添加", "已收藏", "共享"),
             spec.quickActions.map { it.label },
         )
         assertEquals(
@@ -753,5 +754,59 @@ class AppleMusicContextMenusTest {
             listOf("leading:daily_reco_not_interested", "playlist:song-1"),
             dispatched,
         )
+    }
+
+    @Test
+    fun `unfavorited song and album menus use outline star and unified favorite copy`() {
+        val songSpec = buildSongMoreMenuSpec(song = sampleSong(isStarred = false), accentColor = accent)
+        val songFav = songSpec.quickActions.single { it.id == "favorite" }
+        assertEquals("收藏", songFav.label)
+        assertEquals(AmIcons.StarOutline, songFav.icon)
+        assertFalse(songFav.isActive)
+
+        val albumSpec = buildAlbumMoreMenuSpec(album = sampleAlbum(isStarred = false), accentColor = accent)
+        val albumFav = albumSpec.quickActions.single { it.id == "favorite" }
+        assertEquals("收藏", albumFav.label)
+        assertEquals(AmIcons.StarOutline, albumFav.icon)
+        assertFalse(albumFav.isActive)
+    }
+
+    @Test
+    fun `showFavoriteArtistMenu renders star icon by starred state and dispatches open and unstar`() {
+        val state = AmContextMenuState()
+        val starredArtist = Artist(
+            id = "artist-1",
+            serverId = srv,
+            name = "蔡健雅",
+            albumCount = 6,
+            isStarred = true,
+        )
+        val events = mutableListOf<String>()
+
+        state.showFavoriteArtistMenu(
+            artist = starredArtist,
+            activeTint = accent,
+            onOpenArtist = { events += "open:${it.id}" },
+            onToggleFavorite = { events += "toggle:${it.id}" },
+        )
+
+        val request = requireNotNull(state.currentRequest)
+        assertEquals(
+            listOf(FAVORITE_ARTIST_ACTION_OPEN, FAVORITE_ARTIST_ACTION_TOGGLE_STAR),
+            request.actions.map { it.id },
+        )
+        val toggleAction = request.actions.single { it.id == FAVORITE_ARTIST_ACTION_TOGGLE_STAR }
+        assertEquals("取消收藏", toggleAction.label)
+        assertEquals(AmIcons.StarFilled, toggleAction.icon)
+        assertTrue(toggleAction.isActive)
+
+        request.actions.forEach(request.onAction)
+        assertEquals(listOf("open:artist-1", "toggle:artist-1"), events)
+
+        val unstarredActions = buildFavoriteArtistMenuActions(isStarred = false, activeTint = accent)
+        val unstarredToggle = unstarredActions.single { it.id == FAVORITE_ARTIST_ACTION_TOGGLE_STAR }
+        assertEquals("收藏", unstarredToggle.label)
+        assertEquals(AmIcons.StarOutline, unstarredToggle.icon)
+        assertFalse(unstarredToggle.isActive)
     }
 }

@@ -40,6 +40,7 @@ import com.amplayer.navidrome.core.liquidglass.optics.LiquidBackdrop
 import com.amplayer.navidrome.core.lyrics.ui.LyricsUiContract
 import com.amplayer.navidrome.core.lyrics.ui.LyricsUiState
 import com.amplayer.navidrome.core.model.Album
+import com.amplayer.navidrome.core.model.Artist
 import com.amplayer.navidrome.core.model.ArtistRef
 import com.amplayer.navidrome.core.model.LocalCuePlaybackPath
 import com.amplayer.navidrome.core.model.Playlist
@@ -134,8 +135,8 @@ internal fun buildSongMoreMenuSpec(
         add(
             AmContextMenuAction(
                 id = "favorite",
-                label = "喜爱",
-                icon = AmIcons.StarFilled,
+                label = if (song.isStarred) "已收藏" else "收藏",
+                icon = if (song.isStarred) AmIcons.StarFilled else AmIcons.StarOutline,
                 isActive = song.isStarred,
                 activeTint = accentColor,
             ),
@@ -252,8 +253,8 @@ internal fun buildAlbumMoreMenuSpec(
         ),
         AmContextMenuAction(
             id = "favorite",
-            label = "喜爱",
-            icon = AmIcons.StarFilled,
+            label = if (album.isStarred) "已收藏" else "收藏",
+            icon = if (album.isStarred) AmIcons.StarFilled else AmIcons.StarOutline,
             isActive = album.isStarred,
             activeTint = accentColor,
         ),
@@ -616,6 +617,68 @@ internal fun AmContextMenuState.showPlaylistMenu(
                 "open_playlist" -> onOpenDetail(playlist)
                 "custom_playlist_cover" -> onCustomizeCover?.invoke(playlist)
                 "reset_playlist_cover" -> onResetCover?.invoke(playlist)
+            }
+        },
+    )
+}
+
+internal const val FAVORITE_ARTIST_ACTION_OPEN = "favorite_artist_open"
+internal const val FAVORITE_ARTIST_ACTION_TOGGLE_STAR = "favorite_artist_toggle_star"
+
+internal fun buildFavoriteArtistMenuActions(
+    isStarred: Boolean,
+    activeTint: Color,
+    openLabel: String = "前往艺人",
+    unstarLabel: String = "取消收藏",
+    starLabel: String = "收藏",
+): ImmutableList<AmContextMenuAction> = listOf(
+    AmContextMenuAction(
+        id = FAVORITE_ARTIST_ACTION_OPEN,
+        label = openLabel,
+        icon = AmIcons.ArtistMic,
+        groupId = 0,
+    ),
+    AmContextMenuAction(
+        id = FAVORITE_ARTIST_ACTION_TOGGLE_STAR,
+        label = if (isStarred) unstarLabel else starLabel,
+        icon = if (isStarred) AmIcons.StarFilled else AmIcons.StarOutline,
+        isActive = isStarred,
+        activeTint = activeTint,
+        groupId = 0,
+    ),
+).toImmutableList()
+
+internal fun AmContextMenuState.showFavoriteArtistMenu(
+    artist: Artist,
+    activeTint: Color,
+    anchorYFraction: Float = 0.45f,
+    anchorBoundsInRoot: Rect? = null,
+    isDarkSurface: Boolean? = null,
+    backdrop: LiquidBackdrop? = null,
+    openLabel: String = "前往艺人",
+    unstarLabel: String = "取消收藏",
+    starLabel: String = "收藏",
+    onOpenArtist: (Artist) -> Unit,
+    onToggleFavorite: (Artist) -> Unit,
+) {
+    val actions = buildFavoriteArtistMenuActions(
+        isStarred = artist.isStarred,
+        activeTint = activeTint,
+        openLabel = openLabel,
+        unstarLabel = unstarLabel,
+        starLabel = starLabel,
+    )
+    show(
+        header = null,
+        actions = actions,
+        anchorYFraction = anchorYFraction,
+        anchorBoundsInRoot = anchorBoundsInRoot,
+        isDarkSurface = isDarkSurface,
+        backdrop = backdrop,
+        onAction = { action ->
+            when (action.id) {
+                FAVORITE_ARTIST_ACTION_OPEN -> onOpenArtist(artist)
+                FAVORITE_ARTIST_ACTION_TOGGLE_STAR -> onToggleFavorite(artist)
             }
         },
     )

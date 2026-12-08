@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.amplayer.navidrome.R
 import com.amplayer.navidrome.backup.AmPlayerBackupPayload
 import com.amplayer.navidrome.backup.BackupManager
 import com.amplayer.navidrome.backup.BackupRestoreException
@@ -12,8 +13,10 @@ import com.amplayer.navidrome.backup.BackupTransfer
 import com.amplayer.navidrome.backup.V2DowngradeIssueKind
 import com.amplayer.navidrome.backup.V2ExportAssessment
 import com.amplayer.navidrome.backup.V2ServerDowngradeIssue
+import com.amplayer.navidrome.data.recommendations.DailyRecommendationSnapshotExporter
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
+import java.util.Locale
 import javax.inject.Inject
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -28,7 +31,7 @@ internal sealed interface BackupState {
     data class Working(val message: String) : BackupState
     class ConfirmImport(val payload: AmPlayerBackupPayload) : BackupState
     class ConfirmV2Downgrade(
-        val v3Payload: AmPlayerBackupPayload,
+        val fullPayload: AmPlayerBackupPayload,
         val primaryOnlyV2Payload: AmPlayerBackupPayload,
         val issues: List<V2ServerDowngradeIssue>,
     ) : BackupState
@@ -41,6 +44,7 @@ internal sealed interface BackupState {
 internal class BackupViewModel @Inject constructor(
     @param:ApplicationContext private val context: Context,
     private val transfer: BackupTransfer,
+    private val snapshotExporter: DailyRecommendationSnapshotExporter,
 ) : ViewModel() {
     private val mutableState = MutableStateFlow<BackupState>(BackupState.Idle)
     val state = mutableState.asStateFlow()
@@ -86,7 +90,7 @@ internal class BackupViewModel @Inject constructor(
 
                 is V2ExportAssessment.RequiresDecision -> {
                     mutableState.value = BackupState.ConfirmV2Downgrade(
-                        v3Payload = assessment.v3Payload,
+                        fullPayload = assessment.fullPayload,
                         primaryOnlyV2Payload = assessment.primaryOnlyV2Payload,
                         issues = assessment.issues,
                     )
@@ -96,18 +100,65 @@ internal class BackupViewModel @Inject constructor(
     }
 
     fun confirmV2DowngradeChoice(
-        exportAsV3: Boolean,
+        exportAsFull: Boolean,
         launchCreateFile: (suggestedFileName: String) -> Unit,
     ) {
         val pending = state.value as? BackupState.ConfirmV2Downgrade ?: return
-        preparedExportPayload = if (exportAsV3) pending.v3Payload else pending.primaryOnlyV2Payload
-        val fileName = if (exportAsV3) "WeiloX_backup_v3.json" else "WeiloX_backup_v2_primary.json"
+        preparedExportPayload = if (exportAsFull) pending.fullPayload else pending.primaryOnlyV2Payload
+        val fileName = if (exportAsFull) "WeiloX_backup_v4.json" else "WeiloX_backup_v2_primary.json"
         mutableState.value = BackupState.PickingFile
         try {
             launchCreateFile(fileName)
         } catch (_: Exception) {
             preparedExportPayload = null
             mutableState.value = BackupState.Notice("无法打开系统文件选择器，请重试。", isError = true)
+        }
+    }
+
+    fun requestRecoSnapshotExport(launchCreateFile: (suggestedFileName: String) -> Unit) {
+        if (!state.value.canChooseFile) return
+        preparedExportPayload = null
+        mutableState.value = BackupState.Working(context.getString(R.string.settings_reco_snapshot_export_working))
+        viewModelScope.launch {
+            val suggestedName = try {
+                withContext(Dispatchers.IO) { snapshotExporter.suggestFileNameForActiveServer() }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                null
+            }
+            if (suggestedName == null) {
+                mutableState.value = BackupState.Notice(
+                    context.getString(R.string.settings_reco_snapshot_export_no_server),
+                    isError = true,
+                )
+                return@launch
+            }
+            mutableState.value = BackupState.PickingFile
+            try {
+                launchCreateFile(suggestedName)
+            } catch (_: Exception) {
+                mutableState.value = BackupState.Notice("无法打开系统文件选择器，请重试。", isError = true)
+            }
+        }
+    }
+
+    fun exportRecoSnapshotTo(uri: Uri?) {
+        if (uri == null) return dismiss()
+        runOperation(
+            progress = context.getString(R.string.settings_reco_snapshot_export_working),
+            failure = context.getString(R.string.settings_reco_snapshot_export_failed),
+        ) {
+            val summary = snapshotExporter.exportActiveServerToUri(context, uri)
+            BackupState.Notice(
+                context.getString(
+                    R.string.settings_reco_snapshot_export_success,
+                    summary.serverName,
+                    summary.songCount,
+                    summary.listenEventCount,
+                    formatSnapshotByteSize(summary.compressedBytes),
+                ),
+            )
         }
     }
 
@@ -165,6 +216,12 @@ internal class BackupViewModel @Inject constructor(
     }
 }
 
+internal fun formatSnapshotByteSize(bytes: Long): String = when {
+    bytes >= 1024L * 1024L -> String.format(Locale.ROOT, "%.1f MB", bytes / (1024.0 * 1024.0))
+    bytes >= 1024L -> String.format(Locale.ROOT, "%.1f KB", bytes / 1024.0)
+    else -> "$bytes B"
+}
+
 internal fun formatV2DowngradeWarningMessage(issues: List<V2ServerDowngradeIssue>): String = buildString {
     append("以下服务器包含逐线独立的证书钉扎或 HTTP 明文策略，无法无损降级为 v2 备份：\n")
     issues.forEach { issue ->
@@ -177,7 +234,7 @@ internal fun formatV2DowngradeWarningMessage(issues: List<V2ServerDowngradeIssue
         }
         append("• ").append(issue.serverName).append("：").append(reasonText).append('\n')
     }
-    append("建议导出完整 v3 备份；若需兼容旧版本，也可仅导出兼容主线（其余不兼容线路不会写入 v2）。")
+    append("建议导出完整 v4 备份；若需兼容旧版本，也可仅导出兼容主线（其余不兼容线路及本地听歌偏好不会写入 v2）。")
 }
 
 internal fun formatBackupRestoreFailureMessage(error: BackupRestoreException): String {
@@ -189,6 +246,7 @@ internal fun formatBackupRestoreFailureMessage(error: BackupRestoreException): S
         BackupRestoreStage.APPEARANCE,
         BackupRestoreStage.LYRICS,
         BackupRestoreStage.SERVERS,
+        BackupRestoreStage.LISTENING_PROFILE,
     )
         .filter { it in error.appliedStages }
         .joinToString("、") { it.toDisplayLabel() }
@@ -202,4 +260,5 @@ private fun BackupRestoreStage.toDisplayLabel(): String = when (this) {
     BackupRestoreStage.APPEARANCE -> "外观主题"
     BackupRestoreStage.LYRICS -> "歌词偏好"
     BackupRestoreStage.SERVERS -> "服务器列表"
+    BackupRestoreStage.LISTENING_PROFILE -> "听歌偏好记录"
 }

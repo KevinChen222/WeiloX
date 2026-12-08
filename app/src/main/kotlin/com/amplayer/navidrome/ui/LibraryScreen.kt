@@ -57,12 +57,14 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import androidx.paging.compose.LazyPagingItems
+import com.amplayer.navidrome.R
 import com.amplayer.navidrome.core.contextmenu.LocalAmContextMenuState
 import com.amplayer.navidrome.core.designsystem.components.AmHairlineDivider
 import com.amplayer.navidrome.core.designsystem.components.AmIcons
@@ -93,6 +95,7 @@ import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.ServerRouteRuntimeState
 import com.amplayer.navidrome.data.LibraryCategoryKey
 import com.amplayer.navidrome.local.LocalFolderManifestCodec
+import com.amplayer.navidrome.ui.common.LocalSongActions
 import com.amplayer.navidrome.ui.navigation.AlbumZoomAnchor
 import com.amplayer.navidrome.ui.navigation.AlbumZoomTopChromeKey
 import com.amplayer.navidrome.ui.navigation.BindDockScrollMinimization
@@ -145,6 +148,7 @@ class LibrarySubPageScrollStates(
     val playlistsListState: LazyListState,
     val genresListState: LazyListState,
     val starredListState: LazyListState,
+    val starredGridState: LazyGridState,
     val foldersListState: LazyListState,
 ) {
     internal var lastAlbumSortOrder: LibraryAlbumSortOrder? = null
@@ -161,6 +165,7 @@ fun rememberLibrarySubPageScrollStates(): LibrarySubPageScrollStates {
     val playlistsListState = rememberLazyListState()
     val genresListState = rememberLazyListState()
     val starredListState = rememberLazyListState()
+    val starredGridState = rememberLazyGridState()
     val foldersListState = rememberLazyListState()
     return remember(
         albumsGridState,
@@ -170,6 +175,7 @@ fun rememberLibrarySubPageScrollStates(): LibrarySubPageScrollStates {
         playlistsListState,
         genresListState,
         starredListState,
+        starredGridState,
         foldersListState,
     ) {
         LibrarySubPageScrollStates(
@@ -180,6 +186,7 @@ fun rememberLibrarySubPageScrollStates(): LibrarySubPageScrollStates {
             playlistsListState = playlistsListState,
             genresListState = genresListState,
             starredListState = starredListState,
+            starredGridState = starredGridState,
             foldersListState = foldersListState,
         )
     }
@@ -225,6 +232,7 @@ fun LibraryRootScreen(
     val isNavTransitioning = LocalIsNavTransitioning.current
     val contextMenu = LocalAmContextMenuState.current
     val playlistActions = LocalPlaylistActions.current
+    val songActions = LocalSongActions.current
     val haptics = rememberAmHaptics()
     val collapseState = rememberLargeTitleCollapseState(listState)
     var editMode by remember { mutableStateOf(false) }
@@ -499,10 +507,10 @@ fun LibraryRootScreen(
                                             else -> RectangleShape
                                         }
                                     }
-                                    val rowLabel = if (category == LibraryCategoryKey.DOWNLOADS && offlineMode) {
-                                        "已下载（离线模式）"
-                                    } else {
-                                        category.label
+                                    val rowLabel = when {
+                                        category == LibraryCategoryKey.DOWNLOADS && offlineMode -> "已下载（离线模式）"
+                                        category == LibraryCategoryKey.STARRED -> stringResource(R.string.favorites_title)
+                                        else -> category.label
                                     }
                                     val countLabel = resolveLibraryCategoryCountLabel(
                                         category = category,
@@ -693,6 +701,7 @@ fun LibraryRootScreen(
                                         onPlayNext = { onPlayAlbumQuick(it, AlbumQuickPlayMode.PLAY_NEXT) },
                                         onPlayLater = { onPlayAlbumQuick(it, AlbumQuickPlayMode.PLAY_LATER) },
                                         onOpenDetail = openDetail,
+                                        onToggleFavorite = songActions::toggleStarAlbum,
                                         onGoToArtists = onGoToArtists,
                                     )
                                 },
@@ -716,6 +725,7 @@ fun LibraryRootScreen(
                                         onPlayNext = { onPlayAlbumQuick(it, AlbumQuickPlayMode.PLAY_NEXT) },
                                         onPlayLater = { onPlayAlbumQuick(it, AlbumQuickPlayMode.PLAY_LATER) },
                                         onOpenDetail = openDetail,
+                                        onToggleFavorite = songActions::toggleStarAlbum,
                                         onGoToArtists = onGoToArtists,
                                     )
                                 },
@@ -811,12 +821,12 @@ internal fun shouldCollectFullLibraryOverview(
 ): Boolean = when (subPage) {
     LibrarySubPage.ALL_ARTISTS,
     LibrarySubPage.ALL_PLAYLISTS,
-    LibrarySubPage.STARRED,
     -> true
     LibrarySubPage.MUSIC_FOLDERS -> !isLocalFolder
     LibrarySubPage.ALL_ALBUMS,
     LibrarySubPage.ALL_SONGS,
     LibrarySubPage.ALL_GENRES,
+    LibrarySubPage.STARRED,
     LibrarySubPage.GENRE_ALBUMS,
     -> false
 }
@@ -1034,6 +1044,6 @@ private fun LibraryCategoryKey.vectorIcon(): ImageVector = when (this) {
     LibraryCategoryKey.ALBUMS -> AmIcons.Library
     LibraryCategoryKey.SONGS -> AmIcons.MusicNote
     LibraryCategoryKey.GENRES -> WeiloMochiIcons.musicalNotes(selected = false)
-    LibraryCategoryKey.STARRED -> WeiloMochiIcons.heart(selected = false)
+    LibraryCategoryKey.STARRED -> WeiloMochiIcons.star(selected = false)
     LibraryCategoryKey.MUSIC_FOLDERS -> WeiloMochiIcons.folder(selected = false)
 }

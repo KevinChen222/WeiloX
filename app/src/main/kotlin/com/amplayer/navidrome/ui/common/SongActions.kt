@@ -2,6 +2,8 @@ package com.amplayer.navidrome.ui.common
 
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.staticCompositionLocalOf
+import com.amplayer.navidrome.core.model.Album
+import com.amplayer.navidrome.core.model.Artist
 import com.amplayer.navidrome.core.model.ArtistRef
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
@@ -18,6 +20,8 @@ interface SongActions {
     fun playLater(song: Song) {}
     fun playSingleSongOnly(song: Song) {}
     fun toggleStar(song: Song) {}
+    fun toggleStarAlbum(album: Album) {}
+    fun toggleStarArtist(artist: Artist) {}
     fun showMediaInfo(song: Song) {}
     fun goToAlbum(serverId: ServerId, albumId: String) {}
     fun goToArtists(serverId: ServerId, artists: ImmutableList<ArtistRef>) {}
