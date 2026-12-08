@@ -52,6 +52,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcons
 import com.amplayer.navidrome.core.designsystem.theme.LocalAmMotionConfig
+import com.amplayer.navidrome.ui.common.HorizontalSwipeLock
 import kotlin.math.abs
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -84,7 +85,7 @@ internal object QueueSwipeRevealMath {
     const val OPEN_THRESHOLD_FRACTION: Float = 0.42f
     const val FLING_VELOCITY_THRESHOLD_DP_PER_SEC: Float = 280f
     const val MAX_INITIAL_SPRING_VELOCITY_DP_PER_SEC: Float = 2200f
-    const val HORIZONTAL_LOCK_RATIO: Float = 1.25f
+    const val HORIZONTAL_LOCK_RATIO: Float = HorizontalSwipeLock.HORIZONTAL_LOCK_RATIO
     const val INTERACTIVE_REVEAL_FRACTION: Float = 0.45f
     const val SWIPE_SPRING_DAMPING: Float = 0.86f
     const val SWIPE_SPRING_STIFFNESS: Float = 460f
@@ -123,24 +124,18 @@ internal object QueueSwipeRevealMath {
         totalDyPx: Float,
         touchSlopPx: Float,
         isCurrentlyOpen: Boolean,
-    ): GestureLockDecision {
-        val absX = abs(totalDxPx)
-        val absY = abs(totalDyPx)
-        val slop = touchSlopPx.coerceAtLeast(1f)
-
-        if (absX < slop && absY < slop) {
-            return GestureLockDecision.UNDECIDED
-        }
-        if (absY >= slop && absY * HORIZONTAL_LOCK_RATIO >= absX) {
-            return GestureLockDecision.YIELD_VERTICAL
-        }
-        if (absX >= slop && absX > absY * HORIZONTAL_LOCK_RATIO) {
-            if (!isCurrentlyOpen && totalDxPx > 0f) {
-                return GestureLockDecision.YIELD_VERTICAL
-            }
-            return GestureLockDecision.LOCK_HORIZONTAL
-        }
-        return GestureLockDecision.UNDECIDED
+    ): GestureLockDecision = when (
+        HorizontalSwipeLock.evaluateGestureLock(
+            totalDxPx = totalDxPx,
+            totalDyPx = totalDyPx,
+            touchSlopPx = touchSlopPx,
+            allowRightSwipe = isCurrentlyOpen,
+            allowLeftSwipe = true,
+        )
+    ) {
+        HorizontalSwipeLock.Decision.UNDECIDED -> GestureLockDecision.UNDECIDED
+        HorizontalSwipeLock.Decision.LOCK_HORIZONTAL -> GestureLockDecision.LOCK_HORIZONTAL
+        HorizontalSwipeLock.Decision.YIELD -> GestureLockDecision.YIELD_VERTICAL
     }
 
     /**
@@ -150,15 +145,10 @@ internal object QueueSwipeRevealMath {
     fun initialDragDeltaAfterLock(
         totalDxPx: Float,
         touchSlopPx: Float,
-    ): Float {
-        if (!totalDxPx.isFinite()) return 0f
-        val slop = touchSlopPx.coerceAtLeast(0f)
-        return when {
-            totalDxPx < 0f -> (totalDxPx + slop).coerceAtMost(0f)
-            totalDxPx > 0f -> (totalDxPx - slop).coerceAtLeast(0f)
-            else -> 0f
-        }
-    }
+    ): Float = HorizontalSwipeLock.initialDragDeltaAfterLock(
+        totalDxPx = totalDxPx,
+        touchSlopPx = touchSlopPx,
+    )
 
     /**
      * Maps raw accumulated horizontal offset (from resting `0f`) into a finger-locked display

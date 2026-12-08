@@ -10,6 +10,7 @@ import com.amplayer.navidrome.core.playback.sync.OfflineSyncScheduler
 import com.amplayer.navidrome.data.AppUiPreferencesRepository
 import com.amplayer.navidrome.debug.DebugEventRecorder
 import com.amplayer.navidrome.ui.settings.LauncherIconSwitcher
+import com.amplayer.navidrome.widget.GlanceWidgetSync
 import dagger.hilt.android.HiltAndroidApp
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -29,12 +30,16 @@ class AmPlayerApp : Application(), SingletonImageLoader.Factory {
     @Inject
     lateinit var offlineSyncScheduler: OfflineSyncScheduler
 
+    @Inject
+    lateinit var glanceWidgetSync: GlanceWidgetSync
+
     override fun onCreate() {
         super.onCreate()
         AppUiPreferencesRepository.syncRuntimePolicyFromSharedPrefs(this)
         DebugEventRecorder.install(this)
         LauncherIconSwitcher.reconcileAliasesIfNeeded(this)
         offlineSyncScheduler.startRecovery()
+        glanceWidgetSync.start()
         appIoScope.launch {
             runCatching { MochiIonicons.preload(this@AmPlayerApp) }
         }

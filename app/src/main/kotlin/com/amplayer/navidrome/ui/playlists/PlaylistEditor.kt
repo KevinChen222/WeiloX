@@ -42,6 +42,7 @@ internal data class PlaylistDraft(
 internal class PlaylistEditor(
     private val scope: CoroutineScope,
     private val library: LibraryRepository,
+    private val onSongsAddedToPlaylist: (ServerId, List<Song>) -> Unit = { _, _ -> },
 ) : PlaylistActions {
     private val mutableDraft = MutableStateFlow<PlaylistDraft?>(null)
     val draft = mutableDraft.asStateFlow()
@@ -126,6 +127,9 @@ internal class PlaylistEditor(
         submit(current, name, deviceOnly) {
             if (deviceOnly) library.createDevicePlaylist(current.serverId, name, current.songs).getOrThrow()
             else library.createOnlinePlaylist(current.serverId, name, current.songs).getOrThrow()
+            if (current.songs.isNotEmpty()) {
+                onSongsAddedToPlaylist(current.serverId, current.songs)
+            }
             val where = if (deviceOnly) "本设备歌单" else "私有歌单"
             "已创建${where}「$name」"
         }
@@ -140,6 +144,9 @@ internal class PlaylistEditor(
             val result = if (device) library.addSongsToDevicePlaylist(current.serverId, playlist.id, current.songs)
             else library.addSongsToOnlinePlaylist(current.serverId, playlist.id, current.songs)
             val (added, skipped) = result.getOrThrow()
+            if (added > 0) {
+                onSongsAddedToPlaylist(current.serverId, current.songs)
+            }
             when {
                 added == 0 -> "歌曲已在「${playlist.name}」中"
                 skipped > 0 -> "已添加 $added 首到「${playlist.name}」，已跳过 $skipped 首重复歌曲"

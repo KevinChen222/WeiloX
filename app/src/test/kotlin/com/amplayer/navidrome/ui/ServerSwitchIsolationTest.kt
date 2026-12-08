@@ -61,7 +61,7 @@ class ServerSwitchIsolationTest {
 
         val newest = persistentListOf(album("n1"), album("n2"))
         val recent = persistentListOf(album("n2"), album("r1"))
-        val stage1 = M1LibraryViewModel.mergeStage1ListenNow(
+        val stage1 = LibraryBrowseViewModel.mergeStage1ListenNow(
             current = ListenNowSectionsState(),
             newest = newest,
             recent = recent,
@@ -77,7 +77,7 @@ class ServerSwitchIsolationTest {
         val frequent = persistentListOf(album("f1"), album("f2"))
         val starred = persistentListOf(album("s1"))
         val random = persistentListOf(album("x1"))
-        val stage2 = M1LibraryViewModel.mergeStage2ListenNow(
+        val stage2 = LibraryBrowseViewModel.mergeStage2ListenNow(
             current = stage1,
             newest = newest,
             recent = recent,

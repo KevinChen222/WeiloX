@@ -13,16 +13,22 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import com.amplayer.navidrome.core.database.LibraryRepository
+import com.amplayer.navidrome.core.database.entity.DailyRecommendationListenEventEntity
 import com.amplayer.navidrome.core.database.isDevicePlaylist
+import com.amplayer.navidrome.core.database.recommendations.DailyRecommendationStore
 import com.amplayer.navidrome.core.designsystem.mochi.LocalWeiloToastController
 import com.amplayer.navidrome.core.model.Playlist
 import com.amplayer.navidrome.core.model.ServerId
+import com.amplayer.navidrome.core.model.Song
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
 import kotlinx.collections.immutable.persistentListOf
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
 
 internal val LocalPlaylistActions = staticCompositionLocalOf<PlaylistActions> { error("Playlist editor is missing") }
 
@@ -35,13 +41,45 @@ internal val Playlist.storageLabel: String
     }
 
 @HiltViewModel
-class PlaylistEditorViewModel @Inject constructor(private val library: LibraryRepository) : ViewModel() {
-    internal val editor = PlaylistEditor(viewModelScope, library)
+class PlaylistEditorViewModel @Inject constructor(
+    private val library: LibraryRepository,
+    private val dailyRecommendationStore: DailyRecommendationStore,
+) : ViewModel() {
+    internal val editor = PlaylistEditor(
+        scope = viewModelScope,
+        library = library,
+        onSongsAddedToPlaylist = ::recordAddToPlaylistIntent,
+    )
     internal fun writablePlaylists(id: ServerId) = library.observeWritablePlaylists(id)
     internal fun writablePlaylistIds(id: ServerId): Flow<Set<String>> =
         library.observeWritablePlaylists(id)
             .map { playlists -> playlists.mapTo(HashSet(playlists.size)) { it.id } }
             .distinctUntilChanged()
+
+    private fun recordAddToPlaylistIntent(serverId: ServerId, songs: List<Song>) {
+        if (songs.isEmpty()) return
+        val targets = songs.asSequence()
+            .filter { it.serverId == serverId && it.id.isNotBlank() }
+            .distinctBy { it.id }
+            .take(24)
+            .toList()
+        if (targets.isEmpty()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            for (song in targets) {
+                try {
+                    dailyRecommendationStore.recordIntentEvent(
+                        serverId = serverId,
+                        songId = song.id,
+                        outcome = DailyRecommendationListenEventEntity.ADD_TO_PLAYLIST,
+                    )
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    // Best-effort intent capture; ignore revoked tokens or transient store failures.
+                }
+            }
+        }
+    }
 }
 
 @Composable

@@ -16,6 +16,8 @@ import com.amplayer.navidrome.core.database.LibraryRepository
 import com.amplayer.navidrome.core.database.OfflineDownloadStore
 import com.amplayer.navidrome.core.database.PlaybackPersistenceRepository
 import com.amplayer.navidrome.core.database.SyncMutationRepository
+import com.amplayer.navidrome.core.database.recommendations.DailyRecommendationStore
+import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.playback.DataStorePlaybackSettingsRepository
 import com.amplayer.navidrome.core.playback.DefaultPlaybackController
 import com.amplayer.navidrome.core.playback.PlaybackController
@@ -43,6 +45,8 @@ import com.amplayer.navidrome.core.playback.network.NetworkStreamPolicy
 import com.amplayer.navidrome.core.playback.stream.SubsonicMediaSourceFactory
 import com.amplayer.navidrome.core.playback.sync.OfflineSyncDelivery
 import com.amplayer.navidrome.core.playback.sync.OfflineSyncScheduler
+import com.amplayer.navidrome.core.playback.sync.RecommendationListenResult
+import com.amplayer.navidrome.core.playback.sync.RecommendationListenStore
 import com.amplayer.navidrome.core.playback.sync.ScrobbleDiagnostics
 import com.amplayer.navidrome.core.playback.sync.ScrobbleReporter
 import com.amplayer.navidrome.core.playback.sync.ScrobbleSubmissionSink
@@ -51,6 +55,7 @@ import com.amplayer.navidrome.core.playback.sync.StarSyncManager
 import com.amplayer.navidrome.core.playback.sync.WorkManagerOfflineSyncScheduler
 import com.amplayer.navidrome.core.playback.timer.SleepTimerController
 import com.amplayer.navidrome.core.subsonic.CoverArtUrlProvider
+import com.amplayer.navidrome.core.subsonic.CoverArtworkCache
 import com.amplayer.navidrome.core.subsonic.ServerRepository
 import com.amplayer.navidrome.core.subsonic.SharedOkHttpClient
 import com.amplayer.navidrome.core.subsonic.StreamingOkHttpClient
@@ -168,9 +173,11 @@ internal object PlaybackModule {
     fun provideSubsonicResolvingDataSourceFactory(
         @StreamingOkHttpClient streamingOkHttpClient: OkHttpClient,
         coverArtUrlProvider: CoverArtUrlProvider,
+        serverRepository: ServerRepository,
     ): SubsonicResolvingDataSourceFactory = SubsonicResolvingDataSourceFactory(
         okHttpClient = streamingOkHttpClient,
         coverArtUrlProvider = coverArtUrlProvider,
+        serverRepository = serverRepository,
     )
 
     @Provides
@@ -341,9 +348,11 @@ internal object PlaybackModule {
         @ApplicationContext context: Context,
         @SharedOkHttpClient okHttpClient: OkHttpClient,
         coverArtUrlProvider: CoverArtUrlProvider,
+        coverArtworkCache: CoverArtworkCache,
     ): MediaMetadataMapper = MediaMetadataMapper(
         okHttpClient = okHttpClient,
         coverArtUrlProvider = coverArtUrlProvider,
+        coverArtworkCache = coverArtworkCache,
         context = context,
     )
 
@@ -366,6 +375,7 @@ internal object PlaybackModule {
         streamCacheController: StreamCacheController,
         syncScheduler: OfflineSyncScheduler,
         externalLyricsSource: ExternalLyricsSource,
+        recommendationStore: DailyRecommendationStore,
     ): PlaybackEngine = PlaybackEngine(
         settingsRepository = settingsRepository,
         networkStreamPolicy = networkStreamPolicy,
@@ -382,6 +392,22 @@ internal object PlaybackModule {
         streamCacheController = streamCacheController,
         syncScheduler = syncScheduler,
         externalLyricsSource = externalLyricsSource,
+        recommendationStore = object : RecommendationListenStore {
+            override suspend fun tokenFor(serverId: ServerId): String? =
+                recommendationStore.tokenFor(serverId)
+
+            override suspend fun record(token: String, result: RecommendationListenResult) {
+                recommendationStore.recordListen(
+                    serverId = result.serverId,
+                    token = token,
+                    eventId = result.eventId,
+                    songId = result.songId,
+                    occurredAtMs = result.occurredAtMs,
+                    heardMs = result.heardMs,
+                    outcome = result.outcome,
+                )
+            }
+        },
         audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager,
     )
 

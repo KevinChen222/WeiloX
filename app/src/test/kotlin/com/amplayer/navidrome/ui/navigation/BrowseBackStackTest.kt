@@ -11,6 +11,37 @@ class BrowseBackStackTest {
     private val srv = ServerId("srv-1")
 
     @Test
+    fun `recommendation route survives same scope but a folder change drops its descendants`() {
+        val root = NavStackEntry(0L, BrowseRoute.TabRoot)
+        val daily = BrowseRoute.DailyRecommendations(srv, "folder:a")
+        val stack = mutableListOf(
+            root,
+            NavStackEntry(1L, daily),
+            NavStackEntry(2L, BrowseRoute.AlbumDetail(srv, "album")),
+        )
+
+        assertFalse(BrowseBackStackLogic.discardDailyRecommendations(stack, daily))
+        assertEquals(3, stack.size)
+        assertTrue(BrowseBackStackLogic.discardDailyRecommendations(stack, daily.copy(folderKey = "folder:b")))
+        assertEquals(listOf(root), stack)
+        assertFalse(BrowseBackStackLogic.discardDailyRecommendations(stack, daily))
+    }
+
+    @Test
+    fun `source switch and local manifest invalidation remove only the recommendation branch`() {
+        val root = NavStackEntry(0L, BrowseRoute.TabRoot)
+        val earlier = NavStackEntry(1L, BrowseRoute.ArtistDetail(srv, "artist"))
+        val daily = BrowseRoute.DailyRecommendations(srv, "all")
+        val stack = mutableListOf(root, earlier, NavStackEntry(2L, daily))
+        assertTrue(BrowseBackStackLogic.discardDailyRecommendations(stack, daily.copy(serverId = ServerId("other"))))
+        assertEquals(listOf(root, earlier), stack)
+
+        stack.add(NavStackEntry(3L, BrowseRoute.DailyRecommendations(ServerId("local:source"), "local")))
+        assertTrue(BrowseBackStackLogic.discardDailyRecommendations(stack, validScope = null))
+        assertEquals(listOf(root, earlier), stack)
+    }
+
+    @Test
     fun `exact cycle Album A to Artist X to Album A unwinds cleanly without nesting`() {
         val stack = mutableListOf(NavStackEntry(0L, BrowseRoute.TabRoot))
         var nextId = 1L

@@ -578,6 +578,7 @@ internal class InMemorySyncMutationRepository : SyncMutationRepository {
     val quarantinedStars = mutableListOf<PendingStarMutation>()
     val albumStarredLocal = mutableMapOf<String, Boolean>()
     val artistStarredLocal = mutableMapOf<String, Boolean>()
+    val scrobblePlayLocalUpdates = mutableListOf<Triple<ServerId, String, Long>>()
     private var nextId = 1L
 
     override suspend fun enqueueScrobble(
@@ -613,6 +614,14 @@ internal class InMemorySyncMutationRepository : SyncMutationRepository {
     override suspend fun quarantineScrobble(id: Long) {
         scrobbles.firstOrNull { it.id == id }?.let { quarantinedScrobbles.add(it) }
         deleteScrobbles(listOf(id))
+    }
+
+    override suspend fun recordScrobblePlayLocal(
+        serverId: ServerId,
+        songId: String,
+        playedAtEpochMs: Long,
+    ) {
+        scrobblePlayLocalUpdates += Triple(serverId, songId, playedAtEpochMs)
     }
 
     override suspend fun enqueueStarMutation(

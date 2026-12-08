@@ -76,6 +76,7 @@ internal class SubsonicRequestBudget : Interceptor {
         val waiting = LinkedHashMap<Slot, () -> Unit>()
         var active = 0
         var background = 0
+        var draining = false
     }
 
     private val lock = Any()
@@ -100,6 +101,10 @@ internal class SubsonicRequestBudget : Interceptor {
                 dest.active += source.active
                 dest.background += source.background
                 dest.waiting.putAll(source.waiting)
+                // Separately admitted calls cannot be taken back. When the new topology would
+                // exceed either cap, park both groups' queues until the old leases drain.
+                dest.draining = dest.draining || source.draining ||
+                    dest.active > MAX_REQUESTS || dest.background > MAX_BACKGROUND_REQUESTS
             }
         }
     }
@@ -287,6 +292,10 @@ internal class SubsonicRequestBudget : Interceptor {
     }
 
     private fun promote(server: ServerBudget): List<() -> Unit> = buildList {
+        if (server.draining) {
+            if (server.active != 0) return@buildList
+            server.draining = false
+        }
         // Priority order: PLAYBACK > INTERACTIVE > BACKGROUND/DOWNLOAD (FIFO within each tier).
         // Non-playback work is capped at three active requests so one slot always remains
         // reserved for audio streaming playback.

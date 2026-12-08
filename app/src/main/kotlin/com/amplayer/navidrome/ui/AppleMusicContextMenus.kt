@@ -338,6 +338,8 @@ internal fun AmContextMenuState.showSongMenu(
     showLyricsControls: Boolean = false,
     lyricsControlsSubtitle: String? = null,
     onOpenLyricsControls: (() -> Unit)? = null,
+    leadingActions: List<AmContextMenuAction> = emptyList(),
+    onLeadingAction: ((AmContextMenuAction) -> Unit)? = null,
 ) {
     val spec = buildSongMoreMenuSpec(
         song = song,
@@ -350,13 +352,23 @@ internal fun AmContextMenuState.showSongMenu(
         includeAddToLibrary = onDownload != null,
         includePlaySingleSongOnly = onPlaySingleSongOnly != null,
     )
-    val actions = if (showQueueActions) {
-        (spec.actions + listOf(
+    val baseActions = if (showQueueActions) {
+        spec.actions + listOf(
             AmContextMenuAction("play_next", "插播", AmIcons.PlayNextQueue, groupId = 3),
             AmContextMenuAction("play_later", "随后播放", AmIcons.PlayLaterQueue, groupId = 3),
-        )).toImmutableList()
+        )
     } else {
         spec.actions
+    }
+    val actions = if (leadingActions.isNotEmpty()) {
+        (leadingActions + baseActions).toImmutableList()
+    } else {
+        baseActions.toImmutableList()
+    }
+    val leadingActionIds = if (leadingActions.isNotEmpty()) {
+        leadingActions.mapTo(HashSet(leadingActions.size)) { it.id }
+    } else {
+        emptySet()
     }
 
     val activeToast = toastController ?: AppToastBridge.current
@@ -372,6 +384,10 @@ internal fun AmContextMenuState.showSongMenu(
         backdrop = backdrop,
         transition = transition,
         onAction = { action ->
+            if (action.id in leadingActionIds) {
+                onLeadingAction?.invoke(action)
+                return@show
+            }
             when (action.id) {
                 "add_to_library" -> onDownload?.invoke(song)
                 "favorite" -> onToggleStar(song)

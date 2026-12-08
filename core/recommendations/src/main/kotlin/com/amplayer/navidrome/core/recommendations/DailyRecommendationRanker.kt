@@ -1,0 +1,1178 @@
+package com.amplayer.navidrome.core.recommendations
+
+import com.amplayer.navidrome.core.model.LocalCuePlaybackPath
+import com.amplayer.navidrome.core.model.ServerId
+import com.amplayer.navidrome.core.model.Song
+import java.nio.charset.StandardCharsets
+import java.text.Normalizer
+import java.time.Instant
+import java.time.ZoneId
+import java.time.ZoneOffset
+import java.util.Locale
+import kotlin.math.abs
+
+/** Playback or user-intent outcome feeding [DailyRecommendationRanker]. */
+enum class ListenOutcome {
+    QUALIFIED,
+    COMPLETED,
+    REPLAY,
+    PLAY_NEXT,
+    ADD_TO_PLAYLIST,
+    MID_ABANDON,
+    EARLY_SKIP,
+    DISLIKE,
+}
+
+/** A bounded local playback or intent signal used by the daily ranking algorithm. */
+data class ListenSignal(
+    val songId: String,
+    val occurredAtMs: Long,
+    val heardMs: Long,
+    val earlySkip: Boolean,
+    val outcome: ListenOutcome = if (earlySkip) ListenOutcome.EARLY_SKIP else ListenOutcome.QUALIFIED,
+) {
+    init {
+        require(songId.isNotBlank()) { "ListenSignal songId must not be blank" }
+        require(heardMs >= 0L) { "ListenSignal heardMs must be >= 0" }
+    }
+}
+
+/** Album-level context for a candidate song's parent album. */
+data class AlbumSignal(
+    val isStarred: Boolean = false,
+    val playCount: Long = 0L,
+    val year: Int? = null,
+)
+
+/**
+ * Optional server-derived per-song signals decoupled from [Song] so callers can pass server play
+ * timestamps and explicit ratings independently of [Song] schema evolution.
+ */
+data class SongServerSignal(
+    val playedAtEpochMs: Long? = null,
+    val userRating: Int? = null,
+)
+
+/** One ranked daily recommendation song with its assigned lane and primary reason code. */
+data class RankedDailySong(
+    val song: Song,
+    val lane: String,
+    val reasonCode: String,
+)
+
+/**
+ * The complete, deterministic input to [DailyRecommendationRanker]. The caller scopes songs and
+ * signals before ranking; a Song's musicFolderId alone is not proof of directory membership.
+ * [day] and [zoneId] are the local calendar basis for snapshots and per-song event caps.
+ * When [accountScopeKey] is non-blank, the deterministic seed uses it instead of the local
+ * [serverId] UUID so devices signed into the same account agree on offline fallback order.
+ */
+data class RankInput(
+    val serverId: ServerId,
+    val folderKey: String,
+    val day: Long,
+    val nowMs: Long,
+    val manualOrdinal: Int,
+    val songs: List<Song>,
+    val events: List<ListenSignal>,
+    val exposedIds: Set<String>,
+    val algorithmVersion: Int = 1,
+    val zoneId: ZoneId = ZoneOffset.UTC,
+    val albumSignals: Map<String, AlbumSignal> = emptyMap(),
+    val starredArtistIds: Set<String> = emptySet(),
+    val userPlaylistSongIds: Set<String> = emptySet(),
+    val legacyHistoryTimestamps: Map<String, Long> = emptyMap(),
+    val similarSongIds: Set<String> = emptySet(),
+    val signalSongs: List<Song> = emptyList(),
+    val songSignals: Map<String, SongServerSignal> = emptyMap(),
+    val accountScopeKey: String? = null,
+    val weights: DailyRecommendationWeights = DailyRecommendationWeights(),
+) {
+    init {
+        require(folderKey.isNotBlank()) { "RankInput folderKey must not be blank" }
+        require(manualOrdinal >= 0) { "RankInput manualOrdinal must be >= 0" }
+        require(algorithmVersion > 0) { "RankInput algorithmVersion must be > 0" }
+    }
+}
+
+data class DailyRankingResult(
+    val items: List<RankedDailySong>,
+    val artistAffinity: Map<String, Double>,
+    val genreAffinity: Map<String, Double>,
+) {
+    val songs: List<Song>
+        get() = items.map { it.song }
+}
+
+/** Pure JVM ranking for one already-scoped candidate pool. */
+object DailyRecommendationRanker {
+    private const val MAX_RESULTS = 24
+    private const val DAY_MS = 86_400_000L
+    private const val NINETY_DAYS_MS = 90L * DAY_MS
+    private const val ONE_EIGHTY_DAYS_MS = 180L * DAY_MS
+    private const val FORTY_FIVE_DAYS_MS = 45L * DAY_MS
+    private const val THIRTY_DAYS_MS = 30L * DAY_MS
+    private const val FORTY_EIGHT_HOURS_MS = 2L * DAY_MS
+    private const val FOURTEEN_DAYS_MS = 14L * DAY_MS
+    private const val SEVEN_DAYS_MS = 7L * DAY_MS
+
+    private const val COLD_START_EVENT_THRESHOLD = 10
+
+    private const val BPM_MIN = 20
+    private const val BPM_MAX = 300
+    private const val BPM_CLUSTER_SIGMA = 12.0
+    private const val BPM_MIN_CLUSTER_SEPARATION = 18.0
+    private const val BPM_TRANSITION_WINDOW = 15
+
+    private val CLASSICAL_GENRE_TOKENS = listOf(
+        "classical",
+        "symphony",
+        "concerto",
+        "opera",
+        "sonata",
+        "古典",
+        "交响",
+        "协奏",
+        "奏鸣",
+        "室内乐",
+    )
+
+    private enum class Lane {
+        FAMILIAR,
+        ADJACENT,
+        EXPLORE,
+    }
+
+    private enum class ConstraintLevel {
+        STRICT,
+        WITHOUT_GENRE,
+        WITHOUT_ALBUM_AND_ARTIST,
+        WITHOUT_ADJACENCY,
+    }
+
+    private data class AcceptedSignal(
+        val signal: ListenSignal,
+        val ageMs: Long,
+        val weight: Double,
+        val positive: Boolean,
+    )
+
+    private data class SignalStats(
+        var positiveWeight: Double = 0.0,
+        var skipWeight: Double = 0.0,
+        var midAbandonWeight: Double = 0.0,
+        var recentListen: Boolean = false,
+        var heardInLast30Days: Boolean = false,
+        var skipsInLastSevenDays: Int = 0,
+        var disliked: Boolean = false,
+    )
+
+    private data class BpmPeak(
+        val center: Double,
+        val strength: Double,
+    )
+
+    private data class Affinity(
+        val artists: Map<String, Double>,
+        val genres: Map<String, Double>,
+        val decades: Map<Int, Double>,
+        val composers: Map<String, Double>,
+        val labels: Map<String, Double>,
+        val bpmPeaks: List<BpmPeak>,
+        val unabsorbedArtistDislike: Map<String, Double>,
+        val unabsorbedGenreDislike: Map<String, Double>,
+    )
+
+    private data class Candidate(
+        val song: Song,
+        val trackTitle: String,
+        val releaseVersion: String,
+        val originalReleaseDate: String,
+        val cueSlice: LocalCuePlaybackPath?,
+        val positiveWeight: Double,
+        val familiar: Boolean,
+        val adjacent: Boolean,
+        val score: Double,
+        val tieBreak: Long,
+        val primaryArtist: String?,
+        val genreKeys: Set<String>,
+        val albumKey: String?,
+        val reasonCode: String,
+    )
+
+    private data class SelectedSlot(
+        val candidate: Candidate,
+        val lane: Lane,
+    )
+
+    private class SelectionState(
+        val slots: Array<SelectedSlot?> = arrayOfNulls(MAX_RESULTS),
+        val selectedIds: MutableSet<String> = mutableSetOf(),
+        val artistCounts: MutableMap<String, Int> = mutableMapOf(),
+        val albumCounts: MutableMap<String, Int> = mutableMapOf(),
+        val genreCounts: MutableMap<String, Int> = mutableMapOf(),
+    )
+
+    fun rank(input: RankInput): List<Song> = rankWithAffinity(input).songs
+
+    fun rankWithAffinity(input: RankInput): DailyRankingResult {
+        val scopedSongs = input.songs
+            .asSequence()
+            .filter { it.serverId == input.serverId }
+            .groupBy { it.id }
+            .values
+            .map { songs -> songs.reduce(::betterSong) }
+            .sortedBy { it.id }
+            .toList()
+        if (scopedSongs.isEmpty()) return DailyRankingResult(emptyList(), emptyMap(), emptyMap())
+
+        val songById = scopedSongs.associateBy { it.id }
+        val knownSongsById = LinkedHashMap<String, Song>(songById.size + input.signalSongs.size)
+        input.signalSongs
+            .asSequence()
+            .filter { it.serverId == input.serverId }
+            .groupBy { it.id }
+            .values
+            .map { songs -> songs.reduce(::betterSong) }
+            .sortedBy { it.id }
+            .forEach { song -> knownSongsById[song.id] = song }
+        for (song in scopedSongs) {
+            val existing = knownSongsById[song.id]
+            knownSongsById[song.id] = if (existing == null) song else betterSong(song, existing)
+        }
+        val acceptedSignals = collectAcceptedSignals(input, knownSongsById)
+        val positiveEventCount = acceptedSignals.count { it.positive }
+        val legacyWeights = if (positiveEventCount < COLD_START_EVENT_THRESHOLD) {
+            collectLegacyHistoryWeights(input, knownSongsById)
+        } else {
+            emptyMap()
+        }
+        val signalStats = buildSignalStats(acceptedSignals, legacyWeights)
+        val affinity = buildAffinity(scopedSongs, acceptedSignals, legacyWeights, signalStats, knownSongsById, input)
+        val seedScope = input.accountScopeKey?.takeUnless(String::isBlank) ?: input.serverId.value
+        val seed = stableHash(
+            seedScope,
+            input.folderKey,
+            input.day.toString(),
+            input.algorithmVersion.toString(),
+            input.manualOrdinal.toString(),
+        )
+
+        val candidates = scopedSongs
+            .filter { song ->
+                val stats = signalStats[song.id]
+                (stats?.skipsInLastSevenDays ?: 0) < 2 && stats?.disliked != true
+            }
+            .map { song -> candidateFor(song, signalStats[song.id], affinity, input, seed) }
+            .let(::deduplicateRecordings)
+            .sortedWith(candidateOrder)
+
+        val selected = select(candidates, input.weights)
+        return DailyRankingResult(
+            items = selected.map { slot ->
+                RankedDailySong(
+                    song = slot.candidate.song,
+                    lane = slot.lane.name,
+                    reasonCode = slot.candidate.reasonCode,
+                )
+            },
+            artistAffinity = affinity.artists.topWeights(64),
+            genreAffinity = affinity.genres.topWeights(32),
+        )
+    }
+
+    private fun Map<String, Double>.topWeights(limit: Int): Map<String, Double> = entries
+        .asSequence()
+        .filter { it.value > 0.0 }
+        .sortedWith(compareByDescending<Map.Entry<String, Double>> { it.value }.thenBy { it.key })
+        .take(limit)
+        .associate { it.key to it.value }
+
+    private fun collectAcceptedSignals(
+        input: RankInput,
+        songs: Map<String, Song>,
+    ): List<AcceptedSignal> {
+        val accepted = mutableListOf<AcceptedSignal>()
+        val perSongDayBucketCount = mutableMapOf<Triple<String, Long, Int>, Int>()
+        val ordered = input.events.sortedWith(
+            compareByDescending<ListenSignal> { it.occurredAtMs }
+                .thenByDescending { outcomePriority(it.outcome) }
+                .thenByDescending { it.heardMs }
+                .thenBy { it.songId }
+                .thenBy { it.earlySkip },
+        )
+
+        for (signal in ordered) {
+            if (signal.songId !in songs) continue
+            val ageMs = ageMs(input.nowMs, signal.occurredAtMs) ?: continue
+            val outcome = signal.outcome
+            if (outcome == ListenOutcome.DISLIKE) {
+                accepted += AcceptedSignal(
+                    signal = signal,
+                    ageMs = ageMs,
+                    weight = 1.0,
+                    positive = false,
+                )
+                continue
+            }
+            if (ageMs > NINETY_DAYS_MS) continue
+
+            when (outcome) {
+                ListenOutcome.QUALIFIED,
+                ListenOutcome.COMPLETED,
+                ListenOutcome.REPLAY,
+                -> if (signal.heardMs <= 0L) continue
+                ListenOutcome.PLAY_NEXT,
+                ListenOutcome.ADD_TO_PLAYLIST,
+                ListenOutcome.MID_ABANDON,
+                ListenOutcome.EARLY_SKIP,
+                ListenOutcome.DISLIKE,
+                -> Unit
+            }
+
+            val positive = isPositiveOutcome(outcome)
+            val bucketKind = if (positive) 1 else 0
+            val limit = if (positive) 3 else 2
+            val bucket = Triple(
+                signal.songId,
+                Instant.ofEpochMilli(signal.occurredAtMs).atZone(input.zoneId).toLocalDate().toEpochDay(),
+                bucketKind,
+            )
+            val used = perSongDayBucketCount[bucket] ?: 0
+            if (used >= limit) continue
+            perSongDayBucketCount[bucket] = used + 1
+
+            val weights = input.weights
+            val positiveHalfLifeMs = weights.positiveEventHalfLifeDays * DAY_MS
+            val (baseWeight, halfLifeMs) = when (outcome) {
+                ListenOutcome.REPLAY -> weights.replayEventWeight to positiveHalfLifeMs
+                ListenOutcome.COMPLETED -> weights.completedEventWeight to positiveHalfLifeMs
+                ListenOutcome.ADD_TO_PLAYLIST -> weights.addToPlaylistEventWeight to (weights.addToPlaylistHalfLifeDays * DAY_MS)
+                ListenOutcome.QUALIFIED -> weights.qualifiedEventWeight to positiveHalfLifeMs
+                ListenOutcome.PLAY_NEXT -> weights.playNextEventWeight to positiveHalfLifeMs
+                ListenOutcome.EARLY_SKIP -> weights.earlySkipEventWeight to (weights.earlySkipHalfLifeDays * DAY_MS)
+                ListenOutcome.MID_ABANDON -> weights.midAbandonEventWeight to (weights.midAbandonHalfLifeDays * DAY_MS)
+                ListenOutcome.DISLIKE -> 1.00 to NINETY_DAYS_MS.toDouble()
+            }
+            accepted += AcceptedSignal(
+                signal = signal,
+                ageMs = ageMs,
+                weight = baseWeight * decay(ageMs, halfLifeMs),
+                positive = positive,
+            )
+        }
+        return accepted
+    }
+
+    private fun collectLegacyHistoryWeights(
+        input: RankInput,
+        songs: Map<String, Song>,
+    ): Map<String, Double> {
+        if (input.legacyHistoryTimestamps.isEmpty()) return emptyMap()
+        val result = LinkedHashMap<String, Double>()
+        for (songId in input.legacyHistoryTimestamps.keys.sorted()) {
+            if (songId !in songs) continue
+            val ts = input.legacyHistoryTimestamps[songId] ?: continue
+            val ageMs = ageMs(input.nowMs, ts) ?: continue
+            if (ageMs > ONE_EIGHTY_DAYS_MS) continue
+            val weight = input.weights.legacyHistoryWeight * decay(ageMs, input.weights.legacyHistoryHalfLifeDays * DAY_MS)
+            if (weight > 0.0) result[songId] = weight
+        }
+        return result
+    }
+
+    private fun buildSignalStats(
+        acceptedSignals: List<AcceptedSignal>,
+        legacyWeights: Map<String, Double>,
+    ): Map<String, SignalStats> {
+        val stats = mutableMapOf<String, SignalStats>()
+        for (accepted in acceptedSignals) {
+            val songStats = stats.getOrPut(accepted.signal.songId) { SignalStats() }
+            when (accepted.signal.outcome) {
+                ListenOutcome.DISLIKE -> {
+                    songStats.disliked = true
+                }
+                ListenOutcome.QUALIFIED,
+                ListenOutcome.COMPLETED,
+                ListenOutcome.REPLAY,
+                -> {
+                    songStats.positiveWeight += accepted.weight
+                    if (accepted.ageMs <= FORTY_EIGHT_HOURS_MS) songStats.recentListen = true
+                    if (accepted.ageMs <= THIRTY_DAYS_MS) songStats.heardInLast30Days = true
+                }
+                ListenOutcome.PLAY_NEXT,
+                ListenOutcome.ADD_TO_PLAYLIST,
+                -> {
+                    songStats.positiveWeight += accepted.weight
+                }
+                ListenOutcome.EARLY_SKIP -> {
+                    if (accepted.ageMs <= FOURTEEN_DAYS_MS) songStats.skipWeight += accepted.weight
+                    if (accepted.ageMs <= SEVEN_DAYS_MS) songStats.skipsInLastSevenDays += 1
+                }
+                ListenOutcome.MID_ABANDON -> {
+                    if (accepted.ageMs <= FOURTEEN_DAYS_MS) songStats.midAbandonWeight += accepted.weight
+                }
+            }
+        }
+        for ((songId, weight) in legacyWeights) {
+            val songStats = stats.getOrPut(songId) { SignalStats() }
+            songStats.positiveWeight += weight
+        }
+        return stats
+    }
+
+    private fun buildAffinity(
+        songs: List<Song>,
+        acceptedSignals: List<AcceptedSignal>,
+        legacyWeights: Map<String, Double>,
+        signalStats: Map<String, SignalStats>,
+        songById: Map<String, Song>,
+        input: RankInput,
+    ): Affinity {
+        val artistWeights = mutableMapOf<String, Double>()
+        val genreWeights = mutableMapOf<String, Double>()
+        val decadeWeights = mutableMapOf<Int, Double>()
+        val composerWeights = mutableMapOf<String, Double>()
+        val labelWeights = mutableMapOf<String, Double>()
+        val bpmWeights = mutableMapOf<Int, Double>()
+
+        fun addSongTags(song: Song, weight: Double) {
+            if (weight <= 0.0) return
+            val artists = artistKeys(song)
+            val genres = genreKeys(song)
+            val composers = composerKeys(song)
+            val label = labelKey(song)
+            val decade = resolveDecade(song, song.albumId?.let(input.albumSignals::get))
+            val bpm = song.bpm?.takeIf { it in BPM_MIN..BPM_MAX }
+
+            if (artists.isNotEmpty()) {
+                val share = weight / artists.size
+                artists.forEach { artistWeights[it] = (artistWeights[it] ?: 0.0) + share }
+            }
+            if (genres.isNotEmpty()) {
+                val share = weight / genres.size
+                genres.forEach { genreWeights[it] = (genreWeights[it] ?: 0.0) + share }
+            }
+            if (decade != null) {
+                decadeWeights[decade] = (decadeWeights[decade] ?: 0.0) + weight
+                val bleed = weight * input.weights.decadeBleedFactor
+                decadeWeights[decade - 10] = (decadeWeights[decade - 10] ?: 0.0) + bleed
+                decadeWeights[decade + 10] = (decadeWeights[decade + 10] ?: 0.0) + bleed
+            }
+            if (composers.isNotEmpty()) {
+                val share = weight / composers.size
+                composers.forEach { composerWeights[it] = (composerWeights[it] ?: 0.0) + share }
+            }
+            if (label != null) {
+                labelWeights[label] = (labelWeights[label] ?: 0.0) + weight
+            }
+            if (bpm != null) {
+                bpmWeights[bpm] = (bpmWeights[bpm] ?: 0.0) + weight
+            }
+        }
+
+        val weights = input.weights
+        for (song in songs) {
+            if (signalStats[song.id]?.disliked == true) continue
+            if (song.isStarred) addSongTags(song, weights.starredTagWeight)
+            if (song.id in input.userPlaylistSongIds) addSongTags(song, weights.playlistTagWeight)
+        }
+        acceptedSignals
+            .asSequence()
+            .filter { it.positive }
+            .forEach { accepted ->
+                if (signalStats[accepted.signal.songId]?.disliked != true) {
+                    songById[accepted.signal.songId]?.let { addSongTags(it, accepted.weight) }
+                }
+            }
+        for ((songId, weight) in legacyWeights) {
+            if (signalStats[songId]?.disliked != true) {
+                songById[songId]?.let { addSongTags(it, weight) }
+            }
+        }
+
+        // Disliked tracks dampen their primary artist and genres (-0.35 per disliked track, clamped >= 0).
+        val dislikedArtistCounts = mutableMapOf<String, Int>()
+        val dislikedGenreCounts = mutableMapOf<String, Int>()
+        for (song in songById.values) {
+            if (signalStats[song.id]?.disliked != true) continue
+            artistKeys(song).firstOrNull()?.let { primary ->
+                dislikedArtistCounts[primary] = (dislikedArtistCounts[primary] ?: 0) + 1
+            }
+            genreKeys(song).forEach { genre ->
+                dislikedGenreCounts[genre] = (dislikedGenreCounts[genre] ?: 0) + 1
+            }
+        }
+
+        val finalArtists = mutableMapOf<String, Double>()
+        val unabsorbedArtistDislike = mutableMapOf<String, Double>()
+        val allArtistKeys = (artistWeights.keys + dislikedArtistCounts.keys).sorted()
+        for (key in allArtistKeys) {
+            val base = artistWeights[key]?.let { affinityValue(it, weights.affinitySaturationK) } ?: 0.0
+            val penalty = (dislikedArtistCounts[key] ?: 0) * weights.dislikeAffinityPenalty
+            val dampened = (base - penalty).coerceAtLeast(0.0)
+            if (dampened > 0.0) finalArtists[key] = dampened
+            val overflow = (penalty - base).coerceAtLeast(0.0)
+            if (overflow > 0.0) unabsorbedArtistDislike[key] = overflow.coerceAtMost(weights.unabsorbedDislikeCap)
+        }
+
+        val finalGenres = mutableMapOf<String, Double>()
+        val unabsorbedGenreDislike = mutableMapOf<String, Double>()
+        val allGenreKeys = (genreWeights.keys + dislikedGenreCounts.keys).sorted()
+        for (key in allGenreKeys) {
+            val base = genreWeights[key]?.let { affinityValue(it, weights.affinitySaturationK) } ?: 0.0
+            val penalty = (dislikedGenreCounts[key] ?: 0) * weights.dislikeAffinityPenalty
+            val dampened = (base - penalty).coerceAtLeast(0.0)
+            if (dampened > 0.0) finalGenres[key] = dampened
+            val overflow = (penalty - base).coerceAtLeast(0.0)
+            if (overflow > 0.0) unabsorbedGenreDislike[key] = overflow.coerceAtMost(weights.unabsorbedDislikeCap)
+        }
+
+        return Affinity(
+            artists = finalArtists,
+            genres = finalGenres,
+            decades = decadeWeights.mapValues { affinityValue(it.value, weights.affinitySaturationK) },
+            composers = composerWeights.mapValues { affinityValue(it.value, weights.affinitySaturationK) },
+            labels = labelWeights.mapValues { affinityValue(it.value, weights.affinitySaturationK) },
+            bpmPeaks = buildBpmPeaks(bpmWeights, weights.bpmPeakSaturationK),
+            unabsorbedArtistDislike = unabsorbedArtistDislike,
+            unabsorbedGenreDislike = unabsorbedGenreDislike,
+        )
+    }
+
+    private fun buildBpmPeaks(bpmWeights: Map<Int, Double>, saturationK: Double): List<BpmPeak> {
+        if (bpmWeights.isEmpty()) return emptyList()
+        val sortedBpms = bpmWeights.keys.sorted()
+
+        fun smoothedWeight(center: Int): Double {
+            var total = 0.0
+            for (bpm in sortedBpms) {
+                val w = bpmWeights[bpm] ?: continue
+                val diff = (bpm - center) / BPM_CLUSTER_SIGMA
+                total += w * StrictMath.exp(-0.5 * diff * diff)
+            }
+            return total
+        }
+
+        fun peakAt(center: Int): BpmPeak {
+            var weightedBpm = 0.0
+            var totalWeight = 0.0
+            for (bpm in sortedBpms) {
+                if (abs(bpm - center) <= BPM_CLUSTER_SIGMA) {
+                    val w = bpmWeights[bpm] ?: continue
+                    weightedBpm += bpm * w
+                    totalWeight += w
+                }
+            }
+            val centroid = if (totalWeight > 0.0) weightedBpm / totalWeight else center.toDouble()
+            val strength = totalWeight / (totalWeight + saturationK)
+            return BpmPeak(center = centroid, strength = strength)
+        }
+
+        val firstCenter = sortedBpms.maxWith(
+            compareBy<Int> { smoothedWeight(it) }.thenByDescending { -it },
+        )
+        val firstPeak = peakAt(firstCenter)
+
+        val secondCandidates = sortedBpms.filter { abs(it - firstPeak.center) >= BPM_MIN_CLUSTER_SEPARATION }
+        if (secondCandidates.isEmpty()) return listOf(firstPeak)
+
+        val secondCenter = secondCandidates.maxWith(
+            compareBy<Int> { smoothedWeight(it) }.thenByDescending { -it },
+        )
+        val secondPeak = peakAt(secondCenter)
+        return if (secondPeak.strength > 0.0) listOf(firstPeak, secondPeak) else listOf(firstPeak)
+    }
+
+    private fun scoreBpm(bpm: Int?, peaks: List<BpmPeak>): Double {
+        val valid = bpm?.takeIf { it in BPM_MIN..BPM_MAX } ?: return 0.0
+        if (peaks.isEmpty()) return 0.0
+        var best = 0.0
+        for (peak in peaks) {
+            val direct = gaussian(valid.toDouble(), peak.center, BPM_CLUSTER_SIGMA)
+            val half = 0.5 * gaussian(valid * 2.0, peak.center, BPM_CLUSTER_SIGMA)
+            val dbl = 0.5 * gaussian(valid * 0.5, peak.center, BPM_CLUSTER_SIGMA)
+            val match = maxOf(direct, half, dbl) * peak.strength
+            if (match > best) best = match
+        }
+        return best.coerceIn(0.0, 1.0)
+    }
+
+    private fun gaussian(value: Double, center: Double, sigma: Double): Double {
+        val z = (value - center) / sigma
+        return StrictMath.exp(-0.5 * z * z)
+    }
+
+    private fun candidateFor(
+        song: Song,
+        stats: SignalStats?,
+        affinity: Affinity,
+        input: RankInput,
+        seed: Long,
+    ): Candidate {
+        val weights = input.weights
+        val actualStats = stats ?: SignalStats()
+        val artists = artistKeys(song)
+        val genres = genreKeys(song)
+        val primaryArtist = artists.firstOrNull()
+        val albumSignal = song.albumId?.let(input.albumSignals::get)
+        val songSignal = input.songSignals[song.id]
+
+        val artistScore = artists.maxOfOrNull { affinity.artists[it] ?: 0.0 } ?: 0.0
+        val genreScore = genres.maxOfOrNull { affinity.genres[it] ?: 0.0 } ?: 0.0
+        val decade = resolveDecade(song, albumSignal)
+        val eraScore = decade?.let { affinity.decades[it] ?: 0.0 } ?: 0.0
+        val composerScore = composerKeys(song).maxOfOrNull { affinity.composers[it] ?: 0.0 } ?: 0.0
+        val labelScore = labelKey(song)?.let { affinity.labels[it] ?: 0.0 } ?: 0.0
+        val bpmScore = scoreBpm(song.bpm, affinity.bpmPeaks)
+
+        val deviceFrequency = normalizeLog(actualStats.positiveWeight, weights.deviceFrequencyLogCap)
+        val serverFrequency = computeServerFrequency(song, songSignal?.playedAtEpochMs, input)
+        val frequency = maxOf(deviceFrequency, serverFrequency)
+
+        val ageMs = song.createdAtEpochMs?.let { ageMs(input.nowMs, it) }
+        val freshness = ageMs?.let { decay(it, weights.freshnessHalfLifeDays * DAY_MS) } ?: 0.0
+
+        val (starFactor, nostalgiaBounce) = computeStarFactorAndBounce(song, actualStats, input.nowMs, weights)
+        val albumStarBoost = if (albumSignal?.isStarred == true) {
+            if (song.isStarred) weights.albumStarWhenSongStarredWeight else weights.albumStarWhenSongUnstarredWeight
+        } else {
+            0.0
+        }
+        val albumHeatBoost = if (!input.serverId.isLocalFolderId && albumSignal != null && albumSignal.playCount > 0L) {
+            weights.albumHeatWeight * normalizeLog(albumSignal.playCount.toDouble(), weights.albumHeatLogCap)
+        } else {
+            0.0
+        }
+        val hasStarredArtist = hasStarredArtist(song, input.starredArtistIds)
+        val starredArtistBoost = if (hasStarredArtist) weights.starredArtistWeight else 0.0
+        val inUserPlaylist = song.id in input.userPlaylistSongIds
+        val playlistBoost = if (inUserPlaylist) weights.playlistWeight else 0.0
+        val isSimilar = song.id in input.similarSongIds
+        val similarBoost = if (isSimilar) weights.similarWeight else 0.0
+        val effectiveUserRating = songSignal?.userRating ?: song.userRating
+        val ratingAdjustment = when (effectiveUserRating) {
+            5 -> weights.fiveStarRatingBoost
+            4 -> weights.fourStarRatingBoost
+            1 -> -weights.oneStarRatingPenalty
+            else -> 0.0
+        }
+
+        val exposed = if (song.id in input.exposedIds) 1.0 else 0.0
+        val explore = when {
+            frequency > 0.0 -> 0.0
+            exposed == 0.0 -> 1.0
+            else -> weights.exploreExposedFactor
+        }
+
+        val familiar = song.isStarred || frequency > 0.0 || inUserPlaylist
+        val tieBreak = mixHash(stableHash(seed.toString(), song.id))
+        val skipPenalty = ((actualStats.skipWeight + actualStats.midAbandonWeight) / 2.0).coerceAtMost(1.0)
+        val recentListen = if (actualStats.recentListen) 1.0 else 0.0
+        val effectiveRecentListenPenalty = if (familiar) {
+            weights.recentListenPenalty + weights.familiarRecentListenExtraPenalty
+        } else {
+            weights.recentListenPenalty
+        }
+        val effectiveExposedPenalty = if (familiar) {
+            weights.exposedPenalty + weights.familiarExposedExtraPenalty
+        } else {
+            weights.exposedPenalty
+        }
+        val durationPenalty = durationAnomalyPenalty(song, weights)
+        val residualDislikePenalty = computeResidualDislikePenalty(primaryArtist, genres, affinity, weights)
+
+        val score = weights.starWeight * starFactor + nostalgiaBounce +
+            weights.frequencyWeight * frequency +
+            weights.artistWeight * artistScore +
+            weights.genreWeight * genreScore +
+            weights.freshnessWeight * freshness +
+            weights.exploreWeight * explore +
+            albumStarBoost +
+            albumHeatBoost +
+            starredArtistBoost +
+            weights.eraWeight * eraScore +
+            weights.composerWeight * composerScore +
+            weights.labelWeight * labelScore +
+            playlistBoost +
+            similarBoost +
+            weights.bpmWeight * bpmScore +
+            ratingAdjustment -
+            weights.skipPenaltyWeight * skipPenalty -
+            effectiveRecentListenPenalty * recentListen -
+            effectiveExposedPenalty * exposed -
+            durationPenalty -
+            residualDislikePenalty +
+            weights.tieBreakWeight * unitHash(tieBreak)
+
+        val reasonCode = resolveReasonCode(
+            song = song,
+            inUserPlaylist = inUserPlaylist,
+            isSimilar = isSimilar,
+            frequency = frequency,
+            frequencyWeight = weights.frequencyWeight,
+            artistContribution = weights.artistWeight * artistScore + starredArtistBoost,
+            genreContribution = weights.genreWeight * genreScore,
+            bpmContribution = weights.bpmWeight * bpmScore,
+            composerLabelContribution = weights.composerWeight * composerScore + weights.labelWeight * labelScore,
+            eraContribution = weights.eraWeight * eraScore,
+            albumStarContribution = albumStarBoost,
+        )
+
+        return Candidate(
+            song = song,
+            trackTitle = normalized(song.title),
+            releaseVersion = normalized(song.releaseVersion.orEmpty()),
+            originalReleaseDate = normalized(song.originalReleaseDate.orEmpty()),
+            cueSlice = LocalCuePlaybackPath.decode(song.path),
+            positiveWeight = actualStats.positiveWeight,
+            familiar = familiar,
+            adjacent = artistScore > 0.0 ||
+                genreScore > 0.0 ||
+                isSimilar ||
+                hasStarredArtist ||
+                albumSignal?.isStarred == true ||
+                composerScore > 0.0 ||
+                labelScore > 0.0 ||
+                eraScore > 0.0 ||
+                bpmScore > 0.0,
+            score = score,
+            tieBreak = tieBreak,
+            primaryArtist = primaryArtist,
+            genreKeys = genres,
+            albumKey = albumKey(song, primaryArtist),
+            reasonCode = reasonCode,
+        )
+    }
+
+    private fun computeServerFrequency(
+        song: Song,
+        playedAtEpochMs: Long?,
+        input: RankInput,
+    ): Double {
+        if (input.serverId.isLocalFolderId || song.playCount <= 0L) return 0.0
+        val weights = input.weights
+        val base = normalizeLog(song.playCount.toDouble(), weights.serverFrequencyLogCap) * weights.serverFrequencyScale
+        if (playedAtEpochMs == null) return base
+        val playedAgeMs = ageMs(input.nowMs, playedAtEpochMs) ?: return base
+        val recencyDecay = decay(playedAgeMs, weights.serverPlayedHalfLifeDays * DAY_MS)
+        val retention = weights.serverPlayedMinRetention + (1.0 - weights.serverPlayedMinRetention) * recencyDecay
+        return base * retention
+    }
+
+    private fun computeStarFactorAndBounce(
+        song: Song,
+        stats: SignalStats,
+        nowMs: Long,
+        weights: DailyRecommendationWeights,
+    ): Pair<Double, Double> {
+        if (!song.isStarred) return 0.0 to 0.0
+        val starredAt = song.starredAtEpochMs ?: return 1.0 to 0.0
+        val starAgeMs = ageMs(nowMs, starredAt) ?: return 1.0 to 0.0
+        val factor = if (starAgeMs <= THIRTY_DAYS_MS) {
+            1.0
+        } else {
+            val excessDays = (starAgeMs - THIRTY_DAYS_MS).toDouble() / DAY_MS
+            val progress = (excessDays / 180.0).coerceIn(0.0, 1.0)
+            1.0 - weights.starDecayMaxDrop * progress
+        }
+        val bounce = if (starAgeMs >= FORTY_FIVE_DAYS_MS && !stats.heardInLast30Days) weights.nostalgiaBounce else 0.0
+        return factor to bounce
+    }
+
+    private fun hasStarredArtist(song: Song, starredArtistIds: Set<String>): Boolean {
+        if (starredArtistIds.isEmpty()) return false
+        if (song.artistId != null && song.artistId in starredArtistIds) return true
+        return song.artists.any { it.id in starredArtistIds }
+    }
+
+    private fun durationAnomalyPenalty(song: Song, weights: DailyRecommendationWeights): Double {
+        val durationMs = song.durationMs
+        if (durationMs <= 0L) return 0.0
+        if (durationMs < 20_000L) return weights.durationTinyPenalty
+        if (durationMs < 45_000L) return weights.durationShortPenalty
+        if (isClassicalGenre(song)) return 0.0
+        if (durationMs > 30L * 60_000L) return weights.durationVeryLongPenalty
+        if (durationMs > 15L * 60_000L) return weights.durationLongPenalty
+        return 0.0
+    }
+
+    private fun isClassicalGenre(song: Song): Boolean = song.genres.any { raw ->
+        val lowered = normalized(raw)
+        CLASSICAL_GENRE_TOKENS.any { token -> token in lowered }
+    }
+
+    private fun computeResidualDislikePenalty(
+        primaryArtist: String?,
+        genres: Set<String>,
+        affinity: Affinity,
+        weights: DailyRecommendationWeights,
+    ): Double {
+        val artistOverflow = primaryArtist?.let { affinity.unabsorbedArtistDislike[it] } ?: 0.0
+        val genreOverflow = genres.maxOfOrNull { affinity.unabsorbedGenreDislike[it] ?: 0.0 } ?: 0.0
+        return weights.residualArtistDislikeWeight * artistOverflow + weights.residualGenreDislikeWeight * genreOverflow
+    }
+
+    private fun resolveReasonCode(
+        song: Song,
+        inUserPlaylist: Boolean,
+        isSimilar: Boolean,
+        frequency: Double,
+        frequencyWeight: Double,
+        artistContribution: Double,
+        genreContribution: Double,
+        bpmContribution: Double,
+        composerLabelContribution: Double,
+        eraContribution: Double,
+        albumStarContribution: Double,
+    ): String {
+        if (song.isStarred) return "STARRED"
+        if (inUserPlaylist) return "PLAYLIST"
+        if (isSimilar) return "SIMILAR"
+        if (frequency >= 0.25) return "FREQUENT"
+
+        var bestCode = "DISCOVERY"
+        var bestValue = 0.0
+        fun consider(code: String, value: Double) {
+            if (value > bestValue) {
+                bestValue = value
+                bestCode = code
+            }
+        }
+        consider("ARTIST", artistContribution)
+        consider("GENRE", genreContribution)
+        consider("BPM_MATCH", bpmContribution)
+        consider("COMPOSER_LABEL", composerLabelContribution)
+        consider("ERA", eraContribution)
+        consider("FREQUENT", frequencyWeight * frequency)
+        consider("STARRED", albumStarContribution)
+        return if (bestValue > 0.0) bestCode else "DISCOVERY"
+    }
+
+    private fun deduplicateRecordings(candidates: List<Candidate>): List<Candidate> {
+        val representativeOrder = compareByDescending<Candidate> { it.song.isStarred }
+            .thenByDescending { it.positiveWeight }
+            .thenByDescending { it.score }
+            .thenBy { it.song.id }
+        val representatives = mutableListOf<Candidate>()
+        for (candidate in candidates.sortedWith(representativeOrder)) {
+            if (representatives.none { sameRecording(it, candidate) }) representatives += candidate
+        }
+        return representatives
+    }
+
+    private fun select(candidates: List<Candidate>, weights: DailyRecommendationWeights): List<SelectedSlot> {
+        val familiar = candidates.filter { it.familiar }
+        val lanes = mapOf(
+            Lane.FAMILIAR to familiar,
+            Lane.ADJACENT to candidates.filter { it.adjacent }.sortedBy { it.familiar },
+            Lane.EXPLORE to candidates.filterNot { it.familiar }.sortedBy { it.adjacent },
+        )
+        val state = SelectionState()
+        // Reserve slots first; an exhausted lane must not consume another lane's quota or
+        // relax diversity while there are still strict choices in the full pool.
+        if (familiar.isNotEmpty()) {
+            schedule.forEachIndexed { slot, lane ->
+                fillSlot(slot, lanes.getValue(lane), state, ConstraintLevel.STRICT, forcedLane = lane, weights = weights)
+            }
+        }
+        for (level in ConstraintLevel.entries) {
+            for (slot in state.slots.indices) {
+                if (state.slots[slot] == null) {
+                    fillSlot(slot, candidates, state, level, forcedLane = null, weights = weights)
+                }
+            }
+            if (state.selectedIds.size == MAX_RESULTS || state.selectedIds.size == candidates.size) break
+            // Append any later relaxed choices after the ordered, stricter selections.
+            val ordered = state.slots.filterNotNull()
+            state.slots.fill(null)
+            ordered.forEachIndexed { index, chosen -> state.slots[index] = chosen }
+        }
+        return state.slots.filterNotNull()
+    }
+
+    private fun fillSlot(
+        slot: Int,
+        candidates: List<Candidate>,
+        state: SelectionState,
+        level: ConstraintLevel,
+        forcedLane: Lane?,
+        weights: DailyRecommendationWeights,
+    ) {
+        val prevSlot = (slot - 1 downTo 0).firstNotNullOfOrNull { state.slots[it] }
+        val nextSlot = (slot + 1 until MAX_RESULTS).firstNotNullOfOrNull { state.slots[it] }
+        val before = prevSlot?.candidate?.primaryArtist
+        val after = nextSlot?.candidate?.primaryArtist
+
+        val eligible = candidates.asSequence()
+            .filter { it.song.id !in state.selectedIds && canSelect(it, state, level, before, after) }
+            .take(6)
+            .toList()
+        val top = eligible.firstOrNull() ?: return
+
+        val prevBpm = prevSlot?.candidate?.song?.bpm?.takeIf { it in BPM_MIN..BPM_MAX }
+        val candidate = if (prevBpm == null || eligible.size == 1) {
+            top
+        } else {
+            eligible
+                .filter { top.score - it.score <= weights.bpmTransitionScoreGap }
+                .maxWith(
+                    compareBy<Candidate> { it.score + bpmTransitionBonus(prevBpm, it.song.bpm, weights) }
+                        .thenComparing(candidateOrder.reversed()),
+                )
+        }
+
+        val effectiveLane = when {
+            forcedLane == Lane.ADJACENT && candidate.familiar -> Lane.FAMILIAR
+            forcedLane != null -> forcedLane
+            candidate.familiar -> Lane.FAMILIAR
+            candidate.adjacent -> Lane.ADJACENT
+            else -> Lane.EXPLORE
+        }
+        state.slots[slot] = SelectedSlot(candidate, effectiveLane)
+        state.selectedIds += candidate.song.id
+        candidate.primaryArtist?.let { key -> state.artistCounts[key] = (state.artistCounts[key] ?: 0) + 1 }
+        candidate.albumKey?.let { key -> state.albumCounts[key] = (state.albumCounts[key] ?: 0) + 1 }
+        candidate.genreKeys.forEach { key -> state.genreCounts[key] = (state.genreCounts[key] ?: 0) + 1 }
+    }
+
+    private fun bpmTransitionBonus(
+        prevBpm: Int,
+        candidateBpm: Int?,
+        weights: DailyRecommendationWeights,
+    ): Double {
+        val valid = candidateBpm?.takeIf { it in BPM_MIN..BPM_MAX } ?: return 0.0
+        val diff = abs(valid - prevBpm)
+        if (diff > BPM_TRANSITION_WINDOW) return 0.0
+        return weights.bpmTransitionBonusMax * (1.0 - diff.toDouble() / (BPM_TRANSITION_WINDOW * 2.0))
+    }
+
+    private fun canSelect(
+        candidate: Candidate,
+        state: SelectionState,
+        level: ConstraintLevel,
+        before: String?,
+        after: String?,
+    ): Boolean {
+        val artist = candidate.primaryArtist
+        if (level != ConstraintLevel.WITHOUT_ADJACENCY && artist != null && (artist == before || artist == after)) {
+            return false
+        }
+        if (level == ConstraintLevel.STRICT || level == ConstraintLevel.WITHOUT_GENRE) {
+            if (artist != null && (state.artistCounts[artist] ?: 0) >= 3) return false
+            val album = candidate.albumKey
+            if (album != null && (state.albumCounts[album] ?: 0) >= 2) return false
+        }
+        return level != ConstraintLevel.STRICT || candidate.genreKeys.none { (state.genreCounts[it] ?: 0) >= 6 }
+    }
+
+    private fun sameRecording(first: Candidate, second: Candidate): Boolean {
+        if (first.releaseVersion != second.releaseVersion) return false
+        if (isCueTrack(first) || isCueTrack(second)) {
+            if (first.cueSlice == null || first.cueSlice != second.cueSlice) return false
+            if (first.song.cueFrameRate75Start != second.song.cueFrameRate75Start ||
+                first.song.cueFrameRate75End != second.song.cueFrameRate75End ||
+                first.song.cuePregapFrames75 != second.song.cuePregapFrames75
+            ) return false
+        }
+        // Song.musicBrainzId can contain a release MBID (e.g. a Local tag fallback).
+        // Without trusted recording provenance, use the conservative metadata match only.
+        return first.song.durationMs > 0L && second.song.durationMs > 0L &&
+            abs(first.song.durationMs - second.song.durationMs) <= 3_000L &&
+            first.trackTitle.isNotEmpty() && first.trackTitle == second.trackTitle &&
+            first.primaryArtist != null && first.primaryArtist == second.primaryArtist &&
+            first.originalReleaseDate == second.originalReleaseDate
+    }
+
+    private fun isCueTrack(candidate: Candidate): Boolean = candidate.cueSlice != null ||
+        candidate.song.cueFrameRate75Start != null || candidate.song.cueFrameRate75End != null ||
+        candidate.song.cuePregapFrames75 != null
+
+    private fun betterSong(first: Song, second: Song): Song {
+        return if (compareSongQuality(first, second) >= 0) first else second
+    }
+
+    private fun compareSongQuality(first: Song, second: Song): Int {
+        fun Boolean.asInt() = if (this) 1 else 0
+        val qualityComparison = compareValuesBy(
+            first,
+            second,
+            { it.isStarred.asInt() },
+            { it.userRating ?: 0 },
+            { it.playCount },
+            { it.musicBrainzId?.isNotBlank() == true },
+            { metadataCount(it) },
+        )
+        return if (qualityComparison != 0) qualityComparison else {
+            stableSongKey(second).compareTo(stableSongKey(first))
+        }
+    }
+
+    private fun metadataCount(song: Song): Int = listOf(
+        song.albumId,
+        song.albumTitle,
+        song.artistId,
+        song.coverArtId,
+        song.musicFolderId,
+        song.createdAtEpochMs?.toString(),
+        song.musicBrainzId,
+    ).count { !it.isNullOrBlank() }
+
+    private fun isPositiveOutcome(outcome: ListenOutcome): Boolean = when (outcome) {
+        ListenOutcome.QUALIFIED,
+        ListenOutcome.COMPLETED,
+        ListenOutcome.REPLAY,
+        ListenOutcome.PLAY_NEXT,
+        ListenOutcome.ADD_TO_PLAYLIST,
+        -> true
+        ListenOutcome.MID_ABANDON,
+        ListenOutcome.EARLY_SKIP,
+        ListenOutcome.DISLIKE,
+        -> false
+    }
+
+    private fun outcomePriority(outcome: ListenOutcome): Int = when (outcome) {
+        ListenOutcome.DISLIKE -> 8
+        ListenOutcome.REPLAY -> 7
+        ListenOutcome.COMPLETED -> 6
+        ListenOutcome.ADD_TO_PLAYLIST -> 5
+        ListenOutcome.QUALIFIED -> 4
+        ListenOutcome.PLAY_NEXT -> 3
+        ListenOutcome.EARLY_SKIP -> 2
+        ListenOutcome.MID_ABANDON -> 1
+    }
+
+    private fun resolveDecade(song: Song, albumSignal: AlbumSignal?): Int? {
+        val year = song.year?.takeIf { it in 1900..2100 }
+            ?: parseYear(song.originalReleaseDate)
+            ?: albumSignal?.year?.takeIf { it in 1900..2100 }
+            ?: return null
+        return (year / 10) * 10
+    }
+
+    private fun parseYear(raw: String?): Int? {
+        val trimmed = raw?.trim().orEmpty()
+        if (trimmed.length < 4) return null
+        return trimmed.take(4).toIntOrNull()?.takeIf { it in 1900..2100 }
+    }
+
+    private fun artistKeys(song: Song): Set<String> {
+        // Album artists (e.g. a compilation's Various Artists) are not track artists.
+        if (song.artists.isNotEmpty()) return song.artists.map { "id:${it.id}" }.toSet()
+        song.artistId?.takeUnless(String::isBlank)?.let { return setOf("id:$it") }
+        val fallback = normalized(song.displayArtist)
+        return if (fallback.isEmpty()) emptySet() else setOf("name:$fallback")
+    }
+
+    private fun genreKeys(song: Song): Set<String> = song.genres
+        .map(::normalized)
+        .filter(String::isNotEmpty)
+        .map { "genre:$it" }
+        .toSet()
+
+    private fun composerKeys(song: Song): Set<String> = song.composers
+        .map(::normalized)
+        .filter(String::isNotEmpty)
+        .toSet()
+
+    private fun labelKey(song: Song): String? =
+        song.recordLabel?.let(::normalized)?.takeIf(String::isNotEmpty)
+
+    private fun albumKey(song: Song, artist: String?): String? {
+        song.albumId?.takeUnless(String::isBlank)?.let { return "id:$it" }
+        val title = normalized(song.albumTitle.orEmpty())
+        return if (artist != null && title.isNotEmpty()) "title:${artist.length}:$artist$title" else null
+    }
+
+    private fun ageMs(nowMs: Long, timestampMs: Long): Long? =
+        if (timestampMs > nowMs) null else (nowMs - timestampMs).takeIf { it >= 0L }
+
+    private fun decay(ageMs: Long, halfLifeMs: Double): Double = StrictMath.pow(2.0, -ageMs / halfLifeMs)
+
+    private fun normalizeLog(value: Double, cap: Double): Double {
+        if (value <= 0.0) return 0.0
+        return (StrictMath.log1p(value) / StrictMath.log1p(cap)).coerceIn(0.0, 1.0)
+    }
+
+    private fun affinityValue(value: Double, saturationK: Double): Double = value / (value + saturationK)
+
+    private fun normalized(value: String): String = Normalizer
+        .normalize(value, Normalizer.Form.NFKC)
+        .trim()
+        .lowercase(Locale.ROOT)
+
+    // Include the complete projection, not just score fields: rank returns Song, not songId.
+    // Length prefixes distinguish nullable/empty fields and names containing delimiters.
+    private fun stableSongKey(song: Song): String = buildString {
+        fun field(value: Any?) {
+            val text = value?.toString()
+            append(text?.length ?: -1).append(':')
+            if (text != null) append(text)
+        }
+        with(song) {
+            listOf(
+                title, albumId, albumTitle, displayArtist, artistId, displayAlbumArtist, coverArtId,
+                trackNumber, discNumber, year, durationMs, sizeBytes, suffix, contentType, bitRateKbps,
+                bitDepth, samplingRateHz, channelCount, replayGain, playCount, isStarred, starredAtEpochMs,
+                userRating, path, musicFolderId, isExplicit, createdAtEpochMs, relativeDirectoryPath,
+                fileName, isHiRes, recordLabel, catalogNumber, releaseVersion, originalReleaseDate,
+                musicBrainzId, dynamicRangeDr, dynamicRangeSource, cueFrameRate75Start,
+                cueFrameRate75End, cuePregapFrames75, bpm,
+            ).forEach(::field)
+            listOf(artists, albumArtists).forEach { refs ->
+                field(refs.size)
+                refs.forEach { field(it.id); field(it.name) }
+            }
+            listOf(genres, composers).forEach { names ->
+                field(names.size)
+                names.forEach(::field)
+            }
+        }
+    }
+
+    private fun stableHash(vararg parts: String): Long {
+        var hash = FNV_OFFSET
+        for (part in parts) {
+            for (byte in part.toByteArray(StandardCharsets.UTF_8)) {
+                hash = (hash xor (byte.toLong() and 0xffL)) * FNV_PRIME
+            }
+            hash = (hash xor 0xffL) * FNV_PRIME
+        }
+        return hash
+    }
+
+    // Avalanche before extracting the jitter bits; adjacent IDs otherwise get correlated jitter.
+    private fun mixHash(value: Long): Long {
+        var mixed = (value xor (value ushr 30)) * -4658895280553007687L
+        mixed = (mixed xor (mixed ushr 27)) * -7723592293110705685L
+        return mixed xor (mixed ushr 31)
+    }
+
+    private val schedule = buildList {
+        repeat(6) {
+            add(Lane.FAMILIAR)
+            add(Lane.ADJACENT)
+            add(Lane.EXPLORE)
+        }
+        repeat(2) {
+            add(Lane.FAMILIAR)
+            add(Lane.ADJACENT)
+        }
+        repeat(2) { add(Lane.FAMILIAR) }
+    }
+
+    private fun unitHash(value: Long): Double = (value ushr 11).toDouble() / 9_007_199_254_740_992.0
+
+    private val candidateOrder = Comparator<Candidate> { first, second ->
+        when {
+            first.score > second.score -> -1
+            first.score < second.score -> 1
+            first.tieBreak < second.tieBreak -> -1
+            first.tieBreak > second.tieBreak -> 1
+            else -> first.song.id.compareTo(second.song.id)
+        }
+    }
+
+    private const val FNV_OFFSET = -3750763034362895579L
+    private const val FNV_PRIME = 1_099_511_628_211L
+}

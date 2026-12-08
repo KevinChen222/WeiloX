@@ -12,6 +12,10 @@ import com.amplayer.navidrome.ui.LibrarySubPage
 sealed interface BrowseRoute {
     data object TabRoot : BrowseRoute
     data class LibrarySub(val page: LibrarySubPage) : BrowseRoute
+    data class DailyRecommendations(
+        val serverId: ServerId,
+        val folderKey: String,
+    ) : BrowseRoute
     data class AlbumDetail(val serverId: ServerId, val albumId: String) : BrowseRoute
     data class ArtistDetail(
         val serverId: ServerId,
@@ -54,6 +58,20 @@ data class BrowsePromotePushOutcome(
  *    detail depth strictly bounded so Back never replays endless ping-pong chains.
  */
 object BrowseBackStackLogic {
+
+    /** Drops an invalid recommendation page and anything opened from it. */
+    internal fun discardDailyRecommendations(
+        backStack: MutableList<NavStackEntry>,
+        validScope: BrowseRoute.DailyRecommendations?,
+    ): Boolean {
+        val invalidIndex = backStack.indexOfFirst { entry ->
+            val route = entry.route
+            route is BrowseRoute.DailyRecommendations && route != validScope
+        }
+        if (invalidIndex < 0) return false
+        backStack.subList(invalidIndex, backStack.size).clear()
+        return true
+    }
 
     private fun BrowseRoute.matchesEntity(other: BrowseRoute): Boolean = when {
         this is BrowseRoute.AlbumDetail && other is BrowseRoute.AlbumDetail ->

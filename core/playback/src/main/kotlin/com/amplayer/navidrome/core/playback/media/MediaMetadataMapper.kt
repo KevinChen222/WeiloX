@@ -42,9 +42,9 @@ import kotlin.math.max
 internal class MediaMetadataMapper(
     private val okHttpClient: OkHttpClient,
     private val coverArtUrlProvider: CoverArtUrlProvider,
+    private val coverArtworkCache: CoverArtworkCache,
     private val context: Context? = null,
 ) {
-    private val artworkCache by lazy { CoverArtworkCache.forContext(context) }
 
     fun buildMediaItem(
         queueItem: PlaybackQueueItem,
@@ -178,7 +178,7 @@ internal class MediaMetadataMapper(
         }
 
         val bytes = try {
-            val encoded = artworkCache.load(
+            val encoded = coverArtworkCache.load(
                 key = CoverArtworkKey(song.serverId, coverArtId, CoverArtworkCache.DETAIL_SIZE_PX),
                 client = okHttpClient,
                 urlProvider = coverArtUrlProvider,

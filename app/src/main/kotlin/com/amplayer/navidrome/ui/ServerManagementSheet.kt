@@ -141,8 +141,13 @@ fun ServerManagementScreen(
     activeServerId: ServerId?,
     formState: ServerFormUiState,
     onBack: () -> Unit,
-    onSubmitDraft: (ServerDraft, ServerMusicFolderSelection?) -> Unit,
-    onConfirmTofuCert: () -> Unit,
+    onSubmitDraft: (
+        draft: ServerDraft,
+        musicFolder: ServerMusicFolderSelection?,
+        activateImmediately: Boolean,
+        onDone: () -> Unit,
+    ) -> Unit,
+    onConfirmTofuCert: (onDone: () -> Unit) -> Unit,
     onDismissTofuCert: () -> Unit,
     onSelectServer: (ServerId) -> Unit,
     onDeleteServer: (ServerId) -> Unit,
@@ -154,11 +159,9 @@ fun ServerManagementScreen(
     onTestDraft: (ServerDraft) -> Unit = {},
     onClearForm: () -> Unit = {},
     onFormInputChanged: (() -> Unit)? = null,
-    onConfirmTofuCertWithDone: ((() -> Unit) -> Unit)? = null,
     onLoadMusicFolders: (ServerId) -> Unit = {},
     routeRuntimeStates: Map<ServerId, ServerRouteRuntimeState> = emptyMap(),
     probingServerIds: Set<ServerId> = emptySet(),
-    onSubmitDraftWithActivation: ((ServerDraft, ServerMusicFolderSelection?, Boolean, () -> Unit) -> Unit)? = null,
     onUpdateRouteSelection: (ServerId, EndpointRouteMode, String?) -> Unit = { _, _, _ -> },
     onProbeServerEndpoints: (ServerId, String?) -> Unit = { _, _ -> },
     onProbeDraftEndpoints: (ServerDraft, String?) -> Unit = { _, _ -> },
@@ -240,21 +243,19 @@ fun ServerManagementScreen(
 
     // Remote Add / Detail & Multi-Route Management page
     if (showAddServer || editing?.isLocalFolder == false) {
+        val closeEditor: () -> Unit = {
+            showAddServer = false
+            editId = null
+        }
         key(editing?.id?.value) {
             AddServerScreen(
                 formState = formState,
                 onBack = goBack,
-                onSubmitDraft = onSubmitDraft,
+                onSubmitDraft = { draft, folder ->
+                    onSubmitDraft(draft, folder, draft.id == null, closeEditor)
+                },
                 onConfirmTofuCert = {
-                    val confirmWithDone = onConfirmTofuCertWithDone
-                    if (confirmWithDone != null) {
-                        confirmWithDone {
-                            showAddServer = false
-                            editId = null
-                        }
-                    } else {
-                        onConfirmTofuCert()
-                    }
+                    onConfirmTofuCert(closeEditor)
                 },
                 onDismissTofuCert = onDismissTofuCert,
                 modifier = modifier,
@@ -268,13 +269,8 @@ fun ServerManagementScreen(
                 existingServerCount = servers.size,
                 runtimeState = editing?.let { routeRuntimeStates[it.id] },
                 isServerProbing = editing?.id in probingServerIds,
-                onSubmitDraftWithActivation = onSubmitDraftWithActivation?.let { submitFn ->
-                    { draft, folder, activateImmediately ->
-                        submitFn(draft, folder, activateImmediately) {
-                            showAddServer = false
-                            editId = null
-                        }
-                    }
+                onSubmitDraftWithActivation = { draft, folder, activateImmediately ->
+                    onSubmitDraft(draft, folder, activateImmediately, closeEditor)
                 },
                 onUpdateRouteSelection = onUpdateRouteSelection,
                 onProbeServerEndpoints = onProbeServerEndpoints,

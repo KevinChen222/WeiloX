@@ -57,7 +57,7 @@ enum class AmTabDestination(
  * Immutable render state snapshot for floating MiniPlayer chrome.
  */
 @Immutable
-data class AmMiniPlayerState(
+internal data class AmMiniPlayerState(
     val title: String,
     val artist: String,
     val coverRequest: SubsonicCoverRequest? = null,
@@ -70,7 +70,7 @@ data class AmMiniPlayerState(
  * Real-time liquid lens deformation output computed by [AmTabLensMath.computeLiquidDeformation].
  */
 @Immutable
-data class AmTabLensDeformation(
+internal data class AmTabLensDeformation(
     val scaleX: Float,
     val scaleY: Float,
     val highlightBoost: Float,
@@ -81,7 +81,7 @@ data class AmTabLensDeformation(
  * [AmTabLensMath.computeContainerCoupling] when the user presses or drags in any direction.
  */
 @Immutable
-data class AmTabContainerDeformation(
+internal data class AmTabContainerDeformation(
     val translationXPx: Float,
     val scaleX: Float,
     val scaleY: Float,
@@ -94,7 +94,7 @@ data class AmTabContainerDeformation(
  * volume-preserving cross-axis thinning (`<= 16%`) during fast tab transitions.
  */
 @Immutable
-data class AmTabTrailIndicatorGeometry(
+internal data class AmTabTrailIndicatorGeometry(
     val centerProgress: Float,
     val widthMultiplier: Float,
     val heightThinningScale: Float,
@@ -105,7 +105,7 @@ data class AmTabTrailIndicatorGeometry(
  * Pure Kotlin snapshot of the dual-spring leading/trailing tab indicator state.
  */
 @Immutable
-data class AmTabDualSpringSnapshot(
+internal data class AmTabDualSpringSnapshot(
     val pos: Float,
     val tail: Float,
     val velocity: Float,
@@ -121,7 +121,7 @@ data class AmTabDualSpringSnapshot(
  *   mask pill so the indicator never disappears into dark artwork showing through the glass.
  */
 @Immutable
-data class AmTabLensSurfaceTokens(
+internal data class AmTabLensSurfaceTokens(
     val fillColor: Color,
     val liveFillAlpha: Float,
     val fallbackTopAlpha: Float,
@@ -130,7 +130,7 @@ data class AmTabLensSurfaceTokens(
     val restingBorderColor: Color = Color.Transparent,
 )
 
-fun resolveTabLensSurfaceTokens(
+internal fun resolveTabLensSurfaceTokens(
     isDark: Boolean,
     liquidIntensity: Float,
     backdropDarkness: Float = if (isDark) 1f else 0f,
@@ -219,7 +219,7 @@ data class AmMiniPlayerExpandMelt(
  * down to `p <= 0.003f` while the overlay shared cover stays mounted down to `p > 0.001f` provides
  * a zero-flash overlap handoff on collapse completion and avoids 1-frame composition lag.
  */
-const val MINI_ARTWORK_HIDE_PROGRESS_THRESHOLD: Float = 0.003f
+internal const val MINI_ARTWORK_HIDE_PROGRESS_THRESHOLD: Float = 0.003f
 
 /**
  * Normalizes any MiniPlayer cover request to [CoverArtTier.THUMBNAIL_240] so it hits the exact
@@ -263,7 +263,7 @@ fun computeMiniPlayerExpandMelt(
  *   damped X + Y translation toward the finger, and directional stretch along the drag vector.
  */
 @Immutable
-object AmTabLensMath {
+internal object AmTabLensMath {
     const val DEFAULT_PRESS_SCALE: Float = 1.07f
     const val DEFAULT_MAX_STRETCH: Float = 0.11f
     const val DEFAULT_MAX_OVERSCROLL: Float = 0.08f
@@ -537,7 +537,7 @@ object AmTabLensMath {
  * - Scales natural frequency cleanly with `JellyTimeScale` (`response / timeScale`) and collapses
  *   immediately to target under `reduceMotion = true` with zero overshoot.
  */
-class AmTabDualSpringState(initialPos: Float = 0f) {
+internal class AmTabDualSpringState(initialPos: Float = 0f) {
     private val primarySpring = MochiFollowSpring(
         response = AmTabLensMath.TAB_PRIMARY_RESPONSE_SEC,
         dampingRatio = AmTabLensMath.TAB_PRIMARY_DAMPING,
@@ -635,45 +635,45 @@ class AmTabDualSpringState(initialPos: Float = 0f) {
 }
 
 /** Hold duration on the minimized left tab circle before expanding into live lens scrubbing. */
-const val HOLD_TO_EXPAND_DELAY_MS: Long = 160L
+internal const val HOLD_TO_EXPAND_DELAY_MS: Long = 160L
 
 /** Rightward slide threshold (dp) on the minimized left tab circle to expand immediately. */
-const val SLIDE_TO_EXPAND_THRESHOLD_DP: Float = 10f
+internal const val SLIDE_TO_EXPAND_THRESHOLD_DP: Float = 10f
 
 /** Calm, graceful spring parameters for expanding the minimized tab circle into the full capsule. */
-const val DOCK_CAPSULE_EXPAND_DAMPING: Float = 0.84f
-const val DOCK_CAPSULE_EXPAND_STIFFNESS: Float = 145f
+internal const val DOCK_CAPSULE_EXPAND_DAMPING: Float = 0.84f
+internal const val DOCK_CAPSULE_EXPAND_STIFFNESS: Float = 145f
 
 /**
  * Critically damped release spring for the tab lens `pressProgress` channel (`1f -> 0f`) so
  * finger release settles monotonically (~220ms) with zero negative undershoot and zero delayed
  * positive bounce back across the optical lens rest threshold.
  */
-const val DOCK_PRESS_RELEASE_DAMPING: Float = 1.0f
-const val DOCK_PRESS_RELEASE_STIFFNESS: Float = 220f
+internal const val DOCK_PRESS_RELEASE_DAMPING: Float = 1.0f
+internal const val DOCK_PRESS_RELEASE_STIFFNESS: Float = 220f
 
 /** Responsive spring attack for engaging the refractive dock tab lens on press down. */
-const val DOCK_LENS_ENGAGE_ATTACK_DAMPING: Float = 0.62f
-const val DOCK_LENS_ENGAGE_ATTACK_STIFFNESS: Float = 420f
+internal const val DOCK_LENS_ENGAGE_ATTACK_DAMPING: Float = 0.62f
+internal const val DOCK_LENS_ENGAGE_ATTACK_STIFFNESS: Float = 420f
 
 /**
  * Short-tap bloom parameters ensuring brief finger taps (where `ACTION_UP` arrives before the
  * press-down spring crosses full optical lens engagement) complete a crisp crystal-glass pulse
  * before decaying monotonically back to the resting translucent capsule mask.
  */
-const val DOCK_TAP_LENS_PULSE_THRESHOLD: Float = 0.72f
-const val DOCK_TAP_LENS_PULSE_PEAK: Float = 0.88f
-const val DOCK_TAP_LENS_PULSE_DURATION_MS: Int = 65
+internal const val DOCK_TAP_LENS_PULSE_THRESHOLD: Float = 0.72f
+internal const val DOCK_TAP_LENS_PULSE_PEAK: Float = 0.88f
+internal const val DOCK_TAP_LENS_PULSE_DURATION_MS: Int = 65
 
 /** Calibrated subtle outer dock capsule press swell (193/185 = 1.043x in reference video). */
-const val DOCK_CONTAINER_PRESS_SCALE: Float = 1.045f
+internal const val DOCK_CONTAINER_PRESS_SCALE: Float = 1.045f
 
 /**
  * Returns `true` when pointer down on the primary dock capsule should immediately engage the
  * refractive liquid-glass tab lens (expanded two-tab capsule only; collapsed single-icon states
  * stay on their circular press highlight until expanded into live scrubbing).
  */
-fun shouldEngageDockLensOnPointerDown(
+internal fun shouldEngageDockLensOnPointerDown(
     startedMinimized: Boolean,
     startedSearchCollapsed: Boolean,
 ): Boolean = !startedMinimized && !startedSearchCollapsed
@@ -683,7 +683,7 @@ fun shouldEngageDockLensOnPointerDown(
  * brief liquid-glass bloom pulse before critically damped release so short clicks show the same
  * refractive glass effect as press-and-drag scrubbing.
  */
-fun shouldPulseDockTapLens(
+internal fun shouldPulseDockTapLens(
     releasedCleanly: Boolean,
     hasDragged: Boolean,
     startedMinimized: Boolean,
@@ -700,7 +700,7 @@ fun shouldPulseDockTapLens(
 /**
  * Scales the short-tap liquid-glass bloom duration inversely with Motion Lab's [slowMotionFactor].
  */
-fun computeDockTapPulseDurationMs(
+internal fun computeDockTapPulseDurationMs(
     slowMotionFactor: Float,
     baseDurationMs: Int = DOCK_TAP_LENS_PULSE_DURATION_MS,
 ): Int {
@@ -719,7 +719,7 @@ fun computeDockTapPulseDurationMs(
  *   the already-active tab, dispatching `onSelectTab` only when switching to a different tab or
  *   when no `onExpandFromMinimized` callback is provided.
  */
-fun shouldDispatchPrimaryTabSelection(
+internal fun shouldDispatchPrimaryTabSelection(
     targetTab: AmTabDestination,
     selectedTab: AmTabDestination,
     startedMinimized: Boolean,
@@ -739,7 +739,7 @@ fun shouldDispatchPrimaryTabSelection(
  * destination tab and a low-speed floor so spring settle micro-velocities can never re-ignite the
  * optical glass lens once it begins dissolving back into the resting mask.
  */
-fun computeDockLensOpticalIntensity(
+internal fun computeDockLensOpticalIntensity(
     pressProgress: Float,
     velocityTabsPerSec: Float,
     distanceToTarget: Float,
@@ -767,15 +767,15 @@ const val DOCK_COMPACT_ROW_HEIGHT_DP: Float = 44f
 const val DOCK_HORIZONTAL_GAP_DP: Float = 7f
 const val DOCK_STACKED_EXTRA_HORIZONTAL_INSET_DP: Float = 3f
 const val DOCK_COMPACT_EXTRA_HORIZONTAL_INSET_DP: Float = 8f
-const val DOCK_ACTIVE_PILL_HORIZONTAL_INSET_DP: Float = 3.5f
-const val DOCK_ACTIVE_PILL_VERTICAL_INSET_DP: Float = 3.5f
-const val DOCK_TAB_ICON_SIZE_DP: Float = 22f
-const val DOCK_TAB_ICON_LABEL_GAP_DP: Float = 2f
-const val DOCK_TAB_LABEL_FONT_SIZE_SP: Float = 9f
-const val DOCK_TAB_LABEL_LINE_HEIGHT_SP: Float = 10.5f
-const val DOCK_COLLAPSED_ACTIVE_ICON_SIZE_DP: Float = 21.5f
-const val DOCK_SEARCH_ICON_EXPANDED_SIZE_DP: Float = 21f
-const val DOCK_SEARCH_ICON_COLLAPSED_SIZE_DP: Float = 20f
+internal const val DOCK_ACTIVE_PILL_HORIZONTAL_INSET_DP: Float = 3.5f
+internal const val DOCK_ACTIVE_PILL_VERTICAL_INSET_DP: Float = 3.5f
+internal const val DOCK_TAB_ICON_SIZE_DP: Float = 22f
+internal const val DOCK_TAB_ICON_LABEL_GAP_DP: Float = 2f
+internal const val DOCK_TAB_LABEL_FONT_SIZE_SP: Float = 9f
+internal const val DOCK_TAB_LABEL_LINE_HEIGHT_SP: Float = 10.5f
+internal const val DOCK_COLLAPSED_ACTIVE_ICON_SIZE_DP: Float = 21.5f
+internal const val DOCK_SEARCH_ICON_EXPANDED_SIZE_DP: Float = 21f
+internal const val DOCK_SEARCH_ICON_COLLAPSED_SIZE_DP: Float = 20f
 
 /**
  * Snapshot-backed browse scroll & discrete-navigation signal consumed by the floating Bottom Dock
@@ -844,13 +844,13 @@ val LocalAmDockBackdropScrollSignal: ProvidableCompositionLocal<AmDockBackdropSc
  * (`expandFraction = 0f`) and the expanded multi-tab capsule (`expandFraction = 1f`).
  */
 @Immutable
-data class AmTabCapsuleMorphAlphas(
+internal data class AmTabCapsuleMorphAlphas(
     val collapsedIconAlpha: Float,
     val expandedTabsAlpha: Float,
     val lensVisibilityAlpha: Float,
 )
 
-fun computeTabCapsuleMorphAlphas(expandFraction: Float): AmTabCapsuleMorphAlphas {
+internal fun computeTabCapsuleMorphAlphas(expandFraction: Float): AmTabCapsuleMorphAlphas {
     val p = if (expandFraction.isFinite()) expandFraction.coerceIn(0f, 1f) else 1f
     val collapsedAlpha = (1f - ((p - 0.20f) / 0.35f)).coerceIn(0f, 1f)
     val expandedAlpha = ((p - 0.55f) / 0.37f).coerceIn(0f, 1f)
@@ -867,8 +867,8 @@ fun computeTabCapsuleMorphAlphas(expandFraction: Float): AmTabCapsuleMorphAlphas
  * & restore choreography of the split bottom dock (Left Tab capsule, Right Search circle, and
  * MiniPlayer accessory capsule share one clock, mirroring `MochiTabBar.kt` / `tabBarFrame`).
  */
-const val DOCK_SCROLL_COLLAPSE_DAMPING: Float = 0.86f
-const val DOCK_SCROLL_COLLAPSE_STIFFNESS: Float = 223.80f
+internal const val DOCK_SCROLL_COLLAPSE_DAMPING: Float = 0.86f
+internal const val DOCK_SCROLL_COLLAPSE_STIFFNESS: Float = 223.80f
 
 /**
  * Unified single-clock layout frame (px) for all three floating capsules in [AmSplitGlassBottomDock]
@@ -967,10 +967,10 @@ fun computeSplitDockCollapseFrame(
  * Calibrated spring parameters for morphing between the split TabBar + circular Search button
  * and the expanded Search Bar capsule (plus left return-tab circle and right `✕` close circle).
  */
-const val DOCK_SEARCH_MORPH_DAMPING: Float = 0.85f
-const val DOCK_SEARCH_MORPH_STIFFNESS: Float = 340f
-const val DOCK_SEARCH_AUX_CIRCLE_DAMPING: Float = 0.88f
-const val DOCK_SEARCH_AUX_CIRCLE_STIFFNESS: Float = 420f
+internal const val DOCK_SEARCH_MORPH_DAMPING: Float = 0.85f
+internal const val DOCK_SEARCH_MORPH_STIFFNESS: Float = 340f
+internal const val DOCK_SEARCH_AUX_CIRCLE_DAMPING: Float = 0.88f
+internal const val DOCK_SEARCH_AUX_CIRCLE_STIFFNESS: Float = 420f
 
 /**
  * Resolved horizontal geometry & visibility frame for all three bottom-row capsules in
@@ -980,7 +980,7 @@ const val DOCK_SEARCH_AUX_CIRCLE_STIFFNESS: Float = 420f
  * All X coordinates are relative to the start of the inner content span (`extraHorizontalInset`).
  */
 @Immutable
-data class AmSplitDockSearchRowGeometry(
+internal data class AmSplitDockSearchRowGeometry(
     val leftCapsuleWidthDp: Float,
     val leftCapsuleAlpha: Float,
     val leftCapsuleScale: Float,
@@ -1009,7 +1009,7 @@ data class AmSplitDockSearchRowGeometry(
  * the shrinking left tab capsule and the expanding search capsule remains strictly constant at
  * `gapDp` with zero overlap and zero drift.
  */
-fun computeSplitDockSearchRowGeometry(
+internal fun computeSplitDockSearchRowGeometry(
     contentWidthDp: Float,
     circleSizeDp: Float,
     gapDp: Float,
@@ -1095,7 +1095,7 @@ fun computeDockSearchImeLiftPx(
  * Returns `true` when a finger pressing the minimized left tab circle slides rightward past
  * [slideThresholdPx] without moving predominantly vertically.
  */
-fun shouldTriggerMinimizedSlideExpand(
+internal fun shouldTriggerMinimizedSlideExpand(
     totalDxPx: Float,
     totalDyPx: Float,
     slideThresholdPx: Float,
@@ -1109,7 +1109,7 @@ fun shouldTriggerMinimizedSlideExpand(
  * Returns `true` when a finger pressing the minimized left tab circle drags predominantly vertically
  * past [cancelThresholdPx], cancelling the hold-to-expand timer.
  */
-fun shouldCancelMinimizedHold(
+internal fun shouldCancelMinimizedHold(
     totalDxPx: Float,
     totalDyPx: Float,
     cancelThresholdPx: Float,
@@ -1127,7 +1127,7 @@ fun shouldCancelMinimizedHold(
  * the MiniPlayer sits inline between the side circles rather than above the dock, so the squeeze
  * attenuates smoothly to identity (`translationYDp = 0f, scaleX = 1f, scaleY = 1f`).
  */
-fun computeTabBarSympathyCushion(
+internal fun computeTabBarSympathyCushion(
     rawSheetProgress: Float,
     isDockMinimized: Boolean = false,
     compactBlend: Float = if (isDockMinimized) 1f else 0f,
@@ -1179,7 +1179,7 @@ fun amBottomChromeHeight(
  *   content, relaxing subtly on pitch-black canvases) softening cleanly to `~0.38f` over bright covers.
  */
 @Immutable
-data class AmBottomDockEdgeScrimTokens(
+internal data class AmBottomDockEdgeScrimTokens(
     val stop0Color: Color,
     val stop1Color: Color,
     val stop2Color: Color,
@@ -1192,12 +1192,12 @@ data class AmBottomDockEdgeScrimTokens(
  * with zero horizontal seam.
  */
 @Immutable
-data class AmBottomDockEdgeScrimBounds(
+internal data class AmBottomDockEdgeScrimBounds(
     val topY: Float,
     val bottomY: Float,
 )
 
-fun computeBottomDockEdgeScrimBounds(
+internal fun computeBottomDockEdgeScrimBounds(
     containerHeightPx: Float,
     barRowHeightPx: Float,
     navBarBottomPx: Float,
@@ -1214,7 +1214,7 @@ fun computeBottomDockEdgeScrimBounds(
     return AmBottomDockEdgeScrimBounds(topY = topY, bottomY = bottomY)
 }
 
-fun resolveBottomDockEdgeScrimTokens(
+internal fun resolveBottomDockEdgeScrimTokens(
     isDark: Boolean,
     canvasColor: Color = if (isDark) Color.Black else Color.White,
     backdropDarkness: Float = if (isDark) 1f else 0f,
@@ -1283,7 +1283,7 @@ private fun lerpBottomDockEdgeScrimTokens(
     stop3Color = lerpColor(start.stop3Color, stop.stop3Color, fraction),
 )
 
-fun computeBottomDockEdgeScrimAlpha(sheetExpandProgress: Float): Float {
+internal fun computeBottomDockEdgeScrimAlpha(sheetExpandProgress: Float): Float {
     if (!sheetExpandProgress.isFinite()) return 1f
     val p = sheetExpandProgress.coerceIn(0f, 1f)
     return (1f - AmJellyPhysics.smoothstep((p / 0.35f).coerceIn(0f, 1f))).coerceIn(0f, 1f)
@@ -1305,7 +1305,7 @@ data class AmDockAdaptiveForegroundTokens(
     val placeholderInk: Color,
 )
 
-fun resolveDockAdaptiveForegroundTokens(
+internal fun resolveDockAdaptiveForegroundTokens(
     isDarkTheme: Boolean,
     defaultPrimary: Color,
     defaultSecondary: Color,
@@ -1340,7 +1340,7 @@ fun resolveDockAdaptiveForegroundTokens(
  * `backdropDarkness` transitions frame-for-frame in lockstep with MiniPlayer and Search controls
  * without restarting a `tween` on every frame of the 760ms luminance sweep.
  */
-fun resolveTabItemForegroundColor(
+internal fun resolveTabItemForegroundColor(
     unselectedInk: Color,
     selectedInk: Color,
     selectionWeight: Float,
@@ -1358,7 +1358,7 @@ fun resolveTabItemForegroundColor(
  * black/white bottom-bar text and icons render across every dock state, excluding outer glass rims,
  * inter-capsule gaps, and opaque MiniPlayer cover artwork.
  */
-fun resolveDockTextProbeRegions(
+internal fun resolveDockTextProbeRegions(
     selectedTab: AmTabDestination,
     isCompactInline: Boolean = false,
     isSearchMode: Boolean = false,
@@ -1447,7 +1447,7 @@ private fun effectiveFeatheredGlassVeilAlpha(rawAlpha: Float): Float {
  * (`a - 0.2304 * a^2`), calibrated for Light mode's `vibrancy()` lift over dark saturated covers
  * and Dark mode's darker glass veil over medium-light covers.
  */
-fun resolveDockProbeSurfaceVeil(isDarkSurface: Boolean): BackdropSurfaceVeil =
+internal fun resolveDockProbeSurfaceVeil(isDarkSurface: Boolean): BackdropSurfaceVeil =
     if (isDarkSurface) {
         BackdropSurfaceVeil(
             overBright = Color(0xFF121216).copy(

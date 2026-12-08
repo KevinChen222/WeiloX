@@ -206,6 +206,8 @@ fun Song.toEntity(createdAtEpochMs: Long? = this.createdAtEpochMs): SongEntity =
     cueFrameRate75Start = cueFrameRate75Start,
     cueFrameRate75End = cueFrameRate75End,
     cuePregapFrames75 = cuePregapFrames75,
+    bpm = bpm,
+    playedAtEpochMs = playedAtEpochMs,
 )
 
 fun Song.toArtistCrossRefs(): List<SongArtistCrossRef> {
@@ -335,6 +337,8 @@ fun SongWithRelations.toDomain(): Song {
         cueFrameRate75Start = song.cueFrameRate75Start,
         cueFrameRate75End = song.cueFrameRate75End,
         cuePregapFrames75 = song.cuePregapFrames75,
+        bpm = song.bpm,
+        playedAtEpochMs = song.playedAtEpochMs,
     )
 }
 

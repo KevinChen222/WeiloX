@@ -51,6 +51,22 @@ interface PlaybackController {
         shuffle: Boolean = false,
     )
 
+    /** Revalidate a scoped UI action when the playback service eventually consumes it. */
+    fun playSongsIfCurrent(
+        songs: List<Song>,
+        startIndex: Int,
+        sourceContext: QueueSourceContext?,
+        shuffle: Boolean,
+        isCurrent: () -> Boolean,
+    ) {
+        if (isCurrent()) playSongs(songs, startIndex, sourceContext, shuffle)
+    }
+
+    fun enqueueSongIfCurrent(song: Song, next: Boolean, isCurrent: () -> Boolean) {
+        if (!isCurrent()) return
+        if (next) playNext(song) else playLater(song)
+    }
+
     fun playAlbum(
         album: Album,
         songs: List<Song>,

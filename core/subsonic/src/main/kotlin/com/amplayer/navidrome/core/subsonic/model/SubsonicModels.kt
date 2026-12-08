@@ -93,3 +93,16 @@ data class IndexesResult(
     val indexes: ImmutableList<MusicDirectoryIndex> = persistentListOf(),
     val children: ImmutableList<Song> = persistentListOf(),
 )
+
+/**
+ * Artist metadata and similar artists returned by `getArtistInfo2`.
+ */
+data class SubsonicArtistInfo2(
+    val biography: String? = null,
+    val musicBrainzId: String? = null,
+    val lastFmUrl: String? = null,
+    val smallImageUrl: String? = null,
+    val mediumImageUrl: String? = null,
+    val largeImageUrl: String? = null,
+    val similarArtists: ImmutableList<Artist> = persistentListOf(),
+)

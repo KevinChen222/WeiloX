@@ -9,6 +9,7 @@ import com.amplayer.navidrome.core.database.LibraryRepository
 import com.amplayer.navidrome.core.database.OfflineDownloadStore
 import com.amplayer.navidrome.core.database.SyncMutationRepository
 import com.amplayer.navidrome.core.database.isDevicePlaylist
+import com.amplayer.navidrome.core.database.recommendations.DailyRecommendationStore
 import com.amplayer.navidrome.core.model.EndpointHealthSnapshot
 import com.amplayer.navidrome.core.model.EndpointProbeStatus
 import com.amplayer.navidrome.core.model.EndpointRouteMode
@@ -17,21 +18,19 @@ import com.amplayer.navidrome.core.model.ServerConfig
 import com.amplayer.navidrome.core.model.ServerEndpoint
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.ServerRouteRuntimeState
-import com.amplayer.navidrome.core.subsonic.CertificatePinMismatchException
-import com.amplayer.navidrome.core.subsonic.ConflictingCertificatePinException
-import com.amplayer.navidrome.core.subsonic.DuplicateServerUrlsException
-import com.amplayer.navidrome.core.subsonic.InsecureHttpNotAllowedException
-import com.amplayer.navidrome.core.subsonic.InvalidServerUrlQueryOrFragmentException
 import com.amplayer.navidrome.core.subsonic.SelfSignedCertException
 import com.amplayer.navidrome.core.subsonic.ServerDraft
 import com.amplayer.navidrome.core.subsonic.ServerRepository
 import com.amplayer.navidrome.core.subsonic.SubsonicApiClient
-import com.amplayer.navidrome.core.subsonic.SubsonicApiException
 import com.amplayer.navidrome.core.subsonic.SubsonicUrlNormalizer
+import com.amplayer.navidrome.data.recommendations.DailySourceTransitions
 import com.amplayer.navidrome.local.LocalFolderLibraryManager
 import com.amplayer.navidrome.local.LocalFolderManifestCodec
 import com.amplayer.navidrome.local.LocalFolderStats
+import com.amplayer.navidrome.ui.common.ErrorMessages
 import com.amplayer.navidrome.ui.server.ServerRemovalImpact
+import com.amplayer.navidrome.util.findCause
+import com.amplayer.navidrome.util.runCatchingCancellable
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.util.concurrent.atomic.AtomicLong
@@ -43,11 +42,13 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
@@ -56,6 +57,9 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 
 /**
  * Dedicated domain ViewModel for server lifecycle, multi-endpoint routing & probing, credentials /
@@ -74,10 +78,12 @@ class ServerSessionViewModel internal constructor(
     private val getString: (Int, Array<out Any>) -> String = { id, _ -> id.toString() },
     private val offlineDownloadStore: OfflineDownloadStore? = null,
     private val syncMutationRepository: SyncMutationRepository? = null,
+    private val dailyRecommendationStore: DailyRecommendationStore? = null,
+    private val dailyTransitions: DailySourceTransitions = DailySourceTransitions(),
 ) : ViewModel() {
 
     @Inject
-    constructor(
+    internal constructor(
         serverRepository: ServerRepository,
         libraryRepository: LibraryRepository,
         localFolderLibraryManager: LocalFolderLibraryManager,
@@ -85,6 +91,8 @@ class ServerSessionViewModel internal constructor(
         subsonicApiClient: SubsonicApiClient,
         offlineDownloadStore: OfflineDownloadStore,
         syncMutationRepository: SyncMutationRepository,
+        dailyRecommendationStore: DailyRecommendationStore,
+        dailyTransitions: DailySourceTransitions,
         @ApplicationContext context: Context,
     ) : this(
         serverRepository = serverRepository,
@@ -96,6 +104,8 @@ class ServerSessionViewModel internal constructor(
         getString = { id, args -> context.getString(id, *args) },
         offlineDownloadStore = offlineDownloadStore,
         syncMutationRepository = syncMutationRepository,
+        dailyRecommendationStore = dailyRecommendationStore,
+        dailyTransitions = dailyTransitions,
     )
 
     private val scope: CoroutineScope = scopeOverride ?: viewModelScope
@@ -151,6 +161,18 @@ class ServerSessionViewModel internal constructor(
     private val _probingServerIds = MutableStateFlow<Set<ServerId>>(emptySet())
     val probingServerIds: StateFlow<Set<ServerId>> = _probingServerIds.asStateFlow()
 
+    init {
+        dailyRecommendationStore?.let { store ->
+            scope.launch {
+                serverRepository.activeServer.collectLatest { server ->
+                    if (server != null && server.isLocalFolder == server.id.isLocalFolderId) {
+                        runCatchingCancellable { store.activate(server.id) }
+                    }
+                }
+            }
+        }
+    }
+
     private var loadMusicFoldersJob: Job? = null
     private var draftProbeJob: Job? = null
     private val nextRemovalRequestId = AtomicLong(1L)
@@ -187,10 +209,38 @@ class ServerSessionViewModel internal constructor(
                 }
             }
 
+    private val sourceEditLock = Mutex()
+
     fun selectMusicFolder(folderId: String?) {
         val server = activeServer.value ?: return
+        val folder = folderId?.trim()?.takeIf { it.isNotEmpty() }
+        editDailySource(server.id) { serverRepository.updateMusicFolder(server.id, folder) }
+    }
+
+    private fun editDailySource(serverId: ServerId?, edit: suspend () -> Unit) {
+        val pending = dailyTransitions.pending
+        val effectiveId = if (pending != null) pending.target else activeServer.value?.id
+        val transition = serverId?.takeIf { it == effectiveId }?.let { dailyTransitions.begin(it, mirror = false) }
         scope.launch {
-            serverRepository.updateMusicFolder(server.id, folderId)
+            sourceEditLock.withLock {
+                try {
+                    runCatchingCancellable { edit() }.onFailure { failure ->
+                        _formState.update { it.copy(errorMessage = ErrorMessages.formatConnectionError(failure, getString)) }
+                    }
+                } finally {
+                    if (transition != null) finishDailyTransition(transition)
+                }
+            }
+        }
+    }
+
+    private suspend fun finishDailyTransition(transition: DailySourceTransitions.Pending) {
+        if (dailyTransitions.pending !== transition) return
+        withContext(NonCancellable) {
+            val actual = runCatching { serverRepository.activeServer.first() }.getOrElse { activeServer.value }
+            if (dailyTransitions.pending !== transition) return@withContext
+            if (sessionCoordinator.currentServerId() != actual?.id) sessionCoordinator.prepareSwitch(actual?.id)
+            dailyTransitions.finish(transition, actual)
         }
     }
 
@@ -287,7 +337,7 @@ class ServerSessionViewModel internal constructor(
                 _formState.update { current ->
                     current.copy(
                         isProbingEndpoints = false,
-                        errorMessage = formatConnectionError(error),
+                        errorMessage = ErrorMessages.formatConnectionError(error, getString),
                     )
                 }
             }
@@ -340,7 +390,7 @@ class ServerSessionViewModel internal constructor(
         val previousPrimaryUrl = existingId?.let { id ->
             servers.value.firstOrNull { it.id == id }?.primaryUrl
         }
-        scope.launch {
+        editDailySource(existingId) {
             _formState.value = ServerFormUiState(isSubmitting = true)
             // Clear stale scan cache BEFORE persisting the new manifest so the subsequent
             // LibraryBrowseViewModel scan writes fresh stats without racing clearServerCache().
@@ -401,7 +451,7 @@ class ServerSessionViewModel internal constructor(
             folderUri = trimmedUri,
         )
         val updatedName = LocalFolderManifestCodec.deriveServerName(updatedManifest)
-        scope.launch {
+        editDailySource(target.id) {
             serverRepository.saveLocalFolderServer(
                 name = updatedName,
                 folderUri = updatedManifest,
@@ -428,7 +478,7 @@ class ServerSessionViewModel internal constructor(
             folderUri = folderUri,
             enabled = enabled,
         )
-        scope.launch {
+        editDailySource(server.id) {
             serverRepository.saveLocalFolderServer(
                 name = server.name,
                 folderUri = updatedManifest,
@@ -466,7 +516,7 @@ class ServerSessionViewModel internal constructor(
         val usedByOtherServer = servers.value
             .filter { it.id != server.id && it.isLocalFolder }
             .any { trimmedUri in LocalFolderManifestCodec.allUris(it.primaryUrl) }
-        scope.launch {
+        editDailySource(server.id) {
             serverRepository.saveLocalFolderServer(
                 name = updatedName,
                 folderUri = updatedManifest,
@@ -480,14 +530,19 @@ class ServerSessionViewModel internal constructor(
     }
 
     fun selectServer(serverId: ServerId) {
-        if (activeServer.value?.id == serverId && sessionCoordinator.isActiveServer(serverId)) {
-            return
-        }
-        if (!sessionCoordinator.isActiveServer(serverId)) {
-            sessionCoordinator.prepareSwitch(nextServerId = serverId)
-        }
+        if (dailyTransitions.pending == null && activeServer.value?.id == serverId && sessionCoordinator.isActiveServer(serverId)) return
+        val transition = dailyTransitions.begin(serverId, mirror = true)
+        if (!sessionCoordinator.isActiveServer(serverId)) sessionCoordinator.prepareSwitch(serverId)
         scope.launch {
-            serverRepository.setActiveServer(serverId)
+            sourceEditLock.withLock {
+                try {
+                    runCatchingCancellable { serverRepository.setActiveServer(serverId) }.onFailure { failure ->
+                        _formState.update { it.copy(errorMessage = ErrorMessages.formatConnectionError(failure, getString)) }
+                    }
+                } finally {
+                    finishDailyTransition(transition)
+                }
+            }
         }
     }
 
@@ -508,14 +563,14 @@ class ServerSessionViewModel internal constructor(
      * that would be affected by removing [serverId].
      */
     suspend fun computeServerRemovalImpact(serverId: ServerId): ServerRemovalImpact {
-        val offlineCount = runCatchingExceptCancel {
+        val offlineCount = runCatchingCancellable {
             offlineDownloadStore?.observeAll(serverId)?.first()
                 ?.count { it.status != DownloadStatus.DELETING } ?: 0
         }.getOrDefault(0)
-        val devicePlaylistCount = runCatchingExceptCancel {
+        val devicePlaylistCount = runCatchingCancellable {
             libraryRepository.observePlaylists(serverId).first().count { it.isDevicePlaylist }
         }.getOrDefault(0)
-        val pendingSyncCount = runCatchingExceptCancel {
+        val pendingSyncCount = runCatchingCancellable {
             val scrobbles = syncMutationRepository?.getPendingScrobbles(serverId, limit = 1_000)?.size ?: 0
             val stars = syncMutationRepository?.getPendingStarMutations(serverId, limit = 1_000)?.size ?: 0
             scrobbles + stars
@@ -556,21 +611,30 @@ class ServerSessionViewModel internal constructor(
 
     fun deleteServer(serverId: ServerId) {
         val deletedConfig = servers.value.firstOrNull { it.id == serverId }
-        if (sessionCoordinator.isActiveServer(serverId)) {
-            sessionCoordinator.prepareSwitch(nextServerId = null)
-        }
+        val effectiveId = dailyTransitions.pending?.let { it.target } ?: activeServer.value?.id
+        val transition = if (effectiveId == serverId) dailyTransitions.begin(null, mirror = false) else null
+        if (sessionCoordinator.isActiveServer(serverId)) sessionCoordinator.prepareSwitch(nextServerId = null)
         scope.launch {
-            serverRepository.deleteServer(serverId)
-            if (deletedConfig?.isLocalFolder == true) {
-                localFolderLibraryManager.clearServerCache(serverId)
-                val referencedUris = servers.value
-                    .filter { it.id != serverId && it.isLocalFolder }
-                    .flatMap { LocalFolderManifestCodec.allUris(it.primaryUrl) }.toSet()
-                LocalFolderManifestCodec.allUris(deletedConfig.primaryUrl)
-                    .filterNot { it in referencedUris }
-                    .forEach(localFolderLibraryManager::releaseSingleFolderPermission)
+            sourceEditLock.withLock {
+                try {
+                    runCatchingCancellable {
+                        dailyRecommendationStore?.revoke(serverId)
+                        serverRepository.deleteServer(serverId)
+                        if (deletedConfig?.isLocalFolder == true) {
+                            localFolderLibraryManager.clearServerCache(serverId)
+                            val referencedUris = servers.value
+                                .filter { it.id != serverId && it.isLocalFolder }
+                                .flatMap { LocalFolderManifestCodec.allUris(it.primaryUrl) }.toSet()
+                            LocalFolderManifestCodec.allUris(deletedConfig.primaryUrl)
+                                .filterNot { it in referencedUris }
+                                .forEach(localFolderLibraryManager::releaseSingleFolderPermission)
+                        }
+                        libraryRepository.clearServerData(serverId)
+                    }.onFailure { failure -> _formState.update { it.copy(errorMessage = ErrorMessages.formatConnectionError(failure, getString)) } }
+                } finally {
+                    if (transition != null) finishDailyTransition(transition)
+                }
             }
-            libraryRepository.clearServerData(serverId)
         }
     }
 
@@ -623,7 +687,7 @@ class ServerSessionViewModel internal constructor(
         val client = subsonicApiClient ?: return
         loadMusicFoldersJob?.cancel()
         loadMusicFoldersJob = scope.launch {
-            val folders = connectionResult { client.getMusicFolders(serverId) }.getOrNull()
+            val folders = runCatchingCancellable { client.getMusicFolders(serverId) }.getOrNull()
             _formState.update { it.copy(musicFolders = folders) }
         }
     }
@@ -642,7 +706,7 @@ class ServerSessionViewModel internal constructor(
         draft: ServerDraft,
         musicFolder: ServerMusicFolderSelection? = null,
         activateImmediately: Boolean = true,
-        onSaved: () -> Unit,
+        onSaved: (ServerSaveOutcome) -> Unit = {},
     ) {
         runServerDraft(
             draft = draft,
@@ -674,7 +738,7 @@ class ServerSessionViewModel internal constructor(
         testOnly: Boolean,
         musicFolder: ServerMusicFolderSelection?,
         activateImmediately: Boolean,
-        onSaved: () -> Unit,
+        onSaved: (ServerSaveOutcome) -> Unit,
     ) {
         if (_formState.value.isSubmitting) return
         val existing = draft.id?.let { id -> servers.value.firstOrNull { it.id == id && !it.isLocalFolder } }
@@ -693,15 +757,18 @@ class ServerSessionViewModel internal constructor(
             )
         }
         scope.launch {
-            val result = connectionResult {
+            var saveOutcome: ServerSaveOutcome? = null
+            val result = runCatchingCancellable {
                 if (testOnly) {
                     serverRepository.testServerConnection(draft).getOrThrow()
                     existing?.takeUnless { draft.changesCredentialsOrIdentityFrom(it) }?.let { saved ->
-                        subsonicApiClient?.let { client -> connectionResult { client.getMusicFolders(saved.id) }.getOrNull() }
+                        subsonicApiClient?.let { client -> runCatchingCancellable { client.getMusicFolders(saved.id) }.getOrNull() }
                     }
                 } else {
+                    val credentialsOrIdentityChanged =
+                        existing != null && draft.changesCredentialsOrIdentityFrom(existing)
                     val saved = if (existing != null &&
-                        !draft.changesCredentialsOrIdentityFrom(existing) &&
+                        !credentialsOrIdentityChanged &&
                         !draft.changesRouteConnectivityFrom(existing)
                     ) {
                         // Rename or route metadata/order/mode edit on an existing server: save cleanly
@@ -715,9 +782,15 @@ class ServerSessionViewModel internal constructor(
                         serverRepository.updateMusicFolder(saved.id, musicFolder.id)
                     }
                     // Advance session epoch ONLY when server identity or credentials changed on the active server.
-                    if (existing != null && draft.changesCredentialsOrIdentityFrom(existing)) {
+                    if (credentialsOrIdentityChanged) {
                         sessionCoordinator.invalidateEditedServer(saved.id)
                     }
+                    saveOutcome = ServerSaveOutcome(
+                        needsLibraryRefresh = existing != null &&
+                            saved.id == activeServer.value?.id &&
+                            (credentialsOrIdentityChanged || musicFolder != null),
+                        shouldCloseModal = existing == null && activateImmediately,
+                    )
                     null
                 }
             }
@@ -738,15 +811,24 @@ class ServerSessionViewModel internal constructor(
                         }
                     } else {
                         _formState.value = ServerFormUiState()
-                        onSaved()
+                        onSaved(
+                            saveOutcome ?: ServerSaveOutcome(
+                                needsLibraryRefresh = false,
+                                shouldCloseModal = existing == null && activateImmediately,
+                            ),
+                        )
                     }
                 },
                 onFailure = { error ->
-                    val certError = findCause<SelfSignedCertException>(error)
+                    val certError = error.findCause<SelfSignedCertException>()
                     _formState.update {
                         it.copy(
                             isSubmitting = false,
-                            errorMessage = if (certError == null) formatConnectionError(error) else null,
+                            errorMessage = if (certError == null) {
+                                ErrorMessages.formatConnectionError(error, getString)
+                            } else {
+                                null
+                            },
                             pendingTofuCert = certError?.let { cert ->
                                 PendingTofuCertificate(
                                     draft = draft,
@@ -765,7 +847,7 @@ class ServerSessionViewModel internal constructor(
         }
     }
 
-    fun confirmPendingTofuCert(onSaved: () -> Unit) {
+    fun confirmPendingTofuCert(onSaved: (ServerSaveOutcome) -> Unit = {}) {
         val pending = _formState.value.pendingTofuCert ?: return
         val savedServerId = pending.savedServerId
         val targetEndpointId = pending.endpointId
@@ -783,7 +865,9 @@ class ServerSessionViewModel internal constructor(
                     probeServerEndpoints(savedServerId, targetEndpointId)
                 } else {
                     pinResult.exceptionOrNull()?.let { err ->
-                        _formState.update { it.copy(errorMessage = formatConnectionError(err)) }
+                        _formState.update {
+                            it.copy(errorMessage = ErrorMessages.formatConnectionError(err, getString))
+                        }
                     }
                 }
             }
@@ -859,49 +943,15 @@ class ServerSessionViewModel internal constructor(
     }
 
     private fun text(id: Int, vararg args: Any): String = getString(id, args)
-
-    private fun formatConnectionError(error: Throwable): String {
-        val apiError = findCause<SubsonicApiException>(error)
-        return when {
-            apiError?.isAuthenticationError == true -> text(R.string.server_settings_auth_error, apiError.code)
-            apiError != null -> text(R.string.server_settings_api_error, apiError.code, apiError.message.orEmpty())
-            findCause<CertificatePinMismatchException>(error) != null -> text(R.string.server_settings_pin_error)
-            findCause<ConflictingCertificatePinException>(error) != null ->
-                text(R.string.server_settings_pin_conflict_error)
-            findCause<InsecureHttpNotAllowedException>(error) != null -> text(R.string.server_settings_http_error)
-            findCause<InvalidServerUrlQueryOrFragmentException>(error) != null ->
-                text(R.string.server_settings_url_query_fragment_error)
-            findCause<DuplicateServerUrlsException>(error) != null ->
-                text(R.string.server_settings_duplicate_url_error)
-            else -> text(R.string.server_settings_connection_error, error.javaClass.simpleName)
-        }
-    }
-
-    private inline fun <T> connectionResult(block: () -> T): Result<T> = try {
-        Result.success(block())
-    } catch (e: CancellationException) {
-        throw e
-    } catch (e: Exception) {
-        Result.failure(e)
-    }
-
-    private inline fun <T> runCatchingExceptCancel(block: () -> T): Result<T> = try {
-        Result.success(block())
-    } catch (e: CancellationException) {
-        throw e
-    } catch (e: Exception) {
-        Result.failure(e)
-    }
-
-    private inline fun <reified T : Throwable> findCause(throwable: Throwable): T? {
-        var current: Throwable? = throwable
-        while (current != null) {
-            if (current is T) return current
-            current = current.cause
-        }
-        return null
-    }
 }
+
+/**
+ * Outcome returned after saving a server draft (directly or via TOFU confirmation).
+ */
+data class ServerSaveOutcome(
+    val needsLibraryRefresh: Boolean,
+    val shouldCloseModal: Boolean,
+)
 
 internal data class ServerRemovalRequest(
     val serverId: ServerId,

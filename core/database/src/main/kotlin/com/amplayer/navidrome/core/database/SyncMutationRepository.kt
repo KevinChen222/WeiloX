@@ -112,6 +112,16 @@ interface SyncMutationRepository {
     )
 
     /**
+     * Optimistically increments local `playCount` and advances `playedAtEpochMs` after a
+     * scrobble submission is acknowledged by the server.
+     */
+    suspend fun recordScrobblePlayLocal(
+        serverId: ServerId,
+        songId: String,
+        playedAtEpochMs: Long,
+    ) {}
+
+    /**
      * Observes all non-zero per-song lyrics timeline offsets (`songId -> userOffsetMs`)
      * for backup export (M6.13).
      */

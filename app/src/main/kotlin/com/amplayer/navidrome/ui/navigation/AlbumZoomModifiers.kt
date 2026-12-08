@@ -1,0 +1,230 @@
+package com.amplayer.navidrome.ui.navigation
+
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.composed
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.graphics.drawscope.ContentDrawScope
+import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.graphics.rememberGraphicsLayer
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.node.CompositionLocalConsumerModifierNode
+import androidx.compose.ui.node.DrawModifierNode
+import androidx.compose.ui.node.LayoutAwareModifierNode
+import androidx.compose.ui.node.ModifierNodeElement
+import androidx.compose.ui.node.currentValueOf
+import androidx.compose.ui.platform.InspectorInfo
+import androidx.compose.ui.unit.IntSize
+import kotlin.math.roundToInt
+
+/**
+ * Tracks a Home / Library / Artist album card's root-space coordinates passively in [boundsRef]
+ * via a zero-`composed {}` [Modifier.Node] (`LayoutAwareModifierNode` + `DrawModifierNode`) and
+ * suppresses ONLY the source card's draw while [LocalAlbumZoomController] owns the shared zoom
+ * transition for [sourceKey] — eliminating per-card `composed {}`, `DisposableEffect`,
+ * `onGloballyPositioned`, and idle `graphicsLayer` allocations during 120Hz scrolling.
+ */
+fun Modifier.albumZoomSourceArtwork(
+    sourceKey: String,
+    boundsRef: AlbumTileBoundsRef,
+): Modifier = this then AlbumZoomSourceArtworkElement(
+    sourceKey = sourceKey,
+    boundsRef = boundsRef,
+)
+
+private data class AlbumZoomSourceArtworkElement(
+    val sourceKey: String,
+    val boundsRef: AlbumTileBoundsRef,
+) : ModifierNodeElement<AlbumZoomSourceArtworkNode>() {
+    override fun create(): AlbumZoomSourceArtworkNode = AlbumZoomSourceArtworkNode(
+        sourceKey = sourceKey,
+        boundsRef = boundsRef,
+    )
+
+    override fun update(node: AlbumZoomSourceArtworkNode) {
+        node.update(sourceKey = sourceKey, boundsRef = boundsRef)
+    }
+
+    override fun InspectorInfo.inspectableProperties() {
+        name = "albumZoomSourceArtwork"
+        properties["sourceKey"] = sourceKey
+    }
+}
+
+private class AlbumZoomSourceArtworkNode(
+    private var sourceKey: String,
+    private var boundsRef: AlbumTileBoundsRef,
+) : Modifier.Node(),
+    CompositionLocalConsumerModifierNode,
+    LayoutAwareModifierNode,
+    DrawModifierNode {
+
+    private var registeredKey: String? = null
+    private var registeredController: AlbumZoomController? = null
+
+    override fun onAttach() {
+        syncBinding()
+    }
+
+    override fun onDetach() {
+        boundsRef.coordinates = null
+        boundsRef.topChromeKey = null
+        registeredKey?.let { key ->
+            registeredController?.onSourceArtworkDisposed(key)
+        }
+        registeredKey = null
+        registeredController = null
+    }
+
+    fun update(sourceKey: String, boundsRef: AlbumTileBoundsRef) {
+        val oldBoundsRef = this.boundsRef
+        this.sourceKey = sourceKey
+        this.boundsRef = boundsRef
+        if (oldBoundsRef !== boundsRef) {
+            oldBoundsRef.coordinates = null
+            oldBoundsRef.topChromeKey = null
+        }
+        if (isAttached) {
+            syncBinding()
+        }
+    }
+
+    private fun syncBinding(): AlbumZoomController? {
+        val controller = currentValueOf(LocalAlbumZoomController)
+        boundsRef.topOcclusionPxProvider = currentValueOf(LocalAlbumZoomTopOcclusionPx)
+        boundsRef.topChromeKey = currentValueOf(LocalAlbumZoomTopChromeKey)
+        if (registeredKey != sourceKey || registeredController !== controller) {
+            registeredKey?.let { oldKey ->
+                registeredController?.onSourceArtworkDisposed(oldKey)
+            }
+            registeredKey = sourceKey
+            registeredController = controller
+            controller?.onSourceArtworkComposed(sourceKey)
+        }
+        return controller
+    }
+
+    private fun updateLiveZoomBoundsIfActive(
+        controller: AlbumZoomController?,
+        coordinates: LayoutCoordinates?,
+    ) {
+        if (controller == null || !controller.isActive) return
+        if (controller.activeAnchor?.sourceKey != sourceKey) return
+        val coords = coordinates?.takeIf { it.isAttached } ?: return
+        val unclipped = coords.unclippedBoundsInRoot()
+        val rawVisible = coords.boundsInRoot().takeIf { !it.isEmpty }
+        if (!unclipped.isEmpty) {
+            val effectiveVisible = applyTopOcclusionToVisibleRect(
+                unclippedBoundsInRoot = unclipped,
+                visibleBoundsInRoot = rawVisible,
+                topOcclusionBottomPx = boundsRef.topOcclusionPxProvider?.invoke() ?: 0f,
+            )
+            boundsRef.boundsInRoot = unclipped
+            boundsRef.rawVisibleBoundsInRoot = rawVisible
+            boundsRef.visibleBoundsInRoot = effectiveVisible
+            controller.updateLiveSourceBounds(
+                sourceKey = sourceKey,
+                boundsInRoot = unclipped,
+                visibleBoundsInRoot = effectiveVisible,
+            )
+        }
+    }
+
+    override fun onPlaced(coordinates: LayoutCoordinates) {
+        if (!coordinates.isAttached) return
+        boundsRef.coordinates = coordinates
+        val controller = syncBinding()
+        updateLiveZoomBoundsIfActive(controller, coordinates)
+    }
+
+    override fun ContentDrawScope.draw() {
+        val controller = registeredController ?: currentValueOf(LocalAlbumZoomController)
+        if (controller != null && controller.isActive) {
+            updateLiveZoomBoundsIfActive(controller, boundsRef.coordinates)
+        }
+        if (controller?.hiddenSourceKey != sourceKey) {
+            drawContent()
+        }
+    }
+}
+
+/**
+ * Wraps a browse screen's floating top chrome (`AmTopProgressiveScrim` plus floating `<` / inline
+ * title / `排序` / `[ ☆ | ••• ]` / server pill / avatar controls) so that:
+ * - While idle or scrolling (`shouldProxySourceTopChrome == false`), records into a hardware
+ *   [GraphicsLayer] (`drawContent()` runs once) and immediately blits it via `drawLayer` so a
+ *   pristine, artwork-refracted snapshot is ALREADY warm before any tap (0-frame Open blackout).
+ * - While an album zoom launched from this screen is active (`shouldProxySourceTopChrome == true`),
+ *   suppresses drawing on Layer 0 (`0x + 1x = 1.0x`, zero double-blend) and freezes the pristine
+ *   snapshot so `hiddenSourceKey` blanking the tapped card never snaps Liquid Glass buttons white
+ *   before Close Landing — re-recording only if cold, resized, or if the user actively scrolls
+ *   Layer 0 underneath during interruptible `CLOSING`.
+ */
+fun Modifier.albumZoomSourceTopChrome(
+    key: AlbumZoomTopChromeKey,
+): Modifier = composed {
+    val zoomController = LocalAlbumZoomController.current ?: return@composed this
+    val chromeLayer = rememberGraphicsLayer()
+    val chromeState = remember(chromeLayer) { AlbumZoomSourceTopChromeState(chromeLayer) }
+    DisposableEffect(zoomController, key, chromeState) {
+        zoomController.registerSourceTopChrome(key, chromeState)
+        onDispose {
+            chromeState.hasRecorded = false
+            chromeState.recordedSize = IntSize.Zero
+            zoomController.unregisterSourceTopChrome(key, chromeState)
+        }
+    }
+    this
+        .onGloballyPositioned { coords ->
+            if (coords.isAttached) {
+                val pos = coords.positionInRoot()
+                if (pos.x.isFinite() && pos.y.isFinite() && chromeState.originInRoot != pos) {
+                    chromeState.originInRoot = pos
+                }
+            }
+        }
+        .drawWithCache {
+            val widthPx = size.width.roundToInt()
+            val heightPx = size.height.roundToInt()
+            val currentSize = IntSize(widthPx, heightPx)
+            onDrawWithContent {
+                if (!zoomController.shouldProxySourceTopChrome(key)) {
+                    if (widthPx > 0 && heightPx > 0) {
+                        chromeLayer.record(size = currentSize) {
+                            this@onDrawWithContent.drawContent()
+                        }
+                        chromeState.recordedSize = currentSize
+                        if (!chromeState.hasRecorded) {
+                            chromeState.hasRecorded = true
+                        }
+                        drawLayer(chromeLayer)
+                    } else {
+                        drawContent()
+                    }
+                    return@onDrawWithContent
+                }
+                val proxyAlpha = zoomController.currentSourceTopChromeAlpha()
+                if (
+                    proxyAlpha > 0.001f &&
+                    shouldReRecordProxiedTopChrome(
+                        hasRecorded = chromeState.hasRecorded,
+                        recordedSize = chromeState.recordedSize,
+                        currentSize = currentSize,
+                        hasScrolledSource = zoomController.hasActiveSourceScrolled(),
+                    )
+                ) {
+                    chromeLayer.record(size = currentSize) {
+                        this@onDrawWithContent.drawContent()
+                    }
+                    chromeState.recordedSize = currentSize
+                    if (!chromeState.hasRecorded) {
+                        chromeState.hasRecorded = true
+                    }
+                }
+            }
+        }
+}

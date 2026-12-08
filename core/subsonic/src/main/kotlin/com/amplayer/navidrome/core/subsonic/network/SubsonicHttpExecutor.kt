@@ -11,6 +11,7 @@ import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.subsonic.CertificatePinMismatchException
 import com.amplayer.navidrome.core.subsonic.SelfSignedCertException
 import com.amplayer.navidrome.core.subsonic.SubsonicApiException
+import com.amplayer.navidrome.core.subsonic.SubsonicRouteResult
 import com.amplayer.navidrome.core.subsonic.SubsonicUrlNormalizer
 import com.amplayer.navidrome.core.subsonic.httpRetryAfterMillis
 import com.amplayer.navidrome.core.subsonic.auth.SubsonicAuthGenerator
@@ -22,7 +23,10 @@ import com.amplayer.navidrome.core.subsonic.tls.SharedOkHttpClientFactory
 import com.amplayer.navidrome.core.subsonic.tls.TofuCertificateRegistry
 import com.amplayer.navidrome.core.subsonic.tls.TofuExceptionUnwrappingInterceptor
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 import okhttp3.Authenticator
 import okhttp3.Call
@@ -40,6 +44,10 @@ class SubsonicHttpStatusException internal constructor(
     message: String,
 ) : IOException(message) {
     var retryAfterMs: Long? = null
+        internal set
+
+    /** Actual responding endpoint for a routed read; absent when not attributable. */
+    var routeId: String? = null
         internal set
 }
 
@@ -67,7 +75,14 @@ internal class SubsonicHttpExecutor(
                 // OkHttp 5.3.2 can replay 503 Retry-After: 0 even with retries disabled.
                 // The shared TOFU hostname verifier also disables HTTP/2 cross-host coalescing.
                 if (response.code == 503 && response.header("Retry-After")?.toLongOrNull() == 0L) {
-                    response.newBuilder().removeHeader("Retry-After").build()
+                    response.newBuilder().apply {
+                        if (chain.request().tag(SubsonicTraffic::class.java) == SubsonicTraffic.BACKGROUND) {
+                            // Preserve the zero-delay signal as an expired HTTP date, which OkHttp won't replay.
+                            header("Retry-After", "Thu, 01 Jan 1970 00:00:00 GMT")
+                        } else {
+                            removeHeader("Retry-After")
+                        }
+                    }.build()
                 } else response
             }
             .build()
@@ -152,7 +167,7 @@ internal class SubsonicHttpExecutor(
                 clientOverride = clientOverride,
                 paramsProvider = { SubsonicAuthGenerator.buildUnauthenticatedParams() },
             )
-            SubsonicMappers.toCapabilities(response)
+            SubsonicMappers.toCapabilities(response.value)
         } catch (e: SubsonicHttpStatusException) {
             if (gracefulOnLegacyServer && e.statusCode == 404) {
                 OpenSubsonicCapabilities()
@@ -279,7 +294,7 @@ internal class SubsonicHttpExecutor(
         val startNs = System.nanoTime()
         return try {
             val body = executeHttpCall(probeClient, request, preserveErrorStatus = true)
-            parseSubsonicResponse(body)
+            parseSubsonicResponse(body.text)
             val elapsedMs = ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(0L)
             EndpointHealthSnapshot(
                 endpointId = endpoint.id,
@@ -316,7 +331,7 @@ internal class SubsonicHttpExecutor(
         // A lost response can hide a successful submission. Only update the route for a later call.
         try {
             val body = executeHttpCall(singleAttemptClient, request, preserveErrorStatus = true)
-            parseSubsonicResponse(body)
+            parseSubsonicResponse(body.text)
         } catch (e: Exception) {
             if (route != null && canRotateScrobbleRoute(e)) {
                 endpointResolver.recordScrobbleResult(server.id, route, succeeded = false)
@@ -367,6 +382,24 @@ internal class SubsonicHttpExecutor(
             clientOverride = clientOverride,
             paramsProvider = { authenticatedParams(server, secret) + endpointParams },
             traffic = traffic,
+        ).value
+    }
+
+    suspend fun executeRecommendation(
+        server: ServerConfig,
+        secret: String,
+        endpoint: String,
+        endpointParams: List<Pair<String, String>>,
+    ): SubsonicRouteResult<SubsonicResponseDto> {
+        certificateRegistry.updateServer(server)
+        return executeWithFailover(
+            server = server,
+            routeServerId = server.id,
+            endpoint = endpoint,
+            useFormPost = server.capabilities.supportsFormPost,
+            paramsProvider = { authenticatedParams(server, secret) + endpointParams },
+            traffic = SubsonicTraffic.BACKGROUND,
+            recommendation = true,
         )
     }
 
@@ -385,8 +418,9 @@ internal class SubsonicHttpExecutor(
         singleAttemptEndpoint: ResolvedServerEndpoint? = null,
         clientOverride: OkHttpClient? = null,
         traffic: SubsonicTraffic = SubsonicTraffic.INTERACTIVE,
+        recommendation: Boolean = false,
         paramsProvider: () -> List<Pair<String, String>>,
-    ): SubsonicResponseDto {
+    ): SubsonicRouteResult<SubsonicResponseDto> {
         val activeClient = clientOverride ?: okHttpClient
         val allUrls = server.resolvedEndpoints().map { it.url }
         activeClient.shareSubsonicRouteBudget(allUrls)
@@ -397,7 +431,7 @@ internal class SubsonicHttpExecutor(
         }
         val client = when {
             clientOverride != null -> clientOverride
-            singleAttemptEndpoint != null -> singleAttemptClient
+            recommendation || singleAttemptEndpoint != null -> singleAttemptClient
             else -> okHttpClient
         }
         var lastError: Throwable? = null
@@ -413,17 +447,35 @@ internal class SubsonicHttpExecutor(
                     params = paramsProvider(),
                     traffic = traffic,
                 )
-                val bodyText = executeHttpCall(client, request)
-                val parsed = parseSubsonicResponse(bodyText)
+                // A recommendation attempt cannot redirect to another responder. The loop still
+                // permits explicit configured failover for eligible reachability failures.
+                val body = executeHttpCall(client, request, recommendation = recommendation)
+                val parsed = try {
+                    parseSubsonicResponse(body.text, retryAfterMs = body.retryAfterMs)
+                } catch (e: SerializationException) {
+                    if (body.retryAfterMs == null) throw e
+                    throw SubsonicHttpStatusException(body.statusCode, "Invalid Subsonic response with Retry-After").apply {
+                        retryAfterMs = body.retryAfterMs
+                        initCause(e)
+                    }
+                }
+                if (recommendation) currentCoroutineContext().ensureActive()
                 if (routeServerId != null) {
                     val latencyMs = ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(0L)
                     val routedConfig = if (server.id == routeServerId) server else server.copy(id = routeServerId)
                     endpointResolver.markEndpointSuccess(routedConfig, candidate.endpointId, latencyMs)
                 }
-                return parsed
+                return SubsonicRouteResult(parsed, candidate.endpointId.takeIf { recommendation }, body.retryAfterMs)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
+                if (recommendation) {
+                    currentCoroutineContext().ensureActive()
+                    when (e) {
+                        is SubsonicHttpStatusException -> e.routeId = candidate.endpointId
+                        is SubsonicApiException -> e.routeId = candidate.endpointId
+                    }
+                }
                 lastError = e
                 if (routeServerId != null && singleAttemptEndpoint == null && shouldRecordRuntimeFailure(e)) {
                     val routedConfig = if (server.id == routeServerId) server else server.copy(id = routeServerId)
@@ -518,14 +570,17 @@ internal class SubsonicHttpExecutor(
         }
     }
 
+    private data class HttpPayload(val text: String, val statusCode: Int, val retryAfterMs: Long?)
+
     private suspend fun executeHttpCall(
         client: OkHttpClient,
         request: Request,
         preserveErrorStatus: Boolean = false,
-    ): String {
+        recommendation: Boolean = false,
+    ): HttpPayload {
         return suspendCancellableCoroutine { continuation ->
             val completed = AtomicBoolean(false)
-            fun complete(result: Result<String>) {
+            fun complete(result: Result<HttpPayload>) {
                 if (completed.compareAndSet(false, true)) continuation.resumeWith(result)
             }
 
@@ -545,7 +600,7 @@ internal class SubsonicHttpExecutor(
                         }
 
                         override fun onResponse(call: Call, response: Response) {
-                            complete(runCatching { response.use { readResponseBody(it, preserveErrorStatus) } })
+                            complete(runCatching { response.use { readResponseBody(it, preserveErrorStatus, recommendation) } })
                         }
                     },
                 )
@@ -555,16 +610,23 @@ internal class SubsonicHttpExecutor(
         }
     }
 
-    private fun readResponseBody(response: Response, preserveErrorStatus: Boolean): String {
+    private fun readResponseBody(response: Response, preserveErrorStatus: Boolean, recommendation: Boolean): HttpPayload {
+        val retryAfter = response.header("Retry-After")
+        val retryAfterMs = httpRetryAfterMillis(retryAfter)
+            ?: 0L.takeIf { recommendation && (retryAfter != null || response.code == 429) }
         val body = try {
             response.body.string()
         } catch (e: IOException) {
-            val preserveStatus = response.retryAfterDelayMs() != null || (preserveErrorStatus && response.code !in 502..504)
-            if (response.isSuccessful || !preserveStatus) throw e
-            // A truncated error body must not turn an HTTP rejection into a reachability failure.
-            throw response.toStatusException().apply { initCause(e) }
+            val preserveStatus = if (response.isSuccessful) {
+                recommendation && retryAfterMs != null
+            } else {
+                retryAfterMs != null || ((preserveErrorStatus || recommendation) && response.code !in 502..504)
+            }
+            if (!preserveStatus) throw e
+            // A truncated body must not turn a rejection/backoff signal into a reachability failure.
+            throw response.toStatusException(retryAfterMs).apply { initCause(e) }
         }
-        if (response.isSuccessful) return body
+        if (response.isSuccessful) return HttpPayload(body, response.code, retryAfterMs.takeIf { recommendation })
 
         // Some OpenSubsonic servers return structured JSON errors even on HTTP 4xx.
         val subsonicError = runCatching {
@@ -576,7 +638,7 @@ internal class SubsonicHttpExecutor(
                 message = subsonicError.message?.takeIf { it.isNotBlank() }
                     ?: "Subsonic error ${subsonicError.code}",
                 httpStatusCode = response.code,
-                retryAfterMs = response.retryAfterDelayMs(),
+                retryAfterMs = retryAfterMs,
             )
         }
         if (response.code == 403) {
@@ -584,27 +646,25 @@ internal class SubsonicHttpExecutor(
                 code = SubsonicApiException.ERROR_NOT_AUTHORIZED,
                 message = "HTTP 403 Forbidden",
                 httpStatusCode = response.code,
-                retryAfterMs = response.retryAfterDelayMs(),
+                retryAfterMs = retryAfterMs,
             )
         }
-        throw response.toStatusException()
+        throw response.toStatusException(retryAfterMs)
     }
 
-    private fun Response.toStatusException() = SubsonicHttpStatusException(
+    private fun Response.toStatusException(delayMs: Long?) = SubsonicHttpStatusException(
         statusCode = code,
         message = "HTTP $code $message".trim(),
-    ).apply { retryAfterMs = retryAfterDelayMs() }
+    ).apply { retryAfterMs = delayMs }
 
-    private fun Response.retryAfterDelayMs(): Long? = httpRetryAfterMillis(header("Retry-After"))
-
-    private fun parseSubsonicResponse(bodyText: String): SubsonicResponseDto {
+    private fun parseSubsonicResponse(bodyText: String, retryAfterMs: Long? = null): SubsonicResponseDto {
         val envelope = json.decodeFromString<SubsonicEnvelopeDto>(bodyText)
         val payload = envelope.response
         if (!payload.status.equals("ok", ignoreCase = true) || payload.error != null) {
             val errorCode = payload.error?.code ?: SubsonicApiException.ERROR_GENERIC
             val errorMessage = payload.error?.message?.takeIf { it.isNotBlank() }
                 ?: "Subsonic request failed (status=${payload.status})"
-            throw SubsonicApiException(code = errorCode, message = errorMessage)
+            throw SubsonicApiException(code = errorCode, message = errorMessage, httpStatusCode = null, retryAfterMs = retryAfterMs)
         }
         return payload
     }

@@ -36,6 +36,8 @@ internal data class SubsonicResponseDto(
     val searchResult3: SearchResult3Dto? = null,
     val similarSongs2: SongsListDto? = null,
     val randomSongs: SongsListDto? = null,
+    val topSongs: SongsListDto? = null,
+    val artistInfo2: ArtistInfo2Dto? = null,
     val lyricsList: LyricsListDto? = null,
     val lyrics: LegacyLyricsDto? = null,
     val tokenInfo: TokenInfoDto? = null,
@@ -162,12 +164,14 @@ internal data class ChildDto(
     val channelCount: Int? = null,
     val replayGain: ReplayGainDto? = null,
     val playCount: Long? = null,
+    val played: String? = null,
     val starred: String? = null,
     val userRating: Int? = null,
     val path: String? = null,
     val musicFolderId: JsonPrimitive? = null,
     val explicitStatus: String? = null,
     val copyright: String? = null,
+    val bpm: Int? = null,
 )
 
 @Serializable
@@ -268,6 +272,17 @@ internal data class SearchResult3Dto(
 @Serializable
 internal data class SongsListDto(
     val song: List<ChildDto> = emptyList(),
+)
+
+@Serializable
+internal data class ArtistInfo2Dto(
+    val biography: String? = null,
+    val musicBrainzId: String? = null,
+    val lastFmUrl: String? = null,
+    val smallImageUrl: String? = null,
+    val mediumImageUrl: String? = null,
+    val largeImageUrl: String? = null,
+    val similarArtist: List<ArtistId3Dto> = emptyList(),
 )
 
 internal fun JsonPrimitive?.stringOrNull(): String? =

@@ -8,6 +8,7 @@ import com.amplayer.navidrome.core.database.StarTargetType
 import com.amplayer.navidrome.core.database.dao.AlbumDao
 import com.amplayer.navidrome.core.database.dao.ArtistDao
 import com.amplayer.navidrome.core.database.dao.OfflineDownloadDao
+import com.amplayer.navidrome.core.database.dao.SongDao
 import com.amplayer.navidrome.core.database.dao.SongLyricsOffsetProjection
 import com.amplayer.navidrome.core.database.dao.SongLyricsUserOffsetDao
 import com.amplayer.navidrome.core.database.dao.SyncMutationDao
@@ -184,11 +185,25 @@ class RoomOfflineDownloadAndSyncRepositoryTest {
         val albumDao = FakeAlbumDao()
         val artistDao = FakeArtistDao()
         val userOffsetDao = InMemorySongLyricsUserOffsetDaoForSync()
+        val scrobblePlays = mutableListOf<Triple<String, String, Long>>()
+        val songDao = java.lang.reflect.Proxy.newProxyInstance(
+            SongDao::class.java.classLoader,
+            arrayOf(SongDao::class.java),
+        ) { _, method, args ->
+            when (method.name) {
+                "recordScrobblePlay" -> {
+                    scrobblePlays += Triple(args[0] as String, args[1] as String, args[2] as Long)
+                    Unit
+                }
+                else -> error("Unexpected SongDao call: ${method.name}")
+            }
+        } as SongDao
         val repo = RoomSyncMutationRepository(
             syncMutationDao = syncDao,
             albumDao = albumDao,
             artistDao = artistDao,
             userOffsetDao = userOffsetDao,
+            songDao = songDao,
         )
 
         // 1. Scrobbles ordered chronologically with retry and delete
@@ -258,6 +273,11 @@ class RoomOfflineDownloadAndSyncRepositoryTest {
 
         repo.setArtistStarredLocal(serverA, "art-1", isStarred = true, starredAtEpochMs = 888L)
         assertTrue(artistDao.get(serverA.value, "art-1")!!.isStarred)
+
+        // 4b. Optimistic local scrobble play update delegates to SongDao.recordScrobblePlay
+        repo.recordScrobblePlayLocal(serverA, "song-1", playedAtEpochMs = 55_000L)
+        repo.recordScrobblePlayLocal(serverA, "   ", playedAtEpochMs = 55_000L)
+        assertEquals(listOf(Triple(serverA.value, "song-1", 55_000L)), scrobblePlays)
         assertEquals(888L, artistDao.get(serverA.value, "art-1")!!.starredAtEpochMs)
 
         // 5. Lyrics offsets export & restore via dedicated song_lyrics_user_offsets table with clamping

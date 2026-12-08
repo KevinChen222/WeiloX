@@ -83,10 +83,17 @@ class StarSyncManagerTest {
         val outcome = OfflineSyncDelivery(syncRepo, api, manager).drain(listOf(serverId))
         assertEquals(OfflineSyncDelivery.Outcome.COMPLETE, outcome)
 
-        // Scrobbles replayed in chronological order in one batch
+        // Scrobbles replayed in chronological order in one batch + optimistic local play updates recorded
         assertEquals(1, api.scrobbleBatches.size)
         assertEquals(listOf("song-a", "song-b"), api.scrobbleBatches[0].first)
         assertEquals(listOf(10_000L, 20_000L), api.scrobbleBatches[0].second)
+        assertEquals(
+            listOf(
+                Triple(serverId, "song-a", 10_000L),
+                Triple(serverId, "song-b", 20_000L),
+            ),
+            syncRepo.scrobblePlayLocalUpdates,
+        )
         assertTrue(syncRepo.scrobbles.isEmpty())
 
         // Star mutations replayed in exact chronological order + getStarred2 aligned
@@ -234,11 +241,24 @@ class StarSyncManagerTest {
         val api = RecordingStarAndScrobbleApi(online = true)
         assertEquals(OfflineSyncDelivery.Outcome.COMPLETE, delivery(repo, api).drain(listOf(serverId)) { false })
         assertTrue(api.scrobbleServers.isEmpty())
+        assertTrue(repo.scrobblePlayLocalUpdates.isEmpty())
         assertEquals(1, repo.getPendingScrobbles(serverId).size)
 
         assertEquals(OfflineSyncDelivery.Outcome.COMPLETE, delivery(repo, api).drain(listOf(serverId)))
         assertEquals(listOf(serverId), api.scrobbleServers)
+        assertEquals(listOf(Triple(serverId, "qualified", 42L)), repo.scrobblePlayLocalUpdates)
         assertTrue(repo.getPendingScrobbles(serverId).isEmpty())
+    }
+
+    @Test
+    fun failedScrobbleDoesNotApplyOptimisticLocalPlayUpdate() = runTest {
+        val repo = InMemorySyncMutationRepository()
+        repo.enqueueScrobble(serverId, "s-retry", 9_000L)
+        val api = RecordingStarAndScrobbleApi(online = true, failRemote = true)
+
+        assertEquals(OfflineSyncDelivery.Outcome.RETRY, delivery(repo, api).drain(listOf(serverId)))
+        assertTrue(repo.scrobblePlayLocalUpdates.isEmpty())
+        assertEquals(1, repo.getPendingScrobbles(serverId).size)
     }
 
     @Test

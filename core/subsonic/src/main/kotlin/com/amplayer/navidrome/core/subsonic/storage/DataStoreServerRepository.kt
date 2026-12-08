@@ -20,6 +20,7 @@ import com.amplayer.navidrome.core.subsonic.CredentialCipher
 import com.amplayer.navidrome.core.subsonic.DuplicateServerUrlsException
 import com.amplayer.navidrome.core.subsonic.ServerBackupEntry
 import com.amplayer.navidrome.core.subsonic.ServerDraft
+import com.amplayer.navidrome.core.subsonic.ServerIdentityConflictException
 import com.amplayer.navidrome.core.subsonic.ServerRepository
 import com.amplayer.navidrome.core.subsonic.SubsonicUrlNormalizer
 import com.amplayer.navidrome.core.subsonic.deriveLegacyTopLevelPin
@@ -36,7 +37,10 @@ import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.collections.immutable.toImmutableMap
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -45,6 +49,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
@@ -53,6 +58,7 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 
 @Serializable
 private data class PersistedServersEnvelope(
@@ -114,10 +120,34 @@ internal class DataStoreServerRepository(
     private val httpExecutor: SubsonicHttpExecutor,
     private val sharedOkHttpClient: okhttp3.OkHttpClient? = null,
     private val streamingOkHttpClient: okhttp3.OkHttpClient? = null,
+    scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
 ) : ServerRepository {
 
     private val probedServerIds = ConcurrentHashMap.newKeySet<ServerId>()
     private val probeSemaphore = Semaphore(MAX_CONCURRENT_ENDPOINT_PROBES)
+    private val syncLock = Any()
+    private var hasSyncedSnapshot = false
+    private var lastSyncedRawJson: String? = null
+    private var lastSyncedConfigs: ImmutableList<ServerConfig> = persistentListOf()
+    private val initialSyncDone = CompletableDeferred<Unit>()
+    private val _registrySyncCount = AtomicInteger(0)
+
+    internal val registrySyncCount: Int
+        get() = _registrySyncCount.get()
+
+    init {
+        scope.launch {
+            try {
+                dataStore.data.collect { prefs ->
+                    applyPersistedServers(prefs[SERVERS_KEY])
+                }
+            } finally {
+                if (!initialSyncDone.isCompleted) {
+                    initialSyncDone.complete(Unit)
+                }
+            }
+        }
+    }
 
     override val routeRuntimeStates: StateFlow<Map<ServerId, ServerRouteRuntimeState>>
         get() = endpointResolver.routeRuntimeStates
@@ -141,18 +171,43 @@ internal class DataStoreServerRepository(
         }
     }
 
-    override val servers: Flow<ImmutableList<ServerConfig>> = dataStore.data.map { prefs ->
-        val configs = decodeServers(prefs[SERVERS_KEY])
-        val remote = configs.filterNot { it.isLocalFolder }
-        remote.forEach(::shareServerRouteBudgets)
-        certificateRegistry.syncServers(remote)
-        endpointResolver.syncServers(remote)
-        configs
-    }
+    override val servers: Flow<ImmutableList<ServerConfig>> = dataStore.data
+        .map { prefs ->
+            initialSyncDone.await()
+            decodeCachedServers(prefs[SERVERS_KEY])
+        }
+        .distinctUntilChanged()
 
     override val activeServer: Flow<ServerConfig?> = servers.map { list ->
         list.firstOrNull { it.isActive } ?: list.firstOrNull()
     }.distinctUntilChanged()
+
+    private fun decodeCachedServers(rawJson: String?): ImmutableList<ServerConfig> =
+        synchronized(syncLock) {
+            if (hasSyncedSnapshot && rawJson == lastSyncedRawJson) {
+                lastSyncedConfigs
+            } else {
+                decodeServers(rawJson)
+            }
+        }
+
+    private fun applyPersistedServers(rawJson: String?) {
+        synchronized(syncLock) {
+            if (hasSyncedSnapshot && rawJson == lastSyncedRawJson) return
+            val configs = decodeServers(rawJson)
+            val remote = configs.filterNot { it.isLocalFolder }
+            remote.forEach(::shareServerRouteBudgets)
+            certificateRegistry.syncServers(remote)
+            endpointResolver.syncServers(remote)
+            _registrySyncCount.incrementAndGet()
+            lastSyncedRawJson = rawJson
+            lastSyncedConfigs = configs
+            hasSyncedSnapshot = true
+            if (!initialSyncDone.isCompleted) {
+                initialSyncDone.complete(Unit)
+            }
+        }
+    }
 
     override suspend fun testServerConnection(draft: ServerDraft): Result<Unit> =
         processServerDraft(
@@ -192,7 +247,7 @@ internal class DataStoreServerRepository(
     ): Result<ServerConfig> = withContext(Dispatchers.IO) {
         try {
             lateinit var updatedConfig: ServerConfig
-            dataStore.edit { prefs ->
+            val committed = dataStore.edit { prefs ->
                 val current = decodeServers(prefs[SERVERS_KEY])
                 val existing = requireNotNull(current.firstOrNull { it.id == serverId }) {
                     "Server not found: ${serverId.value}"
@@ -212,7 +267,7 @@ internal class DataStoreServerRepository(
                 prefs[SERVERS_KEY] = encodeServers(updatedList)
             }
             endpointResolver.invalidate(serverId)
-            endpointResolver.syncServerConfig(updatedConfig)
+            applyPersistedServers(committed[SERVERS_KEY])
             Result.success(updatedConfig)
         } catch (e: CancellationException) {
             throw e
@@ -235,7 +290,7 @@ internal class DataStoreServerRepository(
                 ?.let { CertificateFingerprint.formatColonHex(it) }
 
             lateinit var updatedConfig: ServerConfig
-            dataStore.edit { prefs ->
+            val committed = dataStore.edit { prefs ->
                 val current = decodeServers(prefs[SERVERS_KEY])
                 val existing = requireNotNull(current.firstOrNull { it.id == serverId }) {
                     "Server not found: ${serverId.value}"
@@ -276,8 +331,7 @@ internal class DataStoreServerRepository(
                 val updatedList = current.map { if (it.id == serverId) updatedConfig else it }
                 prefs[SERVERS_KEY] = encodeServers(updatedList)
             }
-            certificateRegistry.updateServer(updatedConfig)
-            endpointResolver.syncServerConfig(updatedConfig)
+            applyPersistedServers(committed[SERVERS_KEY])
             Result.success(updatedConfig)
         } catch (e: CancellationException) {
             throw e
@@ -452,6 +506,7 @@ internal class DataStoreServerRepository(
             } else {
                 null
             }
+            existingSnapshot?.let { requireSameRemoteIdentity(it, probeConfig) }
             val resolvedSecret = replacementSecret ?: existingEncrypted?.let(credentialCipher::decrypt)
             require(!resolvedSecret.isNullOrBlank()) { "Server password or API key must not be blank" }
 
@@ -490,11 +545,12 @@ internal class DataStoreServerRepository(
             val encryptedReplacement = replacementSecret?.let(credentialCipher::encrypt)
             lateinit var savedConfig: ServerConfig
 
-            dataStore.edit { prefs ->
+            val committed = dataStore.edit { prefs ->
                 val existingList = decodeServers(prefs[SERVERS_KEY])
                 val existing = existingList.firstOrNull { it.id == serverId }
                 if (draft.id != null) {
                     check(existing != null && !existing.isLocalFolder) { "Server to edit no longer exists" }
+                    requireSameRemoteIdentity(requireNotNull(existing), probeConfig)
                     if (encryptedReplacement == null) {
                         check(prefs[secretKey] == existingEncrypted && existing.authMode == draft.authMode) {
                             "Saved credential changed during the connection test"
@@ -530,9 +586,7 @@ internal class DataStoreServerRepository(
             }
 
             if (draft.id != null) endpointResolver.invalidate(savedConfig.id)
-            endpointResolver.syncServerConfig(savedConfig)
-            certificateRegistry.updateServer(savedConfig)
-            shareServerRouteBudgets(savedConfig)
+            applyPersistedServers(committed[SERVERS_KEY])
             if (performProbe) {
                 probedServerIds.add(savedConfig.id)
             }
@@ -753,13 +807,14 @@ internal class DataStoreServerRepository(
                 isActive = true,
             )
 
-            dataStore.edit { prefs ->
+            val committed = dataStore.edit { prefs ->
                 val existingList = decodeServers(prefs[SERVERS_KEY])
                 val updatedList = existingList
                     .filterNot { it.id == serverId }
                     .map { it.copy(isActive = false) } + savedConfig
                 prefs[SERVERS_KEY] = encodeServers(updatedList)
             }
+            applyPersistedServers(committed[SERVERS_KEY])
 
             Result.success(savedConfig)
         } catch (e: CancellationException) {
@@ -770,16 +825,17 @@ internal class DataStoreServerRepository(
     }
 
     override suspend fun setActiveServer(serverId: ServerId) {
-        dataStore.edit { prefs ->
+        val committed = dataStore.edit { prefs ->
             val current = decodeServers(prefs[SERVERS_KEY])
             if (current.none { it.id == serverId }) return@edit
             val updated = current.map { it.copy(isActive = it.id == serverId) }
             prefs[SERVERS_KEY] = encodeServers(updated)
         }
+        applyPersistedServers(committed[SERVERS_KEY])
     }
 
     override suspend fun deleteServer(serverId: ServerId) {
-        dataStore.edit { prefs ->
+        val committed = dataStore.edit { prefs ->
             val current = decodeServers(prefs[SERVERS_KEY])
             val remaining = current.filterNot { it.id == serverId }
             val normalized = if (remaining.isNotEmpty() && remaining.none { it.isActive }) {
@@ -790,14 +846,13 @@ internal class DataStoreServerRepository(
             prefs[SERVERS_KEY] = encodeServers(normalized)
             prefs.remove(credentialKey(serverId))
         }
-        certificateRegistry.removeServer(serverId)
-        endpointResolver.removeServer(serverId)
+        applyPersistedServers(committed[SERVERS_KEY])
         probedServerIds.remove(serverId)
     }
 
     override suspend fun updateMusicFolder(serverId: ServerId, folderId: String?) {
         val cleanedFolderId = folderId?.trim()?.takeIf { it.isNotEmpty() }
-        dataStore.edit { prefs ->
+        val committed = dataStore.edit { prefs ->
             val current = decodeServers(prefs[SERVERS_KEY])
             val updated = current.map { config ->
                 if (config.id == serverId) {
@@ -808,13 +863,14 @@ internal class DataStoreServerRepository(
             }
             prefs[SERVERS_KEY] = encodeServers(updated)
         }
+        applyPersistedServers(committed[SERVERS_KEY])
     }
 
     override suspend fun updateBackgroundCatalogSyncEnabled(
         serverId: ServerId,
         enabled: Boolean,
     ) {
-        dataStore.edit { prefs ->
+        val committed = dataStore.edit { prefs ->
             val current = decodeServers(prefs[SERVERS_KEY])
             if (current.none { it.id == serverId }) return@edit
             val updated = current.map { config ->
@@ -826,13 +882,14 @@ internal class DataStoreServerRepository(
             }
             prefs[SERVERS_KEY] = encodeServers(updated)
         }
+        applyPersistedServers(committed[SERVERS_KEY])
     }
 
     override suspend fun updateCapabilities(
         serverId: ServerId,
         capabilities: OpenSubsonicCapabilities,
     ) {
-        dataStore.edit { prefs ->
+        val committed = dataStore.edit { prefs ->
             val current = decodeServers(prefs[SERVERS_KEY])
             if (current.none { it.id == serverId }) return@edit
             val updated = current.map { config ->
@@ -844,6 +901,7 @@ internal class DataStoreServerRepository(
             }
             prefs[SERVERS_KEY] = encodeServers(updated)
         }
+        applyPersistedServers(committed[SERVERS_KEY])
         probedServerIds.add(serverId)
     }
 
@@ -885,8 +943,9 @@ internal class DataStoreServerRepository(
         }
 
         var replacesExistingServer = false
-        dataStore.edit { prefs ->
+        val committed = dataStore.edit { prefs ->
             val current = decodeServers(prefs[SERVERS_KEY], strict = true)
+            validateImportedRemoteIdentities(current, normalizedEntries)
             replacesExistingServer = current.any { it.id in imported }
             val merged = normalizedEntries.map { it.config } + current.filterNot { it.id in imported }
             TofuCertificateRegistry.validateBatchPinConflicts(merged)
@@ -897,19 +956,60 @@ internal class DataStoreServerRepository(
             }
         }
 
-        imported.forEach { (id, entry) ->
+        imported.keys.forEach { id ->
             endpointResolver.invalidate(id)
             probedServerIds.remove(id)
-            if (entry.config.isLocalFolder) {
-                certificateRegistry.removeServer(id)
-                endpointResolver.removeServer(id)
-            } else {
-                shareServerRouteBudgets(entry.config)
-                certificateRegistry.updateServer(entry.config)
-                endpointResolver.syncServerConfig(entry.config)
+        }
+        applyPersistedServers(committed[SERVERS_KEY])
+        if (replacesExistingServer) disconnectAllConnections()
+    }
+
+    private fun requireSameRemoteIdentity(existing: ServerConfig, candidate: ServerConfig) {
+        if (existing.kind != candidate.kind) {
+            throw ServerIdentityConflictException(existing.id, "source kind differs")
+        }
+        if (existing.isLocalFolder) {
+            if (existing.primaryUrl != candidate.primaryUrl) {
+                throw ServerIdentityConflictException(existing.id, "local library differs")
+            }
+            return
+        }
+        if (existing.username != candidate.username) {
+            throw ServerIdentityConflictException(existing.id, "account differs")
+        }
+
+        fun key(endpoint: ServerEndpoint) =
+            SubsonicUrlNormalizer.canonicalEndpointKey(endpoint.url, endpoint.allowInsecureHttp)
+
+        val existingEndpoints = existing.resolvedEndpoints()
+        val existingRoutes = existingEndpoints.map(::key).toSet()
+        val existingEnabledRoutes = existingEndpoints.filter { it.enabled }.map(::key).toSet()
+        val primary = SubsonicUrlNormalizer.canonicalEndpointKey(candidate.primaryUrl, candidate.allowInsecureHttp)
+        if (primary !in existingRoutes) {
+            throw ServerIdentityConflictException(existing.id, "primary route does not match an existing route")
+        }
+
+        val enabled = candidate.resolvedEndpoints().filter { it.enabled }
+        val identityRoutes = when (candidate.routeMode) {
+            EndpointRouteMode.AUTO -> enabled
+            EndpointRouteMode.PREFER_PINNED, EndpointRouteMode.LOCK_PINNED -> {
+                val targetId = candidate.preferredEndpointId ?: enabled.firstOrNull()?.id
+                enabled.filter { it.id == targetId }
             }
         }
-        if (replacesExistingServer) disconnectAllConnections()
+        if (identityRoutes.none { key(it) in existingEnabledRoutes }) {
+            throw ServerIdentityConflictException(existing.id, "no previously enabled route confirms the new selection")
+        }
+    }
+
+    private fun validateImportedRemoteIdentities(
+        current: List<ServerConfig>,
+        imported: List<ServerBackupEntry>,
+    ) {
+        imported.forEach { entry ->
+            current.firstOrNull { it.id == entry.config.id }
+                ?.let { existing -> requireSameRemoteIdentity(existing, entry.config) }
+        }
     }
 
     private fun decodeServers(rawJson: String?, strict: Boolean = false): ImmutableList<ServerConfig> {

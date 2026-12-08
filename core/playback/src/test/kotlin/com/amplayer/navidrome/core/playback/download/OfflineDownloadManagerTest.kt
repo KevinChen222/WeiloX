@@ -142,6 +142,7 @@ class OfflineDownloadManagerTest {
             suffix = "flac",
             sizeBytes = (prefix.size + suffix.size).toLong(),
         )
+        manager.bindCompletedIndex(serverId)
         manager.enqueueSong(song, quality = OfflineDownloadQuality.ORIGINAL_LOSSLESS)
 
         // Wait up to 3s for background IO download completion
@@ -447,14 +448,33 @@ class OfflineDownloadManagerTest {
                 store.getDownload(collidingServer, legacyPendingId)?.status != DownloadStatus.COMPLETED
             ) delay(10)
         }
+        manager.bindCompletedIndex(collidingServer)
+        withTimeout(4_000) {
+            while (manager.resolveCompletedOfflineFile(collidingServer, legacyPendingId) == null ||
+                manager.resolveCompletedOfflineFile(collidingServer, "song/a") == null
+            ) delay(10)
+        }
         val migrated = requireNotNull(manager.resolveCompletedOfflineFile(collidingServer, legacyPendingId))
         assertTrue(migrated != legacyPath)
         assertEquals("${collidingServer.value}|$legacyPendingId", migrated.readText())
-        val files = ids.map { (serverId, songId) ->
-            requireNotNull(manager.resolveCompletedOfflineFile(serverId, songId)).also {
-                assertEquals("${serverId.value}|$songId", it.readText())
-            }
+        val collidingFile = requireNotNull(manager.resolveCompletedOfflineFile(collidingServer, "song/a")).also {
+            assertEquals("${collidingServer.value}|song/a", it.readText())
         }
+        manager.bindCompletedIndex(server)
+        withTimeout(4_000) {
+            while (manager.resolveCompletedOfflineFile(server, "song/a") == null ||
+                manager.resolveCompletedOfflineFile(server, "song:a") == null
+            ) delay(10)
+        }
+        val files = listOf(
+            requireNotNull(manager.resolveCompletedOfflineFile(server, "song/a")).also {
+                assertEquals("${server.value}|song/a", it.readText())
+            },
+            requireNotNull(manager.resolveCompletedOfflineFile(server, "song:a")).also {
+                assertEquals("${server.value}|song:a", it.readText())
+            },
+            collidingFile,
+        )
         assertEquals(3, files.toSet().size)
         manager.delete(server, ids[0].second)
         withTimeout(4_000) {
@@ -543,8 +563,8 @@ class OfflineDownloadManagerTest {
             assertNull("Server A's cached index entry must be pruned on switch to B", manager.completedFileIsSourceOriginal(serverA, "song-a", fileA))
             assertEquals(fileB, manager.resolveCompletedOfflineFile(serverB, "song-b"))
             assertEquals(false, manager.completedFileIsSourceOriginal(serverB, "song-b", fileB))
-            // Point lookup for unbound server A must not repopulate A into B's hot cache.
-            assertEquals(fileA, manager.resolveCompletedOfflineFile(serverA, "song-a"))
+            // Lookup for unbound server A must return null without blocking on Room or polluting B's hot cache.
+            assertNull(manager.resolveCompletedOfflineFile(serverA, "song-a"))
             assertNull(manager.completedFileIsSourceOriginal(serverA, "song-a", fileA))
 
             // Switch B -> A: B's Flow is cancelled & pruned; A re-subscribes with exactly 1 active Flow.
@@ -567,9 +587,9 @@ class OfflineDownloadManagerTest {
             assertEquals(0, store.activeSubscriptions(serverB))
             assertEquals(2, store.totalCancellations(serverA))
             assertNull("Server A's cached index entry must be pruned on unbind", manager.completedFileIsSourceOriginal(serverA, "song-a", fileA))
-            // While unbound, point lookup still resolves committed COMPLETED record from Room without polluting cache.
-            assertEquals(fileA, manager.resolveCompletedOfflineFile(serverA, "song-a"))
-            assertNull("Unbound point lookup must not populate completedFilesCache", manager.completedFileIsSourceOriginal(serverA, "song-a", fileA))
+            // While unbound, playback lookup stays purely in-memory and returns null without touching Room.
+            assertNull(manager.resolveCompletedOfflineFile(serverA, "song-a"))
+            assertNull("Unbound lookup must not populate completedFilesCache", manager.completedFileIsSourceOriginal(serverA, "song-a", fileA))
         } finally {
             scope.cancel()
             dispatcher.scheduler.runCurrent()
@@ -859,6 +879,52 @@ class OfflineDownloadManagerTest {
         }
     }
 
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test
+    fun resolveCompletedOfflineFile_neverCallsRoomGetDownloadOnMissOrHit() = runBlocking {
+        val server = ServerId("srv-no-block")
+        val dirs = OfflineStorageDirs(tempFolder.newFolder("noblock_dl"), tempFolder.newFolder("noblock_cache"))
+        val store = InMemoryOfflineDownloadStore()
+        val dispatcher = StandardTestDispatcher()
+        val scope = CoroutineScope(SupervisorJob() + dispatcher)
+        val manager = newManager(dirs, store, MutableNetworkPolicy(false), scope = scope)
+
+        val completedFile = File(dirs.offlineDownloadsDir, "noblock/song-ok.flac").apply {
+            parentFile?.mkdirs()
+            writeBytes("FLAC_OK".toByteArray())
+        }
+        store.upsert(
+            OfflineDownloadRecord(
+                serverId = server,
+                songId = "song-ok",
+                localFilePath = completedFile.absolutePath,
+                status = DownloadStatus.COMPLETED,
+            ),
+        )
+
+        try {
+            // Unbound lookup returns null without ever calling store.getDownload().
+            assertNull(manager.resolveCompletedOfflineFile(server, "song-ok"))
+            assertEquals(0, store.getDownloadCallCount())
+
+            // Bind server index -> Flow populates in-memory cache; both hit and miss do 0 getDownload() calls.
+            manager.bindCompletedIndex(server)
+            dispatcher.scheduler.runCurrent()
+
+            assertEquals(completedFile, manager.resolveCompletedOfflineFile(server, "song-ok"))
+            assertNull(manager.resolveCompletedOfflineFile(server, "song-missing"))
+            assertEquals(0, store.getDownloadCallCount())
+
+            // Deleting the file on disk evicts the stale cache entry without touching Room.
+            assertTrue(completedFile.delete())
+            assertNull(manager.resolveCompletedOfflineFile(server, "song-ok"))
+            assertEquals(0, store.getDownloadCallCount())
+        } finally {
+            scope.cancel()
+            dispatcher.scheduler.runCurrent()
+        }
+    }
+
     private fun newManager(
         dirs: OfflineStorageDirs,
         store: OfflineDownloadStore,
@@ -932,11 +998,13 @@ class OfflineDownloadManagerTest {
         private val activeSubs = ConcurrentHashMap<ServerId, AtomicInteger>()
         private val totalSubs = ConcurrentHashMap<ServerId, AtomicInteger>()
         private val totalCancels = ConcurrentHashMap<ServerId, AtomicInteger>()
+        private val getDownloadCalls = AtomicInteger(0)
         var onMarkCompleted: (ServerId, String) -> Unit = { _, _ -> }
 
         fun activeSubscriptions(serverId: ServerId): Int = activeSubs[serverId]?.get() ?: 0
         fun totalSubscriptions(serverId: ServerId): Int = totalSubs[serverId]?.get() ?: 0
         fun totalCancellations(serverId: ServerId): Int = totalCancels[serverId]?.get() ?: 0
+        fun getDownloadCallCount(): Int = getDownloadCalls.get()
 
         override fun observeAll(serverId: ServerId): Flow<ImmutableList<OfflineDownloadRecord>> =
             state.map { map -> map.values.filter { it.serverId == serverId }.toImmutableList() }
@@ -955,8 +1023,10 @@ class OfflineDownloadManagerTest {
                     .map { it.songId }.toSet()
             }
 
-        override suspend fun getDownload(serverId: ServerId, songId: String): OfflineDownloadRecord? =
-            state.value[serverId to songId]
+        override suspend fun getDownload(serverId: ServerId, songId: String): OfflineDownloadRecord? {
+            getDownloadCalls.incrementAndGet()
+            return state.value[serverId to songId]
+        }
 
         override suspend fun upsert(record: OfflineDownloadRecord) {
             state.update { it + ((record.serverId to record.songId) to record) }

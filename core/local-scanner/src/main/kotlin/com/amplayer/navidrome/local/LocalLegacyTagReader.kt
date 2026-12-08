@@ -33,6 +33,7 @@ data class LocalLegacyTags(
     val albumMusicBrainzId: String? = null,
     val dynamicRangeDr: Int? = null,
     val dynamicRangeSource: String? = null,
+    val bpm: Int? = null,
 )
 
 /** Reads the leading ID3v2 tag and, on seekable MP3s, the trailing 128-byte ID3v1 tag. */
@@ -123,6 +124,7 @@ object LocalLegacyTagReader {
             albumMusicBrainzId = tags.albumMusicBrainzId ?: base.albumMusicBrainzId,
             dynamicRangeDr = tags.dynamicRangeDr ?: base.dynamicRangeDr,
             dynamicRangeSource = tags.dynamicRangeSource ?: base.dynamicRangeSource,
+            bpm = tags.bpm ?: base.bpm,
         )
     }
 

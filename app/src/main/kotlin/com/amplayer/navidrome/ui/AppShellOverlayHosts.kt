@@ -90,10 +90,10 @@ import com.amplayer.navidrome.ui.navigation.BrowseRoute
 import com.amplayer.navidrome.ui.navigation.IosParallaxNavHost
 import com.amplayer.navidrome.ui.navigation.PlayerMorphAnchorState
 import com.amplayer.navidrome.ui.navigation.TabTapAction
+import com.amplayer.navidrome.ui.navigation.rememberBrowseNavigator
 import com.amplayer.navidrome.ui.player.NowPlayingFullScreen
 import com.amplayer.navidrome.ui.player.PlaybackPositionSource
 import com.amplayer.navidrome.ui.player.SleepTimerSource
-import com.amplayer.navidrome.widget.AmGlanceWidget
 
 internal fun MiniPlayerSnapshot.toMiniPlayerUiData(): MiniPlayerUiData = MiniPlayerUiData(
     title = title,
@@ -151,7 +151,6 @@ internal fun AppShellLifecycleAndEffectsHost(
     playerSheetState: PlayerSheetState,
     albumZoomController: AlbumZoomController? = null,
 ) {
-    val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val isSessionReady by serverSessionViewModel.isSessionReady.collectAsStateWithLifecycle()
 
@@ -185,17 +184,6 @@ internal fun AppShellLifecycleAndEffectsHost(
             )
         }
         lastObservedServerIdValue = nextId
-    }
-
-    // Event-driven Glance Widget & Dynamic Shortcuts update (subscribes to positionMs-free slice)
-    val glanceTrack by libraryBrowseViewModel.glanceTrackSnapshot.collectAsStateWithLifecycle()
-    LaunchedEffect(glanceTrack) {
-        AmGlanceWidget.updateAllFromPlayback(
-            context = context,
-            title = glanceTrack.title,
-            artist = glanceTrack.artist,
-            isPlaying = glanceTrack.isPlaying,
-        )
     }
 
     // Handle App Shortcut launch actions at most once per launch (persisted across rotation / server switches)
@@ -253,9 +241,11 @@ internal fun rememberMiniPlayerLongPressMenuCallbacks(
     val contextMenu = LocalAmContextMenuState.current
     val dragSession = LocalLiquidMenuDragSession.current
     val dragToken = remember { Any() }
-    val syncRoute = remember(libraryBrowseViewModel) {
-        { route: BrowseRoute -> syncBrowseViewModelToRoute(libraryBrowseViewModel, route) }
-    }
+    val navigator = rememberBrowseNavigator(
+        libraryBrowseViewModel = libraryBrowseViewModel,
+        navState = navState,
+        albumZoomController = albumZoomController,
+    )
     val dragThresholdPx = (viewConfig.touchSlop * 0.65f).coerceAtLeast(8f)
 
     return remember(
@@ -264,6 +254,7 @@ internal fun rememberMiniPlayerLongPressMenuCallbacks(
         uiSettingsViewModel,
         downloadsViewModel,
         navState,
+        navigator,
         playerSheetState,
         albumZoomController,
         morphAnchors,
@@ -309,9 +300,7 @@ internal fun rememberMiniPlayerLongPressMenuCallbacks(
                     onGoToAlbum = if (activeServerId != null) {
                         { srv, albumId ->
                             if (activeServerId == srv) {
-                                albumZoomController?.dismissImmediately()
-                                libraryBrowseViewModel.ensureAlbumPrepared(srv, albumId)
-                                navState.pushRoute(BrowseRoute.AlbumDetail(srv, albumId), onSyncRoute = syncRoute)
+                                navigator.openPreparedAlbum(srv, albumId)
                             }
                         }
                     } else {
@@ -934,17 +923,16 @@ private fun ServersModalHost(
     val isRefreshing by libraryBrowseViewModel.isRefreshing.collectAsStateWithLifecycle()
     val (triggerBackupImport, backupStatusContent) = rememberBackupImportTrigger()
 
-    val onSaved: (ServerId?, Boolean, Boolean, (() -> Unit)?) -> Unit =
-        { editedId, shouldRefreshActive, shouldCloseModal, onDoneInScreen ->
-            if (editedId != null && editedId == activeServerId && shouldRefreshActive) {
-                libraryBrowseViewModel.refreshActiveLibrary()
-            }
-            if (shouldCloseModal) {
-                navState.closeModal()
-            } else {
-                onDoneInScreen?.invoke()
-            }
+    val handleSaveOutcome: (ServerSaveOutcome, () -> Unit) -> Unit = { outcome, onDoneInScreen ->
+        if (outcome.needsLibraryRefresh) {
+            libraryBrowseViewModel.refreshActiveLibrary()
         }
+        if (outcome.shouldCloseModal) {
+            navState.closeModal()
+        } else {
+            onDoneInScreen()
+        }
+    }
 
     ServerManagementScreen(
         servers = servers,
@@ -956,55 +944,18 @@ private fun ServersModalHost(
                 forward = false,
             )
         },
-        onSubmitDraft = { draft, musicFolder ->
-            val existing = draft.id?.let { id -> servers.firstOrNull { it.id == id } }
-            val needsRefresh = existing != null &&
-                (draft.changesCredentialsOrIdentityFrom(existing) || musicFolder != null)
-            serverSessionViewModel.submitServerDraft(
-                draft = draft,
-                musicFolder = musicFolder,
-                activateImmediately = draft.id == null,
-            ) {
-                onSaved(draft.id, needsRefresh, draft.id == null, null)
-            }
-        },
-        onSubmitDraftWithActivation = { draft, musicFolder, activateImmediately, onDoneInScreen ->
-            val existing = draft.id?.let { id -> servers.firstOrNull { it.id == id } }
-            val needsRefresh = existing != null &&
-                (draft.changesCredentialsOrIdentityFrom(existing) || musicFolder != null)
+        onSubmitDraft = { draft, musicFolder, activateImmediately, onDoneInScreen ->
             serverSessionViewModel.submitServerDraft(
                 draft = draft,
                 musicFolder = musicFolder,
                 activateImmediately = activateImmediately,
-            ) {
-                onSaved(
-                    draft.id,
-                    needsRefresh,
-                    draft.id == null && activateImmediately,
-                    onDoneInScreen,
-                )
+            ) { outcome ->
+                handleSaveOutcome(outcome, onDoneInScreen)
             }
         },
-        onConfirmTofuCert = {
-            val pending = formState.pendingTofuCert
-            val editedId = pending?.draft?.id
-            val activateImmediately = pending?.activateImmediately ?: (editedId == null)
-            val existing = editedId?.let { id -> servers.firstOrNull { it.id == id } }
-            val needsRefresh = existing != null && pending != null &&
-                (pending.draft.changesCredentialsOrIdentityFrom(existing) || pending.musicFolder != null)
-            serverSessionViewModel.confirmPendingTofuCert {
-                onSaved(editedId, needsRefresh, editedId == null && activateImmediately, null)
-            }
-        },
-        onConfirmTofuCertWithDone = { onDoneInScreen ->
-            val pending = formState.pendingTofuCert
-            val editedId = pending?.draft?.id
-            val activateImmediately = pending?.activateImmediately ?: (editedId == null)
-            val existing = editedId?.let { id -> servers.firstOrNull { it.id == id } }
-            val needsRefresh = existing != null && pending != null &&
-                (pending.draft.changesCredentialsOrIdentityFrom(existing) || pending.musicFolder != null)
-            serverSessionViewModel.confirmPendingTofuCert {
-                onSaved(editedId, needsRefresh, editedId == null && activateImmediately, onDoneInScreen)
+        onConfirmTofuCert = { onDoneInScreen ->
+            serverSessionViewModel.confirmPendingTofuCert { outcome ->
+                handleSaveOutcome(outcome, onDoneInScreen)
             }
         },
         onDismissTofuCert = serverSessionViewModel::dismissPendingTofuCert,
@@ -1194,9 +1145,11 @@ private fun NowPlayingFullScreenHost(
     val eqState by downloadsViewModel.eqState.collectAsStateWithLifecycle()
 
     val contextMenu = LocalAmContextMenuState.current
-    val syncRoute = remember(libraryBrowseViewModel) {
-        { route: BrowseRoute -> syncBrowseViewModelToRoute(libraryBrowseViewModel, route) }
-    }
+    val navigator = rememberBrowseNavigator(
+        libraryBrowseViewModel = libraryBrowseViewModel,
+        navState = navState,
+        albumZoomController = albumZoomController,
+    )
 
     NowPlayingFullScreen(
         playbackState = playbackState,
@@ -1264,25 +1217,12 @@ private fun NowPlayingFullScreenHost(
         },
         onGoToAlbum = { srv, albumId ->
             if (activeServerId == srv) {
-                albumZoomController?.dismissImmediately()
-                libraryBrowseViewModel.ensureAlbumPrepared(srv, albumId)
-                navState.pushRoute(BrowseRoute.AlbumDetail(srv, albumId), onSyncRoute = syncRoute)
+                navigator.openPreparedAlbum(srv, albumId)
             }
         },
         onGoToArtists = { srv, refs ->
             if (activeServerId == srv) {
-                when {
-                    refs.size == 1 -> {
-                        val ref = refs.first()
-                        albumZoomController?.dismissImmediately()
-                        libraryBrowseViewModel.ensureArtistPrepared(srv, ref)
-                        navState.pushRoute(
-                            BrowseRoute.ArtistDetail(srv, ref.id, ref.name),
-                            onSyncRoute = syncRoute,
-                        )
-                    }
-                    refs.size > 1 -> libraryBrowseViewModel.showArtistPicker(refs)
-                }
+                navigator.openPreparedArtists(srv, refs)
             }
         },
         onShowMediaInfo = libraryBrowseViewModel::showMediaInfo,

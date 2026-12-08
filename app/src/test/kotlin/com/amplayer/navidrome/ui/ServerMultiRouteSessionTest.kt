@@ -260,12 +260,14 @@ class ServerMultiRouteSessionTest {
                 routeMode = EndpointRouteMode.PREFER_PINNED,
                 preferredEndpointId = epPublic.id,
             )
-            var editDone = false
-            sessionVm.submitServerDraft(renameAndReorderDraft) { editDone = true }
+            var editOutcome: ServerSaveOutcome? = null
+            sessionVm.submitServerDraft(renameAndReorderDraft) { editOutcome = it }
             withTimeout(2_000) {
-                while (!editDone) delay(10L)
+                while (editOutcome == null) delay(10L)
             }
             delay(50L)
+
+            assertEquals(ServerSaveOutcome(needsLibraryRefresh = false, shouldCloseModal = false), editOutcome)
 
             assertEquals("Studio NAS Renamed", sessionVm.activeServer.value?.name)
             assertEquals("Same-server route/rename/reorder MUST NOT advance session epoch", settledEpoch, coordinator.currentEpoch())
@@ -310,9 +312,11 @@ class ServerMultiRouteSessionTest {
                 secret = "rotated-password",
                 endpoints = listOf(epLan, epPublic),
             )
-            var done = false
-            vm.submitServerDraft(credChangeDraft) { done = true }
-            withTimeout(2_000) { while (!done) delay(10L) }
+            var outcome: ServerSaveOutcome? = null
+            vm.submitServerDraft(credChangeDraft) { outcome = it }
+            withTimeout(2_000) { while (outcome == null) delay(10L) }
+
+            assertEquals(ServerSaveOutcome(needsLibraryRefresh = true, shouldCloseModal = false), outcome)
 
             assertTrue("Credential change must advance session epoch", coordinator.currentEpoch() > initialEpoch)
             assertEquals(1, repo.disconnectCalls.get())

@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="daily_recommendations_queue_title">每日推荐</string>
+    <string name="daily_recommendations_new_source_required">请将此账号或曲库添加为新服务器，以免混用原曲库。</string>
+</resources>

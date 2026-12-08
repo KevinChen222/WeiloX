@@ -13,6 +13,7 @@ import com.amplayer.navidrome.core.model.AuthMode
 import com.amplayer.navidrome.core.model.Genre
 import com.amplayer.navidrome.core.model.LibraryTechFilter
 import com.amplayer.navidrome.core.model.LocalDirectoryListing
+import com.amplayer.navidrome.core.model.LocalDirectorySortOrder
 import com.amplayer.navidrome.core.model.LocalFolderNodeSummary
 import com.amplayer.navidrome.core.model.LocalTechFacets
 import com.amplayer.navidrome.core.model.MusicFolder
@@ -125,10 +126,10 @@ class LocalFolderBrowserAndTechFilterTest {
             trackNumber = 1,
             fileName = "03_Zeta.flac",
         )
-        val byFile = LocalFolderBrowserLogic.sortSongs(listOf(trackA, trackB), LocalDirectorySortMode.FILENAME)
+        val byFile = LocalFolderBrowserLogic.sortSongs(listOf(trackA, trackB), LocalDirectorySortOrder.FILE_NAME)
         assertEquals(listOf("s-b", "s-a"), byFile.map { it.id })
 
-        val byTrack = LocalFolderBrowserLogic.sortSongs(listOf(trackB, trackA), LocalDirectorySortMode.TRACK_NUMBER)
+        val byTrack = LocalFolderBrowserLogic.sortSongs(listOf(trackB, trackA), LocalDirectorySortOrder.TRACK_NUMBER)
         assertEquals(listOf("s-a", "s-b"), byTrack.map { it.id })
     }
 

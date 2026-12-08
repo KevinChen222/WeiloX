@@ -133,7 +133,18 @@ internal class OfflineSyncDelivery @Inject constructor(
             repository.incrementScrobbleRetry(ids)
             return Outcome.RETRY
         }
-        withContext(NonCancellable) { repository.deleteScrobbles(ids) }
+        withContext(NonCancellable) {
+            repository.deleteScrobbles(ids)
+            for (record in batch) {
+                runCatching {
+                    repository.recordScrobblePlayLocal(
+                        serverId = serverId,
+                        songId = record.songId,
+                        playedAtEpochMs = record.playedAtEpochMs,
+                    )
+                }
+            }
+        }
         budget.succeeded(serverId)
         stats.batches++
         stats.items += batch.size

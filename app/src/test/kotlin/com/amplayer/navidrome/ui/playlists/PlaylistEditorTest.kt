@@ -94,9 +94,29 @@ class PlaylistEditorTest {
         editor.add(songs)
         editor.select(target())
         assertEquals("Roadtrip", editor.draft.value!!.fallbackName)
+        assertEquals(listOf("appendRemote"), library.calls.map { it.action })
         editor.saveFallback()
         assertEquals(listOf("appendRemote", "createDevice"), library.calls.map { it.action })
         assertEquals(songs, library.calls.last().songs)
+    }
+
+    @Test fun songsAddedToPlaylistCallbackFiresOnSuccessfulSaveAndSkipsDuplicates() {
+        val recorded = mutableListOf<Pair<ServerId, List<String>>>()
+        val trackedEditor = PlaylistEditor(
+            scope = CoroutineScope(Dispatchers.Unconfined),
+            library = library,
+            onSongsAddedToPlaylist = { server, added -> recorded += server to added.map(Song::id) },
+        )
+        trackedEditor.setServer(online)
+        trackedEditor.add(songs)
+        trackedEditor.select(target())
+        assertEquals(listOf(online to listOf("b", "a")), recorded)
+
+        // When all tracks are duplicates (added == 0), callback does not fire again.
+        library.addResult = PlaylistAddResult(addedCount = 0, skippedCount = 2)
+        trackedEditor.add(songs)
+        trackedEditor.select(target())
+        assertEquals(1, recorded.size)
     }
 
     @Test fun unknownPrivacyCanSaveOnDeviceWhileNetworkFailureRemainsRetryable() {

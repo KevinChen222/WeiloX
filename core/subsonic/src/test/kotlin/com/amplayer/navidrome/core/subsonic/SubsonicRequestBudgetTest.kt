@@ -127,6 +127,63 @@ class SubsonicRequestBudgetTest {
     }
 
     @Test
+    fun `route reconfiguration drains separately admitted work before promoting mixed traffic`() {
+        MockWebServer().use { main -> MockWebServer().use { fallback ->
+            val shared = SharedOkHttpClientFactory.create(TofuCertificateRegistry(), TEST_APP_VERSION_NAME)
+            val streaming = SharedOkHttpClientFactory.createStreamingClient(shared)
+            val open = mutableListOf<Response>()
+            fun keep(future: CompletableFuture<Response>) = future.get(3, TimeUnit.SECONDS).also { open.add(it) }
+            try {
+                repeat(8) {
+                    main.enqueue(MockResponse().setBody("main"))
+                    fallback.enqueue(MockResponse().setBody("backup"))
+                }
+                repeat(3) { open += shared.newSubsonicCall(main.request("/rest/search3?$it")).execute() }
+                repeat(3) { open += shared.newSubsonicCall(fallback.request("/rest/getCoverArt?$it")).execute() }
+                val queuedRecommendation = shared.newSubsonicCall(
+                    fallback.request("/rest/getRandomSongs", SubsonicTraffic.BACKGROUND),
+                ).send()
+                val canceledCall = shared.newSubsonicCall(main.request("/rest/getSimilarSongs2", SubsonicTraffic.BACKGROUND))
+                val canceled = canceledCall.send()
+
+                shared.shareSubsonicRouteBudget(main.url("/").toString(), listOf(fallback.url("/").toString()))
+                canceledCall.cancel()
+                assertTrue((runCatching { canceled.get(3, TimeUnit.SECONDS) }.exceptionOrNull() as? ExecutionException)?.cause is IOException)
+                val playback = streaming.newSubsonicCall(fallback.request("/rest/stream?play")).send()
+                val interactive = shared.newSubsonicCall(main.request("/rest/getSong", SubsonicTraffic.INTERACTIVE)).send()
+                val download = streaming.newSubsonicCall(main.request("/rest/stream?download", SubsonicTraffic.DOWNLOAD)).send()
+                val anotherBackground = shared.newSubsonicCall(main.request("/rest/getCoverArt?new")).send()
+                repeat(3) {
+                    requireNotNull(main.takeRequest(3, TimeUnit.SECONDS))
+                    requireNotNull(fallback.takeRequest(3, TimeUnit.SECONDS))
+                }
+                open.take(5).forEach(Response::close)
+                assertNull(main.takeRequest(100, TimeUnit.MILLISECONDS))
+                assertNull(fallback.takeRequest(100, TimeUnit.MILLISECONDS))
+                open[5].close()
+
+                keep(playback)
+                val admitted = keep(interactive)
+                keep(download)
+                keep(queuedRecommendation)
+                assertEquals(5, main.requestCount)
+                assertEquals(5, fallback.requestCount)
+                assertFalse(anotherBackground.isDone)
+                admitted.close()
+                keep(anotherBackground)
+                assertEquals(6, main.requestCount)
+            } finally {
+                open.forEach(Response::close)
+                shared.dispatcher.cancelAll()
+                streaming.dispatcher.cancelAll()
+                shared.connectionPool.evictAll()
+                shared.dispatcher.executorService.shutdown()
+                streaming.dispatcher.executorService.shutdown()
+            }
+        } }
+    }
+
+    @Test
     fun `redirect uses destination budget before sending followup`() {
         MockWebServer().use { entry -> MockWebServer().use { destination ->
             val client = SharedOkHttpClientFactory.create(TofuCertificateRegistry(), TEST_APP_VERSION_NAME)

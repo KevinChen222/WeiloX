@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="daily_recommendations_open">Open Daily Recommendations</string>
+    <string name="daily_recommendations_preview">A daily mix from your library</string>
+    <string name="daily_recommendations_play">Play</string>
+    <string name="daily_recommendations_shuffle">Shuffle</string>
+    <string name="daily_recommendations_play_label">Play Daily Recommendations</string>
+    <string name="daily_recommendations_shuffle_label">Shuffle Daily Recommendations</string>
+    <string name="daily_recommendations_back">Back</string>
+    <string name="daily_recommendations_options">Daily Recommendations options</string>
+    <string name="daily_recommendations_song_options">Track options</string>
+    <string name="daily_recommendations_loading">Getting your recommendations ready…</string>
+    <string name="daily_recommendations_waiting">Waiting for this library to be indexed</string>
+    <string name="daily_recommendations_updating">Updating recommendations…</string>
+    <string name="daily_recommendations_previous_date">Mix from %1$s</string>
+    <string name="daily_recommendations_empty">No recommendations for this library yet</string>
+    <string name="daily_recommendations_unavailable">Recommendations could not be updated. Try again later.</string>
+    <string name="daily_recommendations_offline">Offline: only downloaded or fully cached songs can play.</string>
+    <string name="daily_recommendations_refresh">New Mix</string>
+    <string name="daily_recommendations_refresh_limit">You can’t get another mix right now. Try again later.</string>
+    <string name="daily_recommendations_nothing_new">No new mix is available. The current mix hasn’t changed.</string>
+    <string name="daily_recommendations_unplayable">Couldn’t play the selection. Check availability and try again.</string>
+    <string name="daily_recommendations_not_interested">Not Interested</string>
+    <string name="daily_recommendations_not_interested_toast">We’ll suggest less like this</string>
+    <string name="daily_recommendations_hero_eyebrow">FOR YOU TODAY</string>
+</resources>

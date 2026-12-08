@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="daily_recommendations_queue_title">Daily Recommendations</string>
+    <string name="daily_recommendations_new_source_required">Add this account or library as a new server to keep your libraries separate.</string>
+</resources>

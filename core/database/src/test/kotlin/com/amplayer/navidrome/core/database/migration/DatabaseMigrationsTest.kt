@@ -76,12 +76,263 @@ class DatabaseMigrationsTest {
     }
 
     @Test
-    fun `DatabaseMigrations ALL includes contiguous chain from v1 through v10`() {
+    fun `DatabaseMigrations ALL includes contiguous chain from v1 through v13`() {
         val pairs = DatabaseMigrations.ALL.map { it.startVersion to it.endVersion }
-        assertEquals(
-            listOf(1 to 2, 2 to 3, 3 to 4, 4 to 5, 5 to 6, 6 to 7, 7 to 8, 8 to 9, 9 to 10),
-            pairs,
-        )
+        assertEquals((1..12).map { it to it + 1 }, pairs)
+    }
+
+    @Test
+    fun `migration 12 to 13 preserves v12 catalog and recommendation data and adds nullable playedAtEpochMs column`() {
+        DriverManager.getConnection("jdbc:sqlite::memory:").use { connection ->
+            val v12 = loadSchemaJson(12)
+            val v13 = loadSchemaJson(13)
+            connection.execute("PRAGMA foreign_keys = ON")
+            connection.installSchema(v12)
+            connection.execute(
+                """
+                INSERT INTO songs (serverId, id, title, displayArtist, discNumber, durationMs,
+                    sizeBytes, playCount, isStarred, isExplicit, composers, relativeDirectoryPath, fileName, isHiRes, bpm)
+                VALUES ('server-a', 's-v12', 'V12 Track', 'Artist', 1, 210000, 4096, 5, 1, 0, '[]', '', 'track.flac', 0, 128)
+                """.trimIndent(),
+            )
+            connection.execute(
+                """
+                INSERT INTO daily_reco_sources (serverId, kind, lifecycleToken, state)
+                VALUES ('server-a', 'REMOTE', 'tok-12', 'ACTIVE')
+                """.trimIndent(),
+            )
+            connection.execute(
+                """
+                INSERT INTO daily_reco_listen_events (serverId, eventId, songId, occurredAtMs, outcome, heardMs)
+                VALUES ('server-a', 'ev-12', 's-v12', 1000, 'QUALIFIED', 35000)
+                """.trimIndent(),
+            )
+
+            DatabaseMigrations.MIGRATION_12_13.migrate(connection.asSupportSqliteDatabase())
+
+            connection.createStatement().use { stmt ->
+                stmt.executeQuery(
+                    "SELECT title, playCount, isStarred, bpm, playedAtEpochMs FROM songs WHERE serverId = 'server-a' AND id = 's-v12'",
+                ).use { rs ->
+                    assertTrue(rs.next())
+                    assertEquals("V12 Track", rs.getString(1))
+                    assertEquals(5L, rs.getLong(2))
+                    assertEquals(1, rs.getInt(3))
+                    assertEquals(128, rs.getInt(4))
+                    assertNull(rs.getObject(5))
+                }
+            }
+            connection.execute("UPDATE songs SET playedAtEpochMs = 1733550000000 WHERE serverId = 'server-a' AND id = 's-v12'")
+            assertEquals(1, connection.countQuery("SELECT COUNT(*) FROM songs WHERE id = 's-v12' AND playedAtEpochMs = 1733550000000"))
+            assertEquals(1, connection.countQuery("SELECT COUNT(*) FROM daily_reco_listen_events WHERE eventId = 'ev-12'"))
+
+            val songsEntity = tableEntity(v13, "songs")
+            assertEquals(expectedColumnsFor(songsEntity), connection.tableColumns("songs"))
+            assertEquals("INTEGER" to false, connection.tableColumns("songs")["playedAtEpochMs"])
+            assertEquals(expectedIndexNamesFor(songsEntity), connection.tableIndexNames("songs"))
+            assertTrue(connection.metadata("PRAGMA foreign_key_check").isEmpty())
+        }
+    }
+
+    @Test
+    fun `migration 10 to 11 to 12 to 13 chain preserves v10 data and matches every v13 table schema`() {
+        DriverManager.getConnection("jdbc:sqlite::memory:").use { connection ->
+            val v10 = loadSchemaJson(10)
+            val v13 = loadSchemaJson(13)
+            connection.execute("PRAGMA foreign_keys = ON")
+            connection.installSchema(v10)
+            connection.execute(
+                """
+                INSERT INTO songs (serverId, id, title, displayArtist, discNumber, durationMs,
+                    sizeBytes, playCount, isStarred, isExplicit, musicFolderId)
+                VALUES ('server-a', 's-v10', 'V10 Track', 'Artist', 1, 180000, 2048, 9, 1, 0, 'f1')
+                """.trimIndent(),
+            )
+
+            val supportDb = connection.asSupportSqliteDatabase()
+            DatabaseMigrations.MIGRATION_10_11.migrate(supportDb)
+            DatabaseMigrations.MIGRATION_11_12.migrate(supportDb)
+            DatabaseMigrations.MIGRATION_12_13.migrate(supportDb)
+
+            connection.createStatement().use { stmt ->
+                stmt.executeQuery("SELECT title, playCount, bpm, playedAtEpochMs FROM songs WHERE serverId = 'server-a' AND id = 's-v10'").use { rs ->
+                    assertTrue(rs.next())
+                    assertEquals("V10 Track", rs.getString(1))
+                    assertEquals(9L, rs.getLong(2))
+                    assertNull(rs.getObject(3))
+                    assertNull(rs.getObject(4))
+                }
+            }
+
+            val v13Entities = v13.getValue("database").jsonObject.getValue("entities").jsonArray
+            for (entityElem in v13Entities) {
+                val obj = entityElem.jsonObject
+                if (obj.containsKey("ftsVersion")) continue
+                val tableName = obj.getValue("tableName").jsonPrimitive.content
+                assertEquals(
+                    "Schema mismatch on table $tableName after v10->v11->v12->v13 migration",
+                    expectedColumnsFor(obj),
+                    connection.tableColumns(tableName),
+                )
+                assertEquals(
+                    "Index mismatch on table $tableName after v10->v11->v12->v13 migration",
+                    expectedIndexNamesFor(obj),
+                    connection.tableIndexNames(tableName),
+                )
+            }
+            assertTrue(connection.metadata("PRAGMA foreign_key_check").isEmpty())
+        }
+    }
+
+    @Test
+    fun `migration 11 to 12 preserves v11 catalog and recommendation data and adds nullable bpm column`() {
+        DriverManager.getConnection("jdbc:sqlite::memory:").use { connection ->
+            val v11 = loadSchemaJson(11)
+            val v12 = loadSchemaJson(12)
+            connection.execute("PRAGMA foreign_keys = ON")
+            connection.installSchema(v11)
+            connection.execute(
+                """
+                INSERT INTO songs (serverId, id, title, displayArtist, discNumber, durationMs,
+                    sizeBytes, playCount, isStarred, isExplicit, composers, relativeDirectoryPath, fileName, isHiRes)
+                VALUES ('server-a', 's-v11', 'V11 Track', 'Artist', 1, 210000, 4096, 5, 1, 0, '[]', '', 'track.flac', 0)
+                """.trimIndent(),
+            )
+            connection.execute(
+                """
+                INSERT INTO daily_reco_sources (serverId, kind, lifecycleToken, state)
+                VALUES ('server-a', 'REMOTE', 'tok-11', 'ACTIVE')
+                """.trimIndent(),
+            )
+            connection.execute(
+                """
+                INSERT INTO daily_reco_listen_events (serverId, eventId, songId, occurredAtMs, outcome, heardMs)
+                VALUES ('server-a', 'ev-11', 's-v11', 1000, 'QUALIFIED', 35000)
+                """.trimIndent(),
+            )
+
+            DatabaseMigrations.MIGRATION_11_12.migrate(connection.asSupportSqliteDatabase())
+
+            connection.createStatement().use { stmt ->
+                stmt.executeQuery(
+                    "SELECT title, playCount, isStarred, bpm FROM songs WHERE serverId = 'server-a' AND id = 's-v11'",
+                ).use { rs ->
+                    assertTrue(rs.next())
+                    assertEquals("V11 Track", rs.getString(1))
+                    assertEquals(5L, rs.getLong(2))
+                    assertEquals(1, rs.getInt(3))
+                    assertNull(rs.getObject(4))
+                }
+            }
+            connection.execute("UPDATE songs SET bpm = 128 WHERE serverId = 'server-a' AND id = 's-v11'")
+            assertEquals(1, connection.countQuery("SELECT COUNT(*) FROM songs WHERE id = 's-v11' AND bpm = 128"))
+            assertEquals(1, connection.countQuery("SELECT COUNT(*) FROM daily_reco_listen_events WHERE eventId = 'ev-11'"))
+
+            val songsEntity = tableEntity(v12, "songs")
+            assertEquals(expectedColumnsFor(songsEntity), connection.tableColumns("songs"))
+            assertEquals("INTEGER" to false, connection.tableColumns("songs")["bpm"])
+            assertEquals(expectedIndexNamesFor(songsEntity), connection.tableIndexNames("songs"))
+            assertTrue(connection.metadata("PRAGMA foreign_key_check").isEmpty())
+        }
+    }
+
+    @Test
+    fun `migration 10 to 11 to 12 chain preserves v10 data and matches every v12 table schema`() {
+        DriverManager.getConnection("jdbc:sqlite::memory:").use { connection ->
+            val v10 = loadSchemaJson(10)
+            val v12 = loadSchemaJson(12)
+            connection.execute("PRAGMA foreign_keys = ON")
+            connection.installSchema(v10)
+            connection.execute(
+                """
+                INSERT INTO songs (serverId, id, title, displayArtist, discNumber, durationMs,
+                    sizeBytes, playCount, isStarred, isExplicit, musicFolderId)
+                VALUES ('server-a', 's-v10', 'V10 Track', 'Artist', 1, 180000, 2048, 9, 1, 0, 'f1')
+                """.trimIndent(),
+            )
+
+            val supportDb = connection.asSupportSqliteDatabase()
+            DatabaseMigrations.MIGRATION_10_11.migrate(supportDb)
+            DatabaseMigrations.MIGRATION_11_12.migrate(supportDb)
+
+            connection.createStatement().use { stmt ->
+                stmt.executeQuery("SELECT title, playCount, bpm FROM songs WHERE serverId = 'server-a' AND id = 's-v10'").use { rs ->
+                    assertTrue(rs.next())
+                    assertEquals("V10 Track", rs.getString(1))
+                    assertEquals(9L, rs.getLong(2))
+                    assertNull(rs.getObject(3))
+                }
+            }
+
+            val v12Entities = v12.getValue("database").jsonObject.getValue("entities").jsonArray
+            for (entityElem in v12Entities) {
+                val obj = entityElem.jsonObject
+                if (obj.containsKey("ftsVersion")) continue
+                val tableName = obj.getValue("tableName").jsonPrimitive.content
+                assertEquals(
+                    "Schema mismatch on table $tableName after v10->v11->v12 migration",
+                    expectedColumnsFor(obj),
+                    connection.tableColumns(tableName),
+                )
+                assertEquals(
+                    "Index mismatch on table $tableName after v10->v11->v12 migration",
+                    expectedIndexNamesFor(obj),
+                    connection.tableIndexNames(tableName),
+                )
+            }
+            assertTrue(connection.metadata("PRAGMA foreign_key_check").isEmpty())
+        }
+    }
+
+    @Test
+    fun `migration 10 to 11 adds empty recommendation tables without touching v10 catalog or history`() {
+        DriverManager.getConnection("jdbc:sqlite::memory:").use { connection ->
+            val v10 = loadSchemaJson(10)
+            val v11 = loadSchemaJson(11)
+            connection.execute("PRAGMA foreign_keys = ON")
+            connection.installSchema(v10)
+            connection.execute("""
+                INSERT INTO songs (serverId, id, title, displayArtist, discNumber, durationMs,
+                    sizeBytes, playCount, isStarred, isExplicit, musicFolderId)
+                VALUES ('server-a', 'same', 'Existing track', 'Artist', 1, 60000, 2048, 7, 1, 0, 'unverified')
+            """.trimIndent())
+            connection.execute("""
+                INSERT INTO listening_history (serverId, songId, playedAtEpochMs, durationPlayedMs)
+                VALUES ('server-a', 'same', 42, 0)
+            """.trimIndent())
+            connection.execute("""
+                INSERT INTO playback_queue_state (serverId, currentIndex, positionMs, repeatMode,
+                    isShuffleEnabled, isAutoplayEnabled, updatedAtEpochMs)
+                VALUES ('server-a', 0, 1234, 'ALL', 0, 0, 42)
+            """.trimIndent())
+            val baseline = connection.schemaDefinitions()
+
+            DatabaseMigrations.MIGRATION_10_11.migrate(connection.asSupportSqliteDatabase())
+
+            assertEquals(baseline, connection.schemaDefinitions().filterKeys { it in baseline })
+            val added = connection.schemaDefinitions().keys - baseline.keys
+            val tables = listOf("sources", "scope_state", "snapshots", "items", "folder_membership", "listen_events", "affinity")
+                .map { "daily_reco_$it" }
+            val indexes = tables.flatMap { expectedIndexNamesFor(tableEntity(v11, it)) }
+            assertEquals((tables + indexes).toSet(), added)
+            DriverManager.getConnection("jdbc:sqlite::memory:").use { exported ->
+                exported.installSchema(v11)
+                tables.forEach { table ->
+                    assertEquals(0, connection.countQuery("SELECT COUNT(*) FROM $table"))
+                    assertEquals(expectedColumnsFor(tableEntity(v11, table)), connection.tableColumns(table))
+                    assertEquals(expectedIndexNamesFor(tableEntity(v11, table)), connection.tableIndexNames(table))
+                    assertEquals(exported.metadata("PRAGMA foreign_key_list($table)"), connection.metadata("PRAGMA foreign_key_list($table)"))
+                    assertEquals(exported.metadata("PRAGMA index_list($table)"), connection.metadata("PRAGMA index_list($table)"))
+                }
+                indexes.forEach { index ->
+                    assertEquals(exported.metadata("PRAGMA index_info($index)"), connection.metadata("PRAGMA index_info($index)"))
+                }
+            }
+            assertEquals(1, connection.countQuery("SELECT COUNT(*) FROM songs WHERE title = 'Existing track' AND isStarred = 1 AND playCount = 7 AND musicFolderId = 'unverified'"))
+            assertEquals(1, connection.countQuery("SELECT COUNT(*) FROM listening_history WHERE songId = 'same' AND durationPlayedMs = 0"))
+            assertEquals(1, connection.countQuery("SELECT COUNT(*) FROM playback_queue_state WHERE serverId = 'server-a' AND positionMs = 1234"))
+            assertTrue(connection.metadata("PRAGMA foreign_key_check").isEmpty())
+        }
     }
 
     @Test
@@ -213,7 +464,7 @@ class DatabaseMigrationsTest {
             )
 
             val supportDb = connection.asSupportSqliteDatabase()
-            for (migration in DatabaseMigrations.ALL) {
+            for (migration in DatabaseMigrations.ALL.filter { it.endVersion <= 10 }) {
                 migration.migrate(supportDb)
             }
 
@@ -488,6 +739,20 @@ class DatabaseMigrationsTest {
         }
         for (query in db.getValue("setupQueries").jsonArray) {
             execute(query.jsonPrimitive.content)
+        }
+    }
+
+    private fun Connection.schemaDefinitions(): Map<String, String> =
+        metadata("SELECT name, sql FROM sqlite_master WHERE sql IS NOT NULL").associate { it[0] to it[1] }
+
+    private fun Connection.countQuery(sql: String): Int = metadata(sql).single().single().toInt()
+
+    private fun Connection.metadata(sql: String): List<List<String>> = createStatement().use { stmt ->
+        stmt.executeQuery(sql).use { rs ->
+            buildList {
+                val columns = rs.metaData.columnCount
+                while (rs.next()) add((1..columns).map { rs.getString(it).orEmpty() })
+            }
         }
     }
 

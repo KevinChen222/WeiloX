@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="daily_recommendations_open">打开每日推荐</string>
+    <string name="daily_recommendations_preview">每天从你的曲库精选歌曲</string>
+    <string name="daily_recommendations_play">播放</string>
+    <string name="daily_recommendations_shuffle">随机播放</string>
+    <string name="daily_recommendations_play_label">播放每日推荐</string>
+    <string name="daily_recommendations_shuffle_label">随机播放每日推荐</string>
+    <string name="daily_recommendations_back">返回</string>
+    <string name="daily_recommendations_options">每日推荐选项</string>
+    <string name="daily_recommendations_song_options">曲目选项</string>
+    <string name="daily_recommendations_loading">正在准备每日推荐…</string>
+    <string name="daily_recommendations_waiting">等待当前曲库完成索引</string>
+    <string name="daily_recommendations_updating">正在更新推荐…</string>
+    <string name="daily_recommendations_previous_date">%1$s的推荐</string>
+    <string name="daily_recommendations_empty">当前曲库暂无推荐</string>
+    <string name="daily_recommendations_unavailable">暂时无法更新推荐，请稍后重试。</string>
+    <string name="daily_recommendations_offline">离线模式下仅可播放已下载或完整缓存的曲目。</string>
+    <string name="daily_recommendations_refresh">换一批</string>
+    <string name="daily_recommendations_refresh_limit">暂时不能再换一批，请稍后再试。</string>
+    <string name="daily_recommendations_nothing_new">暂无新组合，已保留当前推荐。</string>
+    <string name="daily_recommendations_unplayable">无法播放所选内容，请检查曲目是否可用后重试。</string>
+    <string name="daily_recommendations_not_interested">不感兴趣</string>
+    <string name="daily_recommendations_not_interested_toast">已减少类似推荐</string>
+    <string name="daily_recommendations_hero_eyebrow">今日专属</string>
+</resources>

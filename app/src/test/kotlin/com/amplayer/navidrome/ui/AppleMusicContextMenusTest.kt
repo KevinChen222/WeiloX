@@ -723,4 +723,35 @@ class AppleMusicContextMenusTest {
         request.onAction(playSingleAction)
         assertEquals(listOf("play_single:song-1"), events)
     }
+
+    @Test
+    fun `showSongMenu prepends leadingActions at index 0 and dispatches to onLeadingAction`() {
+        val state = AmContextMenuState()
+        val song = sampleSong()
+        val dispatched = mutableListOf<String>()
+        val leadingAction = AmContextMenuAction(
+            id = "daily_reco_not_interested",
+            label = "不感兴趣",
+            icon = AmIcons.Close,
+            groupId = 0,
+        )
+
+        state.showSongMenu(
+            song = song,
+            onAddToPlaylist = { dispatched += "playlist:${it.id}" },
+            leadingActions = listOf(leadingAction),
+            onLeadingAction = { dispatched += "leading:${it.id}" },
+        )
+
+        val request = requireNotNull(state.currentRequest)
+        assertEquals(leadingAction, request.actions.first())
+        assertEquals("add_to_playlist", request.actions[1].id)
+
+        request.onAction(leadingAction)
+        request.onAction(request.actions[1])
+        assertEquals(
+            listOf("leading:daily_reco_not_interested", "playlist:song-1"),
+            dispatched,
+        )
+    }
 }

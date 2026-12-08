@@ -32,7 +32,6 @@ import com.amplayer.navidrome.core.model.AudioStreamSpec
 import com.amplayer.navidrome.core.model.DsdDeliveryMode
 import com.amplayer.navidrome.core.model.DsdOutputMode
 import com.amplayer.navidrome.core.model.DspSettings
-import com.amplayer.navidrome.core.model.LyricsTrack
 import com.amplayer.navidrome.core.model.PerDeviceAudioProfile
 import com.amplayer.navidrome.core.model.PlaybackQueueItem
 import com.amplayer.navidrome.core.model.PlaybackQueueSnapshot
@@ -54,12 +53,10 @@ import com.amplayer.navidrome.core.playback.dsp.AudioEffectsManager
 import com.amplayer.navidrome.core.playback.dsp.EqPreset
 import com.amplayer.navidrome.core.playback.dsp.EqualizerState
 import com.amplayer.navidrome.core.playback.dsp.PlaybackEffectsCoordinator
-import com.amplayer.navidrome.core.playback.lyrics.ColorOsLyricInfoFormatter
 import com.amplayer.navidrome.core.playback.lyrics.ExternalLyricsSource
 import com.amplayer.navidrome.core.playback.lyrics.NoOpExternalLyricsSource
 import com.amplayer.navidrome.core.playback.lyrics.OplusNativeLyricsSupport
 import com.amplayer.navidrome.core.playback.lyrics.StatusBarLyricsBridge
-import com.amplayer.navidrome.core.playback.lyrics.resolveLockscreenLyricFrame
 import com.amplayer.navidrome.core.playback.media.MediaMetadataMapper
 import com.amplayer.navidrome.core.playback.network.NetworkStreamPolicy
 import com.amplayer.navidrome.core.playback.output.PerDeviceProfileCoordinator
@@ -69,6 +66,7 @@ import com.amplayer.navidrome.core.playback.stream.TranscodeSeekPlan
 import com.amplayer.navidrome.core.playback.stream.logPlaybackFailure
 import com.amplayer.navidrome.core.playback.stream.safePlaybackMessage
 import com.amplayer.navidrome.core.playback.sync.OfflineSyncScheduler
+import com.amplayer.navidrome.core.playback.sync.RecommendationListenStore
 import com.amplayer.navidrome.core.playback.sync.ScrobbleTracker
 import com.amplayer.navidrome.core.playback.sync.StarSyncManager
 import com.amplayer.navidrome.core.playback.timer.SleepTimerController
@@ -86,7 +84,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -142,18 +139,8 @@ internal class PlaybackEngine(
     ) -> MediaMetadata = mediaMetadataMapper::buildSongMetadata,
     private val artworkFetcher: suspend (Song) -> Pair<ByteArray?, String?> = mediaMetadataMapper::fetchBoundedArtworkBytes,
     private val isOplusNativeLyricsPlatform: Boolean = OplusNativeLyricsSupport.isSupported,
+    recommendationStore: RecommendationListenStore? = null,
 ) {
-    private data class CurrentTrackMetadataOverlay(
-        val queueItemId: String,
-        val artworkBytes: ByteArray? = null,
-        val artworkUri: String? = null,
-        val lyricInfoJson: String? = null,
-        val lyricInfoLogicalJson: String? = null,
-        val lyricInfoRevision: Int? = null,
-        val hasPublishedLyricInfo: Boolean = false,
-        val lockscreenSubtitleOverride: String? = null,
-    )
-
     private data class QueueRestoreRequest(
         val serverId: ServerId,
         val sessionGeneration: Long,
@@ -181,10 +168,20 @@ internal class PlaybackEngine(
         updateStreamCacheQuota = streamCacheController::updateQuotaMb,
         clearStreamCacheAction = streamCacheController::clearStreamCache,
         recordPlayHistoryAction = persistenceRepository::recordPlayHistory,
+        recommendationStore = recommendationStore,
     )
 
     private val queueManager = DualTierQueueManager()
     private val seekController = TranscodeOffsetSeekController()
+    private val scrobbleRecommendationSync = ScrobbleRecommendationSync(
+        scrobbleTracker = scrobbleTracker,
+        hasRecommendationStore = recommendationStore != null,
+        elapsedRealtimeMsProvider = elapsedRealtimeMsProvider,
+        captureRecommendationToken = ioCoordinator::captureRecommendationToken,
+        recordRecommendationListen = ioCoordinator::recordRecommendationListen,
+        currentQueueItemProvider = { queueManager.currentSnapshot.currentItem },
+        resolveDurationMs = ::resolveDurationMs,
+    )
 
     private val _uiState = MutableStateFlow(PlaybackUiState())
     val uiState: StateFlow<PlaybackUiState> = _uiState.asStateFlow()
@@ -219,7 +216,7 @@ internal class PlaybackEngine(
     private var audioAnalytics: PlaybackAudioAnalytics? = null
     private var decoderRetry: AudioDecoderRetryState? = null
     private var sessionLayoutUpdater: ((isStarred: Boolean, repeatMode: RepeatMode) -> Unit)? = null
-    private var pendingServiceActions = ArrayDeque<() -> Unit>()
+    private val pendingServiceActions = ArrayDeque<() -> Boolean>()
 
     private var isInternalMutation: Boolean = false
     private var wasSuppressedByTransientFocusLoss: Boolean = false
@@ -229,25 +226,25 @@ internal class PlaybackEngine(
     private var queueMutationGeneration: Long = 0L
     private var restoreJob: Job? = null
     private var activeRestoreRequest: QueueRestoreRequest? = null
-    private var scrobbleQueueItemId: String? = null
 
     private var progressTickerJob: Job? = null
     private val progressWakeups = Channel<Unit>(Channel.CONFLATED)
     private var isScreenInteractive: () -> Boolean = { true }
     private var lastTelemetryRefreshElapsedMs: Long = 0L
-    private var artworkFetchJob: Job? = null
-    private var externalLyricsJob: Job? = null
-    private var externalLyricsQueueItemId: String? = null
-    private var externalLyricsAllowOnline: Boolean? = null
-    private var latestExternalLyricsTrack: LyricsTrack? = null
-    private var latestExternalLyricsQueueItemId: String? = null
-    private var latestExternalLyricsShowTranslation: Boolean = true
-    private var lockscreenLyricsJob: Job? = null
-    private var isDeviceInteractive: Boolean = true
-    private var isDeviceKeyguardLocked: Boolean = false
-    private var currentTrackMetadataOverlay: CurrentTrackMetadataOverlay? = null
     @Volatile
     private var hasNetwork: Boolean = true
+    private val lyricsMetadataPublisher = LyricsMetadataPublisher(
+        mainScope = mainScope,
+        externalLyricsSource = externalLyricsSource,
+        songMetadataBuilder = songMetadataBuilder,
+        artworkFetcher = artworkFetcher,
+        playerProvider = { player },
+        currentQueueItemProvider = { queueManager.currentSnapshot.currentItem },
+        settingsProvider = { currentSettings },
+        hasNetworkProvider = { hasNetwork },
+        currentEffectivePositionMs = ::currentEffectivePositionMs,
+        withInternalMutation = { block -> withInternalMutation(block) },
+    )
     private var autoplayFetchJob: Job? = null
     private var autoplaySeedItemId: String? = null
     private val positionInterpolator = PlaybackPositionInterpolator()
@@ -284,7 +281,7 @@ internal class PlaybackEngine(
                 settlePlaybackInterruption()
             }
             statusBarLyricsBridge.onPlaybackStateChanged(isPlaying)
-            syncLockscreenLyricsScheduler()
+            lyricsMetadataPublisher.syncLockscreenLyricsScheduler()
             refreshUiState()
             if (isPlaying) {
                 startProgressTicker()
@@ -305,7 +302,7 @@ internal class PlaybackEngine(
             }
             if (playbackState == Player.STATE_IDLE) audioAnalytics?.clear()
             if (!isInternalMutation && (playbackState == Player.STATE_IDLE || playbackState == Player.STATE_ENDED)) {
-                endScrobbleTrack(player?.let(::scrobblePosition))
+                scrobbleRecommendationSync.onPlayerStoppedOrEnded(player)
             }
             if (playbackState == Player.STATE_ENDED) {
                 sleepTimerController.onCurrentTrackEnded()
@@ -320,7 +317,7 @@ internal class PlaybackEngine(
 
         override fun onPlaybackParametersChanged(playbackParameters: PlaybackParameters) {
             effects.onPlaybackParametersChanged(playbackParameters)
-            syncLockscreenLyricsScheduler()
+            lyricsMetadataPublisher.syncLockscreenLyricsScheduler()
             refreshUiState()
         }
 
@@ -333,22 +330,17 @@ internal class PlaybackEngine(
                     effects.cancelCrossfade()
                     if (reason == Player.DISCONTINUITY_REASON_SEEK) effects.resetCrossfadeAttempt()
                 }
-                syncLockscreenLyricsScheduler()
+                lyricsMetadataPublisher.syncLockscreenLyricsScheduler()
                 refreshUiState(forceSnapClock = true)
             }
-            val trackedId = scrobbleQueueItemId ?: return
-            if (isInternalMutation || oldPosition.mediaItem?.mediaId != trackedId) return
-            if (newPosition.mediaItem?.mediaId != trackedId) {
-                endScrobbleTrack(oldPosition.positionMs)
-            } else {
-                scrobbleTracker.onPositionDiscontinuity(oldPosition.positionMs, newPosition.positionMs)
-            }
+            if (isInternalMutation) return
+            scrobbleRecommendationSync.onPositionDiscontinuity(oldPosition, newPosition)
         }
 
         override fun onEvents(player: Player, events: Player.Events) {
             // Reconcile after discontinuity and transition callbacks have handled the outgoing item.
             if (!isInternalMutation) {
-                syncScrobblePlayback(player)
+                scrobbleRecommendationSync.syncPlayback(player)
                 if (events.contains(Player.EVENT_TIMELINE_CHANGED)) refreshUiState()
                 if (events.containsAny(
                         Player.EVENT_TIMELINE_CHANGED,
@@ -365,8 +357,7 @@ internal class PlaybackEngine(
             if (isInternalMutation) return
             decoderRetry?.onCurrentItem(mediaItem?.mediaId)
             if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT) {
-                // The discontinuity already sampled the end of the previous round.
-                endScrobbleTrack()
+                scrobbleRecommendationSync.onRepeatTransition()
             }
             if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO) {
                 if (sleepTimerController.onCurrentTrackEnded()) effects.cancelCrossfade()
@@ -481,8 +472,8 @@ internal class PlaybackEngine(
                     updated.lockscreenLyricsEnabled != previous.lockscreenLyricsEnabled ||
                     updated.offlineMode != previous.offlineMode
                 ) {
-                    syncExternalLyricsForCurrentTrack()
-                    syncLockscreenLyricsScheduler()
+                    lyricsMetadataPublisher.syncExternalLyricsForCurrentTrack()
+                    lyricsMetadataPublisher.syncLockscreenLyricsScheduler()
                 }
                 ioCoordinator.syncStreamCacheQuotaFromSettings(updated.cacheSizeLimitMb)
                 val outputConfigChanged =
@@ -554,7 +545,7 @@ internal class PlaybackEngine(
                 val changed = hasNetwork != available
                 hasNetwork = available
                 if (changed && (currentSettings.statusBarLyricsEnabled || currentSettings.lockscreenLyricsEnabled)) {
-                    syncExternalLyricsForCurrentTrack()
+                    lyricsMetadataPublisher.syncExternalLyricsForCurrentTrack()
                 }
             }
         }
@@ -603,7 +594,7 @@ internal class PlaybackEngine(
         attachJob?.cancel()
         attachJob = mainScope.launch {
             initialSettingsApplied.await()
-            endScrobbleTrack(player?.let(::scrobblePosition))
+            scrobbleRecommendationSync.onPlayerStoppedOrEnded(player)
             stopProgressTicker()
             cancelAutoplayFetch()
             player?.removeListener(playerListener)
@@ -626,18 +617,19 @@ internal class PlaybackEngine(
                 pausePlayback = { mainScope.launch { if (player === exoPlayer) exoPlayer.pause() } },
             )
 
-            if (pendingServiceActions.isNotEmpty()) {
-                val actions = pendingServiceActions.toList()
-                pendingServiceActions.clear()
-                actions.forEach { it.invoke() }
-            } else if (queueManager.currentSnapshot.items.isNotEmpty()) {
+            var appliedAction = false
+            while (pendingServiceActions.isNotEmpty()) {
+                if (pendingServiceActions.removeFirst().invoke()) appliedAction = true
+            }
+            // Expired guarded actions do not replace the normal attach/restore path.
+            if (!appliedAction && queueManager.currentSnapshot.items.isNotEmpty()) {
                 loadSnapshotIntoPlayer(
                     snapshot = queueManager.currentSnapshot,
                     autoPlay = false,
                     prepareImmediately = false,
                 )
-                syncExternalLyricsForCurrentTrack(forceRestart = true)
-            } else {
+                lyricsMetadataPublisher.syncExternalLyricsForCurrentTrack(forceRestart = true)
+            } else if (!appliedAction) {
                 val targetServer = activeServerId ?: serverRepository.activeServer.firstOrNull()?.id
                 if (targetServer != null && activeServerId == targetServer) {
                     launchQueueRestoreIfNeeded(targetServer)
@@ -645,7 +637,7 @@ internal class PlaybackEngine(
             }
 
             if (exoPlayer.mediaItemCount > 0 && queueManager.currentSnapshot.currentItem != null) {
-                syncExternalLyricsForCurrentTrack()
+                lyricsMetadataPublisher.syncExternalLyricsForCurrentTrack()
             }
 
             notifySessionCustomLayout(queueManager.currentSnapshot)
@@ -658,16 +650,11 @@ internal class PlaybackEngine(
     fun detachServicePlayer() {
         attachJob?.cancel()
         attachJob = null
-        endScrobbleTrack(player?.let(::scrobblePosition))
+        scrobbleRecommendationSync.onPlayerStoppedOrEnded(player)
         flushPositionAsync()
         stopProgressTicker()
         seekController.cancelPendingSeek()
-        artworkFetchJob?.cancel()
-        cancelExternalLyricsObservation()
-        cancelLockscreenLyricsScheduler()
-        latestExternalLyricsTrack = null
-        latestExternalLyricsQueueItemId = null
-        currentTrackMetadataOverlay = null
+        lyricsMetadataPublisher.resetAll()
         cancelAutoplayFetch()
         sleepTimerController.unbindPlayerCallbacks()
         effects.detach()
@@ -688,12 +675,10 @@ internal class PlaybackEngine(
 
     @MainThread
     fun setDeviceLockScreenState(isInteractive: Boolean, isKeyguardLocked: Boolean) {
-        val changed = isDeviceInteractive != isInteractive || isDeviceKeyguardLocked != isKeyguardLocked
-        isDeviceInteractive = isInteractive
-        isDeviceKeyguardLocked = isKeyguardLocked
+        val changed = lyricsMetadataPublisher.updateDeviceLockScreenState(isInteractive, isKeyguardLocked)
         wakeProgressTicker()
         if (changed) {
-            syncLockscreenLyricsScheduler()
+            lyricsMetadataPublisher.syncLockscreenLyricsScheduler()
         }
     }
 
@@ -720,8 +705,9 @@ internal class PlaybackEngine(
         startIndex: Int = 0,
         sourceContext: QueueSourceContext? = null,
         shuffle: Boolean = false,
+        isCurrent: () -> Boolean = { true },
     ) {
-        runQueueMutationWithPlayer {
+        runQueueMutationWithPlayer(isCurrent) {
             effects.cancelCrossfade()
             val snapshot = queueManager.setQueue(
                 songs = songs,
@@ -778,9 +764,9 @@ internal class PlaybackEngine(
         }
     }
 
-    fun playNext(songs: List<Song>) {
+    fun playNext(songs: List<Song>, isCurrent: () -> Boolean = { true }) {
         if (songs.isEmpty()) return
-        runQueueMutationWithPlayer {
+        runQueueMutationWithPlayer(isCurrent) {
             val wasEmpty = queueManager.currentSnapshot.items.isEmpty()
             val snapshot = queueManager.playNext(songs)
             if (wasEmpty) {
@@ -796,9 +782,9 @@ internal class PlaybackEngine(
         }
     }
 
-    fun playLater(songs: List<Song>) {
+    fun playLater(songs: List<Song>, isCurrent: () -> Boolean = { true }) {
         if (songs.isEmpty()) return
-        runQueueMutationWithPlayer {
+        runQueueMutationWithPlayer(isCurrent) {
             val wasEmpty = queueManager.currentSnapshot.items.isEmpty()
             val snapshot = queueManager.playLater(songs)
             if (wasEmpty) {
@@ -844,7 +830,7 @@ internal class PlaybackEngine(
         }
     }
 
-    fun skipToQueueIndex(index: Int) {
+    fun skipToQueueIndex(index: Int, userSkip: Boolean = true) {
         runQueueMutationWithPlayer {
             val before = queueManager.currentSnapshot
             if (index !in before.items.indices) return@runQueueMutationWithPlayer
@@ -853,6 +839,12 @@ internal class PlaybackEngine(
             effects.resetCrossfadeAttempt()
             val exo = player ?: return@runQueueMutationWithPlayer
             val targetId = before.items[index].queueItemId
+            val outgoingId = before.currentItem?.queueItemId
+            val explicitDeparture = userSkip && outgoingId != null && targetId != outgoingId &&
+                scrobbleRecommendationSync.isTrackingRecommendationItem(outgoingId) &&
+                exo.currentMediaItem?.mediaId == outgoingId &&
+                exo.playbackState != Player.STATE_IDLE &&
+                exo.playbackState != Player.STATE_ENDED && exo.playerError == null
             val snapshot = queueManager.skipToIndex(index)
             withInternalMutation {
                 var targetIndex = exo.indexOfMediaId(targetId)
@@ -865,6 +857,11 @@ internal class PlaybackEngine(
                 }
                 if (targetIndex >= 0) exo.seekTo(targetIndex, 0L)
                 syncMediaItemsWithPlayer(snapshot)
+                // The outgoing position was settled by withInternalMutation. Only a confirmed
+                // switch may turn that round into an EARLY_SKIP, before selecting the next one.
+                if (explicitDeparture && exo.currentMediaItem?.mediaId == targetId) {
+                    scrobbleRecommendationSync.finishRecommendationListen(userSkip = true)
+                }
                 if (exo.playbackState == Player.STATE_IDLE) exo.prepare()
                 exo.play()
             }
@@ -905,16 +902,10 @@ internal class PlaybackEngine(
     }
 
     private fun stopAndClearQueueOnMain() {
-        endScrobbleTrack(player?.let(::scrobblePosition))
+        scrobbleRecommendationSync.onQueueCleared(player)
         effects.onPlaybackInterrupted()
         stopProgressTicker()
-        artworkFetchJob?.cancel()
-        artworkFetchJob = null
-        cancelExternalLyricsObservation()
-        cancelLockscreenLyricsScheduler()
-        latestExternalLyricsTrack = null
-        latestExternalLyricsQueueItemId = null
-        currentTrackMetadataOverlay = null
+        lyricsMetadataPublisher.resetAll()
         cancelAutoplayFetch()
         pendingServiceActions.clear()
         lastRecordedHistoryItemId = null
@@ -1046,7 +1037,7 @@ internal class PlaybackEngine(
                 }
             }
             flushPositionAsync()
-            syncLockscreenLyricsScheduler()
+            lyricsMetadataPublisher.syncLockscreenLyricsScheduler()
             refreshUiState(forceSnapClock = true)
         }
     }
@@ -1078,8 +1069,8 @@ internal class PlaybackEngine(
 
             val prevIndex = snapshot.currentIndex - 1
             when {
-                prevIndex >= 0 -> skipToQueueIndex(prevIndex)
-                snapshot.repeatMode == RepeatMode.ALL -> skipToQueueIndex(snapshot.items.lastIndex)
+                prevIndex >= 0 -> skipToQueueIndex(prevIndex, userSkip = false)
+                snapshot.repeatMode == RepeatMode.ALL -> skipToQueueIndex(snapshot.items.lastIndex, userSkip = false)
                 else -> seekTo(0L)
             }
         }
@@ -1297,7 +1288,7 @@ internal class PlaybackEngine(
             autoPlay = exo.playWhenReady,
             prepareImmediately = true,
         )
-        syncExternalLyricsForCurrentTrack()
+        lyricsMetadataPublisher.syncExternalLyricsForCurrentTrack()
     }
 
     fun setBufferProfile(profile: AudioBufferProfile) {
@@ -1322,8 +1313,8 @@ internal class PlaybackEngine(
         if (exo.mediaItemCount == 0) {
             loadSnapshotIntoPlayer(snapshot = snapshot, autoPlay = true, prepareImmediately = true)
             snapshot.currentItem?.let { currentItem ->
-                fetchArtworkForCurrentTrack(currentItem)
-                syncExternalLyricsForCurrentTrack(forceRestart = true)
+                lyricsMetadataPublisher.fetchArtworkForCurrentTrack(currentItem)
+                lyricsMetadataPublisher.syncExternalLyricsForCurrentTrack(forceRestart = true)
             }
             return
         }
@@ -1338,14 +1329,14 @@ internal class PlaybackEngine(
                 } else {
                     loadSnapshotIntoPlayer(snapshot = snapshot, autoPlay = true, prepareImmediately = true)
                     snapshot.currentItem?.let { currentItem ->
-                        fetchArtworkForCurrentTrack(currentItem)
-                        syncExternalLyricsForCurrentTrack(forceRestart = true)
+                        lyricsMetadataPublisher.fetchArtworkForCurrentTrack(currentItem)
+                        lyricsMetadataPublisher.syncExternalLyricsForCurrentTrack(forceRestart = true)
                     }
                     return
                 }
             }
             exo.prepare()
-            syncExternalLyricsForCurrentTrack()
+            lyricsMetadataPublisher.syncExternalLyricsForCurrentTrack()
         } else if (exo.playbackState == Player.STATE_ENDED) {
             val id = snapshot.currentItem?.queueItemId ?: return
             val index = exo.indexOfMediaId(id)
@@ -1354,6 +1345,9 @@ internal class PlaybackEngine(
             withInternalMutation {
                 if (restoreFullStream(exo, id)) seekController.onTrackChanged(id)
                 exo.seekTo(index, 0L)
+                if (exo.currentMediaItem?.mediaId == id && exo.playbackState != Player.STATE_ENDED) {
+                    scrobbleRecommendationSync.finishRecommendationListen(replay = true)
+                }
             }
         }
         exo.play()
@@ -1422,12 +1416,7 @@ internal class PlaybackEngine(
         }
         val currentItem = snapshot.currentItem
         val currentId = currentItem?.queueItemId
-        if (currentTrackMetadataOverlay?.queueItemId != currentId) {
-            cancelLockscreenLyricsScheduler()
-            latestExternalLyricsTrack = null
-            latestExternalLyricsQueueItemId = null
-            currentTrackMetadataOverlay = currentId?.let { CurrentTrackMetadataOverlay(queueItemId = it) }
-        }
+        lyricsMetadataPublisher.prepareOverlayForTrack(currentId)
         withInternalMutation {
             audioAnalytics?.clear()
             decoderRetry?.onCurrentItem(currentId)
@@ -1446,13 +1435,7 @@ internal class PlaybackEngine(
             }
         }
         if (currentItem != null) {
-            val overlay = currentTrackMetadataOverlay?.takeIf { it.queueItemId == currentItem.queueItemId }
-            if (overlay != null &&
-                (overlay.artworkBytes != null || overlay.artworkUri != null ||
-                    overlay.lyricInfoJson != null || overlay.lockscreenSubtitleOverride != null)
-            ) {
-                applyCurrentTrackMetadataOverlay(currentItem)
-            }
+            lyricsMetadataPublisher.reapplyOverlayIfPresent(currentItem)
         }
     }
 
@@ -1530,348 +1513,20 @@ internal class PlaybackEngine(
 
         val song = currentItem?.song
         statusBarLyricsBridge.onTrackChanged(song?.title, song?.displayArtist)
-        if (currentTrackMetadataOverlay?.queueItemId != currentId) {
-            cancelLockscreenLyricsScheduler()
-            latestExternalLyricsTrack = null
-            latestExternalLyricsQueueItemId = null
-            currentTrackMetadataOverlay = currentId?.let { CurrentTrackMetadataOverlay(queueItemId = it) }
-        }
+        lyricsMetadataPublisher.prepareOverlayForTrack(currentId)
         if (song != null) {
             autoplayRadioController.recordPlayedSong(song.id)
             if (recordHistory && lastRecordedHistoryItemId != currentItem.queueItemId) {
                 lastRecordedHistoryItemId = currentItem.queueItemId
                 ioCoordinator.recordPlayHistory(song = song, durationPlayedMs = 0L)
             }
-            fetchArtworkForCurrentTrack(currentItem)
-            syncExternalLyricsForCurrentTrack()
+            lyricsMetadataPublisher.fetchArtworkForCurrentTrack(currentItem)
+            lyricsMetadataPublisher.syncExternalLyricsForCurrentTrack()
         } else {
-            cancelExternalLyricsObservation()
-            cancelLockscreenLyricsScheduler()
+            lyricsMetadataPublisher.onNoActiveTrack()
         }
 
         maybeFetchAutoplayTracks(snapshot)
-    }
-
-    private fun fetchArtworkForCurrentTrack(queueItem: PlaybackQueueItem) {
-        val expectedPlayer = player ?: return
-        val previousArtworkJob = artworkFetchJob
-        // Enter the shared artwork request before releasing the previous track's waiter.
-        artworkFetchJob = mainScope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
-            val (artworkBytes, artworkUri) = artworkFetcher(queueItem.song)
-            if (artworkBytes == null && artworkUri == null) return@launch
-
-            if (player !== expectedPlayer || queueManager.currentSnapshot.currentItem?.queueItemId != queueItem.queueItemId) {
-                return@launch
-            }
-            val baseOverlay = currentTrackMetadataOverlay
-                ?.takeIf { it.queueItemId == queueItem.queueItemId }
-                ?: CurrentTrackMetadataOverlay(queueItemId = queueItem.queueItemId)
-            currentTrackMetadataOverlay = baseOverlay.copy(
-                artworkBytes = artworkBytes,
-                artworkUri = artworkUri,
-            )
-            applyCurrentTrackMetadataOverlay(queueItem)
-        }
-        previousArtworkJob?.cancel()
-    }
-
-    @MainThread
-    private fun cancelExternalLyricsObservation() {
-        externalLyricsJob?.cancel()
-        externalLyricsJob = null
-        externalLyricsQueueItemId = null
-        externalLyricsAllowOnline = null
-    }
-
-    @MainThread
-    private fun cancelLockscreenLyricsScheduler() {
-        lockscreenLyricsJob?.cancel()
-        lockscreenLyricsJob = null
-    }
-
-    @MainThread
-    private fun clearPublishedLyricInfoIfNeeded(currentItem: PlaybackQueueItem, exo: ExoPlayer) {
-        val existingOverlay = currentTrackMetadataOverlay?.takeIf { it.queueItemId == currentItem.queueItemId }
-        if (existingOverlay != null && existingOverlay.hasPublishedLyricInfo) {
-            // Explicit `noLyric: true` with a fresh revisioned `songId` clears ColorOS 17
-            // OplusMediaDataManagerExImpl's same-track LyricData cache.
-            val nextRev = nextLyricInfoRevision(exo, existingOverlay.lyricInfoRevision)
-            val logicalNoLyric = ColorOsLyricInfoFormatter.formatNoLyric(
-                song = currentItem.song,
-                artistOverride = existingOverlay.lockscreenSubtitleOverride,
-                revision = null,
-            )
-            val noLyricJson = ColorOsLyricInfoFormatter.formatNoLyric(
-                song = currentItem.song,
-                artistOverride = existingOverlay.lockscreenSubtitleOverride,
-                revision = nextRev,
-            )
-            currentTrackMetadataOverlay = existingOverlay.copy(
-                lyricInfoJson = noLyricJson,
-                lyricInfoLogicalJson = logicalNoLyric,
-                lyricInfoRevision = nextRev,
-                hasPublishedLyricInfo = false,
-            )
-            applyCurrentTrackMetadataOverlay(currentItem)
-        }
-    }
-
-    @MainThread
-    private fun publishStatusBarLyricInfo(
-        activeItem: PlaybackQueueItem,
-        exo: ExoPlayer,
-        track: LyricsTrack?,
-        showTranslation: Boolean,
-    ) {
-        val baseOverlay = currentTrackMetadataOverlay
-            ?.takeIf { it.queueItemId == activeItem.queueItemId }
-            ?: CurrentTrackMetadataOverlay(queueItemId = activeItem.queueItemId)
-        val logicalFormatted = ColorOsLyricInfoFormatter.format(
-            song = activeItem.song,
-            track = track,
-            showTranslation = showTranslation,
-            artistOverride = baseOverlay.lockscreenSubtitleOverride,
-            revision = null,
-        )
-        val targetLogicalJson = logicalFormatted ?: if (baseOverlay.hasPublishedLyricInfo) {
-            ColorOsLyricInfoFormatter.formatNoLyric(
-                song = activeItem.song,
-                artistOverride = baseOverlay.lockscreenSubtitleOverride,
-                revision = null,
-            )
-        } else {
-            null
-        }
-        if (targetLogicalJson == baseOverlay.lyricInfoLogicalJson) return
-
-        val nextRev = nextLyricInfoRevision(exo, baseOverlay.lyricInfoRevision)
-        val targetJson = if (logicalFormatted != null) {
-            ColorOsLyricInfoFormatter.format(
-                song = activeItem.song,
-                track = track,
-                showTranslation = showTranslation,
-                artistOverride = baseOverlay.lockscreenSubtitleOverride,
-                revision = nextRev,
-            )
-        } else if (targetLogicalJson != null) {
-            ColorOsLyricInfoFormatter.formatNoLyric(
-                song = activeItem.song,
-                artistOverride = baseOverlay.lockscreenSubtitleOverride,
-                revision = nextRev,
-            )
-        } else {
-            null
-        }
-
-        currentTrackMetadataOverlay = baseOverlay.copy(
-            lyricInfoJson = targetJson,
-            lyricInfoLogicalJson = targetLogicalJson,
-            lyricInfoRevision = nextRev,
-            hasPublishedLyricInfo = logicalFormatted != null,
-        )
-        applyCurrentTrackMetadataOverlay(activeItem)
-    }
-
-    @MainThread
-    private fun syncExternalLyricsForCurrentTrack(forceRestart: Boolean = false) {
-        val currentItem = queueManager.currentSnapshot.currentItem
-        val exo = player
-        if (!currentSettings.statusBarLyricsEnabled && currentItem != null && exo != null) {
-            clearPublishedLyricInfoIfNeeded(currentItem, exo)
-        }
-
-        val needsExternalLyrics = currentSettings.statusBarLyricsEnabled || currentSettings.lockscreenLyricsEnabled
-        if (!needsExternalLyrics || currentItem == null || exo == null) {
-            cancelExternalLyricsObservation()
-            latestExternalLyricsTrack = null
-            latestExternalLyricsQueueItemId = null
-            syncLockscreenLyricsScheduler()
-            return
-        }
-
-        val allowOnline = !currentSettings.offlineMode && hasNetwork
-        if (!forceRestart &&
-            externalLyricsJob?.isActive == true &&
-            externalLyricsQueueItemId == currentItem.queueItemId &&
-            externalLyricsAllowOnline == allowOnline
-        ) {
-            if (currentSettings.statusBarLyricsEnabled && latestExternalLyricsQueueItemId == currentItem.queueItemId) {
-                publishStatusBarLyricInfo(
-                    activeItem = currentItem,
-                    exo = exo,
-                    track = latestExternalLyricsTrack,
-                    showTranslation = latestExternalLyricsShowTranslation,
-                )
-            }
-            syncLockscreenLyricsScheduler()
-            return
-        }
-
-        cancelExternalLyricsObservation()
-        externalLyricsQueueItemId = currentItem.queueItemId
-        externalLyricsAllowOnline = allowOnline
-        val expectedPlayer = exo
-        externalLyricsJob = mainScope.launch {
-            externalLyricsSource.observeLyrics(currentItem.song, allowOnline).collectLatest { snapshot ->
-                val stillEnabled = currentSettings.statusBarLyricsEnabled || currentSettings.lockscreenLyricsEnabled
-                if (player !== expectedPlayer || !stillEnabled) return@collectLatest
-                val activeItem = queueManager.currentSnapshot.currentItem ?: return@collectLatest
-                if (activeItem.queueItemId != currentItem.queueItemId) return@collectLatest
-
-                latestExternalLyricsTrack = snapshot.track
-                latestExternalLyricsQueueItemId = activeItem.queueItemId
-                latestExternalLyricsShowTranslation = snapshot.showTranslation
-
-                if (currentSettings.statusBarLyricsEnabled) {
-                    publishStatusBarLyricInfo(
-                        activeItem = activeItem,
-                        exo = expectedPlayer,
-                        track = snapshot.track,
-                        showTranslation = snapshot.showTranslation,
-                    )
-                }
-                syncLockscreenLyricsScheduler()
-            }
-        }
-    }
-
-    @MainThread
-    private fun syncLockscreenLyricsScheduler() {
-        cancelLockscreenLyricsScheduler()
-        val exo = player
-        val currentItem = queueManager.currentSnapshot.currentItem
-        val track = latestExternalLyricsTrack?.takeIf {
-            currentItem != null && latestExternalLyricsQueueItemId == currentItem.queueItemId && it.isSynced
-        }
-        val canRun = currentSettings.lockscreenLyricsEnabled &&
-            isDeviceInteractive &&
-            isDeviceKeyguardLocked &&
-            exo != null &&
-            exo.isPlaying &&
-            currentItem != null &&
-            track != null
-
-        if (!canRun) {
-            if (currentItem != null) {
-                updateLockscreenSubtitleOverride(currentItem, displayText = null)
-            }
-            return
-        }
-
-        val activeExo = exo
-        val activeItem = currentItem
-        lockscreenLyricsJob = mainScope.launch(start = CoroutineStart.UNDISPATCHED) {
-            while (isActive) {
-                val liveExo = player?.takeIf { it === activeExo && it.isPlaying } ?: break
-                val liveItem = queueManager.currentSnapshot.currentItem
-                    ?.takeIf { it.queueItemId == activeItem.queueItemId } ?: break
-                val liveTrack = latestExternalLyricsTrack
-                    ?.takeIf { latestExternalLyricsQueueItemId == liveItem.queueItemId && it.isSynced } ?: break
-                if (!currentSettings.lockscreenLyricsEnabled || !isDeviceInteractive || !isDeviceKeyguardLocked) {
-                    break
-                }
-
-                val posMs = currentEffectivePositionMs(liveExo, liveItem.song)
-                val speed = liveExo.playbackParameters.speed
-                val frame = resolveLockscreenLyricFrame(
-                    track = liveTrack,
-                    positionMs = posMs,
-                    playbackSpeed = speed,
-                )
-                updateLockscreenSubtitleOverride(liveItem, frame.displayText)
-
-                val delayMs = frame.nextTransitionDelayMs ?: break
-                delay(delayMs)
-            }
-        }
-    }
-
-    @MainThread
-    private fun updateLockscreenSubtitleOverride(queueItem: PlaybackQueueItem, displayText: String?) {
-        val baseOverlay = currentTrackMetadataOverlay
-            ?.takeIf { it.queueItemId == queueItem.queueItemId }
-            ?: CurrentTrackMetadataOverlay(queueItemId = queueItem.queueItemId)
-        if (baseOverlay.lockscreenSubtitleOverride == displayText) return
-
-        var updatedLyricInfoJson = baseOverlay.lyricInfoJson
-        var updatedLyricInfoLogicalJson = baseOverlay.lyricInfoLogicalJson
-        var updatedLyricInfoRevision = baseOverlay.lyricInfoRevision
-        if (currentSettings.statusBarLyricsEnabled &&
-            baseOverlay.hasPublishedLyricInfo &&
-            latestExternalLyricsQueueItemId == queueItem.queueItemId
-        ) {
-            val logicalFormatted = ColorOsLyricInfoFormatter.format(
-                song = queueItem.song,
-                track = latestExternalLyricsTrack,
-                showTranslation = latestExternalLyricsShowTranslation,
-                artistOverride = displayText,
-                revision = null,
-            )
-            if (logicalFormatted != null && logicalFormatted != baseOverlay.lyricInfoLogicalJson) {
-                val nextRev = nextLyricInfoRevision(player, baseOverlay.lyricInfoRevision)
-                val revisioned = ColorOsLyricInfoFormatter.format(
-                    song = queueItem.song,
-                    track = latestExternalLyricsTrack,
-                    showTranslation = latestExternalLyricsShowTranslation,
-                    artistOverride = displayText,
-                    revision = nextRev,
-                )
-                if (revisioned != null) {
-                    updatedLyricInfoJson = revisioned
-                    updatedLyricInfoLogicalJson = logicalFormatted
-                    updatedLyricInfoRevision = nextRev
-                }
-            }
-        }
-
-        currentTrackMetadataOverlay = baseOverlay.copy(
-            lyricInfoJson = updatedLyricInfoJson,
-            lyricInfoLogicalJson = updatedLyricInfoLogicalJson,
-            lyricInfoRevision = updatedLyricInfoRevision,
-            lockscreenSubtitleOverride = displayText,
-        )
-        applyCurrentTrackMetadataOverlay(queueItem)
-    }
-
-    @MainThread
-    private fun applyCurrentTrackMetadataOverlay(queueItem: PlaybackQueueItem) {
-        val exo = player ?: return
-        if (queueManager.currentSnapshot.currentItem?.queueItemId != queueItem.queueItemId) return
-        val index = exo.currentMediaItemIndex
-        val existing = exo.currentMediaItem ?: return
-        if (existing.mediaId != queueItem.queueItemId) return
-
-        val overlay = currentTrackMetadataOverlay
-            ?.takeIf { it.queueItemId == queueItem.queueItemId }
-            ?: CurrentTrackMetadataOverlay(queueItemId = queueItem.queueItemId)
-        val updatedMetadata = songMetadataBuilder(
-            queueItem.song,
-            overlay.artworkBytes,
-            overlay.artworkUri,
-            overlay.lyricInfoJson,
-            overlay.lyricInfoRevision,
-            overlay.lockscreenSubtitleOverride,
-        )
-        val updatedItem = existing.buildUpon()
-            .setMediaMetadata(updatedMetadata)
-            .build()
-
-        withInternalMutation {
-            // Media3 updates MediaMetadata in-place when URI & localConfiguration are unchanged.
-            exo.replaceMediaItem(index, updatedItem)
-        }
-    }
-
-    private fun nextLyricInfoRevision(exo: ExoPlayer?, currentOverlayRevision: Int?): Int {
-        val itemDiscCount = exo?.currentMediaItem?.mediaMetadata?.totalDiscCount
-        val playerDiscCount = exo?.mediaMetadata?.totalDiscCount
-        val baseline = maxOf(
-            LYRIC_INFO_REVISION_BASE,
-            currentOverlayRevision ?: LYRIC_INFO_REVISION_BASE,
-            itemDiscCount ?: LYRIC_INFO_REVISION_BASE,
-            playerDiscCount ?: LYRIC_INFO_REVISION_BASE,
-        )
-        return baseline + 1
     }
 
     private fun cancelAutoplayFetch() {
@@ -1930,14 +1585,12 @@ internal class PlaybackEngine(
                 val exo = player?.takeIf { it.isPlaying } ?: break
                 val snapshot = queueManager.currentSnapshot
                 queueManager.updatePositionMs(currentEffectivePositionMs(exo, snapshot.currentItem?.song))
-                val scrobbleDelayMs = if (!isInternalMutation && scrobblePosition(exo) != null) {
-                    sampleScrobblePlayback(exo)
-                    val song = snapshot.currentItem?.song
-                    if (song != null && !song.serverId.isLocalFolderId && !scrobbleTracker.hasSubmittedCurrentTrack) {
-                        val thresholdMs = ScrobbleTracker.computeSubmissionThresholdMs(resolveDurationMs(exo, song))
-                        (thresholdMs - scrobbleTracker.currentAccumulatedListenMs).coerceAtLeast(PROGRESS_POLL_INTERVAL_MS)
-                    } else null
-                } else null
+                val scrobbleDelayMs = scrobbleRecommendationSync.onProgressTick(
+                    exo = exo,
+                    isInternalMutation = isInternalMutation,
+                    song = snapshot.currentItem?.song,
+                    minPollIntervalMs = PROGRESS_POLL_INTERVAL_MS,
+                )
                 val crossfadeDelayMs = evaluateCrossfade(exo, snapshot)
                 val nowElapsed = elapsedRealtimeMsProvider()
                 val foreground = _uiState.value.isConnected && isScreenInteractive()
@@ -2086,7 +1739,7 @@ internal class PlaybackEngine(
         effects.applyReplayGain(restored)
         if (player != null) {
             loadSnapshotIntoPlayer(snapshot = restored, autoPlay = false, prepareImmediately = false)
-            syncExternalLyricsForCurrentTrack(forceRestart = true)
+            lyricsMetadataPublisher.syncExternalLyricsForCurrentTrack(forceRestart = true)
         }
         notifySessionCustomLayout(restored)
         refreshUiState()
@@ -2317,64 +1970,36 @@ internal class PlaybackEngine(
             if (player != null) {
                 block()
             } else {
-                pendingServiceActions.addLast { block() }
+                pendingServiceActions.addLast {
+                    block()
+                    true
+                }
             }
         }
     }
 
-    private inline fun runQueueMutationWithPlayer(crossinline block: () -> Unit) {
+    private inline fun runQueueMutationWithPlayer(
+        crossinline isCurrent: () -> Boolean = { true },
+        crossinline block: () -> Unit,
+    ) {
         mainScope.launch {
+            if (!isCurrent()) return@launch
             markUserQueueMutation()
             if (player != null) {
                 block()
             } else {
-                pendingServiceActions.addLast { block() }
+                pendingServiceActions.addLast {
+                    if (isCurrent()) {
+                        block()
+                        true
+                    } else false
+                }
             }
         }
     }
 
     private fun settlePlaybackInterruption() {
-        val exo = player ?: return
-        if (!isInternalMutation && !exo.isPlaying && scrobblePosition(exo) != null) {
-            sampleScrobblePlayback(exo)
-        }
-    }
-
-    private fun scrobblePosition(exo: Player): Long? {
-        val trackedId = scrobbleQueueItemId ?: return null
-        return exo.currentPosition.takeIf { exo.currentMediaItem?.mediaId == trackedId }
-    }
-
-    private fun endScrobbleTrack(finalPositionMs: Long? = null) {
-        scrobbleTracker.onTrackEnded(finalPositionMs)
-        scrobbleQueueItemId = null
-    }
-
-    private fun syncScrobblePlayback(exo: Player, rebasePosition: Boolean = false) {
-        val item = queueManager.currentSnapshot.currentItem
-        if (item == null || exo.currentMediaItem?.mediaId != item.queueItemId ||
-            exo.playbackState == Player.STATE_IDLE || exo.playbackState == Player.STATE_ENDED
-        ) {
-            endScrobbleTrack(scrobblePosition(exo))
-            return
-        }
-        if (scrobbleQueueItemId != item.queueItemId) {
-            scrobbleTracker.onTrackSelected(item.song)
-            scrobbleQueueItemId = item.queueItemId
-        }
-        sampleScrobblePlayback(exo, rebasePosition)
-    }
-
-    private fun sampleScrobblePlayback(exo: Player, rebasePosition: Boolean = false) {
-        val song = queueManager.currentSnapshot.currentItem?.song ?: return
-        scrobbleTracker.onPlaybackSample(
-            positionMs = exo.currentPosition,
-            isPlaying = exo.isPlaying,
-            wantsPlayback = exo.playWhenReady && exo.playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_NONE,
-            durationMs = resolveDurationMs(exo, song),
-            speed = exo.playbackParameters.speed,
-            rebasePosition = rebasePosition,
-        )
+        scrobbleRecommendationSync.settlePlaybackInterruption(player, isInternalMutation)
     }
 
     private inline fun withInternalMutation(block: () -> Unit) {
@@ -2383,16 +2008,13 @@ internal class PlaybackEngine(
             return
         }
         val exo = player
-        // A mutation can temporarily replace the current source (e.g. transcode offset seek).
-        exo?.let(::scrobblePosition)?.let { positionMs ->
-            scrobbleTracker.onPositionDiscontinuity(positionMs, positionMs)
-        }
+        scrobbleRecommendationSync.beforeInternalMutation(exo)
         isInternalMutation = true
         try {
             block()
         } finally {
             isInternalMutation = false
-            if (exo != null) syncScrobblePlayback(exo, rebasePosition = true)
+            if (exo != null) scrobbleRecommendationSync.syncPlayback(exo, rebasePosition = true)
         }
     }
 
@@ -2414,6 +2036,5 @@ internal class PlaybackEngine(
         private const val TELEMETRY_POLL_INTERVAL_MS: Long = 2_000L
         private const val POSITION_PERSIST_INTERVAL_MS: Long = 5_000L
         private const val PREVIOUS_RESTART_THRESHOLD_MS: Long = 3_000L
-        private const val LYRIC_INFO_REVISION_BASE: Int = 10_000
     }
 }

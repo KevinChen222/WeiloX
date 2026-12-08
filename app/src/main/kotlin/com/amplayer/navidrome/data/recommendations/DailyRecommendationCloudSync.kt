@@ -1,0 +1,539 @@
+package com.amplayer.navidrome.data.recommendations
+
+import android.content.Context
+import com.amplayer.navidrome.core.database.LibraryRepository
+import com.amplayer.navidrome.core.database.recommendations.DailyRecommendationStore
+import com.amplayer.navidrome.core.database.recommendations.RecommendationSnapshot
+import com.amplayer.navidrome.core.model.Playlist
+import com.amplayer.navidrome.core.model.ServerConfig
+import com.amplayer.navidrome.core.model.ServerId
+import com.amplayer.navidrome.core.model.Song
+import com.amplayer.navidrome.core.subsonic.SubsonicApiClient
+import com.amplayer.navidrome.core.subsonic.SubsonicUrlNormalizer
+import com.amplayer.navidrome.util.runCatchingCancellable
+import dagger.hilt.android.qualifiers.ApplicationContext
+import java.time.LocalDate
+import java.time.ZoneId
+import java.util.Locale
+import java.util.UUID
+import javax.inject.Inject
+import javax.inject.Singleton
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+
+internal fun isHiddenSystemRecommendationPlaylist(playlist: Playlist): Boolean =
+    isHiddenSystemRecommendationPlaylistName(playlist.name)
+
+internal fun isHiddenSystemRecommendationPlaylistName(name: String): Boolean =
+    name == DailyRecommendationStore.DAILY_RECO_PLAYLIST_NAME ||
+        name == DailyRecommendationStore.DAILY_RECO_DISLIKE_PLAYLIST_NAME
+
+@Serializable
+internal data class DailyRecommendationCloudComment(
+    val day: Int,
+    val tz: String,
+    val alg: Int,
+    val ord: Int = 0,
+    val gen: String,
+    val at: Long,
+)
+
+internal fun interface RecommendationServerSignalRefresher {
+    suspend fun refresh(serverId: ServerId, force: Boolean): Int
+}
+
+internal interface DailyRecommendationSyncStore {
+    suspend fun adoptRemoteSnapshot(
+        serverId: ServerId,
+        folderKey: String,
+        calendarDay: Int,
+        manualOrdinal: Int,
+        algorithmVersion: Int,
+        songs: List<Song>,
+        nowMs: Long,
+    ): RecommendationSnapshot?
+
+    suspend fun mergeRemoteDislikes(
+        serverId: ServerId,
+        songIds: Collection<String>,
+        nowMs: Long,
+    ): Int
+
+    suspend fun listDislikedSongIds(serverId: ServerId): Set<String>
+}
+
+internal data class RemoteAdoptOutcome(
+    val adoptedSnapshot: RecommendationSnapshot? = null,
+    val existingPlaylistId: String? = null,
+    val remoteComment: DailyRecommendationCloudComment? = null,
+)
+
+internal sealed interface PublishVerifyOutcome {
+    data object Skipped : PublishVerifyOutcome
+    data class Published(val playlistId: String) : PublishVerifyOutcome
+    data class AdoptedPeer(
+        val playlistId: String,
+        val snapshot: RecommendationSnapshot?,
+        val peerComment: DailyRecommendationCloudComment,
+    ) : PublishVerifyOutcome
+}
+
+@Singleton
+internal class DailyRecommendationCloudSync internal constructor(
+    private val api: SubsonicApiClient,
+    private val syncStore: DailyRecommendationSyncStore,
+    private val signalRefresher: RecommendationServerSignalRefresher,
+    private val deviceTagProvider: suspend () -> String,
+) {
+    @Inject
+    constructor(
+        @ApplicationContext context: Context,
+        api: SubsonicApiClient,
+        store: DailyRecommendationStore,
+        libraryRepository: LibraryRepository,
+    ) : this(
+        api = api,
+        syncStore = object : DailyRecommendationSyncStore {
+            override suspend fun adoptRemoteSnapshot(
+                serverId: ServerId,
+                folderKey: String,
+                calendarDay: Int,
+                manualOrdinal: Int,
+                algorithmVersion: Int,
+                songs: List<Song>,
+                nowMs: Long,
+            ): RecommendationSnapshot? = store.adoptRemoteSnapshot(
+                serverId = serverId,
+                folderKey = folderKey,
+                calendarDay = calendarDay,
+                manualOrdinal = manualOrdinal,
+                algorithmVersion = algorithmVersion,
+                songs = songs,
+                nowMs = nowMs,
+            )
+
+            override suspend fun mergeRemoteDislikes(
+                serverId: ServerId,
+                songIds: Collection<String>,
+                nowMs: Long,
+            ): Int = store.mergeRemoteDislikes(serverId, songIds, nowMs)
+
+            override suspend fun listDislikedSongIds(serverId: ServerId): Set<String> =
+                store.listDislikedSongIds(serverId)
+        },
+        signalRefresher = RecommendationServerSignalRefresher { serverId, force ->
+            libraryRepository.refreshRecommendationServerSignals(serverId, force)
+        },
+        deviceTagProvider = { loadOrCreateDeviceTag(context) },
+    )
+
+    suspend fun fetchAccountPlaylists(server: ServerConfig): List<Playlist>? {
+        if (server.isLocalFolder || server.username.isBlank()) return null
+        return withTimeoutOrNull(PLAYLIST_LIST_TIMEOUT_MS) {
+            runCatchingCancellable { api.getPlaylists(server.id, server.username) }.getOrNull()
+        }
+    }
+
+    /**
+     * Best-effort server signal refresh + bidirectional sync of the hidden dislike playlist.
+     * Failures and timeouts are absorbed so recommendation generation can proceed offline.
+     */
+    suspend fun syncSignalsAndDislikes(
+        server: ServerConfig,
+        nowMs: Long,
+        forceSignalRefresh: Boolean = false,
+        preloadedPlaylists: List<Playlist>? = null,
+    ) {
+        if (server.isLocalFolder || server.username.isBlank()) return
+        withTimeoutOrNull(SIGNAL_SYNC_TIMEOUT_MS) {
+            runCatchingCancellable {
+                signalRefresher.refresh(server.id, forceSignalRefresh)
+            }
+        }
+        withTimeoutOrNull(DISLIKE_SYNC_TIMEOUT_MS) {
+            runCatchingCancellable {
+                val playlists = preloadedPlaylists ?: api.getPlaylists(server.id, server.username)
+                val dislikePlaylist = findOwnedSystemPlaylist(
+                    playlists = playlists,
+                    username = server.username,
+                    name = DailyRecommendationStore.DAILY_RECO_DISLIKE_PLAYLIST_NAME,
+                )
+                if (dislikePlaylist != null) {
+                    val detail = api.getPlaylist(server.id, dislikePlaylist.id)
+                    val remoteIds = detail.songs
+                        .asSequence()
+                        .filter { it.serverId == server.id && it.id.isNotBlank() }
+                        .map(Song::id)
+                        .toCollection(LinkedHashSet())
+                    if (remoteIds.isNotEmpty()) {
+                        syncStore.mergeRemoteDislikes(server.id, remoteIds, nowMs)
+                    }
+                    val localIds = syncStore.listDislikedSongIds(server.id)
+                    val missingOnRemote = localIds.filter { it.isNotBlank() && it !in remoteIds }
+                    if (missingOnRemote.isNotEmpty()) {
+                        api.updatePlaylist(
+                            serverId = server.id,
+                            playlistId = dislikePlaylist.id,
+                            songIdsToAdd = missingOnRemote,
+                        )
+                    }
+                } else {
+                    val localIds = syncStore.listDislikedSongIds(server.id).filter(String::isNotBlank)
+                    if (localIds.isNotEmpty()) {
+                        api.createPlaylist(
+                            serverId = server.id,
+                            name = DailyRecommendationStore.DAILY_RECO_DISLIKE_PLAYLIST_NAME,
+                            songIds = localIds,
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * Checks the hidden daily-recommendation playlist on the server and adopts its tracks when
+     * they represent a valid snapshot for [day] with ordinal >= [localOrdinal].
+     */
+    suspend fun tryAdoptRemoteDailySnapshot(
+        server: ServerConfig,
+        scope: DailyScope,
+        day: Long,
+        localOrdinal: Int,
+        nowMs: Long,
+        preloadedPlaylists: List<Playlist>? = null,
+    ): RemoteAdoptOutcome {
+        if (server.isLocalFolder || scope.local || server.username.isBlank()) return RemoteAdoptOutcome()
+        return withTimeoutOrNull(ADOPT_TIMEOUT_MS) {
+            runCatchingCancellable {
+                val playlists = preloadedPlaylists ?: api.getPlaylists(server.id, server.username)
+                val recoPlaylist = findOwnedSystemPlaylist(
+                    playlists = playlists,
+                    username = server.username,
+                    name = DailyRecommendationStore.DAILY_RECO_PLAYLIST_NAME,
+                ) ?: return@runCatchingCancellable RemoteAdoptOutcome()
+
+                val detail = api.getPlaylist(server.id, recoPlaylist.id)
+                val meta = parseComment(detail.playlist.comment)
+                val todayYyyyMmDd = epochDayToYyyyMmDd(day)
+                val scopedSongs = detail.songs.filter { song ->
+                    song.serverId == server.id &&
+                        song.id.isNotBlank() &&
+                        (scope.folderId == null || song.musicFolderId == null || song.musicFolderId == scope.folderId)
+                }
+                if (meta != null && meta.day == todayYyyyMmDd && meta.ord >= localOrdinal && scopedSongs.isNotEmpty()) {
+                    val adopted = syncStore.adoptRemoteSnapshot(
+                        serverId = server.id,
+                        folderKey = scope.folderKey,
+                        calendarDay = meta.day,
+                        manualOrdinal = meta.ord,
+                        algorithmVersion = meta.alg,
+                        songs = scopedSongs,
+                        nowMs = nowMs,
+                    )
+                    RemoteAdoptOutcome(
+                        adoptedSnapshot = adopted,
+                        existingPlaylistId = recoPlaylist.id,
+                        remoteComment = meta,
+                    )
+                } else {
+                    RemoteAdoptOutcome(
+                        adoptedSnapshot = null,
+                        existingPlaylistId = recoPlaylist.id,
+                        remoteComment = meta,
+                    )
+                }
+            }.getOrDefault(RemoteAdoptOutcome())
+        } ?: RemoteAdoptOutcome()
+    }
+
+    /**
+     * Publishes locally generated songs to `WeiloX·每日推荐`, then immediately reads the playlist
+     * back to converge concurrent writers deterministically (first-writer-wins by `at`, tie-broken
+     * by `gen` lexicographical order; higher `ord` always wins).
+     */
+    suspend fun publishAndVerifyDailySnapshot(
+        server: ServerConfig,
+        scope: DailyScope,
+        day: Long,
+        manualOrdinal: Int,
+        algorithmVersion: Int,
+        songs: List<Song>,
+        nowMs: Long,
+        zoneId: ZoneId,
+        existingPlaylistId: String? = null,
+    ): PublishVerifyOutcome {
+        if (server.isLocalFolder || scope.local || server.username.isBlank()) return PublishVerifyOutcome.Skipped
+        val songIds = songs.asSequence()
+            .filter { it.serverId == server.id && it.id.isNotBlank() }
+            .map(Song::id)
+            .distinct()
+            .toList()
+        if (songIds.isEmpty()) return PublishVerifyOutcome.Skipped
+
+        return withTimeoutOrNull(PUBLISH_TIMEOUT_MS) {
+            runCatchingCancellable {
+                val localDeviceTag = deviceTagProvider().trim().ifEmpty { DEFAULT_DEVICE_TAG }
+                val localMeta = DailyRecommendationCloudComment(
+                    day = epochDayToYyyyMmDd(day),
+                    tz = zoneId.id,
+                    alg = algorithmVersion,
+                    ord = manualOrdinal,
+                    gen = localDeviceTag,
+                    at = nowMs,
+                )
+                val comment = formatComment(localMeta)
+                val resolvedExistingId = existingPlaylistId ?: findOwnedSystemPlaylist(
+                    playlists = api.getPlaylists(server.id, server.username),
+                    username = server.username,
+                    name = DailyRecommendationStore.DAILY_RECO_PLAYLIST_NAME,
+                )?.id
+
+                val targetPlaylistId = if (resolvedExistingId != null) {
+                    overwriteExistingPlaylist(
+                        serverId = server.id,
+                        playlistId = resolvedExistingId,
+                        songIds = songIds,
+                        comment = comment,
+                    )
+                } else {
+                    val created = api.createPlaylist(
+                        serverId = server.id,
+                        name = DailyRecommendationStore.DAILY_RECO_PLAYLIST_NAME,
+                        songIds = songIds,
+                    )
+                    api.updatePlaylist(
+                        serverId = server.id,
+                        playlistId = created.playlist.id,
+                        comment = comment,
+                    )
+                    created.playlist.id
+                }
+
+                // Immediate read-back to converge concurrent multi-device writers.
+                val readBack = api.getPlaylist(server.id, targetPlaylistId)
+                val remoteMeta = parseComment(readBack.playlist.comment)
+                val readBackSongs = readBack.songs.filter { it.serverId == server.id && it.id.isNotBlank() }
+                if (remoteMeta != null &&
+                    readBackSongs.isNotEmpty() &&
+                    shouldAdoptPeerAfterWrite(localMeta, remoteMeta)
+                ) {
+                    val adopted = syncStore.adoptRemoteSnapshot(
+                        serverId = server.id,
+                        folderKey = scope.folderKey,
+                        calendarDay = remoteMeta.day,
+                        manualOrdinal = remoteMeta.ord,
+                        algorithmVersion = remoteMeta.alg,
+                        songs = readBackSongs,
+                        nowMs = nowMs,
+                    )
+                    PublishVerifyOutcome.AdoptedPeer(
+                        playlistId = targetPlaylistId,
+                        snapshot = adopted,
+                        peerComment = remoteMeta,
+                    )
+                } else {
+                    PublishVerifyOutcome.Published(targetPlaylistId)
+                }
+            }.getOrDefault(PublishVerifyOutcome.Skipped)
+        } ?: PublishVerifyOutcome.Skipped
+    }
+
+    /**
+     * Best-effort remote sync when the user dislikes a recommended track: removes the track from
+     * `WeiloX·每日推荐` and appends it to `WeiloX·不推荐`. Never throws or blocks local state.
+     */
+    suspend fun syncDislike(
+        server: ServerConfig,
+        songId: String,
+    ) {
+        if (server.isLocalFolder || server.username.isBlank() || songId.isBlank()) return
+        withTimeoutOrNull(DISLIKE_SYNC_TIMEOUT_MS) {
+            runCatchingCancellable {
+                val playlists = api.getPlaylists(server.id, server.username)
+                val recoPlaylist = findOwnedSystemPlaylist(
+                    playlists = playlists,
+                    username = server.username,
+                    name = DailyRecommendationStore.DAILY_RECO_PLAYLIST_NAME,
+                )
+                if (recoPlaylist != null) {
+                    runCatchingCancellable {
+                        val detail = api.getPlaylist(server.id, recoPlaylist.id)
+                        val indexesToRemove = detail.songs.mapIndexedNotNull { index, song ->
+                            index.takeIf { song.id == songId }
+                        }
+                        if (indexesToRemove.isNotEmpty()) {
+                            api.updatePlaylist(
+                                serverId = server.id,
+                                playlistId = recoPlaylist.id,
+                                songIndexesToRemove = indexesToRemove,
+                            )
+                        }
+                    }
+                }
+
+                val dislikePlaylist = findOwnedSystemPlaylist(
+                    playlists = playlists,
+                    username = server.username,
+                    name = DailyRecommendationStore.DAILY_RECO_DISLIKE_PLAYLIST_NAME,
+                )
+                if (dislikePlaylist != null) {
+                    val detail = api.getPlaylist(server.id, dislikePlaylist.id)
+                    if (detail.songs.none { it.id == songId }) {
+                        api.updatePlaylist(
+                            serverId = server.id,
+                            playlistId = dislikePlaylist.id,
+                            songIdsToAdd = listOf(songId),
+                        )
+                    }
+                } else {
+                    api.createPlaylist(
+                        serverId = server.id,
+                        name = DailyRecommendationStore.DAILY_RECO_DISLIKE_PLAYLIST_NAME,
+                        songIds = listOf(songId),
+                    )
+                }
+            }
+        }
+    }
+
+    private suspend fun overwriteExistingPlaylist(
+        serverId: ServerId,
+        playlistId: String,
+        songIds: List<String>,
+        comment: String,
+    ): String {
+        val replacedByCreate = runCatchingCancellable {
+            val replaced = api.createPlaylist(
+                serverId = serverId,
+                name = DailyRecommendationStore.DAILY_RECO_PLAYLIST_NAME,
+                songIds = songIds,
+                playlistId = playlistId,
+            )
+            val resolvedId = replaced.playlist.id.ifBlank { playlistId }
+            api.updatePlaylist(
+                serverId = serverId,
+                playlistId = resolvedId,
+                comment = comment,
+            )
+            resolvedId
+        }
+        replacedByCreate.getOrNull()?.let { return it }
+
+        // Fallback for servers that reject createPlaylist(playlistId=...): remove old + add new.
+        val current = api.getPlaylist(serverId, playlistId)
+        val removeIndexes = current.songs.indices.toList()
+        api.updatePlaylist(
+            serverId = serverId,
+            playlistId = playlistId,
+            comment = comment,
+            songIdsToAdd = songIds,
+            songIndexesToRemove = removeIndexes,
+        )
+        return playlistId
+    }
+
+    companion object {
+        internal const val COMMENT_PREFIX = "weilox:reco:v1:"
+        private const val PREFS_NAME = "weilox_daily_reco_sync"
+        private const val KEY_DEVICE_TAG = "device_tag"
+        private const val DEFAULT_DEVICE_TAG = "weilox-device"
+        private const val SIGNAL_SYNC_TIMEOUT_MS = 3_000L
+        private const val PLAYLIST_LIST_TIMEOUT_MS = 3_000L
+        private const val ADOPT_TIMEOUT_MS = 4_000L
+        private const val PUBLISH_TIMEOUT_MS = 5_000L
+        private const val DISLIKE_SYNC_TIMEOUT_MS = 4_000L
+
+        private val commentJson = Json {
+            ignoreUnknownKeys = true
+            isLenient = true
+            coerceInputValues = true
+            encodeDefaults = true
+        }
+
+        /**
+         * Computes a cross-device stable account scope key from the server's normalized primary URL
+         * (lowercase host, no trailing slash) and username, deliberately excluding the local device
+         * UUID (`server.id`).
+         */
+        fun computeAccountScopeKey(server: ServerConfig): String? {
+            if (server.isLocalFolder) return null
+            val username = server.username.trim().lowercase(Locale.ROOT)
+            if (username.isEmpty()) return null
+            val rawUrl = server.primaryUrl.trim()
+            if (rawUrl.isEmpty()) return null
+            val normalizedUrl = runCatching {
+                SubsonicUrlNormalizer.canonicalEndpointKey(rawUrl, allowInsecureHttp = true)
+            }.getOrElse {
+                rawUrl.lowercase(Locale.ROOT).trimEnd('/')
+            }
+            return "$normalizedUrl|$username"
+        }
+
+        fun epochDayToYyyyMmDd(epochDay: Long): Int {
+            val date = LocalDate.ofEpochDay(epochDay)
+            return date.year * 10_000 + date.monthValue * 100 + date.dayOfMonth
+        }
+
+        fun formatComment(comment: DailyRecommendationCloudComment): String =
+            "$COMMENT_PREFIX${commentJson.encodeToString(comment)}"
+
+        fun parseComment(raw: String?): DailyRecommendationCloudComment? {
+            val text = raw?.trim().orEmpty()
+            val prefixIndex = text.indexOf(COMMENT_PREFIX)
+            if (prefixIndex < 0) return null
+            val payload = text.substring(prefixIndex + COMMENT_PREFIX.length).trim()
+            if (payload.isEmpty()) return null
+            return runCatching {
+                commentJson.decodeFromString(DailyRecommendationCloudComment.serializer(), payload)
+            }.getOrNull()?.takeIf { parsed ->
+                parsed.day >= 19_000_101 &&
+                    parsed.tz.isNotBlank() &&
+                    parsed.alg > 0 &&
+                    parsed.ord >= 0 &&
+                    parsed.gen.isNotBlank() &&
+                    parsed.at > 0L
+            }
+        }
+
+        /**
+         * Convergence tie-breaker after publishing: higher manual ordinal wins; on equal ordinal,
+         * the earlier writer (`at` smaller) wins, with ties broken by `gen` lexicographical order.
+         */
+        fun shouldAdoptPeerAfterWrite(
+            local: DailyRecommendationCloudComment,
+            remote: DailyRecommendationCloudComment,
+        ): Boolean {
+            if (remote.day != local.day) return false
+            if (remote.gen == local.gen) return false
+            if (remote.ord != local.ord) return remote.ord > local.ord
+            return remote.at < local.at || (remote.at == local.at && remote.gen < local.gen)
+        }
+
+        internal fun findOwnedSystemPlaylist(
+            playlists: List<Playlist>,
+            username: String,
+            name: String,
+        ): Playlist? {
+            val expectedUser = username.trim()
+            if (expectedUser.isEmpty()) return null
+            return playlists.firstOrNull { playlist ->
+                playlist.name == name &&
+                    playlist.owner?.trim().equals(expectedUser, ignoreCase = true)
+            }
+        }
+
+        private suspend fun loadOrCreateDeviceTag(context: Context): String = withContext(Dispatchers.IO) {
+            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val existing = prefs.getString(KEY_DEVICE_TAG, null)?.trim()
+            if (!existing.isNullOrEmpty()) return@withContext existing
+            val generated = UUID.randomUUID().toString().replace("-", "").take(12)
+            prefs.edit().putString(KEY_DEVICE_TAG, generated).apply()
+            generated
+        }
+    }
+}

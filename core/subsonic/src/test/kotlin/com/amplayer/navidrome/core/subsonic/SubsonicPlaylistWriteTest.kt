@@ -70,6 +70,56 @@ class SubsonicPlaylistWriteTest {
     }
 
     @Test
+    fun `createPlaylist with playlistId replaces existing playlist tracks without privacy deletion`() = runTest {
+        MockWebServer().use { server ->
+            val api = client(server, formPost = true, serverType = "other")
+            server.enqueue(playlist(""", "public":true, "entry":[{"id":"s1","title":"One"},{"id":"s2","title":"Two"}]"""))
+            server.enqueue(ok())
+            server.enqueue(playlist(""", "entry":[{"id":"s3","title":"Three"}]"""))
+
+            val replaced = api.createPlaylist(
+                serverId = serverId,
+                name = "Daily Mix",
+                songIds = listOf("s1", "s2"),
+                playlistId = "playlist",
+            )
+            assertEquals("playlist", replaced.playlist.id)
+            assertEquals(listOf("s1", "s2"), replaced.songs.map { it.id })
+
+            val replaceReq = server.takeNextRequest()
+            assertEquals("POST", replaceReq.method)
+            assertEquals("/navidrome/rest/createPlaylist", replaceReq.requestUrl?.encodedPath)
+            val replaceParams = replaceReq.formParams()
+            assertEquals(listOf("playlist"), replaceParams["playlistId"])
+            assertEquals(listOf("Daily Mix"), replaceParams["name"])
+            assertEquals(listOf("s1", "s2"), replaceParams["songId"])
+            assertNull(replaceParams["public"])
+
+            val fallbackLoaded = api.createPlaylist(
+                serverId = serverId,
+                name = "",
+                songIds = listOf("s3"),
+                playlistId = "playlist",
+            )
+            assertEquals(listOf("s3"), fallbackLoaded.songs.map { it.id })
+            val legacyReplaceParams = server.takeNextRequest().formParams()
+            assertEquals(listOf("playlist"), legacyReplaceParams["playlistId"])
+            assertNull(legacyReplaceParams["name"])
+            assertEquals(listOf("s3"), legacyReplaceParams["songId"])
+            val getReq = server.takeNextRequest()
+            assertEquals("/navidrome/rest/getPlaylist", getReq.requestUrl?.encodedPath)
+            assertEquals(listOf("playlist"), getReq.formParams()["id"])
+            assertEquals(3, server.requestCount)
+
+            val blankIdError = runCatching {
+                api.createPlaylist(serverId, name = "Daily Mix", songIds = listOf("s1"), playlistId = "   ")
+            }.exceptionOrNull()
+            assertTrue(blankIdError is IllegalArgumentException)
+            assertEquals(3, server.requestCount)
+        }
+    }
+
+    @Test
     fun `update uses legacy GET API key and preserves add and remove order and empty comment`() = runTest {
         MockWebServer().use { server ->
             val api = client(server, authMode = AuthMode.OPEN_SUBSONIC_API_KEY)

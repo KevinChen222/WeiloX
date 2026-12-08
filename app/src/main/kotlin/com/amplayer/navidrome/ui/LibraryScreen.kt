@@ -141,7 +141,7 @@ import com.amplayer.navidrome.ui.common.PlaylistCoverArtwork
 import com.amplayer.navidrome.ui.common.PlaylistCustomCoverPolicy
 import com.amplayer.navidrome.ui.common.rememberCustomImagePicker
 import com.amplayer.navidrome.ui.common.rememberWritablePlaylistIds
-import com.amplayer.navidrome.ui.local.LocalDirectorySortMode
+import com.amplayer.navidrome.core.model.LocalDirectorySortOrder
 import com.amplayer.navidrome.ui.local.LocalFolderNavLocation
 import com.amplayer.navidrome.ui.local.localFolderBrowserItems
 import com.amplayer.navidrome.ui.navigation.AlbumZoomAnchor
@@ -874,9 +874,9 @@ fun LibrarySubPageScreen(
     onSelectAlbumViewMode: ((LibraryAlbumViewMode) -> Unit)? = null,
     localDirectoryListing: LocalDirectoryListing = LocalDirectoryListing(null, "", persistentListOf(), persistentListOf()),
     localFolderLocation: LocalFolderNavLocation = LocalFolderNavLocation(),
-    localDirectorySortMode: LocalDirectorySortMode = LocalDirectorySortMode.FILENAME,
+    localDirectorySortMode: LocalDirectorySortOrder = LocalDirectorySortOrder.Default,
     onSelectLocalFolderLocation: (LocalFolderNavLocation) -> Unit = {},
-    onSetLocalDirectorySortMode: (LocalDirectorySortMode) -> Unit = {},
+    onSetLocalDirectorySortMode: (LocalDirectorySortOrder) -> Unit = {},
     onLocateCurrentPlayingInLocalFolders: () -> Unit = {},
     onPlayLocalDirectory: (Boolean) -> Unit = {},
     onPlayLocalSongsAtIndex: (List<Song>, Int) -> Unit = { _, _ -> },

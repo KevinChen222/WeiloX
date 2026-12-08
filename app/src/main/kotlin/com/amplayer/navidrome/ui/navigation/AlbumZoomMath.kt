@@ -1,0 +1,451 @@
+package com.amplayer.navidrome.ui.navigation
+
+import androidx.compose.runtime.Immutable
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.util.lerp
+import com.amplayer.navidrome.core.jelly.JellyPhysics
+import com.amplayer.navidrome.core.jelly.JellyZoomFrame
+import com.amplayer.navidrome.core.jelly.JellyZoomPhase
+import kotlin.math.abs
+import kotlin.math.roundToInt
+
+internal fun applyTopOcclusionToVisibleRect(
+    unclippedBoundsInRoot: Rect,
+    visibleBoundsInRoot: Rect?,
+    topOcclusionBottomPx: Float,
+): Rect? {
+    val sanitizedVisible = visibleBoundsInRoot?.takeIf { !it.isEmpty }
+    val base = sanitizedVisible ?: unclippedBoundsInRoot
+    if (base.isEmpty || !topOcclusionBottomPx.isFinite() || topOcclusionBottomPx <= 0f) {
+        return sanitizedVisible
+    }
+    val clampedTop = maxOf(base.top, topOcclusionBottomPx)
+    if (clampedTop <= base.top + 0.5f || clampedTop >= base.bottom - 1f) {
+        return sanitizedVisible
+    }
+    return base.copy(top = clampedTop)
+}
+
+internal fun computeUnclippedBoundsInRoot(
+    topLeft: Offset,
+    bottomRight: Offset,
+): Rect {
+    if (
+        !topLeft.x.isFinite() || !topLeft.y.isFinite() ||
+        !bottomRight.x.isFinite() || !bottomRight.y.isFinite()
+    ) {
+        return Rect.Zero
+    }
+    val left = minOf(topLeft.x, bottomRight.x)
+    val top = minOf(topLeft.y, bottomRight.y)
+    val right = maxOf(topLeft.x, bottomRight.x)
+    val bottom = maxOf(topLeft.y, bottomRight.y)
+    if (right - left <= 0f || bottom - top <= 0f) return Rect.Zero
+    return Rect(left = left, top = top, right = right, bottom = bottom)
+}
+
+internal fun LayoutCoordinates.unclippedBoundsInRoot(): Rect {
+    val w = size.width.toFloat()
+    val h = size.height.toFloat()
+    if (w <= 0f || h <= 0f) return Rect.Zero
+    return computeUnclippedBoundsInRoot(
+        topLeft = localToRoot(Offset.Zero),
+        bottomRight = localToRoot(Offset(w, h)),
+    )
+}
+
+internal fun shouldUseScrolledHeroClose(
+    phase: JellyZoomPhase,
+    isHeroArtworkComposed: Boolean,
+    heroArtworkBounds: Rect?,
+    viewportHeightPx: Float,
+    visibleTopBoundaryPx: Float,
+): Boolean {
+    if (phase == JellyZoomPhase.OPENING) return false
+    if (!isHeroArtworkComposed) return true
+    val hero = heroArtworkBounds?.takeIf { !it.isEmpty } ?: return false
+    val topBoundary = if (visibleTopBoundaryPx.isFinite()) visibleTopBoundaryPx.coerceAtLeast(0f) else 0f
+    val bottomBoundary = if (viewportHeightPx.isFinite()) viewportHeightPx.coerceAtLeast(1f) else Float.MAX_VALUE
+    return hero.top < topBoundary - 1f || hero.bottom > bottomBoundary + 1f
+}
+
+/**
+ * C1 smoothstep shadow ramp (`0.18f -> 1.0f`) shared by [AlbumZoomTransitionHost]'s flying cover
+ * and [AlbumDetailScreen]'s settled hero cover so the analytical Gaussian drop shadow blooms
+ * smoothly during open, contracts cleanly during drag/close, and hands off pixel-identically.
+ */
+internal fun computeAlbumHeroShadowStrength(progress: Float): Float {
+    val safe = if (progress.isFinite()) progress else 0f
+    val t = ((safe - 0.18f) / 0.82f).coerceIn(0f, 1f)
+    return t * t * (3f - 2f * t)
+}
+
+/**
+ * Strict mutual-exclusion guard for [AlbumZoomTransitionHost] Layer C vs [AlbumDetailScreen]
+ * Gaussian drop shadow across the overlap handoff window where both `isHeroArtworkVisible` and
+ * `isSharedArtworkVisible` are true: guarantees exactly 1.0x shadow on every frame (never 0x or 2x).
+ */
+internal fun shouldHideAlbumHeroShadow(
+    isSessionActive: Boolean,
+    isHandingOffToNavPush: Boolean,
+    isSharedArtworkVisible: Boolean,
+): Boolean = isSessionActive && !isHandingOffToNavPush && isSharedArtworkVisible
+
+/**
+ * Smooth top-bar (`<` / `↑` / `...`) opacity curve:
+ * - Opening: fades in smoothly across `p ∈ [0.55, 0.92]`.
+ * - Dragging / Canceling / Closing: fades out smoothly across `p ∈ [0.96, 0.72]` (zero 1-frame pop).
+ */
+internal fun computeAlbumTopChromeAlpha(
+    phase: JellyZoomPhase,
+    progress: Float,
+    settledHandoffLatched: Boolean,
+    isHandingOffToNavPush: Boolean,
+): Float {
+    if (isHandingOffToNavPush || (phase == JellyZoomPhase.SETTLED && settledHandoffLatched)) return 1f
+    val p = if (progress.isFinite()) progress.coerceIn(0f, 1f) else 0f
+    return when (phase) {
+        JellyZoomPhase.OPENING -> JellyPhysics.smoothstep(((p - 0.55f) / 0.37f).coerceIn(0f, 1f))
+        JellyZoomPhase.DRAGGING,
+        JellyZoomPhase.CANCELING,
+        JellyZoomPhase.CLOSING -> JellyPhysics.smoothstep(((p - 0.72f) / 0.24f).coerceIn(0f, 1f))
+        JellyZoomPhase.SETTLED -> 1f
+    }
+}
+
+/**
+ * Smooth detail content (title / action buttons / tracklist) opacity curve:
+ * - Dragging / Canceling / Closing: fades out early across `p ∈ [0.94, 0.58]` so text dissolves
+ *   gracefully before the card backing tucks behind the flying artwork.
+ */
+internal fun computeAlbumDetailContentAlpha(
+    phase: JellyZoomPhase,
+    progress: Float,
+    settledHandoffLatched: Boolean,
+    isHandingOffToNavPush: Boolean,
+    baseDetailAlpha: Float,
+): Float {
+    if (isHandingOffToNavPush || (phase == JellyZoomPhase.SETTLED && settledHandoffLatched)) return 1f
+    val p = if (progress.isFinite()) progress.coerceIn(0f, 1f) else 0f
+    return when (phase) {
+        JellyZoomPhase.DRAGGING,
+        JellyZoomPhase.CANCELING,
+        JellyZoomPhase.CLOSING -> JellyPhysics.smoothstep(((p - 0.58f) / 0.36f).coerceIn(0f, 1f))
+        JellyZoomPhase.OPENING -> baseDetailAlpha
+        JellyZoomPhase.SETTLED -> 1f
+    }
+}
+
+internal val HERO_EDITORIAL_BLUR_RADIUS_DP = 10.dp
+internal const val HERO_EDITORIAL_BLUR_DOWNSCALE: Float = 0.5f
+internal const val HERO_BOTTOM_BLUR_STRIP_FRACTION: Float = 0.54f
+internal const val HERO_BOTTOM_BLUR_MASK_ONSET_LOCAL_FRACTION: Float = 0.22f
+internal const val HERO_SOURCE_OVERLAY_FADE_END_PROGRESS: Float = 0.44f
+
+@Immutable
+internal data class HeroBottomBlurStripLayout(
+    val stripHeightPx: Int,
+    val stripTopPx: Int,
+    val childOffsetYPx: Int,
+    val maskOnsetMarginPx: Float,
+)
+
+/**
+ * Computes exact pixel placement for the bottom-strip blurred artwork slice so the full-card
+ * `ContentScale.Crop` image aligns 1:1 with the sharp artwork behind it while restricting the
+ * GPU `RenderEffect` node to the bottom [stripFraction] of the card.
+ */
+internal fun computeHeroBottomBlurStripLayout(
+    fullHeightPx: Int,
+    stripFraction: Float = HERO_BOTTOM_BLUR_STRIP_FRACTION,
+    maskOnsetLocalFraction: Float = HERO_BOTTOM_BLUR_MASK_ONSET_LOCAL_FRACTION,
+): HeroBottomBlurStripLayout {
+    val safeFullH = fullHeightPx.coerceAtLeast(1)
+    val safeFraction = if (stripFraction.isFinite()) {
+        stripFraction.coerceIn(0.1f, 1f)
+    } else {
+        HERO_BOTTOM_BLUR_STRIP_FRACTION
+    }
+    val stripH = (safeFullH * safeFraction).roundToInt().coerceIn(1, safeFullH)
+    val stripTop = safeFullH - stripH
+    val onsetLocal = if (maskOnsetLocalFraction.isFinite()) {
+        maskOnsetLocalFraction.coerceIn(0f, 1f)
+    } else {
+        0f
+    }
+    return HeroBottomBlurStripLayout(
+        stripHeightPx = stripH,
+        stripTopPx = stripTop,
+        childOffsetYPx = -stripTop,
+        maskOnsetMarginPx = stripH * onsetLocal,
+    )
+}
+
+internal fun <K> resolvePreferredMemoryCacheKey(
+    candidateKeys: List<String>,
+    availableKeys: Collection<K>,
+    keyNameOf: (K) -> String,
+    isExactEmptyExtras: (K) -> Boolean,
+    pixelAreaOf: (K) -> Long,
+): K? {
+    for (candidate in candidateKeys) {
+        if (candidate.isBlank()) continue
+        var bestKey: K? = null
+        var bestArea = -1L
+        var bestIsExact = false
+        for (entry in availableKeys) {
+            if (keyNameOf(entry) != candidate) continue
+            val area = pixelAreaOf(entry).coerceAtLeast(0L)
+            val exact = isExactEmptyExtras(entry)
+            if (bestKey == null || area > bestArea || (area == bestArea && exact && !bestIsExact)) {
+                bestKey = entry
+                bestArea = area
+                bestIsExact = exact
+            }
+        }
+        if (bestKey != null) return bestKey
+    }
+    return null
+}
+
+/**
+ * Unified C1-smooth editorial + bottom-blur overlay opacity curve shared across OPENING and
+ * CLOSING so the blur dissolves smoothly over ~62ms on Open (`p: 0 -> 0.44`), materializes
+ * smoothly over the closing landing approach (`p: 0.44 -> 0`), reaches exact `1.0f` at `p = 0`,
+ * stays strictly `0f` during `DRAGGING` / `CANCELING` / `SETTLED`, and has zero alpha jump on
+ * mid-flight `CLOSING <-> OPENING` reversals.
+ */
+internal fun computeHeroSourceOverlayAlpha(
+    phase: JellyZoomPhase,
+    progress: Float,
+    settledHandoffLatched: Boolean,
+    sharedArtworkAlpha: Float,
+    baseSourceOverlayAlpha: Float,
+): Float {
+    val p = if (progress.isFinite()) progress.coerceIn(0f, 1f) else 0f
+    val artAlpha = if (sharedArtworkAlpha.isFinite()) sharedArtworkAlpha.coerceIn(0f, 1f) else 0f
+    return when {
+        settledHandoffLatched && phase == JellyZoomPhase.SETTLED -> 0f
+        phase == JellyZoomPhase.DRAGGING || phase == JellyZoomPhase.CANCELING -> 0f
+        phase == JellyZoomPhase.OPENING || phase == JellyZoomPhase.CLOSING ->
+            (1f - JellyPhysics.smoothstep((p / HERO_SOURCE_OVERLAY_FADE_END_PROGRESS).coerceIn(0f, 1f))) * artAlpha
+        else -> baseSourceOverlayAlpha
+    }
+}
+
+internal const val SOURCE_TOP_CHROME_FADE_END_PROGRESS: Float = 0.44f
+internal const val SOURCE_TOP_CHROME_SCROLL_DRIFT_THRESHOLD_PX: Float = 2f
+
+/**
+ * Pure decision helper controlling when a proxied source top-chrome [GraphicsLayer] should
+ * re-record vs stay frozen on its pristine pre-tap artwork-refracted snapshot:
+ * - While proxied with no Layer-0 scroll (`hasScrolledSource == false`) and matching size,
+ *   returns `false` so `hiddenSourceKey` blanking the tapped card never turns glass buttons white.
+ * - Returns `true` if no snapshot exists yet, viewport size changed, or the user actively scrolled
+ *   Layer 0 underneath (`> 2px` anchor drift) during interruptible `CLOSING`.
+ */
+internal fun shouldReRecordProxiedTopChrome(
+    hasRecorded: Boolean,
+    recordedSize: IntSize,
+    currentSize: IntSize,
+    hasScrolledSource: Boolean,
+): Boolean {
+    if (currentSize.width <= 0 || currentSize.height <= 0) return false
+    if (!hasRecorded) return true
+    if (recordedSize != currentSize) return true
+    return hasScrolledSource
+}
+
+/**
+ * Returns `true` iff the active source card has scrolled away from its open-time anchor rect by
+ * more than [thresholdPx] (e.g. during interruptible `CLOSING` scrolling).
+ */
+internal fun hasSourceAnchorScrolled(
+    initialBoundsInRoot: Rect?,
+    liveBoundsInRoot: Rect?,
+    thresholdPx: Float = SOURCE_TOP_CHROME_SCROLL_DRIFT_THRESHOLD_PX,
+): Boolean {
+    if (initialBoundsInRoot == null || liveBoundsInRoot == null) return false
+    if (initialBoundsInRoot.isEmpty || liveBoundsInRoot.isEmpty) return false
+    val safeThreshold = if (thresholdPx.isFinite()) thresholdPx.coerceAtLeast(0f) else SOURCE_TOP_CHROME_SCROLL_DRIFT_THRESHOLD_PX
+    return abs(liveBoundsInRoot.top - initialBoundsInRoot.top) > safeThreshold ||
+        abs(liveBoundsInRoot.left - initialBoundsInRoot.left) > safeThreshold
+}
+
+/**
+ * Unified C1-smooth opacity curve for the proxied source screen's floating top chrome (both
+ * `AmTopProgressiveScrim` and floating top-bar controls) rendered in [AlbumZoomTransitionHost]
+ * Layer D (`zIndex = 1.8f`):
+ * - Fades `1 -> 0` smoothly across `p ∈ [0.00, 0.44]` on Open and `0 -> 1` across `p ∈ [0.44, 0.00]`
+ *   on Close, reaching exact `1.0f` at `p = 0` for zero-delta Frame-0 and `clearState()` handoffs.
+ * - Strictly disjoint from `AlbumDetailScreen`'s own [computeAlbumTopChromeAlpha] (`[0.55, 0.92]`
+ *   Open / `[0.72, 0.96]` Close/Drag) so source and destination top controls never collide.
+ * - Continuous with `0.000` jump across `CLOSING <-> OPENING` reversals and `DRAGGING -> CLOSING`
+ *   / `DRAGGING -> CANCELING`.
+ * - During [isOffscreenDissolving], smoothly recovers to `1f` as [dissolveAlpha] falls `1 -> 0`
+ *   so `clearState()` never pops the top chrome back in.
+ */
+internal fun computeZoomSourceTopChromeAlpha(
+    phase: JellyZoomPhase,
+    progress: Float,
+    settledHandoffLatched: Boolean,
+    isHandingOffToNavPush: Boolean,
+    isOffscreenDissolving: Boolean = false,
+    dissolveAlpha: Float = 1f,
+): Float {
+    if (isHandingOffToNavPush) return 0f
+    val safeDissolve = if (dissolveAlpha.isFinite()) dissolveAlpha.coerceIn(0f, 1f) else 1f
+    val base = when {
+        phase == JellyZoomPhase.SETTLED -> 0f
+        settledHandoffLatched && progress >= 0.999f -> 0f
+        else -> {
+            val p = if (progress.isFinite()) progress.coerceIn(0f, 1f) else 0f
+            val t = (p / SOURCE_TOP_CHROME_FADE_END_PROGRESS).coerceIn(0f, 1f)
+            1f - JellyPhysics.smoothstep(t)
+        }
+    }
+    return if (isOffscreenDissolving) {
+        maxOf(base, 1f - safeDissolve).coerceIn(0f, 1f)
+    } else {
+        base
+    }
+}
+
+/**
+ * Refines [JellyZoomFrame] in `:app` for seamless portrait-card (`HeroAlbumCard`) drag-dismiss
+ * aspect interpolation, tight backing-shell collapse, smooth top-bar/content fades, and
+ * synchronized editorial/blur overlay crossfades without altering `:core:jelly`.
+ */
+internal fun refineZoomFrameForHost(
+    baseFrame: JellyZoomFrame,
+    phase: JellyZoomPhase,
+    rawProgress: Float,
+    offsetPx: Offset,
+    sourceRect: Rect,
+    heroRect: Rect,
+    fullRect: Rect,
+    closingOriginRect: Rect?,
+    closingOriginCornerPx: Float?,
+    sourceCornerDp: Float,
+    targetHeroCornerDp: Float,
+    densityPxPerDp: Float,
+    settledHandoffLatched: Boolean,
+    isHandingOffToNavPush: Boolean,
+): JellyZoomFrame {
+    val p = if (rawProgress.isFinite()) rawProgress.coerceIn(0f, 1f) else 0f
+    val dp = densityPxPerDp.coerceAtLeast(1f)
+    val refinedTopChrome = computeAlbumTopChromeAlpha(
+        phase = phase,
+        progress = p,
+        settledHandoffLatched = settledHandoffLatched,
+        isHandingOffToNavPush = isHandingOffToNavPush,
+    )
+    val refinedDetailAlpha = computeAlbumDetailContentAlpha(
+        phase = phase,
+        progress = p,
+        settledHandoffLatched = settledHandoffLatched,
+        isHandingOffToNavPush = isHandingOffToNavPush,
+        baseDetailAlpha = baseFrame.detailContentAlpha,
+    )
+    val refinedSourceOverlayAlpha = computeHeroSourceOverlayAlpha(
+        phase = phase,
+        progress = p,
+        settledHandoffLatched = settledHandoffLatched,
+        sharedArtworkAlpha = baseFrame.sharedArtworkAlpha,
+        baseSourceOverlayAlpha = baseFrame.sourceOverlayAlpha,
+    )
+
+    if (phase != JellyZoomPhase.CLOSING || closingOriginRect == null || closingOriginRect.isEmpty) {
+        return baseFrame.copy(
+            topChromeAlpha = refinedTopChrome,
+            detailContentAlpha = refinedDetailAlpha,
+            sourceOverlayAlpha = refinedSourceOverlayAlpha,
+        )
+    }
+
+    // Drag-dismiss CLOSING: interpolate artwork directly from the exact release-time hero rect to
+    // the exact sourceRect (including non-1:1 portrait HeroAlbumCard aspect ratio) while tightening
+    // the backing shell cleanly onto the artwork by p = 0.30 so no empty backing box or jump appears.
+    val fullW = fullRect.width.coerceAtLeast(1f)
+    val originW = closingOriginRect.width.coerceAtLeast(1f)
+    val releaseContentScale = (originW / fullW).coerceIn(0.12f, 1f)
+    val releaseHeroW = (heroRect.width * releaseContentScale).coerceAtLeast(1f)
+    val releaseHeroH = (heroRect.height * releaseContentScale).coerceAtLeast(1f)
+    val releaseHeroCX = closingOriginRect.center.x + (heroRect.center.x - fullRect.center.x) * releaseContentScale
+    val releaseHeroTop = closingOriginRect.top + (heroRect.top - fullRect.top) * releaseContentScale
+    val releaseHeroRect = Rect(
+        left = releaseHeroCX - releaseHeroW * 0.5f,
+        top = releaseHeroTop,
+        right = releaseHeroCX + releaseHeroW * 0.5f,
+        bottom = releaseHeroTop + releaseHeroH,
+    )
+
+    val t = JellyPhysics.smoothstep(p)
+    val dx = if (offsetPx.x.isFinite()) offsetPx.x else 0f
+    val dy = if (offsetPx.y.isFinite()) offsetPx.y else 0f
+    val releaseArtLocalOffsetX = releaseHeroRect.center.x - closingOriginRect.center.x
+    val releaseArtLocalOffsetY = releaseHeroRect.center.y - closingOriginRect.center.y
+
+    val artW = lerp(sourceRect.width.coerceAtLeast(1f), releaseHeroRect.width, t).coerceAtLeast(1f)
+    val artH = lerp(sourceRect.height.coerceAtLeast(1f), releaseHeroRect.height, t).coerceAtLeast(1f)
+    val artCX = sourceRect.center.x + dx + releaseArtLocalOffsetX * t
+    val artCY = sourceRect.center.y + dy + releaseArtLocalOffsetY * t
+    val refinedArtworkRect = Rect(
+        left = artCX - artW * 0.5f,
+        top = artCY - artH * 0.5f,
+        right = artCX + artW * 0.5f,
+        bottom = artCY + artH * 0.5f,
+    )
+
+    val marginT = JellyPhysics.smoothstep(((p - 0.30f) / 0.70f).coerceIn(0f, 1f))
+    val marginL = (releaseHeroRect.left - closingOriginRect.left).coerceAtLeast(0f)
+    val marginTop = (releaseHeroRect.top - closingOriginRect.top).coerceAtLeast(0f)
+    val marginR = (closingOriginRect.right - releaseHeroRect.right).coerceAtLeast(0f)
+    val marginB = (closingOriginRect.bottom - releaseHeroRect.bottom).coerceAtLeast(0f)
+    val refinedContainerRect = Rect(
+        left = refinedArtworkRect.left - marginL * marginT,
+        top = refinedArtworkRect.top - marginTop * marginT,
+        right = refinedArtworkRect.right + marginR * marginT,
+        bottom = refinedArtworkRect.bottom + marginB * marginT,
+    )
+    val refinedArtworkCornerDp = lerp(
+        sourceCornerDp.coerceAtLeast(0f),
+        targetHeroCornerDp.coerceAtLeast(0f) * releaseContentScale,
+        t,
+    )
+    val artCornerPx = refinedArtworkCornerDp * dp
+    val startContainerCornerPx = (closingOriginCornerPx ?: baseFrame.containerCornerRadiusPx).coerceAtLeast(artCornerPx)
+    val refinedContainerCornerPx = lerp(artCornerPx, startContainerCornerPx, marginT)
+        .coerceIn(0f, minOf(refinedContainerRect.width, refinedContainerRect.height) * 0.5f)
+    val refinedCardBgAlpha = JellyPhysics.smoothstep(((p - 0.18f) / 0.24f).coerceIn(0f, 1f))
+    val refinedContentScale = (refinedContainerRect.width / fullW).coerceIn(0.12f, 1f)
+
+    return baseFrame.copy(
+        containerRect = refinedContainerRect,
+        containerCornerRadiusPx = refinedContainerCornerPx,
+        contentScale = refinedContentScale,
+        artworkRect = refinedArtworkRect,
+        artworkCornerDp = refinedArtworkCornerDp,
+        detailContentAlpha = refinedDetailAlpha,
+        topChromeAlpha = refinedTopChrome,
+        cardBackgroundAlpha = refinedCardBgAlpha,
+        sourceOverlayAlpha = refinedSourceOverlayAlpha,
+    )
+}
+
+internal fun rectMaxDelta(a: Rect, b: Rect): Float = maxOf(
+    abs(a.left - b.left),
+    abs(a.top - b.top),
+    abs(a.right - b.right),
+    abs(a.bottom - b.bottom),
+)
+
+internal fun optionalRectMaxDelta(a: Rect?, b: Rect?): Float = when {
+    a == null && b == null -> 0f
+    a == null || b == null -> Float.MAX_VALUE
+    else -> rectMaxDelta(a, b)
+}

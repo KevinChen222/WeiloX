@@ -7,6 +7,7 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.preferencesDataStoreFile
 import com.amplayer.navidrome.core.subsonic.AndroidKeystoreCredentialCipher
 import com.amplayer.navidrome.core.subsonic.CoverArtUrlProvider
+import com.amplayer.navidrome.core.subsonic.CoverArtworkCache
 import com.amplayer.navidrome.core.subsonic.CredentialCipher
 import com.amplayer.navidrome.core.subsonic.ServerRepository
 import com.amplayer.navidrome.core.subsonic.SharedOkHttpClient
@@ -144,6 +145,12 @@ internal object SubsonicModule {
         serverRepository = serverRepository,
         httpExecutor = httpExecutor,
     )
+
+    @Provides
+    @Singleton
+    fun provideCoverArtworkCache(
+        @ApplicationContext context: Context,
+    ): CoverArtworkCache = CoverArtworkCache.getOrCreate(context)
 
     @Provides
     @Singleton

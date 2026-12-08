@@ -9,12 +9,25 @@ import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.TransferListener
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import com.amplayer.navidrome.core.model.EndpointRouteMode
+import com.amplayer.navidrome.core.model.ServerConfig
+import com.amplayer.navidrome.core.model.ServerEndpoint
+import com.amplayer.navidrome.core.model.ServerId
+import com.amplayer.navidrome.core.model.ServerRouteRuntimeState
 import com.amplayer.navidrome.core.subsonic.CoverArtUrlProvider
 import com.amplayer.navidrome.core.subsonic.ResolvedMediaUrl
+import com.amplayer.navidrome.core.subsonic.ServerRepository
+import com.amplayer.navidrome.core.subsonic.SubsonicUrlNormalizer
+import com.amplayer.navidrome.core.subsonic.auth.SubsonicAuthGenerator
 import com.amplayer.navidrome.core.subsonic.network.SubsonicTraffic
 import com.amplayer.navidrome.core.subsonic.network.newSubsonicCall
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import okhttp3.Call
 import okhttp3.OkHttpClient
 import java.io.IOException
@@ -22,6 +35,7 @@ import java.io.InterruptedIOException
 import java.net.SocketTimeoutException
 import java.util.Collections
 import java.util.IdentityHashMap
+import java.util.concurrent.ConcurrentHashMap
 import javax.net.ssl.SSLException
 
 /**
@@ -34,11 +48,33 @@ import javax.net.ssl.SSLException
 class SubsonicResolvingDataSourceFactory internal constructor(
     private val upstreamFactory: DataSource.Factory,
     private val coverArtUrlProvider: CoverArtUrlProvider,
+    private val serverRepository: ServerRepository? = null,
+    private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
 ) : DataSource.Factory {
+
+    private data class CachedServerAuth(
+        val server: ServerConfig,
+        val secret: String,
+    )
+
+    private val serverAuthCache = ConcurrentHashMap<ServerId, CachedServerAuth>()
+    private val refreshJobs = ConcurrentHashMap<ServerId, Job>()
+
+    init {
+        if (serverRepository != null) {
+            scope.launch {
+                serverRepository.servers.collectLatest { servers ->
+                    syncServerAuthCache(servers)
+                }
+            }
+        }
+    }
 
     constructor(
         okHttpClient: OkHttpClient,
         coverArtUrlProvider: CoverArtUrlProvider,
+        serverRepository: ServerRepository? = null,
+        scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
     ) : this(
         upstreamFactory = OkHttpDataSource.Factory(
             Call.Factory { request ->
@@ -50,9 +86,145 @@ class SubsonicResolvingDataSourceFactory internal constructor(
             },
         ),
         coverArtUrlProvider = coverArtUrlProvider,
+        serverRepository = serverRepository,
+        scope = scope,
     )
 
     override fun createDataSource(): DataSource = FailoverResolvingDataSource()
+
+    private suspend fun syncServerAuthCache(servers: List<ServerConfig>) {
+        val repo = serverRepository ?: return
+        val remoteServers = servers.filterNot { it.isLocalFolder }
+        val activeIds = remoteServers.mapTo(HashSet(remoteServers.size)) { it.id }
+        serverAuthCache.keys.removeIf { it !in activeIds }
+        for (server in remoteServers) {
+            val secret = runCatching { repo.getDecryptedSecret(server.id) }.getOrNull()
+            if (!secret.isNullOrBlank()) {
+                serverAuthCache[server.id] = CachedServerAuth(server = server, secret = secret)
+            } else {
+                serverAuthCache.remove(server.id)
+            }
+        }
+    }
+
+    private fun triggerBackgroundRefresh(serverId: ServerId) {
+        val repo = serverRepository ?: return
+        if (serverId.isLocalFolderId) return
+        if (refreshJobs[serverId]?.isActive == true) return
+        val job = scope.launch {
+            val server = runCatching {
+                repo.servers.first().firstOrNull { it.id == serverId && !it.isLocalFolder }
+            }.getOrNull()
+            if (server == null) {
+                serverAuthCache.remove(serverId)
+                return@launch
+            }
+            val secret = runCatching { repo.getDecryptedSecret(serverId) }.getOrNull()
+            if (!secret.isNullOrBlank()) {
+                serverAuthCache[serverId] = CachedServerAuth(server = server, secret = secret)
+            } else {
+                serverAuthCache.remove(serverId)
+            }
+        }
+        refreshJobs[serverId] = job
+        job.invokeOnCompletion { refreshJobs.remove(serverId, job) }
+    }
+
+    internal fun resolveCandidatesNonBlocking(request: PlaybackStreamRequest): List<ResolvedMediaUrl> {
+        if (request.serverId.isLocalFolderId || request.songId.isBlank()) return emptyList()
+        val cached = serverAuthCache[request.serverId]
+        if (cached == null) {
+            triggerBackgroundRefresh(request.serverId)
+            return emptyList()
+        }
+        val server = cached.server
+        if (server.isLocalFolder) return emptyList()
+        val runtimeState = serverRepository?.routeRuntimeStates?.value?.get(request.serverId)
+        val orderedEndpoints = orderCandidateEndpoints(server, runtimeState)
+        if (orderedEndpoints.isEmpty()) return emptyList()
+
+        return orderedEndpoints.mapNotNull { endpoint ->
+            runCatching {
+                val urlBuilder = SubsonicUrlNormalizer.buildEndpointUrl(
+                    baseUrl = endpoint.url,
+                    endpoint = "stream",
+                    allowInsecureHttp = endpoint.allowInsecureHttp,
+                ).newBuilder()
+                SubsonicAuthGenerator.buildAuthenticatedParams(
+                    username = server.username,
+                    secret = cached.secret,
+                    authMode = server.authMode,
+                ).forEach { (key, value) ->
+                    urlBuilder.addQueryParameter(key, value)
+                }
+                urlBuilder.addQueryParameter("id", request.songId)
+                if (request.transcodeProfile.isOriginalStream) {
+                    urlBuilder.addQueryParameter("format", "raw")
+                    urlBuilder.addQueryParameter("maxBitRate", "0")
+                } else {
+                    val apiFormat = request.transcodeProfile.format.apiFormatParam
+                    if (apiFormat.isNotEmpty()) {
+                        urlBuilder.addQueryParameter("format", apiFormat)
+                    }
+                    if (request.transcodeProfile.maxBitRateKbps > 0) {
+                        urlBuilder.addQueryParameter("maxBitRate", request.transcodeProfile.maxBitRateKbps.toString())
+                    }
+                }
+                if (request.estimateContentLength) {
+                    urlBuilder.addQueryParameter("estimateContentLength", "true")
+                }
+                val offset = request.timeOffsetSec
+                if (offset != null && offset > 0) {
+                    urlBuilder.addQueryParameter("timeOffset", offset.toString())
+                }
+                ResolvedMediaUrl(
+                    endpointId = endpoint.id,
+                    baseUrl = endpoint.url,
+                    url = urlBuilder.build().toString(),
+                    routeMode = server.routeMode,
+                )
+            }.getOrNull()
+        }
+    }
+
+    private fun orderCandidateEndpoints(
+        server: ServerConfig,
+        runtimeState: ServerRouteRuntimeState?,
+    ): List<ServerEndpoint> {
+        val enabled = server.resolvedEndpoints().filter { it.enabled }
+        if (enabled.isEmpty()) return emptyList()
+        return when (server.routeMode) {
+            EndpointRouteMode.LOCK_PINNED -> {
+                val targetId = server.preferredEndpointId ?: enabled.first().id
+                enabled.firstOrNull { it.id == targetId }?.let(::listOf).orEmpty()
+            }
+            EndpointRouteMode.PREFER_PINNED -> {
+                val preferred = enabled.firstOrNull { it.id == server.preferredEndpointId }
+                val baseOrder = if (preferred != null) {
+                    listOf(preferred) + enabled.filterNot { it.id == preferred.id }
+                } else {
+                    enabled
+                }
+                promoteActiveEndpoint(baseOrder, runtimeState?.activeEndpointId)
+            }
+            EndpointRouteMode.AUTO -> {
+                promoteActiveEndpoint(enabled, runtimeState?.activeEndpointId)
+            }
+        }
+    }
+
+    private fun promoteActiveEndpoint(
+        endpoints: List<ServerEndpoint>,
+        activeEndpointId: String?,
+    ): List<ServerEndpoint> {
+        if (activeEndpointId.isNullOrBlank()) return endpoints
+        val active = endpoints.firstOrNull { it.id == activeEndpointId } ?: return endpoints
+        return if (endpoints.firstOrNull()?.id == active.id) {
+            endpoints
+        } else {
+            listOf(active) + endpoints.filterNot { it.id == active.id }
+        }
+    }
 
     internal fun <T> executeOpenWithFailover(
         request: PlaybackStreamRequest,
@@ -79,6 +251,11 @@ class SubsonicResolvingDataSourceFactory internal constructor(
                 lastError = e
                 if (e is InterruptedIOException && e !is SocketTimeoutException && Thread.currentThread().isInterrupted) {
                     throw e
+                }
+                if (e is HttpDataSource.InvalidResponseCodeException &&
+                    (e.responseCode == 401 || e.responseCode == 403)
+                ) {
+                    triggerBackgroundRefresh(request.serverId)
                 }
                 coverArtUrlProvider.reportEndpointFailure(request.serverId, candidate.endpointId, e)
                 val hasNext = index < candidates.lastIndex
@@ -156,15 +333,7 @@ class SubsonicResolvingDataSourceFactory internal constructor(
                 }
             }
 
-            val candidates = runBlocking {
-                coverArtUrlProvider.buildStreamCandidates(
-                    serverId = request.serverId,
-                    songId = request.songId,
-                    transcodeProfile = request.transcodeProfile,
-                    timeOffsetSec = request.timeOffsetSec,
-                    estimateContentLength = request.estimateContentLength,
-                )
-            }
+            val candidates = resolveCandidatesNonBlocking(request)
 
             return executeOpenWithFailover(request, candidates) { candidate ->
                 val attemptSpec = buildAttemptSpec(dataSpec, request, candidate.url)

@@ -7,6 +7,7 @@ import com.amplayer.navidrome.core.database.StarTargetType
 import com.amplayer.navidrome.core.database.SyncMutationRepository
 import com.amplayer.navidrome.core.database.dao.AlbumDao
 import com.amplayer.navidrome.core.database.dao.ArtistDao
+import com.amplayer.navidrome.core.database.dao.SongDao
 import com.amplayer.navidrome.core.database.dao.SongLyricsUserOffsetDao
 import com.amplayer.navidrome.core.database.dao.SyncMutationDao
 import com.amplayer.navidrome.core.database.entity.PendingScrobbleEntity
@@ -25,6 +26,7 @@ class RoomSyncMutationRepository @Inject constructor(
     private val albumDao: AlbumDao,
     private val artistDao: ArtistDao,
     private val userOffsetDao: SongLyricsUserOffsetDao,
+    private val songDao: SongDao,
 ) : SyncMutationRepository {
 
     override suspend fun enqueueScrobble(
@@ -146,6 +148,19 @@ class RoomSyncMutationRepository @Inject constructor(
             artistId = artistId,
             isStarred = isStarred,
             starredAtEpochMs = if (isStarred) starredAtEpochMs else null,
+        )
+    }
+
+    override suspend fun recordScrobblePlayLocal(
+        serverId: ServerId,
+        songId: String,
+        playedAtEpochMs: Long,
+    ) {
+        if (songId.isBlank() || playedAtEpochMs < 0L) return
+        songDao.recordScrobblePlay(
+            serverId = serverId.value,
+            songId = songId,
+            playedAtEpochMs = playedAtEpochMs,
         )
     }
 

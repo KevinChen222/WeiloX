@@ -2,15 +2,11 @@ package com.amplayer.navidrome.ui.local
 
 import androidx.compose.runtime.Immutable
 import com.amplayer.navidrome.core.model.LibraryTechFilter
+import com.amplayer.navidrome.core.model.LocalDirectorySortOrder
 import com.amplayer.navidrome.core.model.Song
 import java.util.Locale
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.toImmutableList
-
-enum class LocalDirectorySortMode {
-    FILENAME,
-    TRACK_NUMBER,
-}
 
 @Immutable
 data class LocalFolderNavLocation(
@@ -66,9 +62,9 @@ internal object LocalFolderBrowserLogic {
 
     fun sortSongs(
         songs: List<Song>,
-        mode: LocalDirectorySortMode,
+        mode: LocalDirectorySortOrder,
     ): ImmutableList<Song> = when (mode) {
-        LocalDirectorySortMode.FILENAME -> songs.sortedWith(
+        LocalDirectorySortOrder.FILE_NAME -> songs.sortedWith(
             compareBy<Song>(
                 { effectiveFileName(it).lowercase(Locale.ROOT) },
                 { it.discNumber },
@@ -76,12 +72,20 @@ internal object LocalFolderBrowserLogic {
                 { it.title.lowercase(Locale.ROOT) },
             ),
         )
-        LocalDirectorySortMode.TRACK_NUMBER -> songs.sortedWith(
+        LocalDirectorySortOrder.TRACK_NUMBER -> songs.sortedWith(
             compareBy<Song>(
                 { it.discNumber },
                 { it.trackNumber ?: Int.MAX_VALUE },
                 { effectiveFileName(it).lowercase(Locale.ROOT) },
                 { it.title.lowercase(Locale.ROOT) },
+            ),
+        )
+        LocalDirectorySortOrder.TITLE -> songs.sortedWith(
+            compareBy<Song>(
+                { it.title.lowercase(Locale.ROOT) },
+                { it.discNumber },
+                { it.trackNumber ?: Int.MAX_VALUE },
+                { effectiveFileName(it).lowercase(Locale.ROOT) },
             ),
         )
     }.toImmutableList()

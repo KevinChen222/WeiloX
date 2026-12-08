@@ -3,4 +3,13 @@
     <string name="welcome_to_app">欢迎使用 %1$s</string>
     <string name="album_quick_play_partial_cache_notice">网络不可用，仅播放已缓存曲目 (%1$d/%2$d)</string>
     <string name="album_quick_play_load_failed">无法读取专辑曲目，请稍后重试</string>
+    <string name="detail_load_error_auth">服务器认证失败（错误 %1$d），请检查账号凭据</string>
+    <string name="detail_load_error_not_found">服务器上未找到该内容</string>
+    <string name="detail_load_error_api_with_message">服务器返回错误（%1$d）：%2$s</string>
+    <string name="detail_load_error_api">服务器返回错误（%1$d）</string>
+    <string name="detail_load_error_timeout">请求超时，请检查网络或服务器连接后重试</string>
+    <string name="detail_load_error_unreachable">无法连接到服务器，请检查网络或线路设置</string>
+    <string name="detail_load_error_ssl">安全连接验证失败，请检查服务器证书设置</string>
+    <string name="detail_load_error_network">网络请求失败，请稍后重试</string>
+    <string name="detail_load_error_generic">加载失败，请重试</string>
 </resources>

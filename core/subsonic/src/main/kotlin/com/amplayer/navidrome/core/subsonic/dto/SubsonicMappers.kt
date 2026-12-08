@@ -20,6 +20,7 @@ import com.amplayer.navidrome.core.subsonic.model.PingResult
 import com.amplayer.navidrome.core.subsonic.model.PlaylistWithSongs
 import com.amplayer.navidrome.core.subsonic.model.SearchResults
 import com.amplayer.navidrome.core.subsonic.model.StarredItems
+import com.amplayer.navidrome.core.subsonic.model.SubsonicArtistInfo2
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.collections.immutable.toImmutableMap
@@ -265,8 +266,11 @@ internal object SubsonicMappers {
             starredAtEpochMs = parseIsoTimestampMs(dto.starred),
             userRating = dto.userRating?.takeIf { it in 1..5 },
             path = dto.path?.takeIf { it.isNotBlank() },
-            musicFolderId = dto.musicFolderId.stringOrNull(),
+            // Only strings or numeric IDs are membership evidence. A coerced boolean is not an ID.
+            musicFolderId = dto.musicFolderId?.takeIf { it.isString || it.content.toLongOrNull() != null }.stringOrNull(),
             isExplicit = dto.explicitStatus.equals("explicit", ignoreCase = true),
+            bpm = dto.bpm?.takeIf { it in 20..300 },
+            playedAtEpochMs = parseIsoTimestampMs(dto.played),
         )
     }
 
@@ -340,6 +344,19 @@ internal object SubsonicMappers {
                 )
             }.toImmutableList(),
             children = dto.child.mapNotNull { toSong(it, serverId) }.toImmutableList(),
+        )
+    }
+
+    fun toArtistInfo2(dto: ArtistInfo2Dto?, serverId: ServerId): SubsonicArtistInfo2 {
+        if (dto == null) return SubsonicArtistInfo2()
+        return SubsonicArtistInfo2(
+            biography = dto.biography?.trim()?.takeIf { it.isNotEmpty() },
+            musicBrainzId = dto.musicBrainzId?.trim()?.takeIf { it.isNotEmpty() },
+            lastFmUrl = dto.lastFmUrl?.trim()?.takeIf { it.isNotEmpty() },
+            smallImageUrl = dto.smallImageUrl?.trim()?.takeIf { it.isNotEmpty() },
+            mediumImageUrl = dto.mediumImageUrl?.trim()?.takeIf { it.isNotEmpty() },
+            largeImageUrl = dto.largeImageUrl?.trim()?.takeIf { it.isNotEmpty() },
+            similarArtists = dto.similarArtist.mapNotNull { toArtist(it, serverId) }.toImmutableList(),
         )
     }
 

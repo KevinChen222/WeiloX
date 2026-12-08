@@ -61,7 +61,7 @@ internal object TrackSwipeActionMath {
     const val ACTION_SLOT_WIDTH_DP: Float = 68f
     const val MAX_OVERSWIPE_DP: Float = 36f
     const val ICON_SIZE_DP: Float = 22f
-    const val HORIZONTAL_LOCK_RATIO: Float = 1.25f
+    const val HORIZONTAL_LOCK_RATIO: Float = HorizontalSwipeLock.HORIZONTAL_LOCK_RATIO
     const val SWIPE_SPRING_DAMPING: Float = 0.82f
     const val SWIPE_SPRING_STIFFNESS: Float = 480f
 
@@ -97,48 +97,29 @@ internal object TrackSwipeActionMath {
         touchSlopPx: Float,
         enablePlayNext: Boolean,
         enablePlayLater: Boolean,
-    ): GestureLockDecision {
-        if (!totalDxPx.isFinite() || !totalDyPx.isFinite()) return GestureLockDecision.YIELD
-        val absX = abs(totalDxPx)
-        val absY = abs(totalDyPx)
-        val slop = touchSlopPx.coerceAtLeast(1f)
-
-        if (absX < slop && absY < slop) {
-            return GestureLockDecision.UNDECIDED
-        }
-        if (absY >= slop && absY * HORIZONTAL_LOCK_RATIO >= absX) {
-            return GestureLockDecision.YIELD
-        }
-        if (absX >= slop && absX > absY * HORIZONTAL_LOCK_RATIO) {
-            if (totalDxPx > 0f) {
-                val safeGuard = leftEdgeGuardPx.coerceAtLeast(0f)
-                if (!enablePlayNext || (downX.isFinite() && downX < safeGuard)) {
-                    return GestureLockDecision.YIELD
-                }
-                return GestureLockDecision.LOCK_HORIZONTAL
-            }
-            if (totalDxPx < 0f) {
-                if (!enablePlayLater) {
-                    return GestureLockDecision.YIELD
-                }
-                return GestureLockDecision.LOCK_HORIZONTAL
-            }
-        }
-        return GestureLockDecision.UNDECIDED
+    ): GestureLockDecision = when (
+        HorizontalSwipeLock.evaluateGestureLock(
+            totalDxPx = totalDxPx,
+            totalDyPx = totalDyPx,
+            touchSlopPx = touchSlopPx,
+            allowRightSwipe = enablePlayNext,
+            allowLeftSwipe = enablePlayLater,
+            downX = downX,
+            leftEdgeGuardPx = leftEdgeGuardPx,
+        )
+    ) {
+        HorizontalSwipeLock.Decision.UNDECIDED -> GestureLockDecision.UNDECIDED
+        HorizontalSwipeLock.Decision.LOCK_HORIZONTAL -> GestureLockDecision.LOCK_HORIZONTAL
+        HorizontalSwipeLock.Decision.YIELD -> GestureLockDecision.YIELD
     }
 
     fun initialDragDeltaAfterLock(
         totalDxPx: Float,
         touchSlopPx: Float,
-    ): Float {
-        if (!totalDxPx.isFinite()) return 0f
-        val slop = touchSlopPx.coerceAtLeast(0f)
-        return when {
-            totalDxPx > 0f -> (totalDxPx - slop).coerceAtLeast(0f)
-            totalDxPx < 0f -> (totalDxPx + slop).coerceAtMost(0f)
-            else -> 0f
-        }
-    }
+    ): Float = HorizontalSwipeLock.initialDragDeltaAfterLock(
+        totalDxPx = totalDxPx,
+        touchSlopPx = touchSlopPx,
+    )
 
     /**
      * Maps raw horizontal drag displacement into finger-locked visual translation with 1:1 tracking

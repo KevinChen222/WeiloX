@@ -53,6 +53,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.RenderEffect
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.layer.CompositingStrategy as LayerCompositingStrategy
@@ -66,6 +67,8 @@ import androidx.compose.ui.layout.ScaleFactor
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -86,6 +89,7 @@ import coil3.compose.AsyncImage
 import coil3.compose.rememberAsyncImagePainter
 import coil3.memory.MemoryCache
 import java.io.File
+import com.amplayer.navidrome.R
 import com.amplayer.navidrome.core.designsystem.components.AmIcons
 import com.amplayer.navidrome.core.designsystem.components.AmLargeTitleCollapseState
 import com.amplayer.navidrome.core.designsystem.components.AmLargeTitleHeader
@@ -152,7 +156,6 @@ import kotlinx.coroutines.withTimeoutOrNull
 import ui.feice.mochi.basic.MochiRefreshIndicator
 import ui.feice.mochi.basic.mochiRefreshHold
 import ui.feice.mochi.basic.rememberMochiRefreshState
-import ui.feice.mochi.effect.overscroll.rememberMochiOverscrollEffect
 
 /**
  * Hoisted scroll states for the Home ("主页") screen so returning from Album Detail preserves both
@@ -230,6 +233,8 @@ fun ListenNowScreen(
     onAddLocalFolder: (String) -> Unit = {},
     onOpenServerManager: () -> Unit = {},
     reselectEvents: Flow<AmTabDestination>? = null,
+    dailyRecommendationsHeroCard: (@Composable (bottomBlurEffect: RenderEffect?, placeholderIcon: ImageVector) -> Unit)? = null,
+    recommendedHeroAlbums: ImmutableList<Album> = persistentListOf(),
 ) {
     val colors = AmTheme.colors
     val bottomClearance = LocalAmBottomChromePadding.current
@@ -366,6 +371,11 @@ fun ListenNowScreen(
             effectiveNewest.take(6).toImmutableList()
         }
     }
+    val displayedHeroAlbums = if (recommendedHeroAlbums.isNotEmpty()) {
+        recommendedHeroAlbums
+    } else {
+        effectiveHero
+    }
 
     val browseBackdropAllowed = LocalAmBrowseBackdropAllowed.current
     val homeTopChromeKey = remember { AlbumZoomTopChromeKey() }
@@ -450,7 +460,7 @@ fun ListenNowScreen(
                 }
             }
 
-            if (effectiveHero.isNotEmpty()) {
+            if (dailyRecommendationsHeroCard != null || displayedHeroAlbums.isNotEmpty()) {
                 item(key = "hero_carousel", contentType = "hero_carousel") {
                     val heroDensity = LocalDensity.current
                     val heroBlurPool = rememberQuantizedBlurEffectPool(maxEntries = 4, stepPx = 2f)
@@ -478,8 +488,16 @@ fun ListenNowScreen(
                                 .mochiContainedScroll(heroRowOverscroll)
                                 .testTag("listen_now_hero_carousel"),
                         ) {
+                            if (dailyRecommendationsHeroCard != null) {
+                                item(
+                                    key = "hero_daily_recommendations",
+                                    contentType = "hero_daily_recommendations",
+                                ) {
+                                    dailyRecommendationsHeroCard(heroBottomBlurEffect, hoistedMusicalNotes)
+                                }
+                            }
                             items(
-                                items = effectiveHero,
+                                items = displayedHeroAlbums,
                                 key = { "hero_${it.id}" },
                                 contentType = { "hero_card" },
                             ) { album ->
@@ -991,11 +1009,147 @@ private fun HeroAlbumCard(
 }
 
 @Composable
+internal fun DailyRecommendationsHeroCard(
+    leadSong: Song?,
+    eyebrow: String,
+    title: String,
+    subtitle: String,
+    bottomBlurEffect: RenderEffect?,
+    placeholderIcon: ImageVector,
+    onOpen: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    onPlayClick: (() -> Unit)? = null,
+    openClickLabel: String = stringResource(R.string.daily_recommendations_open),
+    playContentDescription: String = stringResource(R.string.daily_recommendations_play_label),
+) {
+    val colors = AmTheme.colors
+    val context = LocalContext.current
+    val coverRequest = remember(leadSong) {
+        leadSong?.let { SubsonicCoverRequest.from(it, CoverArtTier.DETAIL_640) }
+    }
+    val isMemoryCached = remember(context, coverRequest) {
+        if (coverRequest == null) {
+            false
+        } else {
+            runCatching {
+                SingletonImageLoader.get(context).memoryCache
+                    ?.get(MemoryCache.Key(coverRequest.stableCacheKey)) != null
+            }.getOrDefault(false)
+        }
+    }
+    val imageRequest = remember(context, coverRequest, isMemoryCached) {
+        coverRequest?.toCoilImageRequest(
+            context = context,
+            crossfadeMillis = if (isMemoryCached) 0 else 180,
+        )
+    }
+    var isCoverLoaded by remember(coverRequest) { mutableStateOf(isMemoryCached) }
+    var loadedCoverPainter by remember(coverRequest) { mutableStateOf<Painter?>(null) }
+    val coverPainter = rememberAsyncImagePainter(
+        model = imageRequest,
+        contentScale = ContentScale.Crop,
+        onSuccess = { state ->
+            isCoverLoaded = true
+            loadedCoverPainter = state.painter
+        },
+        onError = {
+            isCoverLoaded = false
+            loadedCoverPainter = null
+        },
+    )
+    val editorialOverlay = remember(eyebrow, title, subtitle) {
+        AlbumZoomEditorialOverlay(
+            genreLabel = eyebrow,
+            title = title,
+            subtitle = subtitle,
+        )
+    }
+    val editorialPlaceholderBrush = remember(colors.brandPrimary) {
+        Brush.verticalGradient(
+            colors = listOf(
+                colors.brandPrimary.copy(alpha = 0.42f).compositeOver(Color(0xFF1A1A20)),
+                colors.brandPrimary.copy(alpha = 0.16f).compositeOver(Color(0xFF141418)),
+                Color(0xFF0E0E12),
+            ),
+        )
+    }
+    val cardInteractionSource = remember { MutableInteractionSource() }
+    val effectivePlayClick = onPlayClick.takeIf { enabled && leadSong != null }
+
+    Box(
+        modifier = modifier
+            .width(272.dp)
+            .height(320.dp)
+            .testTag("daily_recommendations_home_card")
+            .weiloCardPressFeedback(shape = HeroCardShape, enabled = enabled)
+            .clip(HeroCardShape)
+            .background(editorialPlaceholderBrush, HeroCardShape)
+            .clickable(
+                interactionSource = cardInteractionSource,
+                indication = null,
+                enabled = enabled,
+                role = Role.Button,
+                onClickLabel = openClickLabel,
+                onClick = onOpen,
+            ),
+    ) {
+        if (leadSong == null || !isCoverLoaded) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(bottom = 52.dp)
+                    .clearAndSetSemantics {},
+                contentAlignment = Alignment.Center,
+            ) {
+                Image(
+                    painter = rememberVectorPainter(placeholderIcon),
+                    contentDescription = null,
+                    colorFilter = ColorFilter.tint(Color.White.copy(alpha = 0.42f)),
+                    modifier = Modifier.size(54.dp),
+                )
+            }
+        }
+        val blurBackdropPainter = if (leadSong != null) {
+            loadedCoverPainter ?: coverPainter.takeIf { isMemoryCached }
+        } else {
+            null
+        }
+        if (imageRequest != null) {
+            Image(
+                painter = coverPainter,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+            if (blurBackdropPainter != null) {
+                HeroAlbumCardBottomBlurBackdrop(
+                    painter = blurBackdropPainter,
+                    blurEffect = bottomBlurEffect,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+        }
+
+        HeroAlbumCardEditorialOverlay(
+            overlay = editorialOverlay,
+            onPlayClick = effectivePlayClick,
+            hasBlurBackdrop = bottomBlurEffect != null && blurBackdropPainter != null,
+            showPlayButton = effectivePlayClick != null,
+            playContentDescription = playContentDescription,
+            modifier = Modifier.align(Alignment.BottomCenter),
+        )
+    }
+}
+
+@Composable
 internal fun HeroAlbumCardEditorialOverlay(
     overlay: AlbumZoomEditorialOverlay,
     modifier: Modifier = Modifier,
     onPlayClick: (() -> Unit)? = null,
     hasBlurBackdrop: Boolean = false,
+    showPlayButton: Boolean = true,
+    playContentDescription: String = "播放专辑",
 ) {
     val typography = AmTheme.typography
     val genreStyle = remember(typography) {
@@ -1046,41 +1200,43 @@ internal fun HeroAlbumCardEditorialOverlay(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            Spacer(modifier = Modifier.width(10.dp))
-            if (onPlayClick != null) {
-                LiquidGlassCircleButton(
-                    onClick = onPlayClick,
-                    contentDescription = "播放专辑",
-                    size = 36.dp,
-                    style = LiquidGlassStyle.ON_ARTWORK,
-                    tintColor = Color.White.copy(alpha = 0.22f),
-                    backdrop = null,
-                ) {
-                    Image(
-                        painter = rememberVectorPainter(AmIcons.Play),
-                        contentDescription = null,
-                        colorFilter = ColorFilter.tint(Color.White),
+            if (showPlayButton) {
+                Spacer(modifier = Modifier.width(10.dp))
+                if (onPlayClick != null) {
+                    LiquidGlassCircleButton(
+                        onClick = onPlayClick,
+                        contentDescription = playContentDescription,
+                        size = 36.dp,
+                        style = LiquidGlassStyle.ON_ARTWORK,
+                        tintColor = Color.White.copy(alpha = 0.22f),
+                        backdrop = null,
+                    ) {
+                        Image(
+                            painter = rememberVectorPainter(AmIcons.Play),
+                            contentDescription = null,
+                            colorFilter = ColorFilter.tint(Color.White),
+                            modifier = Modifier
+                                .size(15.dp)
+                                .offset(x = 1.dp),
+                        )
+                    }
+                } else {
+                    Box(
                         modifier = Modifier
-                            .size(15.dp)
-                            .offset(x = 1.dp),
-                    )
-                }
-            } else {
-                Box(
-                    modifier = Modifier
-                        .size(36.dp)
-                        .clip(CircleShape)
-                        .background(Color.White.copy(alpha = 0.22f), CircleShape),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Image(
-                        painter = rememberVectorPainter(AmIcons.Play),
-                        contentDescription = null,
-                        colorFilter = ColorFilter.tint(Color.White),
-                        modifier = Modifier
-                            .size(15.dp)
-                            .offset(x = 1.dp),
-                    )
+                            .size(36.dp)
+                            .clip(CircleShape)
+                            .background(Color.White.copy(alpha = 0.22f), CircleShape),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Image(
+                            painter = rememberVectorPainter(AmIcons.Play),
+                            contentDescription = null,
+                            colorFilter = ColorFilter.tint(Color.White),
+                            modifier = Modifier
+                                .size(15.dp)
+                                .offset(x = 1.dp),
+                        )
+                    }
                 }
             }
         }

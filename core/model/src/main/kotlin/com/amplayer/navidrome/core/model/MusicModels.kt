@@ -150,6 +150,8 @@ data class Song(
     val cueFrameRate75Start: Long? = null,
     val cueFrameRate75End: Long? = null,
     val cuePregapFrames75: Long? = null,
+    val bpm: Int? = null,
+    val playedAtEpochMs: Long? = null,
 ) {
     init {
         require(id.isNotBlank()) { "Song id must not be blank" }
@@ -159,6 +161,7 @@ data class Song(
         require(sizeBytes >= 0L) { "Song sizeBytes must be >= 0" }
         require(playCount >= 0L) { "Song playCount must be >= 0" }
         require(userRating == null || userRating in 1..5) { "userRating must be null or in 1..5" }
+        require(bpm == null || bpm > 0) { "Song bpm must be null or > 0" }
     }
 
     val durationSec: Int

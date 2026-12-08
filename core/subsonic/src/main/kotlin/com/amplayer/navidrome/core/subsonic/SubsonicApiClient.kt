@@ -17,6 +17,7 @@ import com.amplayer.navidrome.core.subsonic.model.PingResult
 import com.amplayer.navidrome.core.subsonic.model.PlaylistWithSongs
 import com.amplayer.navidrome.core.subsonic.model.SearchResults
 import com.amplayer.navidrome.core.subsonic.model.StarredItems
+import com.amplayer.navidrome.core.subsonic.model.SubsonicArtistInfo2
 import com.amplayer.navidrome.core.subsonic.model.SubsonicLegacyLyrics
 import com.amplayer.navidrome.core.subsonic.model.SubsonicStructuredLyrics
 import kotlinx.collections.immutable.ImmutableList
@@ -99,11 +100,15 @@ interface SubsonicApiClient {
     /** Resolves the account used for playlist ownership checks, or null if it cannot be verified. */
     suspend fun getPlaylistUsername(serverId: ServerId): String? = null
 
-    /** Creates a private playlist. An unsupported server fails before any write. */
+    /**
+     * Creates a private playlist, or replaces all tracks of an existing playlist when [playlistId]
+     * is provided. An unsupported server fails before any write on new private playlist creation.
+     */
     suspend fun createPlaylist(
         serverId: ServerId,
         name: String,
         songIds: List<String> = emptyList(),
+        playlistId: String? = null,
     ): PlaylistWithSongs = throw PrivatePlaylistCreationUnsupportedException()
 
     /** Updates a writable playlist. Omitted metadata and empty track lists leave those fields unchanged. */
@@ -190,12 +195,61 @@ interface SubsonicApiClient {
         songId: String,
         count: Int = 20,
     ): ImmutableList<Song>
+
+    /** Background-only variant. Legacy doubles remain source-compatible without becoming interactive. */
+    suspend fun getSimilarSongs2Background(
+        serverId: ServerId,
+        songId: String,
+        count: Int = 20,
+    ): ImmutableList<Song> = throw UnsupportedOperationException(
+        "Background similar-song requests are not supported by this client",
+    )
+
     suspend fun getRandomSongs(
         serverId: ServerId,
         size: Int = 20,
         genre: String? = null,
         musicFolderId: String? = null,
     ): ImmutableList<Song>
+
+    /** Background-only variant. Legacy doubles remain source-compatible without becoming interactive. */
+    suspend fun getRandomSongsBackground(
+        serverId: ServerId,
+        size: Int = 20,
+        genre: String? = null,
+        musicFolderId: String? = null,
+    ): ImmutableList<Song> = throw UnsupportedOperationException(
+        "Background random-song requests are not supported by this client",
+    )
+
+    /** Recommendation read with route attribution and Retry-After, even on an empty success. */
+    suspend fun getSimilarSongs2BackgroundWithRoute(
+        serverId: ServerId,
+        songId: String,
+        count: Int = 20,
+    ): SubsonicRouteResult<ImmutableList<Song>> = throw UnsupportedOperationException(
+        "Routed background similar-song requests are not supported by this client",
+    )
+
+    /** The folder filter is only a request; returned [Song.musicFolderId] is DTO evidence only. */
+    suspend fun getRandomSongsBackgroundWithRoute(
+        serverId: ServerId,
+        size: Int = 20,
+        genre: String? = null,
+        musicFolderId: String? = null,
+    ): SubsonicRouteResult<ImmutableList<Song>> = throw UnsupportedOperationException(
+        "Routed background random-song requests are not supported by this client",
+    )
+
+    /** Song-only, single-page recommendation fallback. No folder attribution is synthesized. */
+    suspend fun searchSongsBackgroundWithRoute(
+        serverId: ServerId,
+        query: String,
+        songCount: Int = 40,
+        musicFolderId: String? = null,
+    ): SubsonicRouteResult<ImmutableList<Song>> = throw UnsupportedOperationException(
+        "Routed background search requests are not supported by this client",
+    )
 
     suspend fun star(
         serverId: ServerId,
@@ -210,6 +264,33 @@ interface SubsonicApiClient {
         albumId: String? = null,
         artistId: String? = null,
     )
+
+    /**
+     * Sets or clears (`rating == 0`) a 1..5 star rating on a song, album, or artist via `/rest/setRating`.
+     */
+    suspend fun setRating(
+        serverId: ServerId,
+        id: String,
+        rating: Int,
+    ): Unit = throw UnsupportedOperationException("Rating updates are not supported by this client")
+
+    /**
+     * Returns top songs for the given [artistName] via `/rest/getTopSongs`.
+     */
+    suspend fun getTopSongs(
+        serverId: ServerId,
+        artistName: String,
+        count: Int = 20,
+    ): ImmutableList<Song> = persistentListOf()
+
+    /**
+     * Returns biography, external links, and similar artists for [artistId] via `/rest/getArtistInfo2`.
+     */
+    suspend fun getArtistInfo2(
+        serverId: ServerId,
+        artistId: String,
+        count: Int = 10,
+    ): SubsonicArtistInfo2 = SubsonicArtistInfo2()
 
     /**
      * Reports playback (`submission = false` for Now Playing, `submission = true` for completed

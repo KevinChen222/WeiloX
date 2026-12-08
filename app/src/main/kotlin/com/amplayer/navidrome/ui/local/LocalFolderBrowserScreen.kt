@@ -46,6 +46,7 @@ import ui.feice.mochi.effect.mask.mochiScrollFadeMask
 import ui.feice.mochi.effect.overscroll.mochiContainedScroll
 import ui.feice.mochi.effect.overscroll.rememberMochiOverscrollEffect
 import com.amplayer.navidrome.core.model.LocalDirectoryListing
+import com.amplayer.navidrome.core.model.LocalDirectorySortOrder
 import com.amplayer.navidrome.core.model.LocalFolderNodeSummary
 import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.local.LocalFolderStats
@@ -53,7 +54,7 @@ import com.amplayer.navidrome.local.LocalFolderStats
 internal fun LazyListScope.localFolderBrowserItems(
     listing: LocalDirectoryListing,
     location: LocalFolderNavLocation,
-    sortMode: LocalDirectorySortMode,
+    sortMode: LocalDirectorySortOrder,
     localFolders: List<LocalFolderStats>,
     currentPlayingSongId: String?,
     isPlaying: Boolean,
@@ -61,7 +62,7 @@ internal fun LazyListScope.localFolderBrowserItems(
     deferColdLoad: Boolean,
     onSelectBreadcrumb: (LocalFolderNavLocation) -> Unit,
     onEnterFolder: (LocalFolderNodeSummary) -> Unit,
-    onToggleSortMode: (LocalDirectorySortMode) -> Unit,
+    onToggleSortMode: (LocalDirectorySortOrder) -> Unit,
     onLocateCurrentPlaying: () -> Unit,
     onPlayCurrentDirectory: () -> Unit,
     onPlayDirectoryRecursive: () -> Unit,
@@ -164,17 +165,17 @@ internal fun LazyListScope.localFolderBrowserItems(
                     testTag = "local_browser_locate_playing",
                     onClick = onLocateCurrentPlaying,
                 )
-                val nextSort = if (sortMode == LocalDirectorySortMode.FILENAME) {
-                    LocalDirectorySortMode.TRACK_NUMBER
+                val nextSort = if (sortMode == LocalDirectorySortOrder.TRACK_NUMBER) {
+                    LocalDirectorySortOrder.FILE_NAME
                 } else {
-                    LocalDirectorySortMode.FILENAME
+                    LocalDirectorySortOrder.TRACK_NUMBER
                 }
                 BrowserActionPill(
                     label = stringResource(
-                        if (sortMode == LocalDirectorySortMode.FILENAME) {
-                            R.string.local_browser_sort_filename
-                        } else {
+                        if (sortMode == LocalDirectorySortOrder.TRACK_NUMBER) {
                             R.string.local_browser_sort_track
+                        } else {
+                            R.string.local_browser_sort_filename
                         },
                     ),
                     highlighted = false,

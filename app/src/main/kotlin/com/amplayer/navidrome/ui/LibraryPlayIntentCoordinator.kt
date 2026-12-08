@@ -57,6 +57,13 @@ internal class LibraryPlayIntentCoordinator(
         isSessionCurrent: () -> Boolean,
         fetch: suspend () -> T,
         onCommit: (T) -> Unit,
+    ) = launchGuardedReplaceFetch(isSessionCurrent, fetch) { result, _ -> onCommit(result) }
+
+    /** Passes the originating fetch's guard on to a controller which may defer the commit. */
+    fun <T> launchGuardedReplaceFetch(
+        isSessionCurrent: () -> Boolean,
+        fetch: suspend () -> T,
+        onCommit: (T, () -> Boolean) -> Unit,
     ) {
         val token: Long
         val previousJob: Job?
@@ -71,9 +78,9 @@ internal class LibraryPlayIntentCoordinator(
                     val result = fetch()
                     coroutineContext.ensureActive()
                     synchronized(commitLock) {
-                        val isLatest = synchronized(stateLock) { token == replaceGeneration }
-                        if (!isLatest || !isSessionCurrent()) return@launch
-                        onCommit(result)
+                        val guard = { synchronized(stateLock) { token == replaceGeneration } && isSessionCurrent() }
+                        if (!guard()) return@launch
+                        onCommit(result, guard)
                     }
                 } finally {
                     synchronized(stateLock) {

@@ -45,6 +45,7 @@ internal data class LocalExtraAudioTags(
     val dynamicRangeDr: Int? = null,
     val dynamicRangeSource: String? = null,
     val embeddedCueSheet: LocalCueSheet? = null,
+    val bpm: Int? = null,
 )
 
 /**
@@ -179,6 +180,7 @@ internal object LocalHiFiTagReader {
             dynamicRangeDr = extra.dynamicRangeDr ?: base.dynamicRangeDr,
             dynamicRangeSource = extra.dynamicRangeSource ?: base.dynamicRangeSource,
             embeddedCueSheet = extra.embeddedCueSheet ?: base.embeddedCueSheet,
+            bpm = extra.bpm ?: base.bpm,
         )
     }
 
@@ -516,6 +518,14 @@ internal object LocalHiFiTagReader {
                         }
                     }
                 }
+                type == "tmpo" -> {
+                    if (payloadSize in 16L..MAX_TEXT_ATOM_BYTES) {
+                        val buf = ByteArray(payloadSize.toInt())
+                        if (source.readExact(buf)) {
+                            extractMp4TmpoBpm(buf)?.let { if (acc.bpm == null) acc.bpm = it }
+                        }
+                    }
+                }
                 type == "----" -> {
                     if (payloadSize in 16L..MAX_TEXT_ATOM_BYTES) {
                         val buf = ByteArray(payloadSize.toInt())
@@ -564,6 +574,33 @@ internal object LocalHiFiTagReader {
             String(payload, textOffset, textLen, Charsets.UTF_8)
         }
         return LocalAudioTagParser.sanitizeTagText(decoded)
+    }
+
+    private fun extractMp4TmpoBpm(payload: ByteArray): Int? {
+        var pos = 0
+        while (pos + 8 <= payload.size) {
+            val size = readUInt32BE(payload, pos).toInt()
+            if (size < 8 || pos + size > payload.size) break
+            val type = ascii(payload, pos + 4, 4)
+            if (type == "data" && size > 16) {
+                val typeIndicator = readUInt32BE(payload, pos + 8).toInt()
+                val dataStart = pos + 16
+                val dataLen = size - 16
+                if (typeIndicator == 1 || typeIndicator == 2) {
+                    val charset = if (typeIndicator == 2) Charsets.UTF_16BE else Charsets.UTF_8
+                    return LocalAudioTagParser.parseBpm(String(payload, dataStart, dataLen, charset))
+                }
+                val parsed = when (dataLen) {
+                    1 -> payload[dataStart].toInt() and 0xFF
+                    2 -> ((payload[dataStart].toInt() and 0xFF) shl 8) or (payload[dataStart + 1].toInt() and 0xFF)
+                    4 -> readUInt32BE(payload, dataStart).toInt()
+                    else -> null
+                }
+                return parsed?.takeIf { it in 20..300 }
+            }
+            pos += size
+        }
+        return null
     }
 
     private fun parseMp4FreeformAtom(payload: ByteArray): Pair<String, String>? {
@@ -805,6 +842,8 @@ internal object LocalHiFiTagReader {
                 if (acc.trackMusicBrainzId == null) acc.trackMusicBrainzId = value
             "DR", "DYNAMICRANGE", "ALBUMDYNAMICRANGE" ->
                 if (acc.dynamicRangeDr == null) acc.dynamicRangeDr = LocalAudioTagParser.parseDynamicRangeDr(value)
+            "BPM", "TBPM", "TMPO", "TEMPO" ->
+                if (acc.bpm == null) acc.bpm = LocalAudioTagParser.parseBpm(value)
         }
     }
 
@@ -845,6 +884,7 @@ internal object LocalHiFiTagReader {
             albumMusicBrainzId = target.albumMusicBrainzId ?: legacy.albumMusicBrainzId,
             dynamicRangeDr = target.dynamicRangeDr ?: legacy.dynamicRangeDr,
             dynamicRangeSource = target.dynamicRangeSource ?: legacy.dynamicRangeSource,
+            bpm = target.bpm ?: legacy.bpm,
         )
     }
 
@@ -871,6 +911,7 @@ internal object LocalHiFiTagReader {
         var trackMusicBrainzId: String? = null
         var albumMusicBrainzId: String? = null
         var dynamicRangeDr: Int? = null
+        var bpm: Int? = null
 
         fun toExtra(
             hasEmbeddedArtwork: Boolean = false,
@@ -913,6 +954,7 @@ internal object LocalHiFiTagReader {
             dynamicRangeDr = dynamicRangeDr,
             dynamicRangeSource = if (dynamicRangeDr != null) "TAG" else null,
             embeddedCueSheet = embeddedCueSheet,
+            bpm = bpm,
         )
 
         fun toExtraOrNull(hasEmbeddedArtwork: Boolean = false): LocalExtraAudioTags? {
@@ -924,7 +966,7 @@ internal object LocalHiFiTagReader {
                 replayGainAlbumGainDb != null || replayGainAlbumPeak != null ||
                 recordLabel != null || catalogNumber != null || releaseVersion != null ||
                 originalReleaseDate != null || trackMusicBrainzId != null ||
-                albumMusicBrainzId != null || dynamicRangeDr != null
+                albumMusicBrainzId != null || dynamicRangeDr != null || bpm != null
             return if (hasAny) toExtra(hasEmbeddedArtwork = hasEmbeddedArtwork) else null
         }
     }

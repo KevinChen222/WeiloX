@@ -66,6 +66,7 @@ data class LocalAudioFileMetadata(
     val cueFrameRate75Start: Long? = null,
     val cueFrameRate75End: Long? = null,
     val cuePregapFrames75: Long? = null,
+    val bpm: Int? = null,
 )
 
 /**
@@ -318,6 +319,7 @@ object LocalAudioTagParser {
             albumMusicBrainzId = sanitizeTagText(wavTags.albumMusicBrainzId) ?: sanitizeTagText(base.albumMusicBrainzId),
             dynamicRangeDr = wavTags.dynamicRangeDr ?: base.dynamicRangeDr,
             dynamicRangeSource = wavTags.dynamicRangeSource ?: base.dynamicRangeSource,
+            bpm = wavTags.bpm ?: base.bpm,
         )
     }
 
@@ -337,6 +339,14 @@ object LocalAudioTagParser {
         val cleaned = sanitizeTagText(raw)?.uppercase(Locale.ROOT) ?: return null
         val digits = cleaned.removePrefix("DR").trim()
         return digits.toIntOrNull()?.takeIf { it in 1..40 }
+    }
+
+    fun parseBpm(raw: String?): Int? {
+        val cleaned = sanitizeTagText(raw) ?: return null
+        val token = cleaned.split(Regex("\\s+")).firstOrNull()?.replace(',', '.') ?: return null
+        val numeric = token.toDoubleOrNull()?.takeIf(Double::isFinite) ?: return null
+        val rounded = Math.round(numeric).toInt()
+        return rounded.takeIf { it in 20..300 }
     }
 
     fun normalizeDirectoryPath(raw: String?): String =
@@ -558,6 +568,7 @@ object LocalAudioTagParser {
                 cueFrameRate75Start = file.cueFrameRate75Start,
                 cueFrameRate75End = file.cueFrameRate75End,
                 cuePregapFrames75 = file.cuePregapFrames75,
+                bpm = file.bpm?.takeIf { it in 20..300 },
             )
             rawSongs += song
             if (file.virtualAlbumKey == null && !file.embeddedLyrics.isNullOrBlank()) {

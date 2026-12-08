@@ -14,4 +14,13 @@
     <string name="shortcut_search_long">打开曲库搜索</string>
     <string name="album_quick_play_partial_cache_notice">Offline — playing cached tracks only (%1$d/%2$d)</string>
     <string name="album_quick_play_load_failed">Unable to load album tracks, please try again</string>
+    <string name="detail_load_error_auth">Authentication failed (error %1$d). Check your account credentials.</string>
+    <string name="detail_load_error_not_found">Content was not found on the server.</string>
+    <string name="detail_load_error_api_with_message">Server error (%1$d): %2$s</string>
+    <string name="detail_load_error_api">Server error (%1$d)</string>
+    <string name="detail_load_error_timeout">Request timed out. Check your network or server connection and try again.</string>
+    <string name="detail_load_error_unreachable">Unable to reach the server. Check your network or route settings.</string>
+    <string name="detail_load_error_ssl">Secure connection verification failed. Check your server certificate settings.</string>
+    <string name="detail_load_error_network">Network request failed. Please try again later.</string>
+    <string name="detail_load_error_generic">Failed to load. Please try again.</string>
 </resources>

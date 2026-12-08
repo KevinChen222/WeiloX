@@ -220,6 +220,8 @@ internal class RoomLocalRootCatalog(private val db: AmPlayerDatabase) {
                 folderBrowseDao.deleteNodesForRoot(server, snapshot.rootId)
                 dao.deleteEntries(server, snapshot.rootId)
                 dao.deleteSnapshot(server, snapshot.rootId)
+                db.dailyRecommendationDao().invalidateCatalog(server)
+                db.dailyRecommendationDao().deleteAffinity(server)
                 songIds.isNotEmpty() || playlistIds.isNotEmpty()
             } || changed
         }

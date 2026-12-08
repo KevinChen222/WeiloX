@@ -379,7 +379,64 @@ class LocalHiFiAndCueTest {
         assertNull(dsdSong.cueFrameRate75Start)
     }
 
-    private fun buildFlacWithEmbeddedCuesheetAndTags(): ByteArray {
+    @Test
+    fun `extracts and bounds BPM from FLAC Vorbis, MP4 tmpo, APEv2, and ID3v2 TBPM into Song`() {
+        // 1. FLAC Vorbis BPM
+        val flac = buildFlacWithEmbeddedCuesheetAndTags(extraComments = listOf("BPM=124.6"))
+        val flacExtra = LocalHiFiTagReader.read(flac, displayName = "tempo.flac")
+        assertEquals(125, flacExtra?.bpm)
+
+        // 2. MP4 binary tmpo atom (16-bit big-endian integer)
+        val mp4Tmpo = buildMp4WithTmpo(118)
+        assertEquals(118, LocalHiFiTagReader.read(mp4Tmpo, displayName = "tempo.m4a")?.bpm)
+        val mp4OutOfRange = buildMp4WithTmpo(999)
+        assertNull(LocalHiFiTagReader.read(mp4OutOfRange, displayName = "bad.m4a")?.bpm)
+
+        // 3. APEv2 BPM
+        val ape = buildWavPackWithApeV2("Title" to "Groove", "BPM" to "96 BPM")
+        assertEquals(96, LocalHiFiTagReader.read(ape, displayName = "groove.wv")?.bpm)
+
+        // 4. ID3v2 TBPM (MP3 / DSF)
+        val id3 = buildId3v23("TIT2" to "Pulse", "TBPM" to "132")
+        val dsf = buildDsfWithId3(2_822_400, 2, 2_822_400L * 60L, id3)
+        val dsfExtra = LocalHiFiTagReader.read(dsf, displayName = "pulse.dsf")
+        assertEquals(132, dsfExtra?.bpm)
+        val legacy = LocalLegacyTagReader.read(id3.inputStream())
+        assertEquals(132, legacy?.bpm)
+
+        val meta = LocalHiFiTagReader.applyTo(
+            base = LocalAudioFileMetadata(
+                uriString = "file:///music/pulse.dsf",
+                relativeKey = "dir-1/pulse.dsf",
+                displayName = "pulse.dsf",
+                parentFolderName = "music",
+                sizeBytes = dsf.size.toLong(),
+                lastModifiedMs = 1_700_000_000_000L,
+                title = null,
+                artist = null,
+                album = null,
+                albumArtist = null,
+                genre = null,
+                year = null,
+                trackNumber = null,
+                discNumber = null,
+                durationMs = 0L,
+                bitRateKbps = null,
+                samplingRateHz = null,
+                mimeType = "audio/dsf",
+                hasEmbeddedArtwork = false,
+                relativeDir = "",
+                sourceFolderUri = "file:///music",
+            ),
+            extra = dsfExtra,
+            preferStreamSpecs = true,
+        )
+        assertEquals(132, LocalAudioTagParser.buildLibrary(serverId, listOf(meta)).songs.single().bpm)
+        assertNull(LocalAudioTagParser.parseBpm("15"))
+        assertNull(LocalAudioTagParser.parseBpm("350"))
+    }
+
+    private fun buildFlacWithEmbeddedCuesheetAndTags(extraComments: List<String> = emptyList()): ByteArray {
         val out = ByteArrayOutputStream()
         out.write("fLaC".toByteArray(Charsets.ISO_8859_1))
 
@@ -421,7 +478,7 @@ class LocalHiFiAndCueTest {
             "REPLAYGAIN_ALBUM_GAIN=-5.90 dB",
             "REPLAYGAIN_ALBUM_PEAK=0.98",
             "DR=12",
-        )
+        ) + extraComments
         le32(0)
         le32(comments.size)
         for (c in comments) {
@@ -476,6 +533,25 @@ class LocalHiFiAndCueTest {
             ilstBody.write(atom("----", mean + name + data))
         }
         val ilst = atom("ilst", ilstBody.toByteArray())
+        val meta = atom("meta", ByteArray(4) + ilst)
+        val udta = atom("udta", meta)
+        val moov = atom("moov", udta)
+        val ftyp = atom("ftyp", "M4A ".toByteArray(Charsets.ISO_8859_1) + ByteArray(4))
+        return ftyp + moov
+    }
+
+    private fun buildMp4WithTmpo(bpm: Int): ByteArray {
+        fun atom(type: String, payload: ByteArray): ByteArray {
+            val out = ByteArrayOutputStream()
+            out.write(ByteBuffer.allocate(4).order(ByteOrder.BIG_ENDIAN).putInt(8 + payload.size).array())
+            out.write(type.toByteArray(Charsets.ISO_8859_1))
+            out.write(payload)
+            return out.toByteArray()
+        }
+        val bpmBytes = byteArrayOf(((bpm ushr 8) and 0xFF).toByte(), (bpm and 0xFF).toByte())
+        val data = atom("data", byteArrayOf(0, 0, 0, 21, 0, 0, 0, 0) + bpmBytes)
+        val tmpo = atom("tmpo", data)
+        val ilst = atom("ilst", tmpo)
         val meta = atom("meta", ByteArray(4) + ilst)
         val udta = atom("udta", meta)
         val moov = atom("moov", udta)

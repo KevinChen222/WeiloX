@@ -4,6 +4,7 @@ import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import com.amplayer.navidrome.core.model.AuthMode
+import com.amplayer.navidrome.core.model.EndpointRouteMode
 import com.amplayer.navidrome.core.model.OpenSubsonicCapabilities
 import com.amplayer.navidrome.core.model.ServerConfig
 import com.amplayer.navidrome.core.model.ServerId
@@ -15,6 +16,7 @@ import com.amplayer.navidrome.core.subsonic.tls.SharedOkHttpClientFactory
 import com.amplayer.navidrome.core.subsonic.tls.TofuCertificateRegistry
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 import okhttp3.mockwebserver.MockResponse
@@ -294,6 +296,148 @@ class DataStoreServerRepositoryTest {
     }
 
     @Test
+    fun `rejects same ID edits when account or route identity cannot be confirmed`() = runTest {
+        val repository = newRepository(
+            tempFolder.newFile("identity_edit.preferences_pb"),
+            backgroundScope,
+            AesGcmJvmCredentialCipher(),
+        )
+        enqueueOkHandshake()
+        val initial = repository.testAndSaveServer(
+            ServerDraft(
+                name = "Identity fixture",
+                primaryUrl = server.url("/source").toString(),
+                username = "listener",
+                secret = "saved-secret",
+                allowInsecureHttp = true,
+            ),
+        ).getOrThrow()
+        val before = repository.servers.first()
+        assertEquals(2, server.requestCount)
+
+        val changedAccount = repository.testAndSaveServer(
+            ServerDraft(
+                id = initial.id,
+                name = "Changed account",
+                primaryUrl = initial.primaryUrl,
+                username = "different-account",
+                secret = "new-secret",
+                allowInsecureHttp = true,
+            ),
+        )
+        assertTrue(changedAccount.exceptionOrNull() is ServerIdentityConflictException)
+        assertEquals(before, repository.servers.first())
+        assertEquals("saved-secret", repository.getDecryptedSecret(initial.id))
+        assertEquals(2, server.requestCount)
+
+        val changedRoute = repository.testAndSaveServer(
+            ServerDraft(
+                id = initial.id,
+                name = "Changed backend",
+                primaryUrl = server.url("/unrelated-source").toString(),
+                username = initial.username,
+                secret = "new-secret",
+                allowInsecureHttp = true,
+            ),
+        )
+        assertTrue(changedRoute.exceptionOrNull() is ServerIdentityConflictException)
+        assertEquals(before, repository.servers.first())
+        assertEquals("saved-secret", repository.getDecryptedSecret(initial.id))
+        assertEquals(2, server.requestCount)
+    }
+
+    @Test
+    fun `rejects same ID backup replacement when account or route identity cannot be confirmed`() = runTest {
+        val repository = newRepository(
+            tempFolder.newFile("identity_restore.preferences_pb"),
+            backgroundScope,
+            AesGcmJvmCredentialCipher(),
+        )
+        val existing = backupServer("identity", "saved-secret").copy(
+            config = backupServer("identity", "saved-secret").config.copy(isActive = true),
+        )
+        repository.restoreBackupServers(listOf(existing))
+        val beforeBytes = tempFolder.getRoot().resolve("identity_restore.preferences_pb").readBytes().toList()
+        val beforeExport = repository.exportBackupServers()
+
+        val changedAccount = existing.copy(
+            credential = "replacement-secret",
+            config = existing.config.copy(username = "different-account"),
+        )
+        assertTrue(
+            runCatching { repository.restoreBackupServers(listOf(changedAccount)) }
+                .exceptionOrNull() is ServerIdentityConflictException,
+        )
+        assertEquals(beforeBytes, tempFolder.getRoot().resolve("identity_restore.preferences_pb").readBytes().toList())
+        assertEquals(beforeExport, repository.exportBackupServers())
+
+        val changedRoute = existing.copy(
+            credential = "replacement-secret",
+            config = existing.config.copy(primaryUrl = server.url("/unrelated-source").toString()),
+        )
+        assertTrue(
+            runCatching { repository.restoreBackupServers(listOf(changedRoute)) }
+                .exceptionOrNull() is ServerIdentityConflictException,
+        )
+        assertEquals(beforeBytes, tempFolder.getRoot().resolve("identity_restore.preferences_pb").readBytes().toList())
+        assertEquals(beforeExport, repository.exportBackupServers())
+        assertEquals(0, server.requestCount)
+    }
+
+    @Test
+    fun `known fallback may become primary but cannot mask an unrelated primary on save`() = runTest {
+        val repository = newRepository(tempFolder.newFile("identity_reorder.preferences_pb"), backgroundScope, AesGcmJvmCredentialCipher())
+        val draft = ServerDraft(
+            name = "Identity fixture",
+            primaryUrl = server.url("/known").toString(),
+            fallbackUrls = listOf(server.url("/known-backup").toString()),
+            username = "listener",
+            secret = "saved-secret",
+            allowInsecureHttp = true,
+        )
+        val existing = repository.saveServer(draft).getOrThrow()
+        val edited = draft.copy(id = existing.id, secret = "")
+        val changedPrimary = edited.copy(
+            primaryUrl = server.url("/unrelated").toString(),
+            fallbackUrls = listOf(draft.primaryUrl),
+        )
+        assertTrue(repository.saveServer(changedPrimary).exceptionOrNull() is ServerIdentityConflictException)
+        assertEquals(existing, repository.servers.first().single())
+        val reordered = repository.saveServer(
+            edited.copy(primaryUrl = draft.fallbackUrls.single(), fallbackUrls = listOf(draft.primaryUrl)),
+        ).getOrThrow()
+        assertEquals(existing.id, reordered.id)
+        assertEquals(existing.fallbackUrls.single(), reordered.primaryUrl)
+        assertEquals("saved-secret", repository.getDecryptedSecret(existing.id))
+        assertEquals(0, server.requestCount)
+    }
+
+    @Test
+    fun `inactive backup replacement cannot retain identity with an unreachable old route anchor`() = runTest {
+        val repository = newRepository(tempFolder.newFile("identity_inactive.preferences_pb"), backgroundScope, AesGcmJvmCredentialCipher())
+        val active = backupServer("active", "active-secret").let { it.copy(config = it.config.copy(isActive = true)) }
+        val existing = backupServer("inactive", "saved-secret")
+        repository.restoreBackupServers(listOf(active, existing))
+        val before = repository.exportBackupServers()
+        val primary = existing.config.resolvedEndpoints().single()
+        val unrelated = primary.copy(id = "unrelated", url = server.url("/unrelated").toString())
+        val candidates = listOf(EndpointRouteMode.LOCK_PINNED, EndpointRouteMode.PREFER_PINNED).map { mode ->
+            existing.config.copy(
+                endpoints = listOf(primary, unrelated),
+                routeMode = mode,
+                preferredEndpointId = unrelated.id,
+            )
+        } + existing.config.copy(endpoints = listOf(primary.copy(enabled = false), unrelated))
+        for (candidate in candidates) {
+            val replaced = existing.copy(config = candidate, credential = "replacement-secret")
+            val failure = runCatching { repository.restoreBackupServers(listOf(active, replaced)) }.exceptionOrNull()
+            assertTrue(failure is ServerIdentityConflictException)
+            assertEquals(before, repository.exportBackupServers())
+        }
+        assertEquals(0, server.requestCount)
+    }
+
+    @Test
     fun `rejects invalid or duplicate fallback URLs before any connection`() = runTest {
         val repository = newRepository(tempFolder.newFile("invalid_fallbacks.preferences_pb"), backgroundScope, AesGcmJvmCredentialCipher())
         val draft = ServerDraft(name = "Home", primaryUrl = "https://music.example.com/tunes", username = "alice", secret = "key")
@@ -465,6 +609,65 @@ class DataStoreServerRepositoryTest {
         )
         assertEquals("saved-password", repository.getDecryptedSecret(initial.id))
         assertEquals(edited, repository.servers.first().single())
+    }
+
+    @Test
+    fun `multiple collectors of servers and activeServer do not repeat registry syncs and initial sync precedes first read`() = runTest {
+        val file = tempFolder.newFile("shared_servers_flow.preferences_pb")
+        val dataStore = PreferenceDataStoreFactory.create(scope = backgroundScope, produceFile = { file })
+        val expectedPin = List(32) { "CD" }.joinToString(":")
+        dataStore.edit { prefs ->
+            prefs[stringPreferencesKey("servers_v1")] = """
+                {"servers":[
+                    {"id":"srv-pinned","name":"Pinned NAS","username":"alice",
+                     "primaryUrl":"https://pinned.example.com/navidrome",
+                     "pinnedCertSha256":"$expectedPin","isActive":true}
+                ]}
+            """.trimIndent()
+        }
+
+        val registry = TofuCertificateRegistry()
+        val client = SharedOkHttpClientFactory.create(registry, TEST_APP_VERSION_NAME)
+        val resolver = ServerEndpointResolver()
+        val repository = DataStoreServerRepository(
+            dataStore = dataStore,
+            credentialCipher = AesGcmJvmCredentialCipher(),
+            json = json,
+            certificateRegistry = registry,
+            endpointResolver = resolver,
+            httpExecutor = SubsonicHttpExecutor(client, json, registry, resolver),
+            sharedOkHttpClient = client,
+            scope = backgroundScope,
+        )
+
+        // First read must see registries already synced (TLS pin + endpoint route state).
+        val initialServers = repository.servers.first()
+        assertEquals(1, initialServers.size)
+        assertEquals(expectedPin.replace(":", ""), registry.resolveExpectedPin("pinned.example.com", 443))
+        assertTrue(resolver.routeRuntimeStates.value.containsKey(ServerId("srv-pinned")))
+        val syncsAfterInitialLoad = repository.registrySyncCount
+        assertEquals(1, syncsAfterInitialLoad)
+
+        // Multiple concurrent collectors and repeated first() calls must NOT re-trigger syncs.
+        val collectorJobs = List(8) {
+            backgroundScope.launch { repository.servers.collect {} }
+        } + List(4) {
+            backgroundScope.launch { repository.activeServer.collect {} }
+        }
+        try {
+            repeat(5) {
+                assertEquals(1, repository.servers.first().size)
+                assertEquals(ServerId("srv-pinned"), repository.activeServer.first()?.id)
+            }
+            assertEquals(syncsAfterInitialLoad, repository.registrySyncCount)
+
+            // A single persisted mutation triggers exactly one additional sync across all collectors.
+            repository.updateMusicFolder(ServerId("srv-pinned"), "folder-9")
+            assertEquals("folder-9", repository.activeServer.first()?.musicFolderId)
+            assertEquals(syncsAfterInitialLoad + 1, repository.registrySyncCount)
+        } finally {
+            collectorJobs.forEach { it.cancel() }
+        }
     }
 
     private fun backupServer(id: String, credential: String) = ServerBackupEntry(

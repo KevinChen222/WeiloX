@@ -6,6 +6,7 @@ import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.model.TranscodeProfile
 import com.amplayer.navidrome.core.subsonic.CoverArtUrlProvider
+import com.amplayer.navidrome.core.subsonic.CoverArtworkCache
 import java.io.ByteArrayInputStream
 import java.io.InputStream
 import java.io.RandomAccessFile
@@ -65,6 +66,7 @@ class MediaMetadataMapperTest {
         val mapper = MediaMetadataMapper(
             okHttpClient = OkHttpClient(),
             coverArtUrlProvider = UnusedCoverArtUrlProvider,
+            coverArtworkCache = CoverArtworkCache.inMemory(),
             context = null,
         )
         val localServerId = ServerId("${ServerId.LOCAL_PREFIX}music")

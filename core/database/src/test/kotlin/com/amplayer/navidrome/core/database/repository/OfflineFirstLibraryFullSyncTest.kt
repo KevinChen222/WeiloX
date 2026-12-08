@@ -9,6 +9,7 @@ import com.amplayer.navidrome.core.database.dao.AlbumCopyrightRow
 import com.amplayer.navidrome.core.database.dao.AlbumDao
 import com.amplayer.navidrome.core.database.dao.ArtistDao
 import com.amplayer.navidrome.core.database.dao.CacheFreshnessLedgerDao
+import com.amplayer.navidrome.core.database.dao.DailyRecommendationDao
 import com.amplayer.navidrome.core.database.dao.GenreDao
 import com.amplayer.navidrome.core.database.dao.LocalFolderBrowseDao
 import com.amplayer.navidrome.core.database.dao.LocalRootDao
@@ -28,6 +29,7 @@ import com.amplayer.navidrome.core.database.entity.AlbumEntity
 import com.amplayer.navidrome.core.database.entity.AlbumListEntryEntity
 import com.amplayer.navidrome.core.database.entity.AlbumWithRelations
 import com.amplayer.navidrome.core.database.entity.ArtistEntity
+import com.amplayer.navidrome.core.database.entity.DailyRecommendationFolderMembershipEntity
 import com.amplayer.navidrome.core.database.entity.RemoteKeyEntity
 import com.amplayer.navidrome.core.database.entity.SongArtistCrossRef
 import com.amplayer.navidrome.core.database.entity.SongEntity
@@ -176,6 +178,7 @@ class OfflineFirstLibraryFullSyncTest {
         assertEquals(1, api1.randomSongsCalls)
         // Folder normalized on persisted fallback songs
         assertTrue(db1.songs.allFor(srv.value).all { it.musicFolderId == "f1" })
+        assertTrue(db1.trustedFolders.isEmpty()) // synthesized catalog field is not ownership proof
         // Fallback marks full sync completed so legacy servers do not repeat getRandomSongs on every launch
         assertEquals(true, db1.remoteKeys.getKey(srv.value, "FULL_LIBRARY_SEARCH3_SONGS", "f1")?.endOfPaginationReached)
 
@@ -183,12 +186,17 @@ class OfflineFirstLibraryFullSyncTest {
         val db2 = FakeAmPlayerDatabase()
         val api2 = RecordingSubsonicApiClient(
             onSearch3Bg = { _, _, _, _, _, _, _ -> SearchResults() },
-            onRandomSongs = { _, _, _ -> makeSongs(srv, 0, 7) },
+            onRandomSongs = { _, _, _ ->
+                makeSongs(srv, 0, 7).mapIndexed { index, song ->
+                    if (index == 0) song.copy(musicFolderId = "actual") else song
+                }.toImmutableList()
+            },
         )
         val repo2 = createRepo(db2, api2)
-        val res2 = repo2.refreshAllSongs(serverId = srv, maxSongs = Int.MAX_VALUE)
+        val res2 = repo2.refreshAllSongs(serverId = srv, musicFolderId = "requested", maxSongs = Int.MAX_VALUE)
         assertEquals(7, res2.getOrThrow())
         assertEquals(1, api2.randomSongsCalls)
+        assertEquals(listOf(DailyRecommendationFolderMembershipEntity(srv.value, "song-0", "actual")), db2.trustedFolders)
     }
 
     @Test
@@ -521,16 +529,99 @@ class OfflineFirstLibraryFullSyncTest {
         assertEquals(123456L, stored.starredAtEpochMs)
     }
 
+    @Test
+    fun `refreshRecommendationServerSignals deduplicates RECENT and FREQUENT capped at 16, overwrites server values, and enforces 6h cooldown`() = runTest {
+        val db = FakeAmPlayerDatabase()
+        // Pre-seed song-0 with a HIGHER local optimistic playCount/playedAtEpochMs to confirm server overwrite (no max).
+        db.songs.upsertSongs(
+            listOf(
+                SongEntity(
+                    serverId = srv.value,
+                    id = "song-0",
+                    title = "Song 0",
+                    displayArtist = "Artist",
+                    playCount = 99L,
+                    playedAtEpochMs = 9_999_999L,
+                    userRating = 5,
+                    bpm = 128,
+                ),
+            ),
+        )
+        var nowMs = 1_000_000_000L
+        val recentAlbums = makeAlbums(srv, 0, 12) // alb-0..alb-11
+        val frequentAlbums = makeAlbums(srv, 6, 15) // alb-6..alb-20 (6 overlap, 21 unique -> capped at 16: alb-0..alb-15)
+        val api = RecordingSubsonicApiClient(
+            onAlbumList2 = { _, type, size, _, _ ->
+                assertEquals(20, size)
+                when (type) {
+                    AlbumListType.RECENT -> recentAlbums
+                    AlbumListType.FREQUENT -> frequentAlbums
+                    else -> persistentListOf()
+                }
+            },
+            onGetAlbum = { serverId, albumId ->
+                val idx = albumId.removePrefix("alb-").toInt()
+                AlbumWithSongs(
+                    album = Album(id = albumId, serverId = serverId, title = "Album $idx", displayArtist = "Artist"),
+                    songs = persistentListOf(
+                        Song(
+                            id = "song-$idx",
+                            serverId = serverId,
+                            title = "Song $idx",
+                            albumId = albumId,
+                            displayArtist = "Artist",
+                            playCount = (idx + 1).toLong(),
+                            playedAtEpochMs = 500_000L + idx,
+                            userRating = 4,
+                        ),
+                    ),
+                )
+            },
+        )
+        val repo = createRepo(db, api, nowMsProvider = { nowMs })
+
+        // Local server is always a no-op
+        assertEquals(0, repo.refreshRecommendationServerSignals(localSrv, force = true))
+
+        val updated = repo.refreshRecommendationServerSignals(srv)
+        assertEquals(16, updated)
+        assertEquals(listOf(AlbumListType.RECENT, AlbumListType.FREQUENT), api.albumList2Types)
+        assertEquals((0..15).map { "alb-$it" }, api.getAlbumIds)
+
+        // Verify song-0 was overwritten by server values (no max) while preserving bpm metadata.
+        val song0 = db.songs.getSongEntitiesByIds(srv.value, listOf("song-0")).single()
+        assertEquals(1L, song0.playCount)
+        assertEquals(500_000L, song0.playedAtEpochMs)
+        assertEquals(4, song0.userRating)
+        assertEquals(128, song0.bpm)
+
+        // Within 6h cooldown without force -> 0 network calls.
+        nowMs += 5L * 60L * 60L * 1_000L
+        assertEquals(0, repo.refreshRecommendationServerSignals(srv, force = false))
+        assertEquals(16, api.getAlbumIds.size)
+
+        // With force = true -> bypasses cooldown.
+        assertEquals(16, repo.refreshRecommendationServerSignals(srv, force = true))
+        assertEquals(32, api.getAlbumIds.size)
+
+        // After 6h elapsed -> runs again without force.
+        nowMs += 6L * 60L * 60L * 1_000L + 1L
+        assertEquals(16, repo.refreshRecommendationServerSignals(srv, force = false))
+        assertEquals(48, api.getAlbumIds.size)
+    }
+
     private fun createRepo(
         db: FakeAmPlayerDatabase,
         api: SubsonicApiClient,
         otherCache: OtherCacheRepository = FakeOtherCacheRepository(),
+        nowMsProvider: () -> Long = System::currentTimeMillis,
     ): OfflineFirstLibraryRepository = OfflineFirstLibraryRepository(
         database = db,
         apiClient = api,
         servers = flowOf(persistentListOf()),
         otherCacheRepository = otherCache,
         runInTransaction = { block -> block() },
+        nowMsProvider = nowMsProvider,
     )
 
     private fun makeSongs(serverId: ServerId, start: Int, count: Int, musicFolderId: String? = null): ImmutableList<Song> =
@@ -583,11 +674,14 @@ class OfflineFirstLibraryFullSyncTest {
     private class RecordingSubsonicApiClient(
         private val onSearch3Bg: (suspend (ServerId, String, Int, Int, Int, Int, String?) -> SearchResults)? = null,
         private val onAlbumList2Bg: (suspend (ServerId, AlbumListType, Int, Int, String?) -> ImmutableList<Album>)? = null,
+        private val onAlbumList2: (suspend (ServerId, AlbumListType, Int, Int, String?) -> ImmutableList<Album>)? = null,
         private val onRandomSongs: (suspend (ServerId, Int, String?) -> ImmutableList<Song>)? = null,
         private val onGetAlbum: (suspend (ServerId, String) -> AlbumWithSongs)? = null,
     ) : SubsonicApiClient {
         val search3BgOffsets = mutableListOf<Int>()
         val albumList2BgOffsets = mutableListOf<Int>()
+        val albumList2Types = mutableListOf<AlbumListType>()
+        val getAlbumIds = mutableListOf<String>()
         var randomSongsCalls = 0
 
         override suspend fun search3Background(
@@ -633,9 +727,14 @@ class OfflineFirstLibraryFullSyncTest {
         override suspend fun getOpenSubsonicExtensions(baseUrl: String, fallbackUrl: String?, allowInsecureHttp: Boolean, pinnedCertSha256: String?) = OpenSubsonicCapabilities()
         override suspend fun ping(server: ServerConfig, secret: String) = PingResult()
         override suspend fun ping(serverId: ServerId) = PingResult()
-        override suspend fun getAlbumList2(serverId: ServerId, type: AlbumListType, size: Int, offset: Int, genre: String?, musicFolderId: String?, fromYear: Int?, toYear: Int?): ImmutableList<Album> = persistentListOf()
-        override suspend fun getAlbum(serverId: ServerId, albumId: String): AlbumWithSongs =
-            onGetAlbum?.invoke(serverId, albumId) ?: error("unused")
+        override suspend fun getAlbumList2(serverId: ServerId, type: AlbumListType, size: Int, offset: Int, genre: String?, musicFolderId: String?, fromYear: Int?, toYear: Int?): ImmutableList<Album> {
+            albumList2Types += type
+            return onAlbumList2?.invoke(serverId, type, size, offset, musicFolderId) ?: persistentListOf()
+        }
+        override suspend fun getAlbum(serverId: ServerId, albumId: String): AlbumWithSongs {
+            getAlbumIds += albumId
+            return onGetAlbum?.invoke(serverId, albumId) ?: error("unused")
+        }
         override suspend fun getArtists(serverId: ServerId, musicFolderId: String?): ImmutableList<Artist> = persistentListOf()
         override suspend fun getArtist(serverId: ServerId, artistId: String): ArtistWithAlbums = error("unused")
         override suspend fun getPlaylists(serverId: ServerId, username: String?): ImmutableList<Playlist> = persistentListOf()
@@ -724,6 +823,22 @@ class OfflineFirstLibraryFullSyncTest {
         override fun remoteTrackProbeDao(): RemoteTrackProbeDao = noOpDao()
         override fun localRootDao(): LocalRootDao = noOpDao()
         override fun localFolderBrowseDao(): LocalFolderBrowseDao = noOpDao()
+        val trustedFolders = mutableListOf<DailyRecommendationFolderMembershipEntity>()
+        private val dailyDao = Proxy.newProxyInstance(
+            DailyRecommendationDao::class.java.classLoader,
+            arrayOf(DailyRecommendationDao::class.java),
+        ) { _, method, args ->
+            when (method.name) {
+                "upsertFolderMembership" -> {
+                    trustedFolders += (args[0] as List<*>).filterIsInstance<DailyRecommendationFolderMembershipEntity>()
+                    Unit
+                }
+                "invalidateCatalog", "revokeSource" -> 0
+                else -> Unit
+            }
+        } as DailyRecommendationDao
+
+        override fun dailyRecommendationDao(): DailyRecommendationDao = dailyDao
 
         override fun clearAllTables() = Unit
         override fun createInvalidationTracker(): InvalidationTracker = error("unused")
@@ -826,7 +941,7 @@ class OfflineFirstLibraryFullSyncTest {
             genreRefs: List<SongGenreCrossRef>,
             preserveExistingMetadata: Boolean,
         ) {
-            upsertSongs(songs)
+            super.upsertSongsWithRefs(serverId, songs, artistRefs, genreRefs, preserveExistingMetadata)
         }
 
         override suspend fun getSongEntitiesByIds(serverId: String, songIds: List<String>): List<SongEntity> {

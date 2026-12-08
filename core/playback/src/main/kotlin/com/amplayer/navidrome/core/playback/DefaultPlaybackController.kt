@@ -93,6 +93,25 @@ internal class DefaultPlaybackController(
         playbackEngine.playSongs(songs, startIndex, sourceContext, shuffle)
     }
 
+    override fun playSongsIfCurrent(
+        songs: List<Song>,
+        startIndex: Int,
+        sourceContext: QueueSourceContext?,
+        shuffle: Boolean,
+        isCurrent: () -> Boolean,
+    ) {
+        if (!isCurrent()) return
+        ensureConnectedForPlayback()
+        playbackEngine.playSongs(songs, startIndex, sourceContext, shuffle, isCurrent)
+    }
+
+    override fun enqueueSongIfCurrent(song: Song, next: Boolean, isCurrent: () -> Boolean) {
+        if (!isCurrent()) return
+        ensureConnectedForPlayback()
+        if (next) playbackEngine.playNext(listOf(song), isCurrent)
+        else playbackEngine.playLater(listOf(song), isCurrent)
+    }
+
     override fun playAlbum(
         album: Album,
         songs: List<Song>,

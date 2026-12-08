@@ -432,6 +432,15 @@ interface LibraryRepository {
         musicFolderId: String? = null,
         maxAlbums: Int = 500,
     ): Result<Int> = Result.success(0)
+
+    /**
+     * Lightly refreshes server-side play signals (`playCount`, `playedAtEpochMs`, `userRating`)
+     * for recently/frequently played albums without triggering a full library rescan.
+     */
+    suspend fun refreshRecommendationServerSignals(
+        serverId: ServerId,
+        force: Boolean = false,
+    ): Int = 0
 }
 
 enum class LibraryDirectorySection { MUSIC_FOLDERS, GENRES, PLAYLISTS, ARTISTS }

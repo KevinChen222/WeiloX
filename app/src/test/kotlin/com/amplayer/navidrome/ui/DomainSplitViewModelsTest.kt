@@ -231,7 +231,7 @@ class DomainSplitViewModelsTest {
             withTimeout(3_000L) {
                 browseVm.listenNowSections.first { it.newestAlbums.isNotEmpty() }
             }
-            assertEquals("Track A1", browseVm.glanceTrackSnapshot.value.title)
+            assertEquals("Track A1", browseVm.miniPlayerSnapshot.value?.title)
 
             // Start a slow quick-play fetch on Server A and wait deterministically until it is in flight
             browseVm.playAlbumByFetch(albumA)

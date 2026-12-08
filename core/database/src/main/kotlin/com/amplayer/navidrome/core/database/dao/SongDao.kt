@@ -95,6 +95,7 @@ interface SongDao {
                         dynamicRangeDr = entity.dynamicRangeDr ?: existing.dynamicRangeDr,
                         dynamicRangeSource = entity.dynamicRangeSource?.takeIf { it.isNotBlank() }
                             ?: existing.dynamicRangeSource,
+                        bpm = entity.bpm ?: existing.bpm,
                         musicFolderId = entity.musicFolderId ?: existing.musicFolderId,
                         isStarred = mergedStarred,
                         starredAtEpochMs = entity.starredAtEpochMs
@@ -190,6 +191,23 @@ interface SongDao {
         songId: String,
         isStarred: Boolean,
         starredAtEpochMs: Long?,
+    )
+
+    @Query(
+        """
+        UPDATE songs
+        SET playCount = playCount + 1,
+            playedAtEpochMs = CASE
+                WHEN playedAtEpochMs IS NULL OR playedAtEpochMs < :playedAtEpochMs THEN :playedAtEpochMs
+                ELSE playedAtEpochMs
+            END
+        WHERE serverId = :serverId AND id = :songId
+        """,
+    )
+    suspend fun recordScrobblePlay(
+        serverId: String,
+        songId: String,
+        playedAtEpochMs: Long,
     )
 
     @Transaction

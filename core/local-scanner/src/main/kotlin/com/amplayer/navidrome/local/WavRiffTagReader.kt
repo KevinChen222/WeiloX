@@ -43,6 +43,7 @@ data class WavTagMetadata(
     val albumMusicBrainzId: String? = null,
     val dynamicRangeDr: Int? = null,
     val dynamicRangeSource: String? = null,
+    val bpm: Int? = null,
 ) {
     val hasAnyTag: Boolean
         get() = title != null ||
@@ -65,7 +66,8 @@ data class WavTagMetadata(
             originalReleaseDate != null ||
             trackMusicBrainzId != null ||
             albumMusicBrainzId != null ||
-            dynamicRangeDr != null
+            dynamicRangeDr != null ||
+            bpm != null
 }
 
 /**
@@ -182,6 +184,7 @@ object WavRiffTagReader {
             albumMusicBrainzId = tags.albumMusicBrainzId,
             dynamicRangeDr = tags.dynamicRangeDr,
             dynamicRangeSource = if (tags.dynamicRangeDr != null) "TAG" else null,
+            bpm = tags.bpm,
         )
     }
 
@@ -332,6 +335,7 @@ object WavRiffTagReader {
             albumMusicBrainzId = id3Tags.albumMusicBrainzId,
             dynamicRangeDr = id3Tags.dynamicRangeDr,
             dynamicRangeSource = if (id3Tags.dynamicRangeDr != null) "TAG" else null,
+            bpm = id3Tags.bpm,
         )
         return merged.takeIf {
             it.hasAnyTag || it.durationMs != null || it.samplingRateHz != null || it.bitDepth != null
@@ -925,6 +929,8 @@ object WavRiffTagReader {
                     if (out.trackMusicBrainzId == null) out.trackMusicBrainzId = value
                 "DR", "DYNAMICRANGE", "ALBUMDYNAMICRANGE" ->
                     if (out.dynamicRangeDr == null) out.dynamicRangeDr = LocalAudioTagParser.parseDynamicRangeDr(value)
+                "BPM", "TBPM", "TMPO", "TEMPO" ->
+                    if (out.bpm == null) out.bpm = LocalAudioTagParser.parseBpm(value)
             }
             return
         }
@@ -953,6 +959,11 @@ object WavRiffTagReader {
             "TPOS", "TPA" -> {
                 if (out.discNumber == null) {
                     out.discNumber = LocalAudioTagParser.parseIndexNumber(text)
+                }
+            }
+            "TBPM", "TBP" -> {
+                if (out.bpm == null) {
+                    out.bpm = LocalAudioTagParser.parseBpm(text)
                 }
             }
         }
@@ -1224,6 +1235,7 @@ object WavRiffTagReader {
         var trackMusicBrainzId: String? = null
         var albumMusicBrainzId: String? = null
         var dynamicRangeDr: Int? = null
+        var bpm: Int? = null
     }
 
     private fun applyId3UfidFrame(payload: ByteArray, out: TagAccumulator) {
@@ -1377,6 +1389,7 @@ object WavRiffTagReader {
         "TPUB",
         "TDOR",
         "TORY",
+        "TBPM",
         "TXXX",
     )
 
@@ -1394,6 +1407,7 @@ object WavRiffTagReader {
         "TCR",
         "TPB",
         "TOR",
+        "TBP",
         "TXX",
     )
 

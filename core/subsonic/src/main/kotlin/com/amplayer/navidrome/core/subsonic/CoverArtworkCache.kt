@@ -723,7 +723,13 @@ class CoverArtworkCache internal constructor(
         if (albumMeta.size > MAX_META_ENTRIES) albumMeta.remove(albumMeta.keys.first())
     }
 
-    internal fun clearDisk() = synchronized(storageLock) {
+    fun diskUsedBytes(): Long = disk?.usedBytes() ?: 0L
+
+    fun trimDisk(quotaMb: Int) {
+        disk?.trim(CoverArtworkStorage.remoteQuotaBytes(quotaMb))
+    }
+
+    fun clearDisk() = synchronized(storageLock) {
         storageGeneration++
         memory.clear()
         exactMeta.clear()
@@ -804,9 +810,11 @@ class CoverArtworkCache internal constructor(
 
         private val withoutDisk = CoverArtworkCache(disk = null)
 
+        /** Creates an isolated in-memory [CoverArtworkCache] without disk backing (primarily for tests). */
+        fun inMemory(): CoverArtworkCache = CoverArtworkCache(disk = null)
+
         @Synchronized
-        fun forContext(context: Context?): CoverArtworkCache {
-            if (context == null) return withoutDisk
+        internal fun getOrCreate(context: Context): CoverArtworkCache {
             val app = context.applicationContext ?: context
             val directory = CoverArtworkStorage.remoteDirectory(app)
             return caches.getOrPut(directory) {
@@ -816,14 +824,36 @@ class CoverArtworkCache internal constructor(
             }
         }
 
-        fun diskUsedBytes(context: Context): Long = forContext(context).disk?.usedBytes() ?: 0L
-
-        fun trimDisk(context: Context, quotaMb: Int) {
-            forContext(context).disk?.trim(CoverArtworkStorage.remoteQuotaBytes(quotaMb))
+        @Deprecated(
+            message = "Inject CoverArtworkCache via Hilt instead.",
+            replaceWith = ReplaceWith("coverArtworkCache"),
+        )
+        @Synchronized
+        fun forContext(context: Context?): CoverArtworkCache {
+            if (context == null) return withoutDisk
+            return getOrCreate(context)
         }
 
+        @Deprecated(
+            message = "Inject CoverArtworkCache via Hilt and call diskUsedBytes() instead.",
+            replaceWith = ReplaceWith("coverArtworkCache.diskUsedBytes()"),
+        )
+        fun diskUsedBytes(context: Context): Long = getOrCreate(context).diskUsedBytes()
+
+        @Deprecated(
+            message = "Inject CoverArtworkCache via Hilt and call trimDisk(quotaMb) instead.",
+            replaceWith = ReplaceWith("coverArtworkCache.trimDisk(quotaMb)"),
+        )
+        fun trimDisk(context: Context, quotaMb: Int) {
+            getOrCreate(context).trimDisk(quotaMb)
+        }
+
+        @Deprecated(
+            message = "Inject CoverArtworkCache via Hilt and call clearDisk() instead.",
+            replaceWith = ReplaceWith("coverArtworkCache.clearDisk()"),
+        )
         fun clearDisk(context: Context) {
-            forContext(context).clearDisk()
+            getOrCreate(context).clearDisk()
         }
     }
 }

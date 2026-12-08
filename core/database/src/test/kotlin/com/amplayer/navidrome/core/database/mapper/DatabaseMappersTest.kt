@@ -139,6 +139,8 @@ class DatabaseMappersTest {
             cueFrameRate75Start = 1234L,
             cueFrameRate75End = 5678L,
             cuePregapFrames75 = 150L,
+            bpm = 116,
+            playedAtEpochMs = 1_715_000_000_000L,
         )
 
         val foreignArtistRef = SongArtistCrossRef(

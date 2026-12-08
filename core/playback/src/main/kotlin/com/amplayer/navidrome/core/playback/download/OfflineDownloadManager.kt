@@ -32,7 +32,6 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
@@ -172,14 +171,6 @@ class OfflineDownloadManager internal constructor(
         }
     }
 
-    private fun putCompletedCacheIfAbsentAndBound(key: DownloadKey, completed: CompletedFile) {
-        synchronized(completedIndexLock) {
-            if (boundIndexServerId == key.serverId) {
-                completedFilesCache.putIfAbsent(key, completed)
-            }
-        }
-    }
-
     private fun reconcileCompletedCacheEmission(
         serverId: ServerId,
         ownerJob: Job,
@@ -207,20 +198,10 @@ class OfflineDownloadManager internal constructor(
 
     fun resolveCompletedOfflineFile(serverId: ServerId, songId: String): File? {
         val key = DownloadKey(serverId, songId)
-        completedFilesCache[key]?.let { cached ->
-            if (fileSystem.isNonEmptyFile(cached.file)) return cached.file
-            completedFilesCache.remove(key, cached)
-        }
-        // Only trust committed COMPLETED records from Room; never scan raw disk files, which could
-        // resurrect uncommitted publishes or files whose deletion failed.
-        val record = runCatching {
-            runBlocking { downloadStore.getDownload(serverId, songId) }
-        }.getOrNull() ?: return null
-        if (record.status != DownloadStatus.COMPLETED) return null
-        val file = record.localFilePath.takeIf { it.isNotBlank() }?.let(::File) ?: return null
-        if (!fileSystem.isNonEmptyFile(file)) return null
-        putCompletedCacheIfAbsentAndBound(key, CompletedFile(file, record.isSourceOriginal()))
-        return file
+        val cached = completedFilesCache[key] ?: return null
+        if (fileSystem.isNonEmptyFile(cached.file)) return cached.file
+        completedFilesCache.remove(key, cached)
+        return null
     }
 
     internal fun completedFileIsSourceOriginal(serverId: ServerId, songId: String, file: File): Boolean? =

@@ -1,5 +1,6 @@
 package com.amplayer.navidrome.core.subsonic
 
+import com.amplayer.navidrome.core.model.ServerId
 import javax.net.ssl.SSLException
 import javax.net.ssl.SSLPeerUnverifiedException
 
@@ -13,6 +14,10 @@ class SubsonicApiException(
 ) : Exception(message) {
     var retryAfterMs: Long? = null
         private set
+
+    /** Actual responding endpoint for a routed read; absent when not attributable. */
+    var routeId: String? = null
+        internal set
 
     constructor(code: Int, message: String, httpStatusCode: Int?, retryAfterMs: Long?) :
         this(code, message, httpStatusCode) {
@@ -38,6 +43,11 @@ class SubsonicApiException(
         const val ERROR_NOT_FOUND = 70
     }
 }
+
+class ServerIdentityConflictException(
+    val serverId: ServerId,
+    reason: String,
+) : IllegalArgumentException("Server identity could not be confirmed for ${serverId.value}: $reason")
 
 /** No remote create was attempted. The caller can offer creation on this device. */
 class PrivatePlaylistCreationUnsupportedException :

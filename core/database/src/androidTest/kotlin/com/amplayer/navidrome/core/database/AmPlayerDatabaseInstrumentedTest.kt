@@ -115,6 +115,7 @@ class AmPlayerDatabaseInstrumentedTest {
             albumDao = database.albumDao(),
             artistDao = database.artistDao(),
             userOffsetDao = database.songLyricsUserOffsetDao(),
+            songDao = database.songDao(),
         )
     }
 

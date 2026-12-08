@@ -93,6 +93,8 @@ data class SongEntity(
     val cueFrameRate75Start: Long? = null,
     val cueFrameRate75End: Long? = null,
     val cuePregapFrames75: Long? = null,
+    val bpm: Int? = null,
+    val playedAtEpochMs: Long? = null,
 )
 
 /**

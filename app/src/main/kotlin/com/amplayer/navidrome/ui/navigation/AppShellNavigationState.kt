@@ -467,6 +467,18 @@ class AppShellNavigationState(
         return true
     }
 
+    internal fun discardDailyRecommendations(
+        validScope: BrowseRoute.DailyRecommendations?,
+        onSyncRoute: (BrowseRoute) -> Unit,
+    ): Boolean {
+        if (!BrowseBackStackLogic.discardDailyRecommendations(backStack, validScope)) return false
+        pendingOutgoingOverride = null
+        lastNavForward = false
+        lastNavWasRootSwitch = true
+        onSyncRoute(currentRoute)
+        return true
+    }
+
     fun openModal(
         target: AppShellModalOverlay,
         forward: Boolean,
