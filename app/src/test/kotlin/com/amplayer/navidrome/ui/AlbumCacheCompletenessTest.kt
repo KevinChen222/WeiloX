@@ -116,6 +116,73 @@ class AlbumCacheCompletenessTest {
     }
 
     @Test
+    fun resolveAlbumQuickPlay_prefersNonEmptyRefreshedTracksOverAnyCacheWithoutNotice() {
+        val summary = album(songCount = 12)
+        val refreshedSongs = listOf(song("r1"), song("r2"))
+        val partialCached = AlbumWithSongs(summary, listOf(song("c1")).toImmutableList())
+
+        val resolution = resolveAlbumQuickPlay(
+            summaryAlbum = summary,
+            refreshed = AlbumWithSongs(summary, refreshedSongs.toImmutableList()),
+            cached = partialCached,
+        )
+
+        assertEquals(AlbumQuickPlayResolution(songs = refreshedSongs, notice = null), resolution)
+    }
+
+    @Test
+    fun resolveAlbumQuickPlay_emptyOrNullRefreshedFallsBackByCacheCompleteness() {
+        val summary = album(songCount = 3)
+        val emptyRefreshed = AlbumWithSongs(summary, emptyList<Song>().toImmutableList())
+        val allThree = listOf(song("s1"), song("s2"), song("s3"))
+
+        // Complete cache -> plays silently
+        assertEquals(
+            AlbumQuickPlayResolution(songs = allThree, notice = null),
+            resolveAlbumQuickPlay(
+                summaryAlbum = summary,
+                refreshed = emptyRefreshed,
+                cached = AlbumWithSongs(summary, allThree.toImmutableList()),
+            ),
+        )
+
+        // Unknown completeness (songCount == 0) -> plays silently
+        val unknownSummary = album(songCount = 0)
+        val twoSongs = listOf(song("s1"), song("s2"))
+        assertEquals(
+            AlbumQuickPlayResolution(songs = twoSongs, notice = null),
+            resolveAlbumQuickPlay(
+                summaryAlbum = unknownSummary,
+                refreshed = null,
+                cached = AlbumWithSongs(unknownSummary, twoSongs.toImmutableList()),
+            ),
+        )
+
+        // Partial cache -> plays cached tracks + PartialCacheFallback notice
+        assertEquals(
+            AlbumQuickPlayResolution(
+                songs = twoSongs,
+                notice = AlbumPlaybackNotice.PartialCacheFallback(cachedCount = 2, expectedCount = 3),
+            ),
+            resolveAlbumQuickPlay(
+                summaryAlbum = summary,
+                refreshed = null,
+                cached = AlbumWithSongs(summary, twoSongs.toImmutableList()),
+            ),
+        )
+
+        // Empty cache -> returns empty songs + LoadFailed notice
+        assertEquals(
+            AlbumQuickPlayResolution(songs = emptyList(), notice = AlbumPlaybackNotice.LoadFailed),
+            resolveAlbumQuickPlay(
+                summaryAlbum = summary,
+                refreshed = emptyRefreshed,
+                cached = null,
+            ),
+        )
+    }
+
+    @Test
     fun playAlbumByFetch_partialCacheAndRefreshFails_playsCachedTrackAndEmitsPartialNotice() {
         val harness = QuickPlayHarness(activeServerId = remoteServer)
         try {

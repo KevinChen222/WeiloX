@@ -1,0 +1,29 @@
+package com.amplayer.navidrome.ui.common
+
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.staticCompositionLocalOf
+import com.amplayer.navidrome.core.model.ArtistRef
+import com.amplayer.navidrome.core.model.ServerId
+import com.amplayer.navidrome.core.model.Song
+import kotlinx.collections.immutable.ImmutableList
+
+/**
+ * Shell-provided song action facade exposed through [LocalSongActions] so browse, search,
+ * detail, and player screens share one stable callback contract without repeating per-screen
+ * song action lambdas.
+ */
+@Stable
+interface SongActions {
+    fun playNext(song: Song) {}
+    fun playLater(song: Song) {}
+    fun playSingleSongOnly(song: Song) {}
+    fun toggleStar(song: Song) {}
+    fun showMediaInfo(song: Song) {}
+    fun goToAlbum(serverId: ServerId, albumId: String) {}
+    fun goToArtists(serverId: ServerId, artists: ImmutableList<ArtistRef>) {}
+    fun downloadSong(song: Song) {}
+}
+
+internal object NoOpSongActions : SongActions
+
+internal val LocalSongActions = staticCompositionLocalOf<SongActions> { NoOpSongActions }

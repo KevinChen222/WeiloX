@@ -53,13 +53,17 @@ import com.amplayer.navidrome.core.jelly.JellyZoomPhase
 import com.amplayer.navidrome.core.liquidglass.optics.LocalLiquidBackdrop
 import com.amplayer.navidrome.core.liquidglass.optics.rememberLiquidBackdrop
 import com.amplayer.navidrome.core.liquidglass.tokens.LocalLiquidGlassTier
+import com.amplayer.navidrome.core.model.ArtistRef
 import com.amplayer.navidrome.core.model.ServerId
+import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.data.rememberCustomFontFamily
 import com.amplayer.navidrome.debug.DebugPerfHudOverlay
 import com.amplayer.navidrome.ui.common.CustomArtworkController
 import com.amplayer.navidrome.ui.common.LocalCustomArtworkController
 import com.amplayer.navidrome.ui.common.LocalCustomArtworkState
+import com.amplayer.navidrome.ui.common.LocalSongActions
 import com.amplayer.navidrome.ui.common.LocalWritablePlaylistIdsObserver
+import com.amplayer.navidrome.ui.common.SongActions
 import com.amplayer.navidrome.ui.common.toStringRes
 import com.amplayer.navidrome.ui.downloads.DownloadsViewModel
 import com.amplayer.navidrome.ui.lyrics.LyricsViewModel
@@ -71,11 +75,13 @@ import com.amplayer.navidrome.ui.navigation.DockBackdropTransitionSink
 import com.amplayer.navidrome.ui.navigation.LocalAlbumZoomController
 import com.amplayer.navidrome.ui.navigation.rememberAlbumZoomController
 import com.amplayer.navidrome.ui.navigation.rememberAppShellNavigationState
+import com.amplayer.navidrome.ui.navigation.rememberBrowseNavigator
 import com.amplayer.navidrome.ui.navigation.rememberPlayerMorphAnchorState
 import com.amplayer.navidrome.ui.navigation.resolveEffectiveDarkNavigationBar
 import com.amplayer.navidrome.ui.playlists.LocalPlaylistActions
 import com.amplayer.navidrome.ui.playlists.PlaylistEditorHost
 import com.amplayer.navidrome.ui.playlists.PlaylistEditorViewModel
+import kotlinx.collections.immutable.ImmutableList
 
 /**
  * Root rollback switch for global iOS 26 Cresto [ProvideMochiOverscroll] physics.
@@ -225,6 +231,25 @@ fun AppleMusicAppShell(
         val writablePlaylistIdsObserver = remember(playlistEditorViewModel) {
             playlistEditorViewModel::writablePlaylistIds
         }
+        val shellNavigator = rememberBrowseNavigator(
+            libraryBrowseViewModel = libraryBrowseViewModel,
+            navState = navState,
+            albumZoomController = albumZoomController,
+        )
+        val songActions = remember(libraryBrowseViewModel, downloadsViewModel, shellNavigator) {
+            object : SongActions {
+                override fun playNext(song: Song) = libraryBrowseViewModel.playNext(song)
+                override fun playLater(song: Song) = libraryBrowseViewModel.playLater(song)
+                override fun playSingleSongOnly(song: Song) = libraryBrowseViewModel.playSingleSongOnly(song)
+                override fun toggleStar(song: Song) = libraryBrowseViewModel.toggleFavorite(song)
+                override fun showMediaInfo(song: Song) = libraryBrowseViewModel.showMediaInfo(song)
+                override fun goToAlbum(serverId: ServerId, albumId: String) =
+                    shellNavigator.openAlbumById(serverId, albumId)
+                override fun goToArtists(serverId: ServerId, artists: ImmutableList<ArtistRef>) =
+                    shellNavigator.openArtists(serverId, artists)
+                override fun downloadSong(song: Song) = downloadsViewModel.downloadSong(song)
+            }
+        }
 
         CompositionLocalProvider(
             LocalCustomAvatarPath provides uiSettingsViewModel.customAvatarPath.collectAsStateWithLifecycle().value,
@@ -233,6 +258,7 @@ fun AppleMusicAppShell(
             LocalWritablePlaylistIdsObserver provides writablePlaylistIdsObserver,
             LocalWeiloToastController provides toastController,
             LocalPlaylistActions provides playlistEditorViewModel.editor,
+            LocalSongActions provides songActions,
             LocalAmBottomChromePadding provides bottomChromeClearance,
             LocalAmBrowseBackdropAllowed provides isBrowseBackdropAllowed,
             LocalAmDockBackdropScrollSignal provides dockBackdropScrollSignal,

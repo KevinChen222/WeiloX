@@ -141,6 +141,7 @@ import com.amplayer.navidrome.ui.navigation.albumZoomSourceTopChrome
 import com.amplayer.navidrome.ui.navigation.computeHeroBottomBlurStripLayout
 import com.amplayer.navidrome.ui.navigation.resolveRootTabReselectOutcome
 import com.amplayer.navidrome.ui.navigation.smoothScrollToTop
+import com.amplayer.navidrome.ui.common.LocalSongActions
 import com.amplayer.navidrome.ui.playlists.LocalPlaylistActions
 import kotlin.math.ceil
 import kotlin.math.roundToInt
@@ -215,11 +216,6 @@ fun ListenNowScreen(
     onOpenAlbumWithAnchor: ((Album, AlbumZoomAnchor) -> Unit)? = null,
     onPlayAlbumQuick: (Album, AlbumQuickPlayMode) -> Unit,
     onPlaySong: (Song) -> Unit,
-    onPlayNextSong: (Song) -> Unit,
-    onPlayLaterSong: (Song) -> Unit,
-    onToggleStarSong: (Song) -> Unit,
-    onGoToArtists: (ServerId, ImmutableList<ArtistRef>) -> Unit,
-    onShowMediaInfo: (Song) -> Unit,
     offlineMode: Boolean = false,
     onOpenDownloads: (() -> Unit)? = null,
     isRefreshing: Boolean = false,
@@ -240,12 +236,13 @@ fun ListenNowScreen(
     val bottomClearance = LocalAmBottomChromePadding.current
     val contextMenu = LocalAmContextMenuState.current
     val playlistActions = LocalPlaylistActions.current
+    val songActions = LocalSongActions.current
     val openAlbumMenu: (Album, Float, Rect) -> Unit = remember(
         contextMenu,
         onPlayAlbumQuick,
         onOpenAlbum,
         playlistActions,
-        onGoToArtists,
+        songActions,
     ) {
         { album, anchorY, anchorBounds ->
             contextMenu?.showAlbumMenu(
@@ -256,31 +253,27 @@ fun ListenNowScreen(
                 onPlayLater = { onPlayAlbumQuick(it, AlbumQuickPlayMode.PLAY_LATER) },
                 onOpenDetail = onOpenAlbum,
                 onAddToPlaylist = playlistActions::addAlbum,
-                onGoToArtists = onGoToArtists,
+                onGoToArtists = songActions::goToArtists,
             )
         }
     }
     val openSongMenu: (Song, Float, Rect) -> Unit = remember(
         contextMenu,
-        onPlayNextSong,
-        onPlayLaterSong,
-        onToggleStarSong,
+        songActions,
         playlistActions,
-        onGoToArtists,
-        onShowMediaInfo,
     ) {
         { song, anchorY, anchorBounds ->
             contextMenu?.showSongMenu(
                 song = song,
                 anchorYFraction = anchorY,
                 anchorBoundsInRoot = anchorBounds,
-                onPlayNext = onPlayNextSong,
-                onPlayLater = onPlayLaterSong,
+                onPlayNext = songActions::playNext,
+                onPlayLater = songActions::playLater,
                 showQueueActions = true,
-                onToggleStar = onToggleStarSong,
+                onToggleStar = songActions::toggleStar,
                 onAddToPlaylist = { playlistActions.add(listOf(it)) },
-                onGoToArtists = onGoToArtists,
-                onShowMediaInfo = onShowMediaInfo,
+                onGoToArtists = songActions::goToArtists,
+                onShowMediaInfo = songActions::showMediaInfo,
             )
         }
     }

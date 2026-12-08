@@ -188,6 +188,15 @@ class DailyRecommendationsViewModel internal constructor(
                     if (!next && buildCanUseRemote) {
                         cancelBuild()
                         render(snapshot)
+                    } else if (next) {
+                        val selected = target
+                        if (selected != null && !selected.scope.local) {
+                            launch {
+                                runCatching {
+                                    data.flushPendingCloudSync(selected.scope, selected.day, clock)
+                                }
+                            }
+                        }
                     }
                     lastAutomatic = Long.MIN_VALUE
                     reconcile(trySupplement = next)

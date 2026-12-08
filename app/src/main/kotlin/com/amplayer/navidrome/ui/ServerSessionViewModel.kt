@@ -571,9 +571,7 @@ class ServerSessionViewModel internal constructor(
             libraryRepository.observePlaylists(serverId).first().count { it.isDevicePlaylist }
         }.getOrDefault(0)
         val pendingSyncCount = runCatchingCancellable {
-            val scrobbles = syncMutationRepository?.getPendingScrobbles(serverId, limit = 1_000)?.size ?: 0
-            val stars = syncMutationRepository?.getPendingStarMutations(serverId, limit = 1_000)?.size ?: 0
-            scrobbles + stars
+            syncMutationRepository?.countPendingSyncMutations(serverId) ?: 0
         }.getOrDefault(0)
         return ServerRemovalImpact(
             offlineDownloadCount = offlineCount,

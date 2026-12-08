@@ -225,11 +225,15 @@ class RoomOfflineDownloadAndSyncRepositoryTest {
         repo.deleteScrobbles(listOf(sc1))
         assertEquals(listOf(sc2), repo.getPendingScrobbles(serverA).map { it.id })
         assertEquals(1, repo.getPendingScrobbles(serverB).size)
+        assertEquals(1, repo.countPendingSyncMutations(serverA))
+        assertEquals(1, repo.countPendingSyncMutations(serverB))
 
         // 2. Star mutations ordered by createdAtEpochMs
         val m1 = repo.enqueueStarMutation(serverA, StarTargetType.ALBUM, "alb-1", isStarred = true, createdAtEpochMs = 100L)
         val m2 = repo.enqueueStarMutation(serverA, StarTargetType.ARTIST, "art-1", isStarred = false, createdAtEpochMs = 200L)
         val m3 = repo.enqueueStarMutation(serverA, StarTargetType.SONG, "song-1", isStarred = true, createdAtEpochMs = 150L)
+        assertEquals(4, repo.countPendingSyncMutations(serverA))
+        assertEquals(1, repo.countPendingSyncMutations(serverB))
 
         val pendingStars = repo.getPendingStarMutations(serverA)
         assertEquals(listOf(m1, m3, m2), pendingStars.map { it.id })
@@ -255,6 +259,8 @@ class RoomOfflineDownloadAndSyncRepositoryTest {
         repo.quarantineScrobble(sc2)
         assertEquals(setOf(m2, otherType), repo.getPendingStarMutations(serverA).map { it.id }.toSet())
         assertTrue(repo.getPendingScrobbles(serverA).isEmpty())
+        assertEquals(2, repo.countPendingSyncMutations(serverA))
+        assertEquals(2, repo.countPendingSyncMutations(serverB))
         assertEquals("REJECTED:SONG", syncDao.stars[newest]?.targetType)
         assertEquals(-1, syncDao.scrobbles[sc2]?.retryCount)
         assertEquals(sc2, repo.enqueueScrobble(serverA, "song-late", 20_000L))
@@ -420,6 +426,9 @@ class RoomOfflineDownloadAndSyncRepositoryTest {
                 .sortedWith(compareBy({ it.retryCount }, { it.playedAtEpochMs }, { it.id }))
                 .take(limit)
 
+        override suspend fun countPendingScrobbles(serverId: String): Int =
+            scrobbles.values.count { it.serverId == serverId && it.retryCount >= 0 }
+
         override suspend fun deleteScrobbles(ids: List<Long>) {
             ids.forEach { scrobbles.remove(it) }
         }
@@ -465,6 +474,9 @@ class RoomOfflineDownloadAndSyncRepositoryTest {
                 .filter { it.serverId == serverId && it.targetType in activeTypes }
                 .sortedWith(compareBy<PendingStarMutationEntity> { it.createdAtEpochMs }.thenBy { it.id })
                 .take(limit)
+
+        override suspend fun countPendingStarMutations(serverId: String): Int =
+            stars.values.count { it.serverId == serverId && it.targetType in activeTypes }
 
         override suspend fun deleteStarMutations(ids: List<Long>) {
             ids.forEach { stars.remove(it) }

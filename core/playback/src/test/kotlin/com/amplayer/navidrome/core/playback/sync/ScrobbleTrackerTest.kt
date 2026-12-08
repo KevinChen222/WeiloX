@@ -659,6 +659,9 @@ internal class InMemorySyncMutationRepository : SyncMutationRepository {
         deleteStarMutations(listOf(id))
     }
 
+    override suspend fun countPendingSyncMutations(serverId: ServerId): Int =
+        scrobbles.count { it.serverId == serverId } + starMutations.count { it.serverId == serverId }
+
     override suspend fun getPendingStarMutations(
         serverId: ServerId,
         limit: Int,

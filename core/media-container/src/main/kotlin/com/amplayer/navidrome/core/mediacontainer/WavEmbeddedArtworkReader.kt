@@ -1,5 +1,8 @@
 package com.amplayer.navidrome.core.mediacontainer
 
+import java.io.File
+import java.io.RandomAccessFile
+import java.net.URI
 import java.nio.ByteBuffer
 import java.nio.channels.SeekableByteChannel
 
@@ -22,6 +25,28 @@ object WavEmbeddedArtworkReader {
 
     fun extract(bytes: ByteArray): ByteArray? =
         ByteArraySeekableChannel(bytes).use { channel -> extract(channel) }
+
+    /**
+     * Resolves a local `file:` URI or absolute filesystem path and extracts embedded cover art via
+     * read-only seekable file access. Returns `null` for non-file URIs (such as `content:` or
+     * `https:`), missing files, directories, or unsupported containers.
+     */
+    fun extractFromFileUriOrPath(uriOrPath: String): ByteArray? = runCatching {
+        val file = resolveLocalFile(uriOrPath) ?: return@runCatching null
+        if (!file.exists() || !file.isFile) return@runCatching null
+        RandomAccessFile(file, "r").use { raf -> extract(raf.channel) }
+    }.getOrNull()
+
+    private fun resolveLocalFile(uriOrPath: String): File? = when {
+        uriOrPath.startsWith("file:", ignoreCase = true) -> {
+            runCatching { File(URI(uriOrPath)) }.getOrNull()
+                ?: File(uriOrPath.substring(5).removePrefix("//"))
+        }
+
+        uriOrPath.startsWith("/") -> File(uriOrPath)
+
+        else -> null
+    }
 
     fun extract(channel: SeekableByteChannel): ByteArray? = runCatching {
         val startPos = channel.position()

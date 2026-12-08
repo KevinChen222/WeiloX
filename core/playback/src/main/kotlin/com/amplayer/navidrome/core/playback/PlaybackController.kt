@@ -21,15 +21,11 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
 
 /**
- * Activity-decoupled playback controller bound to [PlaybackService] via Media3 [androidx.media3.session.MediaController].
- *
- * Call [connect] in Activity `onStart()` and [disconnect] in Activity `onStop()`.
- * Implementations must never retain any Activity, Window, or View reference.
+ * Core playback transport, queue, favorites, sleep timer, and speed control surface.
  */
-interface PlaybackController {
+interface PlaybackTransportController {
     val playbackState: StateFlow<PlaybackUiState>
     val sleepTimerState: StateFlow<SleepTimerState>
-    val eqState: StateFlow<EqualizerState>
 
     /**
      * Returns a smooth, strictly monotonic playback position in milliseconds suitable for
@@ -128,7 +124,7 @@ interface PlaybackController {
 
     fun clearError()
 
-    // --- M6.6 Sleep Timer ---
+    // --- Sleep Timer ---
 
     fun startSleepTimer(minutes: Int)
 
@@ -136,24 +132,17 @@ interface PlaybackController {
 
     fun cancelSleepTimer()
 
-    // --- M6.7 Playback Speed & Pitch ---
+    // --- Playback Speed & Pitch ---
 
     fun setPlaybackSpeed(speed: Float)
 
     fun setLockPitch(lockPitch: Boolean)
+}
 
-    // --- M6.8 Equalizer & Audio Effects ---
-
-    fun setEqEnabled(enabled: Boolean)
-
-    fun selectEqPreset(preset: EqPreset)
-
-    fun setEqBandLevel(bandIndex: Int, levelMb: Int)
-
-    fun createSystemEqualizerIntent(): Intent
-
-    // --- M6.1 ~ M6.3 Offline Downloads, Pure Offline Mode & Stream Cache ---
-
+/**
+ * Offline downloads, offline mode, and offline sync trigger control surface.
+ */
+interface PlaybackDownloadController {
     fun setOfflineMode(enabled: Boolean)
 
     fun observeDownloads(serverId: ServerId): Flow<ImmutableList<OfflineDownloadRecord>>
@@ -176,27 +165,35 @@ interface PlaybackController {
 
     fun deleteAllDownloads(serverId: ServerId)
 
-    fun getStreamCacheUsedBytes(): Long
-
     fun getOfflineDownloadsUsedBytes(): Long
+
+    fun triggerOfflineSync()
+}
+
+/**
+ * Streaming audio cache inspection and quota management surface.
+ */
+interface PlaybackCacheController {
+    fun getStreamCacheUsedBytes(): Long
 
     fun clearStreamCache()
 
     fun updateStreamCacheQuotaMb(limitMb: Int)
+}
 
-    // --- M6.4 / M6.5 Offline Sync ---
+/**
+ * Audio output backend, equalizer, Hi-Fi DSP, buffer profile, and per-device audio settings surface.
+ */
+interface PlaybackAudioOutputController {
+    val eqState: StateFlow<EqualizerState>
 
-    fun triggerOfflineSync()
+    fun setEqEnabled(enabled: Boolean)
 
-    // --- M6.12 Status Bar / ColorOS Fluid Cloud Lyrics ---
+    fun selectEqPreset(preset: EqPreset)
 
-    fun setStatusBarLyricsEnabled(enabled: Boolean)
+    fun setEqBandLevel(bandIndex: Int, levelMb: Int)
 
-    fun setLockscreenLyricsEnabled(enabled: Boolean) = Unit
-
-    fun updateLiveLyricLine(text: String?)
-
-    // --- Stage 4 Hi-Fi Output & DSP ---
+    fun createSystemEqualizerIntent(): Intent
 
     fun setDirectBypass(enabled: Boolean) = Unit
 
@@ -212,3 +209,31 @@ interface PlaybackController {
 
     fun setDsdOutputMode(mode: DsdOutputMode) = Unit
 }
+
+/**
+ * Status bar and lockscreen live lyrics bridge surface.
+ */
+interface PlaybackLyricsBridgeController {
+    fun setStatusBarLyricsEnabled(enabled: Boolean)
+
+    fun setLockscreenLyricsEnabled(enabled: Boolean) = Unit
+
+    fun updateLiveLyricLine(text: String?)
+}
+
+/**
+ * Activity-decoupled playback controller bound to [PlaybackService] via Media3 [androidx.media3.session.MediaController].
+ *
+ * Composes domain-specific narrow interfaces ([PlaybackTransportController],
+ * [PlaybackDownloadController], [PlaybackCacheController], [PlaybackAudioOutputController],
+ * [PlaybackLyricsBridgeController]) so consumers can depend only on the slice they use.
+ *
+ * Call [connect] in Activity `onStart()` and [disconnect] in Activity `onStop()`.
+ * Implementations must never retain any Activity, Window, or View reference.
+ */
+interface PlaybackController :
+    PlaybackTransportController,
+    PlaybackDownloadController,
+    PlaybackCacheController,
+    PlaybackAudioOutputController,
+    PlaybackLyricsBridgeController

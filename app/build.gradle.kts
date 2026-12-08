@@ -40,8 +40,8 @@ android {
 
     defaultConfig {
         applicationId = "com.amplayer.navidrome"
-        versionCode = 72
-        versionName = "2.0.7"
+        versionCode = 73
+        versionName = "2.0.8"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -138,17 +138,17 @@ baselineProfile {
 }
 
 dependencies {
-    implementation(project(":core:model"))
-    implementation(project(":core:recommendations"))
-    implementation(project(":core:subsonic"))
-    implementation(project(":core:database"))
-    implementation(project(":core:playback"))
-    implementation(project(":core:local-scanner"))
-    implementation(project(":core:lyrics"))
-    implementation(project(":core:lyrics-ui"))
-    implementation(project(":core:designsystem-am"))
-    implementation(project(":core:miniplayer"))
-    implementation(project(":core:contextmenu"))
+    implementation(projects.core.model)
+    implementation(projects.core.recommendations)
+    implementation(projects.core.subsonic)
+    implementation(projects.core.database)
+    implementation(projects.core.playback)
+    implementation(projects.core.localScanner)
+    implementation(projects.core.lyrics)
+    implementation(projects.core.lyricsUi)
+    implementation(projects.core.designsystemAm)
+    implementation(projects.core.miniplayer)
+    implementation(projects.core.contextmenu)
 
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.activity.compose)

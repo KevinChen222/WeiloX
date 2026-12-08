@@ -30,6 +30,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import okhttp3.Call
 import okhttp3.OkHttpClient
+import java.io.Closeable
 import java.io.IOException
 import java.io.InterruptedIOException
 import java.net.SocketTimeoutException
@@ -50,7 +51,7 @@ class SubsonicResolvingDataSourceFactory internal constructor(
     private val coverArtUrlProvider: CoverArtUrlProvider,
     private val serverRepository: ServerRepository? = null,
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
-) : DataSource.Factory {
+) : DataSource.Factory, Closeable {
 
     private data class CachedServerAuth(
         val server: ServerConfig,
@@ -59,15 +60,18 @@ class SubsonicResolvingDataSourceFactory internal constructor(
 
     private val serverAuthCache = ConcurrentHashMap<ServerId, CachedServerAuth>()
     private val refreshJobs = ConcurrentHashMap<ServerId, Job>()
-
-    init {
-        if (serverRepository != null) {
-            scope.launch {
-                serverRepository.servers.collectLatest { servers ->
-                    syncServerAuthCache(servers)
-                }
+    private val syncJob: Job? = serverRepository?.let { repo ->
+        scope.launch {
+            repo.servers.collectLatest { servers ->
+                syncServerAuthCache(servers)
             }
         }
+    }
+
+    override fun close() {
+        syncJob?.cancel()
+        refreshJobs.values.forEach { it.cancel() }
+        refreshJobs.clear()
     }
 
     constructor(

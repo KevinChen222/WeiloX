@@ -53,14 +53,11 @@ import kotlinx.coroutines.launch
 import com.amplayer.navidrome.core.model.Album
 import com.amplayer.navidrome.core.model.ArtistRef
 import com.amplayer.navidrome.core.model.LibraryTechFilter
-import com.amplayer.navidrome.core.model.LocalDirectoryListing
 import com.amplayer.navidrome.core.model.LocalTechFacets
 import com.amplayer.navidrome.core.model.ServerConfig
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.data.LibraryCategoryKey
 import com.amplayer.navidrome.ui.downloads.DownloadsViewModel
-import com.amplayer.navidrome.core.model.LocalDirectorySortOrder
-import com.amplayer.navidrome.ui.local.LocalFolderNavLocation
 import kotlinx.collections.immutable.persistentListOf
 import com.amplayer.navidrome.ui.navigation.AlbumZoomAnchor
 import com.amplayer.navidrome.ui.navigation.BrowseNavigator
@@ -534,9 +531,6 @@ private fun SignedInBrowseHost(
                                 navigator.openAlbumById(serverId, albumId)
                             }
                         },
-                        onGoToArtists = navigator::openArtists,
-                        onShowMediaInfo = libraryBrowseViewModel::showMediaInfo,
-                        onToggleStarSong = libraryBrowseViewModel::toggleFavorite,
                         onScrollMinimizedChanged = navState::updateDockMinimized,
                     )
                 }
@@ -663,11 +657,6 @@ private fun ListenNowTabHost(
         onOpenAlbumWithAnchor = onOpenAlbumWithZoom,
         onPlayAlbumQuick = libraryBrowseViewModel::playAlbumByFetch,
         onPlaySong = { song -> libraryBrowseViewModel.playSongs(listOf(song)) },
-        onPlayNextSong = libraryBrowseViewModel::playNext,
-        onPlayLaterSong = libraryBrowseViewModel::playLater,
-        onToggleStarSong = libraryBrowseViewModel::toggleFavorite,
-        onGoToArtists = navigator::openArtists,
-        onShowMediaInfo = libraryBrowseViewModel::showMediaInfo,
         offlineMode = offlineMode,
         onOpenDownloads = {
             navState.openDownloadsFrom(
@@ -870,10 +859,6 @@ private fun SearchTabHost(
             navState.markClearSearchOnNextOpen()
             libraryBrowseViewModel.playLater(song)
         },
-        onToggleStarSong = libraryBrowseViewModel::toggleFavorite,
-        onGoToAlbum = navigator::openAlbumById,
-        onGoToArtists = navigator::openArtists,
-        onShowMediaInfo = libraryBrowseViewModel::showMediaInfo,
         listState = listState,
     )
 }
@@ -891,190 +876,211 @@ private fun LibrarySubRouteHost(
     navigator: BrowseNavigator,
     onOpenAlbumWithZoom: (Album, AlbumZoomAnchor) -> Unit,
 ) {
-    if (subPage == LibrarySubPage.ALL_SONGS) {
-        val pagedSongs = libraryBrowseViewModel.pagedAllSongs.collectAsLazyPagingItems()
-        val libraryCounts by libraryBrowseViewModel.libraryCounts.collectAsStateWithLifecycle()
-        val selectedSongSortOrder by libraryBrowseViewModel.selectedSongSortOrder.collectAsStateWithLifecycle()
-        val isRefreshingSongs by libraryBrowseViewModel.isRefreshingSongs.collectAsStateWithLifecycle()
-        val trackIndicator by libraryBrowseViewModel.activeTrackIndicator.collectAsStateWithLifecycle()
+    when (subPage) {
+        LibrarySubPage.ALL_SONGS -> {
+            val pagedSongs = libraryBrowseViewModel.pagedAllSongs.collectAsLazyPagingItems()
+            val libraryCounts by libraryBrowseViewModel.libraryCounts.collectAsStateWithLifecycle()
+            val selectedSongSortOrder by libraryBrowseViewModel.selectedSongSortOrder.collectAsStateWithLifecycle()
+            val isRefreshingSongs by libraryBrowseViewModel.isRefreshingSongs.collectAsStateWithLifecycle()
+            val trackIndicator by libraryBrowseViewModel.activeTrackIndicator.collectAsStateWithLifecycle()
 
-        LaunchedEffect(activeServer.id) {
-            if (!activeServer.isLocalFolder) {
-                libraryBrowseViewModel.refreshAllSongs(force = false)
+            LaunchedEffect(activeServer.id) {
+                if (!activeServer.isLocalFolder) {
+                    libraryBrowseViewModel.refreshAllSongs(force = false)
+                }
             }
+
+            LibrarySongsScreen(
+                activeServer = activeServer,
+                pagedSongs = pagedSongs,
+                totalSongCount = libraryCounts.songCount,
+                selectedSortOrder = selectedSongSortOrder,
+                isRefreshing = isRefreshingSongs,
+                currentPlayingSongId = trackIndicator.songId,
+                isPlaying = trackIndicator.isPlaying,
+                onBack = navigator::popRoute,
+                onSelectSortOrder = libraryBrowseViewModel::selectSongSortOrder,
+                onRefreshSongs = { libraryBrowseViewModel.refreshAllSongs(force = true) },
+                onPlaySongsAtIndex = { songs, startIndex, shuffle ->
+                    libraryBrowseViewModel.playSongs(
+                        songs = songs,
+                        startIndex = startIndex,
+                        shuffle = shuffle,
+                    )
+                },
+                onFindSongIndexForInitial = libraryBrowseViewModel::findSongIndexOffsetForInitial,
+                onScrollMinimizedChanged = navState::updateDockMinimized,
+                handleSystemBack = false,
+                listState = scrollStates.songsListState,
+            )
         }
 
-        LibrarySongsScreen(
-            activeServer = activeServer,
-            pagedSongs = pagedSongs,
-            totalSongCount = libraryCounts.songCount,
-            selectedSortOrder = selectedSongSortOrder,
-            isRefreshing = isRefreshingSongs,
-            currentPlayingSongId = trackIndicator.songId,
-            isPlaying = trackIndicator.isPlaying,
-            onBack = navigator::popRoute,
-            onSelectSortOrder = libraryBrowseViewModel::selectSongSortOrder,
-            onRefreshSongs = { libraryBrowseViewModel.refreshAllSongs(force = true) },
-            onPlaySongsAtIndex = { songs, startIndex, shuffle ->
-                libraryBrowseViewModel.playSongs(
-                    songs = songs,
-                    startIndex = startIndex,
-                    shuffle = shuffle,
-                )
-            },
-            onPlaySingleSongOnly = libraryBrowseViewModel::playSingleSongOnly,
-            onPlayNextSong = libraryBrowseViewModel::playNext,
-            onPlayLaterSong = libraryBrowseViewModel::playLater,
-            onToggleStarSong = libraryBrowseViewModel::toggleFavorite,
-            onGoToAlbum = navigator::openAlbumById,
-            onGoToArtists = navigator::openArtists,
-            onShowMediaInfo = libraryBrowseViewModel::showMediaInfo,
-            onFindSongIndexForInitial = libraryBrowseViewModel::findSongIndexOffsetForInitial,
-            onScrollMinimizedChanged = navState::updateDockMinimized,
-            handleSystemBack = false,
-            listState = scrollStates.songsListState,
-        )
-        return
-    }
+        LibrarySubPage.ALL_ALBUMS -> {
+            val selectedAlbumSortOrder by libraryBrowseViewModel.selectedAlbumSortOrder.collectAsStateWithLifecycle()
+            val albumViewMode by uiSettingsViewModel.libraryAlbumViewMode.collectAsStateWithLifecycle()
+            val trackIndicator = if (activeServer.isLocalFolder) {
+                libraryBrowseViewModel.activeTrackIndicator.collectAsStateWithLifecycle().value
+            } else {
+                ActiveTrackIndicator()
+            }
+            val localTechFilter = if (activeServer.isLocalFolder) {
+                libraryBrowseViewModel.localTechFilter.collectAsStateWithLifecycle().value
+            } else {
+                LibraryTechFilter()
+            }
+            val localTechFacets = if (activeServer.isLocalFolder) {
+                libraryBrowseViewModel.availableLocalTechFacets.collectAsStateWithLifecycle().value
+            } else {
+                LocalTechFacets()
+            }
+            val filteredLocalSongs = if (activeServer.isLocalFolder) {
+                libraryBrowseViewModel.filteredLocalSongs.collectAsStateWithLifecycle().value
+            } else {
+                persistentListOf()
+            }
 
-    val libraryOverview = when {
-        shouldCollectFullLibraryOverview(subPage, activeServer.isLocalFolder) ->
-            libraryBrowseViewModel.libraryOverview.collectAsStateWithLifecycle().value
-        subPage == LibrarySubPage.ALL_GENRES ->
-            LibraryOverviewState(
-                genres = libraryBrowseViewModel.libraryGenres.collectAsStateWithLifecycle().value,
+            LibraryAlbumsScreen(
+                activeServer = activeServer,
+                pagedAlbums = pagedAlbums,
+                selectedAlbumSortOrder = selectedAlbumSortOrder,
+                onSelectAlbumSortOrder = libraryBrowseViewModel::selectAlbumSortOrder,
+                albumViewMode = albumViewMode,
+                onSelectAlbumViewMode = uiSettingsViewModel::setLibraryAlbumViewMode,
+                onBack = navigator::popRoute,
+                onOpenAlbum = navigator::openAlbum,
+                onOpenAlbumWithAnchor = onOpenAlbumWithZoom,
+                onPlayAlbumQuick = libraryBrowseViewModel::playAlbumByFetch,
+                currentPlayingSongId = trackIndicator.songId,
+                isPlaying = trackIndicator.isPlaying,
+                localTechFilter = localTechFilter,
+                localTechFacets = localTechFacets,
+                filteredLocalSongs = filteredLocalSongs,
+                onUpdateLocalTechFilter = libraryBrowseViewModel::updateLocalTechFilter,
+                onPlayLocalSongsAtIndex = { songs, idx -> libraryBrowseViewModel.playSongs(songs, startIndex = idx) },
+                onScrollMinimizedChanged = navState::updateDockMinimized,
+                handleSystemBack = false,
+                scrollStates = scrollStates,
             )
-        else -> LibraryOverviewState()
-    }
-    val selectedGenre = if (subPage == LibrarySubPage.GENRE_ALBUMS) {
-        libraryBrowseViewModel.selectedGenre.collectAsStateWithLifecycle().value
-    } else {
-        null
-    }
-    val selectedAlbumListType = if (subPage == LibrarySubPage.ALL_ALBUMS) {
-        libraryBrowseViewModel.selectedAlbumListType.collectAsStateWithLifecycle().value
-    } else {
-        com.amplayer.navidrome.core.subsonic.model.AlbumListType.NEWEST
-    }
-    val selectedAlbumSortOrder = if (subPage == LibrarySubPage.ALL_ALBUMS) {
-        libraryBrowseViewModel.selectedAlbumSortOrder.collectAsStateWithLifecycle().value
-    } else {
-        null
-    }
-    val albumViewMode = if (subPage == LibrarySubPage.ALL_ALBUMS) {
-        uiSettingsViewModel.libraryAlbumViewMode.collectAsStateWithLifecycle().value
-    } else {
-        com.amplayer.navidrome.data.LibraryAlbumViewMode.GRID
-    }
-    val pagedGenreAlbums = if (subPage == LibrarySubPage.GENRE_ALBUMS) {
-        libraryBrowseViewModel.pagedGenreAlbums.collectAsLazyPagingItems()
-    } else {
-        null
-    }
-    val trackIndicator = if (
-        subPage == LibrarySubPage.STARRED ||
-        (activeServer.isLocalFolder && (subPage == LibrarySubPage.MUSIC_FOLDERS || subPage == LibrarySubPage.ALL_ALBUMS))
-    ) {
-        libraryBrowseViewModel.activeTrackIndicator.collectAsStateWithLifecycle().value
-    } else {
-        ActiveTrackIndicator()
-    }
-    val localFolders = if (subPage == LibrarySubPage.MUSIC_FOLDERS) {
-        serverSessionViewModel.activeLocalFolders.collectAsStateWithLifecycle().value
-    } else {
-        persistentListOf()
-    }
-    val isRefreshing = if (subPage == LibrarySubPage.MUSIC_FOLDERS) {
-        libraryBrowseViewModel.isRefreshing.collectAsStateWithLifecycle().value
-    } else {
-        false
-    }
-    val localDirectoryListing = if (subPage == LibrarySubPage.MUSIC_FOLDERS && activeServer.isLocalFolder) {
-        libraryBrowseViewModel.localDirectoryListing.collectAsStateWithLifecycle().value
-    } else {
-        LocalDirectoryListing(rootId = null, currentPath = "", folders = persistentListOf(), songs = persistentListOf())
-    }
-    val localFolderLocation = if (subPage == LibrarySubPage.MUSIC_FOLDERS && activeServer.isLocalFolder) {
-        libraryBrowseViewModel.localFolderLocation.collectAsStateWithLifecycle().value
-    } else {
-        LocalFolderNavLocation()
-    }
-    val localDirectorySortMode = if (subPage == LibrarySubPage.MUSIC_FOLDERS && activeServer.isLocalFolder) {
-        libraryBrowseViewModel.localDirectorySortMode.collectAsStateWithLifecycle().value
-    } else {
-        LocalDirectorySortOrder.Default
-    }
-    val localTechFilter = if (subPage == LibrarySubPage.ALL_ALBUMS && activeServer.isLocalFolder) {
-        libraryBrowseViewModel.localTechFilter.collectAsStateWithLifecycle().value
-    } else {
-        LibraryTechFilter()
-    }
-    val localTechFacets = if (subPage == LibrarySubPage.ALL_ALBUMS && activeServer.isLocalFolder) {
-        libraryBrowseViewModel.availableLocalTechFacets.collectAsStateWithLifecycle().value
-    } else {
-        LocalTechFacets()
-    }
-    val filteredLocalSongs = if (subPage == LibrarySubPage.ALL_ALBUMS && activeServer.isLocalFolder) {
-        libraryBrowseViewModel.filteredLocalSongs.collectAsStateWithLifecycle().value
-    } else {
-        persistentListOf()
-    }
+        }
 
-    LibrarySubPageScreen(
-        subPage = subPage,
-        selectedGenreName = selectedGenre,
-        activeServer = activeServer,
-        overview = libraryOverview,
-        selectedAlbumListType = selectedAlbumListType,
-        pagedAlbums = pagedAlbums,
-        pagedGenreAlbums = pagedGenreAlbums,
-        currentPlayingSongId = trackIndicator.songId,
-        isPlaying = trackIndicator.isPlaying,
-        onBack = navigator::popRoute,
-        onSelectAlbumListType = libraryBrowseViewModel::selectAlbumListType,
-        onOpenAlbum = navigator::openAlbum,
-        onOpenAlbumWithAnchor = onOpenAlbumWithZoom,
-        onOpenArtist = navigator::openArtist,
-        onOpenPlaylist = navigator::openPlaylist,
-        onOpenGenre = navigator::openGenre,
-        onSelectMusicFolder = serverSessionViewModel::selectMusicFolder,
-        onPlayAlbumQuick = libraryBrowseViewModel::playAlbumByFetch,
-        onPlayPlaylistQuick = libraryBrowseViewModel::playPlaylistByFetch,
-        onPlaySong = { song -> libraryBrowseViewModel.playSongs(listOf(song)) },
-        onPlaySingleSongOnly = libraryBrowseViewModel::playSingleSongOnly,
-        onPlayNextSong = libraryBrowseViewModel::playNext,
-        onPlayLaterSong = libraryBrowseViewModel::playLater,
-        onToggleStarSong = libraryBrowseViewModel::toggleFavorite,
-        onGoToAlbum = navigator::openAlbumById,
-        onGoToArtists = navigator::openArtists,
-        onShowMediaInfo = libraryBrowseViewModel::showMediaInfo,
-        localFolders = localFolders,
-        isLocalScanning = isRefreshing,
-        onAddLocalFolder = { folderUri -> serverSessionViewModel.appendLocalFolder(folderUri) },
-        onToggleLocalFolderEnabled = serverSessionViewModel::setLocalFolderEnabled,
-        onRemoveLocalFolder = serverSessionViewModel::removeLocalFolder,
-        onRescanActiveLocalFolder = libraryBrowseViewModel::rescanActiveLocalFolder,
-        onScrollMinimizedChanged = navState::updateDockMinimized,
-        handleSystemBack = false,
-        scrollStates = scrollStates,
-        selectedAlbumSortOrder = selectedAlbumSortOrder,
-        onSelectAlbumSortOrder = libraryBrowseViewModel::selectAlbumSortOrder,
-        albumViewMode = albumViewMode,
-        onSelectAlbumViewMode = uiSettingsViewModel::setLibraryAlbumViewMode,
-        localDirectoryListing = localDirectoryListing,
-        localFolderLocation = localFolderLocation,
-        localDirectorySortMode = localDirectorySortMode,
-        onSelectLocalFolderLocation = libraryBrowseViewModel::selectLocalFolderLocation,
-        onSetLocalDirectorySortMode = libraryBrowseViewModel::setLocalDirectorySortMode,
-        onLocateCurrentPlayingInLocalFolders = libraryBrowseViewModel::locateCurrentPlayingInLocalFolders,
-        onPlayLocalDirectory = { recursive -> libraryBrowseViewModel.playLocalDirectory(includeSubdirectories = recursive) },
-        onPlayLocalSongsAtIndex = { songs, idx -> libraryBrowseViewModel.playSongs(songs, startIndex = idx) },
-        onOpenLocalSourceManagement = { navState.openServersFrom(AppShellModalOverlay.NONE) },
-        localTechFilter = localTechFilter,
-        localTechFacets = localTechFacets,
-        filteredLocalSongs = filteredLocalSongs,
-        onUpdateLocalTechFilter = libraryBrowseViewModel::updateLocalTechFilter,
-    )
+        LibrarySubPage.GENRE_ALBUMS -> {
+            val selectedGenre by libraryBrowseViewModel.selectedGenre.collectAsStateWithLifecycle()
+            val pagedGenreAlbums = libraryBrowseViewModel.pagedGenreAlbums.collectAsLazyPagingItems()
+
+            LibraryGenreAlbumsScreen(
+                selectedGenreName = selectedGenre,
+                pagedGenreAlbums = pagedGenreAlbums,
+                onBack = navigator::popRoute,
+                onOpenAlbum = navigator::openAlbum,
+                onOpenAlbumWithAnchor = onOpenAlbumWithZoom,
+                onPlayAlbumQuick = libraryBrowseViewModel::playAlbumByFetch,
+                onScrollMinimizedChanged = navState::updateDockMinimized,
+                handleSystemBack = false,
+                scrollStates = scrollStates,
+            )
+        }
+
+        LibrarySubPage.ALL_ARTISTS -> {
+            val overview by libraryBrowseViewModel.libraryOverview.collectAsStateWithLifecycle()
+
+            LibraryArtistsScreen(
+                artists = overview.artists,
+                sortedArtists = overview.sortedArtists,
+                artistLetterIndexMap = overview.artistLetterIndexMap,
+                onBack = navigator::popRoute,
+                onOpenArtist = navigator::openArtist,
+                onScrollMinimizedChanged = navState::updateDockMinimized,
+                handleSystemBack = false,
+                listState = scrollStates.artistsListState,
+            )
+        }
+
+        LibrarySubPage.ALL_PLAYLISTS -> {
+            val overview by libraryBrowseViewModel.libraryOverview.collectAsStateWithLifecycle()
+
+            LibraryPlaylistsScreen(
+                activeServer = activeServer,
+                playlists = overview.playlists,
+                onBack = navigator::popRoute,
+                onOpenPlaylist = navigator::openPlaylist,
+                onPlayPlaylistQuick = libraryBrowseViewModel::playPlaylistByFetch,
+                onScrollMinimizedChanged = navState::updateDockMinimized,
+                handleSystemBack = false,
+                listState = scrollStates.playlistsListState,
+            )
+        }
+
+        LibrarySubPage.ALL_GENRES -> {
+            val genres by libraryBrowseViewModel.libraryGenres.collectAsStateWithLifecycle()
+
+            LibraryGenresScreen(
+                genres = genres,
+                onBack = navigator::popRoute,
+                onOpenGenre = navigator::openGenre,
+                onScrollMinimizedChanged = navState::updateDockMinimized,
+                handleSystemBack = false,
+                listState = scrollStates.genresListState,
+            )
+        }
+
+        LibrarySubPage.STARRED -> {
+            val overview by libraryBrowseViewModel.libraryOverview.collectAsStateWithLifecycle()
+            val trackIndicator by libraryBrowseViewModel.activeTrackIndicator.collectAsStateWithLifecycle()
+
+            LibraryStarredScreen(
+                starredSongs = overview.starred.songs,
+                currentPlayingSongId = trackIndicator.songId,
+                isPlaying = trackIndicator.isPlaying,
+                onBack = navigator::popRoute,
+                onPlaySong = { song -> libraryBrowseViewModel.playSongs(listOf(song)) },
+                onScrollMinimizedChanged = navState::updateDockMinimized,
+                handleSystemBack = false,
+                listState = scrollStates.starredListState,
+            )
+        }
+
+        LibrarySubPage.MUSIC_FOLDERS -> {
+            if (activeServer.isLocalFolder) {
+                val trackIndicator by libraryBrowseViewModel.activeTrackIndicator.collectAsStateWithLifecycle()
+                val localFolders by serverSessionViewModel.activeLocalFolders.collectAsStateWithLifecycle()
+                val localDirectoryListing by libraryBrowseViewModel.localDirectoryListing.collectAsStateWithLifecycle()
+                val localFolderLocation by libraryBrowseViewModel.localFolderLocation.collectAsStateWithLifecycle()
+                val localDirectorySortMode by libraryBrowseViewModel.localDirectorySortMode.collectAsStateWithLifecycle()
+
+                LibraryMusicFoldersScreen(
+                    activeServer = activeServer,
+                    currentPlayingSongId = trackIndicator.songId,
+                    isPlaying = trackIndicator.isPlaying,
+                    onBack = navigator::popRoute,
+                    localFolders = localFolders,
+                    localDirectoryListing = localDirectoryListing,
+                    localFolderLocation = localFolderLocation,
+                    localDirectorySortMode = localDirectorySortMode,
+                    onSelectLocalFolderLocation = libraryBrowseViewModel::selectLocalFolderLocation,
+                    onSetLocalDirectorySortMode = libraryBrowseViewModel::setLocalDirectorySortMode,
+                    onLocateCurrentPlayingInLocalFolders = libraryBrowseViewModel::locateCurrentPlayingInLocalFolders,
+                    onPlayLocalDirectory = { recursive -> libraryBrowseViewModel.playLocalDirectory(includeSubdirectories = recursive) },
+                    onPlayLocalSongsAtIndex = { songs, idx -> libraryBrowseViewModel.playSongs(songs, startIndex = idx) },
+                    onOpenLocalSourceManagement = { navState.openServersFrom(AppShellModalOverlay.NONE) },
+                    onScrollMinimizedChanged = navState::updateDockMinimized,
+                    handleSystemBack = false,
+                    listState = scrollStates.foldersListState,
+                )
+            } else {
+                val overview by libraryBrowseViewModel.libraryOverview.collectAsStateWithLifecycle()
+
+                LibraryMusicFoldersScreen(
+                    activeServer = activeServer,
+                    musicFolders = overview.musicFolders,
+                    onBack = navigator::popRoute,
+                    onSelectMusicFolder = serverSessionViewModel::selectMusicFolder,
+                    onScrollMinimizedChanged = navState::updateDockMinimized,
+                    handleSystemBack = false,
+                    listState = scrollStates.foldersListState,
+                )
+            }
+        }
+    }
 }
 
 @Composable
@@ -1120,16 +1126,10 @@ private fun AlbumDetailRouteHost(
         isPlaying = trackIndicator.isPlaying,
         onBack = onBack,
         onPlayAlbum = libraryBrowseViewModel::playAlbum,
-        onPlaySingleSongOnly = libraryBrowseViewModel::playSingleSongOnly,
-        onPlayNext = libraryBrowseViewModel::playNext,
-        onPlayLater = libraryBrowseViewModel::playLater,
-        onToggleStar = libraryBrowseViewModel::toggleFavorite,
         onGoToArtists = onGoToArtists,
-        onShowMediaInfo = libraryBrowseViewModel::showMediaInfo,
         offlineMode = offlineMode,
         downloadedSongIds = downloadedSongIds,
         onDownloadAlbum = downloadsViewModel::downloadAlbum,
-        onDownloadSong = downloadsViewModel::downloadSong,
         onToggleFavoriteAlbum = libraryBrowseViewModel::toggleFavoriteAlbum,
         onPlayAlbumNext = libraryBrowseViewModel::playAlbumNext,
         onPlayAlbumLater = libraryBrowseViewModel::playAlbumLater,
@@ -1214,12 +1214,6 @@ private fun PlaylistDetailRouteHost(
         isPlaying = trackIndicator.isPlaying,
         onBack = navigator::popRoute,
         onPlayPlaylist = libraryBrowseViewModel::playPlaylist,
-        onPlayNext = libraryBrowseViewModel::playNext,
-        onPlayLater = libraryBrowseViewModel::playLater,
-        onToggleStar = libraryBrowseViewModel::toggleFavorite,
-        onGoToAlbum = navigator::openAlbumById,
-        onGoToArtists = navigator::openArtists,
-        onShowMediaInfo = libraryBrowseViewModel::showMediaInfo,
         onScrollMinimizedChanged = navState::updateDockMinimized,
         handleSystemBack = false,
     )

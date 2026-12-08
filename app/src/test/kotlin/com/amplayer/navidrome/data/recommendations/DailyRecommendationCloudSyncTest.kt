@@ -710,15 +710,258 @@ class DailyRecommendationCloudSyncTest {
         )
     }
 
+    @Test
+    fun `failed offline dislike is persisted and replayed on next online sync with privacy locks`() = runTest {
+        val api = FakeCloudApi()
+        val store = FakeSyncStore()
+        val pendingStore = InMemoryDailyRecommendationPendingSyncStore()
+        val sync = createSync(api = api, store = store, deviceTag = "dev-offline", pendingStore = pendingStore)
+
+        api.putPlaylist(
+            Playlist(
+                id = "pl-reco",
+                serverId = serverId,
+                name = DailyRecommendationStore.DAILY_RECO_PLAYLIST_NAME,
+                owner = "alice",
+                isPublic = false,
+                comment = DailyRecommendationCloudSync.formatComment(
+                    DailyRecommendationCloudComment(
+                        day = todayYyyyMmDd,
+                        tz = zone.id,
+                        alg = 2,
+                        ord = 0,
+                        gen = "dev-peer",
+                        at = 1_733_550_000_000L,
+                    ),
+                ),
+            ),
+            listOf(song("keep-1"), song("hate-offline")),
+        )
+        api.putPlaylist(
+            Playlist(
+                id = "pl-dislike",
+                serverId = serverId,
+                name = DailyRecommendationStore.DAILY_RECO_DISLIKE_PLAYLIST_NAME,
+                owner = "alice",
+                isPublic = false,
+            ),
+            listOf(song("existing-bad")),
+        )
+
+        // Simulate offline failure during syncDislike.
+        api.throwOnAllCalls = IOException("offline")
+        sync.syncDislike(server = server, songId = "hate-offline")
+        assertEquals(setOf("hate-offline"), pendingStore.getPendingDislikes(serverId))
+
+        // Recover connectivity: next syncSignalsAndDislikes replays removal from reco + append to dislike.
+        api.throwOnAllCalls = null
+        sync.syncSignalsAndDislikes(server = server, nowMs = 1_733_550_010_000L)
+
+        assertTrue(pendingStore.getPendingDislikes(serverId).isEmpty())
+        assertEquals(listOf("keep-1"), api.getPlaylist(serverId, "pl-reco").songs.map(Song::id))
+        assertEquals(
+            setOf("existing-bad", "hate-offline"),
+            api.getPlaylist(serverId, "pl-dislike").songs.map(Song::id).toSet(),
+        )
+        assertTrue(api.updateCalls.all { it.isPublic == false })
+    }
+
+    @Test
+    fun `offline daily publish keeps only the latest refresh per serverId and day and replays on reconnect`() = runTest {
+        val api = FakeCloudApi()
+        val store = FakeSyncStore()
+        val pendingStore = InMemoryDailyRecommendationPendingSyncStore()
+        val sync = createSync(api = api, store = store, deviceTag = "dev-offline", pendingStore = pendingStore)
+
+        // First publish fails offline (ord = 0), then a manual refresh happens offline (ord = 1).
+        api.throwOnAllCalls = IOException("offline")
+        val failedOutcome = sync.publishAndVerifyDailySnapshot(
+            server = server,
+            scope = scope,
+            day = todayEpochDay,
+            manualOrdinal = 0,
+            algorithmVersion = 2,
+            songs = listOf(song("old-1"), song("old-2")),
+            nowMs = 1_733_550_000_000L,
+            zoneId = zone,
+        )
+        assertEquals(PublishVerifyOutcome.Skipped, failedOutcome)
+
+        sync.enqueueOfflinePublish(
+            server = server,
+            scope = scope,
+            day = todayEpochDay,
+            manualOrdinal = 1,
+            algorithmVersion = 2,
+            songs = listOf(song("new-1"), song("new-2")),
+            nowMs = 1_733_550_050_000L,
+            zoneId = zone,
+        )
+        // Only the last refresh for (serverId, day) is retained.
+        val queued = pendingStore.getPendingPublish(serverId, todayEpochDay)
+        assertNotNull(queued)
+        assertEquals(1, queued!!.manualOrdinal)
+        assertEquals(listOf("new-1", "new-2"), queued.songIds)
+
+        // Reconnect: remote has no snapshot for today -> pending publish replays to remote and clears queue.
+        api.throwOnAllCalls = null
+        val flushed = sync.flushPendingOfflineSync(
+            server = server,
+            scope = scope,
+            day = todayEpochDay,
+            nowMs = 1_733_550_090_000L,
+        )
+        assertTrue(flushed)
+        assertNull(pendingStore.getPendingPublish(serverId, todayEpochDay))
+        val remoteReco = api.getPlaylists(serverId, "alice")
+            .first { it.name == DailyRecommendationStore.DAILY_RECO_PLAYLIST_NAME }
+        val remoteDetail = api.getPlaylist(serverId, remoteReco.id)
+        assertFalse(remoteDetail.playlist.isPublic)
+        assertEquals(listOf("new-1", "new-2"), remoteDetail.songs.map(Song::id))
+        assertEquals(1, DailyRecommendationCloudSync.parseComment(remoteDetail.playlist.comment)?.ord)
+        assertTrue(api.updateCalls.all { it.isPublic == false })
+
+        // Subsequent flush with empty queue makes zero extra calls.
+        val callsBefore = api.updateCalls.size
+        assertFalse(
+            sync.flushPendingOfflineSync(
+                server = server,
+                scope = scope,
+                day = todayEpochDay,
+                nowMs = 1_733_550_100_000L,
+            ),
+        )
+        assertEquals(callsBefore, api.updateCalls.size)
+    }
+
+    @Test
+    fun `pending offline publish yields and merges with newer remote today snapshot on reconnect`() = runTest {
+        val api = FakeCloudApi()
+        val store = FakeSyncStore(initialDislikes = linkedSetOf("remote-hate"))
+        val pendingStore = InMemoryDailyRecommendationPendingSyncStore()
+        val sync = createSync(api = api, store = store, deviceTag = "dev-offline", pendingStore = pendingStore)
+
+        // Device A generated ord = 0 offline.
+        sync.enqueueOfflinePublish(
+            server = server,
+            scope = scope,
+            day = todayEpochDay,
+            manualOrdinal = 0,
+            algorithmVersion = 2,
+            songs = listOf(song("offline-1"), song("offline-2")),
+            nowMs = 1_733_550_000_000L,
+            zoneId = zone,
+        )
+
+        // Meanwhile Device B already published ord = 1 for today on the server.
+        api.putPlaylist(
+            Playlist(
+                id = "pl-reco",
+                serverId = serverId,
+                name = DailyRecommendationStore.DAILY_RECO_PLAYLIST_NAME,
+                owner = "alice",
+                isPublic = false,
+                comment = DailyRecommendationCloudSync.formatComment(
+                    DailyRecommendationCloudComment(
+                        day = todayYyyyMmDd,
+                        tz = zone.id,
+                        alg = 2,
+                        ord = 1,
+                        gen = "dev-peer",
+                        at = 1_733_550_020_000L,
+                    ),
+                ),
+            ),
+            listOf(song("remote-1"), song("remote-hate"), song("remote-2")),
+        )
+
+        val outcome = sync.tryAdoptRemoteDailySnapshot(
+            server = server,
+            scope = scope,
+            day = todayEpochDay,
+            localOrdinal = 0,
+            nowMs = 1_733_550_060_000L,
+        )
+
+        assertNotNull(outcome.adoptedSnapshot)
+        // Remote snapshot won and merged cleanly by excluding locally disliked song.
+        assertEquals(listOf("remote-1", "remote-2"), store.adoptedCalls.single().songs.map(Song::id))
+        assertEquals(1, store.adoptedCalls.single().manualOrdinal)
+        // Remote playlist was NOT overwritten by stale offline publish.
+        assertTrue(api.updateCalls.isEmpty())
+        assertNull(pendingStore.getPendingPublish(serverId, todayEpochDay))
+    }
+
+    @Test
+    fun `privacy lock refuses offline replay against public playlists and does not enqueue privacy failures`() = runTest {
+        val api = FakeCloudApi()
+        val store = FakeSyncStore()
+        val pendingStore = InMemoryDailyRecommendationPendingSyncStore()
+        val sync = createSync(api = api, store = store, deviceTag = "dev-a", pendingStore = pendingStore)
+
+        api.putPlaylist(
+            Playlist(
+                id = "pl-reco-priv",
+                serverId = serverId,
+                name = DailyRecommendationStore.DAILY_RECO_PLAYLIST_NAME,
+                owner = "alice",
+                isPublic = false,
+            ),
+            listOf(song("s1")),
+        )
+        // Server rejects createPlaylist overwrite with PlaylistPrivacyException -> must NOT queue retry.
+        api.throwPrivacyOnCreateWithPlaylistId = true
+        val outcome = sync.publishAndVerifyDailySnapshot(
+            server = server,
+            scope = scope,
+            day = todayEpochDay,
+            manualOrdinal = 0,
+            algorithmVersion = 2,
+            songs = listOf(song("s1")),
+            nowMs = 1_733_550_000_000L,
+            zoneId = zone,
+            existingPlaylistId = "pl-reco-priv",
+        )
+        assertEquals(PublishVerifyOutcome.Skipped, outcome)
+        assertNull(pendingStore.getPendingPublish(serverId, todayEpochDay))
+
+        // If a pending dislike exists while remote dislike playlist turned public, replay refuses to write.
+        pendingStore.addPendingDislike(serverId, "hate-1")
+        api.putPlaylist(
+            Playlist(
+                id = "pl-dislike-flip",
+                serverId = serverId,
+                name = DailyRecommendationStore.DAILY_RECO_DISLIKE_PLAYLIST_NAME,
+                owner = "alice",
+                isPublic = false,
+            ),
+            emptyList(),
+        )
+        api.getPlaylistOverrides["pl-dislike-flip"] = PlaylistWithSongs(
+            playlist = Playlist(
+                id = "pl-dislike-flip",
+                serverId = serverId,
+                name = DailyRecommendationStore.DAILY_RECO_DISLIKE_PLAYLIST_NAME,
+                owner = "alice",
+                isPublic = true,
+            ),
+            songs = persistentListOf(),
+        )
+        sync.syncSignalsAndDislikes(server = server, nowMs = 1_733_550_030_000L)
+        assertTrue(api.updateCalls.isEmpty())
+    }
+
     private fun createSync(
         api: SubsonicApiClient,
         store: DailyRecommendationSyncStore,
         deviceTag: String,
+        pendingStore: DailyRecommendationPendingSyncStore = InMemoryDailyRecommendationPendingSyncStore(),
     ): DailyRecommendationCloudSync = DailyRecommendationCloudSync(
         api = api,
         syncStore = store,
         signalRefresher = RecommendationServerSignalRefresher { _, _ -> 0 },
         deviceTagProvider = { deviceTag },
+        pendingStore = pendingStore,
     )
 
     private fun song(id: String): Song = Song(

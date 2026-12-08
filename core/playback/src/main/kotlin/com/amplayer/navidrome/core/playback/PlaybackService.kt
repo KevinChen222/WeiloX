@@ -39,6 +39,7 @@ import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.SettableFuture
 import dagger.hilt.android.AndroidEntryPoint
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -72,6 +73,7 @@ class PlaybackService : MediaLibraryService() {
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
+    private var screenReceiverRegistered: Boolean = false
     private var exoPlayer: ExoPlayer? = null
     private var mediaLibrarySession: MediaLibrarySession? = null
     private var mixerNegotiator: Android14MixerAttributeNegotiator? = null
@@ -172,6 +174,7 @@ class PlaybackService : MediaLibraryService() {
             },
             ContextCompat.RECEIVER_NOT_EXPORTED,
         )
+        screenReceiverRegistered = true
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaLibrarySession? =
@@ -186,21 +189,27 @@ class PlaybackService : MediaLibraryService() {
     }
 
     override fun onDestroy() {
-        unregisterReceiver(screenReceiver)
-        playbackEngine.onOutputBackendConfigChanged = null
-        playbackEngine.detachServicePlayer()
-        mediaLibrarySession?.release()
-        mediaLibrarySession = null
-        exoPlayer?.release()
-        exoPlayer = null
-        primaryOutputProvider?.release()
-        primaryOutputProvider = null
-        releaseSecondaryOutputProvider()
-        mixerNegotiator?.clear()
-        mixerNegotiator = null
-        PlaybackOutputRoutes.stop()
-        serviceScope.cancel()
-        super.onDestroy()
+        try {
+            if (screenReceiverRegistered) {
+                runCatching { unregisterReceiver(screenReceiver) }
+                screenReceiverRegistered = false
+            }
+            playbackEngine.onOutputBackendConfigChanged = null
+            playbackEngine.detachServicePlayer()
+            mediaLibrarySession?.release()
+            mediaLibrarySession = null
+            exoPlayer?.release()
+            exoPlayer = null
+            primaryOutputProvider?.release()
+            primaryOutputProvider = null
+            releaseSecondaryOutputProvider()
+            mixerNegotiator?.clear()
+            mixerNegotiator = null
+            PlaybackOutputRoutes.stop()
+        } finally {
+            serviceScope.cancel()
+            super.onDestroy()
+        }
     }
 
     private fun buildSecondaryPlayer(): PlayerAudioChain = try {
@@ -408,9 +417,14 @@ class PlaybackService : MediaLibraryService() {
         ): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> {
             val future = SettableFuture.create<LibraryResult<ImmutableList<MediaItem>>>()
             serviceScope.launch {
-                val items = runCatching {
+                val items = try {
                     androidAutoMediaTree.getChildren(parentId, page, pageSize)
-                }.getOrDefault(emptyList())
+                } catch (ce: CancellationException) {
+                    future.cancel(false)
+                    throw ce
+                } catch (_: Exception) {
+                    emptyList()
+                }
                 future.set(LibraryResult.ofItemList(ImmutableList.copyOf(items), params))
             }
             return future
@@ -423,7 +437,14 @@ class PlaybackService : MediaLibraryService() {
         ): ListenableFuture<LibraryResult<MediaItem>> {
             val future = SettableFuture.create<LibraryResult<MediaItem>>()
             serviceScope.launch {
-                val item = runCatching { androidAutoMediaTree.getItem(mediaId) }.getOrNull()
+                val item = try {
+                    androidAutoMediaTree.getItem(mediaId)
+                } catch (ce: CancellationException) {
+                    future.cancel(false)
+                    throw ce
+                } catch (_: Exception) {
+                    null
+                }
                 if (item != null) {
                     future.set(LibraryResult.ofItem(item, null))
                 } else {
@@ -440,7 +461,13 @@ class PlaybackService : MediaLibraryService() {
             params: LibraryParams?,
         ): ListenableFuture<LibraryResult<Void>> {
             serviceScope.launch {
-                val count = runCatching { androidAutoMediaTree.search(query) }.getOrDefault(0)
+                val count = try {
+                    androidAutoMediaTree.search(query)
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (_: Exception) {
+                    0
+                }
                 session.notifySearchResultChanged(browser, query, count, params)
             }
             return Futures.immediateFuture(LibraryResult.ofVoid(params))
@@ -456,9 +483,14 @@ class PlaybackService : MediaLibraryService() {
         ): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> {
             val future = SettableFuture.create<LibraryResult<ImmutableList<MediaItem>>>()
             serviceScope.launch {
-                val items = runCatching {
+                val items = try {
                     androidAutoMediaTree.getSearchResult(query, page, pageSize)
-                }.getOrDefault(emptyList())
+                } catch (ce: CancellationException) {
+                    future.cancel(false)
+                    throw ce
+                } catch (_: Exception) {
+                    emptyList()
+                }
                 future.set(LibraryResult.ofItemList(ImmutableList.copyOf(items), params))
             }
             return future

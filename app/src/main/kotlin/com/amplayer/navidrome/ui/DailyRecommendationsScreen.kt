@@ -71,6 +71,7 @@ import com.amplayer.navidrome.ui.navigation.BindDockScrollMinimization
 import com.amplayer.navidrome.ui.navigation.BrowseRoute
 import com.amplayer.navidrome.ui.navigation.LocalIsNavTransitioning
 import com.amplayer.navidrome.ui.navigation.albumZoomSourceArtwork
+import com.amplayer.navidrome.ui.common.LocalSongActions
 import com.amplayer.navidrome.ui.playlists.LocalPlaylistActions
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
@@ -139,9 +140,6 @@ internal fun DailyRecommendationsRouteHost(
     isExposed: Boolean,
     onBack: () -> Unit,
     onOpenAlbum: (ServerId, String, String?, AlbumZoomAnchor?) -> Unit,
-    onGoToArtists: (ServerId, ImmutableList<ArtistRef>) -> Unit,
-    onShowMediaInfo: (Song) -> Unit,
-    onToggleStarSong: (Song) -> Unit,
     onScrollMinimizedChanged: (Boolean) -> Unit,
 ) {
     val observed by dailyViewModel.state.collectAsStateWithLifecycle()
@@ -149,6 +147,7 @@ internal fun DailyRecommendationsRouteHost(
     val contextMenu = LocalAmContextMenuState.current
     val context = LocalContext.current
     val playlistActions = LocalPlaylistActions.current
+    val songActions = LocalSongActions.current
     val toastController = LocalWeiloToastController.current
     val menuOwner = remember(route) { DailyMenuOwner() }
     val trackIds = remember(state.songs) { state.songs.map { it.id } }
@@ -311,7 +310,7 @@ internal fun DailyRecommendationsRouteHost(
                             showQueueActions = true,
                             onPlayNext = { if (canActOnSong(it)) dailyViewModel.enqueue(state, libraryBrowseViewModel, it, next = true) },
                             onPlayLater = { if (canActOnSong(it)) dailyViewModel.enqueue(state, libraryBrowseViewModel, it, next = false) },
-                            onToggleStar = { if (canActOnSong(it)) onToggleStarSong(it) },
+                            onToggleStar = { if (canActOnSong(it)) songActions.toggleStar(it) },
                             onShare = { if (canActOnSong(it)) ShareMediaHelper.shareSong(context, it) },
                             onAddToPlaylist = { if (canActOnSong(it)) playlistActions.add(listOf(it)) },
                             onGoToAlbum = { serverId, albumId ->
@@ -326,8 +325,8 @@ internal fun DailyRecommendationsRouteHost(
                                     onOpenAlbum(serverId, albumId, cover?.coverArtId, anchor)
                                 }
                             },
-                            onGoToArtists = { serverId, refs -> if (canActOnSong(song)) onGoToArtists(serverId, refs) },
-                            onShowMediaInfo = { if (canActOnSong(it)) onShowMediaInfo(it) },
+                            onGoToArtists = { serverId, refs -> if (canActOnSong(song)) songActions.goToArtists(serverId, refs) },
+                            onShowMediaInfo = { if (canActOnSong(it)) songActions.showMediaInfo(it) },
                             leadingActions = listOf(
                                 AmContextMenuAction(
                                     id = "daily_not_interested",

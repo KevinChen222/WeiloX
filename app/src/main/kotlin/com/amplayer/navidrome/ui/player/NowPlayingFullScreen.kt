@@ -188,60 +188,72 @@ fun NowPlayingFullScreen(
     isMorphSettled: Boolean = isExpanded,
     isWideLayout: Boolean,
     onCollapse: () -> Unit,
-    onTogglePlayPause: () -> Unit,
-    onSkipPrevious: () -> Unit,
-    onSkipNext: () -> Unit,
-    onSeekTo: (Long) -> Unit,
-    onToggleShuffle: () -> Unit,
-    onCycleRepeatMode: () -> Unit,
-    onToggleAutoplay: () -> Unit,
-    onToggleFavoriteCurrent: () -> Unit,
-    onToggleFavoriteSong: (Song) -> Unit,
-    onPlayNextSong: (Song) -> Unit,
-    onPlayLaterSong: (Song) -> Unit,
-    onSkipToQueueIndex: (Int) -> Unit,
-    onRemoveQueueItem: (String) -> Unit,
-    onMoveQueueItem: (Int, Int) -> Unit,
-    onPlayHistorySong: ((Song) -> Unit)? = null,
-    onUpdateCrossfadeDurationSec: (Int) -> Unit,
-    onToggleLyricsTranslation: () -> Unit,
-    onToggleLyricsRomanization: () -> Unit,
-    onAdjustLyricsOffsetMs: (Long) -> Unit,
-    onResetLyricsOffsetMs: () -> Unit,
-    onRetryLyricsFetch: () -> Unit,
-    onGoToAlbum: (ServerId, String) -> Unit,
-    onGoToArtists: (ServerId, ImmutableList<ArtistRef>) -> Unit,
-    onPrepareGoToAlbum: ((ServerId, String, Album?) -> Unit)? = null,
-    onPrepareGoToArtists: ((ServerId, ImmutableList<ArtistRef>) -> Unit)? = null,
-    onShowMediaInfo: (Song) -> Unit,
-    onDismissError: () -> Unit,
+    transportActions: NowPlayingTransportActions,
+    queueActions: NowPlayingQueueActions,
+    lyricsActions: NowPlayingLyricsActions,
+    audioActions: NowPlayingAudioActions,
+    navigationActions: NowPlayingNavigationActions,
+    morphCallbacks: NowPlayingMorphCallbacks = NowPlayingMorphCallbacks(),
     sleepTimerState: SleepTimerState = SleepTimerState(),
     hasActiveSleepTimer: Boolean = sleepTimerState.isActive,
     sleepTimerSource: SleepTimerSource? = null,
     eqState: EqualizerState = EqualizerState(),
-    onStartSleepTimer: (Int) -> Unit = {},
-    onStartSleepTimerEndOfTrack: () -> Unit = {},
-    onCancelSleepTimer: () -> Unit = {},
-    onSetPlaybackSpeed: (Float) -> Unit = {},
-    onSetLockPitch: (Boolean) -> Unit = {},
-    onSetEqEnabled: (Boolean) -> Unit = {},
-    onSelectEqPreset: (EqPreset) -> Unit = {},
-    onSetEqBandLevel: (Int, Int) -> Unit = { _, _ -> },
-    onCreateSystemEqIntent: () -> Intent = { Intent() },
-    onHeroArtworkBoundsChanged: ((Rect) -> Unit)? = null,
     downloadedSongIds: ImmutableSet<String> = persistentSetOf(),
-    onDownloadSong: ((Song) -> Unit)? = null,
-    onCompactArtworkBoundsChanged: ((Rect?) -> Unit)? = null,
-    onSubViewActiveChanged: ((Boolean) -> Unit)? = null,
-    onCompactArtworkAnchorActiveChanged: ((Boolean) -> Unit)? = null,
-    onLyricsPanelVisibleChanged: ((Boolean) -> Unit)? = null,
     positionSource: PlaybackPositionSource? = null,
-    onUpdateDspSettings: (DspSettings) -> Unit = {},
-    onSetPerDeviceProfilesEnabled: (Boolean) -> Unit = {},
-    onUpdatePerDeviceProfile: (PerDeviceAudioProfile) -> Unit = {},
     openQueueRequestEpoch: Int = 0,
     modifier: Modifier = Modifier,
 ) {
+    val onTogglePlayPause = transportActions.onTogglePlayPause
+    val onSkipPrevious = transportActions.onSkipPrevious
+    val onSkipNext = transportActions.onSkipNext
+    val onSeekTo = transportActions.onSeekTo
+    val onToggleShuffle = transportActions.onToggleShuffle
+    val onCycleRepeatMode = transportActions.onCycleRepeatMode
+    val onToggleAutoplay = transportActions.onToggleAutoplay
+    val onToggleFavoriteCurrent = transportActions.onToggleFavoriteCurrent
+    val onDismissError = transportActions.onDismissError
+
+    val onToggleFavoriteSong = queueActions.onToggleFavoriteSong
+    val onPlayNextSong = queueActions.onPlayNextSong
+    val onPlayLaterSong = queueActions.onPlayLaterSong
+    val onSkipToQueueIndex = queueActions.onSkipToQueueIndex
+    val onRemoveQueueItem = queueActions.onRemoveQueueItem
+    val onMoveQueueItem = queueActions.onMoveQueueItem
+    val onPlayHistorySong = queueActions.onPlayHistorySong
+
+    val onToggleLyricsTranslation = lyricsActions.onToggleTranslation
+    val onToggleLyricsRomanization = lyricsActions.onToggleRomanization
+    val onAdjustLyricsOffsetMs = lyricsActions.onAdjustOffsetMs
+    val onResetLyricsOffsetMs = lyricsActions.onResetOffsetMs
+    val onRetryLyricsFetch = lyricsActions.onRetryFetch
+    val onLyricsPanelVisibleChanged = lyricsActions.onPanelVisibleChanged
+
+    val onUpdateCrossfadeDurationSec = audioActions.onUpdateCrossfadeDurationSec
+    val onStartSleepTimer = audioActions.onStartSleepTimer
+    val onStartSleepTimerEndOfTrack = audioActions.onStartSleepTimerEndOfTrack
+    val onCancelSleepTimer = audioActions.onCancelSleepTimer
+    val onSetPlaybackSpeed = audioActions.onSetPlaybackSpeed
+    val onSetLockPitch = audioActions.onSetLockPitch
+    val onSetEqEnabled = audioActions.onSetEqEnabled
+    val onSelectEqPreset = audioActions.onSelectEqPreset
+    val onSetEqBandLevel = audioActions.onSetEqBandLevel
+    val onCreateSystemEqIntent = audioActions.onCreateSystemEqIntent
+    val onUpdateDspSettings = audioActions.onUpdateDspSettings
+    val onSetPerDeviceProfilesEnabled = audioActions.onSetPerDeviceProfilesEnabled
+    val onUpdatePerDeviceProfile = audioActions.onUpdatePerDeviceProfile
+
+    val onGoToAlbum = navigationActions.onGoToAlbum
+    val onGoToArtists = navigationActions.onGoToArtists
+    val onPrepareGoToAlbum = navigationActions.onPrepareGoToAlbum
+    val onPrepareGoToArtists = navigationActions.onPrepareGoToArtists
+    val onShowMediaInfo = navigationActions.onShowMediaInfo
+    val onDownloadSong = navigationActions.onDownloadSong
+
+    val onHeroArtworkBoundsChanged = morphCallbacks.onHeroArtworkBoundsChanged
+    val onCompactArtworkBoundsChanged = morphCallbacks.onCompactArtworkBoundsChanged
+    val onSubViewActiveChanged = morphCallbacks.onSubViewActiveChanged
+    val onCompactArtworkAnchorActiveChanged = morphCallbacks.onCompactArtworkAnchorActiveChanged
+
     val context = LocalContext.current
     val view = LocalView.current
     val colors = AmTheme.colors

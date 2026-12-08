@@ -1,9 +1,11 @@
 package com.amplayer.navidrome.core.mediacontainer
 
 import java.io.ByteArrayOutputStream
+import java.io.File
 import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.channels.SeekableByteChannel
+import java.nio.file.Files
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -208,6 +210,45 @@ class WavEmbeddedArtworkReaderTest {
             "DFF artwork read must seek past 256KB DSD sample payload; read=${channel.bytesRead}",
             channel.bytesRead < 2_048L,
         )
+    }
+
+    @Test
+    fun `extractFromFileUriOrPath resolves absolute paths, file URIs, and rejects unsupported URIs`() {
+        val tempDir = Files.createTempDirectory("wav-artwork-reader-test").toFile()
+        try {
+            val frontApic = buildApicFrame(mime = "image/jpeg", picType = 3, desc = "", image = frontJpeg)
+            val wav = buildRiffWave(
+                riffChunk("data", ByteArray(4096)),
+                riffChunk("id3 ", buildId3Header(3, frontApic.size) + frontApic),
+            )
+            val wavFile = File(tempDir, "track 01 #front.wav").apply { writeBytes(wav) }
+
+            assertArrayEquals(
+                frontJpeg,
+                WavEmbeddedArtworkReader.extractFromFileUriOrPath(wavFile.absolutePath),
+            )
+            assertArrayEquals(
+                frontJpeg,
+                WavEmbeddedArtworkReader.extractFromFileUriOrPath(wavFile.toURI().toString()),
+            )
+            assertArrayEquals(
+                frontJpeg,
+                WavEmbeddedArtworkReader.extractFromFileUriOrPath("file://${wavFile.absolutePath}"),
+            )
+            assertArrayEquals(
+                frontJpeg,
+                WavEmbeddedArtworkReader.extractFromFileUriOrPath("FILE://${wavFile.absolutePath}"),
+            )
+
+            assertNull(WavEmbeddedArtworkReader.extractFromFileUriOrPath(tempDir.absolutePath))
+            assertNull(WavEmbeddedArtworkReader.extractFromFileUriOrPath(File(tempDir, "missing.wav").absolutePath))
+            assertNull(WavEmbeddedArtworkReader.extractFromFileUriOrPath("content://media/external/audio/media/42"))
+            assertNull(WavEmbeddedArtworkReader.extractFromFileUriOrPath("https://example.com/song.wav"))
+            assertNull(WavEmbeddedArtworkReader.extractFromFileUriOrPath(""))
+            assertNull(WavEmbeddedArtworkReader.extractFromFileUriOrPath("file://"))
+        } finally {
+            tempDir.deleteRecursively()
+        }
     }
 
     private fun buildDsf(dsdPayloadBytes: Int, trailingId3: ByteArray?): ByteArray {

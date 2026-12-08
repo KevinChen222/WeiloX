@@ -1,4 +1,5 @@
 plugins {
+    id("amplayer.module.boundaries")
     alias(libs.plugins.android.application) apply false
     alias(libs.plugins.android.library) apply false
     alias(libs.plugins.android.test) apply false
@@ -15,7 +16,8 @@ plugins {
 
 val verifyJvm = tasks.register("verifyJvm") {
     group = "verification"
-    description = "Runs JVM unit tests across all Android application/library and pure JVM modules."
+    description = "Runs module boundary checks and JVM unit tests across all Android application/library and pure JVM modules."
+    dependsOn("verifyModuleBoundaries")
 }
 
 subprojects {

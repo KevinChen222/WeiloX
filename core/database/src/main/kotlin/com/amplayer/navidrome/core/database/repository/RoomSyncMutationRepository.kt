@@ -123,6 +123,10 @@ class RoomSyncMutationRepository @Inject constructor(
 
     override suspend fun quarantineStarMutation(id: Long) = syncMutationDao.quarantineStarMutation(id)
 
+    override suspend fun countPendingSyncMutations(serverId: ServerId): Int =
+        syncMutationDao.countPendingScrobbles(serverId.value) +
+            syncMutationDao.countPendingStarMutations(serverId.value)
+
     override suspend fun setAlbumStarredLocal(
         serverId: ServerId,
         albumId: String,

@@ -116,6 +116,20 @@ internal fun AlbumListType.toLibraryAlbumSortOrder(): LibraryAlbumSortOrder = wh
     AlbumListType.BY_GENRE -> LibraryAlbumSortOrder.RECENTLY_ADDED
 }
 
+internal fun LibraryAlbumSortOrder.toAlbumListType(
+    fallback: AlbumListType = AlbumListType.NEWEST,
+): AlbumListType = when (this) {
+    LibraryAlbumSortOrder.RECENTLY_ADDED -> AlbumListType.NEWEST
+    LibraryAlbumSortOrder.ALPHABETICAL_BY_NAME -> AlbumListType.ALPHABETICAL_BY_NAME
+    LibraryAlbumSortOrder.FREQUENT -> AlbumListType.FREQUENT
+    LibraryAlbumSortOrder.RECENT -> AlbumListType.RECENT
+    LibraryAlbumSortOrder.STARRED -> AlbumListType.STARRED
+    LibraryAlbumSortOrder.RANDOM -> AlbumListType.RANDOM
+    LibraryAlbumSortOrder.RELEASE_YEAR_DESC,
+    LibraryAlbumSortOrder.RELEASE_YEAR_ASC,
+    -> fallback
+}
+
 internal fun buildLibraryAlbumLetterIndexMap(
     useLocalReleaseYearFallback: Boolean,
     fallbackReleaseYearAlbums: List<Album>,

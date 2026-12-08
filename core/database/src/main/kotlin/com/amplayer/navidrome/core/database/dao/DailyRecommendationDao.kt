@@ -607,6 +607,9 @@ interface DailyRecommendationDao {
     @Upsert
     suspend fun upsertListenEvent(event: DailyRecommendationListenEventEntity)
 
+    @Upsert
+    suspend fun upsertListenEvents(events: List<DailyRecommendationListenEventEntity>)
+
     @Query(
         """
         SELECT EXISTS(

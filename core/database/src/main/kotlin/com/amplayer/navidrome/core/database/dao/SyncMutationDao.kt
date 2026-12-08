@@ -38,6 +38,14 @@ interface SyncMutationDao {
     )
     suspend fun getPendingScrobbles(serverId: String, limit: Int): List<PendingScrobbleEntity>
 
+    @Query(
+        """
+        SELECT COUNT(*) FROM pending_scrobbles
+        WHERE serverId = :serverId AND retryCount >= 0
+        """,
+    )
+    suspend fun countPendingScrobbles(serverId: String): Int
+
     @Query("DELETE FROM pending_scrobbles WHERE id IN (:ids)")
     suspend fun deleteScrobbles(ids: List<Long>)
 
@@ -90,6 +98,14 @@ interface SyncMutationDao {
         """,
     )
     suspend fun getPendingStarMutations(serverId: String, limit: Int): List<PendingStarMutationEntity>
+
+    @Query(
+        """
+        SELECT COUNT(*) FROM pending_star_mutations
+        WHERE serverId = :serverId AND targetType IN ('SONG', 'ALBUM', 'ARTIST')
+        """,
+    )
+    suspend fun countPendingStarMutations(serverId: String): Int
 
     @Query("DELETE FROM pending_star_mutations WHERE id IN (:ids)")
     suspend fun deleteStarMutations(ids: List<Long>)

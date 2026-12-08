@@ -23,7 +23,9 @@ import dagger.hilt.components.SingletonComponent
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
@@ -32,6 +34,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import java.io.Closeable
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -45,18 +48,19 @@ fun interface OfflineSyncScheduler {
 internal class WorkManagerOfflineSyncScheduler(
     private val context: Context,
     private val settingsRepository: PlaybackSettingsRepository,
-) : OfflineSyncScheduler {
+    externalScope: CoroutineScope? = null,
+) : OfflineSyncScheduler, Closeable {
     private val started = AtomicBoolean()
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val ownsScope = externalScope == null
+    private val scope = externalScope ?: CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val wakeups = Channel<Unit>(Channel.CONFLATED)
-
-    init {
-        scope.launch {
-            for (wake in wakeups) {
-                attemptSync { enqueue(context) }
-            }
+    private val wakeupJob: Job = scope.launch {
+        for (wake in wakeups) {
+            attemptSync { enqueue(context) }
         }
     }
+    @Volatile
+    private var recoveryJob: Job? = null
 
     override fun scheduleSync() {
         wakeups.trySend(Unit)
@@ -75,10 +79,20 @@ internal class WorkManagerOfflineSyncScheduler(
                 request,
             )
         }
-        scope.launch {
+        recoveryJob = scope.launch {
             settingsRepository.settings.map { it.offlineMode }.distinctUntilChanged()
                 .filter { !it }
                 .collect { scheduleSync() }
+        }
+    }
+
+    override fun close() {
+        wakeups.close()
+        wakeupJob.cancel()
+        recoveryJob?.cancel()
+        recoveryJob = null
+        if (ownsScope) {
+            scope.cancel()
         }
     }
 

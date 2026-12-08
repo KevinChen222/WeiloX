@@ -84,6 +84,7 @@ import com.amplayer.navidrome.core.model.ServerConfig
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.ui.common.AmTrackMoreButton
+import com.amplayer.navidrome.ui.common.LocalSongActions
 import com.amplayer.navidrome.ui.navigation.BindDockScrollMinimization
 import com.amplayer.navidrome.ui.navigation.LocalIsNavTransitioning
 import com.amplayer.navidrome.ui.player.formatPlayerTime
@@ -195,13 +196,6 @@ fun LibrarySongsScreen(
     onSelectSortOrder: (LibrarySongSortOrder) -> Unit,
     onRefreshSongs: () -> Unit,
     onPlaySongsAtIndex: (songs: List<Song>, startIndex: Int, shuffle: Boolean) -> Unit,
-    onPlaySingleSongOnly: (Song) -> Unit,
-    onPlayNextSong: (Song) -> Unit,
-    onPlayLaterSong: (Song) -> Unit,
-    onToggleStarSong: (Song) -> Unit,
-    onGoToAlbum: (ServerId, String) -> Unit,
-    onGoToArtists: (ServerId, ImmutableList<ArtistRef>) -> Unit,
-    onShowMediaInfo: (Song) -> Unit,
     onFindSongIndexForInitial: suspend (String) -> Int? = { null },
     onScrollMinimizedChanged: (Boolean) -> Unit = {},
     handleSystemBack: Boolean = true,
@@ -221,6 +215,7 @@ fun LibrarySongsScreen(
     val contextMenu = LocalAmContextMenuState.current
     val appMenuBackdrop = LocalLiquidBackdrop.current
     val playlistActions = LocalPlaylistActions.current
+    val songActions = LocalSongActions.current
     val browseBackdropAllowed = LocalAmBrowseBackdropAllowed.current
 
     BindDockScrollMinimization(
@@ -501,15 +496,15 @@ fun LibrarySongsScreen(
                             anchorYFraction = anchorY,
                             anchorBoundsInRoot = anchorBounds,
                             context = context,
-                            onPlaySingleSongOnly = onPlaySingleSongOnly,
-                            onPlayNext = onPlayNextSong,
-                            onPlayLater = onPlayLaterSong,
+                            onPlaySingleSongOnly = songActions::playSingleSongOnly,
+                            onPlayNext = songActions::playNext,
+                            onPlayLater = songActions::playLater,
                             showQueueActions = true,
-                            onToggleStar = onToggleStarSong,
+                            onToggleStar = songActions::toggleStar,
                             onAddToPlaylist = { playlistActions.add(listOf(it)) },
-                            onGoToAlbum = onGoToAlbum,
-                            onGoToArtists = onGoToArtists,
-                            onShowMediaInfo = onShowMediaInfo,
+                            onGoToAlbum = songActions::goToAlbum,
+                            onGoToArtists = songActions::goToArtists,
+                            onShowMediaInfo = songActions::showMediaInfo,
                         )
                     }
 

@@ -91,7 +91,14 @@ import com.amplayer.navidrome.ui.navigation.IosParallaxNavHost
 import com.amplayer.navidrome.ui.navigation.PlayerMorphAnchorState
 import com.amplayer.navidrome.ui.navigation.TabTapAction
 import com.amplayer.navidrome.ui.navigation.rememberBrowseNavigator
+import com.amplayer.navidrome.ui.common.LocalSongActions
+import com.amplayer.navidrome.ui.player.NowPlayingAudioActions
 import com.amplayer.navidrome.ui.player.NowPlayingFullScreen
+import com.amplayer.navidrome.ui.player.NowPlayingLyricsActions
+import com.amplayer.navidrome.ui.player.NowPlayingMorphCallbacks
+import com.amplayer.navidrome.ui.player.NowPlayingNavigationActions
+import com.amplayer.navidrome.ui.player.NowPlayingQueueActions
+import com.amplayer.navidrome.ui.player.NowPlayingTransportActions
 import com.amplayer.navidrome.ui.player.PlaybackPositionSource
 import com.amplayer.navidrome.ui.player.SleepTimerSource
 
@@ -1145,11 +1152,115 @@ private fun NowPlayingFullScreenHost(
     val eqState by downloadsViewModel.eqState.collectAsStateWithLifecycle()
 
     val contextMenu = LocalAmContextMenuState.current
+    val songActions = LocalSongActions.current
     val navigator = rememberBrowseNavigator(
         libraryBrowseViewModel = libraryBrowseViewModel,
         navState = navState,
         albumZoomController = albumZoomController,
     )
+
+    val transportActions = remember(libraryBrowseViewModel) {
+        NowPlayingTransportActions(
+            onTogglePlayPause = libraryBrowseViewModel::togglePlayPause,
+            onSkipPrevious = libraryBrowseViewModel::skipToPrevious,
+            onSkipNext = libraryBrowseViewModel::skipToNext,
+            onSeekTo = libraryBrowseViewModel::seekTo,
+            onToggleShuffle = libraryBrowseViewModel::toggleShuffle,
+            onCycleRepeatMode = libraryBrowseViewModel::cycleRepeatMode,
+            onToggleAutoplay = libraryBrowseViewModel::toggleAutoplay,
+            onToggleFavoriteCurrent = libraryBrowseViewModel::toggleFavoriteCurrent,
+            onDismissError = libraryBrowseViewModel::clearPlaybackError,
+        )
+    }
+    val queueActions = remember(libraryBrowseViewModel, songActions) {
+        NowPlayingQueueActions(
+            onToggleFavoriteSong = songActions::toggleStar,
+            onPlayNextSong = songActions::playNext,
+            onPlayLaterSong = songActions::playLater,
+            onSkipToQueueIndex = libraryBrowseViewModel::skipToQueueIndex,
+            onRemoveQueueItem = libraryBrowseViewModel::removeQueueItem,
+            onMoveQueueItem = libraryBrowseViewModel::moveQueueItem,
+            onPlayHistorySong = { song ->
+                if (libraryBrowseViewModel.nowPlayingPlaybackState.value.queueSnapshot.items.isNotEmpty()) {
+                    libraryBrowseViewModel.playNext(song)
+                    libraryBrowseViewModel.skipToNext()
+                } else {
+                    libraryBrowseViewModel.playSongs(listOf(song), startIndex = 0)
+                }
+            },
+        )
+    }
+    val lyricsActions = remember(lyricsViewModel) {
+        NowPlayingLyricsActions(
+            onToggleTranslation = lyricsViewModel::toggleTranslation,
+            onToggleRomanization = lyricsViewModel::toggleRomanization,
+            onAdjustOffsetMs = lyricsViewModel::adjustOffsetMs,
+            onResetOffsetMs = lyricsViewModel::resetOffsetMs,
+            onRetryFetch = lyricsViewModel::refreshLyrics,
+            onPanelVisibleChanged = lyricsViewModel::setLyricsPanelVisible,
+        )
+    }
+    val audioActions = remember(uiSettingsViewModel, downloadsViewModel) {
+        NowPlayingAudioActions(
+            onUpdateCrossfadeDurationSec = uiSettingsViewModel::updateCrossfadeDurationSec,
+            onStartSleepTimer = downloadsViewModel::startSleepTimer,
+            onStartSleepTimerEndOfTrack = downloadsViewModel::startSleepTimerEndOfTrack,
+            onCancelSleepTimer = downloadsViewModel::cancelSleepTimer,
+            onSetPlaybackSpeed = downloadsViewModel::setPlaybackSpeed,
+            onSetLockPitch = downloadsViewModel::setLockPitch,
+            onSetEqEnabled = downloadsViewModel::setEqEnabled,
+            onSelectEqPreset = downloadsViewModel::selectEqPreset,
+            onSetEqBandLevel = downloadsViewModel::setEqBandLevel,
+            onCreateSystemEqIntent = downloadsViewModel::createSystemEqualizerIntent,
+            onUpdateDspSettings = uiSettingsViewModel::updateDspSettings,
+            onSetPerDeviceProfilesEnabled = uiSettingsViewModel::setPerDeviceProfilesEnabled,
+            onUpdatePerDeviceProfile = uiSettingsViewModel::updatePerDeviceProfile,
+        )
+    }
+    val navigationActions = remember(activeServerId, libraryBrowseViewModel, navigator, songActions) {
+        NowPlayingNavigationActions(
+            onGoToAlbum = { srv, albumId ->
+                if (activeServerId == srv) {
+                    navigator.openPreparedAlbum(srv, albumId)
+                }
+            },
+            onGoToArtists = { srv, refs ->
+                if (activeServerId == srv) {
+                    navigator.openPreparedArtists(srv, refs)
+                }
+            },
+            onPrepareGoToAlbum = { srv, albumId, fallbackSummary ->
+                if (activeServerId == srv) {
+                    libraryBrowseViewModel.prepareAlbumById(
+                        serverId = srv,
+                        albumId = albumId,
+                        fallbackSummary = fallbackSummary,
+                    )
+                }
+            },
+            onPrepareGoToArtists = { srv, refs ->
+                if (activeServerId == srv && refs.size == 1) {
+                    libraryBrowseViewModel.prepareArtistByRef(srv, refs.first())
+                }
+            },
+            onShowMediaInfo = songActions::showMediaInfo,
+            onDownloadSong = songActions::downloadSong,
+        )
+    }
+    val morphCallbacks = remember(libraryBrowseViewModel, morphAnchors) {
+        NowPlayingMorphCallbacks(
+            onHeroArtworkBoundsChanged = { bounds ->
+                val currentCover = libraryBrowseViewModel.nowPlayingPlaybackState.value.currentSong?.let { song ->
+                    "${song.serverId.value}:${song.coverArtId.orEmpty()}"
+                }
+                morphAnchors.heroArtworkCoverKey = currentCover
+                morphAnchors.heroArtworkBounds = bounds
+            },
+            onCompactArtworkBoundsChanged = { morphAnchors.compactArtworkBounds = it },
+            onSubViewActiveChanged = { morphAnchors.isNowPlayingSubViewActive = it },
+            onCompactArtworkAnchorActiveChanged = { morphAnchors.isNowPlayingCompactArtworkActive = it },
+        )
+    }
 
     NowPlayingFullScreen(
         playbackState = playbackState,
@@ -1160,7 +1271,6 @@ private fun NowPlayingFullScreenHost(
         recentHistory = recentHistory,
         ambient = nowPlayingAmbient,
         downloadedSongIds = downloadedSongIds,
-        onDownloadSong = downloadsViewModel::downloadSong,
         expandProgress = expandProgress,
         isExpanded = isExpanded,
         isMorphSettled = playerSheetState.isSettledExpanded,
@@ -1169,87 +1279,16 @@ private fun NowPlayingFullScreenHost(
             contextMenu?.dismissImmediately()
             playerSheetState.collapse()
         },
-        onTogglePlayPause = libraryBrowseViewModel::togglePlayPause,
-        onSkipPrevious = libraryBrowseViewModel::skipToPrevious,
-        onSkipNext = libraryBrowseViewModel::skipToNext,
-        onSeekTo = libraryBrowseViewModel::seekTo,
-        onToggleShuffle = libraryBrowseViewModel::toggleShuffle,
-        onCycleRepeatMode = libraryBrowseViewModel::cycleRepeatMode,
-        onToggleAutoplay = libraryBrowseViewModel::toggleAutoplay,
-        onToggleFavoriteCurrent = libraryBrowseViewModel::toggleFavoriteCurrent,
-        onToggleFavoriteSong = libraryBrowseViewModel::toggleFavorite,
-        onPlayNextSong = libraryBrowseViewModel::playNext,
-        onPlayLaterSong = libraryBrowseViewModel::playLater,
-        onSkipToQueueIndex = libraryBrowseViewModel::skipToQueueIndex,
-        onRemoveQueueItem = libraryBrowseViewModel::removeQueueItem,
-        onMoveQueueItem = libraryBrowseViewModel::moveQueueItem,
-        onPlayHistorySong = { song ->
-            if (playbackState.queueSnapshot.items.isNotEmpty()) {
-                libraryBrowseViewModel.playNext(song)
-                libraryBrowseViewModel.skipToNext()
-            } else {
-                libraryBrowseViewModel.playSongs(listOf(song), startIndex = 0)
-            }
-        },
-        onUpdateCrossfadeDurationSec = uiSettingsViewModel::updateCrossfadeDurationSec,
-        onUpdateDspSettings = uiSettingsViewModel::updateDspSettings,
-        onSetPerDeviceProfilesEnabled = uiSettingsViewModel::setPerDeviceProfilesEnabled,
-        onUpdatePerDeviceProfile = uiSettingsViewModel::updatePerDeviceProfile,
+        transportActions = transportActions,
+        queueActions = queueActions,
+        lyricsActions = lyricsActions,
+        audioActions = audioActions,
+        navigationActions = navigationActions,
+        morphCallbacks = morphCallbacks,
         openQueueRequestEpoch = morphAnchors.openQueueRequestEpoch,
-        onToggleLyricsTranslation = lyricsViewModel::toggleTranslation,
-        onToggleLyricsRomanization = lyricsViewModel::toggleRomanization,
-        onAdjustLyricsOffsetMs = lyricsViewModel::adjustOffsetMs,
-        onResetLyricsOffsetMs = lyricsViewModel::resetOffsetMs,
-        onRetryLyricsFetch = lyricsViewModel::refreshLyrics,
-        onPrepareGoToAlbum = { srv, albumId, fallbackSummary ->
-            if (activeServerId == srv) {
-                libraryBrowseViewModel.prepareAlbumById(
-                    serverId = srv,
-                    albumId = albumId,
-                    fallbackSummary = fallbackSummary,
-                )
-            }
-        },
-        onPrepareGoToArtists = { srv, refs ->
-            if (activeServerId == srv && refs.size == 1) {
-                libraryBrowseViewModel.prepareArtistByRef(srv, refs.first())
-            }
-        },
-        onGoToAlbum = { srv, albumId ->
-            if (activeServerId == srv) {
-                navigator.openPreparedAlbum(srv, albumId)
-            }
-        },
-        onGoToArtists = { srv, refs ->
-            if (activeServerId == srv) {
-                navigator.openPreparedArtists(srv, refs)
-            }
-        },
-        onShowMediaInfo = libraryBrowseViewModel::showMediaInfo,
-        onDismissError = libraryBrowseViewModel::clearPlaybackError,
         hasActiveSleepTimer = hasActiveSleepTimer,
         sleepTimerSource = sleepTimerSource,
         eqState = eqState,
-        onStartSleepTimer = downloadsViewModel::startSleepTimer,
-        onStartSleepTimerEndOfTrack = downloadsViewModel::startSleepTimerEndOfTrack,
-        onCancelSleepTimer = downloadsViewModel::cancelSleepTimer,
-        onSetPlaybackSpeed = downloadsViewModel::setPlaybackSpeed,
-        onSetLockPitch = downloadsViewModel::setLockPitch,
-        onSetEqEnabled = downloadsViewModel::setEqEnabled,
-        onSelectEqPreset = downloadsViewModel::selectEqPreset,
-        onSetEqBandLevel = downloadsViewModel::setEqBandLevel,
-        onCreateSystemEqIntent = downloadsViewModel::createSystemEqualizerIntent,
-        onHeroArtworkBoundsChanged = { bounds ->
-            val currentCover = playbackState.currentSong?.let { song ->
-                "${song.serverId.value}:${song.coverArtId.orEmpty()}"
-            }
-            morphAnchors.heroArtworkCoverKey = currentCover
-            morphAnchors.heroArtworkBounds = bounds
-        },
-        onCompactArtworkBoundsChanged = { morphAnchors.compactArtworkBounds = it },
-        onSubViewActiveChanged = { morphAnchors.isNowPlayingSubViewActive = it },
-        onCompactArtworkAnchorActiveChanged = { morphAnchors.isNowPlayingCompactArtworkActive = it },
-        onLyricsPanelVisibleChanged = lyricsViewModel::setLyricsPanelVisible,
     )
 }
 

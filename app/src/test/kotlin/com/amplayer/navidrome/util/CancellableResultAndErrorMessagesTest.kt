@@ -134,4 +134,44 @@ class CancellableResultAndErrorMessagesTest {
             ErrorMessages.formatConnectionError(IllegalArgumentException("x"), resolver),
         )
     }
+
+    @Test
+    fun `formatDetailLoadError and formatConnectionError unwrap nested causes with API priority`() {
+        // Nested SubsonicApiException inside IOException takes precedence over generic network IO error.
+        val wrappedAuthApi = IOException(
+            "wrapper",
+            SubsonicApiException(SubsonicApiException.ERROR_INVALID_API_KEY, "Invalid API key"),
+        )
+        assertEquals(
+            "res:${R.string.detail_load_error_auth}(${SubsonicApiException.ERROR_INVALID_API_KEY})",
+            ErrorMessages.formatDetailLoadError(wrappedAuthApi, resolver),
+        )
+        assertEquals(
+            "res:${R.string.server_settings_auth_error}(${SubsonicApiException.ERROR_INVALID_API_KEY})",
+            ErrorMessages.formatConnectionError(wrappedAuthApi, resolver),
+        )
+
+        // Nested SSLException inside IOException maps to SSL error before generic network error.
+        val wrappedSsl = IOException("tls failed", SSLException("handshake aborted"))
+        assertEquals(
+            "res:${R.string.detail_load_error_ssl}",
+            ErrorMessages.formatDetailLoadError(wrappedSsl, resolver),
+        )
+
+        // Nested ServerIdentityConflictException unwraps cleanly in connection error formatter.
+        val wrappedConflict = IllegalStateException(
+            "outer",
+            ServerIdentityConflictException(ServerId("srv-x"), "mismatch"),
+        )
+        assertEquals(
+            "res:${R.string.daily_recommendations_new_source_required}",
+            ErrorMessages.formatConnectionError(wrappedConflict, resolver),
+        )
+
+        // SubsonicApiException with null/blank message formats cleanly without null text.
+        assertEquals(
+            "res:${R.string.server_settings_api_error}(50,)",
+            ErrorMessages.formatConnectionError(SubsonicApiException(50, ""), resolver),
+        )
+    }
 }

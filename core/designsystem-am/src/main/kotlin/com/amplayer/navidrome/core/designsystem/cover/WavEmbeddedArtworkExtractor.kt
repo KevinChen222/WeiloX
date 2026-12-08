@@ -8,10 +8,7 @@ import com.amplayer.navidrome.core.subsonic.CoverArtUrlProvider
 import com.amplayer.navidrome.core.subsonic.CoverArtworkCache
 import com.amplayer.navidrome.core.subsonic.CoverArtworkKey
 import com.amplayer.navidrome.core.subsonic.SharedOkHttpClient
-import java.io.File
 import java.io.FileInputStream
-import java.io.RandomAccessFile
-import java.net.URI
 import java.nio.channels.SeekableByteChannel
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -24,31 +21,16 @@ import okhttp3.OkHttpClient
 internal object WavEmbeddedArtworkExtractor {
 
     fun extract(context: Context?, uriStr: String): ByteArray? = runCatching {
-        when {
-            uriStr.startsWith("file:", ignoreCase = true) -> {
-                val file = runCatching { File(URI(uriStr)) }.getOrNull()
-                    ?: File(uriStr.removePrefix("file://").removePrefix("file:"))
-                if (!file.exists() || !file.isFile) return@runCatching null
-                RandomAccessFile(file, "r").use { raf -> WavEmbeddedArtworkReader.extract(raf.channel) }
-            }
-
-            uriStr.startsWith("/") -> {
-                val file = File(uriStr)
-                if (!file.exists() || !file.isFile) return@runCatching null
-                RandomAccessFile(file, "r").use { raf -> WavEmbeddedArtworkReader.extract(raf.channel) }
-            }
-
-            uriStr.startsWith("content:", ignoreCase = true) -> {
-                val ctx = context ?: return@runCatching null
-                ctx.contentResolver.openFileDescriptor(Uri.parse(uriStr), "r")?.use { pfd ->
-                    FileInputStream(pfd.fileDescriptor).use { fis ->
-                        val channel = fis.channel
-                        if (channel.size() > 12L) WavEmbeddedArtworkReader.extract(channel) else null
-                    }
+        if (uriStr.startsWith("content:", ignoreCase = true)) {
+            val ctx = context ?: return@runCatching null
+            ctx.contentResolver.openFileDescriptor(Uri.parse(uriStr), "r")?.use { pfd ->
+                FileInputStream(pfd.fileDescriptor).use { fis ->
+                    val channel = fis.channel
+                    if (channel.size() > 12L) WavEmbeddedArtworkReader.extract(channel) else null
                 }
             }
-
-            else -> null
+        } else {
+            WavEmbeddedArtworkReader.extractFromFileUriOrPath(uriStr)
         }
     }.getOrNull()
 

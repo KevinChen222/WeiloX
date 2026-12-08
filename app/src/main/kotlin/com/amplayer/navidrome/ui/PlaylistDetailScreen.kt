@@ -103,6 +103,7 @@ import com.amplayer.navidrome.ui.common.rememberWritablePlaylistIds
 import com.amplayer.navidrome.ui.navigation.BindDockScrollMinimization
 import com.amplayer.navidrome.ui.navigation.LocalAlbumZoomController
 import com.amplayer.navidrome.ui.navigation.LocalIsNavTransitioning
+import com.amplayer.navidrome.ui.common.LocalSongActions
 import com.amplayer.navidrome.ui.playlists.LocalPlaylistActions
 import com.amplayer.navidrome.ui.playlists.storageLabel
 import kotlinx.collections.immutable.ImmutableList
@@ -118,12 +119,12 @@ fun PlaylistDetailScreen(
     isPlaying: Boolean,
     onBack: () -> Unit,
     onPlayPlaylist: (Playlist, List<Song>, startIndex: Int, shuffle: Boolean) -> Unit,
-    onPlayNext: (Song) -> Unit,
-    onPlayLater: (Song) -> Unit,
-    onToggleStar: (Song) -> Unit,
-    onGoToAlbum: (ServerId, String) -> Unit,
-    onGoToArtists: (ServerId, ImmutableList<ArtistRef>) -> Unit,
-    onShowMediaInfo: (Song) -> Unit,
+    onPlayNext: (Song) -> Unit = LocalSongActions.current::playNext,
+    onPlayLater: (Song) -> Unit = LocalSongActions.current::playLater,
+    onToggleStar: (Song) -> Unit = LocalSongActions.current::toggleStar,
+    onGoToAlbum: (ServerId, String) -> Unit = LocalSongActions.current::goToAlbum,
+    onGoToArtists: (ServerId, ImmutableList<ArtistRef>) -> Unit = LocalSongActions.current::goToArtists,
+    onShowMediaInfo: (Song) -> Unit = LocalSongActions.current::showMediaInfo,
     onScrollMinimizedChanged: (Boolean) -> Unit = {},
     handleSystemBack: Boolean = true,
     modifier: Modifier = Modifier,

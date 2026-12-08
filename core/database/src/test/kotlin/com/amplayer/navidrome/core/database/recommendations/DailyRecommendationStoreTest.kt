@@ -273,6 +273,66 @@ class DailyRecommendationStoreTest {
     }
 
     @Test
+    fun `recordIntents writes a deduplicated batch in a single transaction and enforces authorization`() = runTest {
+        var txCount = 0
+        withStore(onTransaction = { txCount++ }) { conn, store, _ ->
+            conn.insertSong(serverA.value, "s1", "Track 1")
+            conn.insertSong(serverA.value, "s2", "Track 2")
+            conn.insertSong(serverA.value, "s3", "Track 3")
+
+            val token = requireNotNull(store.activate(serverA))
+
+            // Invalid inputs short-circuit before opening a transaction
+            txCount = 0
+            assertFalse(store.recordIntents(serverA, emptyList(), DailyRecommendationListenEventEntity.PLAY_NEXT, now))
+            assertFalse(store.recordIntents(serverA, listOf(" ", ""), DailyRecommendationListenEventEntity.PLAY_NEXT, now))
+            assertFalse(store.recordIntents(serverA, listOf("s1"), DailyRecommendationListenEventEntity.COMPLETED, now))
+            assertFalse(store.recordIntents(serverA, listOf("s1"), DailyRecommendationListenEventEntity.PLAY_NEXT, -1L))
+            assertEquals("Invalid batch intent calls must not open transactions", 0, txCount)
+
+            // Valid batch writes all distinct non-blank songIds inside ONE transaction
+            assertTrue(
+                store.recordIntents(
+                    serverId = serverA,
+                    songIds = listOf("s1", "s2", "s1", " ", "s3"),
+                    outcome = DailyRecommendationListenEventEntity.PLAY_NEXT,
+                    occurredAtMs = now + 1_000L,
+                ),
+            )
+            assertEquals("Batch recordIntents must use exactly one transaction", 1, txCount)
+
+            // Wrong token is rejected
+            assertFalse(
+                store.recordIntents(
+                    serverId = serverA,
+                    songIds = listOf("s1"),
+                    outcome = DailyRecommendationListenEventEntity.ADD_TO_PLAYLIST,
+                    occurredAtMs = now + 2_000L,
+                    token = "wrong-token",
+                ),
+            )
+
+            val claim = requireNotNull(store.prepare(serverA, "all", day, token))
+            val inputs = store.readInput(claim, null, emptyList(), nowMs = now + 5_000L)
+            val recorded = inputs.events.filter { it.outcome == DailyRecommendationListenEventEntity.PLAY_NEXT }
+            assertEquals(setOf("s1", "s2", "s3"), recorded.map { it.songId }.toSet())
+            assertEquals(3, recorded.size)
+            assertTrue(inputs.events.none { it.outcome == DailyRecommendationListenEventEntity.ADD_TO_PLAYLIST })
+
+            // Revoked source rejects batch intents
+            store.revoke(serverA)
+            assertFalse(
+                store.recordIntents(
+                    serverId = serverA,
+                    songIds = listOf("s1", "s2"),
+                    outcome = DailyRecommendationListenEventEntity.PLAY_NEXT,
+                    occurredAtMs = now + 6_000L,
+                ),
+            )
+        }
+    }
+
+    @Test
     fun `readInput populates off-pool signalSongs and unifies cold-start threshold with Ranker`() = runTest {
         withStore { conn, store, _ ->
             // Seed 350 songs: a-001..a-260 fill the 256 cursor sample; z-001..z-090 sit past the cursor
@@ -1411,6 +1471,10 @@ private class JdbcDailyRecommendationDao(private val conn: Connection) : DailyRe
             """.trimIndent(),
             event.serverId, event.eventId, event.songId, event.occurredAtMs, event.outcome, event.heardMs,
         )
+    }
+
+    override suspend fun upsertListenEvents(events: List<DailyRecommendationListenEventEntity>) {
+        events.forEach { upsertListenEvent(it) }
     }
 
     override suspend fun songExists(serverId: String, songId: String): Boolean =

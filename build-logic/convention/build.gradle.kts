@@ -56,5 +56,9 @@ gradlePlugin {
             id = "amplayer.jvm.library"
             implementationClass = "JvmLibraryConventionPlugin"
         }
+        register("moduleBoundaries") {
+            id = "amplayer.module.boundaries"
+            implementationClass = "ModuleBoundariesConventionPlugin"
+        }
     }
 }

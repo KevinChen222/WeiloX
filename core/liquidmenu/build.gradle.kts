@@ -9,12 +9,8 @@ android {
 
 dependencies {
     api(projects.core.liquidglass)
-    api(libs.androidx.compose.ui)
-    api(libs.androidx.compose.ui.graphics)
-    api(libs.androidx.compose.foundation)
-    api("androidx.compose.runtime:runtime")
-    api("androidx.compose.animation:animation")
-    api(libs.kyant.capsule)
+    api(libs.androidx.compose.runtime)
+    api(libs.androidx.compose.animation)
 
     testImplementation(libs.junit)
 }

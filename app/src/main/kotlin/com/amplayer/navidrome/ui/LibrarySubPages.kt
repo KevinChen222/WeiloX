@@ -1,0 +1,1117 @@
+package com.amplayer.navidrome.ui
+
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.vector.rememberVectorPainter
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.paging.compose.LazyPagingItems
+import com.amplayer.navidrome.R
+import com.amplayer.navidrome.core.contextmenu.LocalAmContextMenuState
+import com.amplayer.navidrome.core.contextmenu.amContextMenuAnchorTrigger
+import com.amplayer.navidrome.core.designsystem.components.AmHairlineDivider
+import com.amplayer.navidrome.core.designsystem.components.AmIcons
+import com.amplayer.navidrome.core.designsystem.components.AmNowPlayingEqualizerBars
+import com.amplayer.navidrome.core.designsystem.components.AmTopChromeMetrics
+import com.amplayer.navidrome.core.designsystem.components.rememberAmHaptics
+import com.amplayer.navidrome.core.designsystem.components.rememberLargeTitleCollapseState
+import com.amplayer.navidrome.core.designsystem.cover.AmCoverArtwork
+import com.amplayer.navidrome.core.designsystem.cover.CoverArtTier
+import com.amplayer.navidrome.core.designsystem.cover.SubsonicCoverRequest
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcons
+import com.amplayer.navidrome.core.designsystem.mochi.weiloTrackRowPressFeedback
+import com.amplayer.navidrome.core.designsystem.theme.AmHardwareShapes
+import com.amplayer.navidrome.core.designsystem.theme.AmShapes
+import com.amplayer.navidrome.core.designsystem.theme.AmTheme
+import com.amplayer.navidrome.core.designsystem.theme.tabularNumbers
+import com.amplayer.navidrome.core.liquidglass.components.LiquidGlassButton
+import com.amplayer.navidrome.core.liquidglass.components.LiquidGlassCircleButton
+import com.amplayer.navidrome.core.liquidglass.components.LiquidGlassStyle
+import com.amplayer.navidrome.core.liquidglass.components.liquidGlassSurface
+import com.amplayer.navidrome.core.liquidglass.optics.LocalLiquidBackdrop
+import com.amplayer.navidrome.core.model.Album
+import com.amplayer.navidrome.core.model.Artist
+import com.amplayer.navidrome.core.model.Genre
+import com.amplayer.navidrome.core.model.LibraryAlbumSortOrder
+import com.amplayer.navidrome.core.model.LibraryTechFilter
+import com.amplayer.navidrome.core.model.LocalDirectoryListing
+import com.amplayer.navidrome.core.model.LocalDirectorySortOrder
+import com.amplayer.navidrome.core.model.LocalTechFacets
+import com.amplayer.navidrome.core.model.MusicFolder
+import com.amplayer.navidrome.core.model.Playlist
+import com.amplayer.navidrome.core.model.ServerConfig
+import com.amplayer.navidrome.core.model.ServerId
+import com.amplayer.navidrome.core.model.Song
+import com.amplayer.navidrome.data.LibraryAlbumViewMode
+import com.amplayer.navidrome.local.LocalFolderManifestCodec
+import com.amplayer.navidrome.local.LocalFolderStats
+import com.amplayer.navidrome.ui.common.ArtistAvatarArtwork
+import com.amplayer.navidrome.ui.common.LocalCustomArtworkController
+import com.amplayer.navidrome.ui.common.LocalCustomArtworkState
+import com.amplayer.navidrome.ui.common.LocalSongActions
+import com.amplayer.navidrome.ui.common.PlaylistCoverArtwork
+import com.amplayer.navidrome.ui.common.PlaylistCustomCoverPolicy
+import com.amplayer.navidrome.ui.common.rememberCustomImagePicker
+import com.amplayer.navidrome.ui.common.rememberWritablePlaylistIds
+import com.amplayer.navidrome.ui.local.LocalFolderNavLocation
+import com.amplayer.navidrome.ui.local.localFolderBrowserItems
+import com.amplayer.navidrome.ui.navigation.AlbumZoomAnchor
+import com.amplayer.navidrome.ui.navigation.BindDockScrollMinimization
+import com.amplayer.navidrome.ui.navigation.LocalIsNavTransitioning
+import com.amplayer.navidrome.ui.playlists.LocalPlaylistActions
+import com.amplayer.navidrome.ui.playlists.storageLabel
+import kotlinx.collections.immutable.ImmutableList
+import kotlinx.collections.immutable.ImmutableMap
+import kotlinx.collections.immutable.persistentListOf
+import kotlinx.collections.immutable.persistentMapOf
+import kotlinx.collections.immutable.toImmutableList
+import kotlinx.coroutines.launch
+
+@Composable
+internal fun LibraryAlbumsScreen(
+    activeServer: ServerConfig?,
+    pagedAlbums: LazyPagingItems<Album>,
+    selectedAlbumSortOrder: LibraryAlbumSortOrder,
+    onSelectAlbumSortOrder: (LibraryAlbumSortOrder) -> Unit,
+    albumViewMode: LibraryAlbumViewMode,
+    onSelectAlbumViewMode: ((LibraryAlbumViewMode) -> Unit)?,
+    onBack: () -> Unit,
+    onOpenAlbum: (Album) -> Unit,
+    onOpenAlbumWithAnchor: ((Album, AlbumZoomAnchor) -> Unit)? = null,
+    onPlayAlbumQuick: (Album, AlbumQuickPlayMode) -> Unit,
+    currentPlayingSongId: String? = null,
+    isPlaying: Boolean = false,
+    localTechFilter: LibraryTechFilter = LibraryTechFilter(),
+    localTechFacets: LocalTechFacets = LocalTechFacets(),
+    filteredLocalSongs: ImmutableList<Song> = persistentListOf(),
+    onUpdateLocalTechFilter: (LibraryTechFilter) -> Unit = {},
+    onPlayLocalSongsAtIndex: (List<Song>, Int) -> Unit = { _, _ -> },
+    onScrollMinimizedChanged: (Boolean) -> Unit = {},
+    handleSystemBack: Boolean = true,
+    scrollStates: LibrarySubPageScrollStates = rememberLibrarySubPageScrollStates(),
+    modifier: Modifier = Modifier,
+) {
+    val colors = AmTheme.colors
+    val isNavTransitioning = LocalIsNavTransitioning.current
+    val contextMenu = LocalAmContextMenuState.current
+    val playlistActions = LocalPlaylistActions.current
+    val songActions = LocalSongActions.current
+    val appMenuBackdrop = LocalLiquidBackdrop.current
+    val haptics = rememberAmHaptics()
+    val scope = rememberCoroutineScope()
+
+    val gridState = scrollStates.albumsGridState
+    BindDockScrollMinimization(
+        gridState = gridState,
+        onScrollMinimizedChanged = onScrollMinimizedChanged,
+        allowUpwardExpand = true,
+    )
+    val collapseState = rememberLargeTitleCollapseState(gridState)
+
+    LaunchedEffect(selectedAlbumSortOrder) {
+        val previous = scrollStates.lastAlbumSortOrder
+        scrollStates.lastAlbumSortOrder = selectedAlbumSortOrder
+        if (previous != null && previous != selectedAlbumSortOrder &&
+            (gridState.firstVisibleItemIndex > 0 || gridState.firstVisibleItemScrollOffset > 0)
+        ) {
+            gridState.scrollToItem(0)
+        }
+    }
+
+    val albumSnapshot = pagedAlbums.itemSnapshotList
+    val albumCount = pagedAlbums.itemCount
+    val albumLetterIndexMap = remember(albumSnapshot, selectedAlbumSortOrder) {
+        buildLibraryAlbumLetterIndexMap(
+            useLocalReleaseYearFallback = false,
+            fallbackReleaseYearAlbums = emptyList(),
+            albumSnapshot = albumSnapshot,
+        )
+    }
+    val showAzBar = selectedAlbumSortOrder == LibraryAlbumSortOrder.ALPHABETICAL_BY_NAME
+    val menuCheckmarkIcon = WeiloMochiIcons.checkmark()
+    val openAlbumSortMenu: (Float, Rect) -> Unit = { anchorY, bounds ->
+        haptics.tick()
+        contextMenu?.show(
+            header = null,
+            actions = buildLibraryAlbumSortMenuActions(
+                effectiveAlbumSortOrder = selectedAlbumSortOrder,
+                activeTint = colors.brandPrimary,
+                albumViewMode = albumViewMode,
+                includeViewModeToggle = onSelectAlbumViewMode != null,
+                selectedIcon = menuCheckmarkIcon,
+            ),
+            anchorYFraction = anchorY,
+            anchorBoundsInRoot = bounds,
+            anchorId = LIBRARY_ALBUM_SORT_ANCHOR_ID,
+            isDarkSurface = colors.isDark,
+            ambientPalette = null,
+            backdrop = appMenuBackdrop,
+            onAction = { action ->
+                val selectedMode = resolveLibraryAlbumViewModeFromMenuAction(action.id)
+                if (selectedMode != null) {
+                    onSelectAlbumViewMode?.invoke(selectedMode)
+                    return@show
+                }
+                when (val pill = resolveLibraryAlbumSortPillFromMenuAction(action.id)) {
+                    LibraryAlbumSortPill.ReleaseYear -> {
+                        onSelectAlbumSortOrder(selectedAlbumSortOrder.toggledReleaseYearOrder())
+                    }
+                    is LibraryAlbumSortPill.ServerList -> {
+                        onSelectAlbumSortOrder(pill.sortOrder)
+                    }
+                    null -> Unit
+                }
+            },
+        )
+    }
+
+    LibrarySubPageScaffold(
+        pageTitle = "专辑",
+        testTag = "library_subpage_all_albums",
+        collapseState = collapseState,
+        onBack = onBack,
+        handleSystemBack = handleSystemBack,
+        showAzBar = showAzBar,
+        onSelectAzLetter = { letter ->
+            val targetIdx = resolveClosestIndex(albumLetterIndexMap, letter)
+            if (targetIdx != null) {
+                scope.launch { gridState.scrollToItem(targetIdx) }
+            }
+        },
+        trailingTopBarAction = { topBarBackdrop, canSampleBackdrop ->
+            Box(
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .height(36.dp)
+                    .testTag("library_albums_sort_button")
+                    .liquidGlassSurface(
+                        shape = AmShapes.Pill,
+                        backdrop = topBarBackdrop,
+                        canSampleBackdrop = canSampleBackdrop,
+                    )
+                    .amContextMenuAnchorTrigger(
+                        onTap = null,
+                        isInScrollableContainer = false,
+                        bloomShape = AmShapes.Pill,
+                        anchorId = LIBRARY_ALBUM_SORT_ANCHOR_ID,
+                        onOpenMenuLabel = "排序：${selectedAlbumSortOrder.pillLabel(selected = true)}",
+                        onOpenMenu = openAlbumSortMenu,
+                    )
+                    .padding(horizontal = 13.dp, vertical = 6.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = "排序 · ${selectedAlbumSortOrder.pillLabel(selected = true)}",
+                    style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.SemiBold),
+                    color = colors.brandPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        },
+        modifier = modifier,
+    ) { contentPadding ->
+        LazyVerticalGrid(
+            columns = GridCells.Fixed(2),
+            state = gridState,
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = contentPadding,
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            item(
+                key = "subpage_large_title",
+                span = { GridItemSpan(maxLineSpan) },
+            ) {
+                LibrarySubPageLargeTitle(
+                    title = "专辑",
+                    collapseState = collapseState,
+                )
+            }
+            libraryAllAlbumsGridItems(
+                colors = colors,
+                effectiveAlbumSortOrder = selectedAlbumSortOrder,
+                usesExternalAlbumSort = true,
+                useLocalReleaseYearFallback = false,
+                albumCount = albumCount,
+                pagedAlbums = pagedAlbums,
+                fallbackReleaseYearAlbums = emptyList(),
+                scrollStates = scrollStates,
+                isNavTransitioning = isNavTransitioning,
+                contextMenu = contextMenu,
+                playlistActions = playlistActions,
+                onSelectAlbumListType = { onSelectAlbumSortOrder(it.toLibraryAlbumSortOrder()) },
+                onSelectAlbumSortOrder = onSelectAlbumSortOrder,
+                onOpenAlbum = onOpenAlbum,
+                onOpenAlbumWithAnchor = onOpenAlbumWithAnchor,
+                onPlayAlbumQuick = onPlayAlbumQuick,
+                onGoToArtists = songActions::goToArtists,
+                isLocalServer = activeServer?.isLocalFolder == true,
+                localTechFilter = localTechFilter,
+                localTechFacets = localTechFacets,
+                filteredLocalSongs = filteredLocalSongs,
+                currentPlayingSongId = currentPlayingSongId,
+                isPlaying = isPlaying,
+                onUpdateLocalTechFilter = onUpdateLocalTechFilter,
+                onPlayLocalFilteredSong = onPlayLocalSongsAtIndex,
+                onOpenSongContextMenu = { song, anchorY, anchorBounds ->
+                    contextMenu?.showSongMenu(
+                        song = song,
+                        anchorYFraction = anchorY,
+                        anchorBoundsInRoot = anchorBounds,
+                        onPlaySingleSongOnly = songActions::playSingleSongOnly,
+                        onPlayNext = songActions::playNext,
+                        onPlayLater = songActions::playLater,
+                        showQueueActions = true,
+                        onToggleStar = songActions::toggleStar,
+                        onAddToPlaylist = { playlistActions.add(listOf(it)) },
+                        onGoToAlbum = songActions::goToAlbum,
+                        onGoToArtists = songActions::goToArtists,
+                        onShowMediaInfo = songActions::showMediaInfo,
+                    )
+                },
+                albumViewMode = albumViewMode,
+            )
+        }
+    }
+}
+
+@Composable
+internal fun LibraryGenreAlbumsScreen(
+    selectedGenreName: String?,
+    pagedGenreAlbums: LazyPagingItems<Album>,
+    onBack: () -> Unit,
+    onOpenAlbum: (Album) -> Unit,
+    onOpenAlbumWithAnchor: ((Album, AlbumZoomAnchor) -> Unit)? = null,
+    onPlayAlbumQuick: (Album, AlbumQuickPlayMode) -> Unit,
+    onScrollMinimizedChanged: (Boolean) -> Unit = {},
+    handleSystemBack: Boolean = true,
+    scrollStates: LibrarySubPageScrollStates = rememberLibrarySubPageScrollStates(),
+    modifier: Modifier = Modifier,
+) {
+    val colors = AmTheme.colors
+    val isNavTransitioning = LocalIsNavTransitioning.current
+    val contextMenu = LocalAmContextMenuState.current
+    val playlistActions = LocalPlaylistActions.current
+    val songActions = LocalSongActions.current
+    val gridState = scrollStates.genreAlbumsGridState
+    val pageTitle = selectedGenreName ?: "流派专辑"
+
+    BindDockScrollMinimization(
+        gridState = gridState,
+        onScrollMinimizedChanged = onScrollMinimizedChanged,
+        allowUpwardExpand = true,
+    )
+    val collapseState = rememberLargeTitleCollapseState(gridState)
+
+    LaunchedEffect(selectedGenreName) {
+        val previous = scrollStates.lastGenreName
+        scrollStates.lastGenreName = selectedGenreName
+        if (previous != null && previous != selectedGenreName &&
+            (gridState.firstVisibleItemIndex > 0 || gridState.firstVisibleItemScrollOffset > 0)
+        ) {
+            gridState.scrollToItem(0)
+        }
+    }
+
+    LibrarySubPageScaffold(
+        pageTitle = pageTitle,
+        testTag = "library_subpage_genre_albums",
+        collapseState = collapseState,
+        onBack = onBack,
+        handleSystemBack = handleSystemBack,
+        modifier = modifier,
+    ) { contentPadding ->
+        LazyVerticalGrid(
+            columns = GridCells.Fixed(2),
+            state = gridState,
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = contentPadding,
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            item(
+                key = "subpage_large_title",
+                span = { GridItemSpan(maxLineSpan) },
+            ) {
+                LibrarySubPageLargeTitle(
+                    title = pageTitle,
+                    collapseState = collapseState,
+                )
+            }
+            libraryGenreAlbumsGridItems(
+                colors = colors,
+                pageTitle = pageTitle,
+                selectedGenreName = selectedGenreName,
+                pagedGenreAlbums = pagedGenreAlbums,
+                isNavTransitioning = isNavTransitioning,
+                contextMenu = contextMenu,
+                playlistActions = playlistActions,
+                onOpenAlbum = onOpenAlbum,
+                onOpenAlbumWithAnchor = onOpenAlbumWithAnchor,
+                onPlayAlbumQuick = onPlayAlbumQuick,
+                onGoToArtists = songActions::goToArtists,
+            )
+        }
+    }
+}
+
+@Composable
+internal fun LibraryArtistsScreen(
+    artists: ImmutableList<Artist>,
+    sortedArtists: ImmutableList<Artist> = artists,
+    artistLetterIndexMap: ImmutableMap<Char, Int> = persistentMapOf(),
+    onBack: () -> Unit,
+    onOpenArtist: (Artist) -> Unit,
+    onScrollMinimizedChanged: (Boolean) -> Unit = {},
+    handleSystemBack: Boolean = true,
+    listState: LazyListState = rememberLazyListState(),
+    modifier: Modifier = Modifier,
+) {
+    val colors = AmTheme.colors
+    val isNavTransitioning = LocalIsNavTransitioning.current
+    val scope = rememberCoroutineScope()
+
+    BindDockScrollMinimization(
+        listState = listState,
+        onScrollMinimizedChanged = onScrollMinimizedChanged,
+        allowUpwardExpand = true,
+    )
+    val collapseState = rememberLargeTitleCollapseState(listState)
+
+    val resolvedArtists = remember(sortedArtists, artists, artistLetterIndexMap) {
+        if (artistLetterIndexMap.isNotEmpty() || artists.isEmpty()) {
+            sortedArtists
+        } else {
+            artists.sortedBy { it.name.lowercase() }
+        }
+    }
+    val resolvedLetterMap = remember(artistLetterIndexMap, resolvedArtists) {
+        if (artistLetterIndexMap.isNotEmpty() || resolvedArtists.isEmpty()) {
+            artistLetterIndexMap
+        } else {
+            buildLetterIndexMap(resolvedArtists.map { it.name }, headerOffset = 0)
+        }
+    }
+
+    LibrarySubPageScaffold(
+        pageTitle = "艺人",
+        testTag = "library_subpage_all_artists",
+        collapseState = collapseState,
+        onBack = onBack,
+        handleSystemBack = handleSystemBack,
+        showAzBar = true,
+        onSelectAzLetter = { letter ->
+            val targetIdx = resolveClosestIndex(resolvedLetterMap, letter)
+            if (targetIdx != null) {
+                scope.launch { listState.scrollToItem(targetIdx + 1) }
+            }
+        },
+        modifier = modifier,
+    ) { contentPadding ->
+        val artistNameStyle = AmTheme.typography.body.copy(color = colors.labelPrimary)
+        val artistCountStyle = AmTheme.typography.caption1.tabularNumbers.copy(color = colors.labelSecondary)
+        val monogramStyle = AmTheme.typography.headline.copy(color = colors.brandText)
+
+        LazyColumn(
+            state = listState,
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = contentPadding,
+        ) {
+            item(key = "subpage_large_title") {
+                LibrarySubPageLargeTitle(
+                    title = "艺人",
+                    collapseState = collapseState,
+                    bottomPadding = 10.dp,
+                )
+            }
+            itemsIndexed(
+                items = resolvedArtists,
+                key = { _, a -> a.id },
+                contentType = { _, _ -> "artist_row" },
+            ) { index, artist ->
+                val rowInteractionSource = remember { MutableInteractionSource() }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("artist_row_${artist.id}")
+                        .clip(AmHardwareShapes.ListThumb)
+                        .weiloTrackRowPressFeedback(
+                            shape = AmHardwareShapes.ListThumb,
+                            interactionSource = rowInteractionSource,
+                        )
+                        .clickable(
+                            interactionSource = rowInteractionSource,
+                            indication = null,
+                        ) { onOpenArtist(artist) }
+                        .padding(vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    ArtistAvatarArtwork(
+                        artist = artist,
+                        tier = CoverArtTier.THUMBNAIL_240,
+                        contentDescription = artist.name,
+                        shape = CircleShape,
+                        deferColdLoad = isNavTransitioning,
+                        modifier = Modifier.size(46.dp),
+                        placeholderContent = {
+                            BasicText(
+                                text = artist.name.take(1).uppercase(),
+                                style = monogramStyle,
+                            )
+                        },
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        BasicText(
+                            text = artist.name,
+                            style = artistNameStyle,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        BasicText(
+                            text = "${artist.albumCount} 张专辑",
+                            style = artistCountStyle,
+                            maxLines = 1,
+                        )
+                    }
+                }
+                if (index < resolvedArtists.lastIndex) {
+                    AmHairlineDivider(startIndent = 58.dp)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun LibraryPlaylistsScreen(
+    activeServer: ServerConfig?,
+    playlists: ImmutableList<Playlist>,
+    onBack: () -> Unit,
+    onOpenPlaylist: (Playlist) -> Unit,
+    onPlayPlaylistQuick: (Playlist, Boolean) -> Unit,
+    onScrollMinimizedChanged: (Boolean) -> Unit = {},
+    handleSystemBack: Boolean = true,
+    listState: LazyListState = rememberLazyListState(),
+    modifier: Modifier = Modifier,
+) {
+    val colors = AmTheme.colors
+    val isNavTransitioning = LocalIsNavTransitioning.current
+    val contextMenu = LocalAmContextMenuState.current
+    val playlistActions = LocalPlaylistActions.current
+    val customArtworkState = LocalCustomArtworkState.current
+    val customArtworkController = LocalCustomArtworkController.current
+    val createPlaylistServerId = activeServer?.id
+    val writablePlaylistIds = rememberWritablePlaylistIds(createPlaylistServerId)
+
+    var pendingCoverServerId by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingCoverPlaylistId by rememberSaveable { mutableStateOf<String?>(null) }
+    val launchPlaylistCoverPicker = rememberCustomImagePicker { uri ->
+        val srvId = pendingCoverServerId?.takeIf { it.isNotBlank() }?.let(::ServerId)
+        val plId = pendingCoverPlaylistId?.takeIf { it.isNotBlank() }
+        pendingCoverServerId = null
+        pendingCoverPlaylistId = null
+        if (srvId != null && plId != null) {
+            customArtworkController?.importPlaylistCover(srvId, plId, uri)
+        }
+    }
+    val customPlaylistCoverLabel = stringResource(R.string.custom_playlist_cover_action)
+    val resetPlaylistCoverLabel = stringResource(R.string.reset_playlist_cover_action)
+    val playlistCustomCoverIcon = WeiloMochiIcons.image(selected = false)
+    val playlistResetCoverIcon = WeiloMochiIcons.refresh()
+
+    BindDockScrollMinimization(
+        listState = listState,
+        onScrollMinimizedChanged = onScrollMinimizedChanged,
+        allowUpwardExpand = true,
+    )
+    val collapseState = rememberLargeTitleCollapseState(listState)
+
+    LibrarySubPageScaffold(
+        pageTitle = "播放列表",
+        testTag = "library_subpage_all_playlists",
+        collapseState = collapseState,
+        onBack = onBack,
+        handleSystemBack = handleSystemBack,
+        trailingTopBarAction = createPlaylistServerId?.let { serverId ->
+            { topBarBackdrop, canSampleBackdrop ->
+                LiquidGlassCircleButton(
+                    onClick = { playlistActions.create(serverId) },
+                    contentDescription = "新建播放列表",
+                    size = AmTopChromeMetrics.ControlRowHeight,
+                    style = LiquidGlassStyle.CLEAR,
+                    backdrop = topBarBackdrop,
+                    canSampleBackdrop = canSampleBackdrop,
+                    modifier = Modifier
+                        .align(Alignment.CenterEnd)
+                        .testTag("library_create_playlist"),
+                ) {
+                    Image(
+                        painter = rememberVectorPainter(AmIcons.Plus),
+                        contentDescription = null,
+                        colorFilter = ColorFilter.tint(colors.brandPrimary),
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+            }
+        },
+        modifier = modifier,
+    ) { contentPadding ->
+        LazyColumn(
+            state = listState,
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = contentPadding,
+        ) {
+            item(key = "subpage_large_title") {
+                LibrarySubPageLargeTitle(
+                    title = "播放列表",
+                    collapseState = collapseState,
+                    bottomPadding = 10.dp,
+                )
+            }
+            itemsIndexed(items = playlists, key = { _, p -> p.id }) { index, playlist ->
+                val canCustomizeCover = customArtworkController != null &&
+                    PlaylistCustomCoverPolicy.canCustomizeCover(playlist, writablePlaylistIds, activeServer)
+                val hasCustomCover = customArtworkState.hasPlaylistCover(playlist.serverId, playlist.id)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("playlist_row_${playlist.id}")
+                        .clip(AmHardwareShapes.ListThumb)
+                        .weiloTrackRowPressFeedback(shape = AmHardwareShapes.ListThumb)
+                        .amContextMenuAnchorTrigger(
+                            onTap = { onOpenPlaylist(playlist) },
+                            onOpenMenu = { anchorY, anchorBounds ->
+                                contextMenu?.showPlaylistMenu(
+                                    playlist = playlist,
+                                    anchorYFraction = anchorY,
+                                    anchorBoundsInRoot = anchorBounds,
+                                    onPlayNow = { onPlayPlaylistQuick(it, false) },
+                                    onShuffle = { onPlayPlaylistQuick(it, true) },
+                                    onOpenDetail = onOpenPlaylist,
+                                    canCustomizeCover = canCustomizeCover,
+                                    hasCustomCover = hasCustomCover,
+                                    customCoverLabel = customPlaylistCoverLabel,
+                                    resetCoverLabel = resetPlaylistCoverLabel,
+                                    customCoverIcon = playlistCustomCoverIcon,
+                                    resetCoverIcon = playlistResetCoverIcon,
+                                    onCustomizeCover = { target ->
+                                        pendingCoverServerId = target.serverId.value
+                                        pendingCoverPlaylistId = target.id
+                                        launchPlaylistCoverPicker()
+                                    },
+                                    onResetCover = { target ->
+                                        customArtworkController?.resetPlaylistCover(target.serverId, target.id)
+                                    },
+                                )
+                            },
+                        )
+                        .padding(vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    PlaylistCoverArtwork(
+                        playlist = playlist,
+                        tier = CoverArtTier.THUMBNAIL_240,
+                        contentDescription = playlist.name,
+                        shape = AmShapes.ArtworkThumb,
+                        deferColdLoad = isNavTransitioning,
+                        modifier = Modifier.size(48.dp),
+                        placeholderContent = {
+                            Image(
+                                painter = rememberVectorPainter(AmIcons.MusicNote),
+                                contentDescription = null,
+                                colorFilter = ColorFilter.tint(colors.labelTertiary),
+                                modifier = Modifier.size(20.dp),
+                            )
+                        },
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = playlist.name,
+                            style = AmTheme.typography.body.copy(fontWeight = FontWeight.Medium),
+                            color = colors.labelPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = "${playlist.storageLabel} · ${playlist.songCount} 首曲目",
+                            style = AmTheme.typography.caption1.tabularNumbers,
+                            color = colors.labelSecondary,
+                        )
+                    }
+                    Image(
+                        painter = rememberVectorPainter(AmIcons.ChevronRight),
+                        contentDescription = null,
+                        colorFilter = ColorFilter.tint(colors.labelTertiary),
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+                if (index < playlists.lastIndex) {
+                    AmHairlineDivider(startIndent = 60.dp)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun LibraryGenresScreen(
+    genres: ImmutableList<Genre>,
+    onBack: () -> Unit,
+    onOpenGenre: (String) -> Unit,
+    onScrollMinimizedChanged: (Boolean) -> Unit = {},
+    handleSystemBack: Boolean = true,
+    listState: LazyListState = rememberLazyListState(),
+    modifier: Modifier = Modifier,
+) {
+    val colors = AmTheme.colors
+
+    BindDockScrollMinimization(
+        listState = listState,
+        onScrollMinimizedChanged = onScrollMinimizedChanged,
+        allowUpwardExpand = true,
+    )
+    val collapseState = rememberLargeTitleCollapseState(listState)
+
+    LibrarySubPageScaffold(
+        pageTitle = "流派",
+        testTag = "library_subpage_all_genres",
+        collapseState = collapseState,
+        onBack = onBack,
+        handleSystemBack = handleSystemBack,
+        modifier = modifier,
+    ) { contentPadding ->
+        LazyColumn(
+            state = listState,
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = contentPadding,
+        ) {
+            item(key = "subpage_large_title") {
+                LibrarySubPageLargeTitle(
+                    title = "流派",
+                    collapseState = collapseState,
+                    bottomPadding = 10.dp,
+                )
+            }
+            itemsIndexed(items = genres, key = { _, g -> g.name }) { index, genre ->
+                val rowInteractionSource = remember { MutableInteractionSource() }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(50.dp)
+                        .clip(AmHardwareShapes.ListThumb)
+                        .weiloTrackRowPressFeedback(
+                            shape = AmHardwareShapes.ListThumb,
+                            interactionSource = rowInteractionSource,
+                        )
+                        .clickable(
+                            interactionSource = rowInteractionSource,
+                            indication = null,
+                        ) { onOpenGenre(genre.name) },
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = genre.name,
+                        style = AmTheme.typography.body,
+                        color = colors.labelPrimary,
+                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(
+                            text = "${genre.albumCount} 专辑 · ${genre.songCount} 曲",
+                            style = AmTheme.typography.caption1.tabularNumbers,
+                            color = colors.labelSecondary,
+                        )
+                        Image(
+                            painter = rememberVectorPainter(AmIcons.ChevronRight),
+                            contentDescription = null,
+                            colorFilter = ColorFilter.tint(colors.labelTertiary),
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                }
+                if (index < genres.lastIndex) {
+                    AmHairlineDivider()
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun LibraryStarredScreen(
+    starredSongs: ImmutableList<Song>,
+    currentPlayingSongId: String?,
+    isPlaying: Boolean,
+    onBack: () -> Unit,
+    onPlaySong: (Song) -> Unit,
+    onScrollMinimizedChanged: (Boolean) -> Unit = {},
+    handleSystemBack: Boolean = true,
+    listState: LazyListState = rememberLazyListState(),
+    modifier: Modifier = Modifier,
+) {
+    val colors = AmTheme.colors
+    val isNavTransitioning = LocalIsNavTransitioning.current
+    val contextMenu = LocalAmContextMenuState.current
+    val playlistActions = LocalPlaylistActions.current
+    val songActions = LocalSongActions.current
+
+    BindDockScrollMinimization(
+        listState = listState,
+        onScrollMinimizedChanged = onScrollMinimizedChanged,
+        allowUpwardExpand = true,
+    )
+    val collapseState = rememberLargeTitleCollapseState(listState)
+
+    LibrarySubPageScaffold(
+        pageTitle = "红心挚爱",
+        testTag = "library_subpage_starred",
+        collapseState = collapseState,
+        onBack = onBack,
+        handleSystemBack = handleSystemBack,
+        modifier = modifier,
+    ) { contentPadding ->
+        LazyColumn(
+            state = listState,
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = contentPadding,
+        ) {
+            item(key = "subpage_large_title") {
+                LibrarySubPageLargeTitle(
+                    title = "红心挚爱",
+                    collapseState = collapseState,
+                    bottomPadding = 10.dp,
+                )
+            }
+            itemsIndexed(items = starredSongs, key = { _, s -> s.id }) { index, song ->
+                val isCurrent = song.id == currentPlayingSongId
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(AmHardwareShapes.ListThumb)
+                        .weiloTrackRowPressFeedback(shape = AmHardwareShapes.ListThumb)
+                        .amContextMenuAnchorTrigger(
+                            onTap = { onPlaySong(song) },
+                            onOpenMenu = { anchorY, anchorBounds ->
+                                contextMenu?.showSongMenu(
+                                    song = song,
+                                    anchorYFraction = anchorY,
+                                    anchorBoundsInRoot = anchorBounds,
+                                    onPlaySingleSongOnly = songActions::playSingleSongOnly,
+                                    onPlayNext = songActions::playNext,
+                                    onPlayLater = songActions::playLater,
+                                    showQueueActions = true,
+                                    onToggleStar = songActions::toggleStar,
+                                    onAddToPlaylist = { playlistActions.add(listOf(it)) },
+                                    onGoToAlbum = songActions::goToAlbum,
+                                    onGoToArtists = songActions::goToArtists,
+                                    onShowMediaInfo = songActions::showMediaInfo,
+                                )
+                            },
+                        )
+                        .padding(vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    AmCoverArtwork(
+                        request = SubsonicCoverRequest.from(song, CoverArtTier.THUMBNAIL_240),
+                        contentDescription = song.title,
+                        shape = AmShapes.ArtworkThumb,
+                        deferColdLoad = isNavTransitioning,
+                        modifier = Modifier.size(44.dp),
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = song.title,
+                            style = AmTheme.typography.body.copy(
+                                fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal,
+                            ),
+                            color = if (isCurrent) colors.brandText else colors.labelPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = song.displayArtist,
+                            style = AmTheme.typography.caption1,
+                            color = colors.labelSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    if (isCurrent) {
+                        AmNowPlayingEqualizerBars(isPlaying = isPlaying)
+                    } else {
+                        Image(
+                            painter = rememberVectorPainter(WeiloMochiIcons.heart(selected = false)),
+                            contentDescription = null,
+                            colorFilter = ColorFilter.tint(colors.brandPrimary.copy(alpha = 0.85f)),
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                }
+                if (index < starredSongs.lastIndex) {
+                    AmHairlineDivider(startIndent = 54.dp)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun LibraryMusicFoldersScreen(
+    activeServer: ServerConfig?,
+    musicFolders: ImmutableList<MusicFolder> = persistentListOf(),
+    currentPlayingSongId: String? = null,
+    isPlaying: Boolean = false,
+    onBack: () -> Unit,
+    onSelectMusicFolder: (String?) -> Unit = {},
+    localFolders: ImmutableList<LocalFolderStats> = persistentListOf(),
+    localDirectoryListing: LocalDirectoryListing = LocalDirectoryListing(null, "", persistentListOf(), persistentListOf()),
+    localFolderLocation: LocalFolderNavLocation = LocalFolderNavLocation(),
+    localDirectorySortMode: LocalDirectorySortOrder = LocalDirectorySortOrder.Default,
+    onSelectLocalFolderLocation: (LocalFolderNavLocation) -> Unit = {},
+    onSetLocalDirectorySortMode: (LocalDirectorySortOrder) -> Unit = {},
+    onLocateCurrentPlayingInLocalFolders: () -> Unit = {},
+    onPlayLocalDirectory: (Boolean) -> Unit = {},
+    onPlayLocalSongsAtIndex: (List<Song>, Int) -> Unit = { _, _ -> },
+    onOpenLocalSourceManagement: () -> Unit = {},
+    onScrollMinimizedChanged: (Boolean) -> Unit = {},
+    handleSystemBack: Boolean = true,
+    listState: LazyListState = rememberLazyListState(),
+    modifier: Modifier = Modifier,
+) {
+    val colors = AmTheme.colors
+    val isNavTransitioning = LocalIsNavTransitioning.current
+    val contextMenu = LocalAmContextMenuState.current
+    val playlistActions = LocalPlaylistActions.current
+    val songActions = LocalSongActions.current
+    val isLocalFolder = activeServer?.isLocalFolder == true
+
+    BindDockScrollMinimization(
+        listState = listState,
+        onScrollMinimizedChanged = onScrollMinimizedChanged,
+        allowUpwardExpand = true,
+    )
+    val collapseState = rememberLargeTitleCollapseState(listState)
+
+    val mergedLocalFolders = remember(isLocalFolder, activeServer?.primaryUrl, localFolders) {
+        if (isLocalFolder && activeServer != null) {
+            LocalFolderManifestCodec.mergeWithStats(
+                rawPrimaryUrl = activeServer.primaryUrl,
+                scannedStats = localFolders,
+            ).toImmutableList()
+        } else {
+            persistentListOf()
+        }
+    }
+
+    LibrarySubPageScaffold(
+        pageTitle = "音乐文件夹",
+        testTag = "library_subpage_music_folders",
+        collapseState = collapseState,
+        onBack = onBack,
+        handleSystemBack = handleSystemBack,
+        trailingTopBarAction = if (isLocalFolder) {
+            { topBarBackdrop, _ ->
+                LiquidGlassButton(
+                    onClick = onOpenLocalSourceManagement,
+                    shape = AmShapes.Pill,
+                    style = LiquidGlassStyle.CLEAR,
+                    backdrop = topBarBackdrop,
+                    contentDescription = stringResource(R.string.local_browser_manage_sources),
+                    minHeight = 36.dp,
+                    contentPadding = PaddingValues(horizontal = 13.dp, vertical = 6.dp),
+                    modifier = Modifier
+                        .align(Alignment.CenterEnd)
+                        .testTag("local_folder_manage_sources_button"),
+                ) {
+                    Text(
+                        text = stringResource(R.string.local_browser_manage_sources),
+                        style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.SemiBold),
+                        color = colors.brandPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        } else {
+            null
+        },
+        modifier = modifier,
+    ) { contentPadding ->
+        LazyColumn(
+            state = listState,
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = contentPadding,
+        ) {
+            item(key = "subpage_large_title") {
+                LibrarySubPageLargeTitle(
+                    title = "音乐文件夹",
+                    collapseState = collapseState,
+                    bottomPadding = 10.dp,
+                )
+            }
+            if (isLocalFolder) {
+                localFolderBrowserItems(
+                    listing = localDirectoryListing,
+                    location = localFolderLocation,
+                    sortMode = localDirectorySortMode,
+                    localFolders = mergedLocalFolders,
+                    currentPlayingSongId = currentPlayingSongId,
+                    isPlaying = isPlaying,
+                    canLocatePlaying = currentPlayingSongId != null,
+                    deferColdLoad = isNavTransitioning,
+                    onSelectBreadcrumb = onSelectLocalFolderLocation,
+                    onEnterFolder = { node ->
+                        onSelectLocalFolderLocation(
+                            LocalFolderNavLocation(
+                                rootId = node.rootId,
+                                relativePath = node.relativePath,
+                            ),
+                        )
+                    },
+                    onToggleSortMode = onSetLocalDirectorySortMode,
+                    onLocateCurrentPlaying = onLocateCurrentPlayingInLocalFolders,
+                    onPlayCurrentDirectory = { onPlayLocalDirectory(false) },
+                    onPlayDirectoryRecursive = { onPlayLocalDirectory(true) },
+                    onPlaySongAtIndex = onPlayLocalSongsAtIndex,
+                    onOpenSongMenu = { song, anchorY, anchorBounds ->
+                        contextMenu?.showSongMenu(
+                            song = song,
+                            anchorYFraction = anchorY,
+                            anchorBoundsInRoot = anchorBounds,
+                            onPlaySingleSongOnly = songActions::playSingleSongOnly,
+                            onPlayNext = songActions::playNext,
+                            onPlayLater = songActions::playLater,
+                            showQueueActions = true,
+                            onToggleStar = songActions::toggleStar,
+                            onAddToPlaylist = { playlistActions.add(listOf(it)) },
+                            onGoToAlbum = songActions::goToAlbum,
+                            onGoToArtists = songActions::goToArtists,
+                            onShowMediaInfo = songActions::showMediaInfo,
+                        )
+                    },
+                    onOpenSourceManagement = onOpenLocalSourceManagement,
+                )
+            } else {
+                item(key = "folder_all") {
+                    val allSelected = activeServer?.musicFolderId == null
+                    val allInteractionSource = remember { MutableInteractionSource() }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(52.dp)
+                            .clip(AmHardwareShapes.ListThumb)
+                            .weiloTrackRowPressFeedback(
+                                shape = AmHardwareShapes.ListThumb,
+                                interactionSource = allInteractionSource,
+                            )
+                            .clickable(
+                                interactionSource = allInteractionSource,
+                                indication = null,
+                            ) { onSelectMusicFolder(null) },
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            text = "全部音乐文件夹",
+                            style = AmTheme.typography.body.copy(
+                                fontWeight = if (allSelected) FontWeight.SemiBold else FontWeight.Normal,
+                            ),
+                            color = if (allSelected) colors.brandText else colors.labelPrimary,
+                        )
+                        if (allSelected) {
+                            Image(
+                                painter = rememberVectorPainter(WeiloMochiIcons.checkmark()),
+                                contentDescription = null,
+                                colorFilter = ColorFilter.tint(colors.brandText),
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
+                    AmHairlineDivider()
+                }
+                items(items = musicFolders, key = { it.id }) { folder ->
+                    val selected = activeServer?.musicFolderId == folder.id
+                    val folderInteractionSource = remember { MutableInteractionSource() }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(52.dp)
+                            .clip(AmHardwareShapes.ListThumb)
+                            .weiloTrackRowPressFeedback(
+                                shape = AmHardwareShapes.ListThumb,
+                                interactionSource = folderInteractionSource,
+                            )
+                            .clickable(
+                                interactionSource = folderInteractionSource,
+                                indication = null,
+                            ) { onSelectMusicFolder(folder.id) },
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            text = folder.name,
+                            style = AmTheme.typography.body.copy(
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                            ),
+                            color = if (selected) colors.brandText else colors.labelPrimary,
+                        )
+                        if (selected) {
+                            Image(
+                                painter = rememberVectorPainter(WeiloMochiIcons.checkmark()),
+                                contentDescription = null,
+                                colorFilter = ColorFilter.tint(colors.brandText),
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
+                    AmHairlineDivider()
+                }
+            }
+        }
+    }
+}

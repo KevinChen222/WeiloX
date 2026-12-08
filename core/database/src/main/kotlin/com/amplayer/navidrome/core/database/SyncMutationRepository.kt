@@ -97,6 +97,12 @@ interface SyncMutationRepository {
 
     suspend fun quarantineStarMutation(id: Long)
 
+    /**
+     * Returns the total count of pending (non-quarantined) scrobble and star mutations for
+     * [serverId] using lightweight `COUNT(*)` queries without loading mutation rows into memory.
+     */
+    suspend fun countPendingSyncMutations(serverId: ServerId): Int = 0
+
     suspend fun setAlbumStarredLocal(
         serverId: ServerId,
         albumId: String,

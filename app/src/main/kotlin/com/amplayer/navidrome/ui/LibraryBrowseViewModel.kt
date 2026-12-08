@@ -6,7 +6,6 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.paging.PagingData
 import androidx.paging.cachedIn
-import com.amplayer.navidrome.core.database.LibraryDirectorySection
 import com.amplayer.navidrome.core.database.LibraryRepository
 import com.amplayer.navidrome.core.database.OtherCacheRepository
 import com.amplayer.navidrome.core.database.isDevicePlaylist
@@ -52,7 +51,6 @@ import com.amplayer.navidrome.local.LocalFolderLibraryManager
 import com.amplayer.navidrome.ui.common.ErrorMessages
 import com.amplayer.navidrome.ui.local.LocalFolderBrowserLogic
 import com.amplayer.navidrome.ui.local.LocalFolderNavLocation
-import com.amplayer.navidrome.util.runCatchingCancellable
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
@@ -68,11 +66,10 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.FlowCollector
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -384,11 +381,21 @@ class LibraryBrowseViewModel internal constructor(
             },
         )
 
-    private val _selectedAlbumListType = MutableStateFlow(AlbumListType.NEWEST)
-    val selectedAlbumListType: StateFlow<AlbumListType> = _selectedAlbumListType.asStateFlow()
+    private val fallbackAlbumSortOrder = MutableStateFlow(LibraryAlbumSortOrder.RECENTLY_ADDED)
 
-    private val _selectedAlbumSortOrder = MutableStateFlow(LibraryAlbumSortOrder.RECENTLY_ADDED)
-    val selectedAlbumSortOrder: StateFlow<LibraryAlbumSortOrder> = _selectedAlbumSortOrder.asStateFlow()
+    val selectedAlbumSortOrder: StateFlow<LibraryAlbumSortOrder> = uiPreferencesRepository
+        ?.preferences
+        ?.map { it.libraryAlbumSortOrder }
+        ?.distinctUntilChanged()
+        ?.stateIn(
+            scope = scope,
+            started = SharingStarted.Eagerly,
+            initialValue = LibraryAlbumSortOrder.RECENTLY_ADDED,
+        )
+        ?: fallbackAlbumSortOrder.asStateFlow()
+
+    val selectedAlbumListType: StateFlow<AlbumListType> =
+        selectedAlbumSortOrder.mapState { it.toAlbumListType() }
 
     private val _selectedArtistAlbumSortOrder = MutableStateFlow(ArtistAlbumSortOrder.Default)
     val selectedArtistAlbumSortOrder: StateFlow<ArtistAlbumSortOrder> = _selectedArtistAlbumSortOrder.asStateFlow()
@@ -425,6 +432,11 @@ class LibraryBrowseViewModel internal constructor(
     private val albumStarOverlay = DetailRouteStarOverlay()
     private val artistStarOverlay = DetailRouteStarOverlay()
     private val playIntentCoordinator = LibraryPlayIntentCoordinator(scope)
+    private val listenNowLoader = ListenNowLoader(
+        libraryRepository = libraryRepository,
+        subsonicApiClient = subsonicApiClient,
+        sessionCoordinator = sessionCoordinator,
+    )
     private val detailRefreshEngine = DetailRefreshEngine(
         scope = scope,
         sessionCoordinator = sessionCoordinator,
@@ -605,7 +617,7 @@ class LibraryBrowseViewModel internal constructor(
 
     val pagedAlbums: Flow<PagingData<Album>> = combine(
         activeServer.map { server -> server?.let { it.id to it.musicFolderId } }.distinctUntilChanged(),
-        _selectedAlbumSortOrder,
+        selectedAlbumSortOrder,
     ) { serverPair, sortOrder ->
         serverPair to sortOrder
     }.flatMapLatest { (serverPair, sortOrder) ->
@@ -768,7 +780,6 @@ class LibraryBrowseViewModel internal constructor(
         uiPreferencesRepository?.let { prefsRepo ->
             scope.launch(start = CoroutineStart.UNDISPATCHED) {
                 prefsRepo.preferences.collect { prefs ->
-                    applyAlbumSortOrderLocal(prefs.libraryAlbumSortOrder)
                     _selectedArtistAlbumSortOrder.value = prefs.artistAlbumSortOrder
                     _localDirectorySortMode.value = prefs.localDirectorySortOrder
                     _selectedSongSortOrder.value = prefs.librarySongSortOrder
@@ -865,38 +876,17 @@ class LibraryBrowseViewModel internal constructor(
         super.onCleared()
     }
 
-    private fun applyAlbumSortOrderLocal(sortOrder: LibraryAlbumSortOrder) {
-        _selectedAlbumSortOrder.value = sortOrder
-        val mappedListType = when (sortOrder) {
-            LibraryAlbumSortOrder.RECENTLY_ADDED -> AlbumListType.NEWEST
-            LibraryAlbumSortOrder.ALPHABETICAL_BY_NAME -> AlbumListType.ALPHABETICAL_BY_NAME
-            LibraryAlbumSortOrder.FREQUENT -> AlbumListType.FREQUENT
-            LibraryAlbumSortOrder.RECENT -> AlbumListType.RECENT
-            LibraryAlbumSortOrder.STARRED -> AlbumListType.STARRED
-            LibraryAlbumSortOrder.RANDOM -> AlbumListType.RANDOM
-            LibraryAlbumSortOrder.RELEASE_YEAR_DESC,
-            LibraryAlbumSortOrder.RELEASE_YEAR_ASC,
-            -> null
-        }
-        if (mappedListType != null) {
-            _selectedAlbumListType.value = mappedListType
-        }
-    }
-
     fun selectAlbumSortOrder(sortOrder: LibraryAlbumSortOrder) {
-        applyAlbumSortOrderLocal(sortOrder)
-        uiPreferencesRepository?.let { repo ->
+        val repo = uiPreferencesRepository
+        if (repo != null) {
             scope.launch { repo.setLibraryAlbumSortOrder(sortOrder) }
+        } else {
+            fallbackAlbumSortOrder.value = sortOrder
         }
     }
 
     fun selectAlbumListType(type: AlbumListType) {
-        _selectedAlbumListType.value = type
-        val mappedSort = type.toLibraryAlbumSortOrder()
-        _selectedAlbumSortOrder.value = mappedSort
-        uiPreferencesRepository?.let { repo ->
-            scope.launch { repo.setLibraryAlbumSortOrder(mappedSort) }
-        }
+        selectAlbumSortOrder(type.toLibraryAlbumSortOrder())
     }
 
     fun selectArtistAlbumSortOrder(sortOrder: ArtistAlbumSortOrder) {
@@ -1452,13 +1442,17 @@ class LibraryBrowseViewModel internal constructor(
     private fun recordPlayNextIntent(songs: List<Song>) {
         val store = dailyRecommendationStore ?: return
         if (songs.isEmpty()) return
-        val targets = songs.asSequence().distinctBy { it.serverId to it.id }.take(12).toList()
+        val targetsByServer = songs.asSequence()
+            .distinctBy { it.serverId to it.id }
+            .take(12)
+            .groupBy({ it.serverId }, { it.id })
+        if (targetsByServer.isEmpty()) return
         scope.launch(Dispatchers.IO) {
-            for (song in targets) {
+            for ((serverId, songIds) in targetsByServer) {
                 try {
-                    store.recordIntentEvent(
-                        serverId = song.serverId,
-                        songId = song.id,
+                    store.recordIntents(
+                        serverId = serverId,
+                        songIds = songIds,
                         outcome = DailyRecommendationListenEventEntity.PLAY_NEXT,
                     )
                 } catch (cancelled: CancellationException) {
@@ -1933,293 +1927,33 @@ class LibraryBrowseViewModel internal constructor(
     }
 
     private suspend fun loadLocalListenNowSections(serverId: ServerId, epoch: Long) {
-        val newest = libraryRepository.loadLocalAlbums(serverId, AlbumListType.NEWEST, limit = 12)
-        val recent = libraryRepository.loadLocalAlbums(serverId, AlbumListType.RECENT, limit = 12)
-        val frequent = libraryRepository.loadLocalAlbums(serverId, AlbumListType.FREQUENT, limit = 12)
-        val random = libraryRepository.loadLocalAlbums(serverId, AlbumListType.RANDOM, limit = 12)
-        val starred = newest.filter { it.isStarred }.toImmutableList()
-        val hero = (newest + frequent + recent)
-            .distinctBy { it.id }
-            .take(HOME_HERO_LIMIT)
-            .toImmutableList()
-
-        if (!sessionCoordinator.isSessionCurrent(epoch, serverId)) return
-        _listenNowSections.update { current ->
-            val resolvedHero = when {
-                hero.isEmpty() -> current.heroAlbums
-                hero.map { it.id } == current.heroAlbums.map { it.id } -> current.heroAlbums
-                else -> hero
-            }
-            val next = ListenNowSectionsState(
-                heroAlbums = resolvedHero,
-                recentAlbums = if (recent == current.recentAlbums) current.recentAlbums else recent,
-                newestAlbums = if (newest == current.newestAlbums) current.newestAlbums else newest,
-                frequentAlbums = if (frequent == current.frequentAlbums) current.frequentAlbums else frequent,
-                starredAlbums = if (starred == current.starredAlbums) current.starredAlbums else starred,
-                randomAlbums = if (random == current.randomAlbums) current.randomAlbums else random,
-            )
-            if (next == current) current else next
-        }
-    }
-
-    private data class HomeSectionBatch(
-        val newest: ImmutableList<Album>,
-        val recent: ImmutableList<Album>,
-        val frequent: ImmutableList<Album>,
-        val starred: ImmutableList<Album>,
-        val random: ImmutableList<Album>,
-    ) {
-        val hasAny: Boolean
-            get() = newest.isNotEmpty() ||
-                recent.isNotEmpty() ||
-                frequent.isNotEmpty() ||
-                starred.isNotEmpty() ||
-                random.isNotEmpty()
-    }
-
-    private suspend fun loadHomeSectionAlbums(
-        serverId: ServerId,
-        type: AlbumListType,
-        musicFolderId: String?,
-        force: Boolean,
-        fallback: ImmutableList<Album>,
-    ): ImmutableList<Album> = runCatchingCancellable {
-        val result = libraryRepository.loadHomeAlbumsIfStale(
+        listenNowLoader.loadLocalSections(
             serverId = serverId,
-            type = type,
-            musicFolderId = musicFolderId,
-            limit = HOME_SECTION_PAGE_SIZE,
-            force = force,
+            epoch = epoch,
+            updateSections = _listenNowSections::update,
         )
-        if (result.exceptionOrNull() is UnsupportedOperationException) {
-            if (type == AlbumListType.NEWEST) {
-                val sharedHead = libraryRepository.loadNewestAlbumsForHome(
-                    serverId = serverId,
-                    musicFolderId = musicFolderId,
-                    limit = HOME_SECTION_PAGE_SIZE,
-                )
-                if (sharedHead.exceptionOrNull() !is UnsupportedOperationException) {
-                    return@runCatchingCancellable sharedHead.getOrThrow()
-                }
-            }
-            subsonicApiClient.getAlbumList2(
-                serverId = serverId,
-                type = type,
-                size = HOME_SECTION_PAGE_SIZE,
-                musicFolderId = musicFolderId,
-            )
-        } else {
-            result.getOrThrow()
-        }
-    }.getOrElse { fallback }
+    }
 
-    /**
-     * Gentle staged server refresh respecting the global `<= 4` online sync concurrency cap:
-     * - When `force == false`, loads Room-cached home sections immediately and only refreshes
-     *   stale or empty sections via [LibraryRepository.loadHomeAlbumsIfStale] & [LibraryRepository.refreshDirectoryIfStale].
-     * - When `force == true` (manual pull-to-refresh), forces all home & directory sections to refresh.
-     * - Stage 1 (max 2 concurrent): `NEWEST` + `RECENT`, emitted immediately.
-     * - Stage 2 (max 3 concurrent): `FREQUENT` + `STARRED` + `RANDOM`, merged into Home.
-     * - Stage 3 (max 2 concurrent then sequential): `musicFolders` & `genres`, then `playlists`,
-     *   then `starred`, then `artists`.
-     */
     private suspend fun refreshMetadataAndListenNow(
         serverId: ServerId,
         musicFolderId: String?,
         epoch: Long,
         force: Boolean = false,
     ) {
-        if (!sessionCoordinator.isSessionCurrent(epoch, serverId)) return
-        var hasCachedHome = false
-        if (!force) {
-            val cached = coroutineScope {
-                val newestDeferred = async {
-                    runCatchingCancellable {
-                        libraryRepository.loadCachedHomeAlbums(serverId, AlbumListType.NEWEST, musicFolderId, HOME_SECTION_PAGE_SIZE)
-                    }.getOrDefault(persistentListOf())
-                }
-                val recentDeferred = async {
-                    runCatchingCancellable {
-                        libraryRepository.loadCachedHomeAlbums(serverId, AlbumListType.RECENT, musicFolderId, HOME_SECTION_PAGE_SIZE)
-                    }.getOrDefault(persistentListOf())
-                }
-                val frequentDeferred = async {
-                    runCatchingCancellable {
-                        libraryRepository.loadCachedHomeAlbums(serverId, AlbumListType.FREQUENT, musicFolderId, HOME_SECTION_PAGE_SIZE)
-                    }.getOrDefault(persistentListOf())
-                }
-                val starredDeferred = async {
-                    runCatchingCancellable {
-                        libraryRepository.loadCachedHomeAlbums(serverId, AlbumListType.STARRED, musicFolderId, HOME_SECTION_PAGE_SIZE)
-                    }.getOrDefault(persistentListOf())
-                }
-                val randomDeferred = async {
-                    runCatchingCancellable {
-                        libraryRepository.loadCachedHomeAlbums(serverId, AlbumListType.RANDOM, musicFolderId, HOME_SECTION_PAGE_SIZE)
-                    }.getOrDefault(persistentListOf())
-                }
-                HomeSectionBatch(
-                    newest = newestDeferred.await(),
-                    recent = recentDeferred.await(),
-                    frequent = frequentDeferred.await(),
-                    starred = starredDeferred.await(),
-                    random = randomDeferred.await(),
-                )
-            }
-            if (!sessionCoordinator.isSessionCurrent(epoch, serverId)) return
-            hasCachedHome = cached.hasAny
-            if (hasCachedHome) {
-                _listenNowSections.update { current ->
-                    mergeStage2ListenNow(
-                        current = current,
-                        newest = cached.newest.ifEmpty { current.newestAlbums },
-                        recent = cached.recent.ifEmpty { current.recentAlbums },
-                        frequent = cached.frequent.ifEmpty { current.frequentAlbums },
-                        starred = cached.starred.ifEmpty { current.starredAlbums },
-                        random = cached.random.ifEmpty { current.randomAlbums },
-                    )
-                }
-            }
-        }
-
-        val showRefreshingIndicator = force || !hasCachedHome
-        if (showRefreshingIndicator) {
-            _isRefreshing.value = true
-        }
-        try {
-            // Stage 1: Priority Home (2 concurrent calls)
-            val (newest, recent) = coroutineScope {
-                val newestDeferred = async {
-                    loadHomeSectionAlbums(
-                        serverId = serverId,
-                        type = AlbumListType.NEWEST,
-                        musicFolderId = musicFolderId,
-                        force = force,
-                        fallback = _listenNowSections.value.newestAlbums,
-                    )
-                }
-                val recentDeferred = async {
-                    loadHomeSectionAlbums(
-                        serverId = serverId,
-                        type = AlbumListType.RECENT,
-                        musicFolderId = musicFolderId,
-                        force = force,
-                        fallback = _listenNowSections.value.recentAlbums,
-                    )
-                }
-                newestDeferred.await() to recentDeferred.await()
-            }
-
-            if (!sessionCoordinator.isSessionCurrent(epoch, serverId)) return
-            _listenNowSections.update { current ->
-                mergeStage1ListenNow(current = current, newest = newest, recent = recent)
-            }
-
-            // Stage 2: Secondary Home (3 concurrent calls, within <= 4 online sync cap)
-            val (frequent, starred, random) = coroutineScope {
-                val frequentDeferred = async {
-                    loadHomeSectionAlbums(
-                        serverId = serverId,
-                        type = AlbumListType.FREQUENT,
-                        musicFolderId = musicFolderId,
-                        force = force,
-                        fallback = _listenNowSections.value.frequentAlbums,
-                    )
-                }
-                val starredDeferred = async {
-                    loadHomeSectionAlbums(
-                        serverId = serverId,
-                        type = AlbumListType.STARRED,
-                        musicFolderId = musicFolderId,
-                        force = force,
-                        fallback = _listenNowSections.value.starredAlbums,
-                    )
-                }
-                val randomDeferred = async {
-                    loadHomeSectionAlbums(
-                        serverId = serverId,
-                        type = AlbumListType.RANDOM,
-                        musicFolderId = musicFolderId,
-                        force = force,
-                        fallback = _listenNowSections.value.randomAlbums,
-                    )
-                }
-                Triple(
-                    frequentDeferred.await(),
-                    starredDeferred.await(),
-                    randomDeferred.await(),
-                )
-            }
-
-            if (!sessionCoordinator.isSessionCurrent(epoch, serverId)) return
-            _listenNowSections.update { current ->
-                mergeStage2ListenNow(
-                    current = current,
-                    newest = newest,
-                    recent = recent,
-                    frequent = frequent,
-                    starred = starred,
-                    random = random,
-                )
-            }
-
-            // Stage 3: Gentle background directory indexes (max 2 concurrent, then sequential)
-            if (!sessionCoordinator.isSessionCurrent(epoch, serverId)) return
-            coroutineScope {
-                launch {
-                    runCatchingCancellable {
-                        if (force) {
-                            libraryRepository.refreshMusicFolders(serverId)
-                        } else {
-                            libraryRepository.refreshDirectoryIfStale(serverId, LibraryDirectorySection.MUSIC_FOLDERS, musicFolderId)
-                        }
-                    }
-                }
-                launch {
-                    runCatchingCancellable {
-                        if (force) {
-                            libraryRepository.refreshGenres(serverId)
-                        } else {
-                            libraryRepository.refreshDirectoryIfStale(serverId, LibraryDirectorySection.GENRES, musicFolderId)
-                        }
-                    }
-                }
-            }
-
-            if (!sessionCoordinator.isSessionCurrent(epoch, serverId)) return
-            runCatchingCancellable {
-                if (force) {
-                    libraryRepository.refreshPlaylists(serverId)
-                } else {
-                    libraryRepository.refreshDirectoryIfStale(serverId, LibraryDirectorySection.PLAYLISTS, musicFolderId)
-                }
-            }
-
-            if (!sessionCoordinator.isSessionCurrent(epoch, serverId)) return
-            runCatchingCancellable {
-                libraryRepository.reconcileStarred(serverId, musicFolderId, afterQueueDrain = force)
-            }
-
-            if (!sessionCoordinator.isSessionCurrent(epoch, serverId)) return
-            runCatchingCancellable {
-                if (force) {
-                    libraryRepository.refreshArtists(serverId, musicFolderId)
-                } else {
-                    libraryRepository.refreshDirectoryIfStale(serverId, LibraryDirectorySection.ARTISTS, musicFolderId)
-                }
-            }
-        } catch (ce: CancellationException) {
-            throw ce
-        } finally {
-            if (showRefreshingIndicator && sessionCoordinator.isSessionCurrent(epoch, serverId)) {
-                _isRefreshing.value = false
-            }
-        }
+        listenNowLoader.refreshMetadataAndListenNow(
+            serverId = serverId,
+            musicFolderId = musicFolderId,
+            epoch = epoch,
+            force = force,
+            currentSections = _listenNowSections::value,
+            updateSections = _listenNowSections::update,
+            onRefreshingChanged = { _isRefreshing.value = it },
+        )
     }
 
     companion object {
-        const val HOME_SECTION_PAGE_SIZE: Int = 12
-        const val HOME_HERO_LIMIT: Int = 6
+        const val HOME_SECTION_PAGE_SIZE: Int = ListenNowLoader.HOME_SECTION_PAGE_SIZE
+        const val HOME_HERO_LIMIT: Int = ListenNowLoader.HOME_HERO_LIMIT
         private const val DETAIL_CACHE_LIMIT: Int = 16
         internal const val FULL_CATALOG_SYNC_STARTUP_DELAY_MS: Long = 2_000L
 
@@ -2227,26 +1961,11 @@ class LibraryBrowseViewModel internal constructor(
             current: ListenNowSectionsState,
             newest: ImmutableList<Album>,
             recent: ImmutableList<Album>,
-        ): ListenNowSectionsState {
-            // Preserve existing hero carousel during Stage 1 pull-to-refresh so covers never
-            // swap to `newest + recent` and then swap back 200ms later when Stage 2 arrives.
-            val hero = if (current.heroAlbums.isNotEmpty()) {
-                current.heroAlbums
-            } else {
-                (newest + recent)
-                    .distinctBy { it.id }
-                    .take(HOME_HERO_LIMIT)
-                    .toImmutableList()
-            }
-            val nextNewest = if (newest == current.newestAlbums) current.newestAlbums else newest
-            val nextRecent = if (recent == current.recentAlbums) current.recentAlbums else recent
-            val next = current.copy(
-                heroAlbums = hero,
-                newestAlbums = nextNewest,
-                recentAlbums = nextRecent,
-            )
-            return if (next == current) current else next
-        }
+        ): ListenNowSectionsState = ListenNowLoader.mergeStage1(
+            current = current,
+            newest = newest,
+            recent = recent,
+        )
 
         internal fun mergeStage2ListenNow(
             current: ListenNowSectionsState,
@@ -2255,25 +1974,40 @@ class LibraryBrowseViewModel internal constructor(
             frequent: ImmutableList<Album>,
             starred: ImmutableList<Album>,
             random: ImmutableList<Album>,
-        ): ListenNowSectionsState {
-            val nextHero = (frequent + newest + recent)
-                .distinctBy { it.id }
-                .take(HOME_HERO_LIMIT)
-                .toImmutableList()
-            val resolvedHero = when {
-                nextHero.isEmpty() -> current.heroAlbums
-                nextHero.map { it.id } == current.heroAlbums.map { it.id } -> current.heroAlbums
-                else -> nextHero
+        ): ListenNowSectionsState = ListenNowLoader.mergeStage2(
+            current = current,
+            newest = newest,
+            recent = recent,
+            frequent = frequent,
+            starred = starred,
+            random = random,
+        )
+    }
+}
+
+private fun <T, R> StateFlow<T>.mapState(transform: (T) -> R): StateFlow<R> =
+    DerivedStateFlow(this, transform)
+
+private class DerivedStateFlow<T, R>(
+    private val upstream: StateFlow<T>,
+    private val transform: (T) -> R,
+) : StateFlow<R> {
+    override val replayCache: List<R>
+        get() = listOf(value)
+
+    override val value: R
+        get() = transform(upstream.value)
+
+    override suspend fun collect(collector: FlowCollector<R>): Nothing {
+        var hasEmitted = false
+        var lastValue: Any? = null
+        upstream.collect { raw ->
+            val mapped = transform(raw)
+            if (!hasEmitted || lastValue != mapped) {
+                hasEmitted = true
+                lastValue = mapped
+                collector.emit(mapped)
             }
-            val next = current.copy(
-                heroAlbums = resolvedHero,
-                newestAlbums = if (newest == current.newestAlbums) current.newestAlbums else newest,
-                recentAlbums = if (recent == current.recentAlbums) current.recentAlbums else recent,
-                frequentAlbums = if (frequent == current.frequentAlbums) current.frequentAlbums else frequent,
-                starredAlbums = if (starred == current.starredAlbums) current.starredAlbums else starred,
-                randomAlbums = if (random == current.randomAlbums) current.randomAlbums else random,
-            )
-            return if (next == current) current else next
         }
     }
 }

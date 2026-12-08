@@ -611,6 +611,40 @@ class DailyRecommendationStore private constructor(
         }
     }
 
+    suspend fun recordIntents(
+        serverId: ServerId,
+        songIds: Collection<String>,
+        outcome: String,
+        occurredAtMs: Long = System.currentTimeMillis(),
+        token: String? = null,
+    ): Boolean {
+        if (occurredAtMs < 0L || outcome !in INTENT_OUTCOMES) return false
+        val distinctSongIds = songIds.asSequence().filter(String::isNotBlank).distinct().toList()
+        if (distinctSongIds.isEmpty()) return false
+        return inTransaction {
+            val source = dao.source(serverId.value)
+            val authorized = if (token != null) {
+                source.isActiveWith(token)
+            } else {
+                source?.state == DailyRecommendationSourceEntity.ACTIVE && source.lifecycleToken.isNotBlank()
+            }
+            if (!authorized) return@inTransaction false
+            dao.upsertListenEvents(
+                distinctSongIds.map { songId ->
+                    DailyRecommendationListenEventEntity(
+                        serverId = serverId.value,
+                        eventId = UUID.randomUUID().toString(),
+                        songId = songId,
+                        occurredAtMs = occurredAtMs,
+                        outcome = outcome,
+                        heardMs = 0L,
+                    )
+                },
+            )
+            true
+        }
+    }
+
     suspend fun dislikeAndRemoveFromSnapshot(
         serverId: ServerId,
         folderKey: String,

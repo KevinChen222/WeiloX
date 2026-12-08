@@ -7,6 +7,7 @@ import com.amplayer.navidrome.core.database.entity.AlbumWithRelations
 import com.amplayer.navidrome.core.database.entity.SongEntity
 import com.amplayer.navidrome.core.database.entity.SongWithRelations
 import com.amplayer.navidrome.core.model.ServerId
+import com.amplayer.navidrome.di.CatalogueArtworkModule
 import java.lang.reflect.Proxy
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals

@@ -655,6 +655,8 @@ class ServerMultiRouteSessionTest {
         override suspend fun enqueueStarMutation(serverId: ServerId, targetType: StarTargetType, targetId: String, isStarred: Boolean, createdAtEpochMs: Long, inFlightId: Long?): Long = 0L
         override suspend fun compactStarMutations(serverId: ServerId) = Unit
         override suspend fun getPendingStarMutations(serverId: ServerId, limit: Int): ImmutableList<PendingStarMutation> = stars
+        override suspend fun countPendingSyncMutations(serverId: ServerId): Int =
+            scrobbles.count { it.serverId == serverId } + stars.count { it.serverId == serverId }
         override suspend fun deleteStarMutations(ids: List<Long>) = Unit
         override suspend fun quarantineStarMutation(id: Long) = Unit
         override suspend fun setAlbumStarredLocal(serverId: ServerId, albumId: String, isStarred: Boolean, starredAtEpochMs: Long?) = Unit

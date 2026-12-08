@@ -161,6 +161,7 @@ internal interface DailyRecommendationsData {
     suspend fun readPlayable(scope: DailyScope, token: String, day: Long, revision: Long): List<Song>
     suspend fun dislike(scope: DailyScope, token: String, day: Long, songId: String, nowMs: Long): Boolean
     suspend fun recordIntent(serverId: ServerId, songId: String, outcome: String): Boolean
+    suspend fun flushPendingCloudSync(scope: DailyScope, day: Long, clock: DailyClock) {}
 }
 
 @Singleton
@@ -280,9 +281,12 @@ internal class RoomDailyRecommendationsData @Inject constructor(
         if (updated && !scope.local) {
             cloudAsyncScope.launch {
                 runCatchingCancellable {
-                    if (offline.first() || !hasNetwork()) return@launch
                     val config = servers.activeServer.first()?.takeIf { DailyScope.from(it) == scope }
                         ?: return@launch
+                    if (offline.first() || !hasNetwork()) {
+                        cloudSync.enqueueOfflineDislike(config, songId)
+                        return@launch
+                    }
                     cloudSync.syncDislike(config, songId)
                 }
             }
@@ -299,6 +303,19 @@ internal class RoomDailyRecommendationsData @Inject constructor(
         songId = songId,
         outcome = outcome,
     )
+
+    override suspend fun flushPendingCloudSync(scope: DailyScope, day: Long, clock: DailyClock) {
+        if (scope.local || offline.first() || !hasNetwork()) return
+        val config = servers.activeServer.first()?.takeIf { DailyScope.from(it) == scope } ?: return
+        runCatchingCancellable {
+            cloudSync.flushPendingOfflineSync(
+                server = config,
+                scope = scope,
+                day = day,
+                nowMs = clock.nowMs(),
+            )
+        }
+    }
 
     override suspend fun build(request: DailyBuild, current: () -> Boolean): Boolean {
         val (scope, day, token, kind, previous, allowRemote, clock) = request
@@ -482,19 +499,33 @@ internal class RoomDailyRecommendationsData @Inject constructor(
             }
         }
 
-        // Stage 6: Publish to cloud playlist and read back for concurrent-writer convergence.
-        if (committed && activeConfig != null && remoteOnline && publishedSongs.isNotEmpty() && remoteValid() && !offline.first()) {
-            cloudSync.publishAndVerifyDailySnapshot(
-                server = activeConfig,
-                scope = scope,
-                day = day,
-                manualOrdinal = ordinal,
-                algorithmVersion = ALGORITHM_VERSION,
-                songs = publishedSongs,
-                nowMs = clock.nowMs(),
-                zoneId = clock.zone(),
-                existingPlaylistId = cloudPreSync.existingRecoPlaylistId,
-            )
+        // Stage 6: Publish to cloud playlist and read back for concurrent-writer convergence, or
+        // enqueue an offline publish marker when disconnected so the next online sync replays it.
+        if (committed && activeConfig != null && !scope.local && publishedSongs.isNotEmpty()) {
+            if (remoteOnline && remoteValid() && !offline.first()) {
+                cloudSync.publishAndVerifyDailySnapshot(
+                    server = activeConfig,
+                    scope = scope,
+                    day = day,
+                    manualOrdinal = ordinal,
+                    algorithmVersion = ALGORITHM_VERSION,
+                    songs = publishedSongs,
+                    nowMs = clock.nowMs(),
+                    zoneId = clock.zone(),
+                    existingPlaylistId = cloudPreSync.existingRecoPlaylistId,
+                )
+            } else {
+                cloudSync.enqueueOfflinePublish(
+                    server = activeConfig,
+                    scope = scope,
+                    day = day,
+                    manualOrdinal = ordinal,
+                    algorithmVersion = ALGORITHM_VERSION,
+                    songs = publishedSongs,
+                    nowMs = clock.nowMs(),
+                    zoneId = clock.zone(),
+                )
+            }
         }
 
         // Stage 7: Prune expired history rows.

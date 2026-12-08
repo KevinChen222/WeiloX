@@ -121,7 +121,7 @@ internal class DataStoreServerRepository(
     private val sharedOkHttpClient: okhttp3.OkHttpClient? = null,
     private val streamingOkHttpClient: okhttp3.OkHttpClient? = null,
     scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
-) : ServerRepository {
+) : ServerRepository, java.io.Closeable {
 
     private val probedServerIds = ConcurrentHashMap.newKeySet<ServerId>()
     private val probeSemaphore = Semaphore(MAX_CONCURRENT_ENDPOINT_PROBES)
@@ -135,18 +135,20 @@ internal class DataStoreServerRepository(
     internal val registrySyncCount: Int
         get() = _registrySyncCount.get()
 
-    init {
-        scope.launch {
-            try {
-                dataStore.data.collect { prefs ->
-                    applyPersistedServers(prefs[SERVERS_KEY])
-                }
-            } finally {
-                if (!initialSyncDone.isCompleted) {
-                    initialSyncDone.complete(Unit)
-                }
+    private val syncJob = scope.launch {
+        try {
+            dataStore.data.collect { prefs ->
+                applyPersistedServers(prefs[SERVERS_KEY])
+            }
+        } finally {
+            if (!initialSyncDone.isCompleted) {
+                initialSyncDone.complete(Unit)
             }
         }
+    }
+
+    override fun close() {
+        syncJob.cancel()
     }
 
     override val routeRuntimeStates: StateFlow<Map<ServerId, ServerRouteRuntimeState>>

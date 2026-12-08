@@ -20,10 +20,15 @@ import com.amplayer.navidrome.core.database.recommendations.DailyRecommendationS
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.playback.DataStorePlaybackSettingsRepository
 import com.amplayer.navidrome.core.playback.DefaultPlaybackController
+import com.amplayer.navidrome.core.playback.PlaybackAudioOutputController
+import com.amplayer.navidrome.core.playback.PlaybackCacheController
 import com.amplayer.navidrome.core.playback.PlaybackController
+import com.amplayer.navidrome.core.playback.PlaybackDownloadController
 import com.amplayer.navidrome.core.playback.PlaybackEngine
+import com.amplayer.navidrome.core.playback.PlaybackLyricsBridgeController
 import com.amplayer.navidrome.core.playback.PlaybackSettings
 import com.amplayer.navidrome.core.playback.PlaybackSettingsRepository
+import com.amplayer.navidrome.core.playback.PlaybackTransportController
 import com.amplayer.navidrome.core.playback.auto.AndroidAutoMediaTree
 import com.amplayer.navidrome.core.playback.autoplay.AutoplayRadioController
 import com.amplayer.navidrome.core.playback.cache.AudioCacheKeyFactory
@@ -67,12 +72,15 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.components.SingletonComponent
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
+import java.io.Closeable
 import javax.inject.Qualifier
 import javax.inject.Singleton
 
@@ -82,18 +90,24 @@ internal annotation class PlaybackSettingsDataStore
 
 internal class OfflineModeFlagHolder(
     settingsRepository: PlaybackSettingsRepository,
-) {
+    externalScope: CoroutineScope? = null,
+) : Closeable {
     @Volatile
     var isOfflineMode: Boolean = false
         private set
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val ownsScope = externalScope == null
+    private val scope = externalScope ?: CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val observerJob: Job = scope.launch {
+        settingsRepository.settings.collectLatest { settings ->
+            isOfflineMode = settings.offlineMode
+        }
+    }
 
-    init {
-        scope.launch {
-            settingsRepository.settings.collectLatest { settings ->
-                isOfflineMode = settings.offlineMode
-            }
+    override fun close() {
+        observerJob.cancel()
+        if (ownsScope) {
+            scope.cancel()
         }
     }
 }
@@ -420,4 +434,29 @@ internal object PlaybackModule {
         context = context,
         playbackEngine = playbackEngine,
     )
+
+    @Provides
+    fun providePlaybackTransportController(
+        controller: PlaybackController,
+    ): PlaybackTransportController = controller
+
+    @Provides
+    fun providePlaybackDownloadController(
+        controller: PlaybackController,
+    ): PlaybackDownloadController = controller
+
+    @Provides
+    fun providePlaybackCacheController(
+        controller: PlaybackController,
+    ): PlaybackCacheController = controller
+
+    @Provides
+    fun providePlaybackAudioOutputController(
+        controller: PlaybackController,
+    ): PlaybackAudioOutputController = controller
+
+    @Provides
+    fun providePlaybackLyricsBridgeController(
+        controller: PlaybackController,
+    ): PlaybackLyricsBridgeController = controller
 }

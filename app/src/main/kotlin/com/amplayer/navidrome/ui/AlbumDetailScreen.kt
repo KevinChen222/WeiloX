@@ -157,6 +157,8 @@ import com.amplayer.navidrome.ui.navigation.computeAlbumHeroShadowStrength
 import com.amplayer.navidrome.ui.navigation.shouldHoldColdAlbumBackdropGate
 import com.amplayer.navidrome.ui.player.NowPlayingIcons
 import com.amplayer.navidrome.ui.player.buildDolbyAtmosBadgeLabel
+import com.amplayer.navidrome.ui.common.LocalSongActions
+import com.amplayer.navidrome.ui.common.NoOpSongActions
 import com.amplayer.navidrome.ui.playlists.LocalPlaylistActions
 import com.kyant.capsule.ContinuousCapsule
 import com.kyant.capsule.ContinuousRoundedRectangle
@@ -191,16 +193,16 @@ fun AlbumDetailScreen(
     isPlaying: Boolean,
     onBack: () -> Unit,
     onPlayAlbum: (Album, List<Song>, startIndex: Int, shuffle: Boolean) -> Unit,
-    onPlaySingleSongOnly: ((Song) -> Unit)? = null,
-    onPlayNext: (Song) -> Unit,
-    onPlayLater: (Song) -> Unit,
-    onToggleStar: (Song) -> Unit,
-    onGoToArtists: (ServerId, ImmutableList<ArtistRef>) -> Unit,
-    onShowMediaInfo: (Song) -> Unit,
+    onPlaySingleSongOnly: ((Song) -> Unit)? = LocalSongActions.current.takeUnless { it === NoOpSongActions }?.let { it::playSingleSongOnly },
+    onPlayNext: (Song) -> Unit = LocalSongActions.current::playNext,
+    onPlayLater: (Song) -> Unit = LocalSongActions.current::playLater,
+    onToggleStar: (Song) -> Unit = LocalSongActions.current::toggleStar,
+    onGoToArtists: (ServerId, ImmutableList<ArtistRef>) -> Unit = LocalSongActions.current::goToArtists,
+    onShowMediaInfo: (Song) -> Unit = LocalSongActions.current::showMediaInfo,
     offlineMode: Boolean = false,
     downloadedSongIds: ImmutableSet<String> = persistentSetOf(),
     onDownloadAlbum: ((Album, List<Song>) -> Unit)? = null,
-    onDownloadSong: ((Song) -> Unit)? = null,
+    onDownloadSong: ((Song) -> Unit)? = LocalSongActions.current.takeUnless { it === NoOpSongActions }?.let { it::downloadSong },
     onToggleFavoriteAlbum: ((Album) -> Unit)? = null,
     onPlayAlbumNext: ((List<Song>) -> Unit)? = null,
     onPlayAlbumLater: ((List<Song>) -> Unit)? = null,

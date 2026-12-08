@@ -7,6 +7,7 @@ import com.amplayer.navidrome.core.model.EndpointRouteMode
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.isCacheTimestampFresh
 import com.amplayer.navidrome.core.subsonic.network.newSubsonicCall
+import java.io.Closeable
 import java.io.IOException
 import javax.net.ssl.SSLException
 import kotlin.coroutines.resume
@@ -19,6 +20,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
@@ -57,18 +59,37 @@ class CoverArtworkCache internal constructor(
     private val jitterMs: (Long) -> Long = { delayMs -> Random.nextLong(delayMs / 4 + 1) },
     private val wallClockMs: () -> Long = { System.currentTimeMillis() },
     private val ttlMsProvider: () -> Long = { CacheRuntimePolicy.ttlMs(CacheResourceKind.REMOTE_ARTWORK) },
-) {
+    externalScope: CoroutineScope? = null,
+) : Closeable {
     private val lock = Any()
     private val storageLock = Any()
     private val memory = CoverArtworkMemoryStore()
     private val exactMeta = LinkedHashMap<CoverArtworkKey, ArtworkValidationMeta>(32, 0.75f, true)
     private val albumMeta = LinkedHashMap<CoverArtworkAlbumKey, AlbumValidationMeta>(32, 0.75f, true)
     @Volatile private var storageGeneration = 0L
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val ownsScope = externalScope == null
+    private val scope = externalScope ?: CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val flights = mutableMapOf<FlightKey, Flight>()
     private val albumFlights = mutableMapOf<AlbumFlightKey, MutableSet<Flight>>()
     private val revalidations = mutableMapOf<CoverArtworkKey, Job>()
     private val failures = LinkedHashMap<CoverArtworkKey, FailureWindow>(16, 0.75f, true)
+
+    override fun close() {
+        val activeFlights: List<Flight>
+        val activeRevalidations: List<Job>
+        synchronized(lock) {
+            activeFlights = flights.values.toList()
+            flights.clear()
+            albumFlights.clear()
+            activeRevalidations = revalidations.values.toList()
+            revalidations.clear()
+        }
+        activeFlights.forEach { it.result.cancel() }
+        activeRevalidations.forEach { it.cancel() }
+        if (ownsScope) {
+            scope.cancel()
+        }
+    }
 
     /**
      * [album] and [cachedSizes] enable thumbnail reuse across cover IDs and sizes, respectively.

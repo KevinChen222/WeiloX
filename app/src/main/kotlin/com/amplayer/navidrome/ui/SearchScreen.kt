@@ -96,6 +96,7 @@ import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.ui.common.ArtistAvatarArtwork
 import com.amplayer.navidrome.ui.navigation.LocalAlbumZoomController
 import com.amplayer.navidrome.ui.navigation.LocalIsNavTransitioning
+import com.amplayer.navidrome.ui.common.LocalSongActions
 import com.amplayer.navidrome.ui.playlists.LocalPlaylistActions
 import kotlin.math.abs
 import kotlinx.collections.immutable.ImmutableList
@@ -147,12 +148,8 @@ fun SearchScreen(
     onOpenArtist: (Artist) -> Unit,
     onPlaySong: (Song) -> Unit,
     onPlayAlbumQuick: (Album, AlbumQuickPlayMode) -> Unit,
-    onPlayNextSong: (Song) -> Unit,
-    onPlayLaterSong: (Song) -> Unit,
-    onToggleStarSong: (Song) -> Unit,
-    onGoToAlbum: (ServerId, String) -> Unit,
-    onGoToArtists: (ServerId, ImmutableList<ArtistRef>) -> Unit,
-    onShowMediaInfo: (Song) -> Unit,
+    onPlayNextSong: (Song) -> Unit = LocalSongActions.current::playNext,
+    onPlayLaterSong: (Song) -> Unit = LocalSongActions.current::playLater,
     listState: LazyListState = rememberLazyListState(),
     modifier: Modifier = Modifier,
 ) {
@@ -220,10 +217,6 @@ fun SearchScreen(
                     onPlayAlbumQuick = onPlayAlbumQuick,
                     onPlayNextSong = onPlayNextSong,
                     onPlayLaterSong = onPlayLaterSong,
-                    onToggleStarSong = onToggleStarSong,
-                    onGoToAlbum = onGoToAlbum,
-                    onGoToArtists = onGoToArtists,
-                    onShowMediaInfo = onShowMediaInfo,
                 )
             }
         }
@@ -362,15 +355,12 @@ private fun SearchActiveContent(
     onPlayAlbumQuick: (Album, AlbumQuickPlayMode) -> Unit,
     onPlayNextSong: (Song) -> Unit,
     onPlayLaterSong: (Song) -> Unit,
-    onToggleStarSong: (Song) -> Unit,
-    onGoToAlbum: (ServerId, String) -> Unit,
-    onGoToArtists: (ServerId, ImmutableList<ArtistRef>) -> Unit,
-    onShowMediaInfo: (Song) -> Unit,
 ) {
     val colors = AmTheme.colors
     val bottomClearance = LocalAmBottomChromePadding.current
     val contextMenu = LocalAmContextMenuState.current
     val playlistActions = LocalPlaylistActions.current
+    val songActions = LocalSongActions.current
     val density = LocalDensity.current
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
@@ -726,7 +716,7 @@ private fun SearchActiveContent(
                                                 dismissKeyboard()
                                                 playlistActions.addAlbum(target)
                                             },
-                                            onGoToArtists = onGoToArtists,
+                                            onGoToArtists = songActions::goToArtists,
                                         )
                                     },
                                 )
@@ -797,14 +787,14 @@ private fun SearchActiveContent(
                                             onPlayNext = onPlayNextSong,
                                             onPlayLater = onPlayLaterSong,
                                             showQueueActions = true,
-                                            onToggleStar = onToggleStarSong,
+                                            onToggleStar = songActions::toggleStar,
                                             onAddToPlaylist = { target ->
                                                 dismissKeyboard()
                                                 playlistActions.add(listOf(target))
                                             },
-                                            onGoToAlbum = onGoToAlbum,
-                                            onGoToArtists = onGoToArtists,
-                                            onShowMediaInfo = onShowMediaInfo,
+                                            onGoToAlbum = songActions::goToAlbum,
+                                            onGoToArtists = songActions::goToArtists,
+                                            onShowMediaInfo = songActions::showMediaInfo,
                                         )
                                     },
                                 )
