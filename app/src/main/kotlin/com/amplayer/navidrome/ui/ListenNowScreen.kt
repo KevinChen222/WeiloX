@@ -115,8 +115,12 @@ import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import ui.feice.mochi.effect.mask.MochiSmoothGradient
 import ui.feice.mochi.effect.overscroll.mochiContainedScroll
 import ui.feice.mochi.effect.overscroll.rememberMochiOverscrollEffect
+import com.amplayer.navidrome.core.jelly.JellyZoomPhase
 import com.amplayer.navidrome.core.liquidglass.components.LiquidGlassCircleButton
 import com.amplayer.navidrome.core.liquidglass.components.LiquidGlassStyle
+import com.amplayer.navidrome.core.liquidglass.optics.LiquidBackdrop
+import com.amplayer.navidrome.core.liquidglass.optics.liquidGlassSource
+import com.amplayer.navidrome.core.liquidglass.optics.rememberLiquidBackdrop
 import com.amplayer.navidrome.core.liquidglass.optics.rememberQuantizedBlurEffectPool
 import com.amplayer.navidrome.core.model.Album
 import com.amplayer.navidrome.core.model.ArtistRef
@@ -135,6 +139,7 @@ import com.amplayer.navidrome.ui.navigation.HERO_EDITORIAL_BLUR_DOWNSCALE
 import com.amplayer.navidrome.ui.navigation.HERO_EDITORIAL_BLUR_RADIUS_DP
 import com.amplayer.navidrome.ui.navigation.LocalAlbumZoomController
 import com.amplayer.navidrome.ui.navigation.LocalAlbumZoomTopChromeKey
+import com.amplayer.navidrome.ui.navigation.LocalIsNavTransitioning
 import com.amplayer.navidrome.ui.navigation.RootTabReselectOutcome
 import com.amplayer.navidrome.ui.navigation.albumZoomSourceArtwork
 import com.amplayer.navidrome.ui.navigation.albumZoomSourceTopChrome
@@ -202,7 +207,7 @@ fun rememberListenNowScrollStates(): ListenNowScrollStates {
  * Pure, distraction-free iOS 26 Apple Music Home ("主页") screen:
  * - Zero technical debug chips or redundant refresh buttons.
  * - Large Title + top-right circular user avatar opening [SettingsCenterScreen].
- * - Free-scrolling Hero Carousel + Recently Added / Recently Played / Frequent / Starred / Random carousels.
+ * - Free-scrolling Hero Carousel + Recently Played / Recently Added / Frequent / Starred / Random carousels.
  */
 @Composable
 fun ListenNowScreen(
@@ -371,7 +376,32 @@ fun ListenNowScreen(
         effectiveHero
     }
 
+    val orderedSections = remember(
+        listenNow.recentAlbums.isNotEmpty(),
+        recentHistory.isNotEmpty(),
+        effectiveNewest.isNotEmpty(),
+        listenNow.frequentAlbums.isNotEmpty(),
+        listenNow.starredAlbums.isNotEmpty(),
+        listenNow.randomAlbums.isNotEmpty(),
+    ) {
+        resolveListenNowSectionOrder(
+            hasRecentAlbums = listenNow.recentAlbums.isNotEmpty(),
+            hasRecentHistory = recentHistory.isNotEmpty(),
+            hasNewestAlbums = effectiveNewest.isNotEmpty(),
+            hasFrequentAlbums = listenNow.frequentAlbums.isNotEmpty(),
+            hasStarredAlbums = listenNow.starredAlbums.isNotEmpty(),
+            hasRandomAlbums = listenNow.randomAlbums.isNotEmpty(),
+        )
+    }
+
     val browseBackdropAllowed = LocalAmBrowseBackdropAllowed.current
+    val isNavTransitioning = LocalIsNavTransitioning.current
+    val albumZoomController = LocalAlbumZoomController.current
+    val isOccludedByAlbumZoom = albumZoomController != null &&
+        albumZoomController.isActive &&
+        albumZoomController.phase == JellyZoomPhase.SETTLED
+    val topBarBackdrop = rememberLiquidBackdrop()
+    val topBarSamplingAllowed = !isNavTransitioning && !isOccludedByAlbumZoom && browseBackdropAllowed()
     val homeTopChromeKey = remember { AlbumZoomTopChromeKey() }
     val hoistedChevronForward = WeiloMochiIcons.chevronForward()
     val hoistedMusicalNotes = WeiloMochiIcons.musicalNotes(selected = false)
@@ -387,6 +417,21 @@ fun ListenNowScreen(
             overscrollEffect = overscroll,
             modifier = Modifier
                 .fillMaxSize()
+                .liquidGlassSource(
+                    backdrop = topBarBackdrop,
+                    enabled = topBarSamplingAllowed,
+                    onDrawOverlay = if (albumZoomController?.isActive == true) {
+                        { backdropOriginInRoot ->
+                            albumZoomController.drawPatchedSourceArtworkInBackdrop(
+                                key = homeTopChromeKey,
+                                backdropOriginInRoot = backdropOriginInRoot,
+                                drawScope = this,
+                            )
+                        }
+                    } else {
+                        null
+                    },
+                )
                 .mochiRefreshHold(refreshState)
                 .background(colors.bgCanvas)
                 .testTag("m0_home_list"),
@@ -556,89 +601,96 @@ fun ListenNowScreen(
                 }
             }
 
-            if (effectiveNewest.isNotEmpty()) {
-                item(key = "section_newest", contentType = "album_carousel") {
-                    AlbumHorizontalCarousel(
-                        title = "最近添加",
-                        albums = effectiveNewest,
-                        testTagPrefix = "album_card_",
-                        rowState = scrollStates.newest,
-                        onOpenAlbum = onOpenAlbum,
-                        onOpenAlbumWithAnchor = onOpenAlbumWithAnchor,
-                        onAlbumLongPress = openAlbumMenu,
-                    )
-                }
-            }
+            orderedSections.forEach { section ->
+                when (section) {
+                    ListenNowSection.RECENT_ALBUMS -> {
+                        item(key = "section_recent", contentType = "album_carousel") {
+                            AlbumHorizontalCarousel(
+                                title = "最近播放",
+                                albums = listenNow.recentAlbums,
+                                testTagPrefix = "recent_album_",
+                                rowState = scrollStates.recent,
+                                onOpenAlbum = onOpenAlbum,
+                                onOpenAlbumWithAnchor = onOpenAlbumWithAnchor,
+                                onAlbumLongPress = openAlbumMenu,
+                            )
+                        }
+                    }
 
-            if (listenNow.recentAlbums.isNotEmpty()) {
-                item(key = "section_recent", contentType = "album_carousel") {
-                    AlbumHorizontalCarousel(
-                        title = "最近播放",
-                        albums = listenNow.recentAlbums,
-                        testTagPrefix = "recent_album_",
-                        rowState = scrollStates.recent,
-                        onOpenAlbum = onOpenAlbum,
-                        onOpenAlbumWithAnchor = onOpenAlbumWithAnchor,
-                        onAlbumLongPress = openAlbumMenu,
-                    )
-                }
-            } else if (recentHistory.isNotEmpty()) {
-                item(key = "section_recent_history", contentType = "recent_songs_carousel") {
-                    RecentSongsCarousel(
-                        songs = recentHistory,
-                        rowState = scrollStates.recentHistory,
-                        onPlaySong = onPlaySong,
-                        onSongLongPress = openSongMenu,
-                    )
-                }
-            }
+                    ListenNowSection.RECENT_HISTORY -> {
+                        item(key = "section_recent_history", contentType = "recent_songs_carousel") {
+                            RecentSongsCarousel(
+                                songs = recentHistory,
+                                rowState = scrollStates.recentHistory,
+                                onPlaySong = onPlaySong,
+                                onSongLongPress = openSongMenu,
+                            )
+                        }
+                    }
 
-            if (listenNow.frequentAlbums.isNotEmpty()) {
-                item(key = "section_frequent", contentType = "album_carousel") {
-                    AlbumHorizontalCarousel(
-                        title = "常听精选",
-                        albums = listenNow.frequentAlbums,
-                        testTagPrefix = "frequent_album_",
-                        rowState = scrollStates.frequent,
-                        onOpenAlbum = onOpenAlbum,
-                        onOpenAlbumWithAnchor = onOpenAlbumWithAnchor,
-                        onAlbumLongPress = openAlbumMenu,
-                    )
-                }
-            }
+                    ListenNowSection.NEWEST -> {
+                        item(key = "section_newest", contentType = "album_carousel") {
+                            AlbumHorizontalCarousel(
+                                title = "最近添加",
+                                albums = effectiveNewest,
+                                testTagPrefix = "album_card_",
+                                rowState = scrollStates.newest,
+                                onOpenAlbum = onOpenAlbum,
+                                onOpenAlbumWithAnchor = onOpenAlbumWithAnchor,
+                                onAlbumLongPress = openAlbumMenu,
+                            )
+                        }
+                    }
 
-            if (listenNow.starredAlbums.isNotEmpty()) {
-                item(key = "section_starred", contentType = "album_carousel") {
-                    AlbumHorizontalCarousel(
-                        title = stringResource(R.string.favorites_title),
-                        albums = listenNow.starredAlbums,
-                        testTagPrefix = "starred_album_",
-                        rowState = scrollStates.starred,
-                        onOpenAlbum = onOpenAlbum,
-                        onOpenAlbumWithAnchor = onOpenAlbumWithAnchor,
-                        onAlbumLongPress = openAlbumMenu,
-                    )
-                }
-            }
+                    ListenNowSection.FREQUENT -> {
+                        item(key = "section_frequent", contentType = "album_carousel") {
+                            AlbumHorizontalCarousel(
+                                title = "常听精选",
+                                albums = listenNow.frequentAlbums,
+                                testTagPrefix = "frequent_album_",
+                                rowState = scrollStates.frequent,
+                                onOpenAlbum = onOpenAlbum,
+                                onOpenAlbumWithAnchor = onOpenAlbumWithAnchor,
+                                onAlbumLongPress = openAlbumMenu,
+                            )
+                        }
+                    }
 
-            if (listenNow.randomAlbums.isNotEmpty()) {
-                item(key = "section_random", contentType = "album_carousel") {
-                    AlbumHorizontalCarousel(
-                        title = "随机漫游",
-                        albums = listenNow.randomAlbums,
-                        testTagPrefix = "random_album_",
-                        rowState = scrollStates.random,
-                        onOpenAlbum = onOpenAlbum,
-                        onOpenAlbumWithAnchor = onOpenAlbumWithAnchor,
-                        onAlbumLongPress = openAlbumMenu,
-                    )
+                    ListenNowSection.STARRED -> {
+                        item(key = "section_starred", contentType = "album_carousel") {
+                            AlbumHorizontalCarousel(
+                                title = stringResource(R.string.favorites_title),
+                                albums = listenNow.starredAlbums,
+                                testTagPrefix = "starred_album_",
+                                rowState = scrollStates.starred,
+                                onOpenAlbum = onOpenAlbum,
+                                onOpenAlbumWithAnchor = onOpenAlbumWithAnchor,
+                                onAlbumLongPress = openAlbumMenu,
+                            )
+                        }
+                    }
+
+                    ListenNowSection.RANDOM -> {
+                        item(key = "section_random", contentType = "album_carousel") {
+                            AlbumHorizontalCarousel(
+                                title = "随机漫游",
+                                albums = listenNow.randomAlbums,
+                                testTagPrefix = "random_album_",
+                                rowState = scrollStates.random,
+                                onOpenAlbum = onOpenAlbum,
+                                onOpenAlbumWithAnchor = onOpenAlbumWithAnchor,
+                                onAlbumLongPress = openAlbumMenu,
+                            )
+                        }
+                    }
                 }
             }
         }
 
         ListenNowPinnedTopBar(
             collapseState = collapseState,
-            canSampleBackdrop = { browseBackdropAllowed() },
+            backdrop = topBarBackdrop,
+            canSampleBackdrop = { topBarSamplingAllowed },
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .albumZoomSourceTopChrome(homeTopChromeKey),
@@ -663,6 +715,7 @@ fun ListenNowScreen(
 @Composable
 private fun ListenNowPinnedTopBar(
     collapseState: AmLargeTitleCollapseState,
+    backdrop: LiquidBackdrop,
     canSampleBackdrop: () -> Boolean,
     modifier: Modifier = Modifier,
 ) {
@@ -670,11 +723,43 @@ private fun ListenNowPinnedTopBar(
         title = "主页",
         visible = collapseState.isPinned,
         modifier = modifier,
-        backdrop = null,
+        backdrop = backdrop,
         canSampleBackdrop = canSampleBackdrop,
         useProgressiveScrim = true,
         showCollapsedTitle = false,
     )
+}
+
+/**
+ * Ordered content carousels below "为你精选" on the Home ("主页") screen.
+ * Recently Played (`RECENT_ALBUMS` or `RECENT_HISTORY` fallback) sits directly under the Hero
+ * carousel, followed by Recently Added (`NEWEST`) and the remaining discovery shelves.
+ */
+internal enum class ListenNowSection {
+    RECENT_ALBUMS,
+    RECENT_HISTORY,
+    NEWEST,
+    FREQUENT,
+    STARRED,
+    RANDOM,
+}
+
+internal fun resolveListenNowSectionOrder(
+    hasRecentAlbums: Boolean,
+    hasRecentHistory: Boolean,
+    hasNewestAlbums: Boolean,
+    hasFrequentAlbums: Boolean,
+    hasStarredAlbums: Boolean,
+    hasRandomAlbums: Boolean,
+): List<ListenNowSection> = buildList(capacity = 5) {
+    when {
+        hasRecentAlbums -> add(ListenNowSection.RECENT_ALBUMS)
+        hasRecentHistory -> add(ListenNowSection.RECENT_HISTORY)
+    }
+    if (hasNewestAlbums) add(ListenNowSection.NEWEST)
+    if (hasFrequentAlbums) add(ListenNowSection.FREQUENT)
+    if (hasStarredAlbums) add(ListenNowSection.STARRED)
+    if (hasRandomAlbums) add(ListenNowSection.RANDOM)
 }
 
 internal val LocalCustomAvatarPath = compositionLocalOf<String?> { null }

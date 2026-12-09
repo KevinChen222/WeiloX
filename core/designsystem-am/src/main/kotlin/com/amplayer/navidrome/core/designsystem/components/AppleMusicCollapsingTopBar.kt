@@ -37,7 +37,6 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -63,6 +62,7 @@ import com.amplayer.navidrome.core.liquidglass.optics.LiquidBackdrop
 import com.amplayer.navidrome.core.liquidglass.optics.LiquidBackdropEffects
 import com.amplayer.navidrome.core.liquidglass.optics.LocalLiquidBackdrop
 import com.amplayer.navidrome.core.liquidglass.optics.liquidBackdropSurface
+import com.amplayer.navidrome.core.liquidglass.optics.liquidProgressiveTopBlur
 import com.amplayer.navidrome.core.liquidglass.optics.resolveAdaptiveProgressiveTopScrimColor
 import com.amplayer.navidrome.core.liquidglass.tokens.LocalLiquidGlassTier
 import com.amplayer.navidrome.core.liquidglass.tuning.LocalLiquidGlassTuning
@@ -378,30 +378,71 @@ internal fun resolvePinnedTopBarGlassPalette(colors: AmColors): PinnedTopBarGlas
     )
 }
 
+internal const val TOP_PROGRESSIVE_SCRIM_BLURRED_TOP_ALPHA: Float = 0.78f
+internal const val TOP_PROGRESSIVE_SCRIM_FALLBACK_TOP_ALPHA: Float = 0.94f
+val DEFAULT_TOP_PROGRESSIVE_BLUR_RADIUS: Dp = 12.dp
+private val TOP_PROGRESSIVE_SCRIM_OVERHANG: Dp = 18.dp
+
+internal fun resolveTopProgressiveScrimTopAlpha(isBlurActive: Boolean): Float =
+    if (isBlurActive) TOP_PROGRESSIVE_SCRIM_BLURRED_TOP_ALPHA else TOP_PROGRESSIVE_SCRIM_FALLBACK_TOP_ALPHA
+
+private class TopProgressiveScrimBrushCache {
+    private var cachedColor: Color = Color.Unspecified
+    private var cachedHeight: Float = Float.NaN
+    private var blurredBrush: Brush? = null
+    private var fallbackBrush: Brush? = null
+
+    fun obtain(baseColor: Color, height: Float, isBlurActive: Boolean): Brush {
+        if (cachedColor != baseColor || cachedHeight != height || blurredBrush == null || fallbackBrush == null) {
+            cachedColor = baseColor
+            cachedHeight = height
+            blurredBrush = buildTopProgressiveScrimBrush(
+                baseColor = baseColor,
+                startY = 0f,
+                endY = height,
+                topAlpha = TOP_PROGRESSIVE_SCRIM_BLURRED_TOP_ALPHA,
+            )
+            fallbackBrush = buildTopProgressiveScrimBrush(
+                baseColor = baseColor,
+                startY = 0f,
+                endY = height,
+                topAlpha = TOP_PROGRESSIVE_SCRIM_FALLBACK_TOP_ALPHA,
+            )
+        }
+        return if (isBlurActive) blurredBrush!! else fallbackBrush!!
+    }
+}
+
 /**
  * Builds the canonical anti-banding vertical progressive top scrim brush backed by
  * [MochiSmoothGradient] (16 smoothstep stops in `LinearExtendedSrgb` on API 29+), shared by
- * [AmTopProgressiveScrim] and `AlbumZoomTransitionHost` Sub-layer C4 for exact Light/Dark/OLED
- * parity with zero offscreen blur cost.
+ * [AmTopProgressiveScrim] and `AlbumZoomTransitionHost` for exact Light/Dark/OLED parity.
  */
 fun buildTopProgressiveScrimBrush(
     baseColor: Color,
     startY: Float = 0f,
     endY: Float = Float.POSITIVE_INFINITY,
+    topAlpha: Float = TOP_PROGRESSIVE_SCRIM_FALLBACK_TOP_ALPHA,
 ): Brush = MochiSmoothGradient.vertical(
-    from = baseColor.copy(alpha = 0.94f),
+    from = baseColor.copy(alpha = topAlpha.coerceIn(0f, 1f)),
     to = baseColor.copy(alpha = 0f),
     startY = startY,
     endY = endY,
 )
 
 /**
- * Soft edge-free vertical protective gradient scrim for top-level browse tabs and floating headers.
+ * Soft edge-free vertical progressive top blur + protective gradient scrim for top-level browse
+ * tabs and floating headers.
  *
- * Uses a cached [MochiSmoothGradient] anti-banding vertical gradient (`y = 0` protective mist ->
- * `y = height` exact `0f`) with zero offscreen `DstIn` blur pass and zero `ImageReader` readback
- * so 120Hz scrolling stays locked within the 8.33ms frame budget. Visibility is gated strictly via
- * [alphaProvider] in the layer/draw phase.
+ * - **API 33+ with live [backdrop] & [enableProgressiveBlur]**: renders a `0.5x` half-resolution
+ *   two-pass separable variable-radius Gaussian blur (`maxBlurRadius` at `y = 0` -> exact `0` at
+ *   `y = height`, zero hard edge line, zero `DstIn` offscreen layer, zero idle frames) overlaid
+ *   with a cached [MochiSmoothGradient] mist (`0.78 -> 0f`) so scrolling content softens
+ *   progressively as it enters the top bar while keeping status-bar icons crisp.
+ * - **API 29–32 / static fallback / disabled**: falls back seamlessly to the cached
+ *   [MochiSmoothGradient] (`0.94 -> 0f`) with zero GPU blur cost.
+ * - Visibility and sampling are gated strictly in the draw phase via [alphaProvider] and
+ *   [canSampleBackdrop] for zero recomposition during 120Hz scrolling.
  */
 @Composable
 fun AmTopProgressiveScrim(
@@ -411,42 +452,39 @@ fun AmTopProgressiveScrim(
     backdrop: LiquidBackdrop? = LocalLiquidBackdrop.current,
     enableProgressiveBlur: Boolean = LocalAmBrowseBackdropAllowed.current(),
     topBackdropDarkness: Float? = null,
+    maxBlurRadius: Dp = DEFAULT_TOP_PROGRESSIVE_BLUR_RADIUS,
+    canSampleBackdrop: (() -> Boolean)? = null,
 ) {
-    @Suppress("UNUSED_VARIABLE")
-    val keepCompatBackdropParam = backdrop
-    @Suppress("UNUSED_VARIABLE")
-    val keepCompatBlurParam = enableProgressiveBlur
+    val glassTier = LocalLiquidGlassTier.current
     val effectiveScrimColor = remember(baseColor, topBackdropDarkness) {
         resolveAdaptiveProgressiveTopScrimColor(
             baseScrimColor = baseColor,
             topBackdropDarkness = topBackdropDarkness,
         )
     }
+    val brushCache = remember { TopProgressiveScrimBrushCache() }
 
     Box(
-        modifier = modifier
-            .graphicsLayer {
-                val raw = alphaProvider()
-                alpha = if (raw.isFinite()) raw.coerceIn(0f, 1f) else 0f
-            }
-            .drawWithCache {
-                val gradientBrush = if (effectiveScrimColor.alpha > 0.001f && size.height > 0f) {
-                    buildTopProgressiveScrimBrush(
+        modifier = modifier.liquidProgressiveTopBlur(
+            backdrop = backdrop,
+            maxBlurRadius = maxBlurRadius,
+            scrimColor = Color.Transparent,
+            alphaProvider = alphaProvider,
+            blurEnabled = enableProgressiveBlur,
+            glassTier = glassTier,
+            topBackdropDarkness = null,
+            canSampleBackdrop = canSampleBackdrop,
+            onDrawOverlay = { isBlurActive, a ->
+                if (effectiveScrimColor.alpha > 0.001f && size.width > 0f && size.height > 0f) {
+                    val brush = brushCache.obtain(
                         baseColor = effectiveScrimColor,
-                        startY = 0f,
-                        endY = size.height,
+                        height = size.height,
+                        isBlurActive = isBlurActive,
                     )
-                } else {
-                    null
-                }
-                onDrawBehind {
-                    val raw = alphaProvider()
-                    val a = if (raw.isFinite()) raw.coerceIn(0f, 1f) else 0f
-                    if (gradientBrush != null && a > 0.001f && size.width > 0f && size.height > 0f) {
-                        drawRect(brush = gradientBrush)
-                    }
+                    drawRect(brush = brush, alpha = a)
                 }
             },
+        ),
     )
 }
 
@@ -456,7 +494,8 @@ fun AmTopProgressiveScrim(
  * divider spring-fade in cleanly once [visible] becomes true (`APPLE_MUSIC_UI_SPEC.md` §1.3).
  *
  * When [useProgressiveScrim] is `true`, replaces the rectangular frosted bar and bottom hairline
- * with [AmTopProgressiveScrim] (`bgCanvas@0.94 -> 0.72 -> 0.30 -> Transparent`, zero blur cost).
+ * with [AmTopProgressiveScrim] (progressive variable-radius blur + smooth vertical mist with an
+ * `18.dp` soft bottom overhang, falling back cleanly to a `0.94 -> 0f` gradient on API 29–32).
  * Set [showCollapsedTitle] to `false` on primary tab screens where the bottom dock already
  * highlights the active tab, preventing the inline title from colliding with trailing capsules.
  */
@@ -490,8 +529,8 @@ fun AmPinnedGlassTopBar(
     val currentOnGlassVisibleChanged by rememberUpdatedState(onGlassVisibleChanged)
     val currentCanSampleBackdrop by rememberUpdatedState(canSampleBackdrop)
 
-    LaunchedEffect(isGlassVisible, useProgressiveScrim) {
-        currentOnGlassVisibleChanged?.invoke(isGlassVisible && !useProgressiveScrim)
+    LaunchedEffect(isGlassVisible) {
+        currentOnGlassVisibleChanged?.invoke(isGlassVisible)
     }
     DisposableEffect(Unit) {
         onDispose { currentOnGlassVisibleChanged?.invoke(false) }
@@ -501,8 +540,8 @@ fun AmPinnedGlassTopBar(
         modifier = modifier.fillMaxWidth(),
     ) {
         // Background layer:
-        // - useProgressiveScrim: permanently mounted zero-blur cached gradient scrim gated strictly
-        //   via alphaProvider in layer/draw phase (never unmounted/recreated at 38dp crossings).
+        // - useProgressiveScrim: permanently mounted progressive variable-radius blur + smooth
+        //   gradient scrim gated strictly via alphaProvider & canSampleBackdrop in draw phase.
         // - non-progressive: live 4dp refraction-free frosted glass bar.
         if (useProgressiveScrim) {
             AmTopProgressiveScrim(
@@ -511,6 +550,7 @@ fun AmPinnedGlassTopBar(
                 alphaProvider = { barAlphaState.value },
                 backdrop = backdrop,
                 enableProgressiveBlur = blurEnabled,
+                canSampleBackdrop = { currentCanSampleBackdrop?.invoke() != false },
             )
         } else if (isGlassVisible) {
             val palette = remember(colors) { resolvePinnedTopBarGlassPalette(colors) }
@@ -566,11 +606,18 @@ fun AmPinnedGlassTopBar(
             )
         }
 
-        // Foreground 44dp navigation row
+        // Foreground 44dp navigation row (+ 18dp soft feather overhang under progressive scrim)
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .statusBarsPadding()
+                .then(
+                    if (useProgressiveScrim) {
+                        Modifier.padding(bottom = TOP_PROGRESSIVE_SCRIM_OVERHANG)
+                    } else {
+                        Modifier
+                    },
+                )
                 .height(spacing.pinnedTopBarHeight)
                 .padding(horizontal = 12.dp),
         ) {

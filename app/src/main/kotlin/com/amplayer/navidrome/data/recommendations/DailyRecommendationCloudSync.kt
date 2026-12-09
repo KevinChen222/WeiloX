@@ -526,8 +526,9 @@ internal class DailyRecommendationCloudSync internal constructor(
     /**
      * Checks the hidden daily-recommendation playlist on the server. When an offline publish
      * marker is pending for `(serverId, day)`, prioritizes replaying it—unless the server already
-     * holds a newer/authoritative snapshot for [day], in which case the remote snapshot is adopted
-     * and merged (excluding locally disliked tracks) and the pending marker is cleared.
+     * holds a newer/authoritative snapshot for [day] (strictly higher `alg`, or equal `alg` with
+     * `ord >= pending.manualOrdinal`), in which case the remote snapshot is adopted and merged
+     * (excluding locally disliked tracks) and the pending marker is cleared.
      */
     suspend fun tryAdoptRemoteDailySnapshot(
         server: ServerConfig,
@@ -536,6 +537,7 @@ internal class DailyRecommendationCloudSync internal constructor(
         localOrdinal: Int,
         nowMs: Long,
         preloadedPlaylists: List<Playlist>? = null,
+        minAlgorithmVersion: Int = DAILY_RECOMMENDATIONS_ALGORITHM_VERSION,
     ): RemoteAdoptOutcome {
         if (server.isLocalFolder || scope.local || server.username.isBlank()) return RemoteAdoptOutcome()
         return withTimeoutOrNull(ADOPT_TIMEOUT_MS) {
@@ -567,11 +569,12 @@ internal class DailyRecommendationCloudSync internal constructor(
                 if (pending != null) {
                     val dislikedIds = syncStore.listDislikedSongIds(server.id) +
                         pendingStore.getPendingDislikes(server.id)
-                    if (remoteMeta != null &&
+                    val remoteBeatsPending = remoteMeta != null &&
                         remoteMeta.day == todayYyyyMmDd &&
                         scopedSongs.isNotEmpty() &&
-                        remoteMeta.ord >= pending.manualOrdinal
-                    ) {
+                        (remoteMeta.alg > pending.algorithmVersion ||
+                            (remoteMeta.alg == pending.algorithmVersion && remoteMeta.ord >= pending.manualOrdinal))
+                    if (remoteBeatsPending) {
                         val mergedRemoteSongs = scopedSongs.filterNot { it.id in dislikedIds }
                             .ifEmpty { scopedSongs }
                         val adopted = syncStore.adoptRemoteSnapshot(
@@ -640,7 +643,12 @@ internal class DailyRecommendationCloudSync internal constructor(
                 }
 
                 if (recoPlaylist == null) return@runCatchingCancellable RemoteAdoptOutcome()
-                if (remoteMeta != null && remoteMeta.day == todayYyyyMmDd && remoteMeta.ord >= localOrdinal && scopedSongs.isNotEmpty()) {
+                if (remoteMeta != null &&
+                    remoteMeta.day == todayYyyyMmDd &&
+                    remoteMeta.alg >= minAlgorithmVersion &&
+                    remoteMeta.ord >= localOrdinal &&
+                    scopedSongs.isNotEmpty()
+                ) {
                     val adopted = syncStore.adoptRemoteSnapshot(
                         serverId = server.id,
                         folderKey = scope.folderKey,
@@ -1012,8 +1020,9 @@ internal class DailyRecommendationCloudSync internal constructor(
         }
 
         /**
-         * Convergence tie-breaker after publishing: higher manual ordinal wins; on equal ordinal,
-         * the earlier writer (`at` smaller) wins, with ties broken by `gen` lexicographical order.
+         * Convergence tie-breaker after publishing: higher algorithm version always wins; on equal
+         * algorithm version, higher manual ordinal wins; on equal ordinal, the earlier writer (`at`
+         * smaller) wins, with ties broken by `gen` lexicographical order.
          */
         fun shouldAdoptPeerAfterWrite(
             local: DailyRecommendationCloudComment,
@@ -1021,6 +1030,7 @@ internal class DailyRecommendationCloudSync internal constructor(
         ): Boolean {
             if (remote.day != local.day) return false
             if (remote.gen == local.gen) return false
+            if (remote.alg != local.alg) return remote.alg > local.alg
             if (remote.ord != local.ord) return remote.ord > local.ord
             return remote.at < local.at || (remote.at == local.at && remote.gen < local.gen)
         }

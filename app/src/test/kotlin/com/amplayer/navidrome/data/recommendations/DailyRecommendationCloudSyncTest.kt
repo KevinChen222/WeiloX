@@ -129,7 +129,7 @@ class DailyRecommendationCloudSyncTest {
                 DailyRecommendationCloudComment(
                     day = todayYyyyMmDd,
                     tz = "Asia/Shanghai",
-                    alg = 2,
+                    alg = DAILY_RECOMMENDATIONS_ALGORITHM_VERSION,
                     ord = 1,
                     gen = "dev-a",
                     at = 1_733_550_000_000L,
@@ -171,7 +171,7 @@ class DailyRecommendationCloudSyncTest {
                 DailyRecommendationCloudComment(
                     day = 20261206,
                     tz = "Asia/Shanghai",
-                    alg = 2,
+                    alg = DAILY_RECOMMENDATIONS_ALGORITHM_VERSION,
                     ord = 0,
                     gen = "dev-a",
                     at = 1_733_450_000_000L,
@@ -444,7 +444,7 @@ class DailyRecommendationCloudSyncTest {
                 DailyRecommendationCloudComment(
                     day = todayYyyyMmDd,
                     tz = "Asia/Shanghai",
-                    alg = 2,
+                    alg = DAILY_RECOMMENDATIONS_ALGORITHM_VERSION,
                     ord = 0,
                     gen = "dev-a",
                     at = 1_733_550_000_000L,
@@ -497,7 +497,7 @@ class DailyRecommendationCloudSyncTest {
                 DailyRecommendationCloudComment(
                     day = todayYyyyMmDd,
                     tz = "Asia/Shanghai",
-                    alg = 2,
+                    alg = DAILY_RECOMMENDATIONS_ALGORITHM_VERSION,
                     ord = 0,
                     gen = "dev-a",
                     at = 1_733_550_000_000L,
@@ -949,6 +949,132 @@ class DailyRecommendationCloudSyncTest {
         )
         sync.syncSignalsAndDislikes(server = server, nowMs = 1_733_550_030_000L)
         assertTrue(api.updateCalls.isEmpty())
+    }
+
+    @Test
+    fun `flushPendingOfflineSync pushes pending v3 snapshot over remote v2 without downgrading`() = runTest {
+        val api = FakeCloudApi()
+        val store = FakeSyncStore()
+        val pendingStore = InMemoryDailyRecommendationPendingSyncStore()
+        val sync = createSync(api = api, store = store, deviceTag = "dev-v3", pendingStore = pendingStore)
+
+        // Remote cloud playlist still holds today's older alg=2 snapshot (ord=0).
+        api.putPlaylist(
+            Playlist(
+                id = "pl-reco-v2",
+                serverId = serverId,
+                name = DailyRecommendationStore.DAILY_RECO_PLAYLIST_NAME,
+                owner = "alice",
+                isPublic = false,
+                comment = DailyRecommendationCloudSync.formatComment(
+                    DailyRecommendationCloudComment(
+                        day = todayYyyyMmDd,
+                        tz = zone.id,
+                        alg = 2,
+                        ord = 0,
+                        gen = "dev-old",
+                        at = 1_733_550_000_000L,
+                    ),
+                ),
+            ),
+            listOf(song("old-v2-1"), song("old-v2-2")),
+        )
+
+        // Local device has a pending alg=3 snapshot (ord=0).
+        sync.enqueueOfflinePublish(
+            server = server,
+            scope = scope,
+            day = todayEpochDay,
+            manualOrdinal = 0,
+            algorithmVersion = DAILY_RECOMMENDATIONS_ALGORITHM_VERSION,
+            songs = listOf(song("new-v3-1"), song("new-v3-2")),
+            nowMs = 1_733_550_050_000L,
+            zoneId = zone,
+        )
+
+        val flushed = sync.flushPendingOfflineSync(
+            server = server,
+            scope = scope,
+            day = todayEpochDay,
+            nowMs = 1_733_550_090_000L,
+        )
+
+        assertTrue(flushed)
+        // Must NOT adopt the older v2 snapshot into Room.
+        assertTrue(store.adoptedCalls.isEmpty())
+        // Pending queue is cleared after successfully pushing v3 to cloud.
+        assertNull(pendingStore.getPendingPublish(serverId, todayEpochDay))
+        val updated = api.getPlaylist(serverId, "pl-reco-v2")
+        assertEquals(listOf("new-v3-1", "new-v3-2"), updated.songs.map(Song::id))
+        val parsed = DailyRecommendationCloudSync.parseComment(updated.playlist.comment)
+        assertEquals(DAILY_RECOMMENDATIONS_ALGORITHM_VERSION, parsed?.alg)
+        assertEquals(0, parsed?.ord)
+        assertEquals("dev-v3", parsed?.gen)
+    }
+
+    @Test
+    fun `tryAdoptRemoteDailySnapshot without pending ignores older algorithm version while preserving playlistId`() = runTest {
+        val api = FakeCloudApi()
+        val store = FakeSyncStore()
+        val sync = createSync(api = api, store = store, deviceTag = "dev-v3")
+
+        val olderAlgPlaylist = Playlist(
+            id = "pl-reco-old-alg",
+            serverId = serverId,
+            name = DailyRecommendationStore.DAILY_RECO_PLAYLIST_NAME,
+            owner = "alice",
+            isPublic = false,
+            comment = DailyRecommendationCloudSync.formatComment(
+                DailyRecommendationCloudComment(
+                    day = todayYyyyMmDd,
+                    tz = zone.id,
+                    alg = DAILY_RECOMMENDATIONS_ALGORITHM_VERSION - 1,
+                    ord = 2,
+                    gen = "dev-v2",
+                    at = 1_733_550_000_000L,
+                ),
+            ),
+        )
+        api.putPlaylist(olderAlgPlaylist, listOf(song("old-1"), song("old-2")))
+
+        val outcome = sync.tryAdoptRemoteDailySnapshot(
+            server = server,
+            scope = scope,
+            day = todayEpochDay,
+            localOrdinal = 0,
+            nowMs = 1_733_550_010_000L,
+        )
+
+        assertNull(outcome.adoptedSnapshot)
+        assertEquals("pl-reco-old-alg", outcome.existingPlaylistId)
+        assertEquals(DAILY_RECOMMENDATIONS_ALGORITHM_VERSION - 1, outcome.remoteComment?.alg)
+        assertTrue(store.adoptedCalls.isEmpty())
+    }
+
+    @Test
+    fun `shouldAdoptPeerAfterWrite prioritizes algorithm version and never downgrades alg 3 to alg 2`() {
+        val localV3 = DailyRecommendationCloudComment(
+            day = todayYyyyMmDd,
+            tz = zone.id,
+            alg = 3,
+            ord = 0,
+            gen = "dev-b",
+            at = 1_733_550_050_000L,
+        )
+        // Lower-alg peer never wins, even with earlier timestamp and higher manual ordinal.
+        assertFalse(
+            DailyRecommendationCloudSync.shouldAdoptPeerAfterWrite(
+                local = localV3,
+                remote = localV3.copy(alg = 2, ord = 2, gen = "dev-a", at = 1_733_550_000_000L),
+            ),
+        )
+        // Higher-alg peer wins, even with later timestamp and lower manual ordinal.
+        assertTrue(
+            DailyRecommendationCloudSync.shouldAdoptPeerAfterWrite(
+                local = localV3.copy(ord = 2, at = 1_733_550_000_000L),
+                remote = localV3.copy(alg = 4, ord = 0, gen = "dev-z", at = 1_733_550_099_000L),
+            ),
+        )
     }
 
     private fun createSync(

@@ -311,7 +311,8 @@ fun LibraryRootScreen(
     val topBarBackdrop = rememberLiquidBackdrop()
     val switcherBackdrop = rememberLiquidBackdrop()
     var showSourceSwitcher by rememberSaveable { mutableStateOf(false) }
-    val pinnedTopBarSamplingEnabled = collapseState.isPinned &&
+    var isTopBarGlassVisible by remember { mutableStateOf(false) }
+    val pinnedTopBarSamplingEnabled = (collapseState.isPinned || isTopBarGlassVisible) &&
         !isNavTransitioning &&
         !isOccludedByAlbumZoom &&
         browseBackdropAllowed()
@@ -349,12 +350,16 @@ fun LibraryRootScreen(
                 .liquidGlassSource(
                     backdrop = topBarBackdrop,
                     enabled = pinnedTopBarSamplingEnabled,
-                    onDrawOverlay = { backdropOriginInRoot ->
-                        albumZoomController?.drawPatchedSourceArtworkInBackdrop(
-                            key = rootTopChromeKey,
-                            backdropOriginInRoot = backdropOriginInRoot,
-                            drawScope = this,
-                        )
+                    onDrawOverlay = if (albumZoomController?.isActive == true) {
+                        { backdropOriginInRoot ->
+                            albumZoomController.drawPatchedSourceArtworkInBackdrop(
+                                key = rootTopChromeKey,
+                                backdropOriginInRoot = backdropOriginInRoot,
+                                drawScope = this,
+                            )
+                        }
+                    } else {
+                        null
                     },
                 )
                 .background(colors.bgCanvas)
@@ -747,6 +752,7 @@ fun LibraryRootScreen(
                 .albumZoomSourceTopChrome(rootTopChromeKey),
             backdrop = topBarBackdrop,
             canSampleBackdrop = { pinnedTopBarSamplingEnabled },
+            onGlassVisibleChanged = { isTopBarGlassVisible = it },
             useProgressiveScrim = true,
             showCollapsedTitle = false,
             actions = {

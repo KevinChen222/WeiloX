@@ -126,8 +126,8 @@ internal class FreezableLayerBackdrop(
     override val isCoordinatesDependent: Boolean = true
 
     internal var layerCoordinates: LayoutCoordinates? by mutableStateOf(null)
-    internal var hasRecorded: Boolean = false
-    internal var isSourceEnabled: Boolean = true
+    internal var hasRecorded: Boolean by mutableStateOf(false)
+    internal var isSourceEnabled: Boolean by mutableStateOf(true)
     internal var layer0DrawEpoch: Long = 0L
     internal var layer0ActiveUntilNs: Long = 0L
     private var inverseLayerScope: BackdropInverseLayerScope? = null
@@ -276,7 +276,9 @@ internal class FreezableLayerBackdropElement(
         val backdropChanged = previousBackdrop !== backdrop
         val enabledChanged = node.enabled != enabled
         if (backdropChanged && previousBackdrop != null) {
-            previousBackdrop.isSourceEnabled = false
+            if (previousBackdrop.isSourceEnabled) {
+                previousBackdrop.isSourceEnabled = false
+            }
             previousBackdrop.layerCoordinates = null
         }
         node.backdrop = backdrop
@@ -284,7 +286,9 @@ internal class FreezableLayerBackdropElement(
         node.freezeRecording = freezeRecording
         node.onDrawOverlay = onDrawOverlay
         if (backdrop != null) {
-            backdrop.isSourceEnabled = enabled
+            if (backdrop.isSourceEnabled != enabled) {
+                backdrop.isSourceEnabled = enabled
+            }
             val coords = node.latestCoordinates
             if (backdropChanged && coords != null && coords.isAttached) {
                 backdrop.layerCoordinates = coords
@@ -382,7 +386,9 @@ internal class FreezableLayerBackdropNode(
 
     override fun onAttach() {
         val current = backdrop ?: return
-        current.isSourceEnabled = enabled
+        if (current.isSourceEnabled != enabled) {
+            current.isSourceEnabled = enabled
+        }
         if (enabled) {
             current.markLayer0Active(LAYER0_INITIAL_WARMUP_GRACE_NS)
         }
@@ -446,7 +452,9 @@ internal class FreezableLayerBackdropNode(
                     drawContext.density = prevDensity
                 }
             }
-            activeBackdrop.hasRecorded = true
+            if (!activeBackdrop.hasRecorded) {
+                activeBackdrop.hasRecorded = true
+            }
             activeBackdrop.markLayer0Draw()
             drawLayer(activeBackdrop.graphicsLayer)
             return
@@ -469,7 +477,9 @@ internal class FreezableLayerBackdropNode(
                 drawContext.density = prevDensity
             }
         }
-        activeBackdrop.hasRecorded = true
+        if (!activeBackdrop.hasRecorded) {
+            activeBackdrop.hasRecorded = true
+        }
         activeBackdrop.markLayer0Draw()
     }
 

@@ -3,6 +3,7 @@ package com.amplayer.navidrome.ui
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.amplayer.navidrome.core.model.Album
+import com.amplayer.navidrome.core.model.DailyRecommendationRollover
 import com.amplayer.navidrome.core.model.ServerConfig
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
@@ -17,7 +18,6 @@ import com.amplayer.navidrome.data.recommendations.DailySnapshot
 import com.amplayer.navidrome.data.recommendations.DailySourceTransitions
 import com.amplayer.navidrome.data.recommendations.RoomDailyRecommendationsData
 import dagger.hilt.android.lifecycle.HiltViewModel
-import java.time.Instant
 import javax.inject.Inject
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
@@ -96,7 +96,7 @@ class DailyRecommendationsViewModel internal constructor(
     private var readJob: Job? = null
     private var catalogJob: Job? = null
     private var buildJob: Job? = null
-    private var midnightJob: Job? = null
+    private var rolloverJob: Job? = null
     private var signalsJob: Job? = null
     private var reconcileJob: Job? = null
     private var lastAutomatic = Long.MIN_VALUE
@@ -154,10 +154,24 @@ class DailyRecommendationsViewModel internal constructor(
                 val next = server?.let(::targetOf)
                 val localManifestChanged = old?.isLocalFolder == true && server?.id == old.id &&
                     old.primaryUrl != server.primaryUrl
-                if (target != next || old == null || server == null || old.id != server.id || localManifestChanged ||
-                    old.routeMode != server.routeMode || old.preferredEndpointId != server.preferredEndpointId ||
-                    old.resolvedEndpoints() != server.resolvedEndpoints() || old.authMode != server.authMode ||
-                    old.username != server.username || old.capabilities != server.capabilities
+                val hasValidTodaySnapshot = next != null && snapshotRead && snapshot?.let { row ->
+                    row.day == next.day &&
+                        row.songs.isNotEmpty() &&
+                        !row.provisional &&
+                        row.algorithmVersion >= CURRENT_ALGORITHM_VERSION &&
+                        !(row.itemCount >= MINIMUM_LIST_SIZE && row.songs.size < MINIMUM_LIST_SIZE && !row.repairUsed)
+                } == true
+                val authChanged = old != null && server != null && (
+                    old.authMode != server.authMode || old.username != server.username
+                    )
+                val connectionMetadataChanged = old != null && server != null && (
+                    old.routeMode != server.routeMode ||
+                        old.preferredEndpointId != server.preferredEndpointId ||
+                        old.resolvedEndpoints() != server.resolvedEndpoints() ||
+                        old.capabilities != server.capabilities
+                    )
+                if (target != next || old == null || server == null || old.id != server.id ||
+                    localManifestChanged || authChanged || (connectionMetadataChanged && !hasValidTodaySnapshot)
                 ) {
                     if (localManifestChanged) committed.keys.removeAll { it.scope.serverId == old?.id }
                     replaceTarget(next, subscribe = true, useMirror = !localManifestChanged)
@@ -175,10 +189,11 @@ class DailyRecommendationsViewModel internal constructor(
                 launch {
                     data.clockOrNetworkChanges.collect {
                         val next = active?.let(::targetOf)
-                        if (next != target && !awaitingSwitch) replaceTarget(next, subscribe = true, useMirror = true)
-                        else {
-                            scheduleMidnight()
-                            ensureToday()
+                        if (next != target && !awaitingSwitch) {
+                            replaceTarget(next, subscribe = true, useMirror = true)
+                        } else {
+                            scheduleRollover()
+                            reconcile(trySupplement = false)
                         }
                     }
                 }
@@ -217,7 +232,7 @@ class DailyRecommendationsViewModel internal constructor(
 
     private fun targetOf(server: ServerConfig) = Target(DailyScope.from(server), today())
 
-    private fun today(): Long = Instant.ofEpochMilli(clock.nowMs()).atZone(clock.zone()).toLocalDate().toEpochDay()
+    private fun today(): Long = DailyRecommendationRollover.epochDay(clock.nowMs(), clock.zone())
 
     private fun replaceTarget(next: Target?, subscribe: Boolean, useMirror: Boolean) {
         val old = target
@@ -228,10 +243,12 @@ class DailyRecommendationsViewModel internal constructor(
         snapshotRead = false
         catalogCount = null
         catalogChanged = false
-        attemptedVersionUpgradeRevision = null
+        if (old != next) {
+            attemptedVersionUpgradeRevision = null
+            lastManual = Long.MIN_VALUE
+        }
         snapshot = next?.takeIf { useMirror }?.let(committed::get)
         lastAutomatic = Long.MIN_VALUE
-        if (old != next) lastManual = Long.MIN_VALUE
         render(snapshot)
         if (!visible || !subscribe || next == null) return
         tokenJob = coroutineScope.launch {
@@ -252,7 +269,7 @@ class DailyRecommendationsViewModel internal constructor(
                 if (registered != null && readJob == null) observeTarget(next, generation, registered)
             }
         }
-        scheduleMidnight()
+        scheduleRollover()
     }
 
     private fun observeTarget(next: Target, epoch: Long, registered: String) {
@@ -317,15 +334,15 @@ class DailyRecommendationsViewModel internal constructor(
         maybeBuild(kind)
     }
 
-    private fun scheduleMidnight() {
-        midnightJob?.cancel()
+    private fun scheduleRollover() {
+        rolloverJob?.cancel()
         if (!visible || target == null) return
-        midnightJob = coroutineScope.launch {
-            val now = Instant.ofEpochMilli(clock.nowMs()).atZone(clock.zone())
-            val next = now.toLocalDate().plusDays(1).atStartOfDay(now.zone).toInstant().toEpochMilli()
-            delay((next - now.toInstant().toEpochMilli()).coerceAtLeast(1))
+        rolloverJob = coroutineScope.launch {
+            val nowMs = clock.nowMs()
+            val nextMs = DailyRecommendationRollover.nextRolloverEpochMs(nowMs, clock.zone())
+            delay((nextMs - nowMs).coerceAtLeast(1L))
             // Drop the completed handle before replacing the target to avoid cancelling our continuation.
-            midnightJob = null
+            rolloverJob = null
             replaceTarget(active?.let(::targetOf), subscribe = !awaitingSwitch, useMirror = true)
         }
     }
@@ -387,7 +404,7 @@ class DailyRecommendationsViewModel internal constructor(
                     })
                     reconcileCatalog()
                 } else if (ownsBuild() && selected.day != today()) {
-                    // A suspended publication may cross midnight before the system event arrives.
+                    // A suspended publication may cross the 04:00 rollover before the system event arrives.
                     buildJob = null
                     replaceTarget(active?.let(::targetOf), subscribe = !awaitingSwitch, useMirror = true)
                 }
@@ -536,7 +553,7 @@ class DailyRecommendationsViewModel internal constructor(
 
     private fun cancelWork() {
         tokenJob?.cancel(); tokenJob = null
-        midnightJob?.cancel(); midnightJob = null
+        rolloverJob?.cancel(); rolloverJob = null
         cancelTargetWork()
     }
 

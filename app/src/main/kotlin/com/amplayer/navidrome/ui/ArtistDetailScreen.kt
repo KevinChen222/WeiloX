@@ -355,12 +355,16 @@ fun ArtistDetailScreen(
                 .liquidGlassSource(
                     backdrop = activeGlassBackdrop,
                     enabled = backdropRecordingEnabled,
-                    onDrawOverlay = { backdropOriginInRoot ->
-                        albumZoomController?.drawPatchedSourceArtworkInBackdrop(
-                            key = artistTopChromeKey,
-                            backdropOriginInRoot = backdropOriginInRoot,
-                            drawScope = this,
-                        )
+                    onDrawOverlay = if (albumZoomController?.isActive == true) {
+                        { backdropOriginInRoot ->
+                            albumZoomController.drawPatchedSourceArtworkInBackdrop(
+                                key = artistTopChromeKey,
+                                backdropOriginInRoot = backdropOriginInRoot,
+                                drawScope = this,
+                            )
+                        }
+                    } else {
+                        null
                     },
                 ),
         ) {

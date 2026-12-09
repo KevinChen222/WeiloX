@@ -303,14 +303,24 @@ class DailyRecommendationRankerTest {
     }
 
     @Test
-    fun eventCapUsesLocalMidnightAfterDaylightSavingShift() {
+    fun eventCapUsesLocalRolloverAfterDaylightSavingShift() {
         val track = song("one", artist = "artist")
-        val localMidnight = Instant.parse("2025-03-10T04:00:00Z").toEpochMilli()
-        val events = listOf(-20L, -10L, 10L, 20L).map { event(track.id, localMidnight + it * 60_000) }
-        val defaultInput = input(listOf(track), events).copy(nowMs = localMidnight + 30 * 60_000)
+        // 2025-03-10 04:00 EDT (post-DST spring-forward in America/New_York) = 08:00 UTC.
+        val localRollover = Instant.parse("2025-03-10T08:00:00Z").toEpochMilli()
+        val events = listOf(-20L, -10L, 10L, 20L).map { event(track.id, localRollover + it * 60_000) }
+        val defaultInput = input(listOf(track), events).copy(nowMs = localRollover + 30 * 60_000)
         val utc = DailyRecommendationRanker.rankWithAffinity(defaultInput)
         val local = DailyRecommendationRanker.rankWithAffinity(defaultInput.copy(zoneId = ZoneId.of("America/New_York")))
         assertTrue(local.artistAffinity.values.single() > utc.artistAffinity.values.single())
+
+        // At 00:00 EDT (= 04:00 UTC), America/New_York has not rolled over yet (all 4 events stay in
+        // one logical day, capped at 3), while UTC crosses its 04:00 rollover (2 + 2 = 4 events).
+        val localMidnight = Instant.parse("2025-03-10T04:00:00Z").toEpochMilli()
+        val midnightEvents = listOf(-20L, -10L, 10L, 20L).map { event(track.id, localMidnight + it * 60_000) }
+        val midnightInput = input(listOf(track), midnightEvents).copy(nowMs = localMidnight + 30 * 60_000)
+        val utcAt0400 = DailyRecommendationRanker.rankWithAffinity(midnightInput)
+        val nyAt0000 = DailyRecommendationRanker.rankWithAffinity(midnightInput.copy(zoneId = ZoneId.of("America/New_York")))
+        assertTrue(utcAt0400.artistAffinity.values.single() > nyAt0000.artistAffinity.values.single())
     }
 
     @Test

@@ -336,4 +336,104 @@ class SignalPathRowsTest {
         assertEquals(R.string.signal_dac_bit_perfect_yes, bpRows[R.string.signal_dac_bit_perfect_support]?.resource)
         assertEquals("192000 Hz · PCM 32 bit", bpRows[R.string.signal_hardware_format]?.literal)
     }
+
+    @Test
+    fun overallSignalPathStatusClassifiesBitPerfectDirectEnhancedAndWarningStates() {
+        val output = PlaybackAudioOutput(192_000, 2, PlaybackPcmEncoding.PCM_24_BIT)
+        val sameChanges = PlaybackPcmChanges.between(output, output)
+        val hiResMedia = PlayerMediaInfo(badgeLabel = "Hi-Res Lossless", isAtmos = false)
+
+        val bitPerfectStatus = resolveSignalPathOverallStatus(
+            mediaInfo = hiResMedia,
+            playbackState = PlaybackUiState(directBypass = true),
+            appliedGainDb = null,
+            output = output,
+            changes = sameChanges,
+            device = PlaybackOutputDevice(
+                type = AudioDeviceInfo.TYPE_USB_DEVICE,
+                productName = "Chord Mojo 2",
+                mixerStatus = MixerNegotiationStatus.BIT_PERFECT_ACTIVE,
+                backendKind = OutputBackendKind.AAUDIO_MMAP_EXCLUSIVE,
+            ),
+            telemetry = null,
+        )
+        assertEquals(R.string.signal_status_bit_perfect, bitPerfectStatus.label.resource)
+        assertEquals(SignalPathTone.BIT_PERFECT, bitPerfectStatus.tone)
+        assertEquals(5, bitPerfectStatus.stageTones.size)
+        assertEquals(SignalPathTone.BIT_PERFECT, bitPerfectStatus.stageTones[4])
+        assertEquals(R.string.signal_badge_mixer_bit_perfect, bitPerfectStatus.stageStatusLabels[4]?.resource)
+
+        val activeDspStatus = resolveSignalPathOverallStatus(
+            mediaInfo = hiResMedia,
+            playbackState = PlaybackUiState(
+                directBypass = false,
+                dspSettings = DspSettings(
+                    parametricEq = ParametricEqSettings(
+                        enabled = true,
+                        bands = listOf(PeqBand(PeqFilterType.PEAK, 1_000.0, 1.4, 3.0)),
+                    ),
+                ),
+            ),
+            appliedGainDb = null,
+            output = output,
+            changes = sameChanges,
+            device = null,
+            telemetry = null,
+        )
+        assertEquals(R.string.signal_status_dsp_enhanced, activeDspStatus.label.resource)
+        assertEquals(SignalPathTone.ENHANCED, activeDspStatus.tone)
+        assertEquals(SignalPathTone.ENHANCED, activeDspStatus.stageTones[2])
+        assertEquals(R.string.signal_badge_dsp_active, activeDspStatus.stageStatusLabels[2]?.resource)
+
+        val resampledChanges = PlaybackPcmChanges.between(
+            decoded = PlaybackAudioOutput(192_000, 2, PlaybackPcmEncoding.PCM_24_BIT),
+            written = PlaybackAudioOutput(48_000, 2, PlaybackPcmEncoding.PCM_16_BIT),
+        )
+        val warningStatus = resolveSignalPathOverallStatus(
+            mediaInfo = hiResMedia,
+            playbackState = PlaybackUiState(directBypass = true),
+            appliedGainDb = null,
+            output = PlaybackAudioOutput(48_000, 2, PlaybackPcmEncoding.PCM_16_BIT),
+            changes = resampledChanges,
+            device = null,
+            telemetry = null,
+        )
+        assertEquals(R.string.signal_status_converted, warningStatus.label.resource)
+        assertEquals(SignalPathTone.WARNING, warningStatus.tone)
+        assertEquals(SignalPathTone.WARNING, warningStatus.stageTones[2])
+        assertEquals(SignalPathTone.WARNING, warningStatus.stageTones[3])
+    }
+
+    @Test
+    fun overlayScrimDismissesOnlyOnCleanUnconsumedTapWhileVisible() {
+        assertEquals(
+            true,
+            NowPlayingGlassOverlayMath.shouldDismissOnScrimRelease(
+                isVisible = true,
+                exceededTouchSlop = false,
+                childConsumedGesture = false,
+            ),
+        )
+        assertFalse(
+            NowPlayingGlassOverlayMath.shouldDismissOnScrimRelease(
+                isVisible = true,
+                exceededTouchSlop = true,
+                childConsumedGesture = false,
+            ),
+        )
+        assertFalse(
+            NowPlayingGlassOverlayMath.shouldDismissOnScrimRelease(
+                isVisible = true,
+                exceededTouchSlop = false,
+                childConsumedGesture = true,
+            ),
+        )
+        assertFalse(
+            NowPlayingGlassOverlayMath.shouldDismissOnScrimRelease(
+                isVisible = false,
+                exceededTouchSlop = false,
+                childConsumedGesture = false,
+            ),
+        )
+    }
 }

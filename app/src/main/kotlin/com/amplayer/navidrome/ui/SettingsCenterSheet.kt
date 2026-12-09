@@ -47,6 +47,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -124,7 +125,8 @@ import com.amplayer.navidrome.ui.local.LocalScannerSettingsSection
 import com.amplayer.navidrome.ui.server.extractReadableHost
 import com.amplayer.navidrome.ui.server.resolveActiveEndpoint
 import com.amplayer.navidrome.core.model.EndpointProbeStatus
-import com.amplayer.navidrome.ui.player.HifiDspSheet
+import com.amplayer.navidrome.ui.navigation.IosParallaxNavHost
+import com.amplayer.navidrome.ui.settings.HifiDspSettingsPage
 import com.amplayer.navidrome.ui.settings.HifiOutputSection
 import com.amplayer.navidrome.ui.settings.NetworkQualitySection
 import com.amplayer.navidrome.ui.settings.OtherCacheBreakdownExpandable
@@ -143,6 +145,11 @@ import com.amplayer.navidrome.ui.settings.LauncherIconSwitcher
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
+
+private enum class SettingsSubPage {
+    ROOT,
+    HIFI_DSP,
+}
 
 @Composable
 @Suppress("UNUSED_PARAMETER")
@@ -214,7 +221,9 @@ fun SettingsCenterScreen(
     // Hardware RoundedCornerShape fast path avoids 1440x3000 SW Path Mask rasterization per scroll frame.
     val sheetShape = AmHardwareShapes.SheetTop
     val backup = backupSection ?: rememberSettingsBackupSection()
-    var showHifiDspSheet by remember { mutableStateOf(false) }
+    var activeSubPage by rememberSaveable { mutableStateOf(SettingsSubPage.ROOT) }
+    var subPageNavForward by remember { mutableStateOf(true) }
+    val hifiDspListState = rememberLazyListState()
     var showRebuildIndexConfirm by remember { mutableStateOf(false) }
     val settingsContextMenuState = rememberAmContextMenuState()
     val settingsMenuBackdrop = rememberLiquidBackdrop()
@@ -278,10 +287,13 @@ fun SettingsCenterScreen(
     }
 
     BackHandler {
-        if (settingsContextMenuState.isVisible) {
-            settingsContextMenuState.dismiss()
-        } else {
-            onBack()
+        when {
+            settingsContextMenuState.isVisible -> settingsContextMenuState.dismiss()
+            activeSubPage != SettingsSubPage.ROOT -> {
+                subPageNavForward = false
+                activeSubPage = SettingsSubPage.ROOT
+            }
+            else -> onBack()
         }
     }
 
@@ -329,21 +341,35 @@ fun SettingsCenterScreen(
                         )
                         .testTag("settings_center_screen"),
                 ) {
-                    LazyColumn(
-                        state = listState,
-                        overscrollEffect = sheetOverscroll,
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .nestedScroll(sheetPullToDismissConnection)
-                            .testTag("settings_center_list"),
-                        contentPadding = PaddingValues(
-                            start = 20.dp,
-                            end = 20.dp,
-                            top = 74.dp,
-                            bottom = navBottomPadding + 28.dp,
-                        ),
-                        verticalArrangement = Arrangement.spacedBy(20.dp),
-                    ) {
+                    IosParallaxNavHost(
+                        targetState = activeSubPage,
+                        isRootSwitch = false,
+                        isForward = subPageNavForward,
+                        contentKey = { it.name },
+                        modifier = Modifier.fillMaxSize(),
+                    ) { page ->
+                        when (page) {
+                            SettingsSubPage.ROOT -> {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .background(colors.bgGroupedPrimary),
+                                ) {
+                                    LazyColumn(
+                                        state = listState,
+                                        overscrollEffect = sheetOverscroll,
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .nestedScroll(sheetPullToDismissConnection)
+                                            .testTag("settings_center_list"),
+                                        contentPadding = PaddingValues(
+                                            start = 20.dp,
+                                            end = 20.dp,
+                                            top = 74.dp,
+                                            bottom = navBottomPadding + 28.dp,
+                                        ),
+                                        verticalArrangement = Arrangement.spacedBy(20.dp),
+                                    ) {
             item(key = "settings_account") {
                 SettingsMusicSources(
                     activeServer = activeServer,
@@ -449,7 +475,11 @@ fun SettingsCenterScreen(
                     onGain = onUpdateReplayGainPreAmpDb,
                     onCrossfade = onUpdateCrossfadeDurationSec,
                     onDirectBypass = onDirectBypass,
-                    onOpenHifiDsp = { showHifiDspSheet = true },
+                    onOpenHifiDsp = {
+                        dragScope.launch { dragOffsetPx.snapTo(0f) }
+                        subPageNavForward = true
+                        activeSubPage = SettingsSubPage.HIFI_DSP
+                    },
                 )
             }
 
@@ -701,6 +731,29 @@ fun SettingsCenterScreen(
                             }
                         }
                     }
+                                }
+                            }
+
+                            SettingsSubPage.HIFI_DSP -> {
+                                HifiDspSettingsPage(
+                                    dspSettings = playbackSettings.dspSettings,
+                                    directBypass = playbackSettings.directBypass,
+                                    perDeviceProfilesEnabled = playbackSettings.perDeviceProfilesEnabled,
+                                    perDeviceProfiles = playbackSettings.perDeviceProfiles,
+                                    onDirectBypassChange = onDirectBypass,
+                                    onUpdateDspSettings = onUpdateDspSettings,
+                                    onSetPerDeviceProfilesEnabled = onSetPerDeviceProfilesEnabled,
+                                    onUpdatePerDeviceProfile = onUpdatePerDeviceProfile,
+                                    onBack = {
+                                        subPageNavForward = false
+                                        activeSubPage = SettingsSubPage.ROOT
+                                    },
+                                    onCloseSettings = onBack,
+                                    listState = hifiDspListState,
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -740,19 +793,6 @@ fun SettingsCenterScreen(
                     },
                 ),
             ),
-        )
-    }
-
-    if (showHifiDspSheet) {
-        HifiDspSheet(
-            dspSettings = playbackSettings.dspSettings,
-            directBypass = playbackSettings.directBypass,
-            perDeviceProfilesEnabled = playbackSettings.perDeviceProfilesEnabled,
-            perDeviceProfiles = playbackSettings.perDeviceProfiles,
-            onUpdateDspSettings = onUpdateDspSettings,
-            onSetPerDeviceProfilesEnabled = onSetPerDeviceProfilesEnabled,
-            onUpdatePerDeviceProfile = onUpdatePerDeviceProfile,
-            onDismiss = { showHifiDspSheet = false },
         )
     }
 }

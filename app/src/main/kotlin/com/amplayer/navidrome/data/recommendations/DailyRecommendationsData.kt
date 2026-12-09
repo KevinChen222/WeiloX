@@ -16,6 +16,7 @@ import com.amplayer.navidrome.core.database.recommendations.PublishedDailyItem
 import com.amplayer.navidrome.core.database.recommendations.RecommendationInputs
 import com.amplayer.navidrome.core.database.recommendations.TargetedWindowRequest
 import com.amplayer.navidrome.core.model.Album
+import com.amplayer.navidrome.core.model.DailyRecommendationRollover
 import com.amplayer.navidrome.core.model.EndpointRouteMode
 import com.amplayer.navidrome.core.model.ServerConfig
 import com.amplayer.navidrome.core.model.ServerId
@@ -43,7 +44,6 @@ import com.amplayer.navidrome.local.LocalFolderManifestCodec
 import com.amplayer.navidrome.util.runCatchingCancellable
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.text.Normalizer
-import java.time.Instant
 import java.time.ZoneId
 import java.util.Locale
 import java.util.concurrent.CopyOnWriteArrayList
@@ -322,7 +322,7 @@ internal class RoomDailyRecommendationsData @Inject constructor(
 
     override suspend fun build(request: DailyBuild, current: () -> Boolean): Boolean {
         val (scope, day, token, kind, previous, allowRemote, clock) = request
-        fun liveDay() = Instant.ofEpochMilli(clock.nowMs()).atZone(clock.zone()).toLocalDate().toEpochDay()
+        fun liveDay() = DailyRecommendationRollover.epochDay(clock.nowMs(), clock.zone())
         val valid = { current() && liveDay() == day }
         val remoteValid = { valid() && hasNetwork() }
 
@@ -473,9 +473,12 @@ internal class RoomDailyRecommendationsData @Inject constructor(
         }
 
         // Stage 5: Final local publish fallback when discovery did not publish.
+        var shouldSyncCloud = committed
         if (!committed && !remoteOnly && !localFirst) {
             val changed = previous?.songs?.map(Song::id) != initialRanked.songs.map(Song::id)
             val improved = initialRanked.songs.size > (previous?.songs?.size ?: 0)
+            val needsStickyProvisionalUpgrade = upgrade && previous?.provisional == true && !previous.coldUpgradeUsed
+            val needsStickyRepair = repair && previous != null && !previous.repairUsed
             if ((manual && changed) || ((upgrade || repair) && improved) || versionUpgrade || previous == null) {
                 committed = publishResult(
                     targetClaim = claim,
@@ -484,14 +487,41 @@ internal class RoomDailyRecommendationsData @Inject constructor(
                     coldUpgrade = upgrade && previous?.provisional == true,
                     repair = repair,
                 )
-                if (committed) publishedSongs = initialRanked.songs
+                if (committed) {
+                    publishedSongs = initialRanked.songs
+                    shouldSyncCloud = true
+                }
+            } else if ((needsStickyProvisionalUpgrade || needsStickyRepair) && previous != null && previous.songs.isNotEmpty()) {
+                // Persist sticky upgrade/repair consumption without shrinking the existing snapshot
+                // so a non-improving attempt does not loop across cold restarts.
+                committed = store.publish(
+                    claim = claim,
+                    generatedAtMs = clock.nowMs(),
+                    zoneId = clock.zone().id,
+                    manualOrdinal = ordinal,
+                    algorithmVersion = maxOf(ALGORITHM_VERSION, previous.algorithmVersion),
+                    provisional = previous.provisional,
+                    songIds = previous.songs.map(Song::id),
+                    folderId = scope.folderId,
+                    enabledRootIds = scope.roots,
+                    nextCursor = input.nextCursor,
+                    coldUpgradeUsed = needsStickyProvisionalUpgrade || previous.coldUpgradeUsed,
+                    repairUsed = needsStickyRepair || previous.repairUsed,
+                    isCurrent = valid,
+                )
+                if (committed) {
+                    publishedSongs = previous.songs
+                    shouldSyncCloud = false
+                }
             }
         }
 
         // Stage 6: Publish to cloud playlist and read back for concurrent-writer convergence, or
         // enqueue an offline publish marker when disconnected so the next online sync replays it.
-        if (committed && activeConfig != null && !scope.local && publishedSongs.isNotEmpty()) {
-            if (remoteOnline && remoteValid() && !offline.first()) {
+        // Decoupled from discovery `allowRemote` so online UPGRADE/REPAIR publishes immediately.
+        if (committed && shouldSyncCloud && activeConfig != null && !scope.local && publishedSongs.isNotEmpty()) {
+            val canPublishCloud = remoteValid() && !offline.first()
+            if (canPublishCloud) {
                 cloudSync.publishAndVerifyDailySnapshot(
                     server = activeConfig,
                     scope = scope,

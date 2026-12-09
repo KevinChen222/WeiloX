@@ -5,12 +5,13 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -21,7 +22,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
@@ -38,6 +38,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -45,18 +46,30 @@ import androidx.compose.ui.graphics.GraphicsLayerScope
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
+import com.amplayer.navidrome.R
 import com.amplayer.navidrome.core.designsystem.components.AmGaussianShadowPainter
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiButton
 import com.amplayer.navidrome.core.designsystem.theme.AmShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
+import ui.feice.mochi.basic.MochiButtonStyle
+import ui.feice.mochi.basic.Text
 import com.amplayer.navidrome.core.jelly.JellyBloomConfig
 import com.amplayer.navidrome.core.jelly.JellyBloomOverlayTransition
 import com.amplayer.navidrome.core.jelly.JellyOverlayTransition
@@ -203,6 +216,12 @@ internal object NowPlayingGlassOverlayMath {
         showGoToSheet: Boolean,
         isAnchoredOverlayMounted: Boolean,
     ): Boolean = isAnchoredOverlayMounted && !isContextMenuActive && !showGoToSheet
+
+    fun shouldDismissOnScrimRelease(
+        isVisible: Boolean,
+        exceededTouchSlop: Boolean,
+        childConsumedGesture: Boolean,
+    ): Boolean = isVisible && !exceededTouchSlop && !childConsumedGesture
 
     fun computeScrimAlpha(
         backdropBlurFraction: Float,
@@ -352,8 +371,20 @@ internal fun NowPlayingAnchoredGlassOverlay(
             ),
         )
     }
-    val scrimInteraction = remember { MutableInteractionSource() }
-    val cardInteraction = remember { MutableInteractionSource() }
+    val overlayNestedScrollBarrier = remember {
+        object : NestedScrollConnection {
+            override fun onPostScroll(
+                consumed: Offset,
+                available: Offset,
+                source: NestedScrollSource,
+            ): Offset = available
+
+            override suspend fun onPostFling(
+                consumed: Velocity,
+                available: Velocity,
+            ): Velocity = available
+        }
+    }
 
     val evaluateFrame: () -> JellyOverlayTransitionFrame = {
         val anchor = latestAnchorBounds.value
@@ -385,9 +416,12 @@ internal fun NowPlayingAnchoredGlassOverlay(
         transformOrigin = TransformOrigin(frame.pivotX, frame.pivotY)
     }
 
+    val closeLabel = stringResource(R.string.signal_overlay_close)
+
     Box(
         modifier = modifier
             .fillMaxSize()
+            .nestedScroll(overlayNestedScrollBarrier)
             .drawBehind {
                 val frame = evaluateFrame()
                 val scrimAlpha = NowPlayingGlassOverlayMath.computeScrimAlpha(frame.backdropBlurFraction)
@@ -395,12 +429,62 @@ internal fun NowPlayingAnchoredGlassOverlay(
                     drawRect(Color.Black.copy(alpha = scrimAlpha))
                 }
             }
-            .clickable(
-                interactionSource = scrimInteraction,
-                indication = null,
-                enabled = visible,
-                onClick = { latestOnDismiss.value() },
-            ),
+            .semantics {
+                if (visible) {
+                    onClick(label = closeLabel) {
+                        if (latestVisible.value) {
+                            latestOnDismiss.value()
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                }
+            }
+            .pointerInput(Unit) {
+                // Full-screen pointer barrier: consumes all unconsumed drags/moves in Main pass
+                // so vertical swipes while Signal Path / overlay is open never leak up to
+                // UnifiedMiniPlayerHost's collapse gesture, while clean taps dismiss the overlay.
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    if (!latestVisible.value) return@awaitEachGesture
+                    val downPos = down.position
+                    val slop = viewConfiguration.touchSlop
+                    var exceededSlop = false
+                    var childConsumed = down.isConsumed
+                    while (true) {
+                        val event = awaitPointerEvent(PointerEventPass.Main)
+                        val primary = event.changes.firstOrNull { it.id == down.id }
+                        if (primary != null) {
+                            if (primary.isConsumed) {
+                                childConsumed = true
+                            }
+                            if ((primary.position - downPos).getDistance() > slop) {
+                                exceededSlop = true
+                            }
+                        }
+                        event.changes.forEach { change ->
+                            if (!change.isConsumed) {
+                                change.consume()
+                            }
+                        }
+                        val allReleased = event.changes.none { it.pressed }
+                        if (primary == null || !primary.pressed) {
+                            if (allReleased) {
+                                if (NowPlayingGlassOverlayMath.shouldDismissOnScrimRelease(
+                                        isVisible = latestVisible.value,
+                                        exceededTouchSlop = exceededSlop,
+                                        childConsumedGesture = childConsumed,
+                                    )
+                                ) {
+                                    latestOnDismiss.value()
+                                }
+                                break
+                            }
+                        }
+                    }
+                }
+            },
     ) {
         // Untransformed layout wrapper records steady-state root bounds for accurate anchor pivots
         // without feedback from the card's animated scale/translation graphicsLayer, and renders
@@ -514,14 +598,25 @@ internal fun NowPlayingAnchoredGlassOverlay(
                                 )
                         },
                     )
-                    .clickable(
-                        interactionSource = cardInteraction,
-                        indication = null,
-                        enabled = visible,
-                        onClick = {
-                            if (dismissOnCardTap) {
-                                latestOnDismiss.value()
+                    .then(
+                        if (!dismissOnCardTap) {
+                            Modifier.pointerInput(Unit) {
+                                // Non-dismissing sheets (Extras / DSP) absorb taps on empty card
+                                // regions so tapping inside the sheet does not trigger scrim dismiss.
+                                awaitEachGesture {
+                                    val down = awaitFirstDown(requireUnconsumed = false)
+                                    while (true) {
+                                        val event = awaitPointerEvent(PointerEventPass.Main)
+                                        val primary = event.changes.firstOrNull { it.id == down.id }
+                                        if (primary != null && !primary.pressed && !primary.isConsumed) {
+                                            primary.consume()
+                                        }
+                                        if (event.changes.none { it.pressed }) break
+                                    }
+                                }
                             }
+                        } else {
+                            Modifier
                         },
                     )
                     .padding(horizontal = 20.dp, vertical = 16.dp),
@@ -590,19 +685,19 @@ internal fun NowPlayingGlassOverlayHeader(
                 subtitleContent?.invoke()
             }
 
-            Box(
-                modifier = Modifier
-                    .then(if (doneTestTag != null) Modifier.testTag(doneTestTag) else Modifier)
-                    .clip(AmShapes.Pill)
-                    .background(Color.White.copy(alpha = 0.14f), AmShapes.Pill)
-                    .clickable(role = Role.Button, onClick = onDismiss)
-                    .padding(horizontal = 14.dp, vertical = 6.dp),
-                contentAlignment = Alignment.Center,
+            WeiloMochiButton(
+                onClick = onDismiss,
+                style = MochiButtonStyle.Tonal,
+                onDarkGlass = true,
+                minHeight = 32.dp,
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                modifier = if (doneTestTag != null) Modifier.testTag(doneTestTag) else Modifier,
             ) {
                 Text(
                     text = doneLabel,
                     style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.SemiBold),
                     color = AmTheme.colors.brandPrimary,
+                    maxLines = 1,
                 )
             }
         }

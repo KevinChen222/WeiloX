@@ -3,6 +3,7 @@ package com.amplayer.navidrome.ui
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -14,7 +15,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -34,6 +34,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -46,6 +47,7 @@ import com.amplayer.navidrome.core.contextmenu.LocalAmContextMenuState
 import com.amplayer.navidrome.core.contextmenu.amContextMenuAnchorTrigger
 import com.amplayer.navidrome.core.designsystem.components.AmHairlineDivider
 import com.amplayer.navidrome.core.designsystem.components.AmIcons
+import com.amplayer.navidrome.core.designsystem.components.AmNowPlayingEqualizerBars
 import com.amplayer.navidrome.core.designsystem.components.LocalAmBottomChromePadding
 import com.amplayer.navidrome.core.designsystem.components.rememberLargeTitleCollapseState
 import com.amplayer.navidrome.core.designsystem.cover.AmCoverArtwork
@@ -59,6 +61,7 @@ import com.amplayer.navidrome.core.designsystem.mochi.weiloTrackRowPressFeedback
 import com.amplayer.navidrome.core.designsystem.theme.AmArtworkRadii
 import com.amplayer.navidrome.core.designsystem.theme.AmShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
+import com.amplayer.navidrome.core.designsystem.theme.tabularNumbers
 import com.amplayer.navidrome.core.model.ArtistRef
 import com.amplayer.navidrome.core.model.ServerConfig
 import com.amplayer.navidrome.core.model.ServerId
@@ -144,6 +147,7 @@ internal fun DailyRecommendationsRouteHost(
 ) {
     val observed by dailyViewModel.state.collectAsStateWithLifecycle()
     val state = observed.forScope(route, dailyViewModel.state.value.sessionGeneration)
+    val trackIndicator by libraryBrowseViewModel.activeTrackIndicator.collectAsStateWithLifecycle()
     val contextMenu = LocalAmContextMenuState.current
     val context = LocalContext.current
     val playlistActions = LocalPlaylistActions.current
@@ -347,9 +351,15 @@ internal fun DailyRecommendationsRouteHost(
                         menuOwner.request = contextMenu.currentRequest
                     }
                 }
+                val playbackIndicator = resolveDailyTrackIndicator(
+                    songId = song.id,
+                    activeTrack = trackIndicator,
+                    animateWhenPlaying = isExposed,
+                )
                 DailyRecommendationTrackRow(
                     song = song,
                     rank = index + 1,
+                    playbackIndicator = playbackIndicator,
                     cover = cover,
                     artworkModifier = Modifier.albumZoomSourceArtwork(sourceKey, artworkBounds),
                     menuLabel = songMenuLabel,
@@ -359,16 +369,36 @@ internal fun DailyRecommendationsRouteHost(
                     onPlay = { if (canActOnSong(song)) dailyViewModel.play(state, libraryBrowseViewModel, songId = song.id) },
                     onOpenMenu = openMenu,
                 )
-                if (index < state.songs.lastIndex) AmHairlineDivider(startIndent = 68.dp)
+                if (index < state.songs.lastIndex) AmHairlineDivider(startIndent = DAILY_TRACK_DIVIDER_START_INDENT)
             }
         }
     }
 }
 
+internal enum class DailyTrackPlaybackIndicator {
+    INACTIVE,
+    PLAYING,
+    PAUSED,
+}
+
+internal fun resolveDailyTrackIndicator(
+    songId: String,
+    activeTrack: ActiveTrackIndicator,
+    animateWhenPlaying: Boolean = true,
+): DailyTrackPlaybackIndicator = when {
+    activeTrack.songId != songId -> DailyTrackPlaybackIndicator.INACTIVE
+    activeTrack.isPlaying && animateWhenPlaying -> DailyTrackPlaybackIndicator.PLAYING
+    else -> DailyTrackPlaybackIndicator.PAUSED
+}
+
+private val DAILY_TRACK_RANK_SLOT_WIDTH = 22.dp
+private val DAILY_TRACK_DIVIDER_START_INDENT = 70.dp
+
 @Composable
 private fun DailyRecommendationTrackRow(
     song: Song,
     rank: Int,
+    playbackIndicator: DailyTrackPlaybackIndicator,
     cover: SubsonicCoverRequest?,
     artworkModifier: Modifier,
     menuLabel: String,
@@ -379,6 +409,8 @@ private fun DailyRecommendationTrackRow(
     onOpenMenu: (Float, Rect) -> Unit,
 ) {
     val colors = AmTheme.colors
+    val isCurrent = playbackIndicator != DailyTrackPlaybackIndicator.INACTIVE
+    val isPlaying = playbackIndicator == DailyTrackPlaybackIndicator.PLAYING
     Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Row(
             modifier = Modifier
@@ -398,7 +430,28 @@ private fun DailyRecommendationTrackRow(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text("$rank", modifier = Modifier.widthIn(min = 20.dp), style = AmTheme.typography.caption1, color = colors.labelSecondary)
+            Box(
+                modifier = Modifier.width(DAILY_TRACK_RANK_SLOT_WIDTH),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (isCurrent) {
+                    AmNowPlayingEqualizerBars(
+                        isPlaying = isPlaying,
+                        barColor = colors.brandPrimary,
+                        modifier = Modifier
+                            .semantics(mergeDescendants = true) {}
+                            .testTag("now_playing_equalizer"),
+                    )
+                } else {
+                    Text(
+                        text = "$rank",
+                        style = AmTheme.typography.caption1.tabularNumbers,
+                        color = colors.labelSecondary,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
+            }
             AmCoverArtwork(
                 request = cover,
                 contentDescription = null,
@@ -406,9 +459,23 @@ private fun DailyRecommendationTrackRow(
                 deferColdLoad = deferColdArtwork,
                 modifier = artworkModifier.size(40.dp),
             )
-            Column {
-                Text(song.title, style = AmTheme.typography.body, color = colors.labelPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(song.displayArtist, style = AmTheme.typography.caption1, color = colors.labelSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = song.title,
+                    style = AmTheme.typography.body.copy(
+                        fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal,
+                    ),
+                    color = if (isCurrent) colors.brandText else colors.labelPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = song.displayArtist,
+                    style = AmTheme.typography.caption1,
+                    color = colors.labelSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
         }
         AmTrackMoreButton(

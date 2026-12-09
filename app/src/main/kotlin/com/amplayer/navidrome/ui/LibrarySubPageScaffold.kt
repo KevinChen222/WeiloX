@@ -137,12 +137,16 @@ internal fun LibrarySubPageScaffold(
                     .liquidGlassSource(
                         backdrop = topBarBackdrop,
                         enabled = pinnedTopBarSamplingEnabled,
-                        onDrawOverlay = { backdropOriginInRoot ->
-                            albumZoomController?.drawPatchedSourceArtworkInBackdrop(
-                                key = subPageTopChromeKey,
-                                backdropOriginInRoot = backdropOriginInRoot,
-                                drawScope = this,
-                            )
+                        onDrawOverlay = if (albumZoomController?.isActive == true) {
+                            { backdropOriginInRoot ->
+                                albumZoomController.drawPatchedSourceArtworkInBackdrop(
+                                    key = subPageTopChromeKey,
+                                    backdropOriginInRoot = backdropOriginInRoot,
+                                    drawScope = this,
+                                )
+                            }
+                        } else {
+                            null
                         },
                     )
                     .background(colors.bgCanvas),

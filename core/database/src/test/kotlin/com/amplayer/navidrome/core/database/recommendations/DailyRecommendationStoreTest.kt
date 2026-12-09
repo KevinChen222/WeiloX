@@ -22,6 +22,7 @@ import com.amplayer.navidrome.core.database.entity.DailyRecommendationSourceEnti
 import com.amplayer.navidrome.core.database.entity.SongArtistCrossRef
 import com.amplayer.navidrome.core.database.entity.SongEntity
 import com.amplayer.navidrome.core.database.entity.SongGenreCrossRef
+import com.amplayer.navidrome.core.model.DailyRecommendationRollover
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
 import java.io.File
@@ -29,7 +30,10 @@ import java.lang.reflect.Proxy
 import java.sql.Connection
 import java.sql.DriverManager
 import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
 import java.time.ZoneOffset
+import java.time.ZonedDateTime
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.onStart
@@ -49,7 +53,7 @@ class DailyRecommendationStoreTest {
     private val serverB = ServerId("server-b")
     private val localServer = ServerId("local:music")
     private val now = Instant.parse("2025-05-01T12:00:00Z").toEpochMilli()
-    private val day = Instant.ofEpochMilli(now).atZone(ZoneOffset.UTC).toLocalDate().toEpochDay()
+    private val day = DailyRecommendationRollover.epochDay(now, ZoneOffset.UTC)
 
     @Test
     fun `observe resolves up to 8 distinct scoped hero albums in ranked order and refreshes on new revision`() = runTest {
@@ -905,6 +909,90 @@ class DailyRecommendationStoreTest {
             assertEquals(12, counts.totalSongs)
             assertEquals(mapOf("Jazz" to 8, "Rock" to 4), counts.songsByGenreName)
             assertEquals(listOf("s-03"), store.readSongs(serverA, listOf("s-03", "missing")).map(Song::id))
+        }
+    }
+
+    @Test
+    fun `publishItems validates generatedAtMs against 0400 local rollover logical day`() = runTest {
+        withStore { conn, store, _ ->
+            conn.insertSong(serverA.value, "s-1", "Song 1")
+            val zone = ZoneId.of("Asia/Shanghai")
+            val logicalPreviousDay = LocalDate.of(2026, 12, 8).toEpochDay()
+            val calendarNextDay = LocalDate.of(2026, 12, 9).toEpochDay()
+            val at0230 = ZonedDateTime.of(2026, 12, 9, 2, 30, 0, 0, zone).toInstant().toEpochMilli()
+            val at0400 = ZonedDateTime.of(2026, 12, 9, 4, 0, 0, 0, zone).toInstant().toEpochMilli()
+
+            val token = requireNotNull(store.activate(serverA))
+
+            // 02:30 local time belongs to previous logical day (2026-12-08): mismatched calendar day is rejected.
+            val mismatchedClaim = requireNotNull(store.prepare(serverA, "all", calendarNextDay, token))
+            assertFalse(
+                store.publishItems(
+                    claim = mismatchedClaim,
+                    generatedAtMs = at0230,
+                    zoneId = zone.id,
+                    manualOrdinal = 0,
+                    algorithmVersion = 3,
+                    provisional = false,
+                    items = listOf(PublishedDailyItem("s-1", "FAMILIAR", "STARRED")),
+                    folderId = null,
+                    enabledRootIds = emptyList(),
+                ),
+            )
+
+            // 02:30 local time succeeds with the 04:00-shifted logical claim.day (2026-12-08).
+            val preRolloverClaim = requireNotNull(store.prepare(serverA, "all", logicalPreviousDay, token))
+            assertTrue(
+                store.publishItems(
+                    claim = preRolloverClaim,
+                    generatedAtMs = at0230,
+                    zoneId = zone.id,
+                    manualOrdinal = 0,
+                    algorithmVersion = 3,
+                    provisional = false,
+                    items = listOf(PublishedDailyItem("s-1", "FAMILIAR", "STARRED")),
+                    folderId = null,
+                    enabledRootIds = emptyList(),
+                ),
+            )
+            assertEquals(
+                logicalPreviousDay,
+                store.observe(serverA, "all", logicalPreviousDay, null, emptyList()).first()?.day,
+            )
+
+            // At 04:00 local time, previous logical day is rejected and new logical day (2026-12-09) succeeds.
+            val staleDayClaim = requireNotNull(store.prepare(serverA, "all", logicalPreviousDay, token))
+            assertFalse(
+                store.publishItems(
+                    claim = staleDayClaim,
+                    generatedAtMs = at0400,
+                    zoneId = zone.id,
+                    manualOrdinal = 1,
+                    algorithmVersion = 3,
+                    provisional = false,
+                    items = listOf(PublishedDailyItem("s-1", "FAMILIAR", "STARRED")),
+                    folderId = null,
+                    enabledRootIds = emptyList(),
+                ),
+            )
+            val postRolloverClaim = requireNotNull(store.prepare(serverA, "all", calendarNextDay, token))
+            assertTrue(
+                store.publishItems(
+                    claim = postRolloverClaim,
+                    generatedAtMs = at0400,
+                    zoneId = zone.id,
+                    manualOrdinal = 0,
+                    algorithmVersion = 3,
+                    provisional = false,
+                    items = listOf(PublishedDailyItem("s-1", "FAMILIAR", "STARRED")),
+                    folderId = null,
+                    enabledRootIds = emptyList(),
+                ),
+            )
+            assertEquals(
+                calendarNextDay,
+                store.observe(serverA, "all", calendarNextDay, null, emptyList()).first()?.day,
+            )
         }
     }
 

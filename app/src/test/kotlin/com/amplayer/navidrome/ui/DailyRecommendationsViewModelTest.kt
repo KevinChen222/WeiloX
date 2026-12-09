@@ -1,6 +1,8 @@
 package com.amplayer.navidrome.ui
 
 import com.amplayer.navidrome.core.model.Album
+import com.amplayer.navidrome.core.model.DailyRecommendationRollover
+import com.amplayer.navidrome.core.model.OpenSubsonicCapabilities
 import com.amplayer.navidrome.core.model.ServerConfig
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.ServerKind
@@ -332,7 +334,7 @@ class DailyRecommendationsViewModelTest {
         val song1 = Song(id = "song-1", serverId = A.id, title = "First", displayArtist = "Artist 1")
         val song2 = Song(id = "song-2", serverId = A.id, title = "Second", displayArtist = "Artist 2")
         data.rows.getValue(scope).value = DailySnapshot(
-            day = INSTANT.atZone(ZONE).toLocalDate().toEpochDay(),
+            day = DailyRecommendationRollover.epochDay(INSTANT.toEpochMilli(), ZONE),
             revision = 1,
             generatedAtMs = INSTANT.toEpochMilli(),
             manualOrdinal = 0,
@@ -368,13 +370,95 @@ class DailyRecommendationsViewModelTest {
         h.vm.ensureToday()
         runCurrent()
         assertEquals(1, data.builds.size)
+
+        // Re-entering visibility on the same target/revision does not loop UPGRADE either.
+        h.vm.setVisible(false)
+        h.vm.setVisible(true)
+        runCurrent()
+        assertEquals(1, data.builds.size)
     }
 
-    private fun TestScope.harness(data: FakeData = FakeData()): Harness {
+    @Test fun `03_59 local time reuses previous calendar day cached snapshot with zero builds`() = runTest {
+        val beforeRollover = Instant.parse("2026-10-13T03:59:00Z")
+        val logicalDay = DailyRecommendationRollover.epochDay(beforeRollover.toEpochMilli(), ZONE)
+        assertEquals(Instant.parse("2026-10-12T12:00:00Z").atZone(ZONE).toLocalDate().toEpochDay(), logicalDay)
+
+        val data = FakeData()
+        val scope = DailyScope.from(A)
+        data.rows.getValue(scope).value = makeSnapshot(
+            serverId = A.id,
+            title = "Yesterday-cached-track",
+            day = logicalDay,
+            generatedAtMs = beforeRollover.toEpochMilli() - 60_000L,
+        )
+        val clock = TestClock(now = beforeRollover.toEpochMilli())
+        val h = harness(data = data, clock = clock)
+
+        assertTrue(data.builds.isEmpty())
+        assertFalse(h.vm.state.value.previous)
+        assertEquals(logicalDay, h.vm.state.value.day)
+        assertEquals(listOf("Yesterday-cached-track"), h.vm.state.value.songs.map(Song::title))
+
+        // Midnight ACTION_DATE_CHANGED before 04:00 does not trigger a rebuild or supplement churn.
+        data.clockOrNetworkChanges.emit(Unit)
+        runCurrent()
+        assertTrue(data.builds.isEmpty())
+    }
+
+    @Test fun `crossing 03_59 to 04_00 triggers rollover timer and one ENSURE build`() = runTest {
+        val beforeRollover = Instant.parse("2026-10-13T03:59:00Z")
+        val previousDay = DailyRecommendationRollover.epochDay(beforeRollover.toEpochMilli(), ZONE)
+        val data = FakeData()
+        val scope = DailyScope.from(A)
+        data.rows.getValue(scope).value = makeSnapshot(
+            serverId = A.id,
+            title = "Pre-rollover-track",
+            day = previousDay,
+            generatedAtMs = beforeRollover.toEpochMilli() - 60_000L,
+        )
+        val clock = TestClock(now = beforeRollover.toEpochMilli())
+        val h = harness(data = data, clock = clock)
+        assertTrue(data.builds.isEmpty())
+
+        // Advance past 04:00 local rollover (+60 seconds).
+        clock.now = Instant.parse("2026-10-13T04:00:00Z").toEpochMilli()
+        advanceTimeBy(60_000L)
+        runCurrent()
+
+        assertEquals(1, data.builds.size)
+        assertEquals(DailyBuildKind.ENSURE, data.builds.single().kind)
+        assertEquals(previousDay + 1, data.builds.single().day)
+    }
+
+    @Test fun `re-entering visibility and server capability updates reuse today cached snapshot with zero builds`() = runTest {
+        val h = harness()
+        assertTrue(h.data.builds.isEmpty())
+        assertEquals(listOf("A-track"), h.vm.state.value.songs.map(Song::title))
+        val initialGeneration = h.vm.state.value.sessionGeneration
+
+        // Server capability/probe update on the same active server with a valid cached snapshot does not churn or rebuild.
+        h.servers.active.value = A.copy(capabilities = OpenSubsonicCapabilities(isOpenSubsonic = true))
+        runCurrent()
+        assertTrue(h.data.builds.isEmpty())
+        assertEquals(initialGeneration, h.vm.state.value.sessionGeneration)
+        assertEquals(listOf("A-track"), h.vm.state.value.songs.map(Song::title))
+
+        // Background/foreground (ON_STOP -> ON_START) keeps cached songs with zero builds.
+        h.vm.setVisible(false)
+        h.vm.setVisible(true)
+        runCurrent()
+        assertTrue(h.data.builds.isEmpty())
+        assertFalse(h.vm.state.value.previous)
+        assertEquals(listOf("A-track"), h.vm.state.value.songs.map(Song::title))
+    }
+
+    private fun TestScope.harness(
+        data: FakeData = FakeData(),
+        clock: TestClock = TestClock(),
+    ): Harness {
         val servers = FakeServers()
         val session = ServerSessionCoordinator({}, {}, { null }, {})
         session.activateServerSession(A.id, false) {}
-        val clock = TestClock()
         val transitions = DailySourceTransitions()
         val vm = DailyRecommendationsViewModel(servers, session, data, clock, backgroundScope, transitions)
         vm.setVisible(true)
@@ -442,8 +526,9 @@ class DailyRecommendationsViewModelTest {
         override suspend fun saveLocalFolderServer(name: String, folderUri: String, existingId: ServerId?) = Result.success(LOCAL)
     }
 
-    private class TestClock : DailyClock {
-        var now = INSTANT.toEpochMilli()
+    private class TestClock(
+        var now: Long = INSTANT.toEpochMilli(),
+    ) : DailyClock {
         override fun nowMs() = now
         override fun elapsedMs() = 20_000L
         override fun zone() = ZONE
@@ -470,10 +555,12 @@ class DailyRecommendationsViewModelTest {
             manualOrdinal: Int = 0,
             albums: List<Album> = emptyList(),
             algorithmVersion: Int = DAILY_RECOMMENDATIONS_ALGORITHM_VERSION,
+            day: Long = DailyRecommendationRollover.epochDay(INSTANT.toEpochMilli(), ZONE),
+            generatedAtMs: Long = INSTANT.toEpochMilli(),
         ): DailySnapshot = DailySnapshot(
-            day = INSTANT.atZone(ZONE).toLocalDate().toEpochDay(),
+            day = day,
             revision = revision,
-            generatedAtMs = INSTANT.toEpochMilli(),
+            generatedAtMs = generatedAtMs,
             manualOrdinal = manualOrdinal,
             provisional = false,
             songs = listOf(Song(id = "same-id", serverId = serverId, title = title, displayArtist = "Artist")),

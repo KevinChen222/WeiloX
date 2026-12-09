@@ -1,5 +1,6 @@
 package com.amplayer.navidrome.core.recommendations
 
+import com.amplayer.navidrome.core.model.DailyRecommendationRollover
 import com.amplayer.navidrome.core.model.LocalCuePlaybackPath
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
@@ -416,7 +417,7 @@ object DailyRecommendationRanker {
             val limit = if (positive) 3 else 2
             val bucket = Triple(
                 signal.songId,
-                Instant.ofEpochMilli(signal.occurredAtMs).atZone(input.zoneId).toLocalDate().toEpochDay(),
+                DailyRecommendationRollover.epochDay(signal.occurredAtMs, input.zoneId),
                 bucketKind,
             )
             val used = perSongDayBucketCount[bucket] ?: 0

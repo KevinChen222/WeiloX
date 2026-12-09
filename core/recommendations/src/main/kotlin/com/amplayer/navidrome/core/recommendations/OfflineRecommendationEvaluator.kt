@@ -1,5 +1,6 @@
 package com.amplayer.navidrome.core.recommendations
 
+import com.amplayer.navidrome.core.model.DailyRecommendationRollover
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
 import java.nio.charset.StandardCharsets
@@ -222,7 +223,7 @@ object OfflineRecommendationEvaluator {
         val zoneId = prepared.zoneId
         val nowMs = (options.nowMsOverride ?: snapshot.exportedAtEpochMs).coerceAtLeast(0L)
         val evaluatedDay = options.dayOverride
-            ?: Instant.ofEpochMilli(nowMs).atZone(zoneId).toLocalDate().toEpochDay()
+            ?: DailyRecommendationRollover.epochDay(nowMs, zoneId)
 
         val allSongsSorted = prepared.allSongsSorted
         val songById = prepared.songById
@@ -877,7 +878,7 @@ object OfflineRecommendationEvaluator {
             if (event.outcome !in POSITIVE_OUTCOMES) continue
             if (event.occurredAtMs < cutoff || event.occurredAtMs > nowMs) continue
             if (event.outcome in PLAYBACK_POSITIVE_OUTCOMES && event.heardMs <= 0L) continue
-            val epochDay = Instant.ofEpochMilli(event.occurredAtMs).atZone(zoneId).toLocalDate().toEpochDay()
+            val epochDay = DailyRecommendationRollover.epochDay(event.occurredAtMs, zoneId)
             val bucket = event.songId to epochDay
             val used = perSongDayCount[bucket] ?: 0
             if (used >= MAX_POSITIVE_EVENTS_PER_SONG_DAY) continue

@@ -20,6 +20,7 @@ import com.amplayer.navidrome.core.database.entity.SongArtistCrossRef
 import com.amplayer.navidrome.core.database.entity.SongEntity
 import com.amplayer.navidrome.core.database.entity.SongGenreCrossRef
 import com.amplayer.navidrome.core.database.repository.RoomLocalRootCatalog
+import com.amplayer.navidrome.core.model.DailyRecommendationRollover
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
 import java.time.Instant
@@ -44,7 +45,7 @@ class DailyRecommendationStoreAndroidTest {
     private val local = ServerId("local:scope")
     private val zone = ZoneId.of("America/New_York")
     private val now = Instant.parse("2025-03-09T04:30:00Z").toEpochMilli()
-    private val day = Instant.ofEpochMilli(now).atZone(zone).toLocalDate().toEpochDay()
+    private val day = DailyRecommendationRollover.epochDay(now, zone)
 
     @Before
     fun setUp() {
@@ -122,7 +123,7 @@ class DailyRecommendationStoreAndroidTest {
         val stale = claim(a)
         val winner = claim(a)
         assertFalse(publish(stale, listOf("two")))
-        assertFalse(publish(winner, listOf("one"), timestamp = now + 60 * 60_000L)) // wrong local date
+        assertFalse(publish(winner, listOf("one"), timestamp = now + 4 * 60 * 60_000L)) // wrong logical day (04:30 EDT)
         assertTrue(publish(winner, listOf("one", "two"), ordinal = 1, cursor = "one"))
         assertFalse(publish(winner, listOf("two"))) // a claim can only publish once
         val next = claim(a)

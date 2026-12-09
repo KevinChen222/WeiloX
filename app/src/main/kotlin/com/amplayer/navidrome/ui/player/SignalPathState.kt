@@ -3,6 +3,7 @@ package com.amplayer.navidrome.ui.player
 import android.media.AudioDeviceInfo
 import androidx.annotation.StringRes
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -265,6 +266,161 @@ internal fun formatSupportedEncodings(encodings: List<PlaybackPcmEncoding>): Str
         }
     }
     return parts.takeIf { it.isNotEmpty() }?.joinToString(" · ")
+}
+
+internal enum class SignalPathTone {
+    BIT_PERFECT,
+    ENHANCED,
+    WARNING,
+    NEUTRAL,
+}
+
+@Immutable
+internal data class SignalPathOverallStatus(
+    val label: SignalPathText,
+    val tone: SignalPathTone,
+    val stageTones: List<SignalPathTone>,
+    val stageStatusLabels: List<SignalPathText?>,
+)
+
+internal fun resolveSignalPathOverallStatus(
+    mediaInfo: PlayerMediaInfo,
+    playbackState: PlaybackUiState,
+    appliedGainDb: Double?,
+    output: PlaybackAudioOutput?,
+    changes: PlaybackPcmChanges,
+    device: PlaybackOutputDevice?,
+    telemetry: PlaybackAudioTelemetry?,
+): SignalPathOverallStatus {
+    val dsp = playbackState.dspSettings
+    val hasActiveDsp = !playbackState.directBypass && (
+        appliedGainDb != null ||
+            (dsp.parametricEq.enabled && dsp.parametricEq.bands.isNotEmpty()) ||
+            (playbackState.eqState.isEnabled &&
+                playbackState.eqState.isHardwareAttached &&
+                !playbackState.eqState.isBypassed) ||
+            dsp.crossfeed > 0.001f ||
+            abs(dsp.balance) > 0.001f ||
+            dsp.mono ||
+            dsp.limiter.enabled ||
+            dsp.dither == DitherMode.TPDF ||
+            playbackState.playbackSpeed != 1f
+        )
+
+    val sourceIsLossless = mediaInfo.sourceRows.any { (label, value) ->
+        label == R.string.signal_source_quality && value.resource == R.string.signal_hi_res
+    } || mediaInfo.badgeLabel.contains("Lossless", ignoreCase = true) ||
+        mediaInfo.badgeLabel.contains("FLAC", ignoreCase = true) ||
+        mediaInfo.badgeLabel.contains("ALAC", ignoreCase = true) ||
+        mediaInfo.badgeLabel.contains("DSD", ignoreCase = true) ||
+        mediaInfo.badgeLabel.contains("WAV", ignoreCase = true)
+    val sourceTone = if (sourceIsLossless) SignalPathTone.BIT_PERFECT else SignalPathTone.NEUTRAL
+    val sourceStatus: SignalPathText? = if (mediaInfo.isAtmos) {
+        SignalPathText(literal = "Dolby Atmos")
+    } else {
+        mediaInfo.badgeLabel.takeIf { it.isNotBlank() }?.let { SignalPathText(literal = it) }
+    }
+
+    val decoderTone = when {
+        telemetry?.isSourceOriginal == false -> SignalPathTone.WARNING
+        telemetry?.decoderMode != null -> SignalPathTone.BIT_PERFECT
+        else -> SignalPathTone.NEUTRAL
+    }
+    val decoderStatus: SignalPathText? = when {
+        telemetry?.isSourceOriginal == false -> SignalPathText(resource = R.string.signal_badge_transcoded_input)
+        telemetry?.decoderMode != null -> SignalPathText(resource = R.string.signal_badge_original_decode)
+        else -> null
+    }
+
+    val dspTone = when {
+        changes.sampleRateChanged == true -> SignalPathTone.WARNING
+        playbackState.directBypass -> SignalPathTone.BIT_PERFECT
+        hasActiveDsp -> SignalPathTone.ENHANCED
+        else -> SignalPathTone.NEUTRAL
+    }
+    val dspStatus: SignalPathText = when {
+        changes.sampleRateChanged == true -> SignalPathText(resource = R.string.signal_badge_resampled)
+        playbackState.directBypass -> SignalPathText(resource = R.string.signal_badge_direct_bypass)
+        hasActiveDsp -> SignalPathText(resource = R.string.signal_badge_dsp_active)
+        else -> SignalPathText(resource = R.string.signal_badge_lossless_pass)
+    }
+
+    val hasDopFallback = telemetry?.dsdDeliveryMode == DsdDeliveryMode.DSD_TO_PCM &&
+        !(telemetry.dopFallbackReason ?: device?.dopFallbackReason).isNullOrBlank()
+    val hasXruns = (device?.xRunCount ?: telemetry?.xRunCount ?: 0) > 0
+    val backendKind = device?.backendKind ?: telemetry?.backendKind
+    val outputTone = when {
+        changes.precisionReduced == true || changes.channelsReduced == true || hasDopFallback || hasXruns ->
+            SignalPathTone.WARNING
+        telemetry?.dsdDeliveryMode == DsdDeliveryMode.DOP ||
+            backendKind == OutputBackendKind.AAUDIO_MMAP_EXCLUSIVE ->
+            SignalPathTone.BIT_PERFECT
+        output != null -> SignalPathTone.ENHANCED
+        else -> SignalPathTone.NEUTRAL
+    }
+    val outputSampleRateHz = output?.sampleRateHz
+    val outputStatus: SignalPathText? = when {
+        telemetry?.dsdDeliveryMode == DsdDeliveryMode.DOP -> SignalPathText(resource = R.string.signal_badge_dop_direct)
+        hasDopFallback -> SignalPathText(resource = R.string.signal_badge_dop_fallback)
+        changes.precisionReduced == true -> SignalPathText(resource = R.string.signal_badge_precision_reduced)
+        hasXruns -> SignalPathText(resource = R.string.signal_badge_xrun_alert)
+        backendKind == OutputBackendKind.AAUDIO_MMAP_EXCLUSIVE -> SignalPathText(resource = R.string.signal_badge_mmap_exclusive)
+        outputSampleRateHz != null -> SignalPathText(literal = formatCompactSampleRate(outputSampleRateHz))
+        else -> null
+    }
+
+    val mixerStatus = device?.mixerStatus?.takeUnless {
+        it == MixerNegotiationStatus.NOT_APPLICABLE && telemetry?.mixerStatus != null
+    } ?: telemetry?.mixerStatus
+    val routeTone = when (mixerStatus) {
+        MixerNegotiationStatus.BIT_PERFECT_ACTIVE -> SignalPathTone.BIT_PERFECT
+        MixerNegotiationStatus.NATIVE_RATE_MATCHED -> SignalPathTone.ENHANCED
+        else -> SignalPathTone.NEUTRAL
+    }
+    val routeStatus: SignalPathText? = when (mixerStatus) {
+        MixerNegotiationStatus.BIT_PERFECT_ACTIVE -> SignalPathText(resource = R.string.signal_badge_mixer_bit_perfect)
+        MixerNegotiationStatus.NATIVE_RATE_MATCHED -> SignalPathText(resource = R.string.signal_badge_mixer_native_rate)
+        MixerNegotiationStatus.DEFAULT_MIXER -> SignalPathText(resource = R.string.signal_badge_mixer_default)
+        else -> null
+    }
+
+    val (overallLabelRes, overallTone) = when {
+        mixerStatus == MixerNegotiationStatus.BIT_PERFECT_ACTIVE ||
+            telemetry?.dsdDeliveryMode == DsdDeliveryMode.DOP ->
+            R.string.signal_status_bit_perfect to SignalPathTone.BIT_PERFECT
+        changes.sampleRateChanged == true || changes.precisionReduced == true || hasDopFallback ->
+            R.string.signal_status_converted to SignalPathTone.WARNING
+        playbackState.directBypass ->
+            R.string.signal_status_direct to SignalPathTone.BIT_PERFECT
+        hasActiveDsp ->
+            R.string.signal_status_dsp_enhanced to SignalPathTone.ENHANCED
+        output != null ->
+            R.string.signal_status_lossless_path to SignalPathTone.BIT_PERFECT
+        else ->
+            R.string.signal_status_unobserved to SignalPathTone.NEUTRAL
+    }
+
+    return SignalPathOverallStatus(
+        label = SignalPathText(resource = overallLabelRes),
+        tone = overallTone,
+        stageTones = listOf(sourceTone, decoderTone, dspTone, outputTone, routeTone),
+        stageStatusLabels = listOf(sourceStatus, decoderStatus, dspStatus, outputStatus, routeStatus),
+    )
+}
+
+private fun formatCompactSampleRate(sampleRateHz: Int): String = if (sampleRateHz >= 1_000) {
+    if (sampleRateHz % 1_000 == 0) {
+        "${sampleRateHz / 1_000} kHz"
+    } else {
+        val tenths = sampleRateHz / 100
+        if (sampleRateHz % 100 == 0) {
+            "${tenths / 10}.${tenths % 10} kHz"
+        } else {
+            String.format(java.util.Locale.US, "%.2f kHz", sampleRateHz / 1000.0)
+        }
+    }
+} else {
+    "$sampleRateHz Hz"
 }
 
 private fun PlaybackPcmEncoding.isFloatEncoding(): Boolean = when (this) {

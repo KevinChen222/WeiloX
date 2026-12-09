@@ -85,6 +85,48 @@ class HifiDspUiReducerTest {
 
         val afterRemove = HifiDspUiReducer.removePeqBand(peq, 0)
         assertEquals(ParametricEqSettings.MAX_BANDS - 1, afterRemove.bands.size)
+
+        val flattened = HifiDspUiReducer.resetPeqGainsToFlat(
+            ParametricEqSettings(
+                enabled = true,
+                preampDb = -4.5,
+                bands = listOf(
+                    PeqBand(PeqFilterType.PEAK, 1_000.0, 1.4, 6.0),
+                    PeqBand(PeqFilterType.LOW_SHELF, 80.0, 0.7, -3.0),
+                ),
+            ),
+        )
+        assertEquals(0.0, flattened.preampDb, 0.001)
+        assertTrue(flattened.bands.all { it.gainDb == 0.0 })
+        assertEquals(2, flattened.bands.size)
+    }
+
+    @Test
+    fun `peq response curve accurately evaluates peak boost shelf tilt and log frequency round-trip`() {
+        val logT = HifiDspUiReducer.normalizedLogFrequency(1_000.0)
+        assertEquals(1_000.0, HifiDspUiReducer.frequencyFromNormalizedLog(logT), 1.0)
+        assertEquals(0f, HifiDspUiReducer.normalizedLogFrequency(20.0), 0.0001f)
+        assertEquals(1f, HifiDspUiReducer.normalizedLogFrequency(20_000.0), 0.0001f)
+
+        val peakBand = PeqBand(PeqFilterType.PEAK, frequencyHz = 1_000.0, q = 1.4, gainDb = 6.0)
+        val peakAtCenter = HifiDspUiReducer.evaluateBiquadMagnitudeDb(peakBand, 1_000.0)
+        val peakFarLow = HifiDspUiReducer.evaluateBiquadMagnitudeDb(peakBand, 30.0)
+        assertEquals(6.0, peakAtCenter, 0.15)
+        assertEquals(0.0, peakFarLow, 0.25)
+
+        val lowShelf = PeqBand(PeqFilterType.LOW_SHELF, frequencyHz = 120.0, q = 0.707, gainDb = -4.0)
+        val shelfLow = HifiDspUiReducer.evaluateBiquadMagnitudeDb(lowShelf, 25.0)
+        val shelfHigh = HifiDspUiReducer.evaluateBiquadMagnitudeDb(lowShelf, 10_000.0)
+        assertTrue(shelfLow < -3.0)
+        assertEquals(0.0, shelfHigh, 0.2)
+
+        val curve = HifiDspUiReducer.computePeqResponseCurveDb(
+            ParametricEqSettings(enabled = true, preampDb = -2.0, bands = listOf(peakBand)),
+            sampleCount = 65,
+        )
+        assertEquals(65, curve.size)
+        assertTrue(curve.all { it.isFinite() && it in -24f..24f })
+        assertTrue(curve.max() > 3.0f)
     }
 
     @Test

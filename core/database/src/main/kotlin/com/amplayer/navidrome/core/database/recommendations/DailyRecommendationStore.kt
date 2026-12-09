@@ -21,11 +21,11 @@ import com.amplayer.navidrome.core.database.mapper.toDomain
 import com.amplayer.navidrome.core.database.mapper.toEntity
 import com.amplayer.navidrome.core.database.mapper.toGenreCrossRefs
 import com.amplayer.navidrome.core.model.Album
+import com.amplayer.navidrome.core.model.DailyRecommendationRollover
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
 import java.nio.charset.StandardCharsets
 import java.time.DateTimeException
-import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 import java.time.ZoneOffset
@@ -449,7 +449,7 @@ class DailyRecommendationStore private constructor(
         }
         if (manualOrdinal !in 0..MAX_MANUAL_ORDINAL || algorithmVersion < 1) return false
         val generatedDay = try {
-            Instant.ofEpochMilli(generatedAtMs).atZone(ZoneId.of(zoneId)).toLocalDate().toEpochDay()
+            DailyRecommendationRollover.epochDay(generatedAtMs, ZoneId.of(zoneId))
         } catch (_: DateTimeException) {
             return false
         }
@@ -1104,7 +1104,7 @@ class DailyRecommendationStore private constructor(
         }
         val server = serverId.value
         val safeNow = nowMs.coerceAtLeast(0L)
-        val day = Instant.ofEpochMilli(safeNow).atZone(zoneId).toLocalDate().toEpochDay()
+        val day = DailyRecommendationRollover.epochDay(safeNow, zoneId)
         val cutoff = (safeNow - EVENT_RETENTION_MS).coerceAtLeast(0L)
         val legacyCutoff = (safeNow - LEGACY_HISTORY_RETENTION_MS).coerceAtLeast(0L)
 
@@ -1381,7 +1381,7 @@ class DailyRecommendationStore private constructor(
             if (event.outcome !in POSITIVE_OUTCOMES) continue
             if (event.occurredAtMs < cutoff || event.occurredAtMs > nowMs) continue
             if (event.outcome in PLAYBACK_POSITIVE_OUTCOMES && event.heardMs <= 0L) continue
-            val epochDay = Instant.ofEpochMilli(event.occurredAtMs).atZone(zoneId).toLocalDate().toEpochDay()
+            val epochDay = DailyRecommendationRollover.epochDay(event.occurredAtMs, zoneId)
             val bucket = event.songId to epochDay
             val used = perSongDayCount[bucket] ?: 0
             if (used >= MAX_POSITIVE_EVENTS_PER_SONG_DAY) continue
