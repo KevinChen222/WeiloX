@@ -10,11 +10,17 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
@@ -26,6 +32,8 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.GraphicsLayerScope
 import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shape
@@ -33,9 +41,15 @@ import androidx.compose.ui.graphics.drawOutline
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import com.kyant.backdrop.Backdrop
@@ -153,7 +167,7 @@ internal fun GlassBody(
     @Suppress("UNUSED_PARAMETER") recipeSide: (() -> Float?)? = null,
     recipeThick: (() -> Float)? = null,
     shadowScale: () -> Float = DefaultGlassUnit,
-    @Suppress("UNUSED_PARAMETER") freezeBackdrop: (() -> Boolean)? = null,
+    freezeBackdrop: (() -> Boolean)? = null,
     fillMerge: ((GlassMergeBuffer) -> Boolean)? = null,
     content: @Composable BoxScope.() -> Unit = {},
 ) {
@@ -208,6 +222,40 @@ internal fun GlassBody(
 
     val isApi33Plus = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && MochiGraphics.shaders
     val tintVeilColor = resolveGlassSurfaceVeil(glass, resolvedDark, tuning)
+
+    val isTransformAnimated = scaleX !== DefaultGlassUnit ||
+        scaleY !== DefaultGlassUnit ||
+        translationX !== DefaultGlassZero ||
+        translationY !== DefaultGlassZero
+    if (shouldUseFrozenGlassCache(
+            hasFreezeBackdrop = freezeBackdrop != null,
+            hasMerge = hasMerge,
+            hasGlow = glow != null,
+            hasDynamicThickness = recipeThick != null,
+            isTransformAnimated = isTransformAnimated,
+        ) && freezeBackdrop?.invoke() == true
+    ) {
+        CachedFrozenGlassBody(
+            backdrop = backdrop,
+            glass = glass,
+            isDark = resolvedDark,
+            isApi33Plus = isApi33Plus,
+            tintVeilColor = tintVeilColor,
+            baseShape = baseShape,
+            rimCache = rimCache,
+            tuning = tuning,
+            globalShadow = globalShadow,
+            modifier = modifier,
+            scaleX = scaleX,
+            scaleY = scaleY,
+            translationX = translationX,
+            translationY = translationY,
+            alpha = alpha,
+            contentColor = contentColor,
+            content = content,
+        )
+        return
+    }
 
     val glassModifier = modifier.drawBackdrop(
         backdrop = backdrop,
@@ -346,6 +394,217 @@ internal fun GlassBody(
         LocalContentColor provides contentColor,
     ) {
         Box(glassModifier, content = content)
+    }
+}
+
+/**
+ * Pure gate deciding whether [GlassBody] may bake its resting optical glass pass (`vibrancy`,
+ * `blur`, `lens`, `Shadow`, specular rim) once into a shadow-padded hardware `Offscreen` layer
+ * and drive open/close morph transforms strictly via outer GPU `graphicsLayer` properties.
+ */
+internal fun shouldUseFrozenGlassCache(
+    hasFreezeBackdrop: Boolean,
+    hasMerge: Boolean,
+    hasGlow: Boolean,
+    hasDynamicThickness: Boolean,
+    isTransformAnimated: Boolean,
+): Boolean = hasFreezeBackdrop && !hasMerge && !hasGlow && !hasDynamicThickness && isTransformAnimated
+
+private class UntransformedCoordinatesBackdrop(
+    private val delegate: Backdrop,
+    private val coordinatesProvider: () -> LayoutCoordinates?,
+) : Backdrop {
+    override val isCoordinatesDependent: Boolean = delegate.isCoordinatesDependent
+
+    override fun DrawScope.drawBackdrop(
+        density: Density,
+        coordinates: LayoutCoordinates?,
+        layerBlock: (GraphicsLayerScope.() -> Unit)?,
+    ) {
+        val untransformed = coordinatesProvider()?.takeIf { it.isAttached } ?: coordinates
+        with(delegate) {
+            drawBackdrop(density, untransformed, null)
+        }
+    }
+}
+
+/**
+ * Single-bake frozen glass surface for animated overlays (`MochiAnchoredMenuOverlay`, popovers,
+ * submenus): records the full-quality resting optical glass + outer shadow once at untransformed
+ * resting coordinates into an `Offscreen` `VkImage`, then scales/translates/fades that cached
+ * layer at 120Hz with zero per-frame blur, lens, or shadow re-rasterization.
+ */
+@Composable
+private fun CachedFrozenGlassBody(
+    backdrop: Backdrop,
+    glass: MochiGlass,
+    isDark: Boolean,
+    isApi33Plus: Boolean,
+    tintVeilColor: Color,
+    baseShape: Shape,
+    rimCache: GlassSpecularRimCache,
+    tuning: MochiGlassTuning,
+    globalShadow: () -> Float,
+    modifier: Modifier,
+    scaleX: () -> Float,
+    scaleY: () -> Float,
+    translationX: () -> Float,
+    translationY: () -> Float,
+    alpha: () -> Float,
+    contentColor: Color,
+    content: @Composable BoxScope.() -> Unit,
+) {
+    val density = LocalDensity.current
+    val shadowPadDp = if (tuning.shadowRadius > 0.dp) tuning.shadowRadius * 2f else 0.dp
+    val shadowPadPx = with(density) { shadowPadDp.roundToPx() }
+
+    var outerCoordsRef by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    var lastOuterPos by remember { mutableStateOf(Offset.Unspecified) }
+    var lastOuterSize by remember { mutableStateOf(IntSize.Zero) }
+    var coordsEpoch by remember { mutableIntStateOf(0) }
+
+    val frozenBackdrop = remember(backdrop) {
+        UntransformedCoordinatesBackdrop(
+            delegate = backdrop,
+            coordinatesProvider = { outerCoordsRef },
+        )
+    }
+
+    val staticGlassModifier = Modifier
+        .fillMaxSize()
+        .layout { measurable, constraints ->
+            val pad = shadowPadPx
+            val expanded = if (constraints.hasBoundedWidth && constraints.hasBoundedHeight) {
+                Constraints.fixed(
+                    width = (constraints.maxWidth + pad * 2).coerceAtLeast(1),
+                    height = (constraints.maxHeight + pad * 2).coerceAtLeast(1),
+                )
+            } else {
+                constraints
+            }
+            val placeable = measurable.measure(expanded)
+            val layoutW = if (constraints.hasBoundedWidth) {
+                constraints.maxWidth
+            } else {
+                (placeable.width - pad * 2).coerceAtLeast(0)
+            }
+            val layoutH = if (constraints.hasBoundedHeight) {
+                constraints.maxHeight
+            } else {
+                (placeable.height - pad * 2).coerceAtLeast(0)
+            }
+            layout(layoutW, layoutH) {
+                placeable.place(-pad, -pad)
+            }
+        }
+        .graphicsLayer {
+            compositingStrategy = CompositingStrategy.Offscreen
+        }
+        .padding(shadowPadDp)
+        .drawBackdrop(
+            backdrop = frozenBackdrop,
+            shape = { baseShape },
+            effects = {
+                val minDim = min(size.width, size.height)
+                if (minDim.isFinite() && minDim >= MinBackdropEffectPx) {
+                    val blurDp = resolveGlassBlurDp(glass.style, 1f, tuning)
+                    val blurPx = blurDp.toPx() * MochiGraphics.blurScale
+                    if (isApi33Plus && tuning.vibrancy && glass.style != MochiGlassStyle.Frosted) {
+                        vibrancy()
+                    }
+                    if (MochiGraphics.blur && blurPx > 0.5f) {
+                        blur(blurPx)
+                    }
+                    if (isApi33Plus && glass.style != MochiGlassStyle.Frosted) {
+                        computeClampedLensParams(
+                            widthPx = size.width,
+                            heightPx = size.height,
+                            desiredRefractionHeightPx = tuning.refractionHeight.toPx(),
+                            desiredRefractionAmountPx = tuning.refractionAmount.toPx(),
+                        )?.let { clamped ->
+                            lens(
+                                refractionHeight = clamped.refractionHeightPx,
+                                refractionAmount = clamped.refractionAmountPx,
+                                depthEffect = tuning.depthEffect,
+                                chromaticAberration = tuning.chromaticAberration,
+                            )
+                        }
+                    }
+                }
+            },
+            highlight = { null },
+            shadow = {
+                val s = globalShadow().coerceIn(0f, 1f)
+                if (s <= 0.01f || tuning.shadowRadius <= 0.dp) {
+                    null
+                } else {
+                    val shadowAlpha = if (isDark) tuning.shadowAlphaDark else tuning.shadowAlphaLight
+                    Shadow(
+                        radius = tuning.shadowRadius,
+                        color = Color.Black.copy(alpha = shadowAlpha.coerceIn(0f, 1f)),
+                        alpha = s,
+                    )
+                }
+            },
+            layerBlock = null,
+            onDrawBackdrop = { drawBg ->
+                val activeEpoch = coordsEpoch
+                if (activeEpoch > 0 && GlassDrawSuppression.depth == 0 && size.width >= 1f && size.height >= 1f) {
+                    drawBg()
+                }
+            },
+            onDrawSurface = {
+                if (size.width >= 1f && size.height >= 1f && tintVeilColor.alpha > 0.001f) {
+                    drawRect(tintVeilColor)
+                }
+            },
+            onDrawFront = {
+                if (size.width >= 1f && size.height >= 1f) {
+                    drawGlassSpecularRim(
+                        shape = baseShape,
+                        isDark = isDark,
+                        pressBoost = 0f,
+                        tuning = tuning,
+                        cache = rimCache,
+                    )
+                }
+            },
+        )
+
+    CompositionLocalProvider(
+        LocalMochiGlassDark provides isDark,
+        LocalContentColor provides contentColor,
+    ) {
+        Box(
+            modifier = modifier.onGloballyPositioned { coords ->
+                if (coords.isAttached) {
+                    outerCoordsRef = coords
+                    val pos = coords.positionInWindow()
+                    val sz = coords.size
+                    if (pos != lastOuterPos || sz != lastOuterSize) {
+                        lastOuterPos = pos
+                        lastOuterSize = sz
+                        coordsEpoch += 1
+                    }
+                }
+            },
+        ) {
+            Box(
+                modifier = Modifier
+                    .matchParentSize()
+                    .graphicsLayer {
+                        this.scaleX = scaleX()
+                        this.scaleY = scaleY()
+                        this.translationX = translationX()
+                        this.translationY = translationY()
+                        val a = alpha()
+                        this.alpha = if (a >= 0.999f) 1f else a.coerceIn(0f, 1f)
+                    },
+            ) {
+                Box(staticGlassModifier)
+                Box(Modifier.matchParentSize(), content = content)
+            }
+        }
     }
 }
 

@@ -14,8 +14,10 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import ui.feice.mochi.basic.menu.FastRectClipShape
+import ui.feice.mochi.basic.menu.PanelClipShapeCache
 import ui.feice.mochi.basic.menu.computeCompensatedCornerRadiusPx
 import ui.feice.mochi.effect.glass.engine.computeClampedLensParams
+import ui.feice.mochi.shape.G2RectClipShape
 
 class MenuPanelGlassBoundsTest {
     @Test
@@ -189,5 +191,25 @@ class MenuPanelGlassBoundsTest {
         assertNotNull(normal)
         assertEquals(36f, normal!!.refractionHeightPx, 1e-4f)
         assertEquals(48f, normal.refractionAmountPx, 1e-4f)
+    }
+
+    @Test
+    fun panelClipShapeCacheUsesHardwareRoundedShapeDuringMorphAndG2AtRest() {
+        val cache = PanelClipShapeCache()
+        val rect = Rect(100f, 200f, 800f, 1200f)
+
+        val morphShape = cache.get(rect = rect, radiusPx = 96f, smoothing = 1f, fast = true)
+        assertTrue("Active morph must use hardware FastRectClipShape", morphShape is FastRectClipShape)
+        assertTrue(
+            "Identical morph frame reuses cached shape",
+            cache.get(rect = rect, radiusPx = 96f, smoothing = 1f, fast = true) === morphShape,
+        )
+
+        val restShape = cache.get(rect = rect, radiusPx = 96f, smoothing = 1f, fast = false)
+        assertTrue("Settled panel must restore exact G2RectClipShape", restShape is G2RectClipShape)
+        assertTrue(
+            "Identical settled frame reuses cached G2 shape",
+            cache.get(rect = rect, radiusPx = 96f, smoothing = 1f, fast = false) === restShape,
+        )
     }
 }

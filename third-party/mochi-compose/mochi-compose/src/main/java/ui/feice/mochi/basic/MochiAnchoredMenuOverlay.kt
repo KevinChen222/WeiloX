@@ -581,6 +581,37 @@ internal fun doesSourceOverlapBottomOccluders(
     return bottomCapsulesInOverlay.any { !it.boundsInWindow.isEmpty && sourceBoundsInOverlay.overlaps(it.boundsInWindow) }
 }
 
+/**
+ * Checks whether the floating preview card's live animated bounding rect at [flightProgress]
+ * actually intersects any rounded chrome occluder in [occludersInOverlay], allowing Layer 3 to
+ * skip expensive full-screen `ClipOp.Difference` stencil clipping on every frame where the card
+ * is clear of the bottom chrome capsules.
+ */
+internal fun doesAnimatedPreviewOverlapOccluders(
+    sourceBoundsInOverlay: Rect,
+    targetBoundsInOverlay: Rect,
+    flightProgress: Float,
+    artworkInsetPx: Float,
+    occludersInOverlay: List<MochiRoundedOccluder>,
+): Boolean {
+    if (occludersInOverlay.isEmpty() || targetBoundsInOverlay.isEmpty) return false
+    val transform = computeFloatingPreviewTransform(
+        sourceBoundsInOverlay = sourceBoundsInOverlay,
+        targetBoundsInOverlay = targetBoundsInOverlay,
+        flightProgress = flightProgress,
+        artworkInsetPx = artworkInsetPx,
+    )
+    val liveLeft = targetBoundsInOverlay.left + transform.translationX
+    val liveTop = targetBoundsInOverlay.top + transform.translationY
+    val liveRect = Rect(
+        left = liveLeft,
+        top = liveTop,
+        right = liveLeft + targetBoundsInOverlay.width * transform.scale,
+        bottom = liveTop + targetBoundsInOverlay.height * transform.scale,
+    )
+    return occludersInOverlay.any { !it.boundsInWindow.isEmpty && liveRect.overlaps(it.boundsInWindow) }
+}
+
 internal fun doesSourceOverlapTopOccluders(
     sourceBoundsInOverlay: Rect,
     topFeatherInOverlay: MochiTopFeatherOccluder?,
@@ -955,7 +986,8 @@ public class MochiAnchoredMenuController {
     internal var externalDragOriginInWindow: Offset? by mutableStateOf(null)
     internal var externalPointerInWindow: Offset? by mutableStateOf(null)
     internal var externalMovedBeyondThreshold: Boolean by mutableStateOf(false)
-    internal var isMenuReadyForScrub: Boolean by mutableStateOf(false)
+    public var isMenuReadyForScrub: Boolean by mutableStateOf(false)
+        internal set
 
     internal var onEvaluateExternalPointer: ((Offset, Boolean) -> String?)? = null
     internal var onCommitExternalTarget: ((String) -> Unit)? = null
@@ -1808,11 +1840,14 @@ private fun AnchoredMenuOverlaySurface(
                 .fillMaxSize()
                 .graphicsLayer {
                     val f = frame()
+                    val isMorphing = abs(f.panel.width - target.width) > 0.5f ||
+                        abs(f.panel.height - target.height) > 0.5f
                     clip = true
                     shape = clipShapeCache.get(
                         rect = f.panel,
                         radiusPx = f.panelRadius,
                         smoothing = 1f,
+                        fast = isMorphing,
                     )
                 },
         ) {
@@ -1827,10 +1862,10 @@ private fun AnchoredMenuOverlaySurface(
                             val p = frame().panel
                             val s = m.contentScale.coerceAtLeast(0.01f)
                             alpha = m.reveal
-                            compositingStrategy = if (abs(s - 1f) > 0.002f) {
-                                CompositingStrategy.Offscreen
-                            } else {
+                            compositingStrategy = if (m.reveal < 0.999f) {
                                 CompositingStrategy.ModulateAlpha
+                            } else {
+                                CompositingStrategy.Auto
                             }
                             scaleX = s
                             scaleY = s
@@ -2150,7 +2185,15 @@ private fun AnchoredMenuOverlaySurface(
                             flightProgress = flight,
                             sourceOverlapsTop = sourceOverlapsTop,
                         )
-                        val shouldClipBottom = bottomCapsulesInOverlay.isNotEmpty() && flight < 0.98f
+                        val shouldClipBottom = bottomCapsulesInOverlay.isNotEmpty() &&
+                            flight < 0.98f &&
+                            doesAnimatedPreviewOverlapOccluders(
+                                sourceBoundsInOverlay = currentPreviewSourceRect,
+                                targetBoundsInOverlay = currentPreviewTargetRect,
+                                flightProgress = flight,
+                                artworkInsetPx = currentArtworkInsetPx,
+                                occludersInOverlay = bottomCapsulesInOverlay,
+                            )
                         if (shouldClipBottom) {
                             clipPath(bottomCapsulePath, clipOp = ClipOp.Difference) {
                                 this@drawWithContent.drawContent()

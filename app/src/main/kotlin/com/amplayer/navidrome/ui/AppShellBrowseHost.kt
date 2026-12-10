@@ -161,14 +161,22 @@ internal fun AppShellBrowseHost(
         onDispose { scrollSignal?.clearSource(nestedScrollKey) }
     }
 
+    val freezeBrowseBackdrop = remember(contextMenuState) {
+        { contextMenuState.isOverlayActive }
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
             .nestedScroll(browseNestedScrollConnection)
             // Pause full-screen Layer-0 backdrop capture while opaque Now Playing fully occludes
-            // the browse stage; re-enables immediately at collapse start (p = 1.0 -> 0.74) well
-            // before Layer 0 becomes visible again.
-            .liquidGlassSource(liquidBackdrop, enabled = !playerSheetState.isSettledExpanded)
+            // the browse stage; freeze offscreen recording while a context menu overlay is active
+            // so source-card hiding/revealing never re-records Layer 0 or re-bakes the dock blur.
+            .liquidGlassSource(
+                backdrop = liquidBackdrop,
+                enabled = !playerSheetState.isSettledExpanded,
+                freezeRecording = freezeBrowseBackdrop,
+            )
             .background(AmTheme.colors.bgCanvas),
     ) {
         if (activeServerId == null) {

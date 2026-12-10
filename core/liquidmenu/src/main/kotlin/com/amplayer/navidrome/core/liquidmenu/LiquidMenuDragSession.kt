@@ -13,6 +13,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import kotlin.math.abs
 
 /**
  * Outcome returned by [LiquidMenuDragSession.finishDrag] when a press-drag gesture ends.
@@ -258,8 +259,21 @@ class LiquidMenuDragSession(
     ) {
         isOverlayVisible = visible
         if (visible) {
+            val validBounds = anchorBoundsInRoot?.takeIf { !it.isEmpty }
+            val priorButtonBounds = activeTriggerButtonBoundsInRoot?.takeIf { !it.isEmpty }
+            val anchorIdConflict = anchorId != null &&
+                activeTriggerButtonAnchorId != null &&
+                anchorId != activeTriggerButtonAnchorId
+            val boundsConflict = validBounds != null &&
+                priorButtonBounds != null &&
+                !validBounds.overlaps(priorButtonBounds)
+            if (anchorIdConflict || boundsConflict) {
+                lastOpenedTriggerToken = null
+                activeTriggerButtonBoundsInRoot = null
+                activeTriggerButtonAnchorId = null
+            }
             activeAnchorId = anchorId
-            activeAnchorBoundsInRoot = anchorBoundsInRoot?.takeIf { !it.isEmpty }
+            activeAnchorBoundsInRoot = validBounds
         } else {
             activeAnchorId = null
             activeAnchorBoundsInRoot = null
@@ -353,7 +367,7 @@ class LiquidMenuDragSession(
         triggerBoundsInRoot: Rect? = null,
     ): Boolean {
         if (!isOverlayVisible) return false
-        return matchesAnchor(
+        return matchesLiveAnchor(
             candidateAnchorId = anchorId,
             targetAnchorId = activeAnchorId ?: mountedAnchorId,
             candidateToken = triggerToken,
@@ -373,7 +387,7 @@ class LiquidMenuDragSession(
         triggerBoundsInRoot: Rect? = null,
     ): Boolean {
         if (uptimeMsProvider() > suppressedUntilUptimeMs) return false
-        return matchesAnchor(
+        return matchesReopenSuppression(
             candidateAnchorId = anchorId,
             targetAnchorId = suppressedAnchorId,
             candidateToken = triggerToken,
@@ -393,7 +407,7 @@ class LiquidMenuDragSession(
         triggerBoundsInRoot: Rect?,
     ): Boolean {
         if (!isOverlayHidingSource) return false
-        return matchesAnchor(
+        return matchesLiveAnchor(
             candidateAnchorId = anchorId,
             targetAnchorId = mountedAnchorId,
             candidateToken = triggerToken,
@@ -403,7 +417,66 @@ class LiquidMenuDragSession(
         )
     }
 
-    private fun matchesAnchor(
+    /**
+     * Strict identity matching for live open/hidden source triggers so adjacent cards or list rows
+     * (including partially viewport-clipped neighbors in a `LazyRow`) can never match another
+     * trigger's active overlay.
+     */
+    private fun matchesLiveAnchor(
+        candidateAnchorId: String?,
+        targetAnchorId: String?,
+        candidateToken: Any?,
+        targetToken: Any?,
+        candidateBounds: Rect?,
+        targetBounds: Rect?,
+    ): Boolean {
+        if (candidateAnchorId != null && targetAnchorId != null) {
+            return candidateAnchorId == targetAnchorId
+        }
+        if (candidateToken != null && targetToken != null) {
+            return targetToken === candidateToken
+        }
+        if (candidateAnchorId != null || targetAnchorId != null) {
+            return false
+        }
+        return boundsMatchSameTrigger(candidateBounds, targetBounds)
+    }
+
+    /**
+     * Geometric fallback used only when neither explicit `anchorId` nor live `triggerToken` is
+     * available. Requires genuine overlap (`IoU >= SAME_TRIGGER_MIN_IOU`) so disjoint or merely
+     * neighboring cards/rows never cross-match even when clipped by viewport edges.
+     */
+    private fun boundsMatchSameTrigger(
+        candidateBounds: Rect?,
+        targetBounds: Rect?,
+    ): Boolean {
+        if (candidateBounds == null ||
+            targetBounds == null ||
+            candidateBounds.isEmpty ||
+            targetBounds.isEmpty
+        ) {
+            return false
+        }
+        val interLeft = maxOf(candidateBounds.left, targetBounds.left)
+        val interTop = maxOf(candidateBounds.top, targetBounds.top)
+        val interRight = minOf(candidateBounds.right, targetBounds.right)
+        val interBottom = minOf(candidateBounds.bottom, targetBounds.bottom)
+        val interW = interRight - interLeft
+        val interH = interBottom - interTop
+        if (interW <= 0f || interH <= 0f) return false
+        val interArea = interW * interH
+        val unionArea = (candidateBounds.width * candidateBounds.height) +
+            (targetBounds.width * targetBounds.height) - interArea
+        return unionArea > 0f && (interArea / unionArea) >= SAME_TRIGGER_MIN_IOU
+    }
+
+    /**
+     * Post-dismiss reopen suppression matcher: preserves the 280ms geometric proximity guard for
+     * compact/recomposed buttons while bounding horizontal & vertical tolerances per axis so tall
+     * cards or full-width rows never suppress taps on adjacent neighbors.
+     */
+    private fun matchesReopenSuppression(
         candidateAnchorId: String?,
         targetAnchorId: String?,
         candidateToken: Any?,
@@ -422,9 +495,14 @@ class LiquidMenuDragSession(
             !targetBounds.isEmpty &&
             !candidateBounds.isEmpty
         ) {
+            val dx = abs(targetBounds.center.x - candidateBounds.center.x)
+            val dy = abs(targetBounds.center.y - candidateBounds.center.y)
+            val maxDx = (maxOf(targetBounds.width, candidateBounds.width) * 0.6f).coerceAtLeast(24f)
+            val maxDy = (maxOf(targetBounds.height, candidateBounds.height) * 0.6f).coerceAtLeast(24f)
+            if (dx > maxDx || dy > maxDy) return false
             val centerDistance = (targetBounds.center - candidateBounds.center).getDistance()
-            val matchRadius = maxOf(targetBounds.maxDimension, candidateBounds.maxDimension) * 0.6f
-            return centerDistance <= matchRadius.coerceAtLeast(24f)
+            val matchRadius = (maxOf(targetBounds.maxDimension, candidateBounds.maxDimension) * 0.6f).coerceAtLeast(24f)
+            return centerDistance <= matchRadius
         }
         return false
     }
@@ -624,6 +702,7 @@ class LiquidMenuDragSession(
         const val SCRUB_READY_PROGRESS: Float = 0.45f
         const val TRIGGER_HANDOFF_PROGRESS: Float = 0.04f
         const val REOPEN_SUPPRESSION_MS: Long = 280L
+        private const val SAME_TRIGGER_MIN_IOU: Float = 0.5f
     }
 }
 

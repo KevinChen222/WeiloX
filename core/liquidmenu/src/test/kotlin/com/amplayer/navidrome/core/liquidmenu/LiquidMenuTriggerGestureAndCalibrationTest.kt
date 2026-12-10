@@ -806,4 +806,141 @@ class LiquidMenuTriggerGestureAndCalibrationTest {
         val clamped = holder.get(Float.NaN)
         assertTrue(clamped === holder.get(LiquidMenuAnchor.DEFAULT_CORNER_RADIUS_DP))
     }
+
+    @Test
+    fun hidingLongPressedAlbumCardNeverHidesAdjacentOrViewportClippedNeighborCards() {
+        var nowMs = 10_000L
+        val session = LiquidMenuDragSession(uptimeMsProvider = { nowMs })
+
+        // Exact Samsung S24+ WQHD+ geometry (1440px viewport width):
+        // - Wonder (left clipped): [0, 1000]..[540, 1794]
+        // - Oasis (long-pressed center card): [593, 1000]..[1178, 1794] (width=585, height=794)
+        // - Ding Shiguang (right viewport-clipped neighbor): [1231, 1000]..[1440, 1794] (center.x=1335.5, dx=450 < 794*0.6=476.4!)
+        // - Left severely clipped neighbor: [0, 1000]..[180, 1794]
+        // - Neighbor below in next section: [593, 1884]..[1178, 2678]
+        val wonderBounds = Rect(0f, 1000f, 540f, 1794f)
+        val oasisBounds = Rect(593f, 1000f, 1178f, 1794f)
+        val dingShiguangClippedBounds = Rect(1231f, 1000f, 1440f, 1794f)
+        val farLeftClippedBounds = Rect(0f, 1000f, 180f, 1794f)
+        val belowRowBounds = Rect(593f, 1884f, 1178f, 2678f)
+
+        val tokenWonder = Any()
+        val tokenOasis = Any()
+        val tokenDing = Any()
+        val tokenLeftClipped = Any()
+        val tokenBelow = Any()
+
+        // 1. Live trigger token path (anchorId = null, matching ListenNow / Library / ArtistDetail cards)
+        session.notifyTriggerOpening(
+            triggerToken = tokenOasis,
+            anchorId = null,
+            anchorBoundsInRoot = oasisBounds,
+            triggerButtonBoundsInRoot = oasisBounds,
+        )
+        session.updateOverlayVisibility(
+            visible = true,
+            anchorId = null,
+            anchorBoundsInRoot = oasisBounds,
+        )
+        session.updateMountedAnchor(
+            anchorId = null,
+            anchorBoundsInRoot = oasisBounds,
+            hidden = true,
+            sourceAlpha = 0f,
+        )
+
+        assertTrue("Active Oasis card must be hidden", session.isTriggerHidden(null, tokenOasis, oasisBounds))
+        assertFalse(
+            "Right viewport-clipped Ding Shiguang card must NEVER be hidden",
+            session.isTriggerHidden(null, tokenDing, dingShiguangClippedBounds),
+        )
+        assertFalse(
+            "Left clipped Wonder card must NEVER be hidden",
+            session.isTriggerHidden(null, tokenWonder, wonderBounds),
+        )
+        assertFalse(
+            "Severely clipped left card must NEVER be hidden",
+            session.isTriggerHidden(null, tokenLeftClipped, farLeftClippedBounds),
+        )
+        assertFalse(
+            "Card below in another section must NEVER be hidden",
+            session.isTriggerHidden(null, tokenBelow, belowRowBounds),
+        )
+
+        // Open-anchor check also strictly isolates Oasis from all neighbors
+        assertTrue(session.isAnchorCurrentlyOpen(null, tokenOasis, oasisBounds))
+        assertFalse(session.isAnchorCurrentlyOpen(null, tokenDing, dingShiguangClippedBounds))
+        assertFalse(session.isAnchorCurrentlyOpen(null, tokenWonder, wonderBounds))
+        assertFalse(session.isAnchorCurrentlyOpen(null, tokenBelow, belowRowBounds))
+
+        // 2. Programmatic bounds-only fallback (no triggerToken, anchorId = null): disjoint clipped neighbors still never hide!
+        val programmaticSession = LiquidMenuDragSession(uptimeMsProvider = { nowMs })
+        programmaticSession.updateOverlayVisibility(
+            visible = true,
+            anchorId = null,
+            anchorBoundsInRoot = oasisBounds,
+        )
+        programmaticSession.updateMountedAnchor(
+            anchorId = null,
+            anchorBoundsInRoot = oasisBounds,
+            hidden = true,
+            sourceAlpha = 0f,
+        )
+        assertTrue(programmaticSession.isTriggerHidden(null, null, oasisBounds))
+        assertFalse(
+            "Bounds-only fallback must never hide disjoint right clipped neighbor",
+            programmaticSession.isTriggerHidden(null, null, dingShiguangClippedBounds),
+        )
+        assertFalse(
+            "Bounds-only fallback must never hide disjoint left neighbor",
+            programmaticSession.isTriggerHidden(null, null, wonderBounds),
+        )
+        assertFalse(
+            "Bounds-only fallback must never hide disjoint card below",
+            programmaticSession.isTriggerHidden(null, null, belowRowBounds),
+        )
+
+        // 3. Reopen suppression after dismissing Oasis must NOT swallow immediate taps on Ding Shiguang or adjacent track rows
+        session.dismissActiveMenu(anchorId = null, anchorBoundsInRoot = oasisBounds, invokeCallback = false)
+        nowMs += 50L
+        assertTrue(
+            "Oasis itself stays reopen-suppressed within 280ms",
+            session.isReopenSuppressed(null, tokenOasis, oasisBounds),
+        )
+        assertFalse(
+            "Right viewport-clipped neighbor must NOT be reopen-suppressed after dismissing Oasis",
+            session.isReopenSuppressed(null, tokenDing, dingShiguangClippedBounds),
+        )
+
+        // Stacked full-width song rows (1360x180): dismissing row 1 must not suppress row 2 immediately below
+        val rowSession = LiquidMenuDragSession(uptimeMsProvider = { nowMs })
+        val row1 = Rect(40f, 600f, 1400f, 780f)
+        val row2 = Rect(40f, 780f, 1400f, 960f)
+        val tokenRow1 = Any()
+        val tokenRow2 = Any()
+        rowSession.notifyTriggerOpening(tokenRow1, null, row1)
+        rowSession.updateOverlayVisibility(true, null, row1)
+        rowSession.dismissActiveMenu(null, row1, invokeCallback = false)
+        nowMs += 40L
+        assertTrue(rowSession.isReopenSuppressed(null, tokenRow1, row1))
+        assertFalse(
+            "Adjacent full-width song row below must NOT be suppressed",
+            rowSession.isReopenSuppressed(null, tokenRow2, row2),
+        )
+
+        // 4. Synchronously replacing overlay with a programmatic disjoint anchor clears stale triggerToken
+        val swapSession = LiquidMenuDragSession(uptimeMsProvider = { nowMs })
+        swapSession.notifyTriggerOpening(tokenOasis, null, oasisBounds)
+        swapSession.updateOverlayVisibility(true, null, oasisBounds)
+        swapSession.updateOverlayVisibility(true, null, belowRowBounds)
+        swapSession.updateMountedAnchor(null, belowRowBounds, hidden = true, sourceAlpha = 0f)
+        assertFalse(
+            "Stale triggerToken from prior anchor must not hide old Oasis card after disjoint replacement",
+            swapSession.isTriggerHidden(null, tokenOasis, oasisBounds),
+        )
+        assertTrue(
+            "New programmatic anchor still hides via strict overlap match",
+            swapSession.isTriggerHidden(null, tokenBelow, belowRowBounds),
+        )
+    }
 }

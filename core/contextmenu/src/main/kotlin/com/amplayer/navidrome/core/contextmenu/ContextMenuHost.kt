@@ -94,7 +94,6 @@ import ui.feice.mochi.shape.MochiRoundedRectangle
 private const val WIDE_ANCHOR_THRESHOLD_DP: Float = 180f
 private const val WIDE_ANCHOR_LEFT_FRACTION: Float = 0.35f
 private const val WIDE_ANCHOR_RIGHT_FRACTION: Float = 0.65f
-private const val MOCHI_SCRUB_READY_PROGRESS: Float = 0.42f
 private const val UNREACHED_EXTERNAL_DRAG_THRESHOLD_PX: Float = 1_000_000f
 private const val AM_CONTEXT_MENU_PREVIEW_ANCHOR_GAP_DP: Float = 10f
 private const val AM_CONTEXT_MENU_PREVIEW_DEFAULT_WIDTH_DP: Float = 224f
@@ -429,7 +428,7 @@ fun AmContextMenuHost(
             MochiTriggerHandoffSnapshot(
                 triggerHidden = mochiController.isTriggerHidden,
                 sourceVisibilityAlpha = mochiController.sourceVisibilityAlpha,
-                isScrubReady = mochiController.morphProgress >= MOCHI_SCRUB_READY_PROGRESS,
+                isScrubReady = mochiController.isMenuReadyForScrub,
                 isOverlayMounted = mochiController.isOverlayMounted,
             )
         }.distinctUntilChanged().collect { snap ->

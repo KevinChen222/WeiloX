@@ -399,27 +399,34 @@ internal data class FastRectClipShape(val rect: Rect, val radiusPx: Float) : Sha
     }
 }
 
-/** 连续 G2 超圆裁切缓存（单槽复用，避免开合停稳瞬间的形状跳变与滚动/悬停期每帧重建 Path）。 */
+/** 连续 G2 超圆裁切缓存（单槽复用；运动期可切换硬件 `Outline.Rounded` 避免每帧构 Path 软光栅化）。 */
 internal class PanelClipShapeCache {
     private var lastRect = Rect.Zero
     private var lastRadius = -1f
     private var lastSmoothing = -1f
+    private var lastFast = false
     private var cached: Shape? = null
 
     fun get(
         rect: Rect,
         radiusPx: Float,
         smoothing: Float,
-        @Suppress("UNUSED_PARAMETER") fast: Boolean = false,
+        fast: Boolean = false,
     ): Shape {
         val prev = cached
-        if (prev != null && rect == lastRect && radiusPx == lastRadius && smoothing == lastSmoothing) {
+        if (prev != null &&
+            rect == lastRect &&
+            radiusPx == lastRadius &&
+            smoothing == lastSmoothing &&
+            fast == lastFast
+        ) {
             return prev
         }
         lastRect = rect
         lastRadius = radiusPx
         lastSmoothing = smoothing
-        return G2RectClipShape(rect, radiusPx, smoothing).also {
+        lastFast = fast
+        return (if (fast) FastRectClipShape(rect, radiusPx) else G2RectClipShape(rect, radiusPx, smoothing)).also {
             cached = it
         }
     }

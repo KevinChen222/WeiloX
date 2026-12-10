@@ -515,4 +515,50 @@ class MochiFloatingPreviewPlacementTest {
             1e-4f,
         )
     }
+
+    @Test
+    fun animatedPreviewBottomOcclusion_skipsMidScreenCardsAndReleasesBottomCardsOnceClear() {
+        val miniPlayer = MochiRoundedOccluder(Rect(48f, 2880f, 1392f, 3050f), cornerRadiusPx = 66f)
+        val insetPx = 12f * density
+
+        // Mid-screen card (like Oasis on Samsung S24+) never touches the MiniPlayer at any flight progress
+        val midSource = Rect(593f, 1000f, 1178f, 1585f)
+        val midTarget = Rect(360f, 940f, 1178f, 1890f)
+        for (p in listOf(0f, 0.1f, 0.35f, 0.65f, 0.95f, 1f)) {
+            assertFalse(
+                "Mid-screen card must skip bottom ClipOp.Difference at flight=$p",
+                doesAnimatedPreviewOverlapOccluders(
+                    sourceBoundsInOverlay = midSource,
+                    targetBoundsInOverlay = midTarget,
+                    flightProgress = p,
+                    artworkInsetPx = insetPx,
+                    occludersInOverlay = listOf(miniPlayer),
+                ),
+            )
+        }
+
+        // Bottom-row card starts behind MiniPlayer (flight = 0) and clears it well before landing at target
+        val bottomSource = Rect(593f, 2500f, 1178f, 3085f)
+        val bottomTarget = Rect(360f, 1100f, 1178f, 2050f)
+        assertTrue(
+            "Bottom card overlapping MiniPlayer at lift-off must enable bottom occlusion",
+            doesAnimatedPreviewOverlapOccluders(
+                sourceBoundsInOverlay = bottomSource,
+                targetBoundsInOverlay = bottomTarget,
+                flightProgress = 0f,
+                artworkInsetPx = insetPx,
+                occludersInOverlay = listOf(miniPlayer),
+            ),
+        )
+        assertFalse(
+            "Bottom card must disable bottom ClipOp.Difference once lifted clear of MiniPlayer",
+            doesAnimatedPreviewOverlapOccluders(
+                sourceBoundsInOverlay = bottomSource,
+                targetBoundsInOverlay = bottomTarget,
+                flightProgress = 0.65f,
+                artworkInsetPx = insetPx,
+                occludersInOverlay = listOf(miniPlayer),
+            ),
+        )
+    }
 }

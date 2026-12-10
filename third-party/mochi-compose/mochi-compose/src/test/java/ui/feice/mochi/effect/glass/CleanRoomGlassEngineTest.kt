@@ -14,6 +14,7 @@ import org.junit.Test
 import ui.feice.mochi.effect.glass.engine.GlassDampedSpring
 import ui.feice.mochi.effect.glass.engine.GlassMergeBuffer
 import ui.feice.mochi.effect.glass.engine.outlineReach
+import ui.feice.mochi.effect.glass.engine.shouldUseFrozenGlassCache
 import ui.feice.mochi.theme.MochiGlass
 import ui.feice.mochi.theme.MochiGlassStyle
 
@@ -70,5 +71,39 @@ class CleanRoomGlassEngineTest {
         val field = clazz.getField("TraverseKey")
         val key = field.get(null)
         assertNotNull("ScrollableContainerNode.TraverseKey must resolve in Compose 1.11.2", key)
+    }
+
+    @Test
+    fun frozenGlassCacheGateEnablesStrictlyForSingleAnimatedFrozenSurfaces() {
+        assertTrue(
+            "Animated frozen single-panel glass (MochiAnchoredMenuOverlay) must use single-bake cache",
+            shouldUseFrozenGlassCache(
+                hasFreezeBackdrop = true,
+                hasMerge = false,
+                hasGlow = false,
+                hasDynamicThickness = false,
+                isTransformAnimated = true,
+            ),
+        )
+        assertFalse(
+            "Unfrozen glass must not use frozen cache",
+            shouldUseFrozenGlassCache(false, false, false, false, true),
+        )
+        assertFalse(
+            "Merged glass (e.g. MochiSheet / pill groups) must not use frozen cache",
+            shouldUseFrozenGlassCache(true, true, false, false, true),
+        )
+        assertFalse(
+            "Interactive glowing glass must not freeze glow updates",
+            shouldUseFrozenGlassCache(true, false, true, false, true),
+        )
+        assertFalse(
+            "Dynamic thickness glass must stay live",
+            shouldUseFrozenGlassCache(true, false, false, true, true),
+        )
+        assertFalse(
+            "Static non-animated glass does not need offscreen transform wrapper",
+            shouldUseFrozenGlassCache(true, false, false, false, false),
+        )
     }
 }
