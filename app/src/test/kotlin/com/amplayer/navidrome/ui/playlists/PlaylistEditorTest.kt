@@ -219,6 +219,24 @@ class PlaylistEditorTest {
         assertEquals(local, editor.draft.value!!.serverId)
     }
 
+    @Test fun removeFromPlaylistDispatchesOnlineAndDeviceAndReportsFeedback() = runBlocking {
+        val track = song("track-1", online)
+        editor.setServer(online)
+
+        editor.removeFromPlaylist(target("pl-1", online), track, 2)
+        assertEquals(listOf(Call("removeRemote", online, "pl-1:2", listOf(track))), library.calls)
+        assertEquals("已从「Roadtrip」移除", editor.messages.first())
+
+        val deviceTarget = target("device-playlist:local-1", online)
+        editor.removeFromPlaylist(deviceTarget, track, 0)
+        assertEquals(Call("removeDevice", online, "device-playlist:local-1:0", listOf(track)), library.calls.last())
+        assertEquals("已从「Roadtrip」移除", editor.messages.first())
+
+        library.remoteError = SubsonicApiException(50, "Forbidden")
+        editor.removeFromPlaylist(target("pl-1", online), track, 1)
+        assertEquals("无法修改此歌单，服务器限制写入", editor.messages.first())
+    }
+
     private data class Call(val action: String, val server: ServerId, val target: String, val songs: List<Song>)
 
     private class RecordingLibrary : LibraryRepository by unusedMethods() {
@@ -242,6 +260,14 @@ class PlaylistEditorTest {
         override suspend fun createDevicePlaylist(serverId: ServerId, name: String, songs: List<Song>) = create("createDevice", serverId, name, songs, deviceError)
         override suspend fun addSongsToOnlinePlaylist(serverId: ServerId, playlistId: String, songs: List<Song>) = append("appendRemote", serverId, playlistId, songs, remoteError)
         override suspend fun addSongsToDevicePlaylist(serverId: ServerId, playlistId: String, songs: List<Song>) = append("appendDevice", serverId, playlistId, songs, null)
+        override suspend fun removeSongFromOnlinePlaylist(serverId: ServerId, playlistId: String, songId: String, songIndex: Int): Result<Boolean> {
+            calls += Call("removeRemote", serverId, "$playlistId:$songIndex", listOf(Song(songId, serverId, songId, displayArtist = "Artist")))
+            return remoteError?.let { Result.failure(it) } ?: Result.success(true)
+        }
+        override suspend fun removeSongFromDevicePlaylist(serverId: ServerId, playlistId: String, songId: String, songIndex: Int): Result<Boolean> {
+            calls += Call("removeDevice", serverId, "$playlistId:$songIndex", listOf(Song(songId, serverId, songId, displayArtist = "Artist")))
+            return deviceError?.let { Result.failure(it) } ?: Result.success(true)
+        }
 
         private fun create(action: String, server: ServerId, name: String, songs: List<Song>, failure: Exception?): Result<PlaylistWithSongs> {
             calls += Call(action, server, name, songs)

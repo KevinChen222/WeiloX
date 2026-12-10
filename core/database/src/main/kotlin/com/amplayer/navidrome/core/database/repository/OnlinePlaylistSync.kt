@@ -18,6 +18,9 @@ internal class OnlinePlaylistSync(
     private val loadPlaylist: suspend (ServerId, String) -> PlaylistWithSongs,
     private val createPlaylist: suspend (ServerId, String, List<String>) -> PlaylistWithSongs,
     private val appendMissingSongs: suspend (ServerId, String, List<String>) -> PlaylistAppendSnapshot,
+    private val removePlaylistSongIndex: suspend (ServerId, String, Int) -> Unit = { _, _, _ ->
+        throw UnsupportedOperationException("Online playlist song removal unavailable")
+    },
     private val replaceList: suspend (ServerId, List<Playlist>) -> Unit,
     private val replaceDetail: suspend (PlaylistWithSongs) -> Unit,
     private val currentGeneration: () -> Long = { 0L },
@@ -92,6 +95,31 @@ internal class OnlinePlaylistSync(
         }
     }
 
+    suspend fun remove(
+        serverId: ServerId,
+        playlistId: String,
+        songId: String,
+        songIndex: Int,
+    ): Boolean {
+        require(!serverId.isLocalFolderId) { "Expected an online server" }
+        require(songId.isNotBlank()) { "songId must not be blank" }
+        return withServerLock(serverId) {
+            requireOnlinePlaylistId(playlistId)
+            val current = readDetail(serverId, playlistId)
+            val resolvedIndex = resolvePlaylistRemovalIndex(current.songs, songId, songIndex)
+            if (resolvedIndex < 0) {
+                replaceDetail(current)
+                return@withServerLock false
+            }
+            removePlaylistSongIndex(serverId, playlistId, resolvedIndex)
+            syncAfterWrite(playlistId) {
+                val detail = readDetail(serverId, playlistId)
+                replaceDetail(detail)
+            }
+            true
+        }
+    }
+
     private suspend fun readDetail(serverId: ServerId, playlistId: String): PlaylistWithSongs {
         requireOnlinePlaylistId(playlistId)
         val raw = loadPlaylist(serverId, playlistId)
@@ -145,4 +173,14 @@ internal fun validatedPlaylistSongs(serverId: ServerId, songs: List<Song>): List
 internal fun missingPlaylistSongs(requested: List<Song>, existing: List<Song>): List<Song> {
     val existingIds = existing.mapTo(HashSet()) { it.id }
     return requested.filter { existingIds.add(it.id) }
+}
+
+internal fun resolvePlaylistRemovalIndex(
+    songs: List<Song>,
+    songId: String,
+    preferredIndex: Int,
+): Int = if (preferredIndex in songs.indices && songs[preferredIndex].id == songId) {
+    preferredIndex
+} else {
+    songs.indexOfFirst { it.id == songId }
 }

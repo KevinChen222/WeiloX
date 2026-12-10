@@ -1,5 +1,6 @@
 package com.amplayer.navidrome.ui.server
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -17,11 +18,15 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -38,9 +43,12 @@ import com.amplayer.navidrome.core.designsystem.components.AmSegmentedControl
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiActivityIndicator
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiButton
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiChip
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcons
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiSwitch
 import androidx.compose.foundation.shape.RoundedCornerShape
 import ui.feice.mochi.basic.MochiButtonStyle
+import ui.feice.mochi.list.mochiReorderable
+import ui.feice.mochi.list.rememberMochiReorderState
 import com.amplayer.navidrome.core.designsystem.theme.AmHardwareShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
@@ -334,35 +342,64 @@ internal fun ServerEndpointsEditorSection(
             )
         }
 
-        endpoints.forEachIndexed { index, endpoint ->
-            val health = endpointHealth[endpoint.id]
-            val isExpanded = endpoint.id in expandedEndpointIds
-            val isPreferred = routeMode != EndpointRouteMode.AUTO && preferredEndpointId == endpoint.id
-            val isActive = activeEndpointId == endpoint.id
-            val canDelete = ServerEndpointDraftLogic.canDelete(endpoints, index)
+        val canDragReorder = enabled && endpoints.size > 1 && expandedEndpointIds.isEmpty()
+        val reorderState = rememberMochiReorderState { from, to ->
+            if (enabled && from != to) {
+                onMoveEndpoint(from, to)
+            }
+        }
+        val reorderHandleIcon = WeiloMochiIcons.reorderThree()
 
-            ServerEndpointRowCard(
-                index = index,
-                totalCount = endpoints.size,
-                endpoint = endpoint,
-                health = health,
-                isExpanded = isExpanded,
-                isActive = isActive,
-                isPreferred = isPreferred,
-                showPinAction = routeMode != EndpointRouteMode.AUTO && endpoint.enabled,
-                canDelete = canDelete,
-                enabled = enabled,
-                isProbing = isProbing,
-                onToggleExpanded = { onToggleExpanded(endpoint.id) },
-                onUpdate = { updated -> onUpdateEndpoint(index, updated) },
-                onToggleEnabled = { nextEnabled -> onToggleEndpointEnabled(index, nextEnabled) },
-                onMoveUp = { onMoveEndpoint(index, index - 1) },
-                onMoveDown = { onMoveEndpoint(index, index + 1) },
-                onProbeSingle = { onProbeEndpoint(endpoint.id) },
-                onSelectPreferred = { onSelectPreferredEndpoint(endpoint.id) },
-                onDelete = { onRequestDeleteEndpoint(index) },
-                onTrustUntrustedCert = { snap -> onTrustUntrustedCert(endpoint, snap) },
-            )
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            endpoints.forEachIndexed { index, endpoint ->
+                key(endpoint.id) {
+                    val health = endpointHealth[endpoint.id]
+                    val isExpanded = endpoint.id in expandedEndpointIds
+                    val isPreferred = routeMode != EndpointRouteMode.AUTO && preferredEndpointId == endpoint.id
+                    val isActive = activeEndpointId == endpoint.id
+                    val canDelete = ServerEndpointDraftLogic.canDelete(endpoints, index)
+                    val isDraggingThis = canDragReorder && reorderState.draggingKey == endpoint.id
+
+                    ServerEndpointRowCard(
+                        index = index,
+                        totalCount = endpoints.size,
+                        endpoint = endpoint,
+                        health = health,
+                        isExpanded = isExpanded,
+                        isActive = isActive,
+                        isPreferred = isPreferred,
+                        showPinAction = routeMode != EndpointRouteMode.AUTO && endpoint.enabled,
+                        canDelete = canDelete,
+                        enabled = enabled,
+                        isProbing = isProbing,
+                        showDragHandle = canDragReorder,
+                        isDragging = isDraggingThis,
+                        reorderHandleIcon = reorderHandleIcon,
+                        onToggleExpanded = { onToggleExpanded(endpoint.id) },
+                        onUpdate = { updated -> onUpdateEndpoint(index, updated) },
+                        onToggleEnabled = { nextEnabled -> onToggleEndpointEnabled(index, nextEnabled) },
+                        onMoveUp = { onMoveEndpoint(index, index - 1) },
+                        onMoveDown = { onMoveEndpoint(index, index + 1) },
+                        onProbeSingle = { onProbeEndpoint(endpoint.id) },
+                        onSelectPreferred = { onSelectPreferredEndpoint(endpoint.id) },
+                        onDelete = { onRequestDeleteEndpoint(index) },
+                        onTrustUntrustedCert = { snap -> onTrustUntrustedCert(endpoint, snap) },
+                        modifier = if (canDragReorder) {
+                            Modifier.mochiReorderable(
+                                state = reorderState,
+                                key = endpoint.id,
+                                index = index,
+                                liftedColor = colors.surfaceElevated,
+                            )
+                        } else {
+                            Modifier
+                        },
+                    )
+                }
+            }
         }
 
         if (showMinEnabledHint) {
@@ -406,6 +443,9 @@ private fun ServerEndpointRowCard(
     canDelete: Boolean,
     enabled: Boolean,
     isProbing: Boolean,
+    showDragHandle: Boolean,
+    isDragging: Boolean,
+    reorderHandleIcon: ImageVector,
     onToggleExpanded: () -> Unit,
     onUpdate: (ServerEndpointDraft) -> Unit,
     onToggleEnabled: (Boolean) -> Unit,
@@ -415,9 +455,11 @@ private fun ServerEndpointRowCard(
     onSelectPreferred: () -> Unit,
     onDelete: () -> Unit,
     onTrustUntrustedCert: (EndpointHealthSnapshot) -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val colors = AmTheme.colors
     val borderColor = when {
+        isDragging -> colors.brandPrimary.copy(alpha = 0.7f)
         isPreferred || isActive -> colors.brandPrimary.copy(alpha = 0.45f)
         !endpoint.enabled -> colors.separatorHairline
         else -> colors.glassBorderHighlight
@@ -426,7 +468,7 @@ private fun ServerEndpointRowCard(
     val healthyColor = if (colors.isDark) Color(0xFF30D158) else Color(0xFF248A3D)
 
     Column(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .testTag("server_endpoint_row_${endpoint.id}")
             .clip(EndpointCardShape)
@@ -435,12 +477,24 @@ private fun ServerEndpointRowCard(
             .padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        // Row header: #order + label + badges + enable switch
+        // Row header: drag handle + #order + label + badges + enable switch
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
+            if (showDragHandle) {
+                Image(
+                    painter = rememberVectorPainter(reorderHandleIcon),
+                    contentDescription = null,
+                    colorFilter = ColorFilter.tint(
+                        if (isDragging) colors.brandPrimary else colors.labelTertiary,
+                    ),
+                    modifier = Modifier
+                        .size(18.dp)
+                        .testTag("server_endpoint_drag_${endpoint.id}"),
+                )
+            }
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),

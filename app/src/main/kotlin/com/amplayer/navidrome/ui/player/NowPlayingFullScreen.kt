@@ -54,6 +54,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.LayoutCoordinates
@@ -943,6 +944,8 @@ fun NowPlayingFullScreen(
                         playbackState = playbackState,
                         mediaInfo = mediaInfo,
                         shadowColor = ambient.palette.artworkShadowColor,
+                        ambientColor = ambient.palette.fluidAnchors.firstOrNull()
+                            ?: ambient.palette.artworkShadowColor,
                         expandProgress = expandProgress,
                         positionSource = positionSource,
                         volumeLevel = volumeController.volumeFraction,
@@ -1073,6 +1076,8 @@ fun NowPlayingFullScreen(
                             playbackState = playbackState,
                             mediaInfo = mediaInfo,
                             shadowColor = ambient.palette.artworkShadowColor,
+                            ambientColor = ambient.palette.fluidAnchors.firstOrNull()
+                                ?: ambient.palette.artworkShadowColor,
                             expandProgress = expandProgress,
                             positionSource = positionSource,
                             volumeLevel = volumeController.volumeFraction,
@@ -1383,6 +1388,9 @@ fun NowPlayingFullScreen(
                                         lyricsControlsInteractionEpoch += 1
                                         onSkipNext()
                                     },
+                                    ambientColor = ambient.palette.fluidAnchors.firstOrNull()
+                                        ?: ambient.palette.artworkShadowColor,
+                                    backdropShadowLuminance = ambient.palette.artworkShadowColor.luminance(),
                                     metrics = consoleMetrics,
                                     testTagPrefix = "now_playing",
                                     modifier = Modifier

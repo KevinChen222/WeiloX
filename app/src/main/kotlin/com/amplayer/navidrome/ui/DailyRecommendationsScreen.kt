@@ -7,7 +7,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -55,8 +54,10 @@ import com.amplayer.navidrome.core.designsystem.cover.CoverArtTier
 import com.amplayer.navidrome.core.designsystem.cover.SubsonicCoverRequest
 import com.amplayer.navidrome.core.designsystem.mochi.LocalWeiloToastController
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiButton
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiButtonGroup
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIconButton
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcons
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiTrackListSkeleton
 import com.amplayer.navidrome.core.designsystem.mochi.weiloTrackRowPressFeedback
 import com.amplayer.navidrome.core.designsystem.theme.AmArtworkRadii
 import com.amplayer.navidrome.core.designsystem.theme.AmShapes
@@ -268,7 +269,10 @@ internal fun DailyRecommendationsRouteHost(
                     }
                     feedback?.let { DailyCaption(it) }
                     if (state.songs.isNotEmpty()) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        WeiloMochiButtonGroup(
+                            modifier = Modifier.fillMaxWidth(),
+                            spacing = 8.dp,
+                        ) {
                             WeiloMochiButton(
                                 onClick = { if (canActOnPage()) dailyViewModel.play(state, libraryBrowseViewModel) },
                                 modifier = Modifier.weight(1f).testTag("daily_recommendations_play")
@@ -278,7 +282,6 @@ internal fun DailyRecommendationsRouteHost(
                                 minHeight = 48.dp,
                             ) {
                                 DailyIcon(AmIcons.Play, Modifier.size(14.dp))
-                                Spacer(Modifier.width(6.dp))
                                 Text(playLabel)
                             }
                             WeiloMochiButton(
@@ -290,11 +293,34 @@ internal fun DailyRecommendationsRouteHost(
                                 minHeight = 48.dp,
                             ) {
                                 DailyIcon(AmIcons.Shuffle, Modifier.size(14.dp))
-                                Spacer(Modifier.width(6.dp))
                                 Text(shuffleLabel)
                             }
                         }
                     }
+                }
+            }
+            val isColdLoading = state.songs.isEmpty() && (
+                state.refreshing ||
+                    (state.day == null && !state.ready && state.message == null)
+                )
+            if (isColdLoading) {
+                item(key = "daily_loading_skeleton", contentType = "daily_loading_skeleton") {
+                    WeiloMochiTrackListSkeleton(
+                        loading = true,
+                        rowCount = 6,
+                        showRankSlot = true,
+                        rankSlotWidth = DAILY_TRACK_RANK_SLOT_WIDTH,
+                        showArtwork = true,
+                        artworkSize = 40.dp,
+                        artworkShape = AmShapes.ArtworkThumb,
+                        showSubtitle = true,
+                        showTrailingActionSlot = true,
+                        rowMinHeight = 52.dp,
+                        horizontalPadding = 0.dp,
+                        verticalRowPadding = 6.dp,
+                        itemSpacing = 8.dp,
+                        dividerStartIndent = DAILY_TRACK_DIVIDER_START_INDENT,
+                    )
                 }
             }
             itemsIndexed(

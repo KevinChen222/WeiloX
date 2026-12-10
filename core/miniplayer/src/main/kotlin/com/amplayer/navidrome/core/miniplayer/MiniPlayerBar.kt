@@ -119,6 +119,9 @@ import kotlin.math.hypot
 import kotlin.math.roundToInt
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
+import ui.feice.mochi.anim.LocalMochiReduceMotion
+import ui.feice.mochi.effect.content.MochiBlurCrossfade
+import ui.feice.mochi.effect.content.MochiBlurTransitions
 
 /**
  * Standalone floating Liquid Glass MiniPlayer capsule (`44dp` regular & inline compact).
@@ -683,6 +686,7 @@ fun MiniPlayerBar(
             backdropDarknessProvider = readLiveBackdropDarkness,
             marqueeEnabled = !isRestingHidden && abs(horizontalSwipeOffset.value) < 0.5f,
             marqueeResetKey = marqueeResetKey,
+            titleBlurTransitionEnabled = !isRestingHidden,
             horizontalSwipeOffsetPx = { horizontalSwipeOffset.value },
             onTextViewportWidthChanged = { textViewportWidthPx = it },
             nextTriggerCount = nextTriggerCount,
@@ -733,6 +737,7 @@ internal fun MiniPlayerChromeContent(
     backdropDarknessProvider: () -> Float?,
     marqueeEnabled: Boolean = true,
     marqueeResetKey: Any = Unit,
+    titleBlurTransitionEnabled: Boolean = interactive,
     horizontalSwipeOffsetPx: () -> Float = { 0f },
     onTextViewportWidthChanged: ((Int) -> Unit)? = null,
     nextTriggerCount: Int = 0,
@@ -826,25 +831,69 @@ internal fun MiniPlayerChromeContent(
                     ),
                 ) {
                     val baseEdgeFade = MiniPlayerChromeSpec.EXPANDED_EDGE_FADE_DP.dp
-                    AmFadingMarqueeText(
-                        text = state.title,
-                        style = titleStyle,
-                        colorProducer = primaryInk,
-                        edgeFadeWidth = baseEdgeFade,
-                        edgeFadeWidthDpProvider = readEdgeFadeWidthDp,
-                        enabled = marqueeEnabled,
-                        resetKey = marqueeResetKey,
-                    )
-                    if (MiniPlayerChromeSpec.shouldShowArtist(state.artist, compactMode)) {
+                    if (!interactive) {
                         AmFadingMarqueeText(
-                            text = state.artist,
-                            style = artistStyle,
-                            colorProducer = secondaryInk,
+                            text = state.title,
+                            style = titleStyle,
+                            colorProducer = primaryInk,
                             edgeFadeWidth = baseEdgeFade,
                             edgeFadeWidthDpProvider = readEdgeFadeWidthDp,
                             enabled = marqueeEnabled,
                             resetKey = marqueeResetKey,
                         )
+                        if (MiniPlayerChromeSpec.shouldShowArtist(state.artist, compactMode)) {
+                            AmFadingMarqueeText(
+                                text = state.artist,
+                                style = artistStyle,
+                                colorProducer = secondaryInk,
+                                edgeFadeWidth = baseEdgeFade,
+                                edgeFadeWidthDpProvider = readEdgeFadeWidthDp,
+                                enabled = marqueeEnabled,
+                                resetKey = marqueeResetKey,
+                            )
+                        }
+                    } else {
+                        val parentReduceMotion = LocalMochiReduceMotion.current
+                        val effectiveReduceMotion: Boolean? =
+                            if (!titleBlurTransitionEnabled) true else parentReduceMotion
+                        CompositionLocalProvider(LocalMochiReduceMotion provides effectiveReduceMotion) {
+                            MochiBlurCrossfade(
+                                targetState = state.title,
+                                transition = MochiBlurTransitions.Subtle,
+                                contentAlignment = Alignment.CenterStart,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) { animatedTitle ->
+                                val isCurrentTitle = animatedTitle == state.title
+                                AmFadingMarqueeText(
+                                    text = animatedTitle,
+                                    style = titleStyle,
+                                    colorProducer = primaryInk,
+                                    edgeFadeWidth = baseEdgeFade,
+                                    edgeFadeWidthDpProvider = readEdgeFadeWidthDp,
+                                    enabled = marqueeEnabled && isCurrentTitle,
+                                    resetKey = marqueeResetKey,
+                                )
+                            }
+                            if (MiniPlayerChromeSpec.shouldShowArtist(state.artist, compactMode)) {
+                                MochiBlurCrossfade(
+                                    targetState = state.artist,
+                                    transition = MochiBlurTransitions.Subtle,
+                                    contentAlignment = Alignment.CenterStart,
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) { animatedArtist ->
+                                    val isCurrentArtist = animatedArtist == state.artist
+                                    AmFadingMarqueeText(
+                                        text = animatedArtist,
+                                        style = artistStyle,
+                                        colorProducer = secondaryInk,
+                                        edgeFadeWidth = baseEdgeFade,
+                                        edgeFadeWidthDpProvider = readEdgeFadeWidthDp,
+                                        enabled = marqueeEnabled && isCurrentArtist,
+                                        resetKey = marqueeResetKey,
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }

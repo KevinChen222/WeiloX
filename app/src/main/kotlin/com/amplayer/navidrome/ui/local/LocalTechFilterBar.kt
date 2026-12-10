@@ -37,9 +37,21 @@ import com.amplayer.navidrome.core.model.LibraryTechFilter
 import com.amplayer.navidrome.core.model.LocalTechFacets
 import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.ui.common.AmTrackMoreButton
+import ui.feice.mochi.basic.MochiBadge
 
 private val SupportedCodecOrder = listOf("FLAC", "ALAC", "WAV", "AIFF", "DSD", "APE", "WV")
 private val SampleRatePresets = listOf(48_000 to "≥48k", 96_000 to "≥96k", 192_000 to "≥192k")
+
+internal fun countActiveLocalTechFilters(filter: LibraryTechFilter): Int {
+    var count = 0
+    if (filter.hiResOnly) count++
+    if (filter.losslessOnly) count++
+    if (!filter.codec.isNullOrBlank()) count++
+    if (filter.minSampleRateHz != null) count++
+    if (filter.minBitDepth != null) count++
+    if (filter.channels != null) count++
+    return count
+}
 
 @Composable
 internal fun LocalTechFilterBar(
@@ -48,6 +60,8 @@ internal fun LocalTechFilterBar(
     onFilterChange: (LibraryTechFilter) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val colors = AmTheme.colors
+    val activeFilterCount = remember(filter) { countActiveLocalTechFilters(filter) }
     val availableCodecs = remember(facets.codecs) {
         val normalized = facets.codecs.map { it.uppercase() }.toSet()
         if (normalized.isEmpty()) {
@@ -59,75 +73,88 @@ internal fun LocalTechFilterBar(
         }
     }
 
-    WeiloMochiChipGroup(
+    Row(
         modifier = modifier
             .fillMaxWidth()
             .testTag("local_tech_filter_bar"),
-        contentPadding = PaddingValues(0.dp),
-        spacing = 8.dp,
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        TechFilterChip(
-            label = stringResource(R.string.local_tech_filter_all),
-            selected = !LocalFolderBrowserLogic.isFilterActive(filter),
-            testTag = "local_tech_chip_all",
-            onClick = { onFilterChange(LibraryTechFilter()) },
-        )
-        TechFilterChip(
-            label = stringResource(R.string.local_tech_filter_hires),
-            selected = filter.hiResOnly,
-            testTag = "local_tech_chip_hires",
-            onClick = {
-                onFilterChange(
-                    filter.copy(hiResOnly = !filter.hiResOnly),
-                )
-            },
-        )
-        TechFilterChip(
-            label = stringResource(R.string.local_tech_filter_lossless),
-            selected = filter.losslessOnly,
-            testTag = "local_tech_chip_lossless",
-            onClick = {
-                onFilterChange(
-                    filter.copy(losslessOnly = !filter.losslessOnly),
-                )
-            },
-        )
-        availableCodecs.forEach { codec ->
-            val selected = filter.codec.equals(codec, ignoreCase = true)
+        WeiloMochiChipGroup(
+            modifier = Modifier.weight(1f),
+            contentPadding = PaddingValues(0.dp),
+            spacing = 8.dp,
+        ) {
             TechFilterChip(
-                label = codec,
-                selected = selected,
-                testTag = "local_tech_chip_codec_${codec.lowercase()}",
+                label = stringResource(R.string.local_tech_filter_all),
+                selected = activeFilterCount == 0,
+                testTag = "local_tech_chip_all",
+                onClick = { onFilterChange(LibraryTechFilter()) },
+            )
+            TechFilterChip(
+                label = stringResource(R.string.local_tech_filter_hires),
+                selected = filter.hiResOnly,
+                testTag = "local_tech_chip_hires",
                 onClick = {
                     onFilterChange(
-                        filter.copy(codec = if (selected) null else codec),
+                        filter.copy(hiResOnly = !filter.hiResOnly),
+                    )
+                },
+            )
+            TechFilterChip(
+                label = stringResource(R.string.local_tech_filter_lossless),
+                selected = filter.losslessOnly,
+                testTag = "local_tech_chip_lossless",
+                onClick = {
+                    onFilterChange(
+                        filter.copy(losslessOnly = !filter.losslessOnly),
+                    )
+                },
+            )
+            availableCodecs.forEach { codec ->
+                val selected = filter.codec.equals(codec, ignoreCase = true)
+                TechFilterChip(
+                    label = codec,
+                    selected = selected,
+                    testTag = "local_tech_chip_codec_${codec.lowercase()}",
+                    onClick = {
+                        onFilterChange(
+                            filter.copy(codec = if (selected) null else codec),
+                        )
+                    },
+                )
+            }
+            SampleRatePresets.forEach { (hz, label) ->
+                val selected = filter.minSampleRateHz == hz
+                TechFilterChip(
+                    label = label,
+                    selected = selected,
+                    testTag = "local_tech_chip_rate_$hz",
+                    onClick = {
+                        onFilterChange(
+                            filter.copy(minSampleRateHz = if (selected) null else hz),
+                        )
+                    },
+                )
+            }
+            val bit24Selected = (filter.minBitDepth ?: 0) >= 24
+            TechFilterChip(
+                label = "24-bit+",
+                selected = bit24Selected,
+                testTag = "local_tech_chip_bit24",
+                onClick = {
+                    onFilterChange(
+                        filter.copy(minBitDepth = if (bit24Selected) null else 24),
                     )
                 },
             )
         }
-        SampleRatePresets.forEach { (hz, label) ->
-            val selected = filter.minSampleRateHz == hz
-            TechFilterChip(
-                label = label,
-                selected = selected,
-                testTag = "local_tech_chip_rate_$hz",
-                onClick = {
-                    onFilterChange(
-                        filter.copy(minSampleRateHz = if (selected) null else hz),
-                    )
-                },
-            )
-        }
-        val bit24Selected = (filter.minBitDepth ?: 0) >= 24
-        TechFilterChip(
-            label = "24-bit+",
-            selected = bit24Selected,
-            testTag = "local_tech_chip_bit24",
-            onClick = {
-                onFilterChange(
-                    filter.copy(minBitDepth = if (bit24Selected) null else 24),
-                )
-            },
+        MochiBadge(
+            text = activeFilterCount.takeIf { it > 0 }?.toString(),
+            color = colors.brandPrimary,
+            contentColor = colors.onBrandPrimary,
+            modifier = Modifier
+                .padding(start = 8.dp)
+                .testTag("local_tech_filter_active_badge"),
         )
     }
 }

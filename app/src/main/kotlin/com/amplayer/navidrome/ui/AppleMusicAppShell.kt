@@ -16,6 +16,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.ProvidableCompositionLocal
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -26,10 +27,13 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import com.amplayer.navidrome.R
 import com.amplayer.navidrome.core.contextmenu.AmContextMenuHost
 import com.amplayer.navidrome.core.contextmenu.rememberAmContextMenuState
@@ -44,6 +48,9 @@ import com.amplayer.navidrome.core.designsystem.mochi.WeiloThemeRevealHost
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloToastController
 import com.amplayer.navidrome.core.designsystem.mochi.rememberWeiloThemeRevealState
 import com.amplayer.navidrome.core.designsystem.mochi.rememberWeiloToastController
+import ui.feice.mochi.anim.mochiReduceMotion
+import ui.feice.mochi.effect.hdr.MochiEdgeGlow
+import ui.feice.mochi.effect.hdr.MochiHdrPalette
 import ui.feice.mochi.effect.overscroll.MochiOverscrollSpec
 import ui.feice.mochi.effect.overscroll.ProvideMochiOverscroll
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
@@ -56,8 +63,12 @@ import com.amplayer.navidrome.core.liquidglass.tokens.LocalLiquidGlassTier
 import com.amplayer.navidrome.core.model.Album
 import com.amplayer.navidrome.core.model.Artist
 import com.amplayer.navidrome.core.model.ArtistRef
+import com.amplayer.navidrome.core.model.AudioDeviceCategory
+import com.amplayer.navidrome.core.model.MixerNegotiationStatus
+import com.amplayer.navidrome.core.model.OutputBackendKind
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
+import com.amplayer.navidrome.core.playback.PlaybackUiState
 import com.amplayer.navidrome.data.rememberCustomFontFamily
 import com.amplayer.navidrome.debug.DebugPerfHudOverlay
 import com.amplayer.navidrome.ui.common.CustomArtworkController
@@ -83,6 +94,7 @@ import com.amplayer.navidrome.ui.navigation.resolveEffectiveDarkNavigationBar
 import com.amplayer.navidrome.ui.playlists.LocalPlaylistActions
 import com.amplayer.navidrome.ui.playlists.PlaylistEditorHost
 import com.amplayer.navidrome.ui.playlists.PlaylistEditorViewModel
+import com.amplayer.navidrome.ui.player.currentAudioTelemetry
 import kotlinx.collections.immutable.ImmutableList
 
 /**
@@ -193,6 +205,7 @@ fun AppleMusicAppShell(
             ) {
         val amColors = AmTheme.colors
         val toastController = rememberWeiloToastController()
+        val celebrationEdgeGlowController = remember { CelebrationEdgeGlowController() }
         DisposableEffect(toastController) {
             AppToastBridge.current = toastController
             onDispose {
@@ -261,6 +274,7 @@ fun AppleMusicAppShell(
             LocalCustomArtworkController provides customArtworkController,
             LocalWritablePlaylistIdsObserver provides writablePlaylistIdsObserver,
             LocalWeiloToastController provides toastController,
+            LocalCelebrationEdgeGlow provides celebrationEdgeGlowController,
             LocalPlaylistActions provides playlistEditorViewModel.editor,
             LocalSongActions provides songActions,
             LocalAmBottomChromePadding provides bottomChromeClearance,
@@ -375,6 +389,14 @@ fun AppleMusicAppShell(
                     // Registered LAST so Back dismisses any open Context Menu before Modals or
                     // Now Playing, and isolated so menu open/close never recomposes root shell.
                     AppShellContextMenuBackHandler(contextMenuState = contextMenuState)
+
+                    // Non-interactive brief (~1.2s) album-accent celebration edge glow for discrete
+                    // positive milestones (USB DAC Bit-Perfect handshake, manual Daily Refresh).
+                    // Settles to 0 idle frames when inactive and intercepts 0 touch events.
+                    AppShellCelebrationEdgeGlowHost(
+                        controller = celebrationEdgeGlowController,
+                        libraryBrowseViewModel = libraryBrowseViewModel,
+                    )
 
                     // Topmost non-blocking iOS 26 Dynamic Island notice host (above browse, dock,
                     // modals, player sheet, and global dialogs).
@@ -634,4 +656,157 @@ private fun AlbumPlaybackNoticeHost(libraryBrowseViewModel: LibraryBrowseViewMod
             }
         }
     }
+}
+
+internal const val CELEBRATION_EDGE_GLOW_DURATION_MS: Long = 1_200L
+
+@Stable
+internal class CelebrationEdgeGlowController {
+    var pulseEpoch by mutableIntStateOf(0)
+        private set
+
+    fun trigger() {
+        pulseEpoch += 1
+    }
+}
+
+internal val LocalCelebrationEdgeGlow:
+    ProvidableCompositionLocal<CelebrationEdgeGlowController?> =
+    staticCompositionLocalOf { null }
+
+/**
+ * Tri-state USB DAC Bit-Perfect / exclusive handshake signal:
+ * - `true`: active Bit-Perfect negotiation or exclusive AAudio MMAP USB DAC output.
+ * - `false`: confirmed inactive (non-exclusive telemetry, no active track, or non-USB route).
+ * - `null`: transient window while `USB_DAC` remains routed with a song loaded and fresh telemetry
+ *   has not yet arrived (e.g. track skip / buffering); callers preserve prior active state.
+ */
+internal fun resolveUsbDacExclusiveHandshakeSignal(state: PlaybackUiState): Boolean? {
+    val telemetry = state.currentAudioTelemetry()
+    if (telemetry != null) {
+        if (telemetry.mixerStatus == MixerNegotiationStatus.BIT_PERFECT_ACTIVE) {
+            return true
+        }
+        return telemetry.backendKind == OutputBackendKind.AAUDIO_MMAP_EXCLUSIVE &&
+            state.activeDeviceCategory == AudioDeviceCategory.USB_DAC
+    }
+    return if (state.activeDeviceCategory != AudioDeviceCategory.USB_DAC || state.currentSong == null) {
+        false
+    } else {
+        null
+    }
+}
+
+internal class UsbDacHandshakeTransitionTracker {
+    private var initialized = false
+    private var wasActive = false
+
+    fun onSignal(signal: Boolean?): Boolean {
+        if (signal == null) return false
+        if (!initialized) {
+            initialized = true
+            wasActive = signal
+            return false
+        }
+        val shouldPulse = !wasActive && signal
+        wasActive = signal
+        return shouldPulse
+    }
+
+    fun onState(state: PlaybackUiState): Boolean =
+        onSignal(resolveUsbDacExclusiveHandshakeSignal(state))
+}
+
+/**
+ * Builds a restrained multi-stop [MochiHdrPalette] anchored on [accentColor] (plus optional
+ * secondary album tone) so brief edge-glow pulses feel cohesive with the active artwork/theme.
+ */
+internal fun buildCelebrationEdgeGlowPalette(
+    accentColor: Color,
+    secondaryAccent: Color? = null,
+): MochiHdrPalette {
+    val brightHighlight = lerp(accentColor, Color.White, 0.36f)
+    val deepCompanion = secondaryAccent ?: lerp(accentColor, Color(0xFF7B61FF), 0.28f)
+    val warmCompanion = lerp(accentColor, brightHighlight, 0.55f)
+    return MochiHdrPalette(
+        listOf(
+            accentColor,
+            brightHighlight,
+            deepCompanion,
+            warmCompanion,
+        ),
+    )
+}
+
+@Composable
+private fun AppShellCelebrationEdgeGlowHost(
+    controller: CelebrationEdgeGlowController,
+    libraryBrowseViewModel: LibraryBrowseViewModel,
+) {
+    val amColors = AmTheme.colors
+    val reduceMotion = mochiReduceMotion()
+    var pulseActive by remember { mutableStateOf(false) }
+    var activePalette by remember {
+        mutableStateOf(buildCelebrationEdgeGlowPalette(amColors.brandPrimary))
+    }
+
+    // Only pulse on an observed inactive -> active transition after initial subscription; never
+    // fire spuriously on cold app launch or across transient null telemetry during track skips.
+    LaunchedEffect(libraryBrowseViewModel, controller) {
+        val tracker = UsbDacHandshakeTransitionTracker()
+        libraryBrowseViewModel.playbackState
+            .map(::resolveUsbDacExclusiveHandshakeSignal)
+            .distinctUntilChanged()
+            .collect { signal ->
+                if (tracker.onSignal(signal)) {
+                    controller.trigger()
+                }
+            }
+    }
+
+    val epoch = controller.pulseEpoch
+    LaunchedEffect(epoch, reduceMotion) {
+        if (epoch <= 0 || reduceMotion) {
+            pulseActive = false
+            return@LaunchedEffect
+        }
+        val currentSong = libraryBrowseViewModel.playbackState.value.currentSong
+        val cachedPalette = currentSong?.coverArtId?.takeIf { it.isNotBlank() }?.let { coverId ->
+            peekCachedArtworkPalette(
+                serverId = currentSong.serverId,
+                coverArtId = coverId,
+                isOledMode = amColors.isOled,
+                isDarkTheme = amColors.isDark,
+            )
+        }
+        val primaryAccent = cachedPalette
+            ?.takeUnless { it.isAchromatic }
+            ?.detailAccentColor(isDark = amColors.isDark)
+            ?: amColors.brandPrimary
+        val secondaryAccent = cachedPalette
+            ?.takeUnless { it.isAchromatic }
+            ?.fluidAnchors
+            ?.getOrNull(1)
+            ?.let { lerp(it, Color.White, 0.25f) }
+        activePalette = buildCelebrationEdgeGlowPalette(
+            accentColor = primaryAccent,
+            secondaryAccent = secondaryAccent,
+        )
+        pulseActive = true
+        try {
+            delay(CELEBRATION_EDGE_GLOW_DURATION_MS)
+        } finally {
+            pulseActive = false
+        }
+    }
+
+    MochiEdgeGlow(
+        active = pulseActive,
+        modifier = Modifier.fillMaxSize(),
+        palette = activePalette,
+        width = 18.dp,
+        line = 2.5.dp,
+        speed = 1.0f,
+        intensity = 0.72f,
+    )
 }

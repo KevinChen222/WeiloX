@@ -25,6 +25,7 @@ internal interface PlaylistActions {
     fun create(serverId: ServerId)
     fun add(songs: List<Song>)
     fun addAlbum(album: Album)
+    fun removeFromPlaylist(playlist: Playlist, song: Song, index: Int) = Unit
 }
 
 internal data class PlaylistDraft(
@@ -96,6 +97,40 @@ internal class PlaylistEditor(
                     mutableDraft.value = null
                     notify("无法读取专辑曲目，请稍后重试")
                 }
+            }
+        }
+    }
+
+    override fun removeFromPlaylist(playlist: Playlist, song: Song, index: Int) {
+        if (playlist.serverId != activeServer) {
+            notify("请切换到歌曲所属的音乐库")
+            return
+        }
+        val device = playlist.isDevicePlaylist
+        if (playlist.serverId.isLocalFolderId && !device) return
+        scope.launch {
+            try {
+                val removed = if (device) {
+                    library.removeSongFromDevicePlaylist(playlist.serverId, playlist.id, song.id, index).getOrThrow()
+                } else {
+                    library.removeSongFromOnlinePlaylist(playlist.serverId, playlist.id, song.id, index).getOrThrow()
+                }
+                notify(
+                    if (removed) "已从「${playlist.name}」移除"
+                    else "歌曲不在「${playlist.name}」中",
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: OnlinePlaylistSyncException) {
+                notify("服务器已保存，请刷新资料库查看")
+            } catch (e: Exception) {
+                notify(
+                    when {
+                        !device && e.isPlaylistPermissionDenied() -> "无法修改此歌单，服务器限制写入"
+                        device -> "无法从本设备歌单移除，请稍后重试"
+                        else -> "无法移除歌曲，请检查连接或稍后重试"
+                    },
+                )
             }
         }
     }

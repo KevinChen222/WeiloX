@@ -160,6 +160,14 @@ interface LibraryRepository {
         songs: List<Song>,
     ): Result<PlaylistAddResult> = Result.failure(UnsupportedOperationException("Online playlist writes unavailable"))
 
+    /** Removes one song occurrence from a writable server playlist and syncs the updated detail. */
+    suspend fun removeSongFromOnlinePlaylist(
+        serverId: ServerId,
+        playlistId: String,
+        songId: String,
+        songIndex: Int,
+    ): Result<Boolean> = Result.failure(UnsupportedOperationException("Online playlist writes unavailable"))
+
     /** Creates a Room-only playlist scoped to the specified local or online server. */
     suspend fun createDevicePlaylist(
         serverId: ServerId,
@@ -173,6 +181,14 @@ interface LibraryRepository {
         playlistId: String,
         songs: List<Song>,
     ): Result<PlaylistAddResult> = Result.failure(UnsupportedOperationException("Device playlist writes unavailable"))
+
+    /** Removes one song occurrence from a Room-only playlist. */
+    suspend fun removeSongFromDevicePlaylist(
+        serverId: ServerId,
+        playlistId: String,
+        songId: String,
+        songIndex: Int,
+    ): Result<Boolean> = Result.failure(UnsupportedOperationException("Device playlist writes unavailable"))
 
     fun observeGenres(serverId: ServerId): Flow<ImmutableList<Genre>>
 

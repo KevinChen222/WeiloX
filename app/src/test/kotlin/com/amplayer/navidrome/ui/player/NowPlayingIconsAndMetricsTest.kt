@@ -757,6 +757,32 @@ class NowPlayingIconsAndMetricsTest {
     }
 
     @Test
+    fun `resolveNowPlayingVibrantColors preserves neutral white and tints saturated covers with high contrast`() {
+        val neutral = resolveNowPlayingVibrantColors(androidx.compose.ui.graphics.Color(0xFF1D1E22))
+        assertEquals(1f, neutral.timestampBase.red, 1e-4f)
+        assertEquals(1f, neutral.timestampBase.green, 1e-4f)
+        assertEquals(1f, neutral.timestampBase.blue, 1e-4f)
+        assertEquals(NOW_PLAYING_ARTIST_BASE_ALPHA, neutral.artist.alpha, 0.005f)
+
+        val crimson = resolveNowPlayingVibrantColors(
+            ambientColor = androidx.compose.ui.graphics.Color(0xFF6B1A26),
+            backdropShadowLuminance = 0.08f,
+        )
+        assertTrue(crimson.timestampBase.red > crimson.timestampBase.green)
+        assertTrue(crimson.timestampBase.red > crimson.timestampBase.blue)
+        assertTrue(crimson.artist.red > 0.90f)
+
+        val brightWarm = resolveNowPlayingVibrantColors(
+            ambientColor = androidx.compose.ui.graphics.Color(0xFFD8B86A),
+            backdropShadowLuminance = 0.75f,
+        )
+        assertEquals(NOW_PLAYING_ARTIST_BRIGHT_MAX_ALPHA, brightWarm.artist.alpha, 0.005f)
+        assertTrue(brightWarm.timestampRestAlpha > neutral.timestampRestAlpha)
+        assertTrue(brightWarm.volumeLow.alpha > neutral.volumeLow.alpha)
+        assertTrue(brightWarm.volumeHigh.alpha > neutral.volumeHigh.alpha)
+    }
+
+    @Test
     fun `NowPlayingGlassOverlayMath computes anchored pivots, mount thresholds, and smooth transitions`() {
         val cardBounds = Rect(left = 48f, top = 700f, right = 1032f, bottom = 2100f)
 

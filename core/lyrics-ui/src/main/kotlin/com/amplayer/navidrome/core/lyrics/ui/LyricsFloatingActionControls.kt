@@ -42,6 +42,7 @@ import com.amplayer.navidrome.core.model.LyricsTrack
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
+import ui.feice.mochi.effect.content.mochiBounce
 
 /**
  * Visibility state for the translation and pronunciation/romanization toggle buttons based on
@@ -299,7 +300,12 @@ private fun LyricsFloatingCircleButton(
             .background(color = containerColor, shape = CircleShape),
         contentAlignment = Alignment.Center,
     ) {
-        iconContent(iconTint)
+        Box(
+            modifier = Modifier.mochiBounce(trigger = active, depth = 0.16f),
+            contentAlignment = Alignment.Center,
+        ) {
+            iconContent(iconTint)
+        }
     }
 }
 

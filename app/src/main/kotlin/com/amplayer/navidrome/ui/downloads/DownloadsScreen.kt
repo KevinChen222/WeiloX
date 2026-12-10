@@ -13,17 +13,16 @@ import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -49,17 +48,26 @@ import com.amplayer.navidrome.core.designsystem.mochi.LocalWeiloToastController
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiButton
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiChip
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiChipGroup
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiDownloadButton
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcon
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcons
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiListCard
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiListRow
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiListSection
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiProgressBar
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiSwitch
-import com.amplayer.navidrome.core.designsystem.mochi.weiloTrackRowPressFeedback
+import com.amplayer.navidrome.core.designsystem.mochi.weiloMochiListColors
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.designsystem.theme.tabularNumbers
 import ui.feice.mochi.basic.MochiButtonStyle
-import ui.feice.mochi.list.MochiListDefaults
-import ui.feice.mochi.shape.MochiRoundedRectangle
+import ui.feice.mochi.basic.MochiDownloadState
+import ui.feice.mochi.basic.MochiLinearGauge
+import ui.feice.mochi.effect.content.MochiCounterText
+import ui.feice.mochi.list.LocalMochiListItemSpacing
+import ui.feice.mochi.list.MochiSwipeAction
+import ui.feice.mochi.list.MochiSwipeRow
+import ui.feice.mochi.list.mochiListSection
+import ui.feice.mochi.list.rows
 import com.amplayer.navidrome.core.liquidglass.optics.liquidGlassSource
 import com.amplayer.navidrome.core.liquidglass.optics.rememberLiquidBackdrop
 import com.amplayer.navidrome.core.model.ServerId
@@ -71,9 +79,11 @@ import com.amplayer.navidrome.ui.ServerConfirmation
 import com.amplayer.navidrome.ui.ServerConfirmationHost
 import com.amplayer.navidrome.ui.resolveDetailCornerGlassSpec
 import java.util.Locale
+import kotlin.math.roundToLong
 import kotlinx.collections.immutable.ImmutableList
 
 private val CacheQuotaPresetsMb = listOf(0, 512, 2048, 5120, 10240)
+private val DownloadsListItemSpacing = 16.dp
 
 /**
  * M6.1 ~ M6.3 Offline Downloads, Pure Offline Mode & Dual-Tier Cache Management Screen.
@@ -155,6 +165,11 @@ fun DownloadsScreen(
                 .testTag("downloads_screen")
                 .background(colors.bgGroupedPrimary),
         ) {
+            val downloadsListColors = weiloMochiListColors()
+            val completedCount = remember(downloads) {
+                downloads.count { it.record.status == DownloadStatus.COMPLETED }
+            }
+            CompositionLocalProvider(LocalMochiListItemSpacing provides DownloadsListItemSpacing) {
             LazyColumn(
                 state = listState,
                 modifier = Modifier
@@ -167,7 +182,7 @@ fun DownloadsScreen(
                     top = topChromeClearance + 10.dp,
                     bottom = navBottom + 24.dp,
                 ),
-                verticalArrangement = Arrangement.spacedBy(16.dp),
+                verticalArrangement = Arrangement.spacedBy(DownloadsListItemSpacing),
             ) {
                 item(key = "downloads_large_title") {
                     Text(
@@ -274,16 +289,56 @@ fun DownloadsScreen(
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                Text(
-                                    text = "边听缓存：${formatMegabytes(storageStats.streamCacheBytes)}",
-                                    style = AmTheme.typography.caption1.tabularNumbers,
-                                    color = colors.labelSecondary,
-                                )
-                                Text(
-                                    text = "永久离线：${formatMegabytes(storageStats.offlineDownloadsBytes)}",
-                                    style = AmTheme.typography.caption1.tabularNumbers,
-                                    color = colors.brandText,
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(
+                                        text = "边听缓存：",
+                                        style = AmTheme.typography.caption1,
+                                        color = colors.labelSecondary,
+                                    )
+                                    MochiCounterText(
+                                        value = bytesToTenthsOfMb(storageStats.streamCacheBytes),
+                                        color = colors.labelSecondary,
+                                        style = AmTheme.typography.caption1,
+                                        format = ::formatTenthsOfMegabytes,
+                                    )
+                                }
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(
+                                        text = "永久离线：",
+                                        style = AmTheme.typography.caption1,
+                                        color = colors.brandText,
+                                    )
+                                    MochiCounterText(
+                                        value = bytesToTenthsOfMb(storageStats.offlineDownloadsBytes),
+                                        color = colors.brandText,
+                                        style = AmTheme.typography.caption1,
+                                        format = ::formatTenthsOfMegabytes,
+                                    )
+                                }
+                            }
+                            if (playbackSettings.cacheSizeLimitMb > 0) {
+                                val limitMb = playbackSettings.cacheSizeLimitMb.toFloat()
+                                val usedMb = (storageStats.streamCacheBytes.coerceAtLeast(0L) / (1024.0 * 1024.0))
+                                    .toFloat()
+                                    .coerceIn(0f, limitMb)
+                                val gaugeColor = if (usedMb >= limitMb * 0.9f) colors.destructive else colors.brandPrimary
+                                val limitLabel = if (playbackSettings.cacheSizeLimitMb % 1024 == 0) {
+                                    "${playbackSettings.cacheSizeLimitMb / 1024} GB"
+                                } else {
+                                    "${playbackSettings.cacheSizeLimitMb} MB"
+                                }
+                                MochiLinearGauge(
+                                    value = usedMb,
+                                    range = 0f..limitMb,
+                                    minLabel = "0",
+                                    maxLabel = limitLabel,
+                                    color = gaugeColor,
+                                    trackColor = gaugeColor.copy(alpha = 0.18f),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("downloads_stream_cache_gauge"),
                                 )
                             }
                             WeiloMochiChipGroup(
@@ -339,11 +394,50 @@ fun DownloadsScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text(
-                            text = "下载队列与已离线 (${downloads.size})",
-                            style = AmTheme.typography.title3,
-                            color = colors.labelPrimary,
-                        )
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    text = "下载队列与已离线 (",
+                                    style = AmTheme.typography.title3,
+                                    color = colors.labelPrimary,
+                                )
+                                MochiCounterText(
+                                    value = downloads.size.toLong(),
+                                    color = colors.labelPrimary,
+                                    style = AmTheme.typography.title3,
+                                )
+                                Text(
+                                    text = ")",
+                                    style = AmTheme.typography.title3,
+                                    color = colors.labelPrimary,
+                                )
+                            }
+                            if (downloads.isNotEmpty()) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Text(
+                                        text = "已离线",
+                                        style = AmTheme.typography.caption1,
+                                        color = colors.labelSecondary,
+                                    )
+                                    MochiCounterText(
+                                        value = completedCount.toLong(),
+                                        color = colors.brandText,
+                                        style = AmTheme.typography.caption1.copy(fontWeight = FontWeight.SemiBold),
+                                    )
+                                    Text(
+                                        text = "/ ${downloads.size} 首",
+                                        style = AmTheme.typography.caption1.tabularNumbers,
+                                        color = colors.labelSecondary,
+                                    )
+                                }
+                            }
+                        }
                         if (downloads.isNotEmpty() && activeServerId != null) {
                             WeiloMochiButton(
                                 onClick = { pendingClearAllServerId = activeServerId.value },
@@ -375,20 +469,31 @@ fun DownloadsScreen(
                         )
                     }
                 } else {
-                    items(
-                        items = downloads,
-                        key = { "${it.record.serverId.value}_${it.record.songId}" },
-                    ) { item ->
-                        val record = item.record
-                        DownloadRecordRow(
-                            item = item,
-                            onPause = { onPauseDownload(record.serverId, record.songId) },
-                            onResume = { onResumeDownload(record.serverId, record.songId) },
-                            onRetry = { onRetryDownload(record.serverId, record.songId) },
-                            onDelete = { onDeleteDownload(record.serverId, record.songId) },
-                        )
+                    mochiListSection(
+                        key = "downloads_records",
+                        colors = downloadsListColors,
+                    ) {
+                        rows(
+                            items = downloads,
+                            key = { "${it.record.serverId.value}_${it.record.songId}" },
+                            contentType = { "download_record_row" },
+                        ) { item ->
+                            val record = item.record
+                            DownloadRecordRow(
+                                item = item,
+                                rowBackground = downloadsListColors.container,
+                                onPause = { onPauseDownload(record.serverId, record.songId) },
+                                onResume = { onResumeDownload(record.serverId, record.songId) },
+                                onRetry = { onRetryDownload(record.serverId, record.songId) },
+                                onDelete = { onDeleteDownload(record.serverId, record.songId) },
+                                onCompletedTap = {
+                                    toastController.showInfo("歌曲已离线保存", item.title)
+                                },
+                            )
+                        }
                     }
                 }
+            }
             }
 
             AmTopProgressiveScrim(
@@ -506,38 +611,132 @@ internal fun resolveDownloadRowPresentation(record: OfflineDownloadRecord): Down
     }
 }
 
+private data class DownloadButtonSpec(
+    val state: MochiDownloadState,
+    val label: String,
+    val doneLabel: String,
+    val enabled: Boolean,
+    val contentDescription: String,
+    val primaryAction: DownloadPrimaryAction,
+)
+
+private fun resolveDownloadButtonSpec(record: OfflineDownloadRecord): DownloadButtonSpec? = when (record.status) {
+    DownloadStatus.QUEUED -> DownloadButtonSpec(
+        state = MochiDownloadState.Waiting,
+        label = "暂停",
+        doneLabel = "已离线",
+        enabled = true,
+        contentDescription = "暂停排队中的下载",
+        primaryAction = DownloadPrimaryAction.PAUSE,
+    )
+    DownloadStatus.DOWNLOADING -> {
+        val state = if (record.totalBytes > 0L) {
+            val progress = (record.bytesDownloaded.toFloat() / record.totalBytes.toFloat()).coerceIn(0f, 1f)
+            MochiDownloadState.Loading(progress)
+        } else {
+            MochiDownloadState.Waiting
+        }
+        DownloadButtonSpec(
+            state = state,
+            label = "暂停",
+            doneLabel = "已离线",
+            enabled = true,
+            contentDescription = "暂停下载",
+            primaryAction = DownloadPrimaryAction.PAUSE,
+        )
+    }
+    DownloadStatus.PUBLISHING -> DownloadButtonSpec(
+        state = MochiDownloadState.Waiting,
+        label = "保存",
+        doneLabel = "已离线",
+        enabled = false,
+        contentDescription = "正在保存",
+        primaryAction = DownloadPrimaryAction.NONE,
+    )
+    DownloadStatus.PAUSED -> DownloadButtonSpec(
+        state = MochiDownloadState.Idle,
+        label = "继续",
+        doneLabel = "已离线",
+        enabled = true,
+        contentDescription = "继续下载",
+        primaryAction = DownloadPrimaryAction.RESUME,
+    )
+    DownloadStatus.FAILED -> DownloadButtonSpec(
+        state = MochiDownloadState.Idle,
+        label = "重试",
+        doneLabel = "已离线",
+        enabled = true,
+        contentDescription = "重试下载",
+        primaryAction = DownloadPrimaryAction.RETRY_DOWNLOAD,
+    )
+    DownloadStatus.COMPLETED -> DownloadButtonSpec(
+        state = MochiDownloadState.Done,
+        label = "下载",
+        doneLabel = "已离线",
+        enabled = true,
+        contentDescription = "已离线保存",
+        primaryAction = DownloadPrimaryAction.NONE,
+    )
+    DownloadStatus.DELETING -> null
+}
+
 @Composable
 private fun DownloadRecordRow(
     item: DownloadItemUi,
+    rowBackground: Color,
     onPause: () -> Unit,
     onResume: () -> Unit,
     onRetry: () -> Unit,
     onDelete: () -> Unit,
+    onCompletedTap: () -> Unit,
 ) {
     val record = item.record
     val colors = AmTheme.colors
     val presentation = resolveDownloadRowPresentation(record)
+    val buttonSpec = resolveDownloadButtonSpec(record)
     val statusColor = when (presentation.statusTone) {
         DownloadStatusTone.COMPLETED -> colors.brandText
         DownloadStatusTone.DESTRUCTIVE -> colors.destructive
         DownloadStatusTone.NEUTRAL -> colors.labelSecondary
     }
+    val showInlineRetryDelete = record.status == DownloadStatus.DELETING &&
+        !record.errorMessage.isNullOrBlank()
+    val swipeActions = remember(presentation.deleteLabel, record.status, colors.destructive, onDelete) {
+        listOf(
+            MochiSwipeAction(
+                label = presentation.deleteLabel,
+                color = colors.destructive,
+                contentColor = Color.White,
+                removesRow = record.status != DownloadStatus.DELETING,
+                icon = { tint ->
+                    WeiloMochiIcon(
+                        spec = WeiloMochiIcons.Trash,
+                        tint = tint,
+                        size = 18.dp,
+                    )
+                },
+                onClick = onDelete,
+            ),
+        )
+    }
 
-    val cardShape = remember { MochiRoundedRectangle(MochiListDefaults.SectionCorner) }
-    WeiloMochiListCard(
-        showDividers = false,
-        animateHeight = false,
-        modifier = Modifier
-            .fillMaxWidth()
-            .weiloTrackRowPressFeedback(shape = cardShape),
+    MochiSwipeRow(
+        actions = swipeActions,
+        leadingActions = emptyList(),
+        fullSwipe = record.status != DownloadStatus.DELETING,
+        fullSwipeFraction = 0.6f,
+        dividerInset = 16.dp,
+        background = rowBackground,
     ) {
         Column(
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 14.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Column(modifier = Modifier.weight(1f)) {
@@ -568,13 +767,27 @@ private fun DownloadRecordRow(
                         color = statusColor,
                     )
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    when (presentation.primaryAction) {
-                        DownloadPrimaryAction.PAUSE -> ActionLink("暂停", colors.labelPrimary, onPause)
-                        DownloadPrimaryAction.RESUME -> ActionLink("继续", colors.brandText, onResume)
-                        DownloadPrimaryAction.RETRY_DOWNLOAD -> ActionLink("重试", colors.brandText, onRetry)
-                        DownloadPrimaryAction.NONE -> Unit
-                    }
+                if (buttonSpec != null) {
+                    WeiloMochiDownloadButton(
+                        state = buttonSpec.state,
+                        label = buttonSpec.label,
+                        doneLabel = buttonSpec.doneLabel,
+                        enabled = buttonSpec.enabled,
+                        contentDescription = buttonSpec.contentDescription,
+                        onClick = {
+                            when (buttonSpec.primaryAction) {
+                                DownloadPrimaryAction.PAUSE -> onPause()
+                                DownloadPrimaryAction.RESUME -> onResume()
+                                DownloadPrimaryAction.RETRY_DOWNLOAD -> onRetry()
+                                DownloadPrimaryAction.NONE -> {
+                                    if (record.status == DownloadStatus.COMPLETED) {
+                                        onCompletedTap()
+                                    }
+                                }
+                            }
+                        },
+                    )
+                } else if (showInlineRetryDelete) {
                     ActionLink(presentation.deleteLabel, colors.destructive, onDelete, destructive = true)
                 }
             }
@@ -628,6 +841,12 @@ private fun DownloadPill(
         modifier = Modifier.testTag(testTag),
     )
 }
+
+private fun bytesToTenthsOfMb(bytes: Long): Long =
+    ((bytes.coerceAtLeast(0L) * 10.0) / (1024.0 * 1024.0)).roundToLong()
+
+private fun formatTenthsOfMegabytes(tenths: Long): String =
+    String.format(Locale.US, "%.1f MB", tenths.coerceAtLeast(0L) / 10.0)
 
 private fun formatMegabytes(bytes: Long): String {
     val mb = bytes.coerceAtLeast(0L) / (1024.0 * 1024.0)

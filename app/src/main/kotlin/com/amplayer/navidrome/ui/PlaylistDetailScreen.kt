@@ -25,7 +25,6 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Text
-import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiActivityIndicator
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
@@ -68,26 +67,32 @@ import com.amplayer.navidrome.core.designsystem.components.AmNowPlayingEqualizer
 import com.amplayer.navidrome.core.designsystem.components.AmPinnedGlassTopBar
 import com.amplayer.navidrome.core.designsystem.components.LocalAmBottomChromePadding
 import com.amplayer.navidrome.core.designsystem.components.LocalAmBrowseBackdropAllowed
+import com.amplayer.navidrome.core.database.isDevicePlaylist
 import com.amplayer.navidrome.core.designsystem.components.amTrackRowPressIndication
 import com.amplayer.navidrome.core.designsystem.components.rememberLargeTitleCollapseState
 import com.amplayer.navidrome.core.designsystem.cover.AmCoverArtwork
 import com.amplayer.navidrome.core.designsystem.cover.CoverArtTier
 import com.amplayer.navidrome.core.designsystem.cover.SubsonicCoverRequest
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiButton
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiButtonGroup
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcon
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcons
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiTrackListSkeleton
 import com.amplayer.navidrome.core.designsystem.mochi.weiloCardPressFeedback
+import com.amplayer.navidrome.core.designsystem.mochi.weiloMochiButtonColors
 import com.amplayer.navidrome.core.designsystem.mochi.weiloTrackRowPressFeedback
 import com.amplayer.navidrome.core.designsystem.theme.AmHardwareShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.designsystem.theme.tabularNumbers
 import com.amplayer.navidrome.core.jelly.JellyZoomPhase
-import com.amplayer.navidrome.core.liquidglass.components.LiquidGlassButton
-import com.amplayer.navidrome.core.liquidglass.components.LiquidGlassStyle
 import com.amplayer.navidrome.core.liquidglass.optics.LocalLiquidBackdrop
 import com.amplayer.navidrome.core.liquidglass.optics.liquidGlassSource
 import com.amplayer.navidrome.core.liquidglass.optics.rememberLiquidBackdrop
 import com.amplayer.navidrome.core.liquidglass.tokens.LocalLiquidGlassPalette
-import com.amplayer.navidrome.core.liquidglass.tokens.LocalLiquidGlassTier
+import ui.feice.mochi.basic.MochiButtonStyle
+import ui.feice.mochi.list.MochiSwipeAction
+import ui.feice.mochi.list.MochiSwipeRow
 import com.amplayer.navidrome.core.model.ArtistRef
 import com.amplayer.navidrome.core.model.Playlist
 import com.amplayer.navidrome.core.model.ServerId
@@ -127,6 +132,7 @@ fun PlaylistDetailScreen(
     onShowMediaInfo: (Song) -> Unit = LocalSongActions.current::showMediaInfo,
     onScrollMinimizedChanged: (Boolean) -> Unit = {},
     handleSystemBack: Boolean = true,
+    onRemoveSongFromPlaylist: ((Playlist, Song, Int) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     if (handleSystemBack) {
@@ -135,7 +141,6 @@ fun PlaylistDetailScreen(
 
     val colors = AmTheme.colors
     val context = LocalContext.current
-    val glassTier = LocalLiquidGlassTier.current
     val isNavTransitioning = LocalIsNavTransitioning.current
     val bottomClearance = LocalAmBottomChromePadding.current
     val contextMenu = LocalAmContextMenuState.current
@@ -155,7 +160,6 @@ fun PlaylistDetailScreen(
         collapseEndDp = 230.dp,
         pinThresholdDp = 200.dp,
     )
-    val playlistBgBackdrop = rememberLiquidBackdrop()
     val playlistScrollBackdrop = rememberLiquidBackdrop()
     val browseBackdropAllowed = LocalAmBrowseBackdropAllowed.current
     val albumZoomController = LocalAlbumZoomController.current
@@ -171,9 +175,10 @@ fun PlaylistDetailScreen(
     val playlist = playlistDetail?.playlist ?: playlistSummary
     val songs = playlistDetail?.songs.orEmpty()
     val writablePlaylistIds = rememberWritablePlaylistIds(playlist?.serverId)
-    val canCustomizeCover = playlist != null &&
-        customArtworkController != null &&
+    val isWritablePlaylist = playlist != null &&
         PlaylistCustomCoverPolicy.canCustomizeCover(playlist, writablePlaylistIds)
+    val canCustomizeCover = isWritablePlaylist && customArtworkController != null
+    val canRemovePlaylistSongs = isWritablePlaylist && onRemoveSongFromPlaylist != null
     val hasCustomCover = playlist != null &&
         customArtworkState.hasPlaylistCover(playlist.serverId, playlist.id)
     val launchCoverPicker = rememberCustomImagePicker { uri ->
@@ -233,7 +238,6 @@ fun PlaylistDetailScreen(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .liquidGlassSource(playlistBgBackdrop, enabled = stageVisible)
                     .background(colors.bgCanvas),
             )
 
@@ -354,63 +358,74 @@ fun PlaylistDetailScreen(
                                 )
                             }
 
-                            Row(
+                            val baseTonal = weiloMochiButtonColors(style = MochiButtonStyle.Tonal)
+                            val shuffleColors = remember(
+                                baseTonal,
+                                colors.brandContainer,
+                                colors.brandText,
+                                colors.brandPrimary,
+                            ) {
+                                baseTonal.copy(
+                                    container = colors.brandContainer,
+                                    content = colors.brandText,
+                                    glow = colors.brandPrimary.copy(alpha = 0.22f),
+                                )
+                            }
+                            val actionEnabled = songs.isNotEmpty()
+                            WeiloMochiButtonGroup(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .padding(top = 6.dp),
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                spacing = 12.dp,
                             ) {
-                                LiquidGlassButton(
+                                WeiloMochiButton(
                                     onClick = { onPlayPlaylist(playlist, songs, 0, false) },
-                                    enabled = songs.isNotEmpty(),
-                                    shape = AmShapes.Pill,
-                                    style = LiquidGlassStyle.PROMINENT_TINTED,
-                                    tintColor = colors.brandPrimary,
-                                    backdrop = playlistBgBackdrop,
-                                    glassTier = glassTier,
-                                    allowVerticalScrollYield = true,
-                                    contentDescription = "播放",
+                                    enabled = actionEnabled,
+                                    style = MochiButtonStyle.Filled,
+                                    yieldToScroll = true,
                                     minHeight = 48.dp,
-                                    modifier = Modifier.weight(1f),
+                                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .semantics { contentDescription = "播放" },
                                 ) {
+                                    val playInk = if (actionEnabled) colors.onBrandPrimary else colors.labelTertiary
                                     Image(
                                         painter = rememberVectorPainter(AmIcons.Play),
                                         contentDescription = null,
-                                        colorFilter = ColorFilter.tint(Color.White),
+                                        colorFilter = ColorFilter.tint(playInk),
                                         modifier = Modifier.size(16.dp),
                                     )
-                                    Spacer(modifier = Modifier.width(6.dp))
                                     Text(
                                         text = "播放",
                                         style = AmTheme.typography.headline,
-                                        color = Color.White,
+                                        color = playInk,
                                     )
                                 }
 
-                                LiquidGlassButton(
+                                WeiloMochiButton(
                                     onClick = { onPlayPlaylist(playlist, songs, 0, true) },
-                                    enabled = songs.isNotEmpty(),
-                                    shape = AmShapes.Pill,
-                                    style = LiquidGlassStyle.CLEAR,
-                                    tintColor = colors.brandContainer,
-                                    backdrop = playlistBgBackdrop,
-                                    glassTier = glassTier,
-                                    allowVerticalScrollYield = true,
-                                    contentDescription = "随机播放",
+                                    enabled = actionEnabled,
+                                    style = MochiButtonStyle.Tonal,
+                                    colors = shuffleColors,
+                                    yieldToScroll = true,
                                     minHeight = 48.dp,
-                                    modifier = Modifier.weight(1f),
+                                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .semantics { contentDescription = "随机播放" },
                                 ) {
+                                    val shuffleInk = if (actionEnabled) colors.brandText else colors.labelTertiary
                                     Image(
                                         painter = rememberVectorPainter(AmIcons.Shuffle),
                                         contentDescription = null,
-                                        colorFilter = ColorFilter.tint(colors.brandPrimary),
+                                        colorFilter = ColorFilter.tint(shuffleInk),
                                         modifier = Modifier.size(16.dp),
                                     )
-                                    Spacer(modifier = Modifier.width(6.dp))
                                     Text(
                                         text = "随机播放",
                                         style = AmTheme.typography.headline,
-                                        color = colors.brandPrimary,
+                                        color = shuffleInk,
                                     )
                                 }
                             }
@@ -420,24 +435,21 @@ fun PlaylistDetailScreen(
 
                 if (isLoading && songs.isEmpty()) {
                     item(key = "playlist_loading") {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 24.dp),
-                            horizontalArrangement = Arrangement.Center,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            WeiloMochiActivityIndicator(
-                                size = 18.dp,
-                                color = colors.brandPrimary,
-                            )
-                            Spacer(modifier = Modifier.width(10.dp))
-                            Text(
-                                text = "正在加载歌单曲目…",
-                                style = AmTheme.typography.subhead,
-                                color = colors.labelSecondary,
-                            )
-                        }
+                        WeiloMochiTrackListSkeleton(
+                            loading = true,
+                            rowCount = 6,
+                            showRankSlot = false,
+                            showArtwork = true,
+                            artworkSize = 44.dp,
+                            artworkShape = AmShapes.ArtworkThumb,
+                            showSubtitle = true,
+                            showTrailingActionSlot = true,
+                            rowMinHeight = 60.dp,
+                            horizontalPadding = 0.dp,
+                            verticalRowPadding = 8.dp,
+                            itemSpacing = 10.dp,
+                            dividerStartIndent = 54.dp,
+                        )
                     }
                 } else if (songs.isNotEmpty() && playlist != null) {
                     itemsIndexed(
@@ -471,73 +483,111 @@ fun PlaylistDetailScreen(
                                 onShowMediaInfo = onShowMediaInfo,
                             )
                         }
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("playlist_track_row_${index}_${song.id}")
-                                .onGloballyPositioned { coords ->
-                                    val bounds = coords.boundsInRoot()
-                                    rowBoundsInRoot = bounds
-                                    val rootHeight = view.height.coerceAtLeast(1).toFloat()
-                                    val centerY = bounds.top + bounds.height * 0.5f
-                                    centerYFraction = (centerY / rootHeight).coerceIn(0.05f, 0.95f)
-                                },
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            // Keep row tap/long-press separate from the trailing `•••` trigger so
-                            // combinedClickable (Main pass) never intercepts liquidMenuTrigger's Final-pass UP.
+                        val trackRowContent: @Composable () -> Unit = {
                             Row(
                                 modifier = Modifier
-                                    .weight(1f)
-                                    .clip(AmHardwareShapes.SearchField)
-                                    .weiloTrackRowPressFeedback(shape = AmHardwareShapes.SearchField)
-                                    .combinedClickable(
-                                        interactionSource = rowInteraction,
-                                        indication = rowIndication,
-                                        onClick = { onPlayPlaylist(playlist, songs, index, false) },
-                                        onLongClick = { openMenu(centerYFraction, rowBoundsInRoot, null) },
-                                    )
-                                    .padding(vertical = 8.dp)
-                                    .padding(end = 4.dp),
+                                    .fillMaxWidth()
+                                    .testTag("playlist_track_row_${index}_${song.id}")
+                                    .onGloballyPositioned { coords ->
+                                        val bounds = coords.boundsInRoot()
+                                        rowBoundsInRoot = bounds
+                                        val rootHeight = view.height.coerceAtLeast(1).toFloat()
+                                        val centerY = bounds.top + bounds.height * 0.5f
+                                        centerYFraction = (centerY / rootHeight).coerceIn(0.05f, 0.95f)
+                                    },
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
-                                AmCoverArtwork(
-                                    request = SubsonicCoverRequest.from(song, CoverArtTier.THUMBNAIL_240),
-                                    contentDescription = song.title,
-                                    shape = AmShapes.ArtworkThumb,
-                                    modifier = Modifier.size(44.dp),
+                                // Keep row tap/long-press separate from the trailing `•••` trigger so
+                                // combinedClickable (Main pass) never intercepts liquidMenuTrigger's Final-pass UP.
+                                Row(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(AmHardwareShapes.SearchField)
+                                        .weiloTrackRowPressFeedback(shape = AmHardwareShapes.SearchField)
+                                        .combinedClickable(
+                                            interactionSource = rowInteraction,
+                                            indication = rowIndication,
+                                            onClick = { onPlayPlaylist(playlist, songs, index, false) },
+                                            onLongClick = { openMenu(centerYFraction, rowBoundsInRoot, null) },
+                                        )
+                                        .padding(vertical = 8.dp)
+                                        .padding(end = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    AmCoverArtwork(
+                                        request = SubsonicCoverRequest.from(song, CoverArtTier.THUMBNAIL_240),
+                                        contentDescription = song.title,
+                                        shape = AmShapes.ArtworkThumb,
+                                        modifier = Modifier.size(44.dp),
+                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = song.title,
+                                            style = AmTheme.typography.body.copy(
+                                                fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal,
+                                            ),
+                                            color = if (isCurrent) colors.brandText else colors.labelPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Text(
+                                            text = song.displayArtist,
+                                            style = AmTheme.typography.caption1,
+                                            color = colors.labelSecondary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                    if (isCurrent) {
+                                        AmNowPlayingEqualizerBars(isPlaying = isPlaying)
+                                    }
+                                }
+                                AmTrackMoreButton(
+                                    tint = colors.labelSecondary,
+                                    anchorId = trackMenuAnchorId,
+                                    testTag = trackMenuAnchorId,
+                                    onOpenMenu = { anchorY, anchorBounds ->
+                                        openMenu(anchorY, anchorBounds, trackMenuAnchorId)
+                                    },
                                 )
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = song.title,
-                                        style = AmTheme.typography.body.copy(
-                                            fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal,
-                                        ),
-                                        color = if (isCurrent) colors.brandText else colors.labelPrimary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    Text(
-                                        text = song.displayArtist,
-                                        style = AmTheme.typography.caption1,
-                                        color = colors.labelSecondary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                                if (isCurrent) {
-                                    AmNowPlayingEqualizerBars(isPlaying = isPlaying)
-                                }
                             }
-                            AmTrackMoreButton(
-                                tint = colors.labelSecondary,
-                                anchorId = trackMenuAnchorId,
-                                testTag = trackMenuAnchorId,
-                                onOpenMenu = { anchorY, anchorBounds ->
-                                    openMenu(anchorY, anchorBounds, trackMenuAnchorId)
-                                },
+                        }
+                        if (canRemovePlaylistSongs) {
+                            val removeActions = remember(
+                                playlist,
+                                song,
+                                index,
+                                colors.destructive,
+                                onRemoveSongFromPlaylist,
+                            ) {
+                                listOf(
+                                    MochiSwipeAction(
+                                        label = "移除",
+                                        color = colors.destructive,
+                                        contentColor = Color.White,
+                                        removesRow = playlist.isDevicePlaylist,
+                                        icon = { tint ->
+                                            WeiloMochiIcon(
+                                                spec = WeiloMochiIcons.Trash,
+                                                tint = tint,
+                                                size = 18.dp,
+                                            )
+                                        },
+                                        onClick = { onRemoveSongFromPlaylist(playlist, song, index) },
+                                    ),
+                                )
+                            }
+                            MochiSwipeRow(
+                                actions = removeActions,
+                                leadingActions = emptyList(),
+                                fullSwipe = true,
+                                fullSwipeFraction = 0.6f,
+                                background = colors.bgCanvas,
+                                content = trackRowContent,
                             )
+                        } else {
+                            trackRowContent()
                         }
                         if (index < songs.lastIndex) {
                             AmHairlineDivider(startIndent = 54.dp)

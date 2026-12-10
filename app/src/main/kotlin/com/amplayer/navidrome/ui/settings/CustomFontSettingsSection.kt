@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -47,7 +48,9 @@ import com.amplayer.navidrome.ui.CustomFontOperation
 import com.amplayer.navidrome.ui.UiSettingsViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import ui.feice.mochi.basic.LocalMochiFontCrossfade
 import ui.feice.mochi.basic.MochiButtonStyle
+import ui.feice.mochi.basic.Text as MochiText
 import ui.feice.mochi.shape.MochiRoundedRectangle
 
 private val FontPreviewShape = MochiRoundedRectangle(14.dp)
@@ -133,35 +136,39 @@ fun CustomFontSettingsSection(
                     )
                 }
 
-                // Live preview showing CJK, Latin, digits, and weight hierarchy so users can
-                // immediately verify custom glyphs alongside automatic system fallback.
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(FontPreviewShape)
-                        .background(colors.surfaceElevated, FontPreviewShape)
-                        .border(0.5.dp, colors.glassBorderHighlight, FontPreviewShape)
-                        .padding(horizontal = 14.dp, vertical = 12.dp)
-                        .testTag("settings_custom_font_preview"),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    Text(
-                        text = "你好世界 · WeiloX 1234",
-                        style = AmTheme.typography.headline.tabularNumbers,
-                        fontFamily = previewFamily ?: FontFamily.Default,
-                        color = colors.labelPrimary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    previewDescription?.let { desc ->
-                        Text(
-                            text = desc,
-                            style = AmTheme.typography.caption1,
-                            fontFamily = previewFamily ?: FontFamily.Default,
-                            color = colors.labelSecondary,
+                // Live preview showing CJK, Latin, digits, and weight hierarchy with local-only
+                // in-place blur text crossfade when importing or resetting a custom font.
+                CompositionLocalProvider(LocalMochiFontCrossfade provides true) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(FontPreviewShape)
+                            .background(colors.surfaceElevated, FontPreviewShape)
+                            .border(0.5.dp, colors.glassBorderHighlight, FontPreviewShape)
+                            .padding(horizontal = 14.dp, vertical = 12.dp)
+                            .testTag("settings_custom_font_preview"),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        MochiText(
+                            text = "你好世界 · WeiloX 1234",
+                            style = AmTheme.typography.headline.tabularNumbers.copy(
+                                fontFamily = previewFamily ?: FontFamily.Default,
+                            ),
+                            color = colors.labelPrimary,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
+                        previewDescription?.let { desc ->
+                            MochiText(
+                                text = desc,
+                                style = AmTheme.typography.caption1.copy(
+                                    fontFamily = previewFamily ?: FontFamily.Default,
+                                ),
+                                color = colors.labelSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                     }
                 }
 

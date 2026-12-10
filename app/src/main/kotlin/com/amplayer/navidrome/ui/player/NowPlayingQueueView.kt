@@ -84,6 +84,8 @@ import com.amplayer.navidrome.core.designsystem.theme.AmShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.designsystem.theme.LocalAmMotionConfig
 import com.amplayer.navidrome.core.designsystem.theme.tabularNumbers
+import ui.feice.mochi.effect.content.MochiMorphIcon
+import ui.feice.mochi.effect.content.mochiBounce
 import ui.feice.mochi.effect.mask.mochiScrollFadeMask
 import ui.feice.mochi.effect.overscroll.rememberMochiOverscrollEffect
 import com.amplayer.navidrome.core.liquidglass.components.LiquidGlassButton
@@ -356,6 +358,7 @@ internal fun NowPlayingQueueView(
                 },
                 active = playbackState.repeatMode != RepeatMode.OFF,
                 testTag = "now_playing_repeat",
+                morphIcon = true,
                 onClick = {
                     swipeCoordinator.closeAll()
                     haptics.tick()
@@ -1092,6 +1095,7 @@ private fun QueueModeGlassPill(
     testTag: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    morphIcon: Boolean = false,
 ) {
     val contentTint by animateColorAsState(
         targetValue = if (active) Color(0xFF16161B) else Color.White.copy(alpha = 0.92f),
@@ -1116,12 +1120,23 @@ private fun QueueModeGlassPill(
             .height(QueueModePillMetrics.PILL_HEIGHT_DP.dp)
             .testTag(testTag),
     ) {
-        Image(
-            painter = rememberVectorPainter(icon),
-            contentDescription = null,
-            colorFilter = ColorFilter.tint(contentTint),
-            modifier = Modifier.size(iconSize),
-        )
+        if (morphIcon) {
+            MochiMorphIcon(
+                icon = icon,
+                tint = contentTint,
+                size = iconSize,
+                modifier = Modifier.mochiBounce(trigger = active, depth = 0.14f),
+            )
+        } else {
+            Image(
+                painter = rememberVectorPainter(icon),
+                contentDescription = null,
+                colorFilter = ColorFilter.tint(contentTint),
+                modifier = Modifier
+                    .size(iconSize)
+                    .mochiBounce(trigger = active, depth = 0.16f),
+            )
+        }
     }
 }
 

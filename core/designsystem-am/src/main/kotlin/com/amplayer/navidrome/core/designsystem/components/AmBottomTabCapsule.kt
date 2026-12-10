@@ -129,6 +129,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
 import ui.feice.mochi.anim.mochiReduceMotion
+import ui.feice.mochi.effect.content.mochiBounce
 
 /**
  * Resolves the adaptive translucent glass tint shared by the split bottom dock capsules,
@@ -1307,6 +1308,7 @@ internal fun AmLiquidGlassPrimaryTabCapsule(
                         tint = collapsedTint,
                         modifier = Modifier
                             .size(DOCK_COLLAPSED_ACTIVE_ICON_SIZE_DP.dp)
+                            .mochiBounce(trigger = collapsedSelected, depth = 0.16f)
                             .graphicsLayer {
                                 val s = 1f + 0.08f * pressProgress.value.coerceIn(0f, 1.15f)
                                 scaleX = s
@@ -1345,6 +1347,7 @@ internal fun AmLiquidGlassPrimaryTabCapsule(
                         AmFloatingTabItem(
                             destination = destination,
                             selected = isVisualSelected,
+                            bounceSelected = destination == selectedTab,
                             tabIndex = index,
                             isMotionActive = isTabMotionActive,
                             indicatorProgressProvider = { liveHeadPos },
@@ -1462,6 +1465,7 @@ internal fun AmCircularGlassTabButton(
             tint = animatedTint,
             modifier = Modifier
                 .size(iconSize)
+                .mochiBounce(trigger = selected, depth = 0.16f)
                 .graphicsLayer {
                     val s = lerp(1f, 1.08f, selectionProgress.coerceIn(0f, 1.08f))
                     scaleX = s
@@ -1475,6 +1479,7 @@ internal fun AmCircularGlassTabButton(
 private fun AmFloatingTabItem(
     destination: AmTabDestination,
     selected: Boolean,
+    bounceSelected: Boolean = selected,
     tabIndex: Int,
     isMotionActive: Boolean,
     indicatorProgressProvider: () -> Float,
@@ -1550,7 +1555,9 @@ private fun AmFloatingTabItem(
             painter = rememberVectorPainter(icon),
             contentDescription = null,
             tint = animatedTint,
-            modifier = Modifier.size(DOCK_TAB_ICON_SIZE_DP.dp),
+            modifier = Modifier
+                .size(DOCK_TAB_ICON_SIZE_DP.dp)
+                .mochiBounce(trigger = bounceSelected, depth = 0.16f),
         )
         Spacer(modifier = Modifier.height(DOCK_TAB_ICON_LABEL_GAP_DP.dp))
         if (!isMotionActive) {
@@ -1821,6 +1828,7 @@ internal fun AmLiquidGlassSearchCapsule(
             modifier = Modifier
                 .padding(start = iconStartDp)
                 .size(iconSizeDp)
+                .mochiBounce(trigger = isSearchMode, depth = 0.16f)
                 .graphicsLayer {
                     val def = buttonState.currentDeformation(size, density, reducedMotion)
                     val s = (1f + (def.scaleX + def.scaleY - 2f) * 0.14f).coerceIn(0.98f, 1.06f)

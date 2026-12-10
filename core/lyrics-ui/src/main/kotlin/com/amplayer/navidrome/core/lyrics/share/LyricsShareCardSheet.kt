@@ -14,14 +14,17 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -49,7 +52,12 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import ui.feice.mochi.basic.MochiButtonStyle
+import ui.feice.mochi.basic.MochiCarousel
+import ui.feice.mochi.basic.MochiPageControl
+import ui.feice.mochi.basic.MochiPageControlDefaults
 import ui.feice.mochi.effect.content.MochiBlurVisibility
+import ui.feice.mochi.effect.overscroll.mochiContainedScroll
+import ui.feice.mochi.effect.overscroll.rememberMochiOverscrollEffect
 import ui.feice.mochi.shape.MochiContinuity
 
 private val ShareSheetTopShape by lazy(LazyThreadSafetyMode.PUBLICATION) {
@@ -108,7 +116,23 @@ fun LyricsShareCardSheet(
 
     var selectionStart by remember(track.songId, defaultIndex) { mutableStateOf(defaultIndex) }
     var selectionEnd by remember(track.songId, defaultIndex) { mutableStateOf(defaultIndex) }
+    val themeOptions = LyricsShareCardTheme.entries
     var cardTheme by remember { mutableStateOf(LyricsShareCardTheme.FLUID_DARK) }
+    val pagerState = rememberPagerState(
+        initialPage = themeOptions.indexOf(cardTheme).coerceAtLeast(0),
+        pageCount = { themeOptions.size },
+    )
+    LaunchedEffect(pagerState) {
+        snapshotFlow { pagerState.isScrollInProgress to pagerState.currentPage }
+            .collect { (scrolling, page) ->
+                if (!scrolling) {
+                    val settledTheme = themeOptions.getOrNull(page)
+                    if (settledTheme != null && settledTheme != cardTheme) {
+                        cardTheme = settledTheme
+                    }
+                }
+            }
+    }
     var includeTranslation by remember { mutableStateOf(track.hasTranslation) }
     var statusMessage by remember { mutableStateOf<String?>(null) }
     var lastVisibleStatusMessage by remember { mutableStateOf("") }
@@ -152,6 +176,13 @@ fun LyricsShareCardSheet(
         }
     }
 
+    val carouselOverscroll = rememberMochiOverscrollEffect()
+    val pageControlColors = MochiPageControlDefaults.colors(
+        active = Color.White,
+        inactive = Color.White.copy(alpha = 0.28f),
+        track = Color.White.copy(alpha = 0.16f),
+    )
+
     Column(
         modifier = modifier
             .fillMaxSize()
@@ -159,11 +190,13 @@ fun LyricsShareCardSheet(
             .background(Color(0xF2121216))
             .statusBarsPadding()
             .navigationBarsPadding()
-            .padding(horizontal = 20.dp, vertical = 12.dp)
+            .padding(vertical = 12.dp)
             .testTag("lyrics_share_card_sheet"),
     ) {
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -183,22 +216,50 @@ fun LyricsShareCardSheet(
 
         Spacer(modifier = Modifier.height(12.dp))
 
-        LyricsShareCardPreview(
-            model = cardModel,
-            coverRequest = coverRequest,
+        MochiCarousel(
+            pageCount = themeOptions.size,
+            height = 224.dp,
+            state = pagerState,
+            peek = 16.dp,
+            spacing = 10.dp,
+            cornerRadius = AmShapes.FloatingSheetCardRadius,
+            showPageControl = false,
             modifier = Modifier
                 .fillMaxWidth()
+                .mochiContainedScroll(carouselOverscroll)
                 .testTag("lyrics_share_preview"),
+        ) { page ->
+            val pageTheme = themeOptions[page]
+            val pageModel = remember(cardModel, pageTheme) {
+                if (pageTheme == cardModel.theme) cardModel else cardModel.copy(theme = pageTheme)
+            }
+            LyricsShareCardPreview(
+                model = pageModel,
+                coverRequest = coverRequest,
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
+
+        Spacer(modifier = Modifier.height(6.dp))
+
+        MochiPageControl(
+            state = pagerState,
+            colors = pageControlColors,
+            modifier = Modifier
+                .align(Alignment.CenterHorizontally)
+                .testTag("lyrics_share_page_control"),
         )
 
-        Spacer(modifier = Modifier.height(12.dp))
+        Spacer(modifier = Modifier.height(8.dp))
 
         WeiloMochiChipGroup(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp),
             contentPadding = PaddingValues(0.dp),
             spacing = 8.dp,
         ) {
-            for (themeOption in LyricsShareCardTheme.entries) {
+            for (themeOption in themeOptions) {
                 val active = cardTheme == themeOption
                 WeiloMochiChip(
                     label = themeOption.label,
@@ -207,6 +268,10 @@ fun LyricsShareCardSheet(
                     onClick = {
                         haptics.tick()
                         cardTheme = themeOption
+                        val targetPage = themeOptions.indexOf(themeOption)
+                        if (targetPage >= 0 && pagerState.currentPage != targetPage) {
+                            scope.launch { pagerState.animateScrollToPage(targetPage) }
+                        }
                     },
                     modifier = Modifier.testTag("lyrics_share_theme_${themeOption.name}"),
                 )
@@ -233,6 +298,7 @@ fun LyricsShareCardSheet(
             color = Color.White.copy(alpha = 0.62f),
             fontSize = 12.sp,
             fontWeight = FontWeight.Medium,
+            modifier = Modifier.padding(horizontal = 20.dp),
         )
 
         Spacer(modifier = Modifier.height(8.dp))
@@ -253,7 +319,9 @@ fun LyricsShareCardSheet(
                 selectionStart = updated.first
                 selectionEnd = updated.second
             },
-            modifier = Modifier.weight(1f),
+            modifier = Modifier
+                .weight(1f)
+                .padding(horizontal = 20.dp),
         )
 
         val hasStatus = !statusMessage.isNullOrBlank()
@@ -262,7 +330,9 @@ fun LyricsShareCardSheet(
         }
         MochiBlurVisibility(
             visible = hasStatus,
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp),
         ) {
             Text(
                 text = lastVisibleStatusMessage,
@@ -277,7 +347,9 @@ fun LyricsShareCardSheet(
         Spacer(modifier = Modifier.height(10.dp))
 
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             WeiloMochiButton(

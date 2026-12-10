@@ -56,6 +56,24 @@ internal class PlaylistDetailsStore(
         return PlaylistAddResult(addedCount = toAdd.size, skippedCount = songs.size - toAdd.size)
     }
 
+    suspend fun removeFromDevice(
+        serverId: ServerId,
+        playlistId: String,
+        songId: String,
+        songIndex: Int,
+    ): Boolean {
+        require(playlistId.isDevicePlaylistId()) { "Expected a device playlist ID" }
+        require(songId.isNotBlank()) { "songId must not be blank" }
+        val current = readDetail(serverId, playlistId)
+            ?: throw NoSuchElementException("Device playlist not found: $playlistId")
+        val resolvedIndex = resolvePlaylistRemovalIndex(current.songs, songId, songIndex)
+        if (resolvedIndex < 0) return false
+        val remaining = current.songs.toMutableList().apply { removeAt(resolvedIndex) }.toImmutableList()
+        val now = System.currentTimeMillis()
+        replaceDetail(PlaylistWithSongs(current.playlist.withTracks(remaining, now), remaining))
+        return true
+    }
+
     suspend fun readDetail(serverId: ServerId, playlistId: String): PlaylistWithSongs? {
         val playlist = playlistDao.getPlaylist(serverId.value, playlistId)?.toDomain() ?: return null
         return PlaylistWithSongs(playlist, loadPlaylistSongs(serverId, playlistId).toImmutableList())

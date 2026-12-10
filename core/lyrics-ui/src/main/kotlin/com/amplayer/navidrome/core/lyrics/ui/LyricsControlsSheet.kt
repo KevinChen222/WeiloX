@@ -28,6 +28,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -48,6 +49,7 @@ import com.amplayer.navidrome.core.designsystem.components.AmIcons
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiButton
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIconButton
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcons
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiRepeatStepperButton
 import com.amplayer.navidrome.core.designsystem.mochi.weiloMochiButtonColors
 import com.amplayer.navidrome.core.designsystem.theme.AmMotion
 import com.amplayer.navidrome.core.designsystem.theme.AmShapes
@@ -62,9 +64,14 @@ import com.amplayer.navidrome.core.liquidglass.optics.liquidBackdropSurface
 import com.amplayer.navidrome.core.liquidglass.tokens.LocalLiquidGlassTier
 import com.amplayer.navidrome.core.liquidglass.tuning.LocalLiquidGlassTuning
 import ui.feice.mochi.anim.MochiMotionTokens
+import ui.feice.mochi.basic.MochiButtonDefaults
+import ui.feice.mochi.basic.MochiButtonGroup
 import ui.feice.mochi.basic.MochiButtonStyle
 import ui.feice.mochi.effect.content.MochiBlurVisibility
+import ui.feice.mochi.effect.content.MochiCounterText
 import ui.feice.mochi.shape.mochiBorder
+import ui.feice.mochi.theme.LocalContentColor
+import ui.feice.mochi.utils.rememberMochiHaptics
 
 private val SheetActiveInk = Color(0xFF16161B)
 private val SheetCardShape by lazy(LazyThreadSafetyMode.PUBLICATION) {
@@ -340,8 +347,18 @@ private fun SheetTimingOffsetRow(
     onAdjustOffsetMs: (Long) -> Unit,
     onResetOffsetMs: () -> Unit,
 ) {
-    val hasOffset = userOffsetMs != 0L
-    val formatted = formatOffsetSeconds(userOffsetMs)
+    val clampedOffsetMs = userOffsetMs.coerceIn(
+        LyricsUiContract.MIN_USER_OFFSET_MS,
+        LyricsUiContract.MAX_USER_OFFSET_MS,
+    )
+    val latestOffsetMs by rememberUpdatedState(clampedOffsetMs)
+    val latestOnAdjust by rememberUpdatedState(onAdjustOffsetMs)
+    val haptics = rememberMochiHaptics()
+
+    val hasOffset = clampedOffsetMs != 0L
+    val canDecrement = clampedOffsetMs > LyricsUiContract.MIN_USER_OFFSET_MS
+    val canIncrement = clampedOffsetMs < LyricsUiContract.MAX_USER_OFFSET_MS
+    val formatted = formatOffsetSeconds(clampedOffsetMs)
     val valueTintSpec = rememberScaledMochiSpring<Color>(
         stiffness = AmMotion.Control.stiffness,
         dampingRatio = AmMotion.Control.dampingRatio,
@@ -371,19 +388,28 @@ private fun SheetTimingOffsetRow(
             )
         }
     }
+    val stepperBehavior = remember {
+        MochiButtonDefaults.behavior(maxGrow = 3.dp, yieldToScroll = false)
+    }
 
-    Row(
+    MochiButtonGroup(
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-        verticalAlignment = Alignment.CenterVertically,
+        spacing = 4.dp,
     ) {
-        WeiloMochiButton(
-            onClick = { onAdjustOffsetMs(-LyricsUiContract.OFFSET_STEP_MS) },
+        WeiloMochiRepeatStepperButton(
+            onStep = {
+                if (latestOffsetMs <= LyricsUiContract.MIN_USER_OFFSET_MS) return@WeiloMochiRepeatStepperButton false
+                haptics.tick()
+                latestOnAdjust(-LyricsUiContract.OFFSET_STEP_MS)
+                true
+            },
+            enabled = canDecrement,
             style = MochiButtonStyle.Tonal,
             onDarkGlass = true,
             yieldToScroll = false,
             colors = tonalColors,
-            contentPadding = PaddingValues(horizontal = 10.dp),
+            behavior = stepperBehavior,
+            contentPadding = PaddingValues(horizontal = 8.dp),
             minHeight = 36.dp,
             modifier = Modifier
                 .weight(1f)
@@ -391,29 +417,34 @@ private fun SheetTimingOffsetRow(
                 .testTag("lyrics_offset_minus")
                 .semantics { contentDescription = "歌词提前0.1秒" },
         ) {
+            val contentTint = LocalContentColor.current
             Image(
                 painter = rememberVectorPainter(AmIcons.Minus),
                 contentDescription = null,
-                colorFilter = ColorFilter.tint(Color.White.copy(alpha = 0.92f)),
+                colorFilter = ColorFilter.tint(contentTint),
                 modifier = Modifier.size(12.dp),
             )
             Spacer(modifier = Modifier.width(3.dp))
             Text(
                 text = "0.1s",
                 style = TextStyle(fontSize = 12.sp, fontWeight = FontWeight.SemiBold).tabularNumbers,
-                color = Color.White.copy(alpha = 0.92f),
+                color = contentTint,
                 maxLines = 1,
             )
         }
 
         WeiloMochiButton(
-            onClick = onResetOffsetMs,
+            onClick = {
+                haptics.tick()
+                onResetOffsetMs()
+            },
             enabled = hasOffset,
             style = MochiButtonStyle.Tonal,
             onDarkGlass = true,
             yieldToScroll = false,
             colors = resetColors,
-            contentPadding = PaddingValues(horizontal = 10.dp),
+            behavior = stepperBehavior,
+            contentPadding = PaddingValues(horizontal = 8.dp),
             minHeight = 36.dp,
             modifier = Modifier
                 .weight(1f)
@@ -421,21 +452,28 @@ private fun SheetTimingOffsetRow(
                 .testTag("lyrics_offset_value")
                 .semantics { contentDescription = "歌词时间偏移 $formatted" },
         ) {
-            Text(
-                text = formatted,
+            MochiCounterText(
+                value = clampedOffsetMs,
+                format = ::formatOffsetSeconds,
                 style = TextStyle(fontSize = 13.sp, fontWeight = FontWeight.SemiBold).tabularNumbers,
                 color = valueTint,
-                maxLines = 1,
             )
         }
 
-        WeiloMochiButton(
-            onClick = { onAdjustOffsetMs(LyricsUiContract.OFFSET_STEP_MS) },
+        WeiloMochiRepeatStepperButton(
+            onStep = {
+                if (latestOffsetMs >= LyricsUiContract.MAX_USER_OFFSET_MS) return@WeiloMochiRepeatStepperButton false
+                haptics.tick()
+                latestOnAdjust(LyricsUiContract.OFFSET_STEP_MS)
+                true
+            },
+            enabled = canIncrement,
             style = MochiButtonStyle.Tonal,
             onDarkGlass = true,
             yieldToScroll = false,
             colors = tonalColors,
-            contentPadding = PaddingValues(horizontal = 10.dp),
+            behavior = stepperBehavior,
+            contentPadding = PaddingValues(horizontal = 8.dp),
             minHeight = 36.dp,
             modifier = Modifier
                 .weight(1f)
@@ -443,17 +481,18 @@ private fun SheetTimingOffsetRow(
                 .testTag("lyrics_offset_plus")
                 .semantics { contentDescription = "歌词延后0.1秒" },
         ) {
+            val contentTint = LocalContentColor.current
             Image(
                 painter = rememberVectorPainter(AmIcons.Plus),
                 contentDescription = null,
-                colorFilter = ColorFilter.tint(Color.White.copy(alpha = 0.92f)),
+                colorFilter = ColorFilter.tint(contentTint),
                 modifier = Modifier.size(12.dp),
             )
             Spacer(modifier = Modifier.width(3.dp))
             Text(
                 text = "0.1s",
                 style = TextStyle(fontSize = 12.sp, fontWeight = FontWeight.SemiBold).tabularNumbers,
-                color = Color.White.copy(alpha = 0.92f),
+                color = contentTint,
                 maxLines = 1,
             )
         }

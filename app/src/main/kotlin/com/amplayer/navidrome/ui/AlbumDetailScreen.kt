@@ -33,11 +33,14 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Text
 import com.amplayer.navidrome.core.designsystem.mochi.LocalWeiloToastController
-import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiActivityIndicator
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiButton
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiButtonGroup
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIconButton
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiTrackListSkeleton
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloToastController
 import com.amplayer.navidrome.core.designsystem.mochi.weiloMochiButtonColors
 import ui.feice.mochi.basic.MochiButtonStyle
+import ui.feice.mochi.basic.Text as MochiText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -160,7 +163,6 @@ import com.amplayer.navidrome.ui.player.buildDolbyAtmosBadgeLabel
 import com.amplayer.navidrome.ui.common.LocalSongActions
 import com.amplayer.navidrome.ui.common.NoOpSongActions
 import com.amplayer.navidrome.ui.playlists.LocalPlaylistActions
-import com.kyant.capsule.ContinuousCapsule
 import com.kyant.capsule.ContinuousRoundedRectangle
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.ImmutableSet
@@ -642,18 +644,19 @@ fun AlbumDetailScreen(
 
                             Spacer(modifier = Modifier.height(22.dp))
 
-                            Text(
+                            MochiText(
                                 text = album.title,
                                 style = AmTheme.typography.title2.copy(
                                     fontSize = 23.sp,
                                     lineHeight = 28.sp,
                                     fontWeight = FontWeight.Bold,
                                     letterSpacing = (-0.3).sp,
+                                    textAlign = TextAlign.Center,
                                 ),
                                 color = primaryInk,
-                                textAlign = TextAlign.Center,
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,
+                                minFontScale = 0.85f,
                             )
 
                             Spacer(modifier = Modifier.height(3.dp))
@@ -804,158 +807,112 @@ fun AlbumDetailScreen(
 
                             Spacer(modifier = Modifier.height(16.dp))
 
-                            // Action Bar: centered [48dp ⇄] [160×48dp ▶ 播放] [48dp +/✓]
+                            // Action Bar: centered [48dp ⇄] [160×48dp ▶ 播放] (MochiButtonGroup) + [48dp +/✓]
                             val playEnabled = songs.isNotEmpty()
                             val actionHighlightColor = if (isLightBackdrop) Color.Black else Color.White
+                            val baseTonal = weiloMochiButtonColors(style = MochiButtonStyle.Tonal)
+                            val shuffleColors = remember(
+                                baseTonal,
+                                actionCircleFill,
+                                actionCircleBorder,
+                                primaryInk,
+                                actionHighlightColor,
+                            ) {
+                                baseTonal.copy(
+                                    container = actionCircleFill,
+                                    content = primaryInk,
+                                    outline = actionCircleBorder,
+                                    glow = actionHighlightColor.copy(alpha = 0.20f),
+                                    disabledContainer = actionCircleFill.copy(
+                                        alpha = (actionCircleFill.alpha * 0.7f).coerceAtLeast(0.04f),
+                                    ),
+                                    disabledContent = primaryInk.copy(alpha = 0.45f),
+                                )
+                            }
+                            val playColors = remember(
+                                baseTonal,
+                                isLightBackdrop,
+                                primaryInk,
+                                albumBackdrop.backgroundColor,
+                            ) {
+                                if (isLightBackdrop) {
+                                    baseTonal.copy(
+                                        container = Color.Black.copy(alpha = 0.10f),
+                                        content = primaryInk,
+                                        outline = Color.Black.copy(alpha = 0.08f),
+                                        glow = Color.Black.copy(alpha = 0.16f),
+                                        disabledContainer = Color.Black.copy(alpha = 0.06f),
+                                        disabledContent = primaryInk.copy(alpha = 0.45f),
+                                    )
+                                } else {
+                                    baseTonal.copy(
+                                        container = Color.White,
+                                        content = albumBackdrop.backgroundColor,
+                                        outline = Color.Transparent,
+                                        glow = Color.White.copy(alpha = 0.28f),
+                                        disabledContainer = Color.White.copy(alpha = 0.65f),
+                                        disabledContent = albumBackdrop.backgroundColor.copy(alpha = 0.72f),
+                                    )
+                                }
+                            }
+                            val playInk = if (isLightBackdrop) {
+                                primaryInk.copy(alpha = if (playEnabled) 1f else 0.45f)
+                            } else {
+                                albumBackdrop.backgroundColor.copy(alpha = if (playEnabled) 1f else 0.72f)
+                            }
                             Row(
                                 horizontalArrangement = Arrangement.spacedBy(14.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(ALBUM_ACTION_BUTTON_HEIGHT)
-                                        .testTag("album_shuffle_button")
-                                        .liquidInteractiveGlass(
-                                            onClick = { onPlayAlbum(album, songs, 0, true) },
-                                            shape = CircleShape,
-                                            enabled = playEnabled,
-                                            allowVerticalScrollYield = true,
-                                            highlightColor = actionHighlightColor,
-                                            isLightSurface = isLightBackdrop,
-                                            contentDescription = "随机播放",
+                                WeiloMochiButtonGroup(spacing = 14.dp) {
+                                    WeiloMochiIconButton(
+                                        onClick = { onPlayAlbum(album, songs, 0, true) },
+                                        contentDescription = "随机播放",
+                                        enabled = playEnabled,
+                                        size = ALBUM_ACTION_BUTTON_HEIGHT,
+                                        style = MochiButtonStyle.Tonal,
+                                        yieldToScroll = true,
+                                        colors = shuffleColors,
+                                        modifier = Modifier.testTag("album_shuffle_button"),
+                                    ) {
+                                        Image(
+                                            painter = rememberVectorPainter(AlbumDetailIcons.Shuffle),
+                                            contentDescription = null,
+                                            colorFilter = ColorFilter.tint(
+                                                if (playEnabled) primaryInk else primaryInk.copy(alpha = 0.45f),
+                                            ),
+                                            modifier = Modifier.size(24.dp),
                                         )
-                                        .clip(CircleShape)
-                                        .background(actionCircleFill, CircleShape)
-                                        .drawWithContent {
-                                            drawContent()
-                                            drawCircle(
-                                                color = actionCircleBorder,
-                                                style = Stroke(width = 0.5.dp.toPx()),
-                                            )
-                                        },
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Image(
-                                        painter = rememberVectorPainter(AlbumDetailIcons.Shuffle),
-                                        contentDescription = null,
-                                        colorFilter = ColorFilter.tint(
-                                            if (playEnabled) primaryInk else primaryInk.copy(alpha = 0.45f),
-                                        ),
-                                        modifier = Modifier.size(24.dp),
-                                    )
-                                }
+                                    }
 
-                                // Primary Play Pill: solid black pill with white ink on light covers
-                                // (matching white & matcha-green references); solid white knockout pill
-                                // on dark covers so the deep solid album color shines cleanly through.
-                                Box(
-                                    modifier = Modifier
-                                        .width(ALBUM_PLAY_BUTTON_WIDTH)
-                                        .height(ALBUM_ACTION_BUTTON_HEIGHT)
-                                        .testTag("album_play_button")
-                                        .liquidInteractiveGlass(
-                                            onClick = { onPlayAlbum(album, songs, 0, false) },
-                                            shape = ContinuousCapsule,
-                                            enabled = playEnabled,
-                                            allowVerticalScrollYield = true,
-                                            highlightColor = Color.White,
-                                            isLightSurface = !isLightBackdrop,
-                                            contentDescription = "播放",
-                                        ),
-                                ) {
-                                    if (isLightBackdrop) {
-                                        val lightPlayFill = Color.Black.copy(
-                                            alpha = if (playEnabled) 0.10f else 0.06f,
+                                    WeiloMochiButton(
+                                        onClick = { onPlayAlbum(album, songs, 0, false) },
+                                        enabled = playEnabled,
+                                        style = if (isLightBackdrop) MochiButtonStyle.Tonal else MochiButtonStyle.Filled,
+                                        yieldToScroll = true,
+                                        minHeight = ALBUM_ACTION_BUTTON_HEIGHT,
+                                        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
+                                        colors = playColors,
+                                        modifier = Modifier
+                                            .width(ALBUM_PLAY_BUTTON_WIDTH)
+                                            .height(ALBUM_ACTION_BUTTON_HEIGHT)
+                                            .testTag("album_play_button")
+                                            .semantics { contentDescription = "播放" },
+                                    ) {
+                                        Image(
+                                            painter = rememberVectorPainter(AlbumDetailIcons.Play),
+                                            contentDescription = null,
+                                            colorFilter = ColorFilter.tint(playInk),
+                                            modifier = Modifier.size(19.dp),
                                         )
-                                        val lightPlayInk = primaryInk.copy(
-                                            alpha = if (playEnabled) 1f else 0.45f,
+                                        Text(
+                                            text = "播放",
+                                            style = AmTheme.typography.headline.copy(
+                                                fontSize = 16.5.sp,
+                                                fontWeight = FontWeight.Bold,
+                                            ),
+                                            color = playInk,
                                         )
-                                        Box(
-                                            modifier = Modifier
-                                                .fillMaxSize()
-                                                .clip(AmHardwareShapes.Capsule)
-                                                .background(
-                                                    color = lightPlayFill,
-                                                    shape = AmHardwareShapes.Capsule,
-                                                )
-                                                .drawWithCache {
-                                                    val outline = AmHardwareShapes.Capsule.createOutline(size, layoutDirection, this)
-                                                    val stroke = Stroke(width = 0.6.dp.toPx())
-                                                    onDrawWithContent {
-                                                        drawContent()
-                                                        drawOutline(
-                                                            outline = outline,
-                                                            color = Color.Black.copy(alpha = 0.08f),
-                                                            style = stroke,
-                                                        )
-                                                    }
-                                                },
-                                            contentAlignment = Alignment.Center,
-                                        ) {
-                                            Row(
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.Center,
-                                            ) {
-                                                Image(
-                                                    painter = rememberVectorPainter(AlbumDetailIcons.Play),
-                                                    contentDescription = null,
-                                                    colorFilter = ColorFilter.tint(lightPlayInk),
-                                                    modifier = Modifier.size(19.dp),
-                                                )
-                                                Spacer(modifier = Modifier.width(7.dp))
-                                                Text(
-                                                    text = "播放",
-                                                    style = AmTheme.typography.headline.copy(
-                                                        fontSize = 16.5.sp,
-                                                        fontWeight = FontWeight.Bold,
-                                                    ),
-                                                    color = lightPlayInk,
-                                                )
-                                            }
-                                        }
-                                    } else {
-                                        Box(
-                                            modifier = Modifier
-                                                .fillMaxSize()
-                                                .graphicsLayer {
-                                                    compositingStrategy = CompositingStrategy.Offscreen
-                                                }
-                                                .clip(AmHardwareShapes.Capsule)
-                                                .background(
-                                                    color = if (playEnabled) {
-                                                        Color.White
-                                                    } else {
-                                                        Color.White.copy(alpha = 0.65f)
-                                                    },
-                                                    shape = AmHardwareShapes.Capsule,
-                                                ),
-                                            contentAlignment = Alignment.Center,
-                                        ) {
-                                            Row(
-                                                modifier = Modifier.graphicsLayer {
-                                                    compositingStrategy = CompositingStrategy.Offscreen
-                                                    blendMode = BlendMode.DstOut
-                                                },
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.Center,
-                                            ) {
-                                                Image(
-                                                    painter = rememberVectorPainter(AlbumDetailIcons.Play),
-                                                    contentDescription = null,
-                                                    colorFilter = ColorFilter.tint(Color.Black),
-                                                    modifier = Modifier.size(19.dp),
-                                                )
-                                                Spacer(modifier = Modifier.width(7.dp))
-                                                Text(
-                                                    text = "播放",
-                                                    style = AmTheme.typography.headline.copy(
-                                                        fontSize = 16.5.sp,
-                                                        fontWeight = FontWeight.Bold,
-                                                    ),
-                                                    color = Color.Black,
-                                                )
-                                            }
-                                        }
                                     }
                                 }
 
@@ -1106,25 +1063,31 @@ fun AlbumDetailScreen(
                 when (trackListState) {
                     AlbumDetailTrackListState.LOADING -> {
                         item(key = "album_loading") {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .testTag("album_detail_loading")
-                                    .padding(horizontal = ALBUM_CONTENT_HORIZONTAL_PADDING, vertical = 28.dp),
-                                horizontalArrangement = Arrangement.Center,
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                WeiloMochiActivityIndicator(
-                                    size = 18.dp,
-                                    color = primaryInk,
-                                )
-                                Spacer(modifier = Modifier.width(10.dp))
-                                Text(
-                                    text = "正在加载专辑曲目…",
-                                    style = AmTheme.typography.subhead,
-                                    color = secondaryInk,
-                                )
+                            val skeletonColor = if (isLightBackdrop) {
+                                Color.Black.copy(alpha = 0.085f)
+                            } else {
+                                Color.White.copy(alpha = 0.14f)
                             }
+                            WeiloMochiTrackListSkeleton(
+                                loading = true,
+                                rowCount = 6,
+                                showRankSlot = true,
+                                rankSlotWidth = ALBUM_TRACK_NUMBER_SLOT_WIDTH,
+                                leadingStartGutter = ALBUM_CONTENT_HORIZONTAL_PADDING,
+                                showArtwork = false,
+                                showSubtitle = false,
+                                showTrailingActionSlot = true,
+                                rowMinHeight = ALBUM_TRACK_ROW_HEIGHT,
+                                horizontalPadding = 0.dp,
+                                verticalRowPadding = 0.dp,
+                                itemSpacing = ALBUM_TRACK_NUMBER_TITLE_GAP,
+                                showTopDivider = true,
+                                dividerStartIndent = ALBUM_TRACK_DIVIDER_START_INDENT,
+                                dividerEndIndent = ALBUM_CONTENT_HORIZONTAL_PADDING,
+                                dividerColor = hairlineDivider,
+                                skeletonColor = skeletonColor,
+                                modifier = Modifier.testTag("album_detail_loading"),
+                            )
                         }
                     }
 
@@ -1413,17 +1376,19 @@ fun AlbumDetailScreen(
                     modifier = Modifier.align(Alignment.CenterStart),
                 )
 
-                Text(
+                MochiText(
                     text = album?.title ?: "",
-                    style = AmTheme.typography.navInlineTitle,
+                    style = AmTheme.typography.navInlineTitle.copy(
+                        textAlign = TextAlign.Center,
+                    ),
                     color = primaryInk,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
+                    minFontScale = 0.85f,
                     modifier = Modifier
                         .align(Alignment.Center)
                         .fillMaxWidth(0.44f)
                         .graphicsLayer { alpha = pinnedTitleAlpha },
-                    textAlign = TextAlign.Center,
                 )
 
                 if (album != null) {

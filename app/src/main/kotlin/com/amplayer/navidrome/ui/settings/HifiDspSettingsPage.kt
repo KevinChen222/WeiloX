@@ -57,6 +57,7 @@ import com.amplayer.navidrome.ui.player.HifiDspPerDeviceSection
 import com.amplayer.navidrome.ui.player.HifiDspUiReducer
 import kotlin.math.abs
 import kotlin.math.roundToInt
+import ui.feice.mochi.basic.MochiAlign
 import ui.feice.mochi.basic.Text
 import ui.feice.mochi.effect.overscroll.mochiContainedScroll
 import ui.feice.mochi.effect.overscroll.rememberMochiOverscrollEffect
@@ -138,27 +139,60 @@ internal fun HifiDspSettingsPage(
             }
 
             item(key = "dsp_peq_section") {
-                HifiDspPeqSection(
-                    dspSettings = dspSettings,
-                    dspInteractive = !directBypass,
-                    onDarkGlass = false,
-                    showAutoEqImporter = showAutoEqImporter,
-                    onToggleAutoEqImporter = { showAutoEqImporter = !showAutoEqImporter },
-                    autoEqText = autoEqText,
-                    onAutoEqTextChange = { autoEqText = it },
-                    expandedBandIndex = expandedBandIndex,
-                    onExpandedBandIndexChange = { expandedBandIndex = it },
-                    onUpdateDspSettings = onUpdateDspSettings,
-                )
+                Box(modifier = Modifier.fillMaxWidth()) {
+                    HifiDspPeqSection(
+                        dspSettings = dspSettings,
+                        dspInteractive = !directBypass,
+                        onDarkGlass = false,
+                        showAutoEqImporter = showAutoEqImporter,
+                        onToggleAutoEqImporter = { showAutoEqImporter = !showAutoEqImporter },
+                        autoEqText = autoEqText,
+                        onAutoEqTextChange = { autoEqText = it },
+                        expandedBandIndex = expandedBandIndex,
+                        onExpandedBandIndexChange = { expandedBandIndex = it },
+                        onUpdateDspSettings = onUpdateDspSettings,
+                    )
+                    AudiophileTermPopoverButton(
+                        title = stringResource(R.string.hifi_dsp_peq_title),
+                        summary = "支持最多 32 段高精度参数滤波器（Peak / Low Shelf / High Shelf）并可直接导入 AutoEQ 耳机补偿曲线。",
+                        points = listOf(
+                            stringResource(R.string.hifi_dsp_peq_preamp) to
+                                "提升频段增益后建议同步调低全局 Pre-amp，为峰值留出余量以防止数字削波。",
+                        ),
+                        testTag = "hifi_dsp_peq_info",
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(end = 6.dp),
+                    )
+                }
             }
 
             item(key = "dsp_acoustics_section") {
-                HifiDspAcousticsSection(
-                    dspSettings = dspSettings,
-                    dspInteractive = !directBypass,
-                    onDarkGlass = false,
-                    onUpdateDspSettings = onUpdateDspSettings,
-                )
+                Box(modifier = Modifier.fillMaxWidth()) {
+                    HifiDspAcousticsSection(
+                        dspSettings = dspSettings,
+                        dspInteractive = !directBypass,
+                        onDarkGlass = false,
+                        onUpdateDspSettings = onUpdateDspSettings,
+                    )
+                    val crossfeedLabel = stringResource(R.string.hifi_dsp_crossfeed)
+                    val limiterLabel = stringResource(R.string.hifi_dsp_limiter)
+                    val ditherLabel = stringResource(R.string.hifi_dsp_dither)
+                    val ditherSummary = stringResource(R.string.hifi_dsp_dither_summary)
+                    AudiophileTermPopoverButton(
+                        title = stringResource(R.string.hifi_dsp_acoustics_title),
+                        summary = "针对耳机听感与数字输出动态范围的声学与保护处理。",
+                        points = listOf(
+                            crossfeedLabel to "模拟音箱双耳自然串扰，缓解耳机极端分离导致的头中效应与听觉疲劳。",
+                            limiterLabel to "在接近 0 dBFS 峰值时平滑限幅，避免 EQ 增益或高响度曲目产生削波爆音。",
+                            ditherLabel to "$ditherSummary，将截断量化失真转化为更柔和的低噪底。",
+                        ),
+                        testTag = "hifi_dsp_acoustics_info",
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(end = 6.dp),
+                    )
+                }
             }
 
             item(key = "dsp_per_device_section") {
@@ -337,11 +371,28 @@ private fun HifiDspOverviewBannerCard(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(3.dp),
             ) {
-                Text(
-                    text = stringResource(R.string.hifi_dsp_overview_title),
-                    style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.SemiBold),
-                    color = colors.labelPrimary,
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        text = stringResource(R.string.hifi_dsp_overview_title),
+                        style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.SemiBold),
+                        color = colors.labelPrimary,
+                    )
+                    AudiophileTermPopoverButton(
+                        title = stringResource(R.string.hifi_dsp_overview_title),
+                        summary = stringResource(R.string.audio_direct_summary),
+                        points = listOf(
+                            stringResource(R.string.hifi_dsp_overview_status_direct) to
+                                stringResource(R.string.hifi_dsp_overview_summary_direct),
+                            stringResource(R.string.hifi_dsp_overview_status_lossless) to
+                                stringResource(R.string.hifi_dsp_overview_summary_idle),
+                        ),
+                        align = MochiAlign.Start,
+                        testTag = "hifi_dsp_overview_info",
+                    )
+                }
                 Text(
                     text = summaryText,
                     style = MochiTheme.textStyles.footnote,

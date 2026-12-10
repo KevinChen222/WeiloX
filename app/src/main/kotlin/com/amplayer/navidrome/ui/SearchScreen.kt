@@ -33,10 +33,12 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Text
-import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiActivityIndicator
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiSegmentedControl
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiTrackListSkeleton
 import com.amplayer.navidrome.core.designsystem.mochi.weiloCardPressFeedback
 import com.amplayer.navidrome.core.designsystem.mochi.weiloTrackRowPressFeedback
+import ui.feice.mochi.effect.content.MochiBlurText
+import ui.feice.mochi.effect.content.MochiBlurTransitions
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -565,40 +567,45 @@ private fun SearchActiveContent(
                         SearchSource.ONLINE_SUBSONIC -> "在线 search3"
                         SearchSource.OFFLINE_FTS -> "离线 FTS4"
                     }
-                    Text(
-                        text = if (searchState.isLoading) "检索中…" else sourceLabel,
-                        style = AmTheme.typography.badgeMicro,
-                        color = colors.brandText,
-                        maxLines = 1,
-                        softWrap = false,
+                    val statusLabel = if (searchState.isLoading) "检索中…" else sourceLabel
+                    Box(
                         modifier = Modifier
                             .testTag("search_source_badge")
                             .clip(AmHardwareShapes.Capsule)
                             .background(colors.brandContainer, AmHardwareShapes.Capsule)
                             .padding(horizontal = 11.dp, vertical = 4.dp),
-                    )
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        MochiBlurText(
+                            text = statusLabel,
+                            color = colors.brandText,
+                            style = AmTheme.typography.badgeMicro,
+                            maxLines = 1,
+                            transition = MochiBlurTransitions.Subtle,
+                            contentAlignment = Alignment.Center,
+                        )
+                    }
                 }
             }
 
             if (searchState.isLoading) {
                 item(key = "search_loading", contentType = "search_status") {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 20.dp, vertical = 16.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        WeiloMochiActivityIndicator(
-                            size = 16.dp,
-                            color = colors.brandPrimary,
-                        )
-                        Text(
-                            text = "正在检索…",
-                            style = AmTheme.typography.subhead,
-                            color = colors.labelSecondary,
-                        )
-                    }
+                    WeiloMochiTrackListSkeleton(
+                        loading = true,
+                        rowCount = 6,
+                        showRankSlot = false,
+                        showArtwork = true,
+                        artworkSize = 46.dp,
+                        artworkShape = if (scopeFilter == SearchScopeFilter.ARTISTS) CircleShape else AmShapes.ArtworkThumb,
+                        firstRowCircularArtwork = scopeFilter == SearchScopeFilter.ALL,
+                        showSubtitle = true,
+                        showTrailingActionSlot = false,
+                        rowMinHeight = 62.dp,
+                        horizontalPadding = 20.dp,
+                        verticalRowPadding = 8.dp,
+                        itemSpacing = 12.dp,
+                        dividerStartIndent = 78.dp,
+                    )
                 }
             } else if (searchState.results.isEmpty) {
                 item(key = "search_empty", contentType = "search_status") {

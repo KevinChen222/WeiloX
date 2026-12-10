@@ -3,6 +3,7 @@ package com.amplayer.navidrome.ui.player
 import android.content.Intent
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -10,6 +11,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
@@ -37,13 +39,17 @@ import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiChipGroup
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiListRow
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiListSection
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiSlider
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiStepper
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiSwitch
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiTipBanner
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloTipBannerTone
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.designsystem.theme.tabularNumbers
+import ui.feice.mochi.effect.content.MochiCounterText
 import ui.feice.mochi.effect.overscroll.mochiContainedScroll
 import ui.feice.mochi.effect.overscroll.rememberMochiOverscrollEffect
+import ui.feice.mochi.picker.MochiWheelPicker
+import ui.feice.mochi.picker.MochiWheelPickerDefaults
 import com.amplayer.navidrome.core.liquidglass.optics.LiquidBackdrop
 import com.amplayer.navidrome.core.liquidglass.optics.LocalLiquidBackdrop
 import com.amplayer.navidrome.core.playback.PlaybackSettings
@@ -53,6 +59,7 @@ import com.amplayer.navidrome.core.playback.timer.SleepTimerMode
 import com.amplayer.navidrome.core.playback.timer.SleepTimerState
 import java.util.Locale
 import kotlin.math.roundToInt
+import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.flow.StateFlow
 
 /**
@@ -65,6 +72,11 @@ data class SleepTimerSource(
 )
 
 private val SleepPresetsMin = listOf(15, 30, 45, 60)
+private const val SLEEP_TIMER_MIN_MINUTES = 5
+private const val SLEEP_TIMER_MAX_MINUTES = 120
+private val SleepTimerMinuteItems = (SLEEP_TIMER_MIN_MINUTES..SLEEP_TIMER_MAX_MINUTES)
+    .map { it.toString() }
+    .toImmutableList()
 private val SpeedPresets = listOf(0.75f, 1.0f, 1.25f, 1.5f, 2.0f)
 private val CrossfadePresetsSec = listOf(1, 3, 5, 8, 12)
 private const val DEFAULT_ENABLED_CROSSFADE_SEC = 3
@@ -186,16 +198,22 @@ internal fun PlayerExtrasSheet(
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                val badge = when (liveSleepTimerState.mode) {
-                                    SleepTimerMode.END_OF_CURRENT_TRACK -> "本曲结束"
-                                    else -> "${liveSleepTimerState.remainingMinutesRoundedUp}m"
+                                if (liveSleepTimerState.mode == SleepTimerMode.END_OF_CURRENT_TRACK) {
+                                    Text(
+                                        text = "本曲结束",
+                                        style = AmTheme.typography.caption1.tabularNumbers.copy(fontWeight = FontWeight.Bold),
+                                        color = accentRed,
+                                        modifier = Modifier.testTag("sleep_timer_active_badge"),
+                                    )
+                                } else {
+                                    MochiCounterText(
+                                        value = liveSleepTimerState.remainingMinutesRoundedUp.toLong(),
+                                        format = { "${it}m" },
+                                        style = AmTheme.typography.caption1.tabularNumbers.copy(fontWeight = FontWeight.Bold),
+                                        color = accentRed,
+                                        modifier = Modifier.testTag("sleep_timer_active_badge"),
+                                    )
                                 }
-                                Text(
-                                    text = badge,
-                                    style = AmTheme.typography.caption1.tabularNumbers.copy(fontWeight = FontWeight.Bold),
-                                    color = accentRed,
-                                    modifier = Modifier.testTag("sleep_timer_active_badge"),
-                                )
                                 Text(
                                     text = "取消定时",
                                     style = AmTheme.typography.caption1.copy(fontWeight = FontWeight.SemiBold),
@@ -218,7 +236,10 @@ internal fun PlayerExtrasSheet(
                                     selected = liveSleepTimerState.mode == SleepTimerMode.FIXED_DURATION &&
                                         liveSleepTimerState.totalDurationMs == mins * 60_000L,
                                     onDarkGlass = true,
-                                    onClick = { onStartSleepTimer(mins) },
+                                    onClick = {
+                                        customMinutes = mins
+                                        onStartSleepTimer(mins)
+                                    },
                                     modifier = Modifier.testTag("sleep_timer_${mins}m"),
                                 )
                             }
@@ -234,27 +255,87 @@ internal fun PlayerExtrasSheet(
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
-                            Text(
-                                text = "自定义 ${customMinutes}m",
-                                style = AmTheme.typography.caption1.tabularNumbers,
-                                color = Color(0xB3FFFFFF),
-                            )
-                            WeiloMochiSlider(
-                                value = customMinutes.toFloat(),
-                                onValueChange = { customMinutes = it.roundToInt().coerceIn(5, 120) },
-                                valueRange = 5f..120f,
-                                detents = listOf(15f, 30f, 45f, 60f, 90f),
-                                onDarkGlass = true,
-                                modifier = Modifier.weight(1f),
-                            )
-                            WeiloMochiChip(
-                                label = "启用",
-                                selected = false,
-                                onDarkGlass = true,
-                                onClick = { onStartSleepTimer(customMinutes) },
-                                modifier = Modifier.testTag("sleep_timer_custom_apply"),
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Text(
+                                    text = "自定义",
+                                    style = AmTheme.typography.caption1,
+                                    color = Color(0xB3FFFFFF),
+                                )
+                                MochiCounterText(
+                                    value = customMinutes.toLong(),
+                                    format = { "${it}m" },
+                                    style = AmTheme.typography.caption1.tabularNumbers.copy(fontWeight = FontWeight.SemiBold),
+                                    color = Color.White,
+                                    modifier = Modifier.testTag("sleep_timer_custom_minutes"),
+                                )
+                            }
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                WeiloMochiStepper(
+                                    value = customMinutes,
+                                    onValueChange = { customMinutes = it },
+                                    range = 5..120,
+                                    step = 1,
+                                    showValue = false,
+                                    onDarkGlass = true,
+                                    yieldToScroll = true,
+                                    buttonWidth = 36.dp,
+                                    buttonHeight = 30.dp,
+                                    minusContentDescription = "减少自定义睡眠定时分钟",
+                                    plusContentDescription = "增加自定义睡眠定时分钟",
+                                    minusTestTag = "sleep_timer_custom_minus",
+                                    plusTestTag = "sleep_timer_custom_plus",
+                                )
+                                WeiloMochiChip(
+                                    label = "启用",
+                                    selected = false,
+                                    onDarkGlass = true,
+                                    onClick = { onStartSleepTimer(customMinutes) },
+                                    modifier = Modifier.testTag("sleep_timer_custom_apply"),
+                                )
+                            }
+                        }
+
+                        val wheelOverscroll = rememberMochiOverscrollEffect()
+                        val wheelColors = MochiWheelPickerDefaults.colors(
+                            content = Color.White,
+                            disabledContent = Color.White.copy(alpha = 0.30f),
+                            selection = Color.White.copy(alpha = 0.16f),
+                        )
+                        val baseWheelTextStyle = MochiWheelPickerDefaults.textStyle()
+                        val wheelTextStyle = remember(baseWheelTextStyle) {
+                            baseWheelTextStyle.tabularNumbers.copy(fontSize = 20.sp, lineHeight = 24.sp)
+                        }
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .mochiContainedScroll(wheelOverscroll),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            MochiWheelPicker(
+                                items = SleepTimerMinuteItems,
+                                selectedIndex = (customMinutes - SLEEP_TIMER_MIN_MINUTES)
+                                    .coerceIn(0, SleepTimerMinuteItems.lastIndex),
+                                onSelectedIndexChange = { index ->
+                                    customMinutes = (index + SLEEP_TIMER_MIN_MINUTES)
+                                        .coerceIn(SLEEP_TIMER_MIN_MINUTES, SLEEP_TIMER_MAX_MINUTES)
+                                },
+                                cyclic = false,
+                                visibleCount = 5,
+                                itemHeight = 30.dp,
+                                label = "分钟",
+                                colors = wheelColors,
+                                textStyle = wheelTextStyle,
+                                modifier = Modifier
+                                    .width(196.dp)
+                                    .testTag("sleep_timer_custom_wheel"),
                             )
                         }
                     }
@@ -307,16 +388,22 @@ internal fun PlayerExtrasSheet(
                                 style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.SemiBold),
                                 color = Color.White,
                             )
-                            Text(
-                                text = if (isCrossfadeEnabled) {
-                                    "切歌时重叠淡化 ${crossfadeDurationSec} 秒"
-                                } else {
-                                    "关闭"
-                                },
-                                fontSize = 11.sp,
-                                color = if (isCrossfadeEnabled) accentRed else Color(0x99FFFFFF),
-                                modifier = Modifier.testTag("crossfade_duration_label"),
-                            )
+                            if (isCrossfadeEnabled) {
+                                MochiCounterText(
+                                    value = crossfadeDurationSec.toLong(),
+                                    format = { "切歌时重叠淡化 ${it} 秒" },
+                                    style = AmTheme.typography.caption1.tabularNumbers.copy(fontSize = 11.sp),
+                                    color = accentRed,
+                                    modifier = Modifier.testTag("crossfade_duration_label"),
+                                )
+                            } else {
+                                Text(
+                                    text = "关闭",
+                                    fontSize = 11.sp,
+                                    color = Color(0x99FFFFFF),
+                                    modifier = Modifier.testTag("crossfade_duration_label"),
+                                )
+                            }
                         }
                         WeiloMochiSwitch(
                             checked = isCrossfadeEnabled,
@@ -360,15 +447,17 @@ internal fun PlayerExtrasSheet(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                Text(
-                                    text = "1s",
-                                    style = AmTheme.typography.caption1.tabularNumbers,
-                                    color = Color(0x99FFFFFF),
+                                val clampedCrossfadeSec = crossfadeDurationSec
+                                    .coerceIn(1, PlaybackSettings.MAX_CROSSFADE_DURATION_SEC)
+                                MochiCounterText(
+                                    value = clampedCrossfadeSec.toLong(),
+                                    format = { "${it}s" },
+                                    style = AmTheme.typography.caption1.tabularNumbers.copy(fontWeight = FontWeight.SemiBold),
+                                    color = Color.White,
+                                    modifier = Modifier.widthIn(min = 24.dp),
                                 )
                                 WeiloMochiSlider(
-                                    value = crossfadeDurationSec
-                                        .coerceIn(1, PlaybackSettings.MAX_CROSSFADE_DURATION_SEC)
-                                        .toFloat(),
+                                    value = clampedCrossfadeSec.toFloat(),
                                     onValueChange = { raw ->
                                         val sec = raw.roundToInt()
                                             .coerceIn(1, PlaybackSettings.MAX_CROSSFADE_DURATION_SEC)
@@ -383,10 +472,24 @@ internal fun PlayerExtrasSheet(
                                         .weight(1f)
                                         .testTag("crossfade_duration_slider"),
                                 )
-                                Text(
-                                    text = "${PlaybackSettings.MAX_CROSSFADE_DURATION_SEC}s",
-                                    style = AmTheme.typography.caption1.tabularNumbers,
-                                    color = Color(0x99FFFFFF),
+                                WeiloMochiStepper(
+                                    value = clampedCrossfadeSec,
+                                    onValueChange = { sec ->
+                                        if (sec != crossfadeDurationSec) {
+                                            onUpdateCrossfadeDurationSec(sec)
+                                        }
+                                    },
+                                    range = 1..PlaybackSettings.MAX_CROSSFADE_DURATION_SEC,
+                                    step = 1,
+                                    showValue = false,
+                                    onDarkGlass = true,
+                                    yieldToScroll = true,
+                                    buttonWidth = 34.dp,
+                                    buttonHeight = 28.dp,
+                                    minusContentDescription = "减少交叉淡入淡出秒数",
+                                    plusContentDescription = "增加交叉淡入淡出秒数",
+                                    minusTestTag = "crossfade_duration_minus",
+                                    plusTestTag = "crossfade_duration_plus",
                                 )
                             }
                         }
@@ -415,8 +518,9 @@ internal fun PlayerExtrasSheet(
                                 style = AmTheme.typography.caption1,
                                 color = Color(0xB3FFFFFF),
                             )
-                            Text(
-                                text = String.format(Locale.US, "%.2fx", playbackSpeed),
+                            MochiCounterText(
+                                value = (playbackSpeed * 100f).roundToInt().toLong(),
+                                format = { hundredths -> String.format(Locale.US, "%.2fx", hundredths / 100f) },
                                 style = AmTheme.typography.subhead.tabularNumbers.copy(fontWeight = FontWeight.Bold),
                                 color = accentRed,
                                 modifier = Modifier.testTag("speed_value_label"),

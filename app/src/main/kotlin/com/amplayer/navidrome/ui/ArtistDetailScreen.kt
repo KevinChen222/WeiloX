@@ -31,7 +31,6 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Text
-import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiActivityIndicator
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.derivedStateOf
@@ -88,12 +87,15 @@ import com.amplayer.navidrome.core.designsystem.cover.AmCoverArtwork
 import com.amplayer.navidrome.core.designsystem.cover.CoverArtTier
 import com.amplayer.navidrome.core.designsystem.cover.SubsonicCoverRequest
 import com.amplayer.navidrome.core.designsystem.cover.toCoilImageRequest
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiAlbumGridSkeleton
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcons
 import com.amplayer.navidrome.core.designsystem.mochi.weiloCardPressFeedback
 import com.amplayer.navidrome.core.designsystem.theme.AmArtworkRadii
 import com.amplayer.navidrome.core.designsystem.theme.AmShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.designsystem.theme.toHardwareClipShape
+import ui.feice.mochi.basic.Text as MochiText
+import ui.feice.mochi.effect.content.mochiBounce
 import ui.feice.mochi.effect.mask.MochiSmoothGradient
 import com.amplayer.navidrome.core.liquidglass.components.LiquidGlassCircleButton
 import com.amplayer.navidrome.core.liquidglass.components.LiquidGlassStyle
@@ -451,19 +453,20 @@ fun ArtistDetailScreen(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(14.dp),
                         ) {
-                            Text(
+                            MochiText(
                                 text = artist?.name ?: "艺人",
                                 style = AmTheme.typography.largeTitle.copy(
                                     fontSize = 34.sp,
                                     lineHeight = 38.sp,
                                     fontWeight = FontWeight.ExtraBold,
                                     letterSpacing = (-0.5).sp,
+                                    textAlign = TextAlign.Center,
                                     shadow = if (colors.isDark) heroTitleShadow else null,
                                 ),
                                 color = colors.labelPrimary,
-                                textAlign = TextAlign.Center,
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,
+                                minFontScale = 0.85f,
                             )
 
                             Row(
@@ -546,7 +549,9 @@ fun ArtistDetailScreen(
                                         colorFilter = ColorFilter.tint(
                                             if (isStarred) colors.brandPrimary else secondaryCircleIconTint,
                                         ),
-                                        modifier = Modifier.size(19.dp),
+                                        modifier = Modifier
+                                            .size(19.dp)
+                                            .mochiBounce(trigger = isStarred),
                                     )
                                 }
                             }
@@ -713,24 +718,14 @@ fun ArtistDetailScreen(
 
                 if (isLoading && sortedAlbums.isEmpty()) {
                     item(key = "artist_loading") {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 28.dp),
-                            horizontalArrangement = Arrangement.Center,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            WeiloMochiActivityIndicator(
-                                size = 18.dp,
-                                color = colors.labelSecondary,
-                            )
-                            Spacer(modifier = Modifier.size(10.dp))
-                            Text(
-                                text = "正在加载艺人专辑…",
-                                style = AmTheme.typography.subhead,
-                                color = colors.labelSecondary,
-                            )
-                        }
+                        WeiloMochiAlbumGridSkeleton(
+                            loading = true,
+                            rowCount = 3,
+                            horizontalPadding = ARTIST_CONTENT_HORIZONTAL_PADDING,
+                            columnGap = ARTIST_ALBUM_GRID_COLUMN_GAP,
+                            rowGap = ARTIST_ALBUM_GRID_ROW_GAP,
+                            artworkShape = AmArtworkRadii.GridCardShape,
+                        )
                     }
                 } else if (sortedAlbums.isEmpty()) {
                     item(key = "artist_albums_empty") {
@@ -962,7 +957,8 @@ fun ArtistDetailScreen(
                     ),
                     modifier = Modifier
                         .offset(x = (-1).dp)
-                        .size(22.dp),
+                        .size(22.dp)
+                        .mochiBounce(trigger = isStarred),
                 )
             }
         }

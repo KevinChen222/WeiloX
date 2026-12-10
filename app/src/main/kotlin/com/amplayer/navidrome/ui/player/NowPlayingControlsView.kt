@@ -44,6 +44,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp as colorLerp
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.input.pointer.pointerInput
@@ -56,6 +57,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -68,7 +70,6 @@ import com.amplayer.navidrome.core.designsystem.components.AmNowPlayingArtwork
 import com.amplayer.navidrome.core.designsystem.components.AmPlayPauseMorphIcon
 import com.amplayer.navidrome.core.designsystem.components.AmSkipRibbonIcon
 import com.amplayer.navidrome.core.designsystem.components.rememberAmHaptics
-import com.amplayer.navidrome.core.designsystem.components.rememberFavoritePopScale
 import com.amplayer.navidrome.core.designsystem.cover.CoverArtTier
 import com.amplayer.navidrome.core.designsystem.cover.SubsonicCoverRequest
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcons
@@ -87,6 +88,10 @@ import kotlin.math.roundToLong
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
+import ui.feice.mochi.effect.content.MochiBlurCrossfade
+import ui.feice.mochi.effect.content.MochiBlurTransitions
+import ui.feice.mochi.effect.content.MochiCounterText
+import ui.feice.mochi.effect.content.mochiBounce
 
 /**
  * Reference-stable Compose wrapper around the high-frequency playback position stream so
@@ -207,6 +212,60 @@ internal fun resolveNowPlayingArtistAlpha(backdropShadowLuminance: Float): Float
     if (!backdropShadowLuminance.isFinite()) return NOW_PLAYING_ARTIST_BASE_ALPHA
     val liftT = ((backdropShadowLuminance - 0.35f) / 0.30f).coerceIn(0f, 1f)
     return lerp(NOW_PLAYING_ARTIST_BASE_ALPHA, NOW_PLAYING_ARTIST_BRIGHT_MAX_ALPHA, liftT)
+}
+
+/**
+ * Pure-color secondary ink palette for the Now Playing stage inspired by iOS CoreMaterial
+ * `platformStrokeDark` vibrancy (chroma lift + luminance compression blended back toward white
+ * as backdrop luminance rises). Keeps artist subtitles, timestamps, and volume glyphs luminous
+ * and legible over saturated or bright fluid artwork backdrops without backdrop readback.
+ */
+@Immutable
+internal data class NowPlayingVibrantColors(
+    val artist: Color,
+    val timestampBase: Color,
+    val timestampRestAlpha: Float,
+    val timestampScrubAlpha: Float,
+    val volumeLow: Color,
+    val volumeHigh: Color,
+)
+
+internal fun resolveNowPlayingVibrantColors(
+    ambientColor: Color,
+    backdropShadowLuminance: Float = ambientColor.luminance(),
+): NowPlayingVibrantColors {
+    val safeLum = if (backdropShadowLuminance.isFinite()) {
+        backdropShadowLuminance.coerceIn(0f, 1f)
+    } else {
+        0f
+    }
+    val brightT = ((safeLum - 0.35f) / 0.30f).coerceIn(0f, 1f)
+    val channelSpread = maxOf(ambientColor.red, ambientColor.green, ambientColor.blue) -
+        minOf(ambientColor.red, ambientColor.green, ambientColor.blue)
+    val vibrantTint = if (channelSpread < 0.04f) {
+        Color.White
+    } else {
+        val r = (1.1735f * ambientColor.red - 0.6417f * ambientColor.green - 0.1238f * ambientColor.blue + 0.556f)
+            .coerceIn(0f, 1f)
+        val g = (-0.3263f * ambientColor.red + 0.8590f * ambientColor.green - 0.1247f * ambientColor.blue + 0.556f)
+            .coerceIn(0f, 1f)
+        val b = (-0.3272f * ambientColor.red - 0.6403f * ambientColor.green + 1.3755f * ambientColor.blue + 0.556f)
+            .coerceIn(0f, 1f)
+        val whiteBias = lerp(0.62f, 0.82f, brightT)
+        colorLerp(Color(r, g, b, 1f), Color.White, whiteBias)
+    }
+    val artistAlpha = resolveNowPlayingArtistAlpha(safeLum)
+    val timestampRestAlpha = lerp(0.62f, 0.74f, brightT)
+    val volumeLowAlpha = lerp(0.66f, 0.78f, brightT)
+    val volumeHighAlpha = lerp(0.76f, 0.86f, brightT)
+    return NowPlayingVibrantColors(
+        artist = vibrantTint.copy(alpha = artistAlpha),
+        timestampBase = vibrantTint,
+        timestampRestAlpha = timestampRestAlpha,
+        timestampScrubAlpha = 0.92f,
+        volumeLow = vibrantTint.copy(alpha = volumeLowAlpha),
+        volumeHigh = vibrantTint.copy(alpha = volumeHighAlpha),
+    )
 }
 
 /**
@@ -340,6 +399,7 @@ internal fun NowPlayingControlsView(
     playbackState: PlaybackUiState,
     mediaInfo: PlayerMediaInfo,
     shadowColor: Color,
+    ambientColor: Color = shadowColor,
     expandProgress: () -> Float,
     positionSource: PlaybackPositionSource?,
     volumeLevel: Float,
@@ -378,8 +438,11 @@ internal fun NowPlayingControlsView(
 ) {
     val revealProvider = LocalMiniPlayerContentRevealProvider.current
     val heroArtworkVisibleProvider = LocalMiniPlayerHeroArtworkVisibleProvider.current
-    val artistAlpha = remember(shadowColor) {
-        resolveNowPlayingArtistAlpha(shadowColor.luminance())
+    val vibrantColors = remember(ambientColor, shadowColor) {
+        resolveNowPlayingVibrantColors(
+            ambientColor = ambientColor,
+            backdropShadowLuminance = shadowColor.luminance(),
+        )
     }
 
     Column(
@@ -483,7 +546,7 @@ internal fun NowPlayingControlsView(
                     goToMenuAnchorId = goToMenuAnchorId,
                     onArtistClick = onArtistClick,
                     onGoToAnchorBoundsChanged = onGoToAnchorBoundsChanged,
-                    artistAlpha = artistAlpha,
+                    artistColor = vibrantColors.artist,
                     marqueeEnabled = marqueeEnabled,
                     modifier = Modifier.graphicsLayer {
                         val t1 = computeRevealStage1(revealProvider())
@@ -506,6 +569,8 @@ internal fun NowPlayingControlsView(
                     onTogglePlayPause = onTogglePlayPause,
                     onSkipPrevious = onSkipPrevious,
                     onSkipNext = onSkipNext,
+                    ambientColor = ambientColor,
+                    backdropShadowLuminance = shadowColor.luminance(),
                     metrics = consoleMetrics,
                     testTagPrefix = "now_playing",
                     modifier = Modifier.graphicsLayer {
@@ -526,7 +591,7 @@ internal fun NowPlayingControlsView(
                 goToMenuAnchorId = goToMenuAnchorId,
                 onArtistClick = onArtistClick,
                 onGoToAnchorBoundsChanged = onGoToAnchorBoundsChanged,
-                artistAlpha = artistAlpha,
+                artistColor = vibrantColors.artist,
                 marqueeEnabled = marqueeEnabled,
                 modifier = Modifier
                     .padding(horizontal = controlsHorizontalPadding)
@@ -552,15 +617,12 @@ private fun NowPlayingTrackInfoRow(
     goToMenuAnchorId: String,
     onArtistClick: () -> Unit,
     onGoToAnchorBoundsChanged: ((Rect) -> Unit)?,
-    artistAlpha: Float = NOW_PLAYING_ARTIST_BASE_ALPHA,
+    artistColor: Color = Color.White.copy(alpha = NOW_PLAYING_ARTIST_BASE_ALPHA),
     marqueeEnabled: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
     val haptics = rememberAmHaptics()
-    val favoriteScale = rememberFavoritePopScale(
-        isFavorite = isStarred,
-        trackKey = currentSong?.id,
-    )
+    var favoriteBounceTick by remember { mutableIntStateOf(0) }
     val hasGoToTargets = remember(currentSong) {
         resolveGoToTargets(currentSong).hasAnyTarget
     }
@@ -601,47 +663,72 @@ private fun NowPlayingTrackInfoRow(
                     },
                 ),
         ) {
-            AmFadingMarqueeText(
-                text = currentSong?.title ?: "未在播放",
-                style = AmTheme.typography.title2.copy(
-                    fontSize = 21.sp,
-                    fontWeight = FontWeight.Bold,
-                ),
-                color = Color.White,
-                edgeFadeWidth = 12.dp,
-                enabled = marqueeEnabled,
-                modifier = Modifier.testTag("now_playing_title"),
-            )
+            val titleText = currentSong?.title ?: "未在播放"
+            val artistText = currentSong?.displayArtist ?: "从资料库选择一首歌曲"
+            MochiBlurCrossfade(
+                targetState = titleText,
+                transition = MochiBlurTransitions.Subtle,
+                contentAlignment = Alignment.CenterStart,
+                modifier = Modifier.fillMaxWidth(),
+            ) { animatedTitle ->
+                val isCurrent = animatedTitle == titleText
+                AmFadingMarqueeText(
+                    text = animatedTitle,
+                    style = AmTheme.typography.title2.copy(
+                        fontSize = 21.sp,
+                        fontWeight = FontWeight.Bold,
+                    ),
+                    color = Color.White,
+                    edgeFadeWidth = 12.dp,
+                    enabled = marqueeEnabled && isCurrent,
+                    modifier = if (isCurrent) Modifier.testTag("now_playing_title") else Modifier,
+                )
+            }
             Spacer(modifier = Modifier.height(2.dp))
-            AmFadingMarqueeText(
-                text = currentSong?.displayArtist ?: "从资料库选择一首歌曲",
-                style = AmTheme.typography.body.copy(
-                    fontSize = 17.sp,
-                    fontWeight = NOW_PLAYING_ARTIST_FONT_WEIGHT,
-                ),
-                color = Color.White.copy(alpha = artistAlpha),
-                edgeFadeWidth = 12.dp,
-                enabled = marqueeEnabled,
-                modifier = Modifier.testTag("now_playing_artist"),
-            )
+            MochiBlurCrossfade(
+                targetState = artistText,
+                transition = MochiBlurTransitions.Subtle,
+                contentAlignment = Alignment.CenterStart,
+                modifier = Modifier.fillMaxWidth(),
+            ) { animatedArtist ->
+                val isCurrent = animatedArtist == artistText
+                AmFadingMarqueeText(
+                    text = animatedArtist,
+                    style = AmTheme.typography.body.copy(
+                        fontSize = 17.sp,
+                        fontWeight = NOW_PLAYING_ARTIST_FONT_WEIGHT,
+                    ),
+                    color = artistColor,
+                    edgeFadeWidth = 12.dp,
+                    enabled = marqueeEnabled && isCurrent,
+                    modifier = if (isCurrent) Modifier.testTag("now_playing_artist") else Modifier,
+                )
+            }
         }
 
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(NOW_PLAYING_CIRCLE_BUTTON_GAP),
         ) {
-            CircularArtworkPillButton(
-                icon = WeiloMochiIcons.star(selected = isStarred),
-                contentDescription = if (isStarred) "取消收藏" else "收藏",
-                tint = if (isStarred) Color.White else Color.White.copy(alpha = 0.92f),
-                activeBg = isStarred,
-                extraScaleProvider = favoriteScale,
-                testTag = "now_playing_favorite",
-                onClick = {
-                    haptics.tick()
-                    onToggleFavoriteCurrent()
-                },
-            )
+            Box(
+                modifier = Modifier.mochiBounce(
+                    trigger = favoriteBounceTick,
+                    depth = 0.18f,
+                ),
+            ) {
+                CircularArtworkPillButton(
+                    icon = WeiloMochiIcons.star(selected = isStarred),
+                    contentDescription = if (isStarred) "取消收藏" else "收藏",
+                    tint = if (isStarred) Color.White else Color.White.copy(alpha = 0.92f),
+                    activeBg = isStarred,
+                    testTag = "now_playing_favorite",
+                    onClick = {
+                        haptics.tick()
+                        favoriteBounceTick += 1
+                        onToggleFavoriteCurrent()
+                    },
+                )
+            }
 
             CircularArtworkMenuTriggerButton(
                 contentDescription = "更多操作",
@@ -674,10 +761,18 @@ internal fun NowPlayingPlaybackConsole(
     onSkipPrevious: () -> Unit,
     onSkipNext: () -> Unit,
     modifier: Modifier = Modifier,
+    ambientColor: Color = Color(0xFF1D1E22),
+    backdropShadowLuminance: Float = ambientColor.luminance(),
     metrics: NowPlayingConsoleMetrics = NowPlayingConsoleMetrics.Standard,
     testTagPrefix: String = "now_playing",
     onQualityBadgeBoundsChanged: ((Rect) -> Unit)? = null,
 ) {
+    val vibrantColors = remember(ambientColor, backdropShadowLuminance) {
+        resolveNowPlayingVibrantColors(
+            ambientColor = ambientColor,
+            backdropShadowLuminance = backdropShadowLuminance,
+        )
+    }
     Column(
         modifier = modifier.fillMaxWidth(),
     ) {
@@ -690,6 +785,7 @@ internal fun NowPlayingPlaybackConsole(
             onScrubInteraction = onScrubInteraction,
             onQualityBadgeClick = onQualityBadgeClick,
             onQualityBadgeBoundsChanged = onQualityBadgeBoundsChanged,
+            vibrantColors = vibrantColors,
             testTagPrefix = testTagPrefix,
         )
 
@@ -708,6 +804,7 @@ internal fun NowPlayingPlaybackConsole(
         NowPlayingVolumeRow(
             volumeLevel = volumeLevel,
             onVolumeChange = onVolumeChange,
+            vibrantColors = vibrantColors,
             testTag = "${testTagPrefix}_volume_slider",
         )
     }
@@ -722,6 +819,9 @@ internal fun NowPlayingVolumeRow(
     volumeLevel: Float,
     onVolumeChange: (Float) -> Unit,
     modifier: Modifier = Modifier,
+    vibrantColors: NowPlayingVibrantColors = remember {
+        resolveNowPlayingVibrantColors(Color(0xFF1D1E22))
+    },
     testTag: String = "now_playing_volume_slider",
 ) {
     Row(
@@ -733,7 +833,7 @@ internal fun NowPlayingVolumeRow(
         Image(
             painter = rememberVectorPainter(NowPlayingIcons.VolumeLow),
             contentDescription = "减小音量",
-            colorFilter = ColorFilter.tint(Color.White.copy(alpha = 0.62f)),
+            colorFilter = ColorFilter.tint(vibrantColors.volumeLow),
             modifier = Modifier.size(width = 11.dp, height = 15.dp),
         )
         Spacer(modifier = Modifier.width(13.dp))
@@ -751,7 +851,7 @@ internal fun NowPlayingVolumeRow(
         Image(
             painter = rememberVectorPainter(NowPlayingIcons.VolumeHigh),
             contentDescription = "增大音量",
-            colorFilter = ColorFilter.tint(Color.White.copy(alpha = 0.72f)),
+            colorFilter = ColorFilter.tint(vibrantColors.volumeHigh),
             modifier = Modifier.size(width = 21.dp, height = 15.dp),
         )
     }
@@ -777,6 +877,9 @@ internal fun NowPlayingProgressSection(
     onQualityBadgeClick: () -> Unit,
     testTagPrefix: String,
     modifier: Modifier = Modifier,
+    vibrantColors: NowPlayingVibrantColors = remember {
+        resolveNowPlayingVibrantColors(Color(0xFF1D1E22))
+    },
     onQualityBadgeBoundsChanged: ((Rect) -> Unit)? = null,
 ) {
     val haptics = rememberAmHaptics()
@@ -808,7 +911,11 @@ internal fun NowPlayingProgressSection(
         label = "np_time_scale",
     )
     val timeAlphaState = animateFloatAsState(
-        targetValue = if (scrubberActive) 0.90f else 0.56f,
+        targetValue = if (scrubberActive) {
+            vibrantColors.timestampScrubAlpha
+        } else {
+            vibrantColors.timestampRestAlpha
+        },
         animationSpec = spring(dampingRatio = 0.60f, stiffness = 220f),
         label = "np_time_alpha",
     )
@@ -877,17 +984,16 @@ internal fun NowPlayingProgressSection(
                 pendingSeekState = pendingSeekState,
                 timeScale = { timeScaleState.value },
                 timeAlpha = { timeAlphaState.value },
+                timestampColor = vibrantColors.timestampBase,
                 testTagPrefix = testTagPrefix,
             )
 
             if (currentSong != null) {
-                val badgeLabel = remember(mediaInfo.isAtmos, mediaInfo.badgeLabel) {
-                    buildQualityBadgeLabel(mediaInfo)
-                }
-                val badgeTint = if (mediaInfo.isAtmos) {
-                    Color.White.copy(alpha = 0.88f)
-                } else {
-                    Color.White.copy(alpha = 0.78f)
+                val badgeSnapshot = remember(mediaInfo.isAtmos, mediaInfo.badgeLabel) {
+                    QualityBadgeSnapshot(
+                        isAtmos = mediaInfo.isAtmos,
+                        label = buildQualityBadgeLabel(mediaInfo),
+                    )
                 }
                 val badgeModifier = Modifier
                     .fillMaxWidth(0.64f)
@@ -911,7 +1017,7 @@ internal fun NowPlayingProgressSection(
                         isLightSurface = false,
                     )
                     .then(
-                        if (mediaInfo.isAtmos) {
+                        if (badgeSnapshot.isAtmos) {
                             // Apple Music-style borderless Dolby Atmos emblem without enclosing pill/frame.
                             Modifier.padding(horizontal = 4.dp)
                         } else {
@@ -921,34 +1027,63 @@ internal fun NowPlayingProgressSection(
                                 .padding(horizontal = 7.dp)
                         },
                     )
-                Row(
+                Box(
                     modifier = badgeModifier,
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    contentAlignment = Alignment.Center,
                 ) {
-                    if (mediaInfo.isAtmos) {
-                        Image(
-                            painter = rememberVectorPainter(NowPlayingIcons.DolbyDoubleD),
-                            contentDescription = null,
-                            colorFilter = ColorFilter.tint(badgeTint),
-                            modifier = Modifier.size(width = 13.dp, height = 9.25.dp),
-                        )
+                    MochiBlurCrossfade(
+                        targetState = badgeSnapshot,
+                        transition = MochiBlurTransitions.Subtle,
+                        contentAlignment = Alignment.Center,
+                    ) { snapshot ->
+                        val snapshotTint = if (snapshot.isAtmos) {
+                            Color.White.copy(alpha = 0.88f)
+                        } else {
+                            Color.White.copy(alpha = 0.78f)
+                        }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            if (snapshot.isAtmos) {
+                                Image(
+                                    painter = rememberVectorPainter(NowPlayingIcons.DolbyDoubleD),
+                                    contentDescription = null,
+                                    colorFilter = ColorFilter.tint(snapshotTint),
+                                    modifier = Modifier.size(width = 13.dp, height = 9.25.dp),
+                                )
+                            }
+                            Text(
+                                text = snapshot.label,
+                                style = AmTheme.typography.badgeMicro.copy(
+                                    fontSize = if (snapshot.isAtmos) 11.sp else 10.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    lineHeight = 13.sp,
+                                ),
+                                color = snapshotTint,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                     }
-                    Text(
-                        text = badgeLabel,
-                        style = AmTheme.typography.badgeMicro.copy(
-                            fontSize = if (mediaInfo.isAtmos) 11.sp else 10.5.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            lineHeight = 13.sp,
-                        ),
-                        color = badgeTint,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
                 }
             }
         }
     }
+}
+
+@Immutable
+private data class QualityBadgeSnapshot(
+    val isAtmos: Boolean,
+    val label: AnnotatedString,
+)
+
+private val ElapsedTimestampFormatter: (Long) -> String = { sec ->
+    formatPlayerTime(sec * 1_000L)
+}
+
+private val RemainingTimestampFormatter: (Long) -> String = { sec ->
+    "-${formatPlayerTime(sec * 1_000L)}"
 }
 
 @Composable
@@ -960,6 +1095,7 @@ private fun NowPlayingTimestampRow(
     pendingSeekState: State<PendingScrubberSeek?>,
     timeScale: () -> Float,
     timeAlpha: () -> Float,
+    timestampColor: Color = Color.White,
     testTagPrefix: String,
 ) {
     val displayedSeconds by remember(durationMs, positionMsState, isScrubbingState, scrubFractionState, pendingSeekState) {
@@ -973,6 +1109,11 @@ private fun NowPlayingTimestampRow(
             )
         }
     }
+    val isScrubbing = isScrubbingState.value
+    val timestampStyle = AmTheme.typography.caption1.tabularNumbers.copy(
+        fontSize = 11.5.sp,
+        fontWeight = FontWeight.SemiBold,
+    )
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -985,24 +1126,35 @@ private fun NowPlayingTimestampRow(
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(
-            text = formatPlayerTime(displayedSeconds.elapsedSeconds * 1_000L),
-            style = AmTheme.typography.caption1.tabularNumbers.copy(
-                fontSize = 11.5.sp,
-                fontWeight = FontWeight.SemiBold,
-            ),
-            color = Color.White,
-            modifier = Modifier.testTag("${testTagPrefix}_position"),
-        )
-        Text(
-            text = "-${formatPlayerTime(displayedSeconds.remainingSeconds * 1_000L)}",
-            style = AmTheme.typography.caption1.tabularNumbers.copy(
-                fontSize = 11.5.sp,
-                fontWeight = FontWeight.SemiBold,
-            ),
-            color = Color.White,
-            modifier = Modifier.testTag("${testTagPrefix}_remaining"),
-        )
+        if (isScrubbing) {
+            Text(
+                text = formatPlayerTime(displayedSeconds.elapsedSeconds * 1_000L),
+                style = timestampStyle,
+                color = timestampColor,
+                modifier = Modifier.testTag("${testTagPrefix}_position"),
+            )
+            Text(
+                text = "-${formatPlayerTime(displayedSeconds.remainingSeconds * 1_000L)}",
+                style = timestampStyle,
+                color = timestampColor,
+                modifier = Modifier.testTag("${testTagPrefix}_remaining"),
+            )
+        } else {
+            MochiCounterText(
+                value = displayedSeconds.elapsedSeconds,
+                format = ElapsedTimestampFormatter,
+                style = timestampStyle,
+                color = timestampColor,
+                modifier = Modifier.testTag("${testTagPrefix}_position"),
+            )
+            MochiCounterText(
+                value = displayedSeconds.remainingSeconds,
+                format = RemainingTimestampFormatter,
+                style = timestampStyle,
+                color = timestampColor,
+                modifier = Modifier.testTag("${testTagPrefix}_remaining"),
+            )
+        }
     }
 }
 

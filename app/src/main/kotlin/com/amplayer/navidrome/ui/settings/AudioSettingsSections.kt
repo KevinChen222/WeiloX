@@ -1,13 +1,41 @@
 package com.amplayer.navidrome.ui.settings
 
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.vector.rememberVectorPainter
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.amplayer.navidrome.R
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcons
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiListRow
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiListSection
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiSwitch
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.model.AudioBufferProfile
 import com.amplayer.navidrome.core.model.AudioFormat
@@ -18,10 +46,19 @@ import com.amplayer.navidrome.core.model.ReplayGainMode
 import com.amplayer.navidrome.core.model.TranscodeProfile
 import com.amplayer.navidrome.core.playback.PlaybackSettings
 import com.amplayer.navidrome.ui.SettingsNavigationRow
-import com.amplayer.navidrome.ui.SettingsToggleRow
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
+import ui.feice.mochi.basic.MochiAlign
+import ui.feice.mochi.basic.MochiDropdownDefaults
+import ui.feice.mochi.basic.MochiOpenMode
+import ui.feice.mochi.basic.MochiPopoverButton
+import ui.feice.mochi.basic.MochiPressStyle
+import ui.feice.mochi.basic.MochiTrigger
+import ui.feice.mochi.basic.Text
+import ui.feice.mochi.theme.MochiMaterials
+import ui.feice.mochi.theme.MochiMaterialsScope
+import ui.feice.mochi.theme.MochiTheme
 
 private val opus160 = TranscodeProfile(AudioFormat.OPUS, 160)
 private val wifiPresets = listOf(TranscodeProfile.WiFiDefault, opus160, TranscodeProfile(AudioFormat.AAC, 256))
@@ -82,9 +119,26 @@ internal fun HifiOutputSection(
     onBufferProfile: (AudioBufferProfile) -> Unit,
     onDsdOutputMode: (DsdOutputMode) -> Unit = {},
 ) {
+    val backendTitle = stringResource(R.string.hifi_output_backend_title)
+    val bufferTitle = stringResource(R.string.hifi_buffer_profile_title)
+    val dsdTitle = stringResource(R.string.hifi_dsd_output_mode_title)
+    val backendPoints = remember {
+        listOf(
+            "AudioTrack" to "兼容性最广，支持系统混音与蓝牙设备。",
+            "AAudio MMAP" to "低延迟内存映射路径，绕过部分系统音频服务缓冲。",
+            "Bit-Perfect" to "Android 14+ USB DAC 支持请求 HAL 原生采样率与位深直通。",
+        )
+    }
+    val dsdPoints = remember {
+        listOf(
+            "DoP" to "将 DSD 比特流封装在 24-bit PCM 帧中透传给支持 DoP 的外置 DAC；若不满足直通条件将自动回退 PCM。",
+            "PCM" to "内置解码器实时转为高精度 PCM 输出，兼容所有输出设备。",
+        )
+    }
+
     AudioSection(stringResource(R.string.hifi_output_section_title)) {
-        SettingsLiquidOptionMenuRow(
-            title = stringResource(R.string.hifi_output_backend_title),
+        AudiophileOptionMenuRow(
+            title = backendTitle,
             options = AudioOutputBackendPreference.entries,
             current = settings.outputBackendPreference,
             label = { it.displayName },
@@ -93,10 +147,13 @@ internal fun HifiOutputSection(
             triggerTestTag = "settings_output_backend_trigger",
             optionTestTag = { "settings_output_backend_${it.name}" },
             anchorId = "settings_output_backend",
-            modifier = Modifier.padding(horizontal = 16.dp),
+            infoTitle = backendTitle,
+            infoSummary = "决定音频数据写入 Android 音频驱动的方式，可根据外设与稳定性按需选择。",
+            infoPoints = backendPoints,
+            infoTestTag = "settings_output_backend_info",
         )
-        SettingsLiquidOptionMenuRow(
-            title = stringResource(R.string.hifi_buffer_profile_title),
+        AudiophileOptionMenuRow(
+            title = bufferTitle,
             options = AudioBufferProfile.entries,
             current = settings.bufferProfile,
             label = { it.displayName },
@@ -105,10 +162,12 @@ internal fun HifiOutputSection(
             triggerTestTag = "settings_buffer_profile_trigger",
             optionTestTag = { "settings_buffer_profile_${it.name}" },
             anchorId = "settings_buffer_profile",
-            modifier = Modifier.padding(horizontal = 16.dp),
+            infoTitle = bufferTitle,
+            infoSummary = "较小缓冲可加快起播与切歌响应，但在高码率或省电调度下更易欠载（XRun）；若出现断音爆音建议调大缓冲档位。",
+            infoTestTag = "settings_buffer_profile_info",
         )
-        SettingsLiquidOptionMenuRow(
-            title = stringResource(R.string.hifi_dsd_output_mode_title),
+        AudiophileOptionMenuRow(
+            title = dsdTitle,
             options = DsdOutputMode.entries,
             current = settings.dsdOutputMode,
             label = { it.displayName },
@@ -117,7 +176,10 @@ internal fun HifiOutputSection(
             triggerTestTag = "settings_dsd_output_mode_trigger",
             optionTestTag = { "settings_dsd_output_mode_${it.name}" },
             anchorId = "settings_dsd_output_mode",
-            modifier = Modifier.padding(horizontal = 16.dp),
+            infoTitle = dsdTitle,
+            infoSummary = "控制播放 DSF / DFF 音轨时的输出封装策略。",
+            infoPoints = dsdPoints,
+            infoTestTag = "settings_dsd_output_mode_info",
         )
     }
 }
@@ -148,12 +210,42 @@ internal fun PlaybackSettingsSection(
     onDirectBypass: (Boolean) -> Unit,
     onOpenHifiDsp: (() -> Unit)? = null,
 ) {
+    val directTitle = stringResource(R.string.audio_direct_title)
+    val directSummary = stringResource(R.string.audio_direct_summary)
+    val directRowInteraction = remember { MutableInteractionSource() }
+
     AudioSection("播放效果") {
-        SettingsToggleRow(
-            title = stringResource(R.string.audio_direct_title),
-            checked = settings.directBypass,
-            testTag = "settings_direct_bypass",
-            onCheckedChange = onDirectBypass,
+        WeiloMochiListRow(
+            title = directTitle,
+            trailing = {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    AudiophileTermPopoverButton(
+                        title = directTitle,
+                        summary = directSummary,
+                        points = listOf(
+                            "无损透传" to "搭配 Bit-Perfect / USB DAC 可最大限度保持原始采样率与位深。",
+                        ),
+                        testTag = "settings_direct_bypass_info",
+                    )
+                    WeiloMochiSwitch(
+                        checked = settings.directBypass,
+                        onCheckedChange = onDirectBypass,
+                        modifier = Modifier.clearAndSetSemantics {},
+                    )
+                }
+            },
+            modifier = Modifier
+                .testTag("settings_direct_bypass")
+                .toggleable(
+                    value = settings.directBypass,
+                    interactionSource = directRowInteraction,
+                    indication = null,
+                    role = Role.Switch,
+                    onValueChange = onDirectBypass,
+                ),
         )
         if (onOpenHifiDsp != null) {
             SettingsNavigationRow(
@@ -165,7 +257,7 @@ internal fun PlaybackSettingsSection(
             )
         }
         if (settings.directBypass) return@AudioSection
-        SettingsLiquidOptionMenuRow(
+        AudiophileOptionMenuRow(
             title = "响度归一化",
             options = ReplayGainMode.entries,
             current = settings.replayGainMode,
@@ -175,7 +267,13 @@ internal fun PlaybackSettingsSection(
             triggerTestTag = "settings_replay_gain_trigger",
             optionTestTag = { "settings_replay_gain_${it.name}" },
             anchorId = "settings_replay_gain",
-            modifier = Modifier.padding(horizontal = 16.dp),
+            infoTitle = "响度归一化 (ReplayGain)",
+            infoSummary = "依据音频标签中的 ReplayGain 响度信息自动平衡不同专辑音量，避免切歌时忽大忽小。",
+            infoPoints = listOf(
+                "单曲 / 专辑" to "分别按单曲响度或整张专辑动态范围校准。",
+                "智能" to "顺序播放专辑时使用专辑增益，随机或歌单播放时切换为单曲增益。",
+            ),
+            infoTestTag = "settings_replay_gain_info",
         )
         if (settings.replayGainMode != ReplayGainMode.OFF) {
             SettingsSlider(
@@ -205,4 +303,157 @@ private fun AudioSection(title: String, content: @Composable ColumnScope.() -> U
         header = title,
         content = content,
     )
+}
+
+@Composable
+private fun <T> AudiophileOptionMenuRow(
+    title: String,
+    options: List<T>,
+    current: T,
+    label: (T) -> String,
+    onSelect: (T) -> Unit,
+    rowTestTag: String,
+    triggerTestTag: String,
+    optionTestTag: (T) -> String,
+    anchorId: String,
+    infoTitle: String,
+    infoSummary: String,
+    infoTestTag: String,
+    infoPoints: List<Pair<String, String>> = emptyList(),
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 16.dp, end = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        SettingsLiquidOptionMenuRow(
+            title = title,
+            options = options,
+            current = current,
+            label = label,
+            onSelect = onSelect,
+            rowTestTag = rowTestTag,
+            triggerTestTag = triggerTestTag,
+            optionTestTag = optionTestTag,
+            anchorId = anchorId,
+            modifier = Modifier.weight(1f),
+        )
+        AudiophileTermPopoverButton(
+            title = infoTitle,
+            summary = infoSummary,
+            points = infoPoints,
+            testTag = infoTestTag,
+        )
+    }
+}
+
+private val OpaquePopoverMaterials = MochiMaterials()
+
+/**
+ * Compact `ⓘ` help popover button for audiophile terminology.
+ *
+ * Explicitly wrapped in [MochiMaterialsScope] with opaque [OpaquePopoverMaterials] so Mochi's own
+ * `MochiBackdrop` glass sampling is never activated (preserving WeiloX's single `:core:liquidglass`
+ * backdrop pipeline and 0-frame idle redline).
+ */
+@Composable
+internal fun AudiophileTermPopoverButton(
+    title: String,
+    summary: String,
+    modifier: Modifier = Modifier,
+    points: List<Pair<String, String>> = emptyList(),
+    align: MochiAlign = MochiAlign.End,
+    width: Dp = 276.dp,
+    testTag: String? = null,
+) {
+    var expanded by remember { mutableStateOf(false) }
+    val amColors = AmTheme.colors
+    val panelBg = when {
+        amColors.isOled -> Color(0xFF1A1A20)
+        amColors.isDark -> amColors.surfaceElevated
+        else -> Color.White
+    }
+    val buttonBg = when {
+        amColors.isOled -> Color(0xFF1E1E24)
+        amColors.isDark -> Color(0xFF2C2C30)
+        else -> Color(0xFFEAEAF0)
+    }
+    val popoverColors = MochiDropdownDefaults.dropdownColors(
+        buttonColor = buttonBg,
+        buttonContentColor = amColors.labelSecondary,
+        panelColor = panelBg,
+        panelContentColor = amColors.labelPrimary,
+        shadowColor = Color.Black.copy(alpha = if (amColors.isDark) 0.45f else 0.16f),
+        glowColor = Color.White.copy(alpha = if (amColors.isDark) 0.12f else 0.24f),
+    )
+    val behavior = remember(align) {
+        MochiDropdownDefaults.behavior(
+            openMode = MochiOpenMode.Detach,
+            trigger = MochiTrigger.Press,
+            pressStyle = MochiPressStyle.Grow,
+            align = align,
+            liquidCover = false,
+        )
+    }
+    val infoIcon = WeiloMochiIcons.infoCircle(selected = expanded)
+
+    MochiMaterialsScope(OpaquePopoverMaterials) {
+        MochiPopoverButton(
+            expanded = expanded,
+            onExpandedChange = { expanded = it },
+            width = width,
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+            colors = popoverColors,
+            behavior = behavior,
+            buttonPadding = PaddingValues(0.dp),
+            buttonMinHeight = 28.dp,
+            modifier = modifier
+                .size(28.dp)
+                .then(if (testTag != null) Modifier.testTag(testTag) else Modifier)
+                .semantics { contentDescription = "$title 说明" },
+            popover = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = title,
+                        style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.SemiBold),
+                        color = amColors.labelPrimary,
+                    )
+                    Text(
+                        text = summary,
+                        style = MochiTheme.textStyles.footnote.copy(lineHeight = 18.sp),
+                        color = amColors.labelSecondary,
+                    )
+                    if (points.isNotEmpty()) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            points.forEach { (term, desc) ->
+                                Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                                    Text(
+                                        text = term,
+                                        style = MochiTheme.textStyles.footnote.copy(fontWeight = FontWeight.SemiBold),
+                                        color = amColors.labelPrimary,
+                                    )
+                                    Text(
+                                        text = desc,
+                                        style = MochiTheme.textStyles.footnote.copy(lineHeight = 17.sp),
+                                        color = amColors.labelSecondary,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+        ) {
+            Image(
+                painter = rememberVectorPainter(infoIcon),
+                contentDescription = null,
+                colorFilter = ColorFilter.tint(
+                    if (expanded) amColors.brandPrimary else amColors.labelSecondary,
+                ),
+                modifier = Modifier.size(16.dp),
+            )
+        }
+    }
 }

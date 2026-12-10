@@ -70,6 +70,8 @@ import kotlin.math.abs
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.launch
+import ui.feice.mochi.basic.Text as MochiText
+import ui.feice.mochi.effect.content.mochiBlurReveal
 import ui.feice.mochi.effect.mask.MochiSmoothGradient
 
 /**
@@ -281,15 +283,19 @@ fun AmLargeTitleHeader(
             Column(
                 modifier = Modifier
                     .weight(1f)
-                    .graphicsLayer {
-                        alpha = titleAlpha().coerceIn(0f, 1f)
-                    },
+                    .mochiBlurReveal(
+                        visible = titleAlpha,
+                        blur = 3.dp,
+                        rise = 4.dp,
+                    ),
             ) {
-                BasicText(
+                MochiText(
                     text = title,
-                    style = AmTheme.typography.largeTitle.copy(color = colors.labelPrimary),
+                    style = AmTheme.typography.largeTitle,
+                    color = colors.labelPrimary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
+                    minFontScale = 0.85f,
                 )
                 if (!subtitle.isNullOrBlank()) {
                     Spacer(modifier = Modifier.height(2.dp))
@@ -651,18 +657,23 @@ fun AmPinnedGlassTopBar(
             }
 
             if (showCollapsedTitle) {
-                BasicText(
+                MochiText(
                     text = title,
                     style = AmTheme.typography.navInlineTitle.copy(
-                        color = colors.labelPrimary,
                         textAlign = TextAlign.Center,
                     ),
+                    color = colors.labelPrimary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
+                    minFontScale = 0.85f,
                     modifier = Modifier
                         .align(Alignment.Center)
                         .fillMaxWidth(0.56f)
-                        .graphicsLayer { alpha = barAlphaState.value },
+                        .mochiBlurReveal(
+                            visible = { barAlphaState.value },
+                            blur = 3.dp,
+                            rise = 4.dp,
+                        ),
                 )
             }
 

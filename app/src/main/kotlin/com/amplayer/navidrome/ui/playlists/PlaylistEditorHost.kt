@@ -92,6 +92,7 @@ internal fun PlaylistEditorHost(viewModel: PlaylistEditorViewModel, activeServer
             when {
                 message.startsWith("已创建") ||
                     message.startsWith("已添加") ||
+                    message.startsWith("已从") ||
                     message.startsWith("服务器已保存") -> toastController.showSuccess(message)
                 message.startsWith("无法") ||
                     message.startsWith("没有") ||

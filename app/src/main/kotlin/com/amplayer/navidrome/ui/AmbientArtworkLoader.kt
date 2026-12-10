@@ -76,6 +76,20 @@ internal class AmbientBitmapLruCache<V : Any>(
 private val SharedPaletteExtractor = ArtworkPaletteExtractor(maxCacheEntries = 128)
 private val SharedAmbientBitmapCache = AmbientBitmapLruCache<Bitmap>(maxSize = 32)
 
+internal fun peekCachedArtworkPalette(
+    serverId: ServerId,
+    coverArtId: String,
+    isOledMode: Boolean,
+    isDarkTheme: Boolean,
+): ArtworkPalette? {
+    if (coverArtId.isBlank()) return null
+    return SharedPaletteExtractor.getCached(
+        coverArtId = "${serverId.value}:$coverArtId",
+        isOledMode = isOledMode,
+        isDarkTheme = isDarkTheme || isOledMode,
+    )
+}
+
 /**
  * Selects unique nearby queue songs around [currentIndex] within `±radius` in priority order
  * (`+1, -1, +2, -2, ...`), excluding blank covers and covers identical to the current track.

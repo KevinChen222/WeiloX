@@ -27,7 +27,10 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
@@ -77,6 +80,8 @@ class DailyRecommendationsViewModel internal constructor(
     private val coroutineScope = scopeOverride ?: viewModelScope
     private val _state = MutableStateFlow(DailyRecommendationsUiState())
     val state = _state.asStateFlow()
+    private val _manualRefreshCompleted = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+    val manualRefreshCompleted: SharedFlow<Unit> = _manualRefreshCompleted.asSharedFlow()
     private val committed = object : LinkedHashMap<Target, DailySnapshot>(4, .75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Target, DailySnapshot>?) = size > 4
     }
@@ -173,7 +178,7 @@ class DailyRecommendationsViewModel internal constructor(
                 if (target != next || old == null || server == null || old.id != server.id ||
                     localManifestChanged || authChanged || (connectionMetadataChanged && !hasValidTodaySnapshot)
                 ) {
-                    if (localManifestChanged) committed.keys.removeAll { it.scope.serverId == old?.id }
+                    if (localManifestChanged) committed.keys.removeAll { it.scope.serverId == old.id }
                     replaceTarget(next, subscribe = true, useMirror = !localManifestChanged)
                 }
             }
@@ -402,6 +407,9 @@ class DailyRecommendationsViewModel internal constructor(
                         !published && snapshot == null -> DailyRecommendationMessage.WAITING_FOR_CATALOG
                         else -> null
                     })
+                    if (manual && published && !failed) {
+                        _manualRefreshCompleted.tryEmit(Unit)
+                    }
                     reconcileCatalog()
                 } else if (ownsBuild() && selected.day != today()) {
                     // A suspended publication may cross the 04:00 rollover before the system event arrives.

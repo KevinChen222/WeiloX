@@ -6,8 +6,10 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.BasicText
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
@@ -26,6 +28,8 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -53,14 +57,23 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -79,17 +92,25 @@ import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcon
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcons
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiListRow
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiListSection
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiSelectFrame
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiSwitch
 import com.amplayer.navidrome.core.designsystem.mochi.triggerWeiloThemeChange
 import com.amplayer.navidrome.core.designsystem.mochi.weiloDialogAction
 import com.amplayer.navidrome.core.designsystem.mochi.weiloMochiListColors
 import ui.feice.mochi.anim.mochiReduceMotion
 import ui.feice.mochi.basic.MochiDialogActionRole
+import ui.feice.mochi.basic.MochiMiniature
 import ui.feice.mochi.effect.overscroll.rememberMochiOverscrollEffect
 import ui.feice.mochi.list.MochiListColors
 import ui.feice.mochi.list.MochiListSectionHeader
+import ui.feice.mochi.shape.MochiCapsule
 import ui.feice.mochi.shape.MochiRoundedRectangle
+import ui.feice.mochi.utils.MochiPrerendered
+import com.amplayer.navidrome.core.designsystem.theme.AmColors
+import com.amplayer.navidrome.core.designsystem.theme.AmDarkColors
 import com.amplayer.navidrome.core.designsystem.theme.AmHardwareShapes
+import com.amplayer.navidrome.core.designsystem.theme.AmLightColors
+import com.amplayer.navidrome.core.designsystem.theme.AmOledBlackColors
 import com.amplayer.navidrome.core.designsystem.theme.AmShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.designsystem.theme.AmThemeMode
@@ -133,7 +154,6 @@ import com.amplayer.navidrome.ui.settings.OtherCacheBreakdownExpandable
 import com.amplayer.navidrome.ui.settings.PlaybackSettingsSection
 import com.amplayer.navidrome.ui.settings.SettingsCacheQuotaBlock
 import com.amplayer.navidrome.ui.settings.SettingsCacheRefreshPolicyBlock
-import com.amplayer.navidrome.ui.settings.SettingsLiquidOptionMenuRow
 import com.amplayer.navidrome.ui.settings.audioCachePresets
 import com.amplayer.navidrome.ui.settings.cacheUsageLabel
 import com.amplayer.navidrome.ui.settings.otherCachePresets
@@ -396,30 +416,29 @@ fun SettingsCenterScreen(
             // Appearance: Theme Mode & App Launcher Icon
             item(key = "settings_appearance") {
                 WeiloMochiListSection(header = "外观") {
-                    SettingsLiquidOptionMenuRow(
-                        title = "主题模式",
-                        options = AmThemeMode.entries,
-                        current = themeMode,
-                        label = ::themeModeDisplayName,
-                        onSelect = { next ->
-                            DebugEventRecorder.log("SETTINGS", "ThemeMode -> ${next.name}")
-                            triggerWeiloThemeChange(
-                                revealState = themeRevealState,
-                                fromMode = themeMode,
-                                toMode = next,
-                                systemIsDark = systemInDarkTheme,
-                                reduceMotion = reduceMotion,
-                                origin = null,
-                            ) {
-                                onSelectThemeMode(next)
-                            }
-                        },
-                        rowTestTag = "settings_theme_status",
-                        triggerTestTag = "theme_mode_segmented",
-                        optionTestTag = { "settings_theme_mode_${it.name}" },
-                        anchorId = "settings_theme_mode",
-                        modifier = Modifier.padding(horizontal = 16.dp),
-                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("settings_theme_status")
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                    ) {
+                        ThemeModeMiniatureSelector(
+                            selectedMode = themeMode,
+                            onSelectMode = { next, origin ->
+                                DebugEventRecorder.log("SETTINGS", "ThemeMode -> ${next.name}")
+                                triggerWeiloThemeChange(
+                                    revealState = themeRevealState,
+                                    fromMode = themeMode,
+                                    toMode = next,
+                                    systemIsDark = systemInDarkTheme,
+                                    reduceMotion = reduceMotion,
+                                    origin = origin,
+                                ) {
+                                    onSelectThemeMode(next)
+                                }
+                            },
+                        )
+                    }
 
                     var activeLauncherIcon by remember(context) {
                         mutableStateOf(LauncherIconSwitcher.currentIcon(context))
@@ -963,4 +982,319 @@ internal fun SettingsChip(
         modifier = modifier,
         enabled = enabled,
     )
+}
+
+private class ThemeCardRevealAnchor {
+    var coordinates: LayoutCoordinates? = null
+    var lastPressLocal: Offset? = null
+
+    fun resolveOriginInRoot(): Offset? {
+        val coords = coordinates?.takeIf { it.isAttached } ?: return null
+        val local = lastPressLocal
+        lastPressLocal = null
+        return if (local != null) coords.localToRoot(local) else coords.boundsInRoot().center
+    }
+}
+
+private data class ThemeMiniatureCacheKey(
+    val mode: AmThemeMode,
+    val density: Float,
+    val fontScale: Float,
+    val customFontFamily: FontFamily?,
+)
+
+@Composable
+private fun ThemeModeMiniatureSelector(
+    selectedMode: AmThemeMode,
+    onSelectMode: (AmThemeMode, Offset?) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = AmTheme.colors
+    val density = LocalDensity.current
+    val customFontFamily = AmTheme.customFontFamily
+
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Text(
+            text = "主题模式",
+            style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.Medium),
+            color = colors.labelPrimary,
+        )
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .selectableGroup()
+                .testTag("theme_mode_segmented"),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            AmThemeMode.entries.chunked(2).forEach { rowModes ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.Top,
+                ) {
+                    rowModes.forEach { option ->
+                        val isSelected = option == selectedMode
+                        val anchor = remember(option) { ThemeCardRevealAnchor() }
+                        val previewKey = remember(
+                            option,
+                            density.density,
+                            density.fontScale,
+                            customFontFamily,
+                        ) {
+                            ThemeMiniatureCacheKey(
+                                mode = option,
+                                density = density.density,
+                                fontScale = density.fontScale,
+                                customFontFamily = customFontFamily,
+                            )
+                        }
+                        WeiloMochiSelectFrame(
+                            selected = isSelected,
+                            onClick = {
+                                if (!isSelected) {
+                                    onSelectMode(option, anchor.resolveOriginInRoot())
+                                }
+                            },
+                            modifier = Modifier.weight(1f),
+                            label = themeModeDisplayName(option),
+                            showCheck = true,
+                            cornerRadius = 18.dp,
+                            frameModifier = Modifier
+                                .fillMaxWidth()
+                                .aspectRatio(1.48f)
+                                .onGloballyPositioned { anchor.coordinates = it }
+                                .pointerInput(option) {
+                                    awaitPointerEventScope {
+                                        while (true) {
+                                            val event = awaitPointerEvent(PointerEventPass.Initial)
+                                            if (event.type == PointerEventType.Press) {
+                                                anchor.lastPressLocal = event.changes.firstOrNull()?.position
+                                            }
+                                        }
+                                    }
+                                }
+                                .testTag("settings_theme_mode_${option.name}"),
+                        ) {
+                            MochiPrerendered(
+                                key = previewKey,
+                                modifier = Modifier.fillMaxSize(),
+                                settleMillis = 80L,
+                            ) {
+                                MochiMiniature(scale = 0.36f) {
+                                    ThemeModeMiniaturePreview(mode = option)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ThemeModeMiniaturePreview(mode: AmThemeMode) {
+    when (mode) {
+        AmThemeMode.SYSTEM -> {
+            Box(modifier = Modifier.fillMaxSize()) {
+                ThemeModeMiniatureCanvas(palette = AmLightColors)
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .drawWithContent {
+                            clipRect(left = size.width * 0.5f) {
+                                this@drawWithContent.drawContent()
+                            }
+                        },
+                ) {
+                    ThemeModeMiniatureCanvas(palette = AmDarkColors)
+                }
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .width(1.5.dp)
+                        .fillMaxHeight()
+                        .background(Color.White.copy(alpha = 0.28f)),
+                )
+            }
+        }
+        AmThemeMode.LIGHT -> ThemeModeMiniatureCanvas(palette = AmLightColors)
+        AmThemeMode.DARK -> ThemeModeMiniatureCanvas(palette = AmDarkColors)
+        AmThemeMode.OLED_BLACK -> ThemeModeMiniatureCanvas(palette = AmOledBlackColors)
+    }
+}
+
+@Composable
+private fun ThemeModeMiniatureCanvas(palette: AmColors) {
+    val cardShape = remember { MochiRoundedRectangle(18.dp) }
+    val artworkShape = remember { MochiRoundedRectangle(12.dp) }
+    val miniCoverShape = remember { MochiRoundedRectangle(8.dp) }
+    val lineShape = remember { MochiCapsule }
+    val cardBorderColor = if (palette.isOled) {
+        Color.White.copy(alpha = 0.16f)
+    } else {
+        palette.separatorHairline.copy(alpha = 0.22f)
+    }
+    val heroBrush = remember(palette.brandPrimary) {
+        Brush.linearGradient(
+            colors = listOf(
+                palette.brandPrimary,
+                palette.brandPrimary.copy(alpha = 0.62f),
+            ),
+        )
+    }
+    val secondaryCoverBrush = remember(palette.surfaceElevated, palette.artworkPlaceholder) {
+        Brush.linearGradient(
+            colors = listOf(
+                palette.artworkPlaceholder,
+                palette.surfaceElevated,
+            ),
+        )
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(palette.bgGroupedPrimary)
+            .padding(horizontal = 18.dp, vertical = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            BasicText(
+                text = "现在就听",
+                style = AmTheme.typography.largeTitle.copy(
+                    color = palette.labelPrimary,
+                    fontSize = 26.sp,
+                    lineHeight = 30.sp,
+                ),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Box(
+                modifier = Modifier
+                    .size(26.dp)
+                    .background(palette.brandContainer, CircleShape),
+                contentAlignment = Alignment.Center,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(10.dp)
+                        .background(palette.brandPrimary, CircleShape),
+                )
+            }
+        }
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(palette.surfaceCard, cardShape)
+                .border(width = 1.dp, color = cardBorderColor, shape = cardShape)
+                .padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(64.dp)
+                            .clip(artworkShape)
+                            .background(heroBrush),
+                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(0.76f)
+                            .height(7.dp)
+                            .background(palette.labelPrimary.copy(alpha = 0.82f), lineShape),
+                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(0.48f)
+                            .height(6.dp)
+                            .background(palette.labelSecondary.copy(alpha = 0.50f), lineShape),
+                    )
+                }
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(64.dp)
+                            .clip(artworkShape)
+                            .background(secondaryCoverBrush)
+                            .border(width = 0.75.dp, color = palette.artworkBorder, shape = artworkShape),
+                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(0.72f)
+                            .height(7.dp)
+                            .background(palette.labelPrimary.copy(alpha = 0.76f), lineShape),
+                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(0.54f)
+                            .height(6.dp)
+                            .background(palette.labelSecondary.copy(alpha = 0.45f), lineShape),
+                    )
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.weight(1f))
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(44.dp)
+                .background(palette.surfaceElevated, MochiCapsule)
+                .border(width = 1.dp, color = palette.glassBorderHighlight, shape = MochiCapsule)
+                .padding(horizontal = 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(26.dp)
+                    .clip(miniCoverShape)
+                    .background(heroBrush),
+            )
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(0.58f)
+                        .height(7.dp)
+                        .background(palette.labelPrimary.copy(alpha = 0.86f), lineShape),
+                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(0.36f)
+                        .height(5.dp)
+                        .background(palette.labelSecondary.copy(alpha = 0.48f), lineShape),
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .size(16.dp)
+                    .background(palette.brandPrimary, CircleShape),
+            )
+        }
+    }
 }

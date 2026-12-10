@@ -71,6 +71,7 @@ import com.amplayer.navidrome.ui.navigation.BrowseRoute
 import com.amplayer.navidrome.ui.navigation.IosParallaxNavHost
 import com.amplayer.navidrome.ui.navigation.rememberBrowseDetailScrollStates
 import com.amplayer.navidrome.ui.player.PlayerSourceProbeViewModel
+import com.amplayer.navidrome.ui.playlists.LocalPlaylistActions
 import dagger.hilt.EntryPoint
 import dagger.hilt.InstallIn
 import dagger.hilt.android.EntryPointAccessors
@@ -253,6 +254,13 @@ private fun SignedInBrowseHost(
 ) {
     val signedInServer = serverSessionViewModel.activeServer.collectAsStateWithLifecycle().value ?: return
     val dailyRecommendationsViewModel: DailyRecommendationsViewModel = viewModel()
+    val celebrationEdgeGlow = LocalCelebrationEdgeGlow.current
+    LaunchedEffect(dailyRecommendationsViewModel, celebrationEdgeGlow) {
+        if (celebrationEdgeGlow == null) return@LaunchedEffect
+        dailyRecommendationsViewModel.manualRefreshCompleted.collect {
+            celebrationEdgeGlow.trigger()
+        }
+    }
     val dailyScope = signedInServer.dailyRecommendationsRoute()
     val localManifest = signedInServer.primaryUrl.takeIf { signedInServer.isLocalFolder }
     var previousLocalManifest by remember { mutableStateOf(localManifest) }
@@ -1219,6 +1227,7 @@ private fun PlaylistDetailRouteHost(
     }
     val playlistRouteState by playlistStateFlow.collectAsStateWithLifecycle()
     val trackIndicator by libraryBrowseViewModel.activeTrackIndicator.collectAsStateWithLifecycle()
+    val playlistActions = LocalPlaylistActions.current
 
     PlaylistDetailScreen(
         playlistSummary = playlistRouteState.summary,
@@ -1228,6 +1237,7 @@ private fun PlaylistDetailRouteHost(
         isPlaying = trackIndicator.isPlaying,
         onBack = navigator::popRoute,
         onPlayPlaylist = libraryBrowseViewModel::playPlaylist,
+        onRemoveSongFromPlaylist = playlistActions::removeFromPlaylist,
         onScrollMinimizedChanged = navState::updateDockMinimized,
         handleSystemBack = false,
     )

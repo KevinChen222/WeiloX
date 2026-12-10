@@ -145,6 +145,13 @@ class OfflineFirstLibraryRepository internal constructor(
         loadPlaylist = apiClient::getPlaylist,
         createPlaylist = apiClient::createPlaylist,
         appendMissingSongs = apiClient::appendMissingPlaylistSongs,
+        removePlaylistSongIndex = { serverId, playlistId, songIndex ->
+            apiClient.updatePlaylist(
+                serverId = serverId,
+                playlistId = playlistId,
+                songIndexesToRemove = listOf(songIndex),
+            )
+        },
         replaceList = { serverId, playlists ->
             commitRemotePlaylistList(serverId, playlists, expectedGeneration = null, expectedCatalogGeneration = null)
         },
@@ -904,6 +911,15 @@ class OfflineFirstLibraryRepository internal constructor(
         songs: List<Song>,
     ): Result<PlaylistAddResult> = runSuspendCatching { onlinePlaylistSync.add(serverId, playlistId, songs) }
 
+    override suspend fun removeSongFromOnlinePlaylist(
+        serverId: ServerId,
+        playlistId: String,
+        songId: String,
+        songIndex: Int,
+    ): Result<Boolean> = runSuspendCatching {
+        onlinePlaylistSync.remove(serverId, playlistId, songId, songIndex)
+    }
+
     override suspend fun createDevicePlaylist(
         serverId: ServerId,
         name: String,
@@ -915,6 +931,15 @@ class OfflineFirstLibraryRepository internal constructor(
         playlistId: String,
         songs: List<Song>,
     ): Result<PlaylistAddResult> = runSuspendCatching { playlistStore.addToDevice(serverId, playlistId, songs) }
+
+    override suspend fun removeSongFromDevicePlaylist(
+        serverId: ServerId,
+        playlistId: String,
+        songId: String,
+        songIndex: Int,
+    ): Result<Boolean> = runSuspendCatching {
+        playlistStore.removeFromDevice(serverId, playlistId, songId, songIndex)
+    }
 
     override fun observeGenres(serverId: ServerId): Flow<ImmutableList<Genre>> =
         genreDao.observeGenres(serverId.value).map { entities ->

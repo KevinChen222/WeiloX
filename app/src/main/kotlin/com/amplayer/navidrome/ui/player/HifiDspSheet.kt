@@ -58,12 +58,13 @@ import com.amplayer.navidrome.core.designsystem.components.AmHairlineDivider
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiButton
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiChip
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiChipGroup
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiHoldButton
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcon
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcons
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiListRow
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiListSection
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiListSliderRow
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiSegmentedControl
-import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiSlider
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiSwitch
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiTextField
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiTipBanner
@@ -337,18 +338,32 @@ internal fun HifiDspPeqSection(
                     onClick = onToggleAutoEqImporter,
                     modifier = Modifier.testTag("hifi_peq_autoeq_toggle"),
                 )
-                if (hasNonFlatAdjustments) {
-                    WeiloMochiChip(
-                        label = stringResource(R.string.hifi_dsp_peq_reset_flat),
-                        selected = false,
-                        enabled = dspInteractive,
-                        onDarkGlass = onDarkGlass,
-                        onClick = {
-                            onUpdateDspSettings(
-                                dspSettings.copy(parametricEq = HifiDspUiReducer.resetPeqGainsToFlat(peq)),
-                            )
-                        },
-                        modifier = Modifier.testTag("hifi_peq_reset_flat"),
+            }
+
+            if (hasNonFlatAdjustments) {
+                WeiloMochiHoldButton(
+                    onConfirm = {
+                        onUpdateDspSettings(
+                            dspSettings.copy(parametricEq = HifiDspUiReducer.resetPeqGainsToFlat(peq)),
+                        )
+                    },
+                    enabled = dspInteractive,
+                    destructive = true,
+                    onDarkGlass = onDarkGlass,
+                    minHeight = 42.dp,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("hifi_peq_reset_flat"),
+                ) {
+                    WeiloMochiIcon(
+                        spec = WeiloMochiIcons.Refresh,
+                        size = 16.dp,
+                    )
+                    Text(
+                        text = stringResource(R.string.hifi_dsp_peq_reset_flat),
+                        style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.SemiBold),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
             }
@@ -1215,8 +1230,9 @@ private fun PeqBandRow(
 }
 
 /**
- * Mochi iOS 26 stacked slider row aligned with `MochiListSliderRow` geometry: baseline-aligned
- * title + tabular numeric value readout on top, full-width `WeiloMochiSlider` underneath.
+ * Mochi iOS 26 stacked slider row unified onto [WeiloMochiListSliderRow] (`MochiListSliderRow`
+ * geometry): baseline-aligned title + tabular numeric readout on top, full-width `WeiloMochiSlider`
+ * underneath, and optional dark-glass / custom inset padding support.
  */
 @Composable
 internal fun DspMochiSliderRow(
@@ -1235,61 +1251,30 @@ internal fun DspMochiSliderRow(
     horizontalPadding: androidx.compose.ui.unit.Dp = 16.dp,
     verticalPadding: androidx.compose.ui.unit.Dp = 12.dp,
 ) {
-    val amColors = AmTheme.colors
-    val primaryColor = if (onDarkGlass) Color.White else amColors.labelPrimary
-    val secondaryColor = if (onDarkGlass) Color.White.copy(alpha = 0.64f) else amColors.labelSecondary
-    val resolvedValueColor = if (valueColor == Color.Unspecified) secondaryColor else valueColor
-
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = horizontalPadding, vertical = verticalPadding),
-        verticalArrangement = Arrangement.spacedBy(2.dp),
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Text(
-                text = title,
-                style = AmTheme.typography.body,
-                color = primaryColor,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier
-                    .weight(1f)
-                    .alignByBaseline(),
-            )
-            Text(
-                text = valueText,
-                style = AmTheme.typography.subhead.tabularNumbers.copy(fontWeight = FontWeight.SemiBold),
-                color = resolvedValueColor,
-                maxLines = 1,
-                modifier = Modifier.alignByBaseline(),
-            )
-        }
-        WeiloMochiSlider(
-            value = value.coerceIn(range),
-            enabled = enabled,
-            onValueChange = onValueChange,
-            valueRange = range,
-            origin = origin,
-            detents = detents,
-            onDarkGlass = onDarkGlass,
-            modifier = Modifier
-                .fillMaxWidth()
-                .testTag(testTag),
-        )
-        if (!supportingText.isNullOrBlank()) {
-            Text(
-                text = supportingText,
-                style = MochiTheme.textStyles.footnote,
-                color = secondaryColor,
-                maxLines = 2,
-            )
-        }
-    }
+    WeiloMochiListSliderRow(
+        value = value,
+        onValueChange = onValueChange,
+        valueRange = range,
+        enabled = enabled,
+        title = title,
+        valueText = valueText,
+        supportingText = supportingText?.takeIf { it.isNotBlank() },
+        origin = origin,
+        detents = detents,
+        onDarkGlass = onDarkGlass,
+        valueColor = valueColor,
+        contentPadding = PaddingValues(
+            start = horizontalPadding,
+            end = horizontalPadding,
+            top = verticalPadding,
+            bottom = if (!supportingText.isNullOrBlank()) {
+                verticalPadding
+            } else {
+                (verticalPadding - 7.dp).coerceAtLeast(2.dp)
+            },
+        ),
+        sliderModifier = Modifier.testTag(testTag),
+    )
 }
 
 @Composable

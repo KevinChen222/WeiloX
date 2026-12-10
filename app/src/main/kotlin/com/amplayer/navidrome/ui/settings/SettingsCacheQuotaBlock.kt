@@ -20,6 +20,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -30,6 +31,8 @@ import com.amplayer.navidrome.core.designsystem.mochi.LocalWeiloToastController
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiButton
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiListDisclosure
 import ui.feice.mochi.basic.MochiButtonStyle
+import ui.feice.mochi.basic.MochiLinearGauge
+import ui.feice.mochi.effect.content.MochiCounterText
 import com.amplayer.navidrome.core.designsystem.theme.AmShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.designsystem.theme.tabularNumbers
@@ -37,6 +40,7 @@ import com.amplayer.navidrome.core.model.CacheRefreshPreset
 import com.amplayer.navidrome.core.model.CacheResourceKind
 import com.amplayer.navidrome.core.model.OtherCacheCategory
 import com.amplayer.navidrome.core.model.OtherCacheUsageBreakdown
+import com.amplayer.navidrome.core.model.formatCacheTtlDuration
 import java.util.Locale
 
 internal val audioCachePresets = listOf(256, 512, 1024, 2048)
@@ -128,19 +132,97 @@ internal fun SettingsCacheQuotaBlock(
             anchorId = blockTestTag,
             enabled = !isClearing,
         )
+        val statusStyle = AmTheme.typography.caption1.tabularNumbers
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(
-                text = status,
+            Column(
                 modifier = Modifier
                     .weight(1f)
+                    .padding(end = 8.dp)
                     .testTag("${blockTestTag}_status")
-                    .semantics { liveRegion = LiveRegionMode.Polite },
-                style = AmTheme.typography.caption1.tabularNumbers,
-                color = colors.labelSecondary,
-            )
+                    .semantics(mergeDescendants = true) {
+                        liveRegion = LiveRegionMode.Polite
+                        contentDescription = status
+                    },
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                when {
+                    isClearing -> {
+                        Text(
+                            text = "清理中…",
+                            style = statusStyle,
+                            color = colors.labelSecondary,
+                        )
+                    }
+                    lastFreedBytes != null && lastFreedBytes > 0L -> {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                text = "已释放 ",
+                                style = statusStyle,
+                                color = colors.labelSecondary,
+                            )
+                            MochiCounterText(
+                                value = lastFreedBytes,
+                                color = colors.labelSecondary,
+                                style = statusStyle,
+                                format = ::cacheUsageLabel,
+                            )
+                            if (usedBytes > 0L) {
+                                Text(
+                                    text = " · 剩余 ",
+                                    style = statusStyle,
+                                    color = colors.labelSecondary,
+                                )
+                                MochiCounterText(
+                                    value = usedBytes,
+                                    color = colors.labelSecondary,
+                                    style = statusStyle,
+                                    format = ::cacheUsageLabel,
+                                )
+                            }
+                        }
+                    }
+                    lastFreedBytes != null -> {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                text = "已清理 · 已用 ",
+                                style = statusStyle,
+                                color = colors.labelSecondary,
+                            )
+                            MochiCounterText(
+                                value = usedBytes,
+                                color = colors.labelSecondary,
+                                style = statusStyle,
+                                format = ::cacheUsageLabel,
+                            )
+                        }
+                    }
+                    else -> {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                text = "已用 ",
+                                style = statusStyle,
+                                color = colors.labelSecondary,
+                            )
+                            MochiCounterText(
+                                value = usedBytes,
+                                color = colors.labelSecondary,
+                                style = statusStyle,
+                                format = ::cacheUsageLabel,
+                            )
+                        }
+                        if (!usageSummarySuffix.isNullOrBlank()) {
+                            Text(
+                                text = usageSummarySuffix,
+                                style = statusStyle,
+                                color = colors.labelSecondary,
+                            )
+                        }
+                    }
+                }
+            }
             WeiloMochiButton(
                 enabled = usedBytes > 0L && !isClearing,
                 style = MochiButtonStyle.Text,
@@ -161,6 +243,25 @@ internal fun SettingsCacheQuotaBlock(
                     color = if (usedBytes > 0L && !isClearing) colors.brandText else colors.labelTertiary,
                 )
             }
+        }
+        if (selectedQuotaMb > 0) {
+            val limitMb = selectedQuotaMb.toFloat()
+            val usedMb = (usedBytes.coerceAtLeast(0L) / (1024.0 * 1024.0))
+                .toFloat()
+                .coerceIn(0f, limitMb)
+            val gaugeColor = if (usedMb >= limitMb * 0.9f) colors.destructive else colors.brandPrimary
+            MochiLinearGauge(
+                value = usedMb,
+                range = 0f..limitMb,
+                minLabel = "0",
+                maxLabel = quotaLabel(selectedQuotaMb),
+                color = gaugeColor,
+                trackColor = gaugeColor.copy(alpha = 0.18f),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 6.dp, bottom = 4.dp)
+                    .testTag("${blockTestTag}_gauge"),
+            )
         }
         if (extraContent != null) {
             extraContent()
@@ -239,10 +340,11 @@ private fun OtherCacheBreakdownRow(
             color = colors.labelPrimary,
             modifier = Modifier.weight(1f).padding(end = 12.dp),
         )
-        Text(
-            text = cacheUsageLabel(bytes),
-            style = AmTheme.typography.caption1.tabularNumbers.copy(fontWeight = FontWeight.Medium),
+        MochiCounterText(
+            value = bytes,
             color = colors.labelSecondary,
+            style = AmTheme.typography.caption1.tabularNumbers.copy(fontWeight = FontWeight.Medium),
+            format = ::cacheUsageLabel,
         )
     }
 }
@@ -311,10 +413,11 @@ internal fun SettingsCacheRefreshPolicyBlock(
                             color = colors.labelSecondary,
                         )
                     }
-                    Text(
-                        text = kind.formattedTtl(selectedPreset),
-                        style = AmTheme.typography.caption1.tabularNumbers.copy(fontWeight = FontWeight.SemiBold),
+                    MochiCounterText(
+                        value = kind.ttlMs(selectedPreset),
                         color = colors.brandText,
+                        style = AmTheme.typography.caption1.tabularNumbers.copy(fontWeight = FontWeight.SemiBold),
+                        format = ::formatCacheTtlDuration,
                     )
                 }
                 if (index < kinds.lastIndex) {

@@ -55,6 +55,13 @@ internal class RoomPlaylistStore(private val database: AmPlayerDatabase) {
 
     suspend fun addToDevice(serverId: ServerId, playlistId: String, songs: List<Song>): PlaylistAddResult =
         database.withTransaction { details.addToDevice(serverId, playlistId, songs) }
+
+    suspend fun removeFromDevice(
+        serverId: ServerId,
+        playlistId: String,
+        songId: String,
+        songIndex: Int,
+    ): Boolean = database.withTransaction { details.removeFromDevice(serverId, playlistId, songId, songIndex) }
 }
 
 private const val SQLITE_SAFE_IN_CLAUSE_LIMIT = 500

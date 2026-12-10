@@ -223,6 +223,25 @@ class OnlinePlaylistSyncTest {
         assertEquals(listOf("a", "b"), f.cached.getValue(serverId to "p").songs.map { it.id })
     }
 
+    @Test
+    fun `remove deletes matched song index or falls back by id and updates cached detail`() = runTest {
+        val f = Fixture()
+        f.seed(detail(playlist("p"), "a", "b", "c"))
+
+        assertTrue(f.sync.remove(serverId, "p", songId = "b", songIndex = 1))
+        assertEquals(listOf(1), f.removedIndexes)
+        assertEquals(listOf("a", "c"), f.cached.getValue(serverId to "p").songs.map { it.id })
+
+        // Stale UI index falls back to current server song ID position.
+        assertTrue(f.sync.remove(serverId, "p", songId = "c", songIndex = 9))
+        assertEquals(listOf(1, 1), f.removedIndexes)
+        assertEquals(listOf("a"), f.cached.getValue(serverId to "p").songs.map { it.id })
+
+        // Missing song returns false without issuing a remove call.
+        assertFalse(f.sync.remove(serverId, "p", songId = "missing", songIndex = 0))
+        assertEquals(listOf(1, 1), f.removedIndexes)
+    }
+
     private suspend fun assertDenied(block: suspend () -> Unit) {
         val failure = runCatching { block() }.exceptionOrNull() as? SubsonicApiException
         assertEquals(SubsonicApiException.ERROR_NOT_AUTHORIZED, failure?.code)
@@ -245,6 +264,7 @@ class OnlinePlaylistSyncTest {
         var afterListSnapshot: suspend () -> Unit = {}
         var afterDetailSnapshot: suspend () -> Unit = {}
         val appends = mutableListOf<List<String>>()
+        val removedIndexes = mutableListOf<Int>()
         val remote = linkedMapOf<Pair<ServerId, String>, PlaylistWithSongs>()
         val cached = linkedMapOf<Pair<ServerId, String>, PlaylistWithSongs>()
         private suspend fun loadPlaylist(id: ServerId, playlistId: String): PlaylistWithSongs {
@@ -277,6 +297,12 @@ class OnlinePlaylistSyncTest {
                     remote[id to playlistId] = detail(current.playlist, *(current.songs.map { it.id } + missing).toTypedArray())
                 }
                 PlaylistAppendSnapshot(current, missing)
+            },
+            removePlaylistSongIndex = { id, playlistId, songIndex ->
+                val current = remote.getValue(id to playlistId)
+                removedIndexes += songIndex
+                val remaining = current.songs.toMutableList().apply { removeAt(songIndex) }
+                remote[id to playlistId] = detail(current.playlist, *remaining.map { it.id }.toTypedArray())
             },
             replaceList = { id, playlists ->
                 cached.entries.removeAll { (key, value) ->
