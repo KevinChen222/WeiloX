@@ -737,4 +737,73 @@ class LiquidMenuTriggerGestureAndCalibrationTest {
         assertEquals(2, openCount)
         assertEquals(2, freezeCount)
     }
+
+    @Test
+    fun menuRimSpecAndShapeCacheStayContinuousWithoutSettleSnap() {
+        val tuning = LiquidPressHighlightTuning.Default
+        val darkColors = LiquidMenuSurfaceColors.resolve(isDarkSurface = true, palette = null)
+        val lightColors = LiquidMenuSurfaceColors.resolve(isDarkSurface = false, palette = null)
+
+        // Dark / OLED rim: subtle white specular bevel, zero outer black contact hairline, constant width
+        val darkRest = LiquidMenuRimSpec.resolve(
+            colors = darkColors,
+            isDarkSurface = true,
+            opticsWeight = 1f,
+            stretchEdgeGlowIntensity = 0f,
+            pressTuning = tuning,
+        )
+        assertEquals(LiquidMenuRimSpec.SPECULAR_STROKE_WIDTH_DP, darkRest.specularStrokeWidthDp, 1e-5f)
+        assertEquals(0f, darkRest.outerContactAlpha, 1e-5f)
+        assertTrue("Dark TL specular should stay refined (0.14..0.26)", darkRest.specularTopLeftAlpha in 0.14f..0.26f)
+        assertTrue("Dark mid specular should stay subtle (0.03..0.10)", darkRest.specularMidAlpha in 0.03f..0.10f)
+        assertTrue("Dark BR specular should stay softer than TL", darkRest.specularBottomRightAlpha in 0.10f..darkRest.specularTopLeftAlpha)
+        assertEquals(0f, darkRest.stretchGlintAlpha, 1e-5f)
+
+        // Light rim: crisp outer contact hairline + pure white specular bevel across all stops
+        val lightRest = LiquidMenuRimSpec.resolve(
+            colors = lightColors,
+            isDarkSurface = false,
+            opticsWeight = 1f,
+            stretchEdgeGlowIntensity = 0f,
+            pressTuning = tuning,
+        )
+        assertEquals(LiquidMenuRimSpec.SPECULAR_STROKE_WIDTH_DP, lightRest.specularStrokeWidthDp, 1e-5f)
+        assertEquals(LiquidMenuRimSpec.LIGHT_OUTER_CONTACT_ALPHA, lightRest.outerContactAlpha, 1e-5f)
+        assertTrue("Light TL specular should stay crisp (0.28..0.46)", lightRest.specularTopLeftAlpha in 0.28f..0.46f)
+        assertTrue("Light mid specular should stay soft (0.06..0.14)", lightRest.specularMidAlpha in 0.06f..0.14f)
+        assertTrue("Light BR specular should stay softer than TL", lightRest.specularBottomRightAlpha in 0.16f..lightRest.specularTopLeftAlpha)
+
+        // Monotonic fade with opticsWeight (collapse) and NaN/Infinity safety
+        val halfDark = LiquidMenuRimSpec.resolve(
+            colors = darkColors,
+            isDarkSurface = true,
+            opticsWeight = 0.5f,
+            stretchEdgeGlowIntensity = 0f,
+            pressTuning = tuning,
+        )
+        assertEquals(darkRest.specularTopLeftAlpha * 0.5f, halfDark.specularTopLeftAlpha, 1e-4f)
+        assertEquals(darkRest.innerVignetteAlpha * 0.5f, halfDark.innerVignetteAlpha, 1e-4f)
+
+        val invalid = LiquidMenuRimSpec.resolve(
+            colors = darkColors,
+            isDarkSurface = true,
+            opticsWeight = Float.NaN,
+            stretchEdgeGlowIntensity = Float.POSITIVE_INFINITY,
+            pressTuning = tuning,
+        )
+        assertEquals(0f, invalid.specularTopLeftAlpha, 1e-5f)
+        assertEquals(0f, invalid.innerVignetteAlpha, 1e-5f)
+        assertEquals(0f, invalid.stretchGlintAlpha, 1e-5f)
+
+        // Shape holder stays RoundedCornerShape continuously and reuses instances at settled radius
+        val holder = CachedMenuShapeHolder()
+        val shapeDuringMorph = holder.get(32f)
+        val shapeAtRest = holder.get(32f)
+        assertTrue(
+            "CachedMenuShapeHolder must reuse identical RoundedCornerShape instance at resting radius",
+            shapeDuringMorph === shapeAtRest,
+        )
+        val clamped = holder.get(Float.NaN)
+        assertTrue(clamped === holder.get(LiquidMenuAnchor.DEFAULT_CORNER_RADIUS_DP))
+    }
 }

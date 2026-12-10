@@ -925,9 +925,10 @@ class NowPlayingIconsAndMetricsTest {
         assertFalse(NowPlayingGlassOverlayMath.shouldSampleGlassBackdrop(0f))
         assertFalse(NowPlayingGlassOverlayMath.shouldSampleGlassBackdrop(0.005f))
         assertTrue(NowPlayingGlassOverlayMath.shouldSampleGlassBackdrop(0.05f))
-        assertFalse(NowPlayingGlassOverlayMath.shouldUseOpticalHighlight(isAnimating = true, glassOpticsWeight = 1f))
-        assertTrue(NowPlayingGlassOverlayMath.shouldUseOpticalHighlight(isAnimating = false, glassOpticsWeight = 1f))
-        assertFalse(NowPlayingGlassOverlayMath.shouldUseOpticalHighlight(isAnimating = false, glassOpticsWeight = 0f))
+        assertFalse(NowPlayingGlassOverlayMath.shouldDrawGlassRim(0f))
+        assertFalse(NowPlayingGlassOverlayMath.shouldDrawGlassRim(0.005f))
+        assertTrue(NowPlayingGlassOverlayMath.shouldDrawGlassRim(0.05f))
+        assertTrue(NowPlayingGlassOverlayMath.shouldDrawGlassRim(1f))
     }
 
     private fun collectPaths(group: VectorGroup): List<VectorPath> {

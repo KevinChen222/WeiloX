@@ -34,7 +34,6 @@ import androidx.compose.ui.util.lerp as lerpFloat
 import com.amplayer.navidrome.core.jelly.JellyPhysics
 import com.amplayer.navidrome.core.liquidglass.optics.LiquidBackdrop
 import com.amplayer.navidrome.core.liquidglass.optics.LiquidBackdropEffects
-import com.amplayer.navidrome.core.liquidglass.optics.LiquidBackdropHighlight
 import com.amplayer.navidrome.core.liquidglass.optics.LocalLiquidBackdrop
 import com.amplayer.navidrome.core.liquidglass.optics.liquidBackdropSurface
 import com.amplayer.navidrome.core.liquidglass.tokens.DynamicGlassTint
@@ -47,7 +46,6 @@ import com.amplayer.navidrome.core.liquidglass.tokens.ResolvedGlassEngine
 import com.amplayer.navidrome.core.liquidglass.tokens.resolveGlassEngine
 import com.amplayer.navidrome.core.liquidglass.tuning.LiquidPressHighlightTuning
 import com.amplayer.navidrome.core.liquidglass.tuning.LocalLiquidGlassTuning
-import com.kyant.capsule.ContinuousRoundedRectangle
 
 private val ReusablePanelEdgeGlowPath: ThreadLocal<Path> = object : ThreadLocal<Path>() {
     override fun initialValue(): Path = Path()
@@ -156,19 +154,87 @@ internal object LiquidMenuShadowMath {
 }
 
 /**
+ * Continuous per-frame specular rim recipe for [Modifier.liquidMenuGlassPanel].
+ *
+ * Keeps stroke geometry, corner curvature, and diagonal specular alphas identical across launch,
+ * mid-morph, settled rest, and collapse (zero post-settle highlight/shape handoff snaps), while
+ * preserving a subtle outer contact hairline on light canvases and soft stretch glint on pull.
+ */
+@Immutable
+internal data class LiquidMenuRimSpec(
+    val innerVignetteAlpha: Float,
+    val outerContactAlpha: Float,
+    val specularStrokeWidthDp: Float,
+    val specularTopLeftAlpha: Float,
+    val specularMidAlpha: Float,
+    val specularBottomRightAlpha: Float,
+    val stretchGlintAlpha: Float,
+) {
+    companion object {
+        const val SPECULAR_STROKE_WIDTH_DP: Float = 0.75f
+        const val LIGHT_OUTER_CONTACT_ALPHA: Float = 0.055f
+
+        fun resolve(
+            colors: LiquidMenuSurfaceColors,
+            isDarkSurface: Boolean,
+            opticsWeight: Float,
+            stretchEdgeGlowIntensity: Float,
+            pressTuning: LiquidPressHighlightTuning,
+        ): LiquidMenuRimSpec {
+            val weight = if (opticsWeight.isFinite()) opticsWeight.coerceIn(0f, 1f) else 0f
+            val stretch = if (stretchEdgeGlowIntensity.isFinite()) {
+                stretchEdgeGlowIntensity.coerceIn(0f, 1f)
+            } else {
+                0f
+            }
+
+            val innerVignetteAlpha = ((if (isDarkSurface) 0.10f else 0.045f) * weight).coerceIn(0f, 0.20f)
+            val outerContactAlpha = if (isDarkSurface) 0f else (LIGHT_OUTER_CONTACT_ALPHA * weight).coerceIn(0f, 0.12f)
+            val topLeftBoost = pressTuning.scaledAlpha(if (isDarkSurface) 0.18f else 0.34f)
+            val midBoost = pressTuning.scaledAlpha(if (isDarkSurface) 0.06f else 0.08f)
+            val bottomRightBoost = pressTuning.scaledAlpha(if (isDarkSurface) 0.12f else 0.20f)
+
+            val tlAlpha = ((colors.borderSpecTopLeft.alpha + topLeftBoost) * weight)
+                .coerceIn(0f, if (isDarkSurface) 0.26f else 0.48f)
+            val midBase = if (isDarkSurface) colors.borderSpecMid.alpha else 0.06f
+            val midAlpha = ((midBase + midBoost) * weight)
+                .coerceIn(0f, if (isDarkSurface) 0.10f else 0.16f)
+            val brAlpha = ((colors.borderSpecBottomRight.alpha + bottomRightBoost) * weight)
+                .coerceIn(0f, if (isDarkSurface) 0.20f else 0.34f)
+
+            val stretchGlintAlpha = pressTuning.scaledAlpha(
+                MAX_STRETCH_RIM_GLINT_ALPHA * stretch * weight,
+            ).coerceIn(0f, MAX_STRETCH_RIM_GLINT_ALPHA)
+
+            return LiquidMenuRimSpec(
+                innerVignetteAlpha = innerVignetteAlpha,
+                outerContactAlpha = outerContactAlpha,
+                specularStrokeWidthDp = SPECULAR_STROKE_WIDTH_DP,
+                specularTopLeftAlpha = tlAlpha,
+                specularMidAlpha = midAlpha,
+                specularBottomRightAlpha = brAlpha,
+                stretchGlintAlpha = stretchGlintAlpha,
+            )
+        }
+    }
+}
+
+/**
  * Renders the Liquid Menu panel's localized frosted glass surface via `:core:liquidglass`
  * [Modifier.liquidBackdropSurface] at live physical dimensions:
- * - Continuous squircle (`ContinuousRoundedRectangle(cornerRadiusDp.dp)`) morphing dynamically
- *   from overrounded droplet to final `34.dp` radius.
+ * - Hardware analytical rounded silhouette (`RoundedCornerShape(cornerRadiusDp.dp)`) morphing
+ *   continuously from overrounded droplet to final resting corner radius with zero post-settle
+ *   corner jump and exact geometric alignment across backdrop clip, lens SDF, rim stroke, inner
+ *   content clip, and exterior analytical drop shadow.
  * - Calibrated translucent glass fill (`0.44f–0.48f` dark, `0.58f–0.54f` light; `0.86f` dark /
  *   `0.86f–0.84f` light on API 29-32 fallback) allowing live 4dp artwork refraction around the
- *   curved `34.dp` perimeter while keeping menu text crisp across busy backdrops.
+ *   curved perimeter while keeping menu text crisp across busy backdrops.
  * - Dynamic launch & overscroll perimeter lens refraction driven by [edgeLensBoostProvider] and
- *   [flexFrameProvider] (`* (1f + 0.30f * edgeGlowIntensity)`).
+ *   [flexFrameProvider].
  * - Smoothly blooming exterior drop shadow (`shadowRadius = 24.dp`, `shadowOffsetY = 8.dp`) driven
  *   continuously by [shadowProgressProvider] with zero post-expand settle pop.
- * - Optical `LiquidBackdropHighlight` edge refraction plus an ultra-delicate (`<= 0.12f`) diagonal
- *   hairline and whisper-soft (`<= 0.07f` scaled) stretched-rim specular glint.
+ * - Unified inline diagonal specular bevel and whisper-soft stretched-rim glint in `onDrawFront`
+ *   with zero offscreen `HighlightNode` allocation and zero post-settle edge flicker.
  */
 @Composable
 fun Modifier.liquidMenuGlassPanel(
@@ -176,7 +242,7 @@ fun Modifier.liquidMenuGlassPanel(
     opticsWeightProvider: () -> Float = { 1f },
     edgeLensBoostProvider: () -> Float = { 1f },
     flexFrameProvider: () -> LiquidMenuFlexFrame = { LiquidMenuFlexFrame.Rest },
-    isMorphingProvider: () -> Boolean = { false },
+    @Suppress("UNUSED_PARAMETER") isMorphingProvider: () -> Boolean = { false },
     shadowProgressProvider: () -> Float = { 1f },
     layerBlock: (GraphicsLayerScope.() -> Unit)? = null,
     backdrop: LiquidBackdrop? = LocalLiquidBackdrop.current,
@@ -203,7 +269,7 @@ fun Modifier.liquidMenuGlassPanel(
     val fallbackFillBrush = remember(colors) {
         Brush.verticalGradient(colors = listOf(colors.fallbackTopFill, colors.fallbackBottomFill))
     }
-    val shapeCache = remember { CachedSquircleShapeHolder() }
+    val shapeCache = remember { CachedMenuShapeHolder() }
     val analyticalShadowShader = remember {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             runCatching { RuntimeShader(ANALYTICAL_ROUNDED_SHADOW_AGSL) }.getOrNull()
@@ -227,13 +293,10 @@ fun Modifier.liquidMenuGlassPanel(
             if (it.isFinite()) it.coerceAtLeast(1f) else LiquidMenuAnchor.DEFAULT_CORNER_RADIUS_DP
         }
 
-    // Use hardware analytical RoundedCornerShape during active morphing so Skia Vulkan takes
-    // the zero-allocation Outline.Rounded SDF fast path without per-frame CPU SW Path Masks,
-    // transitioning seamlessly to ContinuousRoundedRectangle once settled at rest.
-    fun readSafeShape(): Shape = shapeCache.get(
-        radiusDp = readSafeCornerRadiusDp(),
-        continuous = !isMorphingProvider(),
-    )
+    // Keep hardware analytical RoundedCornerShape invariant across morphing and settled rest so
+    // backdrop clip, lens SDF, drawRoundRect rim, inner clip, and exterior shadow share the exact
+    // same corner geometry with zero post-settle corner jump and zero SW Path Mask upload.
+    fun readSafeShape(): Shape = shapeCache.get(radiusDp = readSafeCornerRadiusDp())
 
     val useAnalyticalBackdropShadow = analyticalShadowShader != null &&
         Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
@@ -272,28 +335,12 @@ fun Modifier.liquidMenuGlassPanel(
                 readSafeOpticsWeight() > 0.01f
             },
             layerBlock = layerBlock,
-            highlight = {
-                val weight = readSafeOpticsWeight()
-                // Skip allocating/re-rendering the separate 917x1367 offscreen Highlight layer
-                // while cornerRadius animates mid-morph (onDrawFront renders a matched analytical
-                // 45-degree specular rim); engage optical Highlight cleanly once settled at rest.
-                if (weight <= 0.01f || isMorphingProvider()) {
-                    null
-                } else {
-                    LiquidBackdropHighlight(
-                        width = 0.75.dp,
-                        blurRadius = 0.65.dp,
-                        alpha = (pressTuning.scaledAlpha(if (isDarkSurface) 0.42f else 0.56f) * weight)
-                            .coerceIn(0f, 1f),
-                        color = Color.White.copy(alpha = if (isDarkSurface) 0.62f else 0.82f),
-                        angle = 45f,
-                        falloff = 1.2f,
-                    )
-                }
-            },
-            // Analytical AGSL drop shadow & inset rim below replace offscreen 1275x1755 Shadow
-            // (90px blur) and 915x1365 InnerShadow (26px blur) RenderNodes, cutting ~14 MB VRAM
-            // and ~13ms GPU per morph frame on QHD+ Skia Vulkan with zero visual compromise.
+            // Inline analytical specular bevel in onDrawFront owns the perimeter rim continuously
+            // from launch through settled rest, avoiding offscreen HighlightNode allocation and
+            // eliminating the post-settle BlendMode.Plus edge flash.
+            highlight = null,
+            // Analytical AGSL drop shadow & inset rim replace offscreen Shadow and InnerShadow
+            // RenderNodes, avoiding large transient VRAM allocations on QHD+ Skia Vulkan.
             shadow = null,
             innerShadow = null,
             onDrawSurface = {
@@ -304,7 +351,6 @@ fun Modifier.liquidMenuGlassPanel(
                     cornerRadiusPx = readSafeCornerRadiusDp().dp.toPx(),
                     colors = colors,
                     isDarkSurface = isDarkSurface,
-                    isMorphing = isMorphingProvider(),
                     opticsWeight = readSafeOpticsWeight(),
                     flex = flexFrameProvider(),
                     pressTuning = pressTuning,
@@ -335,7 +381,6 @@ fun Modifier.liquidMenuGlassPanel(
                             cornerRadiusPx = readSafeCornerRadiusDp().dp.toPx(),
                             colors = colors,
                             isDarkSurface = isDarkSurface,
-                            isMorphing = false,
                             opticsWeight = readSafeOpticsWeight(),
                             flex = flexFrameProvider(),
                             pressTuning = pressTuning,
@@ -382,39 +427,31 @@ fun Modifier.liquidMenuGlassPanel(
         }
 }
 
-private class CachedSquircleShapeHolder {
+internal class CachedMenuShapeHolder {
     private var lastRadiusKey: Int = Int.MIN_VALUE
-    private var lastContinuous: Boolean = true
-    private var cachedShape: Shape =
-        ContinuousRoundedRectangle(LiquidMenuAnchor.DEFAULT_CORNER_RADIUS_DP.dp)
+    private var cachedShape: RoundedCornerShape =
+        RoundedCornerShape(LiquidMenuAnchor.DEFAULT_CORNER_RADIUS_DP.dp)
 
-    fun get(radiusDp: Float, continuous: Boolean = true): Shape {
+    fun get(radiusDp: Float): RoundedCornerShape {
         val safeRadius = if (radiusDp.isFinite()) radiusDp.coerceAtLeast(1f) else LiquidMenuAnchor.DEFAULT_CORNER_RADIUS_DP
         val key = (safeRadius * 4f).toInt()
-        if (key != lastRadiusKey || continuous != lastContinuous) {
+        if (key != lastRadiusKey) {
             lastRadiusKey = key
-            lastContinuous = continuous
-            val snappedDp = (key * 0.25f).dp
-            cachedShape = if (continuous) {
-                ContinuousRoundedRectangle(snappedDp)
-            } else {
-                RoundedCornerShape(snappedDp)
-            }
+            cachedShape = RoundedCornerShape((key * 0.25f).dp)
         }
         return cachedShape
     }
 }
 
 /**
- * Draws an ultra-delicate diagonal rim hairline (`<= 0.12f`) plus a whisper-soft (`<= 0.07f`
- * scaled) specular glint along the stretched rim during rubberband overscroll pulls via hardware
- * analytical `drawRoundRect` (zero CPU SW Path Mask allocation).
+ * Draws the unified hardware-accelerated diagonal specular glass rim, subtle inner depth vignette,
+ * light-mode outer contact hairline, and stretched-rim glint on pull via analytical `drawRoundRect`
+ * (zero CPU SW Path Mask allocation and zero morph-to-rest handoff discontinuity).
  */
 private fun DrawScope.drawSubtleGlassRimAndStretchGlint(
     cornerRadiusPx: Float,
     colors: LiquidMenuSurfaceColors,
     isDarkSurface: Boolean,
-    isMorphing: Boolean,
     opticsWeight: Float,
     flex: LiquidMenuFlexFrame,
     pressTuning: LiquidPressHighlightTuning,
@@ -425,30 +462,42 @@ private fun DrawScope.drawSubtleGlassRimAndStretchGlint(
 
     val safeRadius = cornerRadiusPx.coerceIn(0f, size.minDimension * 0.5f)
     val corner = CornerRadius(safeRadius, safeRadius)
+    val rim = LiquidMenuRimSpec.resolve(
+        colors = colors,
+        isDarkSurface = isDarkSurface,
+        opticsWeight = weight,
+        stretchEdgeGlowIntensity = flex.edgeGlowIntensity,
+        pressTuning = pressTuning,
+    )
 
-    // 0. Zero-allocation hardware inset rim vignette replacing 7dp offscreen InnerShadow layer
-    val innerVignetteAlpha = (if (isDarkSurface) 0.10f else 0.045f) * weight
-    if (innerVignetteAlpha > 0.002f) {
+    // 0. Hardware inset rim vignette for subtle edge depth
+    if (rim.innerVignetteAlpha > 0.002f) {
         drawRoundRect(
-            color = Color.Black.copy(alpha = innerVignetteAlpha),
+            color = Color.Black.copy(alpha = rim.innerVignetteAlpha),
             cornerRadius = corner,
             style = Stroke(width = 3.5.dp.toPx()),
         )
     }
 
-    // 1. Whisper-soft specular edge glint along the stretched rim (<= 0.07f scaled)
-    val stretchGlintAlpha = pressTuning.scaledAlpha(
-        MAX_STRETCH_RIM_GLINT_ALPHA * flex.edgeGlowIntensity.coerceIn(0f, 1f) * weight,
-    ).coerceAtMost(MAX_STRETCH_RIM_GLINT_ALPHA)
-    if (stretchGlintAlpha > 0.002f && flex.edgeGlowSide != LiquidMenuPullEdge.NONE) {
+    // 1. Delicate outer contact hairline on light canvases for crisp separation over white pages
+    if (rim.outerContactAlpha > 0.002f) {
+        drawRoundRect(
+            color = Color.Black.copy(alpha = rim.outerContactAlpha),
+            cornerRadius = corner,
+            style = Stroke(width = 0.5.dp.toPx()),
+        )
+    }
+
+    // 2. Whisper-soft specular edge glint along the stretched rim (<= 0.07f scaled)
+    if (rim.stretchGlintAlpha > 0.002f && flex.edgeGlowSide != LiquidMenuPullEdge.NONE) {
         val isBottom = flex.edgeGlowSide == LiquidMenuPullEdge.BOTTOM
         val rimY = if (isBottom) size.height else 0f
         val focalX = size.width * flex.touchXFraction.coerceIn(0.15f, 0.85f)
         val endY = if (isBottom) size.height * 0.65f else size.height * 0.35f
         drawRoundRect(
             brush = Brush.linearGradient(
-                0.0f to colors.edgeGlowTint.copy(alpha = stretchGlintAlpha),
-                0.35f to colors.edgeGlowTint.copy(alpha = stretchGlintAlpha * 0.35f),
+                0.0f to colors.edgeGlowTint.copy(alpha = rim.stretchGlintAlpha),
+                0.35f to colors.edgeGlowTint.copy(alpha = rim.stretchGlintAlpha * 0.35f),
                 1.0f to Color.Transparent,
                 start = Offset(focalX, rimY),
                 end = Offset(size.width * 0.5f, endY),
@@ -459,22 +508,18 @@ private fun DrawScope.drawSubtleGlassRimAndStretchGlint(
         )
     }
 
-    // 2. Diagonal specular rim (boosted seamlessly during morph to match resting optical Highlight)
-    val morphBoost = if (isMorphing) 1.55f else 1f
-    val tlAlpha = (colors.borderSpecTopLeft.alpha * weight * morphBoost).coerceIn(0f, 0.34f)
-    val midAlpha = (colors.borderSpecMid.alpha * weight).coerceIn(0f, 0.12f)
-    val brAlpha = (colors.borderSpecBottomRight.alpha * weight * morphBoost).coerceIn(0f, 0.26f)
+    // 3. Continuous diagonal 45-degree white specular bevel (identical across morph and rest)
     drawRoundRect(
         brush = Brush.linearGradient(
-            0.0f to colors.borderSpecTopLeft.copy(alpha = tlAlpha),
-            0.35f to colors.borderSpecMid.copy(alpha = midAlpha),
-            0.65f to colors.borderSpecMid.copy(alpha = midAlpha),
-            1.0f to colors.borderSpecBottomRight.copy(alpha = brAlpha),
+            0.0f to Color.White.copy(alpha = rim.specularTopLeftAlpha),
+            0.35f to Color.White.copy(alpha = rim.specularMidAlpha),
+            0.65f to Color.White.copy(alpha = rim.specularMidAlpha),
+            1.0f to Color.White.copy(alpha = rim.specularBottomRightAlpha),
             start = Offset.Zero,
             end = Offset(size.width, size.height),
         ),
         cornerRadius = corner,
-        style = Stroke(width = (if (isMorphing) 0.75.dp else 0.5.dp).toPx()),
+        style = Stroke(width = rim.specularStrokeWidthDp.dp.toPx()),
     )
 }
 
