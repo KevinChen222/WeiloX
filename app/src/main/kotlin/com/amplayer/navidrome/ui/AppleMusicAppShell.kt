@@ -43,6 +43,7 @@ import com.amplayer.navidrome.core.designsystem.components.LocalAmBrowseBackdrop
 import com.amplayer.navidrome.core.designsystem.components.LocalAmDockBackdropScrollSignal
 import com.amplayer.navidrome.core.designsystem.components.amBottomChromeHeight
 import com.amplayer.navidrome.core.designsystem.mochi.LocalWeiloToastController
+import com.amplayer.navidrome.core.designsystem.mochi.ProvideWeiloMochiBackdrop
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiToastHost
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloThemeRevealHost
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloToastController
@@ -285,6 +286,7 @@ fun AppleMusicAppShell(
             LocalAlbumZoomController provides albumZoomController,
             LocalAlbumBackdropPolarityRegistry provides albumBackdropPolarityRegistry,
         ) {
+            ProvideWeiloMochiBackdrop(liquidBackdrop) {
             AmContextMenuHost(state = contextMenuState) {
                 Box(
                     modifier = Modifier
@@ -402,6 +404,7 @@ fun AppleMusicAppShell(
                     // modals, player sheet, and global dialogs).
                     WeiloMochiToastHost(controller = toastController)
                 }
+            }
             }
         }
             }

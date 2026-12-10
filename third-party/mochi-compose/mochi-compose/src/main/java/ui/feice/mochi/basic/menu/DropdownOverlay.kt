@@ -260,7 +260,12 @@ internal fun MochiOverlay(
             // 长按预览：背景跟着展开进度压暗
             // 透明度只取展开进度的前一段：压暗很快到位、收起时最后才退，不跟着弹簧拖（编排规则：透明度独立且短）
             .drawBehind { if (scrim.alpha > 0f) drawRect(scrim, alpha = smoothstep(0f, 0.4f, progress.value)) }
-            .menuPointerInput(interactive, submenus) { detectTapGestures { closeTopLevel() } }
+            .menuPointerInput(interactive, submenus) {
+                detectTapGestures {
+                    MochiReopenSuppression.recordDismiss(anchorOnScreen())
+                    closeTopLevel()
+                }
+            }
             .then(
                 if (interactive) {
                     Modifier.semantics {
@@ -609,6 +614,7 @@ internal fun MochiOverlay(
                 recipeThick = if (morphOn && glassButton) ({ morphFrame()?.settled ?: 1f }) else null,
                 shadowScale = { morphFrame()?.settled ?: 1f },
                 freezeBackdrop = AlwaysFreezeBackdrop,
+                target = if (morphOn && glassButton) null else target,
             ) {
                 val m = morphFrame()
                 when {
@@ -772,6 +778,8 @@ internal fun MochiOverlay(
             val innerFrame: () -> DropdownFrame = if (morphOn || activeLens != null) ({ targetFrame }) else frame
             val innerEffects: () -> Float = if (morphOn) ({ 1f }) else effects
             val currentTarget by rememberUpdatedState(target)
+            val currentButton by rememberUpdatedState(button)
+            val currentCover by rememberUpdatedState(cover)
             with(density) {
                 Box(
                     Modifier
@@ -843,13 +851,25 @@ internal fun MochiOverlay(
                                 // 列表还在惯性滑动时这一按只是把它接住，不点选项
                                 val canScroll = controller.maxScroll > 0f
                                 val caught = scroller.stop()
+                                val reservedAnchor = MochiCoverDismissPolicy.resolveReservedAnchorRect(
+                                    cover = currentCover,
+                                    anchorRect = currentButton,
+                                    panelWidthPx = currentTarget.width,
+                                )
+                                val downInOverlay = currentTarget.topLeft + down.position
+                                val startedInReservedAnchor = !caught &&
+                                    !hasContent &&
+                                    MochiCoverDismissPolicy.isPointInsideRect(downInOverlay, reservedAnchor)
+                                var escapedReservedAnchor = !startedInReservedAnchor
+                                var lastInOverlay = downInOverlay
                                 var panelHeld = false
                                 var scrolling = false
                                 var contentOwns = false
                                 var completed = false
                                 val tracker = VelocityTracker()
+                                val dragHysteresisPx = with(density) { MochiCoverDismissPolicy.DEFAULT_DRAG_HYSTERESIS_DP.dp.toPx() }
                                 try {
-                                    if (!caught) {
+                                    if (!caught && !startedInReservedAnchor) {
                                         panelHeld = true
                                         callbacks.panelPressed(true)
                                         controller.track(origin2 + down.position)
@@ -874,6 +894,31 @@ internal fun MochiOverlay(
                                             continue
                                         }
                                         tracker.addPosition(c.uptimeMillis, c.position)
+                                        val curInOverlay = currentTarget.topLeft + c.position
+                                        lastInOverlay = curInOverlay
+                                        if (!escapedReservedAnchor) {
+                                            val moved = (c.position - down.position).getDistance()
+                                            if (MochiCoverDismissPolicy.shouldClaimDragFromReservedAnchor(
+                                                    movedPx = moved,
+                                                    dragHysteresisPx = dragHysteresisPx,
+                                                    touchSlopPx = slop,
+                                                    currentPos = curInOverlay,
+                                                    reservedAnchorRect = reservedAnchor,
+                                                )
+                                            ) {
+                                                escapedReservedAnchor = true
+                                                if (canScroll && abs(c.position.y - down.position.y) > slop) {
+                                                    scrolling = true
+                                                } else {
+                                                    panelHeld = true
+                                                    callbacks.panelPressed(true)
+                                                    controller.track(origin2 + c.position)
+                                                }
+                                            }
+                                            c.consume()
+                                            if (!c.pressed) break
+                                            continue
+                                        }
                                         if (canScroll && !scrolling && abs(c.position.y - down.position.y) > slop) {
                                             scrolling = true
                                             if (panelHeld) {
@@ -906,6 +951,20 @@ internal fun MochiOverlay(
                                 }
                                 if (contentOwns) {
                                     if (caught) scroller.settle()
+                                    return@awaitEachGesture
+                                }
+                                if (startedInReservedAnchor && !escapedReservedAnchor) {
+                                    controller.hover = -1
+                                    if (MochiCoverDismissPolicy.shouldDismissTapAtReservedAnchor(
+                                            downPos = downInOverlay,
+                                            upPos = lastInOverlay,
+                                            reservedAnchorRect = reservedAnchor,
+                                            slopPx = viewConfiguration.touchSlop,
+                                        )
+                                    ) {
+                                        MochiReopenSuppression.recordDismiss(currentButton.translate(o))
+                                        callbacks.close()
+                                    }
                                     return@awaitEachGesture
                                 }
                                 if (scrolling) {

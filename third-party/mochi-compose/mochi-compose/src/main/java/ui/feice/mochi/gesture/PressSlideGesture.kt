@@ -17,6 +17,7 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.input.pointer.pointerInput
 import kotlinx.coroutines.withTimeoutOrNull
 import ui.feice.mochi.basic.MochiTrigger
+import ui.feice.mochi.basic.menu.MochiReopenSuppression
 
 // ───────────────────────── 交互状态 ─────────────────────────
 
@@ -88,6 +89,21 @@ internal fun Modifier.mochiButtonGesture(
         val down = awaitFirstDown(requireUnconsumed = false)
         down.consume()
         val wasOpen = cb.isExpanded()
+        val anchorOrigin = topLeftOnScreen()
+        val anchorRect = Rect(
+            left = anchorOrigin.x,
+            top = anchorOrigin.y,
+            right = anchorOrigin.x + size.width.toFloat(),
+            bottom = anchorOrigin.y + size.height.toFloat(),
+        )
+        if (!wasOpen && MochiReopenSuppression.isSuppressed(anchorRect)) {
+            while (true) {
+                val c = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
+                c.consume()
+                if (!c.pressed) break
+            }
+            return@awaitEachGesture
+        }
         val slop = viewConfiguration.touchSlop
         controller.touchOnScreen = topLeftOnScreen() + down.position
         var pressActive = true
@@ -176,6 +192,7 @@ internal fun Modifier.mochiButtonGesture(
 
             wasOpen && !moved -> {
                 controller.hover = -1
+                MochiReopenSuppression.recordDismiss(anchorRect)
                 cb.close()
             }
 

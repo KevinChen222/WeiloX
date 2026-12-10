@@ -1,7 +1,6 @@
 package com.amplayer.navidrome.ui.server
 
 import android.content.Intent
-import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
@@ -18,20 +17,28 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -43,26 +50,40 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.amplayer.navidrome.R
 import com.amplayer.navidrome.core.contextmenu.resolveAmContextMenuSurfaceTokens
 import com.amplayer.navidrome.core.designsystem.mochi.LocalWeiloToastController
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcons
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.designsystem.theme.tabularNumbers
-import com.amplayer.navidrome.core.liquidglass.components.liquidInteractiveGlass
 import com.amplayer.navidrome.core.liquidglass.optics.LiquidBackdrop
+import com.amplayer.navidrome.core.liquidglass.optics.asRawBackdrop
 import com.amplayer.navidrome.core.liquidglass.tokens.LocalLiquidGlassPalette
-import com.amplayer.navidrome.core.liquidmenu.LiquidMenuAnchor
-import com.amplayer.navidrome.core.liquidmenu.LiquidMenuOverlayHost
-import com.amplayer.navidrome.core.liquidmenu.liquidMenuTarget
-import com.amplayer.navidrome.core.liquidmenu.liquidMenuTrigger
 import com.amplayer.navidrome.core.model.ServerConfig
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.ServerRouteRuntimeState
 import com.amplayer.navidrome.local.LocalFolderManifestCodec
 import com.kyant.capsule.ContinuousCapsule
 import kotlinx.collections.immutable.ImmutableList
+import ui.feice.mochi.basic.MochiAlign
+import ui.feice.mochi.basic.MochiAnchoredMenuOverlay
+import ui.feice.mochi.basic.MochiOpenMode
+import ui.feice.mochi.basic.menu.MochiReopenSuppression
+import ui.feice.mochi.basic.mochiMenuTarget
+import ui.feice.mochi.basic.rememberMochiAnchoredMenuController
+import ui.feice.mochi.effect.glass.mochiBackdropFromRaw
+
+private object QuickSourceSwitcherAnchorState {
+    var anchorBoundsInWindow by mutableStateOf<Rect?>(null)
+    var activeTriggerToken by mutableStateOf<Any?>(null)
+    var isTriggerHidden by mutableStateOf(false)
+
+    fun reset() {
+        isTriggerHidden = false
+        activeTriggerToken = null
+        anchorBoundsInWindow = null
+    }
+}
 
 /**
  * Refined translucent Liquid Glass capsule placed in the Listen Now & Library top bars.
@@ -91,21 +112,39 @@ internal fun SourceSwitcherTriggerPill(
         ),
     )
     val switchLabel = stringResource(R.string.quick_switcher_title)
+    val triggerToken = remember { Any() }
+    var triggerBoundsInWindow by remember { mutableStateOf<Rect?>(null) }
+    val isHiddenByOverlay = QuickSourceSwitcherAnchorState.isTriggerHidden &&
+        QuickSourceSwitcherAnchorState.activeTriggerToken === triggerToken
 
     Row(
         modifier = modifier
             .heightIn(min = if (isCompact) 30.dp else 34.dp)
             .widthIn(max = if (isCompact) 132.dp else 156.dp)
             .testTag("top_bar_source_switcher")
+            .onGloballyPositioned { coords ->
+                if (coords.isAttached) {
+                    val rect = coords.boundsInWindow().takeIf { !it.isEmpty }
+                    triggerBoundsInWindow = rect
+                    if (QuickSourceSwitcherAnchorState.activeTriggerToken === triggerToken) {
+                        QuickSourceSwitcherAnchorState.anchorBoundsInWindow = rect
+                    }
+                }
+            }
+            .graphicsLayer { alpha = if (isHiddenByOverlay) 0f else 1f }
             .clip(ContinuousCapsule)
             .background(pillFill, ContinuousCapsule)
             .border(0.6.dp, rimBrush, ContinuousCapsule)
-            .liquidMenuTrigger(
-                isInScrollableContainer = false,
-                bloomShape = ContinuousCapsule,
-                anchorId = "top_bar_source_switcher",
-                accessibilityActionLabel = "$switchLabel: ${activeServer.name}",
-                onOpen = { onClick() },
+            .clickable(
+                role = Role.Button,
+                onClickLabel = "$switchLabel: ${activeServer.name}",
+                onClick = {
+                    val anchor = triggerBoundsInWindow
+                    if (MochiReopenSuppression.isSuppressed(anchor)) return@clickable
+                    QuickSourceSwitcherAnchorState.activeTriggerToken = triggerToken
+                    QuickSourceSwitcherAnchorState.anchorBoundsInWindow = anchor
+                    onClick()
+                },
             )
             .padding(
                 horizontal = if (isCompact) 9.dp else 11.dp,
@@ -188,20 +227,35 @@ internal fun QuickSourceSwitcherOverlay(
     val title = stringResource(R.string.quick_switcher_title)
     val localRouteLabel = stringResource(R.string.server_settings_local)
     val toastController = LocalWeiloToastController.current
+    val controller = rememberMochiAnchoredMenuController()
+    val externalBackdrop = remember(backdrop) {
+        mochiBackdropFromRaw(backdrop?.asRawBackdrop())
+    }
 
-    val handleCommit: (String) -> Unit = { target ->
+    LaunchedEffect(controller) {
+        snapshotFlow { controller.isTriggerHidden }.collect { hidden ->
+            QuickSourceSwitcherAnchorState.isTriggerHidden = hidden
+        }
+    }
+    DisposableEffect(Unit) {
+        onDispose {
+            QuickSourceSwitcherAnchorState.reset()
+        }
+    }
+
+    val handleCommit: (String, () -> Unit) -> Unit = { target, dismissMenu ->
         when {
             target == TargetManageSources -> {
-                onDismiss()
+                dismissMenu()
                 onManageSources()
             }
             target == TargetAddLocal -> {
-                onDismiss()
+                dismissMenu()
                 localFolderLauncher.launch(null)
             }
             target.startsWith(TargetServerPrefix) -> {
                 val id = ServerId(target.removePrefix(TargetServerPrefix))
-                onDismiss()
+                dismissMenu()
                 if (id != activeServerId) {
                     servers.firstOrNull { it.id == id }?.let { server ->
                         val routeLabel = if (server.isLocalFolder) {
@@ -222,29 +276,31 @@ internal fun QuickSourceSwitcherOverlay(
         }
     }
 
-    BackHandler(enabled = visible, onBack = onDismiss)
-
-    LiquidMenuOverlayHost(
+    MochiAnchoredMenuOverlay(
         visible = visible,
-        anchor = remember {
-            LiquidMenuAnchor(
-                anchorYFraction = 0.24f,
-                preferredWidthDp = 316f,
-                hideTriggerSource = false,
-            )
+        onDismissRequest = onDismiss,
+        anchorBoundsInWindow = QuickSourceSwitcherAnchorState.anchorBoundsInWindow,
+        anchorYFraction = 0.24f,
+        openMode = MochiOpenMode.Cover,
+        align = MochiAlign.End,
+        anchorGap = 0.dp,
+        panelWidth = 316.dp,
+        maxHeight = 420.dp,
+        externalBackdrop = externalBackdrop,
+        isDarkSurfaceOverride = amColors.isDark,
+        controller = controller,
+        onCollapseFinished = {
+            if (!visible) {
+                QuickSourceSwitcherAnchorState.reset()
+            }
         },
-        onDismiss = onDismiss,
-        onCommitTarget = handleCommit,
-        backdrop = backdrop,
-        isDarkSurface = amColors.isDark,
-        panelTestTag = "quick_source_switcher_panel",
         scrimTestTag = "quick_source_switcher_scrim",
+        panelTestTag = "quick_source_switcher_panel",
     ) {
+        val commitTarget: (String) -> Unit = { target -> handleCommit(target, dismiss) }
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(max = 420.dp)
-                .verticalScroll(rememberScrollState())
                 .semantics { paneTitle = title }
                 .padding(vertical = 8.dp),
         ) {
@@ -270,7 +326,7 @@ internal fun QuickSourceSwitcherOverlay(
                     primaryTextColor = tokens.labelPrimary,
                     secondaryTextColor = tokens.labelSecondary,
                     accentColor = amColors.brandText,
-                    onClick = handleCommit,
+                    onClick = commitTarget,
                 )
             } else {
                 localServers.forEach { local ->
@@ -294,7 +350,7 @@ internal fun QuickSourceSwitcherOverlay(
                         primaryTextColor = tokens.labelPrimary,
                         secondaryTextColor = tokens.labelSecondary,
                         accentColor = amColors.brandText,
-                        onClick = handleCommit,
+                        onClick = commitTarget,
                     )
                 }
             }
@@ -336,7 +392,7 @@ internal fun QuickSourceSwitcherOverlay(
                         primaryTextColor = tokens.labelPrimary,
                         secondaryTextColor = tokens.labelSecondary,
                         accentColor = amColors.brandText,
-                        onClick = handleCommit,
+                        onClick = commitTarget,
                     )
                 }
             }
@@ -353,12 +409,16 @@ internal fun QuickSourceSwitcherOverlay(
                     .padding(horizontal = 8.dp)
                     .heightIn(min = 44.dp)
                     .testTag("quick_switcher_manage_sources")
-                    .liquidMenuTarget(TargetManageSources, enabled = true)
+                    .mochiMenuTarget(
+                        key = TargetManageSources,
+                        enabled = true,
+                        onSelect = { commitTarget(TargetManageSources) },
+                    )
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
                         role = Role.Button,
-                        onClick = { handleCommit(TargetManageSources) },
+                        onClick = { commitTarget(TargetManageSources) },
                     )
                     .padding(horizontal = 10.dp, vertical = 8.dp),
                 contentAlignment = Alignment.CenterStart,
@@ -393,7 +453,11 @@ private fun QuickSwitcherRow(
             .padding(horizontal = 8.dp)
             .heightIn(min = 50.dp)
             .testTag(testTag)
-            .liquidMenuTarget(target, enabled = true)
+            .mochiMenuTarget(
+                key = target,
+                enabled = true,
+                onSelect = { onClick(target) },
+            )
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,

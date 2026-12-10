@@ -28,6 +28,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import ui.feice.mochi.basic.MochiButtonDefaults
 import ui.feice.mochi.effect.glass.engine.DefaultGlassUnit
+import ui.feice.mochi.effect.glass.engine.DefaultGlassZero
 import ui.feice.mochi.effect.glass.engine.GlassBody
 import ui.feice.mochi.effect.glass.engine.GlassGlowState
 import ui.feice.mochi.effect.glass.engine.GlassMerge
@@ -163,9 +164,12 @@ internal fun GlassSurface(
     modifier: Modifier = Modifier,
     scaleX: () -> Float = DefaultGlassUnit,
     scaleY: () -> Float = DefaultGlassUnit,
+    translationX: () -> Float = DefaultGlassZero,
+    translationY: () -> Float = DefaultGlassZero,
     alpha: () -> Float = DefaultGlassUnit,
     cornerRadiusPx: (() -> Float)? = null,
     merge: (() -> GlassMerge?)? = null,
+    dark: (() -> Boolean)? = null,
     hold: (() -> Rect?)? = null,
     recipeSide: (() -> Float?)? = null,
     recipeThick: (() -> Float)? = null,
@@ -181,12 +185,15 @@ internal fun GlassSurface(
         modifier = modifier,
         scaleX = scaleX,
         scaleY = scaleY,
+        translationX = translationX,
+        translationY = translationY,
         faceBackdrop = fill.source.face,
         alpha = alpha,
         cornerRadius = cornerRadius,
         glow = glow,
         cornerRadiusPx = cornerRadiusPx,
         merge = merge,
+        dark = dark,
         hold = hold,
         recipeSide = recipeSide,
         recipeThick = recipeThick,

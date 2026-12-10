@@ -6,6 +6,7 @@
 package ui.feice.mochi.effect.glass
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
@@ -80,6 +81,42 @@ public class MochiBackdrop internal constructor(internal val layer: Backdrop) {
 
     /** 稳定复用的背景源包装，避免每次重组新建实例击穿下游 remember(material, source) */
     internal val source: GlassSource = GlassSource(layer, layer)
+}
+
+/**
+ * Wraps an externally recorded `com.kyant.backdrop.Backdrop` handle (for example from a host app's
+ * own backdrop capture layer) into a [MochiBackdrop] without allocating any duplicate `GraphicsLayer`
+ * capture node. Returns `null` when [raw] is `null` or not a compatible `Backdrop` instance.
+ */
+public fun mochiBackdropFromRaw(raw: Any?): MochiBackdrop? {
+    if (raw == null) return null
+    if (raw is MochiBackdrop) return raw
+    return if (raw is Backdrop) MochiBackdrop(raw) else null
+}
+
+/**
+ * Provides an externally recorded [backdrop] to both [LocalMochiBackdrop] and Mochi's overlay
+ * backdrop pipeline (`LocalGlassSources`), enabling live glass menus, popovers, and alerts with
+ * zero duplicate recording passes. Passing `null` clears the bridged overlay sources so glass
+ * surfaces fall back cleanly to static frosted rendering.
+ */
+@Composable
+public fun ProvideMochiExternalBackdrop(
+    backdrop: MochiBackdrop?,
+    content: @Composable () -> Unit,
+) {
+    val currentSources = LocalGlassSources.current
+    val bridgedSources = remember(currentSources, backdrop) {
+        currentSources.copy(
+            window = backdrop?.source,
+            page = backdrop,
+        )
+    }
+    CompositionLocalProvider(
+        LocalMochiBackdrop provides backdrop,
+        LocalGlassSources provides bridgedSources,
+        content = content,
+    )
 }
 
 /**

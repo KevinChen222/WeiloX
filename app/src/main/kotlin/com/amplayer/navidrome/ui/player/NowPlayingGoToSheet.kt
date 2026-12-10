@@ -1,6 +1,5 @@
 package com.amplayer.navidrome.ui.player
 
-import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
@@ -11,12 +10,9 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
@@ -50,17 +46,21 @@ import com.amplayer.navidrome.core.designsystem.theme.ArtworkPalette
 import com.amplayer.navidrome.core.designsystem.theme.toLiquidGlassPalette
 import com.amplayer.navidrome.core.liquidglass.optics.LiquidBackdrop
 import com.amplayer.navidrome.core.liquidglass.optics.LocalLiquidBackdrop
+import com.amplayer.navidrome.core.liquidglass.optics.asRawBackdrop
 import com.amplayer.navidrome.core.liquidglass.tokens.LocalLiquidGlassPalette
-import com.amplayer.navidrome.core.liquidmenu.LiquidMenuAnchor
-import com.amplayer.navidrome.core.liquidmenu.LiquidMenuOverlayHost
 import com.amplayer.navidrome.core.liquidmenu.LiquidMenuVerticalPreference
-import com.amplayer.navidrome.core.liquidmenu.liquidMenuTarget
 import com.amplayer.navidrome.core.model.Album
 import com.amplayer.navidrome.core.model.ArtistRef
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.toImmutableList
+import ui.feice.mochi.basic.MochiAlign
+import ui.feice.mochi.basic.MochiAnchoredMenuOverlay
+import ui.feice.mochi.basic.MochiOpenMode
+import ui.feice.mochi.basic.mochiMenuTarget
+import ui.feice.mochi.basic.rememberMochiAnchoredMenuController
+import ui.feice.mochi.effect.glass.mochiBackdropFromRaw
 import kotlin.math.roundToLong
 
 @Immutable
@@ -418,13 +418,13 @@ private fun dispatchGoToAction(
 }
 
 /**
- * Liquid Glass inline popover anchored directly above (or below, when invoked from the compact
- * header) the song title/artist capsule in Now Playing, powered directly by `:core:liquidmenu`'s
- * [LiquidMenuOverlayHost] with sliding pill selection, elastic rubberband flex, and jelly droplet
- * morph physics.
+ * Liquid Glass inline popover anchored directly over the song title/artist capsule in Now Playing,
+ * powered by Mochi's [MochiAnchoredMenuOverlay] with Cover-mode morph physics, dual-spring
+ * highlight pill, fingertip glow, elastic rubberband flex, and tap-original-anchor-to-dismiss
+ * anti-misclick protection.
  *
  * Selecting `前往专辑` or `前往艺人` triggers navigation + sheet collapse immediately (0ms wait)
- * while the liquid droplet collapses cleanly in parallel.
+ * while the menu tears down cleanly in parallel.
  */
 @Composable
 internal fun NowPlayingGoToSheet(
@@ -436,7 +436,7 @@ internal fun NowPlayingGoToSheet(
     modifier: Modifier = Modifier,
     backdrop: LiquidBackdrop? = LocalLiquidBackdrop.current,
     ambientPalette: ArtworkPalette? = null,
-    anchorId: String? = null,
+    @Suppress("UNUSED_PARAMETER") anchorId: String? = null,
 ) {
     val targets = remember(song) { resolveGoToTargets(song) }
     val actions = remember(song) { buildNowPlayingGoToActions(song) }
@@ -445,6 +445,10 @@ internal fun NowPlayingGoToSheet(
         return
     }
     val haptics = rememberAmHaptics()
+    val controller = rememberMochiAnchoredMenuController()
+    val externalBackdrop = remember(backdrop) {
+        mochiBackdropFromRaw(backdrop?.asRawBackdrop())
+    }
 
     var hostVisible by remember { mutableStateOf(false) }
     var hasDismissed by remember { mutableStateOf(false) }
@@ -464,6 +468,7 @@ internal fun NowPlayingGoToSheet(
     val commitActionById: (String) -> Unit = { actionId ->
         if (!hasDismissed) {
             haptics.tick()
+            controller.recordDismiss(anchorBoundsInRoot)
             hasDismissed = true
             hostVisible = false
             immediateDismissEpoch += 1L
@@ -476,39 +481,27 @@ internal fun NowPlayingGoToSheet(
         }
     }
 
-    BackHandler(enabled = hostVisible, onBack = beginDismiss)
-
     val resolvedGlassPalette = remember(ambientPalette) {
         ambientPalette?.toLiquidGlassPalette()
     } ?: LocalLiquidGlassPalette.current
 
-    val anchor = remember(anchorBoundsInRoot, anchorId) {
-        LiquidMenuAnchor(
-            anchorBoundsInRoot = anchorBoundsInRoot,
-            preferredWidthDp = NOW_PLAYING_GOTO_MENU_WIDTH_DP,
-            cornerRadiusDp = NOW_PLAYING_GOTO_MENU_CORNER_RADIUS_DP,
-            anchorGapDp = NOW_PLAYING_GOTO_MENU_ANCHOR_GAP_DP,
-            anchorId = anchorId,
-            verticalPreference = LiquidMenuVerticalPreference.PREFER_ABOVE,
-            hideTriggerSource = false,
-        )
-    }
-
-    LiquidMenuOverlayHost(
+    MochiAnchoredMenuOverlay(
         visible = hostVisible,
-        anchor = anchor,
-        onDismiss = beginDismiss,
-        onCommitTarget = commitActionById,
+        onDismissRequest = beginDismiss,
         modifier = modifier,
-        backdrop = backdrop,
-        isDarkSurface = true,
-        ambientPalette = resolvedGlassPalette,
+        anchorBoundsInWindow = anchorBoundsInRoot,
+        anchorYFraction = 0.45f,
+        openMode = MochiOpenMode.Cover,
+        align = MochiAlign.Start,
+        anchorGap = 0.dp,
+        preferAbove = true,
+        panelWidth = NOW_PLAYING_GOTO_MENU_WIDTH_DP.dp,
+        maxHeight = 280.dp,
+        panelCornerRadius = NOW_PLAYING_GOTO_MENU_CORNER_RADIUS_DP.dp,
+        externalBackdrop = externalBackdrop,
+        isDarkSurfaceOverride = true,
+        controller = controller,
         immediateDismissEpoch = immediateDismissEpoch,
-        onHoveredTargetChanged = { targetId ->
-            if (targetId != null) {
-                haptics.tick()
-            }
-        },
         onCollapseFinished = {
             if (hasDismissed) {
                 onDismiss()
@@ -516,18 +509,16 @@ internal fun NowPlayingGoToSheet(
         },
         scrimTestTag = "now_playing_goto_scrim",
         panelTestTag = NOW_PLAYING_GOTO_PANEL_TEST_TAG,
-    ) { hostScope ->
-        val tokens = remember(hostScope.isDarkSurface, resolvedGlassPalette) {
+    ) {
+        val tokens = remember(isDarkSurface, resolvedGlassPalette) {
             resolveAmContextMenuSurfaceTokens(
-                isDarkSurface = hostScope.isDarkSurface,
+                isDarkSurface = isDarkSurface,
                 glassPalette = resolvedGlassPalette,
             )
         }
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(max = 280.dp)
-                .verticalScroll(rememberScrollState())
                 .padding(vertical = 8.dp),
         ) {
             actions.forEach { action ->
@@ -561,7 +552,11 @@ private fun GoToLiquidMenuRow(
             .padding(horizontal = 8.dp)
             .height(rowHeight)
             .testTag(action.testTag ?: "context_menu_action_${action.id}")
-            .liquidMenuTarget(id = action.id)
+            .mochiMenuTarget(
+                key = action.id,
+                enabled = true,
+                onSelect = onClick,
+            )
             .clickable(
                 interactionSource = interactionSource,
                 indication = null,

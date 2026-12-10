@@ -86,6 +86,7 @@ import com.amplayer.navidrome.core.designsystem.components.AmTopProgressiveScrim
 import com.amplayer.navidrome.core.designsystem.theme.AmMotion
 import com.amplayer.navidrome.core.designsystem.mochi.LocalWeiloThemeRevealState
 import com.amplayer.navidrome.core.designsystem.mochi.LocalWeiloToastController
+import com.amplayer.navidrome.core.designsystem.mochi.ProvideWeiloMochiBackdrop
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiChip
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiDialog
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcon
@@ -149,11 +150,13 @@ import com.amplayer.navidrome.core.model.EndpointProbeStatus
 import com.amplayer.navidrome.ui.navigation.IosParallaxNavHost
 import com.amplayer.navidrome.ui.settings.HifiDspSettingsPage
 import com.amplayer.navidrome.ui.settings.HifiOutputSection
+import com.amplayer.navidrome.ui.settings.LocalSettingsPopoverBackdropTracker
 import com.amplayer.navidrome.ui.settings.NetworkQualitySection
 import com.amplayer.navidrome.ui.settings.OtherCacheBreakdownExpandable
 import com.amplayer.navidrome.ui.settings.PlaybackSettingsSection
 import com.amplayer.navidrome.ui.settings.SettingsCacheQuotaBlock
 import com.amplayer.navidrome.ui.settings.SettingsCacheRefreshPolicyBlock
+import com.amplayer.navidrome.ui.settings.SettingsPopoverBackdropTracker
 import com.amplayer.navidrome.ui.settings.audioCachePresets
 import com.amplayer.navidrome.ui.settings.cacheUsageLabel
 import com.amplayer.navidrome.ui.settings.otherCachePresets
@@ -247,6 +250,7 @@ fun SettingsCenterScreen(
     var showRebuildIndexConfirm by remember { mutableStateOf(false) }
     val settingsContextMenuState = rememberAmContextMenuState()
     val settingsMenuBackdrop = rememberLiquidBackdrop()
+    val settingsPopoverBackdropTracker = remember { SettingsPopoverBackdropTracker() }
     val sheetOverscroll = rememberMochiOverscrollEffect()
     val dragOffsetPx = remember { Animatable(0f) }
     val dragScope = rememberCoroutineScope()
@@ -317,7 +321,11 @@ fun SettingsCenterScreen(
         }
     }
 
-    CompositionLocalProvider(LocalLiquidBackdrop provides settingsMenuBackdrop) {
+    CompositionLocalProvider(
+        LocalLiquidBackdrop provides settingsMenuBackdrop,
+        LocalSettingsPopoverBackdropTracker provides settingsPopoverBackdropTracker,
+    ) {
+        ProvideWeiloMochiBackdrop(settingsMenuBackdrop) {
         AmContextMenuHost(
             state = settingsContextMenuState,
             modifier = modifier.fillMaxSize(),
@@ -357,7 +365,7 @@ fun SettingsCenterScreen(
                         .border(width = 0.6.dp, color = sheetRimColor, shape = sheetShape)
                         .liquidGlassSource(
                             backdrop = settingsMenuBackdrop,
-                            enabled = settingsContextMenuState.isOverlayActive,
+                            enabled = settingsContextMenuState.isOverlayActive || settingsPopoverBackdropTracker.isActive,
                         )
                         .testTag("settings_center_screen"),
                 ) {
@@ -775,6 +783,7 @@ fun SettingsCenterScreen(
                     }
                 }
             }
+        }
         }
     }
 

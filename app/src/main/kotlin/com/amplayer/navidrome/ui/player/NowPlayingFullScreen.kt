@@ -82,6 +82,7 @@ import com.amplayer.navidrome.core.designsystem.cover.SubsonicCoverRequest
 import com.amplayer.navidrome.core.designsystem.cover.cachedHeroPreview
 import com.amplayer.navidrome.core.designsystem.fluid.FluidArtworkBackground
 import com.amplayer.navidrome.core.designsystem.mochi.LocalWeiloToastController
+import com.amplayer.navidrome.core.designsystem.mochi.ProvideWeiloMochiBackdrop
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiSegmentedControl
 import com.amplayer.navidrome.core.designsystem.theme.AmShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
@@ -809,6 +810,7 @@ fun NowPlayingFullScreen(
     val isInternalBackdropNeeded = isMorphSettled &&
         (subView != NowPlayingSubView.CONTROLS || isWideLayout || playbackState.errorMessage != null)
     CompositionLocalProvider(LocalLiquidGlassPalette provides glassPalette) {
+    ProvideWeiloMochiBackdrop(nowPlayingMenuBackdrop) {
     Box(
         modifier = modifier
             .fillMaxSize()
@@ -1643,6 +1645,7 @@ fun NowPlayingFullScreen(
                 onDismiss = { showArtworkViewer = false },
             )
         }
+    }
     }
     }
 }

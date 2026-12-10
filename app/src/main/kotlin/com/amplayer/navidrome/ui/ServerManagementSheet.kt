@@ -43,9 +43,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -66,19 +70,23 @@ import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcons
 import com.amplayer.navidrome.core.designsystem.mochi.weiloDialogAction
 import com.amplayer.navidrome.core.designsystem.theme.AmHardwareShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
+import ui.feice.mochi.basic.MochiAlign
+import ui.feice.mochi.basic.MochiAnchoredMenuController
+import ui.feice.mochi.basic.MochiAnchoredMenuOverlay
 import ui.feice.mochi.basic.MochiDialogActionRole
-import ui.feice.mochi.list.MochiListDefaults
+import ui.feice.mochi.basic.MochiOpenMode
+import ui.feice.mochi.basic.menu.MochiReopenSuppression
+import ui.feice.mochi.basic.mochiMenuTarget
+import ui.feice.mochi.basic.rememberMochiAnchoredMenuController
+import ui.feice.mochi.effect.glass.mochiBackdropFromRaw
 import ui.feice.mochi.list.MochiListSectionHeader
-import ui.feice.mochi.shape.MochiRoundedRectangle
 import com.amplayer.navidrome.core.designsystem.theme.tabularNumbers
 import com.amplayer.navidrome.core.liquidglass.optics.LiquidBackdrop
 import com.amplayer.navidrome.core.liquidglass.optics.LocalLiquidBackdrop
+import com.amplayer.navidrome.core.liquidglass.optics.asRawBackdrop
 import com.amplayer.navidrome.core.liquidglass.optics.liquidGlassSource
 import com.amplayer.navidrome.core.liquidglass.optics.rememberLiquidBackdrop
 import com.amplayer.navidrome.core.liquidglass.tokens.LocalLiquidGlassPalette
-import com.amplayer.navidrome.core.liquidmenu.LiquidMenuAnchor
-import com.amplayer.navidrome.core.liquidmenu.LiquidMenuOverlayHost
-import com.amplayer.navidrome.core.liquidmenu.liquidMenuTarget
 import com.amplayer.navidrome.core.model.EndpointHealthSnapshot
 import com.amplayer.navidrome.core.model.EndpointRouteMode
 import com.amplayer.navidrome.core.model.MusicFolder
@@ -97,7 +105,6 @@ import com.amplayer.navidrome.ui.server.formatRemoteOverviewSubtitle
 import com.amplayer.navidrome.ui.server.healthToneColor
 import com.amplayer.navidrome.ui.server.resolveServerHealthTone
 import com.amplayer.navidrome.ui.server.routeModeLabel
-import com.kyant.capsule.ContinuousCapsule
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
@@ -286,7 +293,16 @@ fun ServerManagementScreen(
     val colors = AmTheme.colors
     val toastController = LocalWeiloToastController.current
     val backdrop = rememberLiquidBackdrop()
-    val hasOverlay = deleting != null || resetting != null || showAddSourceMenu || routePickerServer != null
+    val addSourceController = rememberMochiAnchoredMenuController()
+    val routePickerController = rememberMochiAnchoredMenuController()
+    var addSourceAnchorBounds by remember { mutableStateOf<Rect?>(null) }
+    var routePickerAnchorBounds by remember { mutableStateOf<Rect?>(null) }
+    val hasOverlay = deleting != null ||
+        resetting != null ||
+        showAddSourceMenu ||
+        addSourceController.isOverlayMounted ||
+        routePickerServer != null ||
+        routePickerController.isOverlayMounted
 
     val selectServerWithToast: (ServerConfig) -> Unit = { targetServer ->
         onSelectServer(targetServer.id)
@@ -385,8 +401,15 @@ fun ServerManagementScreen(
                             title = stringResource(R.string.server_settings_title),
                             onBack = goBack,
                             backEnabled = !formState.isSubmitting,
+                            isAddSourceTriggerHidden = addSourceController.isTriggerHidden,
+                            onAddSourceBoundsChanged = { addSourceAnchorBounds = it },
                             onAddSource = if (!formState.isSubmitting) {
-                                { showAddSourceMenu = true }
+                                { anchor ->
+                                    if (!MochiReopenSuppression.isSuppressed(anchor)) {
+                                        addSourceAnchorBounds = anchor
+                                        showAddSourceMenu = true
+                                    }
+                                }
                             } else {
                                 null
                             },
@@ -421,13 +444,19 @@ fun ServerManagementScreen(
                                         runtime = routeRuntimeStates[activeServer.id],
                                         isActive = true,
                                         enabled = !formState.isSubmitting,
+                                        isQuickRouteTriggerHidden = routePickerController.isTriggerHidden &&
+                                            routePickerServerId == activeServer.id.value,
+                                        onQuickRouteBoundsChanged = { routePickerAnchorBounds = it },
                                         onOpenDetail = {
                                             onClearForm()
                                             editId = activeServer.id.value
                                         },
                                         onSwitchServer = {},
-                                        onQuickRoutePicker = {
-                                            routePickerServerId = activeServer.id.value
+                                        onQuickRoutePicker = { anchor ->
+                                            if (!MochiReopenSuppression.isSuppressed(anchor)) {
+                                                routePickerAnchorBounds = anchor
+                                                routePickerServerId = activeServer.id.value
+                                            }
                                         },
                                     )
                                 }
@@ -486,6 +515,8 @@ fun ServerManagementScreen(
                 visible = showAddSourceMenu,
                 showBackupImport = onImportBackup != null,
                 backdrop = backdrop,
+                anchorBoundsInWindow = addSourceAnchorBounds,
+                controller = addSourceController,
                 onAddRemote = {
                     showAddSourceMenu = false
                     onClearForm()
@@ -508,6 +539,8 @@ fun ServerManagementScreen(
                 runtimeState = routePickerServer?.let { routeRuntimeStates[it.id] },
                 isProbing = routePickerServer?.id in probingServerIds,
                 backdrop = backdrop,
+                anchorBoundsInWindow = routePickerAnchorBounds,
+                controller = routePickerController,
                 onSelectRoute = { mode, prefId ->
                     routePickerServer?.let { srv ->
                         onUpdateRouteSelection(srv.id, mode, prefId)
@@ -529,9 +562,12 @@ private fun ServerOverviewTopBar(
     title: String,
     onBack: () -> Unit,
     backEnabled: Boolean,
-    onAddSource: (() -> Unit)?,
+    isAddSourceTriggerHidden: Boolean,
+    onAddSourceBoundsChanged: (Rect?) -> Unit,
+    onAddSource: ((Rect?) -> Unit)?,
 ) {
     val colors = AmTheme.colors
+    var addSourceBounds by remember { mutableStateOf<Rect?>(null) }
     Box(
         modifier = Modifier
             .fillMaxWidth()
@@ -577,9 +613,17 @@ private fun ServerOverviewTopBar(
                 modifier = Modifier
                     .align(Alignment.CenterEnd)
                     .testTag("add_source_button")
+                    .onGloballyPositioned { coords ->
+                        if (coords.isAttached) {
+                            val rect = coords.boundsInWindow().takeIf { !it.isEmpty }
+                            addSourceBounds = rect
+                            onAddSourceBoundsChanged(rect)
+                        }
+                    }
+                    .graphicsLayer { alpha = if (isAddSourceTriggerHidden) 0f else 1f }
                     .clip(AmHardwareShapes.Capsule)
                     .background(colors.brandContainer, AmHardwareShapes.Capsule)
-                    .clickable(role = Role.Button, onClick = onAddSource)
+                    .clickable(role = Role.Button) { onAddSource(addSourceBounds) }
                     .padding(horizontal = 11.dp, vertical = 6.dp),
                 contentAlignment = Alignment.Center,
             ) {
@@ -607,11 +651,14 @@ private fun ServerOverviewCard(
     runtime: ServerRouteRuntimeState?,
     isActive: Boolean,
     enabled: Boolean,
+    isQuickRouteTriggerHidden: Boolean = false,
+    onQuickRouteBoundsChanged: ((Rect?) -> Unit)? = null,
     onOpenDetail: () -> Unit,
     onSwitchServer: () -> Unit,
-    onQuickRoutePicker: () -> Unit,
+    onQuickRoutePicker: (Rect?) -> Unit,
 ) {
     val colors = AmTheme.colors
+    var quickRouteBounds by remember { mutableStateOf<Rect?>(null) }
     val dotColor = healthToneColor(resolveServerHealthTone(server, runtime))
     val subtitle = if (server.isLocalFolder) {
         val entries = remember(server.primaryUrl) { LocalFolderManifestCodec.decode(server.primaryUrl) }
@@ -737,9 +784,19 @@ private fun ServerOverviewCard(
                 Box(
                     modifier = Modifier
                         .testTag("server_quick_route_${server.id.value}")
+                        .onGloballyPositioned { coords ->
+                            if (coords.isAttached) {
+                                val rect = coords.boundsInWindow().takeIf { !it.isEmpty }
+                                quickRouteBounds = rect
+                                onQuickRouteBoundsChanged?.invoke(rect)
+                            }
+                        }
+                        .graphicsLayer { alpha = if (isQuickRouteTriggerHidden) 0f else 1f }
                         .clip(AmHardwareShapes.Capsule)
                         .background(colors.brandContainer, AmHardwareShapes.Capsule)
-                        .clickable(enabled = enabled, role = Role.Button, onClick = onQuickRoutePicker)
+                        .clickable(enabled = enabled, role = Role.Button) {
+                            onQuickRoutePicker(quickRouteBounds)
+                        }
                         .padding(horizontal = 13.dp, vertical = 8.dp),
                     contentAlignment = Alignment.Center,
                 ) {
@@ -767,6 +824,8 @@ private fun AddSourceChooserOverlay(
     visible: Boolean,
     showBackupImport: Boolean,
     backdrop: LiquidBackdrop?,
+    anchorBoundsInWindow: Rect?,
+    controller: MochiAnchoredMenuController,
     onAddRemote: () -> Unit,
     onAddLocal: () -> Unit,
     onImportBackup: () -> Unit,
@@ -777,8 +836,12 @@ private fun AddSourceChooserOverlay(
     val tokens = remember(amColors.isDark, palette) {
         resolveAmContextMenuSurfaceTokens(isDarkSurface = amColors.isDark, glassPalette = palette)
     }
+    val externalBackdrop = remember(backdrop) {
+        mochiBackdropFromRaw(backdrop?.asRawBackdrop())
+    }
     val title = stringResource(R.string.server_settings_add_source)
     val commit: (String) -> Unit = { target ->
+        controller.recordDismiss(anchorBoundsInWindow)
         when (target) {
             AddSourceTargetRemote -> onAddRemote()
             AddSourceTargetLocal -> onAddLocal()
@@ -786,23 +849,20 @@ private fun AddSourceChooserOverlay(
         }
     }
 
-    BackHandler(enabled = visible, onBack = onDismiss)
-
-    LiquidMenuOverlayHost(
+    MochiAnchoredMenuOverlay(
         visible = visible,
-        anchor = remember {
-            LiquidMenuAnchor(
-                anchorYFraction = 0.24f,
-                preferredWidthDp = 304f,
-                hideTriggerSource = false,
-            )
-        },
-        onDismiss = onDismiss,
-        onCommitTarget = commit,
-        backdrop = backdrop,
-        isDarkSurface = amColors.isDark,
-        panelTestTag = "add_source_chooser_panel",
+        onDismissRequest = onDismiss,
+        anchorBoundsInWindow = anchorBoundsInWindow,
+        anchorYFraction = 0.24f,
+        openMode = MochiOpenMode.Cover,
+        align = MochiAlign.End,
+        anchorGap = 0.dp,
+        panelWidth = 304.dp,
+        externalBackdrop = externalBackdrop,
+        isDarkSurfaceOverride = amColors.isDark,
+        controller = controller,
         scrimTestTag = "add_source_chooser_scrim",
+        panelTestTag = "add_source_chooser_panel",
     ) {
         Column(
             modifier = Modifier
@@ -869,7 +929,11 @@ private fun AddSourceOptionRow(
             .padding(horizontal = 8.dp)
             .heightIn(min = 48.dp)
             .testTag(tag)
-            .liquidMenuTarget(target, enabled = true)
+            .mochiMenuTarget(
+                key = target,
+                enabled = true,
+                onSelect = { onClick(target) },
+            )
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,

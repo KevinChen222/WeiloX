@@ -1,6 +1,5 @@
 package com.amplayer.navidrome.ui.server
 
-import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -13,9 +12,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -26,6 +23,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.platform.testTag
@@ -45,18 +43,24 @@ import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcons
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.designsystem.theme.tabularNumbers
 import com.amplayer.navidrome.core.liquidglass.optics.LiquidBackdrop
+import com.amplayer.navidrome.core.liquidglass.optics.asRawBackdrop
 import com.amplayer.navidrome.core.liquidglass.tokens.LocalLiquidGlassPalette
-import com.amplayer.navidrome.core.liquidmenu.LiquidMenuAnchor
-import com.amplayer.navidrome.core.liquidmenu.LiquidMenuOverlayHost
-import com.amplayer.navidrome.core.liquidmenu.liquidMenuTarget
 import com.amplayer.navidrome.core.model.EndpointProbeStatus
 import com.amplayer.navidrome.core.model.EndpointRouteMode
 import com.amplayer.navidrome.core.model.ServerConfig
 import com.amplayer.navidrome.core.model.ServerRouteRuntimeState
 import com.kyant.capsule.ContinuousCapsule
+import ui.feice.mochi.basic.MochiAlign
+import ui.feice.mochi.basic.MochiAnchoredMenuController
+import ui.feice.mochi.basic.MochiAnchoredMenuOverlay
+import ui.feice.mochi.basic.MochiOpenMode
+import ui.feice.mochi.basic.mochiMenuTarget
+import ui.feice.mochi.basic.rememberMochiAnchoredMenuController
+import ui.feice.mochi.effect.glass.mochiBackdropFromRaw
 
 private const val RouteTargetAuto = "quick_route_auto"
 private const val RouteTargetPreferPrefix = "quick_route_prefer:"
+private const val RouteTargetProbeAll = "quick_route_probe_all"
 
 /**
  * Compact Liquid Glass quick route picker launched from the active remote server's "换线" button.
@@ -72,6 +76,8 @@ internal fun QuickRoutePickerOverlay(
     onSelectRoute: (mode: EndpointRouteMode, preferredEndpointId: String?) -> Unit,
     onProbeAll: () -> Unit,
     onDismiss: () -> Unit,
+    anchorBoundsInWindow: Rect? = null,
+    controller: MochiAnchoredMenuController = rememberMochiAnchoredMenuController(),
 ) {
     var renderedServer by remember { mutableStateOf<ServerConfig?>(null) }
     if (server != null && !server.isLocalFolder) {
@@ -93,8 +99,11 @@ internal fun QuickRoutePickerOverlay(
     val autoRouteLabel = stringResource(R.string.server_routes_mode_auto)
     val lockHintLabel = stringResource(R.string.quick_route_picker_lock_hint)
     val toastController = LocalWeiloToastController.current
+    val externalBackdrop = remember(backdrop) {
+        mochiBackdropFromRaw(backdrop?.asRawBackdrop())
+    }
 
-    val handleCommit: (String) -> Unit = { target ->
+    val handleCommit: (String, () -> Unit) -> Unit = { target, dismissMenu ->
         when {
             target == RouteTargetAuto -> {
                 onSelectRoute(EndpointRouteMode.AUTO, null)
@@ -102,7 +111,7 @@ internal fun QuickRoutePickerOverlay(
                     serverName = targetServer.name,
                     routeLabel = autoRouteLabel,
                 )
-                onDismiss()
+                dismissMenu()
             }
             target.startsWith(RouteTargetPreferPrefix) -> {
                 val epId = target.removePrefix(RouteTargetPreferPrefix)
@@ -112,35 +121,32 @@ internal fun QuickRoutePickerOverlay(
                     serverName = targetServer.name,
                     routeLabel = endpoint?.effectiveLabel,
                 )
-                onDismiss()
+                dismissMenu()
             }
         }
     }
 
-    BackHandler(enabled = visible, onBack = onDismiss)
-
-    LiquidMenuOverlayHost(
+    MochiAnchoredMenuOverlay(
         visible = visible,
-        anchor = remember {
-            LiquidMenuAnchor(
-                anchorYFraction = 0.34f,
-                preferredWidthDp = 328f,
-                hideTriggerSource = false,
-            )
-        },
-        onDismiss = onDismiss,
-        onCommitTarget = handleCommit,
+        onDismissRequest = onDismiss,
+        anchorBoundsInWindow = anchorBoundsInWindow,
+        anchorYFraction = 0.34f,
+        openMode = MochiOpenMode.Cover,
+        align = MochiAlign.End,
+        anchorGap = 0.dp,
+        panelWidth = 328.dp,
+        maxHeight = 430.dp,
+        externalBackdrop = externalBackdrop,
+        isDarkSurfaceOverride = amColors.isDark,
+        controller = controller,
         onCollapseFinished = { if (server == null) renderedServer = null },
-        backdrop = backdrop,
-        isDarkSurface = amColors.isDark,
-        panelTestTag = "quick_route_picker_panel",
         scrimTestTag = "quick_route_picker_scrim",
+        panelTestTag = "quick_route_picker_panel",
     ) {
+        val commitTarget: (String) -> Unit = { target -> handleCommit(target, dismiss) }
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(max = 430.dp)
-                .verticalScroll(rememberScrollState())
                 .semantics { paneTitle = title }
                 .padding(vertical = 8.dp),
         ) {
@@ -176,12 +182,16 @@ internal fun QuickRoutePickerOverlay(
                     .padding(horizontal = 8.dp)
                     .heightIn(min = 48.dp)
                     .testTag("quick_route_option_auto")
-                    .liquidMenuTarget(RouteTargetAuto, enabled = true)
+                    .mochiMenuTarget(
+                        key = RouteTargetAuto,
+                        enabled = true,
+                        onSelect = { commitTarget(RouteTargetAuto) },
+                    )
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
                         role = Role.Button,
-                        onClick = { handleCommit(RouteTargetAuto) },
+                        onClick = { commitTarget(RouteTargetAuto) },
                     )
                     .padding(horizontal = 10.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -225,6 +235,7 @@ internal fun QuickRoutePickerOverlay(
                 val isLive = runtimeState?.activeEndpointId == endpoint.id ||
                     runtimeState?.lastSucceededEndpointId == endpoint.id
                 val dotColor = healthToneColor(health.toHealthTone())
+                val endpointTarget = "$RouteTargetPreferPrefix${endpoint.id}"
 
                 Row(
                     modifier = Modifier
@@ -232,12 +243,16 @@ internal fun QuickRoutePickerOverlay(
                         .padding(horizontal = 8.dp)
                         .heightIn(min = 54.dp)
                         .testTag("quick_route_endpoint_${endpoint.id}")
-                        .liquidMenuTarget("$RouteTargetPreferPrefix${endpoint.id}", enabled = true)
+                        .mochiMenuTarget(
+                            key = endpointTarget,
+                            enabled = true,
+                            onSelect = { commitTarget(endpointTarget) },
+                        )
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null,
                             role = Role.Button,
-                            onClick = { handleCommit("$RouteTargetPreferPrefix${endpoint.id}") },
+                            onClick = { commitTarget(endpointTarget) },
                         )
                         .padding(horizontal = 10.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -304,7 +319,7 @@ internal fun QuickRoutePickerOverlay(
                                     serverName = targetServer.name,
                                     routeLabel = "${endpoint.effectiveLabel} · $lockHintLabel",
                                 )
-                                onDismiss()
+                                dismiss()
                             }
                             .padding(horizontal = 9.dp, vertical = 5.dp),
                     ) {
@@ -326,10 +341,22 @@ internal fun QuickRoutePickerOverlay(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 6.dp)
+                    .padding(horizontal = 8.dp)
                     .heightIn(min = 38.dp)
                     .testTag("quick_route_probe_all")
-                    .clickable(enabled = !isProbing, role = Role.Button, onClick = onProbeAll),
+                    .mochiMenuTarget(
+                        key = RouteTargetProbeAll,
+                        enabled = !isProbing,
+                        onSelect = onProbeAll,
+                    )
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        enabled = !isProbing,
+                        role = Role.Button,
+                        onClick = onProbeAll,
+                    )
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {

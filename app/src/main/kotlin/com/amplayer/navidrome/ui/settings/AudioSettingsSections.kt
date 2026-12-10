@@ -12,10 +12,15 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.ProvidableCompositionLocal
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -56,8 +61,6 @@ import ui.feice.mochi.basic.MochiPopoverButton
 import ui.feice.mochi.basic.MochiPressStyle
 import ui.feice.mochi.basic.MochiTrigger
 import ui.feice.mochi.basic.Text
-import ui.feice.mochi.theme.MochiMaterials
-import ui.feice.mochi.theme.MochiMaterialsScope
 import ui.feice.mochi.theme.MochiTheme
 
 private val opus160 = TranscodeProfile(AudioFormat.OPUS, 160)
@@ -349,14 +352,37 @@ private fun <T> AudiophileOptionMenuRow(
     }
 }
 
-private val OpaquePopoverMaterials = MochiMaterials()
+/**
+ * Ref-counted tracker signaling when any detached [AudiophileTermPopoverButton] overlay is open or
+ * closing so `SettingsCenterScreen` activates `liquidGlassSource(settingsMenuBackdrop)` on demand
+ * while preserving zero-overhead idle/scroll recording when all overlays are closed.
+ */
+@Stable
+internal class SettingsPopoverBackdropTracker {
+    private var activeCount by mutableIntStateOf(0)
+
+    val isActive: Boolean
+        get() = activeCount > 0
+
+    fun acquire() {
+        activeCount += 1
+    }
+
+    fun release() {
+        activeCount = (activeCount - 1).coerceAtLeast(0)
+    }
+}
+
+internal val LocalSettingsPopoverBackdropTracker:
+    ProvidableCompositionLocal<SettingsPopoverBackdropTracker?> =
+    staticCompositionLocalOf { null }
 
 /**
  * Compact `ⓘ` help popover button for audiophile terminology.
  *
- * Explicitly wrapped in [MochiMaterialsScope] with opaque [OpaquePopoverMaterials] so Mochi's own
- * `MochiBackdrop` glass sampling is never activated (preserving WeiloX's single `:core:liquidglass`
- * backdrop pipeline and 0-frame idle redline).
+ * Strictly stays in non-overlapping [MochiOpenMode.Detach] with `liquidCover = false` (never
+ * covering the `ⓘ` trigger button) while inheriting Mochi's live liquid glass material via
+ * `ProvideWeiloMochiBackdrop` (falling back cleanly to opaque surface fills on API 29–32).
  */
 @Composable
 internal fun AudiophileTermPopoverButton(
@@ -369,6 +395,15 @@ internal fun AudiophileTermPopoverButton(
     testTag: String? = null,
 ) {
     var expanded by remember { mutableStateOf(false) }
+    val backdropTracker = LocalSettingsPopoverBackdropTracker.current
+    DisposableEffect(backdropTracker, expanded) {
+        if (backdropTracker != null && expanded) {
+            backdropTracker.acquire()
+            onDispose { backdropTracker.release() }
+        } else {
+            onDispose {}
+        }
+    }
     val amColors = AmTheme.colors
     val panelBg = when {
         amColors.isOled -> Color(0xFF1A1A20)
@@ -399,61 +434,67 @@ internal fun AudiophileTermPopoverButton(
     }
     val infoIcon = WeiloMochiIcons.infoCircle(selected = expanded)
 
-    MochiMaterialsScope(OpaquePopoverMaterials) {
-        MochiPopoverButton(
-            expanded = expanded,
-            onExpandedChange = { expanded = it },
-            width = width,
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
-            colors = popoverColors,
-            behavior = behavior,
-            buttonPadding = PaddingValues(0.dp),
-            buttonMinHeight = 28.dp,
-            modifier = modifier
-                .size(28.dp)
-                .then(if (testTag != null) Modifier.testTag(testTag) else Modifier)
-                .semantics { contentDescription = "$title 说明" },
-            popover = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        text = title,
-                        style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.SemiBold),
-                        color = amColors.labelPrimary,
-                    )
-                    Text(
-                        text = summary,
-                        style = MochiTheme.textStyles.footnote.copy(lineHeight = 18.sp),
-                        color = amColors.labelSecondary,
-                    )
-                    if (points.isNotEmpty()) {
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            points.forEach { (term, desc) ->
-                                Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                                    Text(
-                                        text = term,
-                                        style = MochiTheme.textStyles.footnote.copy(fontWeight = FontWeight.SemiBold),
-                                        color = amColors.labelPrimary,
-                                    )
-                                    Text(
-                                        text = desc,
-                                        style = MochiTheme.textStyles.footnote.copy(lineHeight = 17.sp),
-                                        color = amColors.labelSecondary,
-                                    )
-                                }
+    MochiPopoverButton(
+        expanded = expanded,
+        onExpandedChange = { expanded = it },
+        width = width,
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+        colors = popoverColors,
+        behavior = behavior,
+        buttonPadding = PaddingValues(0.dp),
+        buttonMinHeight = 28.dp,
+        modifier = modifier
+            .size(28.dp)
+            .then(if (testTag != null) Modifier.testTag(testTag) else Modifier)
+            .semantics { contentDescription = "$title 说明" },
+        popover = {
+            DisposableEffect(backdropTracker) {
+                if (backdropTracker != null) {
+                    backdropTracker.acquire()
+                    onDispose { backdropTracker.release() }
+                } else {
+                    onDispose {}
+                }
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = title,
+                    style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.SemiBold),
+                    color = amColors.labelPrimary,
+                )
+                Text(
+                    text = summary,
+                    style = MochiTheme.textStyles.footnote.copy(lineHeight = 18.sp),
+                    color = amColors.labelSecondary,
+                )
+                if (points.isNotEmpty()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        points.forEach { (term, desc) ->
+                            Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                                Text(
+                                    text = term,
+                                    style = MochiTheme.textStyles.footnote.copy(fontWeight = FontWeight.SemiBold),
+                                    color = amColors.labelPrimary,
+                                )
+                                Text(
+                                    text = desc,
+                                    style = MochiTheme.textStyles.footnote.copy(lineHeight = 17.sp),
+                                    color = amColors.labelSecondary,
+                                )
                             }
                         }
                     }
                 }
-            },
-        ) {
-            Image(
-                painter = rememberVectorPainter(infoIcon),
-                contentDescription = null,
-                colorFilter = ColorFilter.tint(
-                    if (expanded) amColors.brandPrimary else amColors.labelSecondary,
-                ),
-                modifier = Modifier.size(16.dp),
-            )
-        }
+            }
+        },
+    ) {
+        Image(
+            painter = rememberVectorPainter(infoIcon),
+            contentDescription = null,
+            colorFilter = ColorFilter.tint(
+                if (expanded) amColors.brandPrimary else amColors.labelSecondary,
+            ),
+            modifier = Modifier.size(16.dp),
+        )
     }
 }

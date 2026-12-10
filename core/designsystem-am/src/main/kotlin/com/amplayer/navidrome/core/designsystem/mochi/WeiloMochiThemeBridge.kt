@@ -26,6 +26,8 @@ import com.amplayer.navidrome.core.designsystem.theme.createAmTypography
 import com.amplayer.navidrome.core.designsystem.theme.toMochiTextStyles
 import com.amplayer.navidrome.core.jelly.JellyTimeScale
 import com.amplayer.navidrome.core.jelly.LocalJellyTimeScale
+import com.amplayer.navidrome.core.liquidglass.optics.LiquidBackdrop
+import com.amplayer.navidrome.core.liquidglass.optics.asRawBackdrop
 import com.amplayer.navidrome.core.liquidglass.tokens.LiquidGlassTier
 import com.amplayer.navidrome.core.liquidglass.tokens.LocalLiquidGlassTier
 import com.amplayer.navidrome.core.liquidglass.tuning.LiquidGlassTuning
@@ -35,6 +37,8 @@ import ui.feice.mochi.effect.content.MochiThemeRevealState
 import ui.feice.mochi.effect.content.rememberMochiThemeRevealState
 import ui.feice.mochi.effect.glass.LocalMochiGlassTuning
 import ui.feice.mochi.effect.glass.MochiGlassTuning
+import ui.feice.mochi.effect.glass.ProvideMochiExternalBackdrop
+import ui.feice.mochi.effect.glass.mochiBackdropFromRaw
 import ui.feice.mochi.ios.IosPalette
 import ui.feice.mochi.ios.LocalIosPalette
 import ui.feice.mochi.ios.iosColorScheme
@@ -261,26 +265,54 @@ fun buildWeiloMochiMotionScheme(timeScale: Float): MochiMotionScheme {
 /**
  * Bridges WeiloX's [LiquidGlassTuning] onto Mochi's clean-room Apache-2.0 [MochiGlassTuning].
  *
- * Explicitly keeps `allowAdaptiveLumaSampling = false` so WeiloX's event-driven zero-scroll-polling
- * `BackdropLuminanceSampler` remains the single polarity pipeline (no 250ms polling loops).
+ * Calibrates thick menu glass (`thickBlurRadius >= 8.dp`, balanced Light/Dark/OLED translucent veil
+ * alphas, and crisp elevation shadow) for high legibility over Light, Dark, OLED, and full-bleed
+ * artwork backgrounds while explicitly keeping `allowAdaptiveLumaSampling = false` so WeiloX's
+ * event-driven zero-scroll-polling `BackdropLuminanceSampler` remains the single polarity pipeline.
  */
 fun buildWeiloMochiGlassTuning(liquidTuning: LiquidGlassTuning): MochiGlassTuning {
     val surfaceOptics = liquidTuning.optics.surfaceDefault
     val menuOptics = liquidTuning.optics.contextMenuPanel
     val press = liquidTuning.pressHighlight
+    val calibratedThickBlur = maxOf(menuOptics.blurRadius, surfaceOptics.blurRadius, 8.dp)
     return MochiGlassTuning.Default.copy(
         regularBlurRadius = surfaceOptics.blurRadius,
-        thickBlurRadius = menuOptics.blurRadius.coerceAtLeast(surfaceOptics.blurRadius),
-        frostedBlurRadius = (surfaceOptics.blurRadius * 2f).coerceAtLeast(8.dp),
+        thickBlurRadius = calibratedThickBlur,
+        frostedBlurRadius = (surfaceOptics.blurRadius * 2.5f).coerceAtLeast(10.dp),
         refractionHeight = surfaceOptics.refractionHeight,
         refractionAmount = surfaceOptics.refractionAmount,
         depthEffect = surfaceOptics.depthEffect,
         chromaticAberration = surfaceOptics.chromaticAberration,
         vibrancy = surfaceOptics.vibrancy,
+        highlightAlpha = 0.30f,
         highlightColorAlphaLight = press.backdropHighlightColorAlphaLight,
         highlightColorAlphaDark = press.backdropHighlightColorAlphaDark,
+        shadowRadius = 16.dp,
+        shadowAlphaLight = 0.14f,
+        shadowAlphaDark = 0.28f,
         pressHighlightScale = press.masterBrightnessScale.coerceIn(0f, 1f),
+        thickTintAlphaLight = 0.60f,
+        thickTintAlphaDark = 0.52f,
         allowAdaptiveLumaSampling = false,
+    )
+}
+
+/**
+ * Bridges WeiloX's single-pass [LiquidBackdrop] into Mochi's `LocalMochiBackdrop` and overlay
+ * backdrop sources (`LocalGlassSources`) via [LiquidBackdrop.asRawBackdrop] + [mochiBackdropFromRaw]
+ * with zero duplicate `GraphicsLayer` recording passes and zero idle overhead.
+ */
+@Composable
+fun ProvideWeiloMochiBackdrop(
+    backdrop: LiquidBackdrop?,
+    content: @Composable () -> Unit,
+) {
+    val mochiBackdrop = remember(backdrop) {
+        mochiBackdropFromRaw(backdrop?.asRawBackdrop())
+    }
+    ProvideMochiExternalBackdrop(
+        backdrop = mochiBackdrop,
+        content = content,
     )
 }
 

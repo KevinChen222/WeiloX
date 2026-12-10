@@ -513,6 +513,13 @@ class LiquidBackdrop internal constructor(
     internal val recordingToken: Any = raw.recordingToken,
 )
 
+/**
+ * Exposes the underlying opaque backdrop handle for zero-duplicate-recording bridging into external
+ * glass engines (such as Mochi's `mochiBackdropFromRaw`) while keeping `:core:liquidglass` free of
+ * third-party UI framework imports.
+ */
+fun LiquidBackdrop.asRawBackdrop(): Any = raw
+
 val LocalLiquidBackdrop: ProvidableCompositionLocal<LiquidBackdrop?> =
     staticCompositionLocalOf { null }
 

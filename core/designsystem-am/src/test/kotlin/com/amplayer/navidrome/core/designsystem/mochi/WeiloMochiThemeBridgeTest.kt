@@ -36,6 +36,10 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import ui.feice.mochi.basic.menu.MochiCoverDismissPolicy
+import ui.feice.mochi.basic.menu.MochiReopenSuppressionGuard
 import ui.feice.mochi.icons.MochiIconStyle
 import ui.feice.mochi.theme.MochiGraphicsLevel
 import ui.feice.mochi.theme.defaultMotionScheme
@@ -275,9 +279,12 @@ class WeiloMochiThemeBridgeTest {
     fun glassTuningBridge_alignsWithLiquidGlassTuningAndDisablesPollingLuma() {
         val defaultMochiTuning = buildWeiloMochiGlassTuning(LiquidGlassTuning.Default)
         assertEquals(4.dp, defaultMochiTuning.regularBlurRadius)
-        assertEquals(4.dp, defaultMochiTuning.thickBlurRadius)
+        assertEquals(8.dp, defaultMochiTuning.thickBlurRadius)
         assertEquals(10.dp, defaultMochiTuning.refractionHeight)
         assertEquals(20.dp, defaultMochiTuning.refractionAmount)
+        assertEquals(0.60f, defaultMochiTuning.thickTintAlphaLight, 0.001f)
+        assertEquals(0.52f, defaultMochiTuning.thickTintAlphaDark, 0.001f)
+        assertEquals(16.dp, defaultMochiTuning.shadowRadius)
         assertTrue(defaultMochiTuning.depthEffect)
         assertFalse(defaultMochiTuning.chromaticAberration)
         assertTrue(defaultMochiTuning.vibrancy)
@@ -302,16 +309,72 @@ class WeiloMochiThemeBridgeTest {
                     chromaticAberration = false,
                     vibrancy = true,
                 ),
+                contextMenuPanel = LiquidOpticsSpec(
+                    blurRadius = 12.dp,
+                    refractionHeight = 18.dp,
+                    refractionAmount = 34.dp,
+                    depthEffect = true,
+                    chromaticAberration = false,
+                    vibrancy = true,
+                ),
             ),
         )
         val customMochiTuning = buildWeiloMochiGlassTuning(customLiquidTuning)
         assertEquals(6.dp, customMochiTuning.regularBlurRadius)
+        assertEquals(12.dp, customMochiTuning.thickBlurRadius)
         assertEquals(14.dp, customMochiTuning.refractionHeight)
         assertEquals(26.dp, customMochiTuning.refractionAmount)
         assertEquals(0.62f, customMochiTuning.pressHighlightScale, 0.001f)
         assertEquals(0.50f, customMochiTuning.highlightColorAlphaLight, 0.001f)
         assertEquals(0.40f, customMochiTuning.highlightColorAlphaDark, 0.001f)
         assertFalse(customMochiTuning.allowAdaptiveLumaSampling)
+    }
+
+    @Test
+    fun mochiCoverDismissPolicy_enforcesCompactAnchorAntiMisclickAndReopenSuppression() {
+        val compact = Rect(left = 880f, top = 120f, right = 1012f, bottom = 252f)
+        val wide = Rect(left = 24f, top = 240f, right = 1056f, bottom = 390f)
+        val panelWidth = 732f
+
+        assertEquals(
+            compact,
+            MochiCoverDismissPolicy.resolveReservedAnchorRect(cover = true, anchorRect = compact, panelWidthPx = panelWidth),
+        )
+        assertEquals(
+            null,
+            MochiCoverDismissPolicy.resolveReservedAnchorRect(cover = false, anchorRect = compact, panelWidthPx = panelWidth),
+        )
+        assertEquals(
+            null,
+            MochiCoverDismissPolicy.resolveReservedAnchorRect(cover = true, anchorRect = wide, panelWidthPx = panelWidth),
+        )
+
+        assertTrue(
+            MochiCoverDismissPolicy.shouldDismissTapAtReservedAnchor(
+                downPos = Offset(940f, 180f),
+                upPos = Offset(944f, 184f),
+                reservedAnchorRect = compact,
+                slopPx = 24f,
+            ),
+        )
+        assertTrue(
+            MochiCoverDismissPolicy.shouldClaimDragFromReservedAnchor(
+                movedPx = 90f,
+                dragHysteresisPx = 18f,
+                touchSlopPx = 24f,
+                currentPos = Offset(940f, 290f),
+                reservedAnchorRect = compact,
+            ),
+        )
+
+        var now = 5_000L
+        val guard = MochiReopenSuppressionGuard(uptimeMsProvider = { now })
+        guard.recordDismiss(compact)
+        assertTrue(guard.isSuppressed(compact))
+        now = 5_280L
+        assertTrue(guard.isSuppressed(compact))
+        now = 5_281L
+        assertFalse(guard.isSuppressed(compact))
     }
 
     @Test

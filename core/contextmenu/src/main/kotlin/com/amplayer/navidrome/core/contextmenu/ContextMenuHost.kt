@@ -4,8 +4,6 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,15 +20,20 @@ import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
@@ -38,8 +41,15 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.layout.positionInWindow
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -54,29 +64,137 @@ import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.designsystem.theme.toLiquidGlassPalette
 import com.amplayer.navidrome.core.jelly.LocalJellyTimeScale
 import com.amplayer.navidrome.core.liquidglass.optics.LocalLiquidBackdrop
+import com.amplayer.navidrome.core.liquidglass.optics.asRawBackdrop
 import com.amplayer.navidrome.core.liquidglass.tokens.LocalLiquidGlassPalette
 import com.amplayer.navidrome.core.liquidglass.tokens.effectiveLiquidStiffness
-import com.amplayer.navidrome.core.liquidmenu.LiquidMenuAnchor
 import com.amplayer.navidrome.core.liquidmenu.LiquidMenuDragSession
-import com.amplayer.navidrome.core.liquidmenu.LiquidMenuOverlayHost
+import com.amplayer.navidrome.core.liquidmenu.LiquidMenuVerticalPreference
 import com.amplayer.navidrome.core.liquidmenu.LocalLiquidMenuDragSession
 import com.amplayer.navidrome.core.liquidmenu.liquidMenuLongPressTriggerWithRootHeight
-import com.amplayer.navidrome.core.liquidmenu.liquidMenuTarget
 import com.amplayer.navidrome.core.liquidmenu.liquidMenuTriggerWithRootHeight
 import com.amplayer.navidrome.core.liquidmenu.rememberLiquidMenuDragSession
 import kotlinx.collections.immutable.ImmutableList
+import kotlinx.coroutines.flow.distinctUntilChanged
+import ui.feice.mochi.basic.MochiAlign
+import ui.feice.mochi.basic.MochiAnchoredMenuController
+import ui.feice.mochi.basic.MochiAnchoredMenuItem
+import ui.feice.mochi.basic.MochiAnchoredMenuOverlay
+import ui.feice.mochi.basic.MochiOpenMode
+import ui.feice.mochi.basic.mochiMenuTarget
+import ui.feice.mochi.basic.rememberMochiAnchoredMenuController
+import ui.feice.mochi.effect.glass.mochiBackdropFromRaw
+import ui.feice.mochi.shape.MochiRoundedRectangle
+
+private const val WIDE_ANCHOR_THRESHOLD_DP: Float = 180f
+private const val WIDE_ANCHOR_LEFT_FRACTION: Float = 0.35f
+private const val WIDE_ANCHOR_RIGHT_FRACTION: Float = 0.65f
+private const val MOCHI_SCRUB_READY_PROGRESS: Float = 0.42f
+private const val UNREACHED_EXTERNAL_DRAG_THRESHOLD_PX: Float = 1_000_000f
 
 /**
- * Root host rendering the iOS 26 Liquid Glass context menu overlay powered by `:core:liquidmenu`:
+ * Resolved Mochi positioning & trigger-handoff specification derived from an [AmContextMenuRequest].
+ */
+@Immutable
+internal data class AmMochiMenuPlacementSpec(
+    val openMode: MochiOpenMode,
+    val anchorGapDp: Float,
+    val preferAbove: Boolean,
+    val align: MochiAlign,
+    val shouldHideTriggerSource: Boolean,
+)
+
+/**
+ * Pure placement mapper translating [AmContextMenuRequest] onto [MochiAnchoredMenuOverlay] modes:
+ * - Standard button menus (`anchorGapDp <= 0f`): [MochiOpenMode.Cover] flush over trigger with
+ *   Mochi's Cover-mode tap-original-anchor-to-dismiss anti-misclick guard and source hiding.
+ * - Explicit detached menus (`anchorGapDp > 0f`, e.g. wide MiniPlayer bar or inline popovers):
+ *   [MochiOpenMode.Detach] separated by `anchorGapDp` without hiding the trigger source.
+ */
+internal fun resolveAmMochiMenuPlacementSpec(
+    request: AmContextMenuRequest?,
+    anchorBoundsInWindow: Rect?,
+    hostWidthPx: Float,
+    density: Float,
+): AmMochiMenuPlacementSpec {
+    val rawGapDp = request?.anchorGapDp?.takeIf { it.isFinite() && it > 0f } ?: 0f
+    val openMode = if (rawGapDp > 0f) MochiOpenMode.Detach else MochiOpenMode.Cover
+    val anchorGapDp = if (openMode == MochiOpenMode.Detach) rawGapDp else 0f
+    val preferAbove = request?.verticalPreference == LiquidMenuVerticalPreference.PREFER_ABOVE
+    val shouldHideTriggerSource = openMode == MochiOpenMode.Cover && (request?.hideTriggerSource != false)
+    val align = resolveAmMochiMenuAlign(
+        anchorBoundsInWindow = anchorBoundsInWindow,
+        hostWidthPx = hostWidthPx,
+        density = density,
+    )
+    return AmMochiMenuPlacementSpec(
+        openMode = openMode,
+        anchorGapDp = anchorGapDp,
+        preferAbove = preferAbove,
+        align = align,
+        shouldHideTriggerSource = shouldHideTriggerSource,
+    )
+}
+
+internal fun resolveAmMochiMenuAlign(
+    anchorBoundsInWindow: Rect?,
+    hostWidthPx: Float,
+    density: Float,
+): MochiAlign {
+    if (anchorBoundsInWindow == null || anchorBoundsInWindow.isEmpty || !hostWidthPx.isFinite() || hostWidthPx <= 0f) {
+        return MochiAlign.End
+    }
+    val safeDensity = if (density.isFinite() && density > 0f) density else 1f
+    val isWideAnchor = anchorBoundsInWindow.width >= WIDE_ANCHOR_THRESHOLD_DP * safeDensity
+    val centerFraction = (anchorBoundsInWindow.center.x / hostWidthPx).coerceIn(0f, 1f)
+    return if (isWideAnchor) {
+        when {
+            centerFraction < WIDE_ANCHOR_LEFT_FRACTION -> MochiAlign.Start
+            centerFraction > WIDE_ANCHOR_RIGHT_FRACTION -> MochiAlign.End
+            else -> MochiAlign.Center
+        }
+    } else {
+        if (centerFraction >= 0.5f) MochiAlign.End else MochiAlign.Start
+    }
+}
+
+/**
+ * Pure mapper converting [AmContextMenuAction] rows into [MochiAnchoredMenuItem] entries while
+ * preserving group dividers (`groupIndex`), subtitles, disclosure chevrons, destructive & active
+ * tints, and deterministic `testTag` contracts.
+ */
+internal fun buildMochiAnchoredMenuItems(
+    actions: List<AmContextMenuAction>,
+    brandAccent: Color,
+    resolveIcon: (ImageVector) -> ImageVector = { it },
+    onSelect: (AmContextMenuAction) -> Unit,
+): List<MochiAnchoredMenuItem> = actions.map { action ->
+    MochiAnchoredMenuItem(
+        id = action.id,
+        label = action.label,
+        subtitle = action.subtitle,
+        icon = action.icon?.let(resolveIcon),
+        trailingIcon = null,
+        checked = false,
+        destructive = action.isDestructive,
+        enabled = true,
+        showChevron = action.showChevron,
+        activeTint = if (action.isDestructive || !action.isActive) null else (action.activeTint ?: brandAccent),
+        groupIndex = action.groupId,
+        testTag = action.testTag ?: "context_menu_action_${action.id}",
+        onClick = { onSelect(action) },
+    )
+}
+
+/**
+ * Root host rendering the unified iOS 26 Liquid Glass context menu overlay powered by Mochi's
+ * [MochiAnchoredMenuOverlay]:
  * - Zero full-screen background blur, zero background recede scaling, and zero full-screen dim
  *   scrim — underlying screens remain 100% sharp and un-dimmed.
- * - Provides [LocalAmContextMenuState] and [LocalLiquidMenuDragSession] across both [content] and
- *   [LiquidMenuOverlayHost] so triggers using [Modifier.liquidMenuTrigger] /
- *   [Modifier.amContextMenuAnchorTrigger] hand off press-hold-drag seamlessly into the panel.
- * - Renders a `244.dp` wide, `32.dp` G2 continuous-squircle frosted Liquid Glass panel (`10.dp`
- *   concentric inset -> `22.dp` quick-tile & row highlight radius) aligned with Mochi `Ios27Menu`,
- *   with a single unified sliding highlight pill morphing continuously across top quick-action
- *   tiles and grouped vertical rows, plus elastic rubberband overscroll stretch and selection haptics.
+ * - Provides [LocalAmContextMenuState] and [LocalLiquidMenuDragSession] across [content], bridging
+ *   trigger press-hold-drag sessions, source-trigger handoff hiding, and reopen suppression cleanly
+ *   with [MochiAnchoredMenuController].
+ * - Bridges [AmContextMenuRequest.backdrop] via `mochiBackdropFromRaw(backdrop?.asRawBackdrop())`
+ *   with zero duplicate `GraphicsLayer` recording passes.
  */
 @Composable
 fun AmContextMenuHost(
@@ -86,7 +204,9 @@ fun AmContextMenuHost(
     content: @Composable () -> Unit,
 ) {
     val haptics = rememberAmHaptics()
+    val density = LocalDensity.current
     val dragSession = rememberLiquidMenuDragSession()
+    val mochiController = rememberMochiAnchoredMenuController()
     val targetRequest = state.currentRequest
     val immediateDismissEpoch = state.immediateDismissEpoch
 
@@ -100,67 +220,272 @@ fun AmContextMenuHost(
         renderedRequest = null
     }
 
-    DisposableEffect(state) {
-        onDispose {
-            state.updateOverlayMounted(false)
-        }
+    var rootToWindowOffset by remember { mutableStateOf(Offset.Zero) }
+    var hostWidthPx by remember { mutableFloatStateOf(0f) }
+    var lastDragPosInWindow by remember { mutableStateOf<Offset?>(null) }
+
+    val active = renderedRequest
+    val isVisible = targetRequest != null
+    val useDarkCards = active?.isDarkSurface ?: isDarkSurface ?: AmTheme.colors.isDark
+    val localGlassPalette = LocalLiquidGlassPalette.current
+    val activeGlassPalette = remember(active?.ambientPalette, localGlassPalette) {
+        active?.ambientPalette?.toLiquidGlassPalette() ?: localGlassPalette
+    }
+    val menuBackdrop = active?.backdrop ?: LocalLiquidBackdrop.current
+    val mochiExternalBackdrop = remember(menuBackdrop) {
+        mochiBackdropFromRaw(menuBackdrop?.asRawBackdrop())
+    }
+    val activeAnchorInWindow = remember(active?.anchorBoundsInRoot, rootToWindowOffset) {
+        active?.anchorBoundsInRoot
+            ?.takeIf { !it.isEmpty }
+            ?.translate(rootToWindowOffset)
+    }
+    val placementSpec = remember(active, activeAnchorInWindow, hostWidthPx, density.density) {
+        resolveAmMochiMenuPlacementSpec(
+            request = active,
+            anchorBoundsInWindow = activeAnchorInWindow,
+            hostWidthPx = hostWidthPx,
+            density = density.density,
+        )
     }
 
     val currentHaptics by rememberUpdatedState(haptics)
+    val currentActive by rememberUpdatedState(active)
+    val currentPlacementSpec by rememberUpdatedState(placementSpec)
+    val currentVisible by rememberUpdatedState(isVisible)
+    val currentAnchorInWindow by rememberUpdatedState(activeAnchorInWindow)
+    val currentRootToWindow by rememberUpdatedState(rootToWindowOffset)
+
+    DisposableEffect(state, dragSession) {
+        onDispose {
+            state.updateOverlayMounted(false)
+            dragSession.updateOverlayVisibility(visible = false)
+            dragSession.updateMenuReadyForScrub(false)
+            dragSession.updateMountedAnchor(anchorId = null, anchorBoundsInRoot = null, hidden = false)
+            dragSession.onRequestDismiss = null
+            dragSession.onReleaseOutside = null
+        }
+    }
+
     LaunchedEffect(targetRequest) {
         if (targetRequest != null) {
             currentHaptics.tick()
         }
     }
 
+    LaunchedEffect(immediateDismissEpoch) {
+        if (immediateDismissEpoch != 0L && state.currentRequest == null) {
+            dragSession.notifyImmediateDismiss()
+            mochiController.cancelExternalDrag()
+            lastDragPosInWindow = null
+        }
+    }
+
+    LaunchedEffect(isVisible, active?.anchorId, active?.anchorBoundsInRoot) {
+        if (isVisible) {
+            dragSession.updateOverlayVisibility(
+                visible = true,
+                anchorId = active?.anchorId,
+                anchorBoundsInRoot = active?.anchorBoundsInRoot,
+            )
+        } else {
+            dragSession.updateOverlayVisibility(visible = false)
+            dragSession.updateMenuReadyForScrub(false)
+        }
+    }
+
+    // Mirror Mochi's Cover-mode trigger hiding and scrub-readiness back into LiquidMenuDragSession
+    // so existing triggers (e.g. unified toolbar capsules and row buttons) stay synchronized.
+    LaunchedEffect(mochiController, dragSession) {
+        snapshotFlow {
+            Triple(
+                mochiController.isTriggerHidden,
+                mochiController.morphProgress,
+                mochiController.isOverlayMounted,
+            )
+        }.distinctUntilChanged().collect { (triggerHidden, morphProgress, _) ->
+            val req = currentActive
+            val hideSource = currentPlacementSpec.shouldHideTriggerSource && triggerHidden
+            dragSession.updateMountedAnchor(
+                anchorId = req?.anchorId,
+                anchorBoundsInRoot = req?.anchorBoundsInRoot,
+                hidden = hideSource,
+            )
+            dragSession.updateMenuReadyForScrub(currentVisible && morphProgress >= MOCHI_SCRUB_READY_PROGRESS)
+        }
+    }
+
+    // Bind dismissal & zero-lift drag commit callbacks from triggers using LocalLiquidMenuDragSession.
+    DisposableEffect(dragSession, mochiController) {
+        dragSession.onRequestDismiss = {
+            mochiController.recordDismiss(currentAnchorInWindow)
+            state.dismiss()
+        }
+        dragSession.onReleaseOutside = {
+            if (mochiController.isExternalDragging) {
+                mochiController.finishExternalDrag(
+                    finalPointerInWindow = lastDragPosInWindow,
+                    dismissIfReleasedOutside = false,
+                )
+                lastDragPosInWindow = null
+            }
+        }
+        onDispose {
+            dragSession.onRequestDismiss = null
+            dragSession.onReleaseOutside = null
+        }
+    }
+
+    // Stream live root-space external drag coordinates from triggers into MochiAnchoredMenuController.
+    LaunchedEffect(dragSession, mochiController) {
+        var wasDragging = false
+        snapshotFlow {
+            Triple(
+                dragSession.isDragging,
+                dragSession.dragPositionInRoot,
+                dragSession.hasMovedBeyondDragThreshold,
+            )
+        }.collect { (isDragging, posInRoot, movedBeyond) ->
+            if (isDragging && posInRoot != null) {
+                val posInWindow = posInRoot + currentRootToWindow
+                lastDragPosInWindow = posInWindow
+                if (!wasDragging) {
+                    wasDragging = true
+                    mochiController.startExternalDrag(
+                        pointerInWindow = posInWindow,
+                        movedBeyondThreshold = movedBeyond,
+                    )
+                } else if (!mochiController.isExternalDragging) {
+                    mochiController.startExternalDrag(
+                        pointerInWindow = posInWindow,
+                        movedBeyondThreshold = movedBeyond,
+                    )
+                } else {
+                    mochiController.updateExternalDrag(
+                        pointerInWindow = posInWindow,
+                        dragThresholdPx = if (movedBeyond) 0f else UNREACHED_EXTERNAL_DRAG_THRESHOLD_PX,
+                    )
+                }
+            } else if (wasDragging) {
+                wasDragging = false
+                if (mochiController.isExternalDragging) {
+                    mochiController.cancelExternalDrag()
+                }
+                lastDragPosInWindow = null
+            }
+        }
+    }
+
+    val brandAccent = AmTheme.colors.brandPrimary
+    val starFilledIcon = WeiloMochiIcons.star(selected = true)
+    val starOutlineIcon = WeiloMochiIcons.star(selected = false)
+    val resolveDisplayIcon: (ImageVector) -> ImageVector = remember(starFilledIcon, starOutlineIcon) {
+        { icon ->
+            when (icon) {
+                AmIcons.StarFilled -> starFilledIcon
+                AmIcons.StarOutline -> starOutlineIcon
+                else -> icon
+            }
+        }
+    }
+    val surfaceTokens = remember(useDarkCards, activeGlassPalette) {
+        resolveAmContextMenuSurfaceTokens(
+            isDarkSurface = useDarkCards,
+            glassPalette = activeGlassPalette,
+        )
+    }
+
+    val onSelectAction: (AmContextMenuAction) -> Unit = remember(state, dragSession, mochiController) {
+        { action ->
+            val req = currentActive ?: state.currentRequest
+            if (req != null) {
+                dispatchAmContextMenuAction(
+                    state = state,
+                    dragSession = dragSession,
+                    expectedRequest = req,
+                    action = action,
+                    onHapticTick = { currentHaptics.tick() },
+                    mochiController = mochiController,
+                    anchorBoundsInWindow = currentAnchorInWindow,
+                )
+            }
+        }
+    }
+
+    val mochiItems = remember(active, brandAccent, resolveDisplayIcon, onSelectAction) {
+        if (active == null || active.actions.isEmpty()) {
+            emptyList()
+        } else {
+            buildMochiAnchoredMenuItems(
+                actions = active.actions,
+                brandAccent = brandAccent,
+                resolveIcon = resolveDisplayIcon,
+                onSelect = onSelectAction,
+            )
+        }
+    }
+
+    val hasCompactHeader = active?.header?.title?.isNotBlank() == true
+    val hasPromptTitle = !active?.promptTitle?.trim().isNullOrEmpty()
+    val hasQuickActions = active?.quickActions?.isNotEmpty() == true
+    val headerSlot: (@Composable () -> Unit)? = if (active != null && (hasCompactHeader || hasPromptTitle || hasQuickActions)) {
+        {
+            AmContextMenuHeaderAndQuickSection(
+                request = active,
+                tokens = surfaceTokens,
+                hoveredTargetKey = mochiController.hoveredTargetKey,
+                resolveIcon = resolveDisplayIcon,
+                onSelect = onSelectAction,
+            )
+        }
+    } else {
+        null
+    }
+
     CompositionLocalProvider(
         LocalAmContextMenuState provides state,
         LocalLiquidMenuDragSession provides dragSession,
     ) {
-        Box(modifier = modifier.fillMaxSize()) {
-            content()
-
-            val active = renderedRequest
-            val isVisible = targetRequest != null
-            val useDarkCards = active?.isDarkSurface ?: isDarkSurface ?: AmTheme.colors.isDark
-            val localGlassPalette = LocalLiquidGlassPalette.current
-            val activeGlassPalette = remember(active?.ambientPalette, localGlassPalette) {
-                active?.ambientPalette?.toLiquidGlassPalette() ?: localGlassPalette
-            }
-            val menuBackdrop = active?.backdrop ?: LocalLiquidBackdrop.current
-            val anchor = remember(active) {
-                active?.toLiquidMenuAnchor() ?: LiquidMenuAnchor(
-                    preferredWidthDp = AM_CONTEXT_MENU_WIDTH_DP,
-                    cornerRadiusDp = AM_CONTEXT_MENU_CORNER_RADIUS_DP,
-                    anchorGapDp = 0f,
-                )
-            }
-
-            LiquidMenuOverlayHost(
-                visible = isVisible,
-                anchor = anchor,
-                onDismiss = { state.dismiss() },
-                onCommitTarget = { targetId ->
-                    val expected = renderedRequest ?: state.currentRequest ?: return@LiquidMenuOverlayHost
-                    val matched = expected.findActionById(targetId) ?: return@LiquidMenuOverlayHost
-                    dispatchAmContextMenuAction(
-                        state = state,
-                        dragSession = dragSession,
-                        expectedRequest = expected,
-                        action = matched,
-                        onHapticTick = { currentHaptics.tick() },
-                    )
-                },
-                backdrop = menuBackdrop,
-                isDarkSurface = useDarkCards,
-                ambientPalette = activeGlassPalette,
-                dragSession = dragSession,
-                immediateDismissEpoch = immediateDismissEpoch,
-                onHoveredTargetChanged = { targetId ->
-                    if (targetId != null) {
-                        currentHaptics.tick()
+        Box(
+            modifier = modifier
+                .fillMaxSize()
+                .onGloballyPositioned { coords ->
+                    if (coords.isAttached) {
+                        rootToWindowOffset = coords.positionInWindow() - coords.positionInRoot()
+                        hostWidthPx = coords.size.width.toFloat()
                     }
                 },
+        ) {
+            content()
+
+            MochiAnchoredMenuOverlay(
+                visible = isVisible,
+                onDismissRequest = {
+                    val activeReq = state.currentRequest ?: currentActive
+                    if (activeReq != null) {
+                        dragSession.recordDismissedAnchor(
+                            anchorId = activeReq.anchorId,
+                            anchorBoundsInRoot = activeReq.anchorBoundsInRoot,
+                        )
+                    }
+                    mochiController.recordDismiss(currentAnchorInWindow)
+                    state.dismiss()
+                },
+                anchorBoundsInWindow = activeAnchorInWindow,
+                anchorYFraction = active?.anchorYFraction ?: 0.45f,
+                openMode = placementSpec.openMode,
+                align = placementSpec.align,
+                anchorGap = placementSpec.anchorGapDp.dp,
+                preferAbove = placementSpec.preferAbove,
+                panelWidth = (active?.preferredWidthDp ?: AM_CONTEXT_MENU_WIDTH_DP).dp,
+                panelCornerRadius = (active?.cornerRadiusDp ?: AM_CONTEXT_MENU_CORNER_RADIUS_DP).dp,
+                externalBackdrop = mochiExternalBackdrop,
+                isDarkSurfaceOverride = useDarkCards,
+                controller = mochiController,
+                autoDismissOnSelect = false,
+                immediateDismissEpoch = immediateDismissEpoch,
+                headerContent = headerSlot,
+                items = mochiItems,
                 onCollapseFinished = {
                     if (state.currentRequest == null) {
                         renderedRequest = null
@@ -169,49 +494,27 @@ fun AmContextMenuHost(
                 },
                 scrimTestTag = "am_context_menu_scrim",
                 panelTestTag = active?.panelTestTag ?: "am_context_menu_sheet",
-            ) { hostScope ->
-                val req = renderedRequest ?: return@LiquidMenuOverlayHost
-                val surfaceTokens = remember(hostScope.isDarkSurface, activeGlassPalette) {
-                    resolveAmContextMenuSurfaceTokens(
-                        isDarkSurface = hostScope.isDarkSurface,
-                        glassPalette = activeGlassPalette,
-                    )
-                }
-                val onSelectAction: (AmContextMenuAction) -> Unit = { action ->
-                    dispatchAmContextMenuAction(
-                        state = state,
-                        dragSession = dragSession,
-                        expectedRequest = req,
-                        action = action,
-                        onHapticTick = { currentHaptics.tick() },
-                    )
-                }
-                AmContextMenuPanelContent(
-                    request = req,
-                    tokens = surfaceTokens,
-                    hoveredTargetId = hostScope.hoveredTargetId,
-                    onSelect = onSelectAction,
-                )
-            }
+            )
         }
     }
 }
 
 /**
- * Interior panel layout mounted inside [LiquidMenuOverlayHost]'s unified target registry,
- * sliding highlight pill, and panel drag surface.
+ * Header & top 3-column quick-action section mounted inside [MochiAnchoredMenuOverlay]'s
+ * `headerContent` slot so quick-action tiles share Mochi's unified target registry, dual-spring
+ * trailing highlight pill, fingertip glow, and Cover-mode anti-misclick guard alongside `items`.
  */
 @Composable
-private fun AmContextMenuPanelContent(
+private fun AmContextMenuHeaderAndQuickSection(
     request: AmContextMenuRequest,
     tokens: AmContextMenuSurfaceTokens,
-    hoveredTargetId: String?,
+    hoveredTargetKey: String?,
+    resolveIcon: (ImageVector) -> ImageVector,
     onSelect: (AmContextMenuAction) -> Unit,
 ) {
     val header = request.header?.takeIf { it.title.isNotBlank() }
     val promptTitle = request.promptTitle?.trim()?.takeIf { it.isNotEmpty() }
     val hasQuickActions = request.quickActions.isNotEmpty()
-    val hasActions = request.actions.isNotEmpty()
 
     Column(modifier = Modifier.fillMaxWidth()) {
         if (header != null) {
@@ -219,7 +522,7 @@ private fun AmContextMenuPanelContent(
                 header = header,
                 tokens = tokens,
             )
-            if (promptTitle != null || hasQuickActions || hasActions) {
+            if (promptTitle != null || hasQuickActions) {
                 ContextMenuInsetDivider(color = tokens.dividerColor)
             }
         }
@@ -240,7 +543,7 @@ private fun AmContextMenuPanelContent(
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 12.dp),
             )
-            if (hasQuickActions || hasActions) {
+            if (hasQuickActions) {
                 ContextMenuInsetDivider(color = tokens.dividerColor)
             }
         }
@@ -249,20 +552,8 @@ private fun AmContextMenuPanelContent(
             ContextMenuQuickActionStrip(
                 quickActions = request.quickActions,
                 tokens = tokens,
-                hoveredTargetId = hoveredTargetId,
-                onSelect = onSelect,
-            )
-            if (hasActions) {
-                ContextMenuInsetDivider(color = tokens.dividerColor)
-            }
-        }
-
-        if (hasActions) {
-            ContextMenuActionList(
-                actions = request.actions,
-                tokens = tokens,
-                hoveredTargetId = hoveredTargetId,
-                hasSectionAbove = header != null || hasQuickActions,
+                hoveredTargetKey = hoveredTargetKey,
+                resolveIcon = resolveIcon,
                 onSelect = onSelect,
             )
         }
@@ -339,15 +630,16 @@ private fun ContextMenuCompactHeader(
 }
 
 /**
- * Top 3-column horizontal quick-action strip (`~68.dp` tall tiles with `22.dp` concentric pill
- * targets inside a `10.dp` panel inset) sharing the same continuous sliding highlight pill as the
- * vertical action list below.
+ * Top 3-column horizontal quick-action strip (`~68.dp` tall icon+label tiles, or compact `46.dp`
+ * text-only confirm tiles) registered with [Modifier.mochiMenuTarget] so tiles share the same
+ * continuous dual-spring highlight pill, fingertip glow, and drag-select handoff as rows below.
  */
 @Composable
 private fun ContextMenuQuickActionStrip(
     quickActions: ImmutableList<AmContextMenuAction>,
     tokens: AmContextMenuSurfaceTokens,
-    hoveredTargetId: String?,
+    hoveredTargetKey: String?,
+    resolveIcon: (ImageVector) -> ImageVector,
     onSelect: (AmContextMenuAction) -> Unit,
 ) {
     val brandAccent = AmTheme.colors.brandPrimary
@@ -366,7 +658,8 @@ private fun ContextMenuQuickActionStrip(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         quickActions.take(3).forEach { action ->
-            val isHovered = hoveredTargetId == action.id
+            val targetKey = "quick:${action.id}"
+            val isHovered = hoveredTargetKey == targetKey
             val hoverScale by animateFloatAsState(
                 targetValue = if (isHovered) 1.055f else 1f,
                 animationSpec = spring(
@@ -386,23 +679,26 @@ private fun ContextMenuQuickActionStrip(
                 isHovered -> tokens.labelPrimary
                 else -> tokens.labelPrimary.copy(alpha = 0.94f)
             }
-            val interactionSource = remember(action.id) { MutableInteractionSource() }
 
             Box(
                 modifier = Modifier
                     .weight(1f)
                     .height(tileHeight)
+                    .clip(MochiRoundedRectangle(tileCornerRadius))
                     .testTag(action.testTag ?: "context_menu_action_${action.id}")
-                    .liquidMenuTarget(
-                        id = action.id,
+                    .mochiMenuTarget(
+                        key = targetKey,
+                        enabled = true,
                         cornerRadius = tileCornerRadius,
+                        onSelect = { onSelect(action) },
                     )
-                    .clickable(
-                        interactionSource = interactionSource,
-                        indication = null,
-                        role = Role.Button,
-                        onClick = { onSelect(action) },
-                    ),
+                    .semantics(mergeDescendants = true) {
+                        role = Role.Button
+                        onClick {
+                            onSelect(action)
+                            true
+                        }
+                    },
                 contentAlignment = Alignment.Center,
             ) {
                 Column(
@@ -416,7 +712,7 @@ private fun ContextMenuQuickActionStrip(
                         .padding(horizontal = 4.dp),
                 ) {
                     if (action.icon != null) {
-                        val resolvedIcon = resolveContextMenuDisplayIcon(action.icon)
+                        val resolvedIcon = resolveIcon(action.icon)
                         Image(
                             painter = rememberVectorPainter(resolvedIcon),
                             contentDescription = null,
@@ -442,157 +738,14 @@ private fun ContextMenuQuickActionStrip(
     }
 }
 
-/**
- * Grouped vertical action rows inset `8.dp` from panel walls with `12.dp` inner horizontal padding
- * (placing the `20.dp` leading icon center `30.dp` from the panel edge). Inset group hairlines
- * render only when `groupId` changes between adjacent actions.
- */
-@Composable
-private fun ContextMenuActionList(
-    actions: ImmutableList<AmContextMenuAction>,
-    tokens: AmContextMenuSurfaceTokens,
-    hoveredTargetId: String?,
-    hasSectionAbove: Boolean,
-    onSelect: (AmContextMenuAction) -> Unit,
-) {
-    val brandAccent = AmTheme.colors.brandPrimary
-    val timeScale = LocalJellyTimeScale.current
-    val singleLineHeight = AM_CONTEXT_MENU_SINGLE_ROW_HEIGHT_DP.dp
-    val twoLineHeight = AM_CONTEXT_MENU_TWO_LINE_ROW_HEIGHT_DP.dp
-
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(
-                top = if (hasSectionAbove) 6.dp else 8.dp,
-                bottom = 8.dp,
-            ),
-    ) {
-        actions.forEachIndexed { index, action ->
-            if (index > 0 && action.groupId != actions[index - 1].groupId) {
-                ContextMenuInsetDivider(
-                    color = tokens.dividerColor,
-                    modifier = Modifier.padding(vertical = 5.dp),
-                )
-            }
-
-            val hasSubtitle = !action.subtitle.isNullOrBlank()
-            val rowHeight = if (hasSubtitle) twoLineHeight else singleLineHeight
-            val isHovered = hoveredTargetId == action.id
-            val hoverScale by animateFloatAsState(
-                targetValue = if (isHovered) 1.032f else 1f,
-                animationSpec = spring(
-                    dampingRatio = 0.85f,
-                    stiffness = effectiveLiquidStiffness(520f, timeScale),
-                ),
-                label = "context_menu_row_hover_scale",
-            )
-            val primaryTint = if (action.isDestructive) tokens.destructive else tokens.labelPrimary
-            val iconTint = resolveActionIconTint(
-                action = action,
-                tokens = tokens,
-                defaultActiveTint = brandAccent,
-            )
-            val secondaryTint = if (action.isDestructive) {
-                tokens.destructive.copy(alpha = 0.72f)
-            } else {
-                tokens.labelSecondary
-            }
-            val interactionSource = remember(action.id) { MutableInteractionSource() }
-
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = AM_CONTEXT_MENU_INNER_INSET_DP.dp)
-                    .height(rowHeight)
-                    .testTag(action.testTag ?: "context_menu_action_${action.id}")
-                    .liquidMenuTarget(
-                        id = action.id,
-                        cornerRadius = AM_CONTEXT_MENU_ROW_HIGHLIGHT_CORNER_RADIUS_DP.dp,
-                    )
-                    .clickable(
-                        interactionSource = interactionSource,
-                        indication = null,
-                        role = Role.Button,
-                        onClick = { onSelect(action) },
-                    ),
-                contentAlignment = Alignment.CenterStart,
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .graphicsLayer {
-                            scaleX = hoverScale
-                            scaleY = hoverScale
-                        }
-                        .padding(horizontal = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    if (action.icon != null) {
-                        val resolvedIcon = resolveContextMenuDisplayIcon(action.icon)
-                        Image(
-                            painter = rememberVectorPainter(resolvedIcon),
-                            contentDescription = null,
-                            colorFilter = ColorFilter.tint(iconTint),
-                            modifier = Modifier.size(20.dp),
-                        )
-                        Spacer(modifier = Modifier.width(12.dp))
-                    }
-
-                    Column(
-                        modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.Center,
-                    ) {
-                        BasicText(
-                            text = action.label,
-                            style = AmTheme.typography.body.copy(
-                                fontSize = 16.sp,
-                                lineHeight = 20.sp,
-                                color = primaryTint,
-                                fontWeight = if (isHovered) FontWeight.SemiBold else FontWeight.Medium,
-                            ),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        if (hasSubtitle) {
-                            Spacer(modifier = Modifier.height(1.dp))
-                            BasicText(
-                                text = action.subtitle.orEmpty(),
-                                style = AmTheme.typography.subhead.copy(
-                                    fontSize = 12.5.sp,
-                                    lineHeight = 15.5.sp,
-                                    color = secondaryTint,
-                                    fontWeight = FontWeight.Normal,
-                                ),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                    }
-
-                    if (action.showChevron) {
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Image(
-                            painter = rememberVectorPainter(AmIcons.ChevronRight),
-                            contentDescription = null,
-                            colorFilter = ColorFilter.tint(
-                                primaryTint.copy(alpha = if (isHovered) 0.94f else 0.56f),
-                            ),
-                            modifier = Modifier.size(14.dp),
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
-
 internal fun dispatchAmContextMenuAction(
     state: AmContextMenuState,
     dragSession: LiquidMenuDragSession,
     expectedRequest: AmContextMenuRequest?,
     action: AmContextMenuAction,
     onHapticTick: () -> Unit = {},
+    mochiController: MochiAnchoredMenuController? = null,
+    anchorBoundsInWindow: Rect? = null,
 ): Boolean {
     val current = state.currentRequest ?: return false
     if (expectedRequest != null && current !== expectedRequest) return false
@@ -605,6 +758,7 @@ internal fun dispatchAmContextMenuAction(
                 anchorId = current.anchorId,
                 anchorBoundsInRoot = current.anchorBoundsInRoot,
             )
+            mochiController?.recordDismiss(anchorBoundsInWindow)
             state.dismiss()
         }
 
@@ -616,6 +770,7 @@ internal fun dispatchAmContextMenuAction(
                     anchorId = current.anchorId,
                     anchorBoundsInRoot = current.anchorBoundsInRoot,
                 )
+                mochiController?.recordDismiss(anchorBoundsInWindow)
             }
         }
 
@@ -721,15 +876,4 @@ fun Modifier.amContextMenuAnchorTrigger(
             onOpenMenu(centerYFraction, boundsInRoot)
         },
     )
-}
-
-/**
- * Resolves fallback star vectors passed from non-Composable menu builders onto Mochi's optically
- * normalized Star glyphs (`WeiloMochiIcons.star`) so every context menu shares the unified Star UI.
- */
-@Composable
-private fun resolveContextMenuDisplayIcon(icon: ImageVector): ImageVector = when (icon) {
-    AmIcons.StarFilled -> WeiloMochiIcons.star(selected = true)
-    AmIcons.StarOutline -> WeiloMochiIcons.star(selected = false)
-    else -> icon
 }

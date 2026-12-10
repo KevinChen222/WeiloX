@@ -10,7 +10,9 @@ import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
@@ -18,6 +20,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
@@ -169,6 +172,22 @@ internal fun Modifier.menuLens(
  * [sweep] 是开合会扫过的范围（浮层坐标，按钮和面板的并集再留出过冲、橡皮筋），取样按它录一次，开合途中不重录，
  * 只有面板越出时才放大一次。Android 12 的系统模糊按节点画，仍按当前面板排版
  */
+internal fun computeCompensatedCornerRadiusPx(
+    liveWidthPx: Float,
+    liveHeightPx: Float,
+    restWidthPx: Float,
+    restHeightPx: Float,
+    targetRadiusPx: Float,
+): Float {
+    val safeRestW = restWidthPx.coerceAtLeast(1f)
+    val safeRestH = restHeightPx.coerceAtLeast(1f)
+    val sx = (liveWidthPx / safeRestW).coerceAtLeast(0.08f)
+    val sy = (liveHeightPx / safeRestH).coerceAtLeast(0.08f)
+    val minScale = min(sx, sy)
+    val maxLocalRadius = min(safeRestW, safeRestH) * 0.5f
+    return (targetRadiusPx / minScale).coerceIn(1f, maxLocalRadius)
+}
+
 @Composable
 internal fun LiquidPanelGlass(
     glass: GlassFill,
@@ -181,8 +200,57 @@ internal fun LiquidPanelGlass(
     recipeThick: (() -> Float)? = null,
     shadowScale: () -> Float = { 1f },
     freezeBackdrop: (() -> Boolean)? = null,
+    target: Rect? = null,
+    dark: (() -> Boolean)? = null,
     alpha: () -> Float,
 ) {
+    // Fixed resting-size GPU-transformed glass shell when rendering a single menu panel:
+    // avoids full-screen drawBackdrop offscreen allocation, keeps lens refraction scoped to the
+    // exact panel silhouette, and eliminates post-settle shape/highlight snaps.
+    if (target != null && group == null) {
+        val density = LocalDensity.current
+        val currentTarget by rememberUpdatedState(target)
+        val restW = target.width.coerceAtLeast(1f)
+        val restH = target.height.coerceAtLeast(1f)
+        with(density) {
+            GlassSurface(
+                fill = glass,
+                cornerRadius = corner,
+                glow = null,
+                modifier = Modifier
+                    .offset { currentTarget.topLeft.round() }
+                    .size(restW.toDp(), restH.toDp()),
+                scaleX = {
+                    val t = currentTarget
+                    (frame().panel.width / t.width.coerceAtLeast(1f)).coerceAtLeast(0.05f)
+                },
+                scaleY = {
+                    val t = currentTarget
+                    (frame().panel.height / t.height.coerceAtLeast(1f)).coerceAtLeast(0.05f)
+                },
+                translationX = { frame().panel.center.x - currentTarget.center.x },
+                translationY = { frame().panel.center.y - currentTarget.center.y },
+                alpha = alpha,
+                cornerRadiusPx = {
+                    val f = frame()
+                    val t = currentTarget
+                    computeCompensatedCornerRadiusPx(
+                        liveWidthPx = f.panel.width,
+                        liveHeightPx = f.panel.height,
+                        restWidthPx = t.width,
+                        restHeightPx = t.height,
+                        targetRadiusPx = f.panelRadius,
+                    )
+                },
+                dark = dark,
+                recipeSide = recipeSide,
+                recipeThick = recipeThick,
+                shadowScale = shadowScale,
+                freezeBackdrop = freezeBackdrop,
+            )
+        }
+        return
+    }
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
         // 扫过范围只增不减：预留过冲余量并按 SweepStep 往外取整，之后的过冲 / 回弹不再每帧变
         val held = remember { arrayOfNulls<Rect>(1) }
@@ -223,6 +291,7 @@ internal fun LiquidPanelGlass(
                 val gr = group?.invoke()
                 mergeCache.get(f.panel, gr, f.buttonRadius, smooth())
             },
+            dark = dark,
             hold = ::hold,
             recipeSide = recipeSide,
             recipeThick = recipeThick,
@@ -258,6 +327,7 @@ internal fun LiquidPanelGlass(
             },
         alpha = alpha,
         cornerRadiusPx = { frame().panelRadius },
+        dark = dark,
         merge = group?.let { g ->
             {
                 val gr = g()
@@ -273,9 +343,8 @@ internal fun LiquidPanelGlass(
 }
 
 /**
- * 菜单面板的玻璃：按展开后的面板（[target]）排版一次。
- * Android 13+ 保持节点在窗口坐标静止，把移动中的面板作为局部形状传给 [GlassSurface] 并挂固定 [sweep] 扫过范围（hold），
- * 避免每帧平移 / 缩放击穿 7 级金字塔缓存；Android 12 沿用图层平移缩放。
+ * 菜单面板的玻璃：按展开后的面板（[target]）排版一次，通过 GPU `layerBlock` 缩放与平移驱动开合形变，
+ * 避免每帧重建离屏层，同时保证边缘透镜折射与连续曲率高光全程对齐面板轮廓、停稳零闪烁。
  */
 @Composable
 internal fun BoxScope.PanelGlass(
@@ -283,73 +352,35 @@ internal fun BoxScope.PanelGlass(
     target: Rect,
     frame: () -> DropdownFrame,
     corner: Dp,
-    sweep: (() -> Rect)? = null,
+    @Suppress("UNUSED_PARAMETER") sweep: (() -> Rect)? = null,
     freezeBackdrop: (() -> Boolean)? = null,
+    dark: (() -> Boolean)? = null,
     alpha: () -> Float,
 ) {
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-        // 不再以 target 作为 remember 重建 key：动态内容高度变化时原地平滑扩展合并包围盒，
-        // 避免每帧清空 held 导致金字塔与 finishLayer 反复销毁重建。
-        val held = remember { arrayOfNulls<Rect>(1) }
-        val mergeCache = remember { LiquidMergeCache() }
-        val currentTarget by rememberUpdatedState(target)
-        val currentSweep by rememberUpdatedState(sweep)
-        fun hold(): Rect {
-            val t = currentTarget
-            val origin = Offset(t.left.roundToInt().toFloat(), t.top.roundToInt().toFloat())
-            val baseRaw = currentSweep?.invoke() ?: t.inflate(0.15f * max(t.width, t.height))
-            val base = baseRaw.inflate(SweepOvershootPad)
-            val p = frame().panel
-            val last = held[0]
-            var r = if (last != null) {
-                if (last.left <= base.left && last.top <= base.top && last.right >= base.right && last.bottom >= base.bottom) {
-                    last
-                } else {
-                    snapSweep(last.unionWith(base))
-                }
-            } else {
-                snapSweep(base)
-            }
-            val inside = r.left <= p.left && r.top <= p.top && r.right >= p.right && r.bottom >= p.bottom
-            if (!inside) {
-                r = snapSweep(r.unionWith(p).inflate(SweepOvershootPad))
-            }
-            held[0] = r
-            return r.translate(-origin)
-        }
-        GlassSurface(
-            glass,
-            corner,
-            null,
-            Modifier.matchParentSize(),
-            alpha = alpha,
-            cornerRadiusPx = { frame().panelRadius },
-            merge = {
-                val t = currentTarget
-                val origin = Offset(t.left.roundToInt().toFloat(), t.top.roundToInt().toFloat())
-                mergeCache.get(frame().panel.translate(-origin), null, 0f, 0f)
-            },
-            hold = ::hold,
-            recipeSide = {
-                val t = currentTarget
-                min(t.width, t.height)
-            },
-            freezeBackdrop = freezeBackdrop,
-        )
-        return
-    }
+    val currentTarget by rememberUpdatedState(target)
     GlassSurface(
-        glass,
-        corner,
-        null,
-        Modifier.matchParentSize().graphicsLayer {
-            val f = frame()
-            translationX = f.panel.center.x - target.center.x
-            translationY = f.panel.center.y - target.center.y
-        },
-        scaleX = { frame().panel.width / target.width.coerceAtLeast(1f) },
-        scaleY = { frame().panel.height / target.height.coerceAtLeast(1f) },
+        fill = glass,
+        cornerRadius = corner,
+        glow = null,
+        modifier = Modifier.matchParentSize(),
+        scaleX = { (frame().panel.width / currentTarget.width.coerceAtLeast(1f)).coerceAtLeast(0.05f) },
+        scaleY = { (frame().panel.height / currentTarget.height.coerceAtLeast(1f)).coerceAtLeast(0.05f) },
+        translationX = { frame().panel.center.x - currentTarget.center.x },
+        translationY = { frame().panel.center.y - currentTarget.center.y },
         alpha = alpha,
+        cornerRadiusPx = {
+            val f = frame()
+            val t = currentTarget
+            computeCompensatedCornerRadiusPx(
+                liveWidthPx = f.panel.width,
+                liveHeightPx = f.panel.height,
+                restWidthPx = t.width,
+                restHeightPx = t.height,
+                targetRadiusPx = f.panelRadius,
+            )
+        },
+        dark = dark,
+        freezeBackdrop = freezeBackdrop,
     )
 }
 
@@ -361,24 +392,27 @@ internal data class FastRectClipShape(val rect: Rect, val radiusPx: Float) : Sha
     }
 }
 
-/** 运动期间走硬件 RoundedRect 快路径，停稳后切回 G2 连续圆角并单槽复用，避免滚动 / 悬停时每帧重建 Path。 */
+/** 连续 G2 超圆裁切缓存（单槽复用，避免开合停稳瞬间的形状跳变与滚动/悬停期每帧重建 Path）。 */
 internal class PanelClipShapeCache {
-    private var lastFast = false
     private var lastRect = Rect.Zero
     private var lastRadius = -1f
     private var lastSmoothing = -1f
     private var cached: Shape? = null
 
-    fun get(rect: Rect, radiusPx: Float, smoothing: Float, fast: Boolean): Shape {
+    fun get(
+        rect: Rect,
+        radiusPx: Float,
+        smoothing: Float,
+        @Suppress("UNUSED_PARAMETER") fast: Boolean = false,
+    ): Shape {
         val prev = cached
-        if (prev != null && fast == lastFast && rect == lastRect && radiusPx == lastRadius && (fast || smoothing == lastSmoothing)) {
+        if (prev != null && rect == lastRect && radiusPx == lastRadius && smoothing == lastSmoothing) {
             return prev
         }
-        lastFast = fast
         lastRect = rect
         lastRadius = radiusPx
         lastSmoothing = smoothing
-        return (if (fast) FastRectClipShape(rect, radiusPx) else G2RectClipShape(rect, radiusPx, smoothing)).also {
+        return G2RectClipShape(rect, radiusPx, smoothing).also {
             cached = it
         }
     }
