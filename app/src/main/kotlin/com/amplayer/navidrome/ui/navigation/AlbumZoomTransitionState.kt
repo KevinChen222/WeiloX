@@ -86,6 +86,23 @@ class AlbumTileBoundsRef {
     internal var topOcclusionPxProvider: (() -> Float)? = null
     internal var topChromeKey: AlbumZoomTopChromeKey? = null
 
+    /**
+     * Resolves the artwork's live unclipped root-space bounds on demand (falling back to the last
+     * observed non-empty bounds) so floating preview open/close flight lands pixel-exact even
+     * when the card is partially scrolled off-screen under a top or bottom viewport edge.
+     */
+    fun currentUnclippedBoundsInRoot(): Rect? {
+        val coords = coordinates?.takeIf { it.isAttached }
+        if (coords != null) {
+            val unclipped = coords.unclippedBoundsInRoot()
+            if (!unclipped.isEmpty) {
+                boundsInRoot = unclipped
+                return unclipped
+            }
+        }
+        return boundsInRoot?.takeIf { !it.isEmpty }
+    }
+
     fun toAnchor(
         sourceKey: String,
         cornerRadiusDp: Float = AmArtworkRadii.DetailHeroDp,

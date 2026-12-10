@@ -62,7 +62,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.lerp
 import com.amplayer.navidrome.core.designsystem.components.AmTopChromeMetrics
 import com.amplayer.navidrome.core.designsystem.components.amTrackRowPressIndication
+import com.amplayer.navidrome.core.designsystem.mochi.PreviewChromeOccluderZone
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcons
+import com.amplayer.navidrome.core.designsystem.mochi.previewChromeCapsuleOccluder
 import com.amplayer.navidrome.core.liquidglass.optics.LiquidBackdrop
 import com.amplayer.navidrome.core.liquidglass.optics.LiquidBackdropEffects
 import com.amplayer.navidrome.core.liquidglass.optics.LiquidBackdropHighlight
@@ -494,6 +496,7 @@ internal fun DetailCornerBackButton(
     Box(
         modifier = modifier
             .size(DetailCornerChromeMetrics.ControlHeight)
+            .previewChromeCapsuleOccluder(zone = PreviewChromeOccluderZone.TOP_CAPSULE)
             .testTag(testTag)
             .liquidButtonGesture(
                 state = buttonState,
@@ -725,6 +728,10 @@ internal fun DetailCornerActionCapsule(
     Row(
         modifier = modifier
             .height(DetailCornerChromeMetrics.ControlHeight)
+            .previewChromeCapsuleOccluder(
+                zone = PreviewChromeOccluderZone.TOP_CAPSULE,
+                alphaProvider = { if (dragSession?.isAnchorHidden(moreAnchorId) == true) 0f else 1f },
+            )
             .onGloballyPositioned { coords ->
                 if (coords.isAttached) {
                     capsuleBoundsInRoot = coords.boundsInRoot()

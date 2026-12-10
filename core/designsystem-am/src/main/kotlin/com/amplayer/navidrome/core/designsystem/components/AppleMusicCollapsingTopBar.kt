@@ -54,6 +54,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
+import com.amplayer.navidrome.core.designsystem.mochi.previewChromeTopFeatherOccluder
 import com.amplayer.navidrome.core.designsystem.motion.AmSheetReboundPhysics
 import com.amplayer.navidrome.core.designsystem.theme.AmColors
 import com.amplayer.navidrome.core.designsystem.theme.AmMotion
@@ -471,7 +472,11 @@ fun AmTopProgressiveScrim(
     val brushCache = remember { TopProgressiveScrimBrushCache() }
 
     Box(
-        modifier = modifier.liquidProgressiveTopBlur(
+        modifier = modifier
+            .previewChromeTopFeatherOccluder(
+                alphaProvider = alphaProvider,
+            )
+            .liquidProgressiveTopBlur(
             backdrop = backdrop,
             maxBlurRadius = maxBlurRadius,
             scrimColor = Color.Transparent,
@@ -573,6 +578,10 @@ fun AmPinnedGlassTopBar(
             Box(
                 modifier = Modifier
                     .matchParentSize()
+                    .previewChromeTopFeatherOccluder(
+                        solidFraction = 0.85f,
+                        alphaProvider = { barAlphaState.value },
+                    )
                     .liquidBackdropSurface(
                         backdrop = backdrop,
                         shape = { RectangleShape },

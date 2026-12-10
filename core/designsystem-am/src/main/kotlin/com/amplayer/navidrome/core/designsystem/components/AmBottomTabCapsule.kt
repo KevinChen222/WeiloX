@@ -88,7 +88,9 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.util.lerp
+import com.amplayer.navidrome.core.designsystem.mochi.PreviewChromeOccluderZone
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcons
+import com.amplayer.navidrome.core.designsystem.mochi.previewChromeCapsuleOccluder
 import com.amplayer.navidrome.core.designsystem.theme.AmColors
 import com.amplayer.navidrome.core.designsystem.theme.AmMotion
 import com.amplayer.navidrome.core.designsystem.theme.AmShapes
@@ -406,6 +408,10 @@ internal fun AmLiquidGlassPrimaryTabCapsule(
     // and strictly 1:1 undistorted icon/label/capsule rendering.
     Box(
         modifier = modifier
+            .previewChromeCapsuleOccluder(
+                zone = PreviewChromeOccluderZone.BOTTOM_CAPSULE,
+                alphaProvider = { if (canSampleBackdrop?.invoke() == false) 0f else 1f },
+            )
             .onSizeChanged { measuredCapsuleWidthPx = it.width.toFloat() }
             .systemGestureExclusion()
             // Keep keys strictly invariant across minimize <-> expand so the same pointer stream
@@ -1433,6 +1439,10 @@ internal fun AmCircularGlassTabButton(
         role = Role.Tab,
         canSampleBackdrop = canSampleBackdrop,
         modifier = modifier
+            .previewChromeCapsuleOccluder(
+                zone = PreviewChromeOccluderZone.BOTTOM_CAPSULE,
+                alphaProvider = { if (canSampleBackdrop?.invoke() == false) 0f else 1f },
+            )
             .testTag(destination.testTag)
             .semantics {
                 this.selected = selected
@@ -1733,6 +1743,10 @@ internal fun AmLiquidGlassSearchCapsule(
 
     Box(
         modifier = modifier
+            .previewChromeCapsuleOccluder(
+                zone = PreviewChromeOccluderZone.BOTTOM_CAPSULE,
+                alphaProvider = { if (canSampleBackdrop?.invoke() == false) 0f else 1f },
+            )
             .testTag(if (isSearchMode) "bottom_docked_search_pill" else AmTabDestination.SEARCH.testTag)
             .semantics {
                 if (!isSearchMode) {
@@ -2063,7 +2077,12 @@ internal fun AmCircularGlassCloseButton(
         allowVerticalScrollYield = false,
         role = Role.Button,
         canSampleBackdrop = canSampleBackdrop,
-        modifier = modifier.testTag("dock_search_close"),
+        modifier = modifier
+            .previewChromeCapsuleOccluder(
+                zone = PreviewChromeOccluderZone.BOTTOM_CAPSULE,
+                alphaProvider = { if (canSampleBackdrop?.invoke() == false) 0f else 1f },
+            )
+            .testTag("dock_search_close"),
     ) {
         AmTintedIcon(
             painter = rememberVectorPainter(WeiloMochiIcons.close()),

@@ -1444,7 +1444,7 @@ private class LiquidMenuLongPressTriggerNode(
                 )
                 if (hidden) {
                     placeable.placeWithLayer(0, 0) {
-                        alpha = 0f
+                        alpha = activeSession.sourceVisibilityAlpha
                     }
                 } else {
                     placeable.place(0, 0)

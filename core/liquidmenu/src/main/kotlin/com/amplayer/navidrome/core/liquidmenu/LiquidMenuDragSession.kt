@@ -6,6 +6,7 @@ import androidx.compose.runtime.ProvidableCompositionLocal
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -85,6 +86,14 @@ class LiquidMenuDragSession(
     var isOverlayHidingSource: Boolean by mutableStateOf(false)
         private set
 
+    /**
+     * Continuous visibility alpha (`0f..1f`) applied to the active handed-off source trigger/card.
+     * `1f` at rest; `0f` while lifted/covered; smoothly ramps `0f -> 1f` across floating-preview
+     * close landing so occluded covers behind translucent chrome crossfade back with zero pop.
+     */
+    var sourceVisibilityAlpha: Float by mutableFloatStateOf(1f)
+        private set
+
     /** Root-space bounds of the active overlay's anchor for automatic trigger matching. */
     var mountedAnchorBoundsInRoot: Rect? by mutableStateOf(null)
         private set
@@ -151,10 +160,11 @@ class LiquidMenuDragSession(
         isOverlayHidingSource && anchorId != null && mountedAnchorId == anchorId
 
     /**
-     * Returns `0f` when [anchorId] is handed off to the active overlay, or `1f` when visible.
+     * Returns the current visibility alpha (`0f..1f`) for [anchorId]: `sourceVisibilityAlpha` while
+     * handed off to the active overlay, or `1f` when visible.
      */
     fun triggerVisibilityAlpha(anchorId: String?): Float =
-        if (isAnchorHidden(anchorId)) 0f else 1f
+        if (isAnchorHidden(anchorId)) sourceVisibilityAlpha else 1f
 
     /**
      * Called by [Modifier.liquidMenuTrigger] immediately before invoking `onOpen` so the trigger
@@ -204,15 +214,26 @@ class LiquidMenuDragSession(
 
     /**
      * Called by [LiquidMenuOverlayHost] to synchronize live source-trigger handoff state.
-     * Passing `hidden = false` clears [mountedAnchorId] and restores live trigger visibility.
+     * Passing `hidden = false` (or `sourceAlpha >= 0.999f`) clears [mountedAnchorId] and restores
+     * live trigger visibility.
      */
     fun updateMountedAnchor(
         anchorId: String?,
         anchorBoundsInRoot: Rect? = null,
         hidden: Boolean,
+        sourceAlpha: Float = if (hidden) 0f else 1f,
     ) {
-        isOverlayHidingSource = hidden
-        if (hidden) {
+        val clampedAlpha = if (sourceAlpha.isFinite()) {
+            sourceAlpha.coerceIn(0f, 1f)
+        } else if (hidden) {
+            0f
+        } else {
+            1f
+        }
+        val effectivelyHiding = hidden && clampedAlpha < 0.999f
+        isOverlayHidingSource = effectivelyHiding
+        sourceVisibilityAlpha = if (effectivelyHiding) clampedAlpha else 1f
+        if (effectivelyHiding) {
             mountedAnchorId = anchorId
             if (anchorBoundsInRoot != null && !anchorBoundsInRoot.isEmpty) {
                 mountedAnchorBoundsInRoot = anchorBoundsInRoot
@@ -309,6 +330,7 @@ class LiquidMenuDragSession(
     fun notifyImmediateDismiss() {
         isOverlayVisible = false
         isOverlayHidingSource = false
+        sourceVisibilityAlpha = 1f
         activeAnchorId = null
         activeAnchorBoundsInRoot = null
         activeTriggerButtonBoundsInRoot = null

@@ -617,7 +617,8 @@ fun ArtistDetailScreen(
                                                 title = latestRelease.title,
                                                 subtitle = releaseSubtitle,
                                                 coverRequest = SubsonicCoverRequest.from(latestRelease, CoverArtTier.GRID_400),
-                                                sourceArtworkBoundsInRoot = anchorBounds,
+                                                sourceArtworkBoundsInRoot = releaseBoundsRef.currentUnclippedBoundsInRoot()
+                                                    ?: anchorBounds,
                                                 sourceCornerRadiusDp = AmArtworkRadii.DetailHeroDp,
                                                 onPreviewClick = { onOpenAlbum(latestRelease) },
                                             ),
@@ -806,7 +807,13 @@ fun ArtistDetailScreen(
                                                             title = album.title,
                                                             subtitle = cardSubtitle,
                                                             coverRequest = SubsonicCoverRequest.from(album, CoverArtTier.GRID_400),
-                                                            sourceArtworkBoundsInRoot = anchorBounds,
+                                                            sourceArtworkBoundsInRoot = boundsRef.currentUnclippedBoundsInRoot()
+                                                                ?: Rect(
+                                                                    anchorBounds.left,
+                                                                    anchorBounds.top,
+                                                                    anchorBounds.right,
+                                                                    anchorBounds.top + anchorBounds.width,
+                                                                ),
                                                             sourceCornerRadiusDp = AmArtworkRadii.GridCardDp,
                                                             onPreviewClick = { onOpenAlbum(album) },
                                                         ),

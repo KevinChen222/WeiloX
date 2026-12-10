@@ -658,7 +658,7 @@ fun LibraryRootScreen(
                                 sourceKey = "library_root_recent_${left.id}",
                                 onOpenAlbum = onOpenAlbum,
                                 onOpenAlbumWithAnchor = onOpenAlbumWithAnchor,
-                                onLongPress = { anchorY, anchorBounds, openDetail ->
+                                onLongPress = { anchorY, anchorBounds, artworkBounds, openDetail ->
                                     contextMenu?.showAlbumMenu(
                                         album = left,
                                         anchorYFraction = anchorY,
@@ -667,7 +667,7 @@ fun LibraryRootScreen(
                                             title = left.title,
                                             subtitle = formatLibraryGridAlbumSubtitle(left),
                                             coverRequest = SubsonicCoverRequest.from(left, CoverArtTier.GRID_400),
-                                            sourceArtworkBoundsInRoot = anchorBounds,
+                                            sourceArtworkBoundsInRoot = artworkBounds,
                                             sourceCornerRadiusDp = AmArtworkRadii.GridCardDp,
                                             onPreviewClick = { onOpenAlbum(left) },
                                         ),
@@ -690,7 +690,7 @@ fun LibraryRootScreen(
                                 sourceKey = "library_root_recent_${right.id}",
                                 onOpenAlbum = onOpenAlbum,
                                 onOpenAlbumWithAnchor = onOpenAlbumWithAnchor,
-                                onLongPress = { anchorY, anchorBounds, openDetail ->
+                                onLongPress = { anchorY, anchorBounds, artworkBounds, openDetail ->
                                     contextMenu?.showAlbumMenu(
                                         album = right,
                                         anchorYFraction = anchorY,
@@ -699,7 +699,7 @@ fun LibraryRootScreen(
                                             title = right.title,
                                             subtitle = formatLibraryGridAlbumSubtitle(right),
                                             coverRequest = SubsonicCoverRequest.from(right, CoverArtTier.GRID_400),
-                                            sourceArtworkBoundsInRoot = anchorBounds,
+                                            sourceArtworkBoundsInRoot = artworkBounds,
                                             sourceCornerRadiusDp = AmArtworkRadii.GridCardDp,
                                             onPreviewClick = { onOpenAlbum(right) },
                                         ),

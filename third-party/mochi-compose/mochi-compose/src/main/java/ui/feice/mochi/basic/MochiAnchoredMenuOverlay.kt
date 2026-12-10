@@ -33,6 +33,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.verticalScroll
@@ -60,15 +61,22 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.ClipOp
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Outline
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
@@ -177,10 +185,48 @@ private const val AnchoredPreviewMinAvailHeightPx = 200f
 private const val AnchoredPreviewMaxHeightFraction = 0.56f
 private const val AnchoredPreviewAlignLeftThreshold = 0.42f
 private const val AnchoredPreviewAlignRightThreshold = 0.58f
-private const val AnchoredPreviewMinStartScale = 0.45f
-private const val AnchoredPreviewMaxStartScale = 1.35f
+private const val AnchoredPreviewMinStartScale = 0.20f
+private const val AnchoredPreviewMaxStartScale = 1.80f
 private const val FloatingPreviewCloseSeconds = 0.24f
 private val FloatingPreviewCloseEasing = CubicBezierEasing(0.25f, 0.1f, 0.25f, 1.0f)
+internal const val FloatingPreviewSourceRevealThreshold = 0.12f
+internal const val FloatingPreviewTopMaskFadeStart = 0.18f
+internal const val FloatingPreviewTopMaskFadeEnd = 0.78f
+
+/**
+ * Window-space rounded pill/circle chrome occluder (e.g. MiniPlayer bar, bottom tab capsule,
+ * search circle, top-bar Back/Sort glass pills) that the floating preview card glides behind
+ * during open/close flight.
+ */
+@Immutable
+public data class MochiRoundedOccluder(
+    public val boundsInWindow: Rect,
+    public val cornerRadiusPx: Float,
+)
+
+/**
+ * Window-space vertical progressive blur occluder band at the top of the viewport.
+ * Above [solidEndYPx] the returning preview card dissolves fully; between [solidEndYPx] and
+ * [fadeEndYPx] it feathers smoothly into the top progressive blur.
+ */
+@Immutable
+public data class MochiTopFeatherOccluder(
+    public val solidEndYPx: Float,
+    public val fadeEndYPx: Float,
+)
+
+/**
+ * Snapshot of live chrome occluders captured when a floating preview menu opens.
+ */
+@Immutable
+public data class MochiPreviewOcclusionSpec(
+    public val bottomCapsules: List<MochiRoundedOccluder> = emptyList(),
+    public val topCapsules: List<MochiRoundedOccluder> = emptyList(),
+    public val topFeather: MochiTopFeatherOccluder? = null,
+) {
+    public val isEmpty: Boolean
+        get() = bottomCapsules.isEmpty() && topCapsules.isEmpty() && topFeather == null
+}
 
 /**
  * Geometry and click spec for an iOS-style floating preview card rendered above
@@ -190,7 +236,9 @@ private val FloatingPreviewCloseEasing = CubicBezierEasing(0.25f, 0.1f, 0.25f, 1
 public data class MochiFloatingPreviewSpec(
     public val sourceBoundsInWindow: Rect,
     public val preferredWidthDp: Dp,
-    public val footerHeightDp: Dp = 92.dp,
+    public val footerHeightDp: Dp = 64.dp,
+    public val artworkInsetDp: Dp = 12.dp,
+    public val occlusion: MochiPreviewOcclusionSpec = MochiPreviewOcclusionSpec(),
     public val onPreviewClick: (() -> Unit)? = null,
 )
 
@@ -332,6 +380,8 @@ internal fun computeAnchoredFloatingPreviewPlacement(
     measuredMenuHeightPx: Float,
     menuMaxHeightPx: Float,
     density: Float = 1f,
+    measuredPreviewHeightPx: Float? = null,
+    measuredPreviewWidthPx: Float? = null,
 ): AnchoredFloatingPreviewPlacement {
     val safeDensity = if (density.isFinite() && density > 0f) density else 1f
     val safeContainerW = if (containerW.isFinite()) containerW.coerceAtLeast(1f) else 1f
@@ -349,15 +399,32 @@ internal fun computeAnchoredFloatingPreviewPlacement(
     val availH = (floorY - ceilY).coerceAtLeast(AnchoredPreviewMinAvailHeightPx)
 
     val maxPreviewW = (safeContainerW - 2f * safeHorizMargin).coerceAtLeast(AnchoredPreviewMinContainerWidthPx)
-    var previewW = (if (preferredWidthPx.isFinite()) preferredWidthPx else maxPreviewW)
+    val basePreviewW = (if (preferredWidthPx.isFinite()) preferredWidthPx else maxPreviewW)
         .coerceIn(1f, maxPreviewW)
-    var previewH = previewW + safeFooterH
+    val hasMeasuredPreviewH = measuredPreviewHeightPx != null &&
+        measuredPreviewHeightPx.isFinite() &&
+        measuredPreviewHeightPx > 1f
+    val effectiveFooterOffsetPx = if (hasMeasuredPreviewH) {
+        val refW = if (measuredPreviewWidthPx != null &&
+            measuredPreviewWidthPx.isFinite() &&
+            measuredPreviewWidthPx > 1f
+        ) {
+            measuredPreviewWidthPx
+        } else {
+            basePreviewW
+        }
+        measuredPreviewHeightPx - refW
+    } else {
+        safeFooterH
+    }
+    var previewW = basePreviewW
+    var previewH = (previewW + effectiveFooterOffsetPx).coerceAtLeast(1f)
 
     val maxPreviewH = ((availH - safeGap) * AnchoredPreviewMaxHeightFraction).coerceAtLeast(1f)
     if (previewH > maxPreviewH) {
-        val shrunkW = (maxPreviewH - safeFooterH).coerceAtLeast(AnchoredPreviewMinWidthPx)
+        val shrunkW = (maxPreviewH - effectiveFooterOffsetPx).coerceAtLeast(AnchoredPreviewMinWidthPx)
         previewW = shrunkW.coerceAtMost(maxPreviewW)
-        previewH = previewW + safeFooterH
+        previewH = (previewW + effectiveFooterOffsetPx).coerceIn(1f, maxPreviewH)
     }
 
     val remainingMenuH = (availH - previewH - safeGap).coerceAtLeast(minMenuFloorPx)
@@ -469,6 +536,7 @@ internal fun computeFloatingPreviewTransform(
     sourceBoundsInOverlay: Rect,
     targetBoundsInOverlay: Rect,
     flightProgress: Float,
+    artworkInsetPx: Float = 0f,
 ): FloatingPreviewTransform {
     val hasValidSource = !sourceBoundsInOverlay.isEmpty &&
         sourceBoundsInOverlay.width > 1f &&
@@ -487,10 +555,12 @@ internal fun computeFloatingPreviewTransform(
             progress = clamped,
         )
     }
-    val startScale = (sourceBoundsInOverlay.width / targetW)
+    val localArtInset = if (artworkInsetPx.isFinite()) artworkInsetPx.coerceIn(0f, targetW * 0.45f) else 0f
+    val localArtSize = (targetW - 2f * localArtInset).coerceAtLeast(1f)
+    val startScale = (sourceBoundsInOverlay.width / localArtSize)
         .coerceIn(AnchoredPreviewMinStartScale, AnchoredPreviewMaxStartScale)
-    val startTx = sourceBoundsInOverlay.center.x - targetBoundsInOverlay.center.x
-    val startTy = sourceBoundsInOverlay.center.y - targetBoundsInOverlay.center.y
+    val startTx = (sourceBoundsInOverlay.left - targetBoundsInOverlay.left) - localArtInset * startScale
+    val startTy = (sourceBoundsInOverlay.top - targetBoundsInOverlay.top) - localArtInset * startScale
     val tx = startTx + (0f - startTx) * flightProgress
     val ty = startTy + (0f - startTy) * flightProgress
     val scale = (startScale + (1f - startScale) * flightProgress).coerceAtLeast(0.05f)
@@ -502,6 +572,101 @@ internal fun computeFloatingPreviewTransform(
         progress = flightProgress.coerceIn(0f, 1f),
     )
 }
+
+internal fun doesSourceOverlapBottomOccluders(
+    sourceBoundsInOverlay: Rect,
+    bottomCapsulesInOverlay: List<MochiRoundedOccluder>,
+): Boolean {
+    if (sourceBoundsInOverlay.isEmpty || bottomCapsulesInOverlay.isEmpty()) return false
+    return bottomCapsulesInOverlay.any { !it.boundsInWindow.isEmpty && sourceBoundsInOverlay.overlaps(it.boundsInWindow) }
+}
+
+internal fun doesSourceOverlapTopOccluders(
+    sourceBoundsInOverlay: Rect,
+    topFeatherInOverlay: MochiTopFeatherOccluder?,
+    topCapsulesInOverlay: List<MochiRoundedOccluder>,
+): Boolean {
+    if (sourceBoundsInOverlay.isEmpty) return false
+    if (topFeatherInOverlay != null && sourceBoundsInOverlay.top < topFeatherInOverlay.fadeEndYPx) {
+        return true
+    }
+    return topCapsulesInOverlay.any { !it.boundsInWindow.isEmpty && sourceBoundsInOverlay.overlaps(it.boundsInWindow) }
+}
+
+internal fun computeFloatingPreviewTopMaskStrength(
+    flightProgress: Float,
+    sourceOverlapsTop: Boolean,
+): Float {
+    if (!sourceOverlapsTop) return 0f
+    val f = flightProgress.coerceIn(0f, 1f)
+    if (f >= FloatingPreviewTopMaskFadeEnd) return 0f
+    return 1f - smoothstep(FloatingPreviewTopMaskFadeStart, FloatingPreviewTopMaskFadeEnd, f)
+}
+
+internal fun computeFloatingPreviewSourceRevealAlpha(
+    flightProgress: Float,
+    isClosing: Boolean,
+    previewPlaced: Boolean,
+    isVisible: Boolean = true,
+    isOverlayMounted: Boolean = true,
+): Float {
+    if (!isOverlayMounted || !previewPlaced) return 1f
+    if (!isClosing) {
+        return if (isVisible) 0f else 1f
+    }
+    val f = flightProgress.coerceIn(0f, 1f)
+    if (f >= FloatingPreviewSourceRevealThreshold) return 0f
+    return 1f - smoothstep(0f, FloatingPreviewSourceRevealThreshold, f)
+}
+
+private class TopFeatherMaskBrushCache {
+    private var cachedBucket: Int = -1
+    private var cachedSolidEndY: Float = Float.NaN
+    private var cachedFadeEndY: Float = Float.NaN
+    private var cachedBrush: Brush? = null
+
+    fun obtain(maskStrength: Float, solidEndY: Float, fadeEndY: Float): Brush {
+        val clamped = maskStrength.coerceIn(0f, 1f)
+        val bucket = (clamped * 64f).roundToInt()
+        val existing = cachedBrush
+        if (existing != null &&
+            cachedBucket == bucket &&
+            cachedSolidEndY == solidEndY &&
+            cachedFadeEndY == fadeEndY
+        ) {
+            return existing
+        }
+        val strength = bucket / 64f
+        val topAlpha = (1f - strength).coerceIn(0f, 1f)
+        val safeFadeEnd = fadeEndY.coerceAtLeast(1f)
+        val safeSolidEnd = solidEndY.coerceIn(0f, safeFadeEnd)
+        val span = (safeFadeEnd - safeSolidEnd).coerceAtLeast(1f)
+        val created = Brush.verticalGradient(
+            0.00f to Color.White.copy(alpha = topAlpha),
+            0.25f to Color.White.copy(alpha = topAlpha + (1f - topAlpha) * 0.15625f),
+            0.50f to Color.White.copy(alpha = topAlpha + (1f - topAlpha) * 0.50f),
+            0.75f to Color.White.copy(alpha = topAlpha + (1f - topAlpha) * 0.84375f),
+            1.00f to Color.White,
+            startY = safeSolidEnd,
+            endY = safeSolidEnd + span,
+        )
+        cachedBucket = bucket
+        cachedSolidEndY = solidEndY
+        cachedFadeEndY = fadeEndY
+        cachedBrush = created
+        return created
+    }
+}
+
+private fun buildRoundedOccludersPath(occluders: List<MochiRoundedOccluder>): Path =
+    Path().apply {
+        for (occluder in occluders) {
+            val rect = occluder.boundsInWindow
+            if (rect.isEmpty || rect.width <= 0.5f || rect.height <= 0.5f) continue
+            val r = occluder.cornerRadiusPx.coerceIn(0f, min(rect.width, rect.height) * 0.5f)
+            addRoundRect(RoundRect(rect = rect, cornerRadius = CornerRadius(r, r)))
+        }
+    }
 
 /**
  * Registered hit-target entry inside [MochiMenuTargetRegistry] in untransformed content coordinates.
@@ -763,8 +928,16 @@ public class MochiAnchoredMenuController {
     public var isOverlayMounted: Boolean by mutableStateOf(false)
         internal set
 
-    /** True when the Cover-mode morph has covered its anchor and the trigger should hide (`alpha = 0f`). */
+    /** True when the Cover-mode morph or floating preview owns the source trigger/card slot. */
     public var isTriggerHidden: Boolean by mutableStateOf(false)
+        internal set
+
+    /**
+     * Continuous visibility alpha (`0f..1f`) for the underlying source trigger/card.
+     * `0f` while fully covered/lifted; smoothly ramps `0f -> 1f` across floating-preview close
+     * landing so occluded covers behind translucent chrome crossfade back with zero 1-frame pop.
+     */
+    public var sourceVisibilityAlpha: Float by mutableFloatStateOf(1f)
         internal set
 
     /** Current morph openness progress in `0f..1f`. */
@@ -981,6 +1154,7 @@ public fun MochiAnchoredMenuOverlay(
             closeFrom = null
             controller.isOverlayMounted = false
             controller.isTriggerHidden = false
+            controller.sourceVisibilityAlpha = 1f
             controller.morphProgress = 0f
             controller.isMenuReadyForScrub = false
             controller.cancelExternalDrag()
@@ -1028,6 +1202,7 @@ public fun MochiAnchoredMenuOverlay(
                 measured = false
                 controller.isOverlayMounted = false
                 controller.isTriggerHidden = false
+                controller.sourceVisibilityAlpha = 1f
                 controller.morphProgress = 0f
                 currentOnMorphProgress?.invoke(0f)
                 currentOnCollapseFinished?.invoke()
@@ -1046,6 +1221,7 @@ public fun MochiAnchoredMenuOverlay(
             closeFrom = null
             controller.isOverlayMounted = false
             controller.isTriggerHidden = false
+            controller.sourceVisibilityAlpha = 1f
             controller.morphProgress = 0f
             currentOnMorphProgress?.invoke(0f)
             currentOnCollapseFinished?.invoke()
@@ -1056,6 +1232,7 @@ public fun MochiAnchoredMenuOverlay(
         onDispose {
             controller.isOverlayMounted = false
             controller.isTriggerHidden = false
+            controller.sourceVisibilityAlpha = 1f
             controller.morphProgress = 0f
             controller.isMenuReadyForScrub = false
             controller.cancelExternalDrag()
@@ -1161,9 +1338,17 @@ private fun AnchoredMenuOverlaySurface(
     var overlayOriginOnScreen by remember { mutableStateOf<Offset?>(null) }
     var containerSize by remember { mutableStateOf(Size.Zero) }
     var measuredContentHeight by remember { mutableFloatStateOf(0f) }
+    var measuredPreviewHeight by remember { mutableFloatStateOf(0f) }
+    var measuredPreviewWidth by remember { mutableFloatStateOf(0f) }
     var internalPointerOnScreen by remember { mutableStateOf<Offset?>(null) }
     var closingScheduled by remember { mutableStateOf(false) }
     var previewPlaced by remember { mutableStateOf(false) }
+
+    LaunchedEffect(activeFloatingPreview) {
+        measuredPreviewHeight = 0f
+        measuredPreviewWidth = 0f
+        previewPlaced = false
+    }
 
     LaunchedEffect(visible) {
         if (visible) closingScheduled = false
@@ -1354,6 +1539,8 @@ private fun AnchoredMenuOverlaySurface(
                 measuredMenuHeightPx = estimatedHeightPx,
                 menuMaxHeightPx = maxHeightPx,
                 density = dens,
+                measuredPreviewHeightPx = measuredPreviewHeight.takeIf { it > 0f },
+                measuredPreviewWidthPx = measuredPreviewWidth.takeIf { it > 0f },
             )
         } else {
             null
@@ -1391,8 +1578,9 @@ private fun AnchoredMenuOverlaySurface(
             latestUpward = upward
             targetRegistry.panelWidthPx = target.width
             targetRegistry.densityPx = dens
-            if (hasFloatingPreview && previewPlaced) {
+            if (hasFloatingPreview && previewPlaced && visible && controller.isOverlayMounted && closeFromProvider() == null) {
                 controller.isTriggerHidden = true
+                controller.sourceVisibilityAlpha = 0f
             }
         }
 
@@ -1483,12 +1671,45 @@ private fun AnchoredMenuOverlaySurface(
         val currentHasCustomContent by rememberUpdatedState(customContent != null)
 
         LaunchedEffect(progress, controller) {
-            snapshotFlow { morphState.value.settled }.collect { settled ->
+            snapshotFlow {
+                val mounted = controller.isOverlayMounted
+                val settled = morphState.value.settled
+                val closingFrom = closeFromProvider()
+                val sourceAlpha = if (!mounted) {
+                    1f
+                } else if (currentHasFloatingPreview) {
+                    val flight = computeFloatingPreviewFlightProgress(
+                        linearProgress = progress.value,
+                        closeFrom = closingFrom,
+                        reduceMotion = reduceMotion,
+                    )
+                    computeFloatingPreviewSourceRevealAlpha(
+                        flightProgress = flight,
+                        isClosing = closingFrom != null,
+                        previewPlaced = previewPlaced,
+                        isVisible = currentVisible,
+                        isOverlayMounted = mounted,
+                    )
+                } else {
+                    val overlapsAnchor = currentPhysicalAnchor?.let { !it.isEmpty && currentTarget.overlaps(it) } == true
+                    val hidden = currentCover && overlapsAnchor && settled > AnchoredMenuTriggerHandoffProgress
+                    if (hidden) 0f else 1f
+                }
+                Triple(mounted, settled, sourceAlpha)
+            }.collect { (mounted, settled, sourceAlpha) ->
+                if (!mounted) {
+                    controller.sourceVisibilityAlpha = 1f
+                    controller.isTriggerHidden = false
+                    controller.isMenuReadyForScrub = false
+                    return@collect
+                }
                 controller.morphProgress = settled
                 onMorphProgress(settled)
-                if (!currentHasFloatingPreview) {
-                    val overlapsAnchor = currentPhysicalAnchor?.let { !it.isEmpty && currentTarget.overlaps(it) } == true
-                    controller.isTriggerHidden = currentCover && overlapsAnchor && settled > AnchoredMenuTriggerHandoffProgress
+                controller.sourceVisibilityAlpha = sourceAlpha
+                controller.isTriggerHidden = if (currentHasFloatingPreview) {
+                    previewPlaced && sourceAlpha < 0.999f
+                } else {
+                    sourceAlpha < 0.999f
                 }
                 val ready = currentVisible && settled >= AnchoredMenuScrubReadyProgress
                 if (controller.isMenuReadyForScrub != ready) {
@@ -1781,7 +2002,9 @@ private fun AnchoredMenuOverlaySurface(
                                         val h = size.height.toFloat()
                                         if (h > 0f) {
                                             measuredContentHeight = h
-                                            onMeasured()
+                                            if (!hasFloatingPreview || measuredPreviewHeight > 0f) {
+                                                onMeasured()
+                                            }
                                         }
                                     },
                             ) {
@@ -1844,12 +2067,17 @@ private fun AnchoredMenuOverlaySurface(
 
         // Layer 3 (Foreground): Floating preview card above Layer 1/2 menu so the lifted card
         // always stays in front of the blooming/retracting menu on all screen positions (incl. bottom row).
-        // Laid out once at resting previewRect; 100% GPU graphicsLayer flight in lockstep with progress.
+        // Wrapped in a full-screen overlay-coordinate occlusion host so live bottom chrome capsules
+        // (MiniPlayer, Tab Bar, Search circle) and top progressive blur + glass pills mask the
+        // returning/departing cover seamlessly with zero per-frame Path allocations.
         if (activeFloatingPreview != null && activeFloatingPreviewContent != null && previewPlacement != null && previewSourceInOverlay != null) {
             val previewTargetRect = previewPlacement.previewRect
             val currentPreviewTargetRect by rememberUpdatedState(previewTargetRect)
             val currentPreviewSourceRect by rememberUpdatedState(previewSourceInOverlay)
             val currentOnPreviewClick by rememberUpdatedState(activeFloatingPreview.onPreviewClick)
+            val artworkInsetPx = with(density) { activeFloatingPreview.artworkInsetDp.toPx() }
+            val currentArtworkInsetPx by rememberUpdatedState(artworkInsetPx)
+
             val previewFlightState = remember(reduceMotion) {
                 derivedStateOf {
                     computeFloatingPreviewFlightProgress(
@@ -1862,85 +2090,198 @@ private fun AnchoredMenuOverlaySurface(
             val previewProgressProvider: () -> Float = remember(previewFlightState) {
                 { previewFlightState.value.coerceIn(0f, 1f) }
             }
+
+            val bottomCapsulesInOverlay = remember(activeFloatingPreview.occlusion.bottomCapsules, posWin) {
+                activeFloatingPreview.occlusion.bottomCapsules.map { occluder ->
+                    occluder.copy(boundsInWindow = occluder.boundsInWindow.translate(-posWin.x, -posWin.y))
+                }
+            }
+            val topCapsulesInOverlay = remember(activeFloatingPreview.occlusion.topCapsules, posWin) {
+                activeFloatingPreview.occlusion.topCapsules.map { occluder ->
+                    occluder.copy(boundsInWindow = occluder.boundsInWindow.translate(-posWin.x, -posWin.y))
+                }
+            }
+            val topFeatherInOverlay = remember(activeFloatingPreview.occlusion.topFeather, posWin) {
+                activeFloatingPreview.occlusion.topFeather?.let { feather ->
+                    MochiTopFeatherOccluder(
+                        solidEndYPx = feather.solidEndYPx - posWin.y,
+                        fadeEndYPx = feather.fadeEndYPx - posWin.y,
+                    )
+                }
+            }
+            val bottomCapsulePath = remember(bottomCapsulesInOverlay) {
+                buildRoundedOccludersPath(bottomCapsulesInOverlay)
+            }
+            val topCapsulePath = remember(topCapsulesInOverlay) {
+                buildRoundedOccludersPath(topCapsulesInOverlay)
+            }
+            val sourceOverlapsTop = remember(previewSourceInOverlay, topFeatherInOverlay, topCapsulesInOverlay) {
+                doesSourceOverlapTopOccluders(
+                    sourceBoundsInOverlay = previewSourceInOverlay,
+                    topFeatherInOverlay = topFeatherInOverlay,
+                    topCapsulesInOverlay = topCapsulesInOverlay,
+                )
+            }
+            val topFeatherBrushCache = remember { TopFeatherMaskBrushCache() }
+
             val previewWidthDp = with(density) { previewTargetRect.width.coerceAtLeast(1f).toDp() }
-            val previewHeightDp = with(density) { previewTargetRect.height.coerceAtLeast(1f).toDp() }
+            val maxPreviewHeightPx = ((containerSize.height - safeTop - safeBottom - 2f * AnchoredPreviewVertMarginDp * dens - gapPx)
+                .coerceAtLeast(AnchoredPreviewMinAvailHeightPx) * AnchoredPreviewMaxHeightFraction)
+                .coerceAtLeast(1f)
+            val maxPreviewHeightDp = with(density) { maxPreviewHeightPx.toDp() }
 
             Box(
                 modifier = Modifier
-                    .offset { previewTargetRect.topLeft.round() }
-                    .size(previewWidthDp, previewHeightDp)
-                    .onPlaced { coords ->
-                        if (coords.isAttached && coords.size.width > 0 && coords.size.height > 0) {
-                            if (!previewPlaced) {
-                                previewPlaced = true
-                            }
-                            controller.isTriggerHidden = true
-                        }
-                    }
+                    .fillMaxSize()
                     .graphicsLayer {
-                        val transform = computeFloatingPreviewTransform(
-                            sourceBoundsInOverlay = currentPreviewSourceRect,
-                            targetBoundsInOverlay = currentPreviewTargetRect,
+                        val maskStrength = computeFloatingPreviewTopMaskStrength(
                             flightProgress = previewFlightState.value,
+                            sourceOverlapsTop = sourceOverlapsTop,
                         )
-                        transformOrigin = TransformOrigin.Center
-                        scaleX = transform.scale
-                        scaleY = transform.scale
-                        translationX = transform.translationX
-                        translationY = transform.translationY
-                        alpha = transform.alpha
-                        compositingStrategy = if (transform.alpha < 0.999f) {
-                            CompositingStrategy.ModulateAlpha
+                        compositingStrategy = if (maskStrength > 0.005f) {
+                            CompositingStrategy.Offscreen
                         } else {
                             CompositingStrategy.Auto
                         }
                     }
-                    .semantics {
-                        role = Role.Button
-                        onClick {
-                            if (currentVisible && !controller.isExternalDragging) {
-                                currentOnPreviewClick?.invoke()
-                                dismissWithSuppression()
-                                true
-                            } else {
-                                false
+                    .drawWithContent {
+                        val flight = previewFlightState.value
+                        val maskStrength = computeFloatingPreviewTopMaskStrength(
+                            flightProgress = flight,
+                            sourceOverlapsTop = sourceOverlapsTop,
+                        )
+                        val shouldClipBottom = bottomCapsulesInOverlay.isNotEmpty() && flight < 0.98f
+                        if (shouldClipBottom) {
+                            clipPath(bottomCapsulePath, clipOp = ClipOp.Difference) {
+                                this@drawWithContent.drawContent()
                             }
+                        } else {
+                            drawContent()
                         }
-                    }
-                    .pointerInput(controller) {
-                        awaitEachGesture {
-                            val down = awaitFirstDown(requireUnconsumed = false)
-                            if (!currentVisible || controller.isExternalDragging) {
-                                return@awaitEachGesture
+                        if (maskStrength > 0.005f) {
+                            if (topFeatherInOverlay != null && topFeatherInOverlay.fadeEndYPx > 0.5f) {
+                                val featherBrush = topFeatherBrushCache.obtain(
+                                    maskStrength = maskStrength,
+                                    solidEndY = topFeatherInOverlay.solidEndYPx,
+                                    fadeEndY = topFeatherInOverlay.fadeEndYPx,
+                                )
+                                drawRect(
+                                    brush = featherBrush,
+                                    topLeft = Offset.Zero,
+                                    size = Size(
+                                        width = size.width,
+                                        height = topFeatherInOverlay.fadeEndYPx.coerceIn(0f, size.height),
+                                    ),
+                                    blendMode = BlendMode.DstIn,
+                                )
                             }
-                            down.consume()
-                            val slop = viewConfiguration.touchSlop
-                            var exceededSlop = false
-                            while (true) {
-                                val event = awaitPointerEvent()
-                                val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                                if (controller.isExternalDragging) {
-                                    return@awaitEachGesture
-                                }
-                                change.consume()
-                                if (!exceededSlop && (change.position - down.position).getDistance() > slop) {
-                                    exceededSlop = true
-                                }
-                                if (!change.pressed) {
-                                    if (!exceededSlop && currentVisible && !controller.isExternalDragging) {
-                                        if (currentOnPreviewClick != null) {
-                                            haptics.confirm()
-                                            currentOnPreviewClick?.invoke()
-                                        }
-                                        dismissWithSuppression()
-                                    }
-                                    break
-                                }
+                            if (topCapsulesInOverlay.isNotEmpty()) {
+                                drawPath(
+                                    path = topCapsulePath,
+                                    color = Color.Black,
+                                    alpha = maskStrength,
+                                    blendMode = BlendMode.DstOut,
+                                )
                             }
                         }
                     },
             ) {
-                activeFloatingPreviewContent.invoke(previewProgressProvider, previewWidthDp)
+                Box(
+                    modifier = Modifier
+                        .offset { previewTargetRect.topLeft.round() }
+                        .width(previewWidthDp)
+                        .heightIn(max = maxPreviewHeightDp)
+                        .wrapContentHeight()
+                        .onSizeChanged { size ->
+                            val w = size.width.toFloat()
+                            val h = size.height.toFloat()
+                            if (w > 0f && h > 0f) {
+                                measuredPreviewWidth = w
+                                measuredPreviewHeight = h
+                                if (measuredContentHeight > 0f) {
+                                    onMeasured()
+                                }
+                            }
+                        }
+                        .onPlaced { coords ->
+                            if (coords.isAttached && coords.size.width > 0 && coords.size.height > 0) {
+                                if (!previewPlaced) {
+                                    previewPlaced = true
+                                }
+                                if (currentVisible && controller.isOverlayMounted && closeFromProvider() == null) {
+                                    controller.isTriggerHidden = true
+                                    controller.sourceVisibilityAlpha = 0f
+                                }
+                            }
+                        }
+                        .graphicsLayer {
+                            val srcRect = currentPreviewSourceRect
+                            val hasValidSrc = !srcRect.isEmpty && srcRect.width > 1f && srcRect.height > 1f
+                            val transform = computeFloatingPreviewTransform(
+                                sourceBoundsInOverlay = srcRect,
+                                targetBoundsInOverlay = currentPreviewTargetRect,
+                                flightProgress = previewFlightState.value,
+                                artworkInsetPx = currentArtworkInsetPx,
+                            )
+                            transformOrigin = if (hasValidSrc) TransformOrigin(0f, 0f) else TransformOrigin.Center
+                            scaleX = transform.scale
+                            scaleY = transform.scale
+                            translationX = transform.translationX
+                            translationY = transform.translationY
+                            alpha = transform.alpha
+                            compositingStrategy = if (transform.alpha < 0.999f) {
+                                CompositingStrategy.ModulateAlpha
+                            } else {
+                                CompositingStrategy.Auto
+                            }
+                        }
+                        .semantics {
+                            role = Role.Button
+                            onClick {
+                                if (currentVisible && !controller.isExternalDragging) {
+                                    currentOnPreviewClick?.invoke()
+                                    dismissWithSuppression()
+                                    true
+                                } else {
+                                    false
+                                }
+                            }
+                        }
+                        .pointerInput(controller) {
+                            awaitEachGesture {
+                                val down = awaitFirstDown(requireUnconsumed = false)
+                                if (!currentVisible || controller.isExternalDragging) {
+                                    return@awaitEachGesture
+                                }
+                                down.consume()
+                                val slop = viewConfiguration.touchSlop
+                                var exceededSlop = false
+                                while (true) {
+                                    val event = awaitPointerEvent()
+                                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                    if (controller.isExternalDragging) {
+                                        return@awaitEachGesture
+                                    }
+                                    change.consume()
+                                    if (!exceededSlop && (change.position - down.position).getDistance() > slop) {
+                                        exceededSlop = true
+                                    }
+                                    if (!change.pressed) {
+                                        if (!exceededSlop && currentVisible && !controller.isExternalDragging) {
+                                            if (currentOnPreviewClick != null) {
+                                                haptics.confirm()
+                                                currentOnPreviewClick?.invoke()
+                                            }
+                                            dismissWithSuppression()
+                                        }
+                                        break
+                                    }
+                                }
+                            }
+                        },
+                ) {
+                    activeFloatingPreviewContent.invoke(previewProgressProvider, previewWidthDp)
+                }
             }
         }
     }

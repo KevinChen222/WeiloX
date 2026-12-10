@@ -2,26 +2,23 @@ package com.amplayer.navidrome.core.contextmenu
 
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -33,12 +30,15 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.util.lerp
+import kotlin.math.roundToInt
 import coil3.compose.AsyncImage
 import coil3.compose.asPainter
 import com.amplayer.navidrome.core.designsystem.components.AmIcons
@@ -51,14 +51,35 @@ import com.amplayer.navidrome.core.designsystem.theme.AmLightColors
 import com.amplayer.navidrome.core.designsystem.theme.AmOledBlackColors
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 
-internal const val AM_CONTEXT_MENU_PREVIEW_FOOTER_HEIGHT_DP: Float = 92f
+internal const val AM_CONTEXT_MENU_PREVIEW_ARTWORK_INSET_DP: Float = 12f
+internal const val AM_CONTEXT_MENU_PREVIEW_FOOTER_HEIGHT_DP: Float = 64f
 internal const val AM_CONTEXT_MENU_PREVIEW_TEST_TAG: String = "am_context_menu_album_preview"
 
-private val PreviewCardShape = RoundedCornerShape(20.dp)
-private val PreviewArtworkShape = RoundedCornerShape(10.dp)
+private const val PREVIEW_CARD_CORNER_DP: Float = 20f
+private const val PREVIEW_ARTWORK_CORNER_DP: Float = 10f
 private val PreviewCardDarkSurface = Color(0xFF1C1C1E)
 private val PreviewCardOledSurface = Color(0xFF16161A)
 private val PreviewCardLightSurface = Color(0xFFFFFFFF)
+
+private fun previewSmoothstep(edge0: Float, edge1: Float, x: Float): Float {
+    val t = ((x - edge0) / (edge1 - edge0)).coerceIn(0f, 1f)
+    return t * t * (3f - 2f * t)
+}
+
+internal fun computePreviewCardChromeAlpha(flightProgress: Float): Float =
+    previewSmoothstep(0.06f, 0.50f, flightProgress.coerceIn(0f, 1f))
+
+internal fun computePreviewCardFooterAlpha(flightProgress: Float): Float =
+    previewSmoothstep(0.14f, 0.45f, flightProgress.coerceIn(0f, 1f))
+
+private class HalfDpRoundedShapeCache {
+    private val cache = HashMap<Int, RoundedCornerShape>(32)
+
+    fun get(radiusDp: Float): RoundedCornerShape {
+        val bucket = (radiusDp.coerceAtLeast(0f) * 2f).roundToInt()
+        return cache.getOrPut(bucket) { RoundedCornerShape((bucket * 0.5f).dp) }
+    }
+}
 
 /**
  * Floating elevated album preview card rendered above the detached Mochi Liquid Glass context menu.
@@ -120,50 +141,82 @@ internal fun ContextMenuAlbumPreviewCard(
         }
     }
 
+    val density = LocalDensity.current
+    val startScale = remember(targetWidthDp, preview.sourceArtworkBoundsInRoot, density.density) {
+        val targetW = with(density) { targetWidthDp.toPx() }
+        val insetPx = with(density) { AM_CONTEXT_MENU_PREVIEW_ARTWORK_INSET_DP.dp.toPx() }
+        val localArtSize = (targetW - 2f * insetPx).coerceAtLeast(1f)
+        val srcW = preview.sourceArtworkBoundsInRoot?.takeIf { !it.isEmpty && it.width > 1f }?.width
+        if (srcW != null) (srcW / localArtSize).coerceIn(0.20f, 1.80f) else 1f
+    }
+    val sourceRadiusCompensatedDp = remember(preview.sourceCornerRadiusDp, startScale, targetWidthDp) {
+        val maxLocalRadiusDp = ((targetWidthDp.value - 2f * AM_CONTEXT_MENU_PREVIEW_ARTWORK_INSET_DP) * 0.5f)
+            .coerceAtLeast(0f)
+        (preview.sourceCornerRadiusDp / startScale).coerceIn(0f, maxLocalRadiusDp)
+    }
+    val artworkShapeCache = remember { HalfDpRoundedShapeCache() }
+
     Column(
         modifier = modifier
             .width(targetWidthDp)
-            .fillMaxHeight()
+            .wrapContentHeight()
             .testTag(AM_CONTEXT_MENU_PREVIEW_TEST_TAG)
-            .clip(PreviewCardShape)
-            .background(cardSurfaceColor)
             .drawWithCache {
                 val strokePx = 0.5.dp.toPx()
                 val halfStroke = strokePx * 0.5f
                 val stroke = Stroke(width = strokePx)
-                val radiusPx = (20.dp.toPx() - halfStroke).coerceIn(0f, size.minDimension * 0.5f)
-                val corner = CornerRadius(radiusPx, radiusPx)
+                val outerRadiusPx = PREVIEW_CARD_CORNER_DP.dp.toPx().coerceIn(0f, size.minDimension * 0.5f)
+                val outerCorner = CornerRadius(outerRadiusPx, outerRadiusPx)
+                val borderRadiusPx = (outerRadiusPx - halfStroke).coerceIn(0f, size.minDimension * 0.5f)
+                val borderCorner = CornerRadius(borderRadiusPx, borderRadiusPx)
                 val insetTopLeft = Offset(halfStroke, halfStroke)
                 val insetSize = Size(
                     width = (size.width - strokePx).coerceAtLeast(0f),
                     height = (size.height - strokePx).coerceAtLeast(0f),
                 )
                 onDrawWithContent {
+                    val chromeAlpha = computePreviewCardChromeAlpha(previewProgress())
+                    if (chromeAlpha > 0.004f) {
+                        drawRoundRect(
+                            color = cardSurfaceColor,
+                            cornerRadius = outerCorner,
+                            alpha = chromeAlpha,
+                        )
+                    }
                     drawContent()
-                    drawRoundRect(
-                        color = cardBorderColor,
-                        topLeft = insetTopLeft,
-                        size = insetSize,
-                        cornerRadius = corner,
-                        style = stroke,
-                    )
+                    if (chromeAlpha > 0.004f) {
+                        drawRoundRect(
+                            color = cardBorderColor,
+                            topLeft = insetTopLeft,
+                            size = insetSize,
+                            cornerRadius = borderCorner,
+                            style = stroke,
+                            alpha = chromeAlpha,
+                        )
+                    }
                 }
             },
     ) {
         Box(
             modifier = Modifier
-                .padding(start = 12.dp, top = 12.dp, end = 12.dp)
+                .padding(
+                    start = AM_CONTEXT_MENU_PREVIEW_ARTWORK_INSET_DP.dp,
+                    top = AM_CONTEXT_MENU_PREVIEW_ARTWORK_INSET_DP.dp,
+                    end = AM_CONTEXT_MENU_PREVIEW_ARTWORK_INSET_DP.dp,
+                )
                 .fillMaxWidth()
                 .aspectRatio(1f)
-                .clip(PreviewArtworkShape)
-                .clipToBounds()
+                .graphicsLayer {
+                    val p = previewProgress().coerceIn(0f, 1f)
+                    val radiusDp = lerp(sourceRadiusCompensatedDp, PREVIEW_ARTWORK_CORNER_DP, p)
+                    shape = artworkShapeCache.get(radiusDp)
+                    clip = true
+                }
                 .background(palette.artworkPlaceholder)
                 .drawWithCache {
                     val strokePx = 0.5.dp.toPx()
                     val halfStroke = strokePx * 0.5f
                     val stroke = Stroke(width = strokePx)
-                    val radiusPx = (10.dp.toPx() - halfStroke).coerceIn(0f, size.minDimension * 0.5f)
-                    val corner = CornerRadius(radiusPx, radiusPx)
                     val insetTopLeft = Offset(halfStroke, halfStroke)
                     val insetSize = Size(
                         width = (size.width - strokePx).coerceAtLeast(0f),
@@ -171,11 +224,14 @@ internal fun ContextMenuAlbumPreviewCard(
                     )
                     onDrawWithContent {
                         drawContent()
+                        val p = previewProgress().coerceIn(0f, 1f)
+                        val radiusDp = lerp(sourceRadiusCompensatedDp, PREVIEW_ARTWORK_CORNER_DP, p)
+                        val radiusPx = (radiusDp.dp.toPx() - halfStroke).coerceIn(0f, size.minDimension * 0.5f)
                         drawRoundRect(
                             color = palette.artworkBorder,
                             topLeft = insetTopLeft,
                             size = insetSize,
-                            cornerRadius = corner,
+                            cornerRadius = CornerRadius(radiusPx, radiusPx),
                             style = stroke,
                         )
                     }
@@ -213,17 +269,10 @@ internal fun ContextMenuAlbumPreviewCard(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .weight(1f)
                 .graphicsLayer {
-                    // Keep footer text legible immediately on lift-off and right up to close landing
-                    // so source-card text -> preview footer -> source-card text has zero blank gap.
-                    val p = previewProgress().coerceIn(0f, 1f)
-                    val t = (p / 0.18f).coerceIn(0f, 1f)
-                    val smooth = t * t * (3f - 2f * t)
-                    alpha = 0.35f + 0.65f * smooth
+                    alpha = computePreviewCardFooterAlpha(previewProgress())
                 }
                 .padding(start = 12.dp, top = 8.dp, end = 12.dp, bottom = 12.dp),
-            verticalArrangement = Arrangement.Center,
         ) {
             BasicText(
                 text = preview.title,
@@ -237,7 +286,7 @@ internal fun ContextMenuAlbumPreviewCard(
                 overflow = TextOverflow.Ellipsis,
             )
             if (preview.subtitle.isNotBlank()) {
-                Spacer(modifier = Modifier.height(3.dp))
+                Spacer(modifier = Modifier.height(2.dp))
                 BasicText(
                     text = preview.subtitle,
                     style = AmTheme.typography.subhead.copy(

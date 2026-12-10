@@ -42,7 +42,9 @@ import com.amplayer.navidrome.core.designsystem.components.LocalAmBottomChromePa
 import com.amplayer.navidrome.core.designsystem.components.LocalAmBrowseBackdropAllowed
 import com.amplayer.navidrome.core.designsystem.components.LocalAmDockBackdropScrollSignal
 import com.amplayer.navidrome.core.designsystem.components.amBottomChromeHeight
+import com.amplayer.navidrome.core.designsystem.mochi.LocalPreviewChromeOccluders
 import com.amplayer.navidrome.core.designsystem.mochi.LocalWeiloToastController
+import com.amplayer.navidrome.core.designsystem.mochi.PreviewChromeOccluderRegistry
 import com.amplayer.navidrome.core.designsystem.mochi.ProvideWeiloMochiBackdrop
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiToastHost
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloThemeRevealHost
@@ -152,6 +154,7 @@ fun AppleMusicAppShell(
         { !playerSheetState.isSettledExpanded && !navState.isModalOpen }
     }
     val albumBackdropPolarityRegistry = remember { AlbumBackdropPolarityRegistry() }
+    val previewChromeOccluders = remember { PreviewChromeOccluderRegistry() }
 
     val isSignedIn = activeServerId != null
     val systemDark = isSystemInDarkTheme()
@@ -285,6 +288,7 @@ fun AppleMusicAppShell(
             LocalLiquidBackdrop provides liquidBackdrop,
             LocalAlbumZoomController provides albumZoomController,
             LocalAlbumBackdropPolarityRegistry provides albumBackdropPolarityRegistry,
+            LocalPreviewChromeOccluders provides previewChromeOccluders,
         ) {
             ProvideWeiloMochiBackdrop(liquidBackdrop) {
             AmContextMenuHost(state = contextMenuState) {

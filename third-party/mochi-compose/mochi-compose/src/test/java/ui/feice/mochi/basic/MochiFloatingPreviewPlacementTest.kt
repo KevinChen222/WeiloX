@@ -6,6 +6,7 @@ package ui.feice.mochi.basic
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.unit.dp
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -267,22 +268,26 @@ class MochiFloatingPreviewPlacementTest {
 
     @Test
     fun flightProgressAndTransform_smoothlyOpensAndGlidesAllTheWayBackWithoutFlicker() {
-        val source = Rect(left = 570f, top = 1900f, right = 1032f, bottom = 2440f)
-        val target = Rect(left = 372f, top = 460f, right = 1032f, bottom = 1324f)
-        val expectedStartScale = (source.width / target.width).coerceIn(0.45f, 1.35f)
+        val source = Rect(left = 570f, top = 1900f, right = 1032f, bottom = 2362f)
+        val target = Rect(left = 372f, top = 460f, right = 1032f, bottom = 1258f)
+        val insetPx = 12f * density
+        val localArtSize = target.width - 2f * insetPx
+        val expectedStartScale = (source.width / localArtSize).coerceIn(0.20f, 1.80f)
+        val expectedStartTx = (source.left - target.left) - insetPx * expectedStartScale
+        val expectedStartTy = (source.top - target.top) - insetPx * expectedStartScale
 
-        // Open start: sits directly on source card with alpha = 1f
+        // Open start: inner artwork sits directly on source artwork with alpha = 1f
         val openStartFlight = computeFloatingPreviewFlightProgress(
             linearProgress = 0f,
             closeFrom = null,
             reduceMotion = false,
         )
         assertEquals(0f, openStartFlight, 1e-4f)
-        val openStartTransform = computeFloatingPreviewTransform(source, target, openStartFlight)
+        val openStartTransform = computeFloatingPreviewTransform(source, target, openStartFlight, artworkInsetPx = insetPx)
         assertEquals(1f, openStartTransform.alpha, 1e-4f)
         assertEquals(expectedStartScale, openStartTransform.scale, 1e-4f)
-        assertEquals(source.center.x - target.center.x, openStartTransform.translationX, 0.5f)
-        assertEquals(source.center.y - target.center.y, openStartTransform.translationY, 0.5f)
+        assertEquals(expectedStartTx, openStartTransform.translationX, 0.01f)
+        assertEquals(expectedStartTy, openStartTransform.translationY, 0.01f)
 
         // Open settled: sits pixel-exact at target with scale = 1f
         val openEndFlight = computeFloatingPreviewFlightProgress(
@@ -291,7 +296,7 @@ class MochiFloatingPreviewPlacementTest {
             reduceMotion = false,
         )
         assertEquals(1f, openEndFlight, 1e-4f)
-        val openEndTransform = computeFloatingPreviewTransform(source, target, openEndFlight)
+        val openEndTransform = computeFloatingPreviewTransform(source, target, openEndFlight, artworkInsetPx = insetPx)
         assertEquals(1f, openEndTransform.alpha, 1e-4f)
         assertEquals(1f, openEndTransform.scale, 1e-4f)
         assertEquals(0f, openEndTransform.translationX, 1e-4f)
@@ -310,7 +315,7 @@ class MochiFloatingPreviewPlacementTest {
             reduceMotion = false,
         )
         assertTrue("Late-close flight must still be actively settling", lateCloseFlight in 0.01f..midCloseFlight)
-        val midCloseTransform = computeFloatingPreviewTransform(source, target, midCloseFlight)
+        val midCloseTransform = computeFloatingPreviewTransform(source, target, midCloseFlight, artworkInsetPx = insetPx)
         assertEquals(1f, midCloseTransform.alpha, 1e-4f)
         assertTrue(midCloseTransform.scale > expectedStartScale && midCloseTransform.scale < 1f)
 
@@ -321,11 +326,11 @@ class MochiFloatingPreviewPlacementTest {
             reduceMotion = false,
         )
         assertEquals(0f, closeEndFlight, 1e-4f)
-        val closeEndTransform = computeFloatingPreviewTransform(source, target, closeEndFlight)
+        val closeEndTransform = computeFloatingPreviewTransform(source, target, closeEndFlight, artworkInsetPx = insetPx)
         assertEquals(1f, closeEndTransform.alpha, 1e-4f)
         assertEquals(expectedStartScale, closeEndTransform.scale, 1e-4f)
-        assertEquals(source.center.x - target.center.x, closeEndTransform.translationX, 0.5f)
-        assertEquals(source.center.y - target.center.y, closeEndTransform.translationY, 0.5f)
+        assertEquals(expectedStartTx, closeEndTransform.translationX, 0.01f)
+        assertEquals(expectedStartTy, closeEndTransform.translationY, 0.01f)
 
         // Mid-open interruption close starts continuously from exact open spring position
         val openAt04 = computeFloatingPreviewFlightProgress(0.4f, closeFrom = null, reduceMotion = false)
@@ -333,7 +338,7 @@ class MochiFloatingPreviewPlacementTest {
         assertEquals("No position jump when closing mid-open", openAt04, closeStartAt04, 1e-4f)
 
         // Empty/invalid source gracefully fades in place
-        val invalidStart = computeFloatingPreviewTransform(Rect.Zero, target, 0f)
+        val invalidStart = computeFloatingPreviewTransform(Rect.Zero, target, 0f, artworkInsetPx = insetPx)
         assertEquals(0f, invalidStart.alpha, 1e-4f)
         assertEquals(0f, invalidStart.translationX, 1e-4f)
         assertEquals(0f, invalidStart.translationY, 1e-4f)
@@ -343,7 +348,171 @@ class MochiFloatingPreviewPlacementTest {
             sourceBoundsInWindow = source,
             preferredWidthDp = 220.dp,
         )
-        assertEquals(92.dp, spec.footerHeightDp)
+        assertEquals(64.dp, spec.footerHeightDp)
+        assertEquals(12.dp, spec.artworkInsetDp)
+        assertTrue(spec.occlusion.isEmpty)
         assertNull(spec.onPreviewClick)
+    }
+
+    @Test
+    fun artworkToArtworkTransform_landsInnerArtworkWithinSubPixelToleranceAcrossAllCardSizes() {
+        val insetPx = 12f * density
+        val cases = listOf(
+            // (label, sourceArtworkBounds, previewCardWidthDp)
+            Triple("search_thumb_46dp", Rect(60f, 520f, 60f + 46f * density, 520f + 46f * density), 216f),
+            Triple("list_thumb_60dp", Rect(60f, 640f, 60f + 60f * density, 640f + 60f * density), 216f),
+            Triple("carousel_156dp", Rect(60f, 920f, 60f + 156f * density, 920f + 156f * density), 216f),
+            Triple("grid_178dp", Rect(560f, 1820f, 560f + 178f * density, 1820f + 178f * density), 216f),
+            Triple("hero_272dp", Rect(60f, 340f, 60f + 272f * density, 340f + 320f * density), 272f),
+        )
+
+        for ((label, source, previewWDp) in cases) {
+            val previewW = previewWDp * density
+            val target = Rect(left = 180f, top = 420f, right = 180f + previewW, bottom = 420f + previewW + 58f * density)
+            val transform = computeFloatingPreviewTransform(
+                sourceBoundsInOverlay = source,
+                targetBoundsInOverlay = target,
+                flightProgress = 0f,
+                artworkInsetPx = insetPx,
+            )
+            // With TransformOrigin(0f, 0f) on card at target.topLeft:
+            // screenPt = target.topLeft + translation + localPt * scale
+            val localArtSize = previewW - 2f * insetPx
+            val landedLeft = target.left + transform.translationX + insetPx * transform.scale
+            val landedTop = target.top + transform.translationY + insetPx * transform.scale
+            val landedRight = target.left + transform.translationX + (insetPx + localArtSize) * transform.scale
+            val landedBottom = target.top + transform.translationY + (insetPx + localArtSize) * transform.scale
+
+            assertEquals("$label left error", source.left, landedLeft, 0.01f)
+            assertEquals("$label top error", source.top, landedTop, 0.01f)
+            assertEquals("$label right error", source.right, landedRight, 0.01f)
+            assertEquals("$label bottom (square) error", source.top + source.width, landedBottom, 0.01f)
+        }
+    }
+
+    @Test
+    fun measuredPreviewHeight_producesCompactPortraitHeightAndStableLandscapeShrink() {
+        val source = Rect(left = 60f, top = 720f, right = 594f, bottom = 1254f)
+        // Compact 1-line title card: artwork (220 - 24 = 196dp) + 12dp top + 58dp footer = 266dp
+        val compactMeasuredH = 266f * density
+        val compactPlacement = computeAnchoredFloatingPreviewPlacement(
+            containerW = containerW,
+            containerH = containerH,
+            safeTop = safeTop,
+            safeBottom = safeBottom,
+            horizMargin = horizMargin,
+            gap = gap,
+            sourceBoundsInWindow = source,
+            preferredWidthPx = preferredWidthPx,
+            footerHeightPx = 64f * density,
+            menuWidthPx = menuWidthPx,
+            measuredMenuHeightPx = measuredMenuHeightPx,
+            menuMaxHeightPx = menuMaxHeightPx,
+            density = density,
+            measuredPreviewHeightPx = compactMeasuredH,
+            measuredPreviewWidthPx = preferredWidthPx,
+        )
+        assertEquals("Portrait card preserves exact compact measured height", compactMeasuredH, compactPlacement.previewRect.height, 0.5f)
+        assertEquals("Menu sits exactly gap below compact card", compactPlacement.previewRect.bottom + gap, compactPlacement.menuRect.top, 0.5f)
+
+        // Short landscape viewport: shrinks proportionally and stays a fixed point on re-measure
+        val landPass1 = computeAnchoredFloatingPreviewPlacement(
+            containerW = 2400f,
+            containerH = 1080f,
+            safeTop = 0f,
+            safeBottom = 48f,
+            horizMargin = horizMargin,
+            gap = gap,
+            sourceBoundsInWindow = source,
+            preferredWidthPx = preferredWidthPx,
+            footerHeightPx = 64f * density,
+            menuWidthPx = menuWidthPx,
+            measuredMenuHeightPx = 900f,
+            menuMaxHeightPx = menuMaxHeightPx,
+            density = density,
+            measuredPreviewHeightPx = compactMeasuredH,
+            measuredPreviewWidthPx = preferredWidthPx,
+        )
+        val remeasuredFooterOffset = compactMeasuredH - preferredWidthPx
+        val remeasuredH = landPass1.previewRect.width + remeasuredFooterOffset
+        val landPass2 = computeAnchoredFloatingPreviewPlacement(
+            containerW = 2400f,
+            containerH = 1080f,
+            safeTop = 0f,
+            safeBottom = 48f,
+            horizMargin = horizMargin,
+            gap = gap,
+            sourceBoundsInWindow = source,
+            preferredWidthPx = preferredWidthPx,
+            footerHeightPx = 64f * density,
+            menuWidthPx = menuWidthPx,
+            measuredMenuHeightPx = 900f,
+            menuMaxHeightPx = menuMaxHeightPx,
+            density = density,
+            measuredPreviewHeightPx = remeasuredH,
+            measuredPreviewWidthPx = landPass1.previewRect.width,
+        )
+        assertEquals("Landscape shrink width must be fixed-point stable", landPass1.previewRect.width, landPass2.previewRect.width, 0.5f)
+        assertEquals("Landscape shrink height must be fixed-point stable", landPass1.previewRect.height, landPass2.previewRect.height, 0.5f)
+    }
+
+    @Test
+    fun occluderOverlapDetection_andMaskAndSourceRevealCurves() {
+        val miniPlayer = MochiRoundedOccluder(Rect(48f, 1980f, 1032f, 2112f), cornerRadiusPx = 66f)
+        val topFeather = MochiTopFeatherOccluder(solidEndYPx = 96f, fadeEndYPx = 312f)
+        val backButton = MochiRoundedOccluder(Rect(60f, 126f, 192f, 258f), cornerRadiusPx = 66f)
+
+        val bottomCard = Rect(60f, 1680f, 540f, 2160f)
+        val midCard = Rect(60f, 920f, 540f, 1400f)
+        val topCard = Rect(60f, 160f, 540f, 640f)
+
+        assertTrue(doesSourceOverlapBottomOccluders(bottomCard, listOf(miniPlayer)))
+        assertFalse(doesSourceOverlapBottomOccluders(midCard, listOf(miniPlayer)))
+        assertTrue(doesSourceOverlapTopOccluders(topCard, topFeather, listOf(backButton)))
+        assertFalse(doesSourceOverlapTopOccluders(midCard, topFeather, listOf(backButton)))
+
+        // Top mask strength curve: 1f at flight <= 0.18, smooth falloff to 0f at flight >= 0.78
+        assertEquals(0f, computeFloatingPreviewTopMaskStrength(0.10f, sourceOverlapsTop = false), 1e-4f)
+        assertEquals(1f, computeFloatingPreviewTopMaskStrength(0f, sourceOverlapsTop = true), 1e-4f)
+        assertEquals(1f, computeFloatingPreviewTopMaskStrength(0.18f, sourceOverlapsTop = true), 1e-4f)
+        val midTopMask = computeFloatingPreviewTopMaskStrength(0.48f, sourceOverlapsTop = true)
+        assertTrue("Mid top mask should be smoothly attenuated", midTopMask in 0.40f..0.60f)
+        assertEquals(0f, computeFloatingPreviewTopMaskStrength(0.78f, sourceOverlapsTop = true), 1e-4f)
+        assertEquals(0f, computeFloatingPreviewTopMaskStrength(1f, sourceOverlapsTop = true), 1e-4f)
+
+        // Source reveal curve: 1f before placed, 0f during open, 0f while high during close, smooth 0 -> 1 over [0.12 -> 0]
+        assertEquals(1f, computeFloatingPreviewSourceRevealAlpha(0f, isClosing = false, previewPlaced = false), 1e-4f)
+        assertEquals(0f, computeFloatingPreviewSourceRevealAlpha(0.05f, isClosing = false, previewPlaced = true), 1e-4f)
+        assertEquals(0f, computeFloatingPreviewSourceRevealAlpha(0.20f, isClosing = true, previewPlaced = true), 1e-4f)
+        assertEquals(0f, computeFloatingPreviewSourceRevealAlpha(0.12f, isClosing = true, previewPlaced = true), 1e-4f)
+        val midReveal = computeFloatingPreviewSourceRevealAlpha(0.06f, isClosing = true, previewPlaced = true)
+        assertEquals(0.5f, midReveal, 0.02f)
+        assertEquals(1f, computeFloatingPreviewSourceRevealAlpha(0f, isClosing = true, previewPlaced = true), 1e-4f)
+
+        // Post-close unmount regression: clearing closeFrom while visible=false or unmounted must NEVER slam back to 0f
+        assertEquals(
+            "Unmounting overlay with closeFrom cleared must keep source visible (1f)",
+            1f,
+            computeFloatingPreviewSourceRevealAlpha(
+                flightProgress = 0f,
+                isClosing = false,
+                previewPlaced = true,
+                isVisible = false,
+                isOverlayMounted = true,
+            ),
+            1e-4f,
+        )
+        assertEquals(
+            "Unmounted overlay must always keep source visible (1f)",
+            1f,
+            computeFloatingPreviewSourceRevealAlpha(
+                flightProgress = 0f,
+                isClosing = false,
+                previewPlaced = true,
+                isVisible = true,
+                isOverlayMounted = false,
+            ),
+            1e-4f,
+        )
     }
 }

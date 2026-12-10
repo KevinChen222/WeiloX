@@ -329,10 +329,87 @@ class ContextMenuMochiHostTest {
             onAction = {},
         )
         assertEquals(preview, state.currentRequest?.albumPreview)
-        // Footer height budget (+ 12dp artwork top inset -> >= 104dp slot) fits 2-line CJK titles + 1-line subtitle
+        // Compact fallback footer offset (64dp = 76dp 2-line footer - 12dp top artwork inset)
+        // pairs with wrapContentHeight() intrinsic measurement so 1-line & 2-line cards have symmetric 12dp margins.
+        assertEquals(12f, AM_CONTEXT_MENU_PREVIEW_ARTWORK_INSET_DP, 1e-4f)
+        assertEquals(64f, AM_CONTEXT_MENU_PREVIEW_FOOTER_HEIGHT_DP, 1e-4f)
+    }
+
+    @Test
+    fun previewCardChromeAndFooterAlphasFadeOutBeforeLanding() {
+        assertEquals(0f, computePreviewCardChromeAlpha(0f), 1e-4f)
+        assertEquals(0f, computePreviewCardChromeAlpha(0.06f), 1e-4f)
+        assertTrue(computePreviewCardChromeAlpha(0.28f) in 0.40f..0.60f)
+        assertEquals(1f, computePreviewCardChromeAlpha(0.50f), 1e-4f)
+        assertEquals(1f, computePreviewCardChromeAlpha(1f), 1e-4f)
+
+        assertEquals(0f, computePreviewCardFooterAlpha(0f), 1e-4f)
+        assertEquals(0f, computePreviewCardFooterAlpha(0.14f), 1e-4f)
+        assertTrue(computePreviewCardFooterAlpha(0.30f) in 0.40f..0.65f)
+        assertEquals(1f, computePreviewCardFooterAlpha(0.45f), 1e-4f)
+        assertEquals(1f, computePreviewCardFooterAlpha(1f), 1e-4f)
+    }
+
+    @Test
+    fun dragSessionUpdateMountedAnchorSupportsSmoothSourceVisibilityAlpha() {
+        val session = LiquidMenuDragSession()
+        val bounds = Rect(40f, 1800f, 520f, 2280f)
+
+        session.updateMountedAnchor(
+            anchorId = "album_1",
+            anchorBoundsInRoot = bounds,
+            hidden = true,
+            sourceAlpha = 0f,
+        )
+        assertTrue(session.isOverlayHidingSource)
+        assertEquals(0f, session.sourceVisibilityAlpha, 1e-4f)
+        assertEquals(0f, session.triggerVisibilityAlpha("album_1"), 1e-4f)
+
+        session.updateMountedAnchor(
+            anchorId = "album_1",
+            anchorBoundsInRoot = bounds,
+            hidden = true,
+            sourceAlpha = 0.55f,
+        )
+        assertTrue(session.isOverlayHidingSource)
+        assertEquals(0.55f, session.sourceVisibilityAlpha, 1e-4f)
+        assertEquals(0.55f, session.triggerVisibilityAlpha("album_1"), 1e-4f)
+
+        // Reaching full alpha clears hiding state cleanly back to the zero-layer fast path
+        session.updateMountedAnchor(
+            anchorId = "album_1",
+            anchorBoundsInRoot = bounds,
+            hidden = true,
+            sourceAlpha = 1f,
+        )
+        assertFalse(session.isOverlayHidingSource)
+        assertEquals(1f, session.sourceVisibilityAlpha, 1e-4f)
+        assertEquals(1f, session.triggerVisibilityAlpha("album_1"), 1e-4f)
+    }
+
+    @Test
+    fun unmountedOverlayNeverHidesSourceEvenIfTriggerHiddenIsTrue() {
         assertTrue(
-            "Preview footer height must leave ample room for 2-line title + 1-line subtitle",
-            AM_CONTEXT_MENU_PREVIEW_FOOTER_HEIGHT_DP >= 92f,
+            resolveShouldHideContextMenuSource(
+                isOverlayMounted = true,
+                shouldHideTriggerSource = true,
+                triggerHidden = true,
+            ),
+        )
+        assertFalse(
+            "Post-close unmounted overlay must never keep source hidden",
+            resolveShouldHideContextMenuSource(
+                isOverlayMounted = false,
+                shouldHideTriggerSource = true,
+                triggerHidden = true,
+            ),
+        )
+        assertFalse(
+            resolveShouldHideContextMenuSource(
+                isOverlayMounted = true,
+                shouldHideTriggerSource = false,
+                triggerHidden = true,
+            ),
         )
     }
 }

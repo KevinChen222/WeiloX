@@ -95,6 +95,8 @@ import com.amplayer.navidrome.core.designsystem.components.rememberAmHaptics
 import com.amplayer.navidrome.core.designsystem.components.rememberDockAdaptiveForeground
 import com.amplayer.navidrome.core.designsystem.cover.SubsonicCoverRequest
 import com.amplayer.navidrome.core.designsystem.cover.toCoilImageRequest
+import com.amplayer.navidrome.core.designsystem.mochi.PreviewChromeOccluderZone
+import com.amplayer.navidrome.core.designsystem.mochi.previewChromeCapsuleOccluder
 import com.amplayer.navidrome.core.designsystem.theme.AmShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.designsystem.theme.LocalAmMotionConfig
@@ -512,6 +514,12 @@ fun MiniPlayerBar(
             .testTag("mini_player_bar")
             .fillMaxWidth()
             .height(barHeight)
+            .previewChromeCapsuleOccluder(
+                zone = PreviewChromeOccluderZone.BOTTOM_CAPSULE,
+                alphaProvider = {
+                    if (currentHideMiniPlayer() || currentSheetExpandProgress() >= 0.58f) 0f else 1f
+                },
+            )
             .onGloballyPositioned { coords ->
                 barBoundsRef.coords = coords
                 if (

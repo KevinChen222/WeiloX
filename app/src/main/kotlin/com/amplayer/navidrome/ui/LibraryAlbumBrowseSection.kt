@@ -321,7 +321,7 @@ internal fun LazyGridScope.libraryAllAlbumsGridItems(
                         onOpenAlbum = onOpenAlbum,
                         onOpenAlbumWithAnchor = onOpenAlbumWithAnchor,
                         deferColdLoad = isNavTransitioning,
-                        onLongPress = { anchorY, anchorBounds, openDetail ->
+                        onLongPress = { anchorY, anchorBounds, artworkBounds, openDetail ->
                             contextMenu?.showAlbumMenu(
                                 album = album,
                                 anchorYFraction = anchorY,
@@ -330,7 +330,7 @@ internal fun LazyGridScope.libraryAllAlbumsGridItems(
                                     title = album.title,
                                     subtitle = formatLibraryListAlbumSubtitle(album),
                                     coverRequest = SubsonicCoverRequest.from(album, CoverArtTier.THUMBNAIL_240),
-                                    sourceArtworkBoundsInRoot = anchorBounds,
+                                    sourceArtworkBoundsInRoot = artworkBounds,
                                     sourceCornerRadiusDp = AmArtworkRadii.ListThumbDp,
                                     onPreviewClick = { onOpenAlbum(album) },
                                 ),
@@ -365,7 +365,7 @@ internal fun LazyGridScope.libraryAllAlbumsGridItems(
                         onOpenAlbum = onOpenAlbum,
                         onOpenAlbumWithAnchor = onOpenAlbumWithAnchor,
                         deferColdLoad = isNavTransitioning,
-                        onLongPress = { anchorY, anchorBounds, openDetail ->
+                        onLongPress = { anchorY, anchorBounds, artworkBounds, openDetail ->
                             contextMenu?.showAlbumMenu(
                                 album = album,
                                 anchorYFraction = anchorY,
@@ -374,7 +374,7 @@ internal fun LazyGridScope.libraryAllAlbumsGridItems(
                                     title = album.title,
                                     subtitle = formatLibraryGridAlbumSubtitle(album),
                                     coverRequest = SubsonicCoverRequest.from(album, CoverArtTier.GRID_400),
-                                    sourceArtworkBoundsInRoot = anchorBounds,
+                                    sourceArtworkBoundsInRoot = artworkBounds,
                                     sourceCornerRadiusDp = AmArtworkRadii.GridCardDp,
                                     onPreviewClick = { onOpenAlbum(album) },
                                 ),
@@ -457,7 +457,7 @@ internal fun LazyGridScope.libraryGenreAlbumsGridItems(
                     onOpenAlbum = onOpenAlbum,
                     onOpenAlbumWithAnchor = onOpenAlbumWithAnchor,
                     deferColdLoad = isNavTransitioning,
-                    onLongPress = { anchorY, anchorBounds, openDetail ->
+                    onLongPress = { anchorY, anchorBounds, artworkBounds, openDetail ->
                         contextMenu?.showAlbumMenu(
                             album = album,
                             anchorYFraction = anchorY,
@@ -466,7 +466,7 @@ internal fun LazyGridScope.libraryGenreAlbumsGridItems(
                                 title = album.title,
                                 subtitle = formatLibraryGridAlbumSubtitle(album),
                                 coverRequest = SubsonicCoverRequest.from(album, CoverArtTier.GRID_400),
-                                sourceArtworkBoundsInRoot = anchorBounds,
+                                sourceArtworkBoundsInRoot = artworkBounds,
                                 sourceCornerRadiusDp = AmArtworkRadii.GridCardDp,
                                 onPreviewClick = { onOpenAlbum(album) },
                             ),
@@ -577,8 +577,8 @@ internal fun LibraryListAlbumRow(
     showDivider: Boolean,
     onOpenAlbum: (Album) -> Unit,
     onOpenAlbumWithAnchor: ((Album, AlbumZoomAnchor) -> Unit)?,
-    onLongPress: (Float, Rect, (Album) -> Unit) -> Unit,
-    onMoreClick: (Float, Rect, (Album) -> Unit) -> Unit = onLongPress,
+    onLongPress: (Float, Rect, Rect, (Album) -> Unit) -> Unit,
+    onMoreClick: (Float, Rect, (Album) -> Unit) -> Unit,
     modifier: Modifier = Modifier,
     deferColdLoad: Boolean = false,
 ) {
@@ -608,7 +608,10 @@ internal fun LibraryListAlbumRow(
                 .testTag("library_album_list_row_${album.id}")
                 .amContextMenuAnchorTrigger(
                     onTap = { openAlbumTile(album) },
-                    onOpenMenu = { anchorY, anchorBounds -> onLongPress(anchorY, anchorBounds, openAlbumTile) },
+                    onOpenMenu = { anchorY, anchorBounds ->
+                        val artworkBounds = boundsRef.currentUnclippedBoundsInRoot() ?: anchorBounds
+                        onLongPress(anchorY, anchorBounds, artworkBounds, openAlbumTile)
+                    },
                 )
                 .padding(vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -675,7 +678,7 @@ internal fun LibraryGridAlbumCard(
     sourceKey: String,
     onOpenAlbum: (Album) -> Unit,
     onOpenAlbumWithAnchor: ((Album, AlbumZoomAnchor) -> Unit)?,
-    onLongPress: (Float, Rect, (Album) -> Unit) -> Unit,
+    onLongPress: (Float, Rect, Rect, (Album) -> Unit) -> Unit,
     modifier: Modifier = Modifier,
     deferColdLoad: Boolean = false,
 ) {
@@ -697,7 +700,11 @@ internal fun LibraryGridAlbumCard(
             .testTag("library_album_card_${album.id}")
             .amContextMenuAnchorTrigger(
                 onTap = { openAlbumTile(album) },
-                onOpenMenu = { anchorY, anchorBounds -> onLongPress(anchorY, anchorBounds, openAlbumTile) },
+                onOpenMenu = { anchorY, anchorBounds ->
+                    val artworkBounds = boundsRef.currentUnclippedBoundsInRoot()
+                        ?: Rect(anchorBounds.left, anchorBounds.top, anchorBounds.right, anchorBounds.top + anchorBounds.width)
+                    onLongPress(anchorY, anchorBounds, artworkBounds, openAlbumTile)
+                },
             ),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {

@@ -243,14 +243,14 @@ fun ListenNowScreen(
     val contextMenu = LocalAmContextMenuState.current
     val playlistActions = LocalPlaylistActions.current
     val songActions = LocalSongActions.current
-    val openAlbumMenu: (Album, Float, Rect, CoverArtTier, Float) -> Unit = remember(
+    val openAlbumMenu: (Album, Float, Rect, Rect, CoverArtTier, Float) -> Unit = remember(
         contextMenu,
         onPlayAlbumQuick,
         onOpenAlbum,
         playlistActions,
         songActions,
     ) {
-        { album, anchorY, anchorBounds, coverArtTier, sourceCornerRadiusDp ->
+        { album, anchorY, anchorBounds, artworkBounds, coverArtTier, sourceCornerRadiusDp ->
             contextMenu?.showAlbumMenu(
                 album = album,
                 anchorYFraction = anchorY,
@@ -259,7 +259,7 @@ fun ListenNowScreen(
                     title = album.title,
                     subtitle = album.displayArtist,
                     coverRequest = SubsonicCoverRequest.from(album, coverArtTier),
-                    sourceArtworkBoundsInRoot = anchorBounds,
+                    sourceArtworkBoundsInRoot = artworkBounds,
                     sourceCornerRadiusDp = sourceCornerRadiusDp,
                     onPreviewClick = { onOpenAlbum(album) },
                 ),
@@ -272,12 +272,13 @@ fun ListenNowScreen(
             )
         }
     }
-    val openCarouselAlbumMenu: (Album, Float, Rect) -> Unit = remember(openAlbumMenu) {
-        { album, anchorY, anchorBounds ->
+    val openCarouselAlbumMenu: (Album, Float, Rect, Rect) -> Unit = remember(openAlbumMenu) {
+        { album, anchorY, anchorBounds, artworkBounds ->
             openAlbumMenu(
                 album,
                 anchorY,
                 anchorBounds,
+                artworkBounds,
                 CoverArtTier.GRID_400,
                 AmArtworkRadii.GridCardDp,
             )
@@ -601,12 +602,14 @@ fun ListenNowScreen(
                                 val onHeroPlay = remember(album, onPlayAlbumQuick) {
                                     { onPlayAlbumQuick(album, AlbumQuickPlayMode.PLAY_NOW) }
                                 }
-                                val onHeroLongPress = remember(album, openAlbumMenu) {
+                                val onHeroLongPress = remember(album, openAlbumMenu, boundsRef) {
                                     { anchorY: Float, anchorBounds: Rect ->
+                                        val artworkBounds = boundsRef.currentUnclippedBoundsInRoot() ?: anchorBounds
                                         openAlbumMenu(
                                             album,
                                             anchorY,
                                             anchorBounds,
+                                            artworkBounds,
                                             CoverArtTier.DETAIL_640,
                                             AmArtworkRadii.HeroCardDp,
                                         )
@@ -1460,7 +1463,7 @@ private fun AlbumHorizontalCarousel(
     rowState: LazyListState,
     onOpenAlbum: (Album) -> Unit,
     onOpenAlbumWithAnchor: ((Album, AlbumZoomAnchor) -> Unit)? = null,
-    onAlbumLongPress: (Album, Float, Rect) -> Unit,
+    onAlbumLongPress: (Album, Float, Rect, Rect) -> Unit,
 ) {
     val colors = AmTheme.colors
     val typography = AmTheme.typography
@@ -1531,8 +1534,17 @@ private fun AlbumHorizontalCarousel(
                         }
                     }
                 }
-                val onOpenCardMenu = remember(album, onAlbumLongPress) {
-                    { anchorY: Float, anchorBounds: Rect -> onAlbumLongPress(album, anchorY, anchorBounds) }
+                val onOpenCardMenu = remember(album, onAlbumLongPress, boundsRef) {
+                    { anchorY: Float, anchorBounds: Rect ->
+                        val artworkBounds = boundsRef.currentUnclippedBoundsInRoot()
+                            ?: Rect(
+                                anchorBounds.left,
+                                anchorBounds.top,
+                                anchorBounds.right,
+                                anchorBounds.top + anchorBounds.width,
+                            )
+                        onAlbumLongPress(album, anchorY, anchorBounds, artworkBounds)
+                    }
                 }
                 Column(
                     modifier = Modifier

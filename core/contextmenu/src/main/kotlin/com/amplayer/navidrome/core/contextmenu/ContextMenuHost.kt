@@ -60,6 +60,7 @@ import androidx.compose.ui.unit.sp
 import com.amplayer.navidrome.core.designsystem.components.AmIcons
 import com.amplayer.navidrome.core.designsystem.components.rememberAmHaptics
 import com.amplayer.navidrome.core.designsystem.cover.AmCoverArtwork
+import com.amplayer.navidrome.core.designsystem.mochi.LocalPreviewChromeOccluders
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcons
 import com.amplayer.navidrome.core.designsystem.theme.AmShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
@@ -84,6 +85,7 @@ import ui.feice.mochi.basic.MochiAnchoredMenuItem
 import ui.feice.mochi.basic.MochiAnchoredMenuOverlay
 import ui.feice.mochi.basic.MochiFloatingPreviewSpec
 import ui.feice.mochi.basic.MochiOpenMode
+import ui.feice.mochi.basic.MochiPreviewOcclusionSpec
 import ui.feice.mochi.basic.mochiMenuTarget
 import ui.feice.mochi.basic.rememberMochiAnchoredMenuController
 import ui.feice.mochi.effect.glass.mochiBackdropFromRaw
@@ -104,6 +106,20 @@ private const val AM_CONTEXT_MENU_PREVIEW_HERO_MAX_WIDTH_DP: Float = 272f
 private const val AM_CONTEXT_MENU_PREVIEW_WIDE_ROW_ASPECT_RATIO: Float = 0.6f
 private const val AM_CONTEXT_MENU_PREVIEW_DARK_SCRIM_ALPHA: Float = 0.46f
 private const val AM_CONTEXT_MENU_PREVIEW_LIGHT_SCRIM_ALPHA: Float = 0.36f
+
+internal fun resolveShouldHideContextMenuSource(
+    isOverlayMounted: Boolean,
+    shouldHideTriggerSource: Boolean,
+    triggerHidden: Boolean,
+): Boolean = isOverlayMounted && shouldHideTriggerSource && triggerHidden
+
+@Immutable
+private data class MochiTriggerHandoffSnapshot(
+    val triggerHidden: Boolean,
+    val sourceVisibilityAlpha: Float,
+    val isScrubReady: Boolean,
+    val isOverlayMounted: Boolean,
+)
 
 /**
  * Resolved Mochi positioning & trigger-handoff specification derived from an [AmContextMenuRequest].
@@ -277,6 +293,7 @@ fun AmContextMenuHost(
 ) {
     val haptics = rememberAmHaptics()
     val density = LocalDensity.current
+    val previewChromeOccluders = LocalPreviewChromeOccluders.current
     val dragSession = rememberLiquidMenuDragSession()
     val mochiController = rememberMochiAnchoredMenuController()
     val targetRequest = state.currentRequest
@@ -332,10 +349,19 @@ fun AmContextMenuHost(
             isDarkSurface = useDarkCards,
         )
     }
-    val floatingPreviewSpec = remember(activeAlbumPreview, previewSourceBoundsInWindow, density.density) {
+    val floatingPreviewSpec = remember(
+        activeAlbumPreview,
+        previewSourceBoundsInWindow,
+        density.density,
+        previewChromeOccluders,
+        hostWidthPx,
+    ) {
         if (activeAlbumPreview == null || previewSourceBoundsInWindow == null) {
             null
         } else {
+            val occlusionSpec = previewChromeOccluders?.snapshotOcclusionSpec(
+                windowWidthPx = if (hostWidthPx > 0f) hostWidthPx else Float.POSITIVE_INFINITY,
+            ) ?: MochiPreviewOcclusionSpec()
             MochiFloatingPreviewSpec(
                 sourceBoundsInWindow = previewSourceBoundsInWindow,
                 preferredWidthDp = resolvePreferredPreviewWidthDp(
@@ -343,6 +369,8 @@ fun AmContextMenuHost(
                     density = density.density,
                 ),
                 footerHeightDp = AM_CONTEXT_MENU_PREVIEW_FOOTER_HEIGHT_DP.dp,
+                artworkInsetDp = AM_CONTEXT_MENU_PREVIEW_ARTWORK_INSET_DP.dp,
+                occlusion = occlusionSpec,
                 onPreviewClick = activeAlbumPreview.onPreviewClick,
             )
         }
@@ -393,24 +421,31 @@ fun AmContextMenuHost(
         }
     }
 
-    // Mirror Mochi's Cover-mode trigger hiding and scrub-readiness back into LiquidMenuDragSession
-    // using quantized booleans so 120Hz morph frames only emit on actual threshold crossings.
+    // Mirror Mochi's source-trigger handoff (including smooth floating-preview close reveal) and
+    // scrub-readiness back into LiquidMenuDragSession with distinctUntilChanged so steady states
+    // emit zero updates while close landing crossfades seamlessly.
     LaunchedEffect(mochiController, dragSession) {
         snapshotFlow {
-            Triple(
-                mochiController.isTriggerHidden,
-                mochiController.morphProgress >= MOCHI_SCRUB_READY_PROGRESS,
-                mochiController.isOverlayMounted,
+            MochiTriggerHandoffSnapshot(
+                triggerHidden = mochiController.isTriggerHidden,
+                sourceVisibilityAlpha = mochiController.sourceVisibilityAlpha,
+                isScrubReady = mochiController.morphProgress >= MOCHI_SCRUB_READY_PROGRESS,
+                isOverlayMounted = mochiController.isOverlayMounted,
             )
-        }.distinctUntilChanged().collect { (triggerHidden, isScrubReady, _) ->
+        }.distinctUntilChanged().collect { snap ->
             val req = currentActive
-            val hideSource = currentPlacementSpec.shouldHideTriggerSource && triggerHidden
+            val hideSource = resolveShouldHideContextMenuSource(
+                isOverlayMounted = snap.isOverlayMounted,
+                shouldHideTriggerSource = currentPlacementSpec.shouldHideTriggerSource,
+                triggerHidden = snap.triggerHidden,
+            )
             dragSession.updateMountedAnchor(
                 anchorId = req?.anchorId,
                 anchorBoundsInRoot = req?.anchorBoundsInRoot,
                 hidden = hideSource,
+                sourceAlpha = if (hideSource) snap.sourceVisibilityAlpha else 1f,
             )
-            dragSession.updateMenuReadyForScrub(currentVisible && isScrubReady)
+            dragSession.updateMenuReadyForScrub(currentVisible && snap.isScrubReady)
         }
     }
 
@@ -607,6 +642,12 @@ fun AmContextMenuHost(
                     if (state.currentRequest == null) {
                         renderedRequest = null
                         state.updateOverlayMounted(false)
+                        dragSession.updateMountedAnchor(
+                            anchorId = null,
+                            anchorBoundsInRoot = null,
+                            hidden = false,
+                            sourceAlpha = 1f,
+                        )
                     }
                 },
                 scrimTestTag = "am_context_menu_scrim",

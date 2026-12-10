@@ -69,8 +69,10 @@ import com.amplayer.navidrome.core.designsystem.cover.AmCoverArtwork
 import com.amplayer.navidrome.core.designsystem.cover.CoverArtTier
 import com.amplayer.navidrome.core.designsystem.cover.SubsonicCoverRequest
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiButton
+import com.amplayer.navidrome.core.designsystem.mochi.PreviewChromeOccluderZone
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcon
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcons
+import com.amplayer.navidrome.core.designsystem.mochi.previewChromeCapsuleOccluder
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiSegmentedControl
 import com.amplayer.navidrome.core.designsystem.mochi.weiloMochiButtonColors
 import com.amplayer.navidrome.core.designsystem.mochi.weiloTrackRowPressFeedback
@@ -241,6 +243,7 @@ internal fun LibraryAlbumsScreen(
                 modifier = Modifier
                     .align(Alignment.CenterEnd)
                     .height(36.dp)
+                    .previewChromeCapsuleOccluder(zone = PreviewChromeOccluderZone.TOP_CAPSULE)
                     .testTag("library_albums_sort_button")
                     .liquidGlassSurface(
                         shape = AmShapes.Pill,
@@ -1146,7 +1149,7 @@ internal fun LibraryStarredScreen(
                                 onOpenAlbum = onOpenAlbum,
                                 onOpenAlbumWithAnchor = onOpenAlbumWithAnchor,
                                 deferColdLoad = isNavTransitioning,
-                                onLongPress = { anchorY, anchorBounds, openDetail ->
+                                onLongPress = { anchorY, anchorBounds, artworkBounds, openDetail ->
                                     contextMenu?.showAlbumMenu(
                                         album = album,
                                         anchorYFraction = anchorY,
@@ -1158,7 +1161,7 @@ internal fun LibraryStarredScreen(
                                             title = album.title,
                                             subtitle = formatLibraryGridAlbumSubtitle(album),
                                             coverRequest = SubsonicCoverRequest.from(album, CoverArtTier.GRID_400),
-                                            sourceArtworkBoundsInRoot = anchorBounds,
+                                            sourceArtworkBoundsInRoot = artworkBounds,
                                             sourceCornerRadiusDp = AmArtworkRadii.GridCardDp,
                                             onPreviewClick = { onOpenAlbum(album) },
                                         ),

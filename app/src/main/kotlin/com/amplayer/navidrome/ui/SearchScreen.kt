@@ -59,6 +59,8 @@ import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -88,6 +90,7 @@ import com.amplayer.navidrome.core.designsystem.theme.AmHardwareShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.jelly.JellyZoomPhase
+import com.amplayer.navidrome.ui.navigation.unclippedBoundsInRoot
 import com.amplayer.navidrome.core.liquidglass.optics.liquidGlassSource
 import com.amplayer.navidrome.core.liquidglass.optics.rememberLiquidBackdrop
 import com.amplayer.navidrome.core.model.Album
@@ -703,6 +706,7 @@ private fun SearchActiveContent(
                         key = { _, al -> "sr_al_${al.id}" },
                         contentType = { _, _ -> "search_album_row" },
                     ) { index, album ->
+                        val coverCoordsRef = remember(album.id) { arrayOfNulls<LayoutCoordinates>(1) }
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -714,6 +718,11 @@ private fun SearchActiveContent(
                                         onOpenAlbum(album)
                                     },
                                     onOpenMenu = { anchorY, anchorBounds ->
+                                        val artworkBounds = coverCoordsRef[0]
+                                            ?.takeIf { it.isAttached }
+                                            ?.unclippedBoundsInRoot()
+                                            ?.takeIf { !it.isEmpty }
+                                            ?: anchorBounds
                                         contextMenu?.showAlbumMenu(
                                             album = album,
                                             anchorYFraction = anchorY,
@@ -722,7 +731,7 @@ private fun SearchActiveContent(
                                                 title = album.title,
                                                 subtitle = album.displayArtist,
                                                 coverRequest = SubsonicCoverRequest.from(album, CoverArtTier.THUMBNAIL_240),
-                                                sourceArtworkBoundsInRoot = anchorBounds,
+                                                sourceArtworkBoundsInRoot = artworkBounds,
                                                 sourceCornerRadiusDp = AmArtworkRadii.ListThumbDp,
                                                 onPreviewClick = {
                                                     dismissKeyboard()
@@ -750,7 +759,13 @@ private fun SearchActiveContent(
                                 request = SubsonicCoverRequest.from(album, CoverArtTier.THUMBNAIL_240),
                                 contentDescription = album.title,
                                 shape = AmShapes.ArtworkThumb,
-                                modifier = Modifier.size(46.dp),
+                                modifier = Modifier
+                                    .size(46.dp)
+                                    .onPlaced { coords ->
+                                        if (coords.isAttached) {
+                                            coverCoordsRef[0] = coords
+                                        }
+                                    },
                             )
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
