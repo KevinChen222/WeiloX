@@ -428,6 +428,7 @@ internal fun NowPlayingControlsView(
     rootCoordinatesProvider: (() -> LayoutCoordinates?)? = null,
     onGoToAnchorBoundsChanged: ((Rect) -> Unit)? = null,
     hideArtworkForSubViewMorph: Boolean = false,
+    hideArtworkForSubViewMorphProvider: (() -> Boolean)? = null,
     marqueeEnabled: Boolean = true,
     artworkHorizontalPadding: Dp = 0.dp,
     controlsHorizontalPadding: Dp = 0.dp,
@@ -494,7 +495,9 @@ internal fun NowPlayingControlsView(
                             progress = expandProgress(),
                             hideForSubViewMorph = false,
                         )
-                    if (visibleForSheet && !hideArtworkForSubViewMorph) 1f else 0f
+                    val hideForSubView = hideArtworkForSubViewMorphProvider?.invoke()
+                        ?: hideArtworkForSubViewMorph
+                    if (visibleForSheet && !hideForSubView) 1f else 0f
                 },
                 onArtworkFramePositioned = { coords ->
                     val steadyRect = computeSteadyStateBoundsInRoot(

@@ -31,10 +31,10 @@ class NowPlayingSubViewArtworkShadowTest {
             prev = cur
         }
 
-        // Already settled at 1.0f at 0.96f, 0.99f, 0.995f (handoff), and 1.0f -> 0.0% visual pop
+        // Already settled at 1.0f at 0.96f, 0.99f, 0.9995f (handoff), and 1.0f -> 0.0% visual pop
         assertEquals(1f, NowPlayingSubViewCoverShadowMath.computeShadowProgress(0.96f), 1e-6f)
         assertEquals(1f, NowPlayingSubViewCoverShadowMath.computeShadowProgress(0.99f), 1e-6f)
-        assertEquals(1f, NowPlayingSubViewCoverShadowMath.computeShadowProgress(0.995f), 1e-6f)
+        assertEquals(1f, NowPlayingSubViewCoverShadowMath.computeShadowProgress(0.9995f), 1e-6f)
         assertEquals(1f, NowPlayingSubViewCoverShadowMath.computeShadowProgress(1.0f), 1e-6f)
         assertEquals(1f, NowPlayingSubViewCoverShadowMath.computeShadowProgress(1.25f), 1e-6f)
         assertEquals(1f, NowPlayingSubViewCoverShadowMath.computeShadowProgress(Float.NaN), 1e-6f)
@@ -87,8 +87,8 @@ class NowPlayingSubViewArtworkShadowTest {
             prev = cur
         }
 
-        // Exact 1:1 parity at 0.99f, 0.995f (handoff frame), and 1.0f (resting hero)
-        for (p in listOf(0.96f, 0.99f, 0.995f, 1.0f)) {
+        // Exact 1:1 parity at 0.96f, 0.99f, 0.9995f (handoff frame), and 1.0f (resting hero)
+        for (p in listOf(0.96f, 0.99f, 0.9995f, 1.0f)) {
             val frame = NowPlayingSubViewCoverShadowMath.computeShadowFrame(coverProgress = p, isPlaying = true)
             assertEquals("dropAlpha exact parity at p=$p", restingDrop.alpha, frame.dropAlpha, 1e-6f)
             assertEquals("dropSpreadDp exact parity at p=$p", restingDrop.spreadDp, frame.dropSpreadDp, 1e-5f)
@@ -124,7 +124,7 @@ class NowPlayingSubViewArtworkShadowTest {
         )
 
         val atHandoff = NowPlayingSubViewCoverShadowMath.computeShadowFrame(
-            coverProgress = 0.995f,
+            coverProgress = 1f - NowPlayingSubViewCoverShadowMath.MORPH_HANDOFF_EPSILON,
             isPlaying = false,
         )
         val atRest = NowPlayingSubViewCoverShadowMath.computeShadowFrame(
@@ -167,6 +167,7 @@ class NowPlayingSubViewArtworkShadowTest {
         assertEquals(compactRect.height, atCompact.rect.height, 1e-4f)
         assertEquals(NowPlayingSubViewCoverShadowMath.COMPACT_CORNER_DP, atCompact.cornerDp, 1e-4f)
         assertEquals(NowPlayingSubViewCoverShadowMath.COMPACT_BORDER_ALPHA, atCompact.borderAlpha, 1e-5f)
+        assertEquals(NowPlayingSubViewCoverShadowMath.COMPACT_BORDER_WIDTH_DP, atCompact.borderWidthDp, 1e-5f)
 
         val atHeroPlaying = NowPlayingSubViewCoverShadowMath.computeCoverGeometry(
             coverProgress = 1f,
@@ -183,6 +184,7 @@ class NowPlayingSubViewArtworkShadowTest {
         assertEquals(1f, atHeroPlaying.heightFractionOfHero, 1e-5f)
         assertEquals(NowPlayingSubViewCoverShadowMath.HERO_CORNER_DP, atHeroPlaying.cornerDp, 1e-4f)
         assertEquals(NowPlayingSubViewCoverShadowMath.HERO_BORDER_ALPHA, atHeroPlaying.borderAlpha, 1e-5f)
+        assertEquals(NowPlayingSubViewCoverShadowMath.HERO_BORDER_WIDTH_DP, atHeroPlaying.borderWidthDp, 1e-5f)
 
         val atHeroPaused = NowPlayingSubViewCoverShadowMath.computeCoverGeometry(
             coverProgress = 1f,
@@ -196,18 +198,133 @@ class NowPlayingSubViewArtworkShadowTest {
         assertEquals(heroRect.center.x, atHeroPaused.rect.center.x, 1e-3f)
         assertEquals(heroRect.center.y - stageOrigin.y, atHeroPaused.rect.center.y, 1e-3f)
         assertEquals(12f * 0.78f, atHeroPaused.cornerDp, 1e-4f)
+        assertEquals(1f * 0.78f, atHeroPaused.borderWidthDp, 1e-4f)
         assertEquals(1f, atHeroPaused.widthFractionOfHero, 1e-5f)
         assertEquals(1f, atHeroPaused.heightFractionOfHero, 1e-5f)
 
-        // Morph boundary thresholds and coverProgress inversion
+        // Sub-tenth-pixel morph boundary thresholds and coverProgress inversion
+        val eps = NowPlayingSubViewCoverShadowMath.MORPH_HANDOFF_EPSILON
+        assertTrue("MORPH_HANDOFF_EPSILON must stay <= 0.00005f for sub-0.1px 1440p handoff", eps <= 0.00005f)
+        assertTrue(
+            "visibilityThreshold must stay strictly below MORPH_MOUNT_EPSILON < MORPH_HANDOFF_EPSILON",
+            NowPlayingSubViewCoverShadowMath.SUBVIEW_TRANSITION_VISIBILITY_THRESHOLD <
+                NowPlayingSubViewCoverShadowMath.MORPH_MOUNT_EPSILON &&
+                NowPlayingSubViewCoverShadowMath.MORPH_MOUNT_EPSILON < eps,
+        )
         assertEquals(1f, NowPlayingSubViewCoverShadowMath.coverProgressFromDetailProgress(0f), 1e-6f)
         assertEquals(0f, NowPlayingSubViewCoverShadowMath.coverProgressFromDetailProgress(1f), 1e-6f)
-        assertEquals(0.995f, NowPlayingSubViewCoverShadowMath.coverProgressFromDetailProgress(0.005f), 1e-6f)
-        assertFalse(NowPlayingSubViewCoverShadowMath.isMorphingDetailProgress(0.0049f))
-        assertTrue(NowPlayingSubViewCoverShadowMath.isMorphingDetailProgress(0.005f))
+        assertEquals(1f - eps, NowPlayingSubViewCoverShadowMath.coverProgressFromDetailProgress(eps), 1e-6f)
+        assertFalse(NowPlayingSubViewCoverShadowMath.isMorphingDetailProgress(eps - 0.00001f))
+        assertTrue(NowPlayingSubViewCoverShadowMath.isMorphingDetailProgress(eps))
         assertTrue(NowPlayingSubViewCoverShadowMath.isMorphingDetailProgress(0.5f))
-        assertTrue(NowPlayingSubViewCoverShadowMath.isMorphingDetailProgress(0.995f))
-        assertFalse(NowPlayingSubViewCoverShadowMath.isMorphingDetailProgress(0.9951f))
+        assertTrue(NowPlayingSubViewCoverShadowMath.isMorphingDetailProgress(1f - eps))
+        assertFalse(NowPlayingSubViewCoverShadowMath.isMorphingDetailProgress(1f - eps + 0.00001f))
         assertFalse(NowPlayingSubViewCoverShadowMath.isMorphingDetailProgress(Float.NaN))
+    }
+
+    @Test
+    fun `1440p hero handoff frame has sub-0_1px residual delta and solid controls chrome alpha`() {
+        // Samsung S24+ 1440p portrait bounds: playing 1275x1275 hero vs 218x218 compact thumbnail
+        val heroRect1440p = Rect(left = 82.5f, top = 280f, right = 1357.5f, bottom = 1555f)
+        val compactRect1440p = Rect(left = 105f, top = 180f, right = 323f, bottom = 398f)
+        val stageOrigin = Offset(0f, 120f)
+        val handoffCoverProgress = 1f - NowPlayingSubViewCoverShadowMath.MORPH_HANDOFF_EPSILON
+
+        for (isPlaying in listOf(true, false)) {
+            val atHandoff = NowPlayingSubViewCoverShadowMath.computeCoverGeometry(
+                coverProgress = handoffCoverProgress,
+                heroRect = heroRect1440p,
+                compactRect = compactRect1440p,
+                stageOriginInRoot = stageOrigin,
+                isPlaying = isPlaying,
+            )
+            val atRest = NowPlayingSubViewCoverShadowMath.computeCoverGeometry(
+                coverProgress = 1f,
+                heroRect = heroRect1440p,
+                compactRect = compactRect1440p,
+                stageOriginInRoot = stageOrigin,
+                isPlaying = isPlaying,
+            )
+            assertTrue(
+                "left delta must be < 0.07px on 1440p (playing=$isPlaying)",
+                kotlin.math.abs(atRest.rect.left - atHandoff.rect.left) < 0.07f,
+            )
+            assertTrue(
+                "top delta must be < 0.07px on 1440p (playing=$isPlaying)",
+                kotlin.math.abs(atRest.rect.top - atHandoff.rect.top) < 0.07f,
+            )
+            assertTrue(
+                "width delta must be < 0.07px on 1440p (playing=$isPlaying)",
+                kotlin.math.abs(atRest.rect.width - atHandoff.rect.width) < 0.07f,
+            )
+            assertTrue(
+                "height delta must be < 0.07px on 1440p (playing=$isPlaying)",
+                kotlin.math.abs(atRest.rect.height - atHandoff.rect.height) < 0.07f,
+            )
+            assertTrue(
+                "cornerDp delta must be < 0.001dp (playing=$isPlaying)",
+                kotlin.math.abs(atRest.cornerDp - atHandoff.cornerDp) < 0.001f,
+            )
+            assertTrue(
+                "borderWidthDp delta must be < 0.001dp (playing=$isPlaying)",
+                kotlin.math.abs(atRest.borderWidthDp - atHandoff.borderWidthDp) < 0.001f,
+            )
+        }
+
+        // Controls layer reaches solid alpha = 1f well ahead of handoff so HWUI drops any offscreen FBO early
+        assertEquals(0f, NowPlayingSubViewCoverShadowMath.computeControlsChromeAlpha(0f), 1e-6f)
+        assertEquals(0f, NowPlayingSubViewCoverShadowMath.computeControlsChromeAlpha(0.06f), 1e-6f)
+        assertEquals(1f, NowPlayingSubViewCoverShadowMath.computeControlsChromeAlpha(0.92f), 1e-6f)
+        assertEquals(1f, NowPlayingSubViewCoverShadowMath.computeControlsChromeAlpha(handoffCoverProgress), 1e-6f)
+        assertEquals(1f, NowPlayingSubViewCoverShadowMath.computeControlsChromeAlpha(1f), 1e-6f)
+
+        // Mount envelope stays active across the handoff frame and underdamped tail while spring is running
+        val justAfterHeroHandoff = NowPlayingSubViewCoverShadowMath.MORPH_HANDOFF_EPSILON - 0.00001f
+        assertFalse(NowPlayingSubViewCoverShadowMath.isMorphingDetailProgress(justAfterHeroHandoff))
+        assertTrue(
+            NowPlayingSubViewCoverShadowMath.shouldMountMorphLayers(
+                detailProgress = justAfterHeroHandoff,
+                isTargetControls = true,
+                isAnimating = true,
+            ),
+        )
+        assertFalse(NowPlayingSubViewCoverShadowMath.isMorphingDetailProgress(-0.000174f))
+        assertTrue(
+            NowPlayingSubViewCoverShadowMath.shouldMountMorphLayers(
+                detailProgress = -0.000174f,
+                isTargetControls = true,
+                isAnimating = true,
+            ),
+        )
+        // Unmounts cleanly once fully settled at Controls or Detail with animation stopped
+        assertFalse(
+            NowPlayingSubViewCoverShadowMath.shouldMountMorphLayers(
+                detailProgress = 0f,
+                isTargetControls = true,
+                isAnimating = false,
+            ),
+        )
+        assertFalse(
+            NowPlayingSubViewCoverShadowMath.shouldMountMorphLayers(
+                detailProgress = 1f,
+                isTargetControls = false,
+                isAnimating = false,
+            ),
+        )
+        // Pre-mounts warm on frame 0 when closing Detail -> Controls or opening Controls -> Detail
+        assertTrue(
+            NowPlayingSubViewCoverShadowMath.shouldMountMorphLayers(
+                detailProgress = 1f,
+                isTargetControls = true,
+                isAnimating = false,
+            ),
+        )
+        assertTrue(
+            NowPlayingSubViewCoverShadowMath.shouldMountMorphLayers(
+                detailProgress = 0f,
+                isTargetControls = false,
+                isAnimating = false,
+            ),
+        )
     }
 }

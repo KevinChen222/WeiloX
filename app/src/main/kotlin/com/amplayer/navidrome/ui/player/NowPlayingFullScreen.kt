@@ -533,7 +533,7 @@ fun NowPlayingFullScreen(
             animationSpec = spring(
                 dampingRatio = SUBVIEW_TRANSITION_DAMPING,
                 stiffness = motionConfig.effectiveStiffness(SUBVIEW_TRANSITION_STIFFNESS),
-                visibilityThreshold = 0.0001f,
+                visibilityThreshold = NowPlayingSubViewCoverShadowMath.SUBVIEW_TRANSITION_VISIBILITY_THRESHOLD,
             ),
         )
     }
@@ -1036,20 +1036,33 @@ fun NowPlayingFullScreen(
                 }
             } else {
                 val canMorphArtwork = controlsHeroRect != null && compactHeaderArtRect != null
-                val isMorphingArtwork by remember(detailProgress, canMorphArtwork) {
-                    derivedStateOf {
+                val isMorphingArtworkProvider: () -> Boolean = remember(detailProgress, canMorphArtwork) {
+                    {
                         canMorphArtwork &&
                             NowPlayingSubViewCoverShadowMath.isMorphingDetailProgress(detailProgress.value)
                     }
                 }
+                val isMorphingArtwork by remember(isMorphingArtworkProvider) {
+                    derivedStateOf { isMorphingArtworkProvider() }
+                }
+                val isMorphMounted by remember(detailProgress, canMorphArtwork, subView) {
+                    derivedStateOf {
+                        canMorphArtwork &&
+                            NowPlayingSubViewCoverShadowMath.shouldMountMorphLayers(
+                                detailProgress = detailProgress.value,
+                                isTargetControls = subView == NowPlayingSubView.CONTROLS,
+                                isAnimating = detailProgress.isRunning,
+                            )
+                    }
+                }
                 val showControlsLayer by remember(detailProgress, subView) {
                     derivedStateOf {
-                        detailProgress.value < 0.998f || subView == NowPlayingSubView.CONTROLS
+                        detailProgress.value < 0.99998f || subView == NowPlayingSubView.CONTROLS
                     }
                 }
                 val showDetailLayer by remember(detailProgress, subView) {
                     derivedStateOf {
-                        detailProgress.value > 0.002f || subView != NowPlayingSubView.CONTROLS
+                        detailProgress.value > 0.00002f || subView != NowPlayingSubView.CONTROLS
                     }
                 }
                 val isClosingDetailToControls = subView == NowPlayingSubView.CONTROLS
@@ -1109,7 +1122,7 @@ fun NowPlayingFullScreen(
                             },
                             rootCoordinatesProvider = { fullScreenRootCoords },
                             onGoToAnchorBoundsChanged = { controlsGoToAnchorRect = it },
-                            hideArtworkForSubViewMorph = isMorphingArtwork,
+                            hideArtworkForSubViewMorphProvider = isMorphingArtworkProvider,
                             loadOriginalArtwork = isMorphSettled && subView == NowPlayingSubView.CONTROLS,
                             marqueeEnabled = isMorphSettled && !isMenuBackdropActive,
                             artworkHorizontalPadding = NOW_PLAYING_ARTWORK_HORIZONTAL_PADDING,
@@ -1127,7 +1140,9 @@ fun NowPlayingFullScreen(
                                 .zIndex(if (isClosingDetailToControls) 2f else 1f)
                                 .padding(bottom = consoleMetrics.reservedHeight)
                                 .graphicsLayer {
-                                    alpha = coverProgressProvider()
+                                    alpha = NowPlayingSubViewCoverShadowMath.computeControlsChromeAlpha(
+                                        coverProgressProvider(),
+                                    )
                                 },
                         )
                     }
@@ -1279,7 +1294,7 @@ fun NowPlayingFullScreen(
                         }
                     }
 
-                    if (isMorphingArtwork) {
+                    if (isMorphMounted) {
                         val heroRect = controlsHeroRect!!
                         val compactRect = compactHeaderArtRect!!
                         NowPlayingSubViewArtworkShadowLayer(
@@ -1291,6 +1306,7 @@ fun NowPlayingFullScreen(
                             stageOriginInRoot = stageOriginInRoot,
                             isPlaying = playbackState.isPlaying,
                             shadowColor = ambient.palette.artworkShadowColor,
+                            isMorphingProvider = isMorphingArtworkProvider,
                             modifier = Modifier.zIndex(if (isClosingDetailToControls) 1f else 0f),
                         )
                         NowPlayingSubViewArtworkCoverLayer(
@@ -1301,6 +1317,7 @@ fun NowPlayingFullScreen(
                             compactRect = compactRect,
                             stageOriginInRoot = stageOriginInRoot,
                             isPlaying = playbackState.isPlaying,
+                            isMorphingProvider = isMorphingArtworkProvider,
                             modifier = Modifier.zIndex(3f),
                         )
                     }

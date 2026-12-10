@@ -13,7 +13,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithCache
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.RoundRect
@@ -21,10 +20,15 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.Matrix
 import androidx.compose.ui.graphics.Outline
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.drawOutline
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.layout.ContentScale
@@ -34,8 +38,11 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.lerp
+import kotlin.math.roundToInt
+import coil3.SingletonImageLoader
 import coil3.compose.AsyncImage
 import coil3.compose.asPainter
+import coil3.memory.MemoryCache
 import com.amplayer.navidrome.core.designsystem.components.AmGaussianShadowPainter
 import com.amplayer.navidrome.core.designsystem.components.AmIcons
 import com.amplayer.navidrome.core.designsystem.components.computeAmbientShadowAlpha
@@ -44,17 +51,20 @@ import com.amplayer.navidrome.core.designsystem.cover.CoverArtTier
 import com.amplayer.navidrome.core.designsystem.cover.SubsonicCoverRequest
 import com.amplayer.navidrome.core.designsystem.cover.cachedHeroPreview
 import com.amplayer.navidrome.core.designsystem.cover.toCoilImageRequest
+import com.amplayer.navidrome.core.designsystem.theme.AmArtworkRadii
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.model.Song
+import ui.feice.mochi.shape.MochiRoundedRectangle
 
 /**
  * Pure, direction-independent cover geometry and continuous shadow interpolation math for
  * portrait Now Playing sub-view transitions (`Controls <-> Lyrics / Queue`).
  *
- * Mirrors `UnifiedMiniPlayerHost`'s proven `smoothstep((p - 0.08f) / 0.88f)` shadow curve on
+ * Mirrors `UnifiedMiniPlayerHost`'s `smoothstep((p - 0.08f) / 0.88f)` shadow curve on
  * `coverProgress = 1f - detailProgress`, converging to exact 1:1 resting `AmNowPlayingArtwork`
  * Gaussian drop shadow and colored ambient glow parity by `coverProgress = 0.96f` — strictly ahead
- * of the `0.995f` morph-to-hero handoff so arrival and departure have zero visual pop.
+ * of the sub-pixel `0.9995f` morph-to-hero draw-phase handoff so arrival and departure have zero
+ * visual pop.
  */
 internal object NowPlayingSubViewCoverShadowMath {
 
@@ -64,15 +74,34 @@ internal object NowPlayingSubViewCoverShadowMath {
     /** Cover progress at which shadow reaches full `1.0f` resting hero parity before handoff. */
     const val SHADOW_RAMP_END_PROGRESS: Float = 0.96f
 
-    /** Detail progress band `[0.005f, 0.995f]` owned by the flying morph cover and shadow layers. */
-    const val MORPH_HANDOFF_EPSILON: Float = 0.005f
+    /** Spring settle threshold for `detailProgress`, strictly tighter than [MORPH_MOUNT_EPSILON]. */
+    const val SUBVIEW_TRANSITION_VISIBILITY_THRESHOLD: Float = 0.00002f
+
+    /**
+     * Mount envelope `[0.00003f, 0.99997f]` keeping the morph layers composed across the
+     * [MORPH_HANDOFF_EPSILON] boundary so visibility hands off strictly in the draw phase without
+     * triggering recomposition or unmount on the handoff frame.
+     */
+    const val MORPH_MOUNT_EPSILON: Float = 0.00003f
+
+    /**
+     * Sub-tenth-pixel detail progress band `[0.00005f, 0.99995f]` owned by the flying morph cover
+     * and shadow layers (`<= 0.06px` residual span even on 1440p at full hero width).
+     */
+    const val MORPH_HANDOFF_EPSILON: Float = 0.00005f
+
+    /** Cover progress range across which Controls chrome fades in to solid `1.0f` before handoff. */
+    const val CONTROLS_CHROME_FADE_START: Float = 0.06f
+    const val CONTROLS_CHROME_FADE_END: Float = 0.92f
 
     const val HERO_PLAYING_SCALE: Float = 1.0f
     const val HERO_PAUSED_SCALE: Float = 0.78f
-    const val HERO_CORNER_DP: Float = 12f
-    const val COMPACT_CORNER_DP: Float = 8f
+    const val HERO_CORNER_DP: Float = AmArtworkRadii.DetailHeroDp
+    const val COMPACT_CORNER_DP: Float = AmArtworkRadii.QueueThumbDp
     const val HERO_BORDER_ALPHA: Float = 0.10f
     const val COMPACT_BORDER_ALPHA: Float = 0.14f
+    const val HERO_BORDER_WIDTH_DP: Float = 1f
+    const val COMPACT_BORDER_WIDTH_DP: Float = 1f
     const val AMBIENT_PAUSED_SCALE: Float = 0.74f
     const val AMBIENT_PLAYING_SCALE: Float = 1.12f
     const val AMBIENT_ASPECT_Y_FACTOR: Float = 0.94f
@@ -96,6 +125,7 @@ internal object NowPlayingSubViewCoverShadowMath {
         val rect: Rect,
         val cornerDp: Float,
         val borderAlpha: Float,
+        val borderWidthDp: Float,
         val widthFractionOfHero: Float,
         val heightFractionOfHero: Float,
     )
@@ -108,6 +138,39 @@ internal object NowPlayingSubViewCoverShadowMath {
     fun isMorphingDetailProgress(detailProgress: Float): Boolean {
         if (!detailProgress.isFinite()) return false
         return detailProgress in MORPH_HANDOFF_EPSILON..(1f - MORPH_HANDOFF_EPSILON)
+    }
+
+    /**
+     * Keeps the flying morph layers mounted across the entire spring animation (including the
+     * [MORPH_HANDOFF_EPSILON] handoff frame and underdamped tail) and pre-mounts them on frame 0
+     * when a sub-view toggle starts, so the visibility swap happens atomically in the draw phase
+     * with zero recomposition and unmounts cleanly once settled while already invisible.
+     */
+    fun shouldMountMorphLayers(
+        detailProgress: Float,
+        isTargetControls: Boolean,
+        isAnimating: Boolean = false,
+    ): Boolean {
+        if (!detailProgress.isFinite()) return false
+        if (isAnimating) return true
+        val p = detailProgress.coerceIn(0f, 1f)
+        if (p in MORPH_MOUNT_EPSILON..(1f - MORPH_MOUNT_EPSILON)) return true
+        return if (isTargetControls) {
+            p > MORPH_MOUNT_EPSILON
+        } else {
+            p < (1f - MORPH_MOUNT_EPSILON)
+        }
+    }
+
+    /**
+     * Opacity curve for the portrait Controls layer (`NowPlayingControlsView`), settling to exact
+     * `1.0f` by [CONTROLS_CHROME_FADE_END] (`0.92f`) so HWUI drops any translucent offscreen FBO
+     * well before the cover hands off at `coverProgress = 0.9995f`.
+     */
+    fun computeControlsChromeAlpha(coverProgress: Float): Float {
+        if (!coverProgress.isFinite()) return 1f
+        val span = (CONTROLS_CHROME_FADE_END - CONTROLS_CHROME_FADE_START).coerceAtLeast(1e-4f)
+        return ((coverProgress.coerceIn(0f, 1f) - CONTROLS_CHROME_FADE_START) / span).coerceIn(0f, 1f)
     }
 
     /**
@@ -187,11 +250,13 @@ internal object NowPlayingSubViewCoverShadowMath {
         val curH = lerp(heroH, compactRect.height, detailP).coerceAtLeast(1f)
         val cornerDp = lerp(HERO_CORNER_DP * heroVisualScale, COMPACT_CORNER_DP, detailP)
         val borderAlpha = lerp(HERO_BORDER_ALPHA, COMPACT_BORDER_ALPHA, detailP)
+        val borderWidthDp = lerp(HERO_BORDER_WIDTH_DP * heroVisualScale, COMPACT_BORDER_WIDTH_DP, detailP)
 
         return CoverGeometryFrame(
             rect = Rect(curLeft, curTop, curLeft + curW, curTop + curH),
             cornerDp = cornerDp,
             borderAlpha = borderAlpha,
+            borderWidthDp = borderWidthDp,
             widthFractionOfHero = (curW / heroW).coerceAtLeast(0.01f),
             heightFractionOfHero = (curH / heroH).coerceAtLeast(0.01f),
         )
@@ -199,13 +264,14 @@ internal object NowPlayingSubViewCoverShadowMath {
 }
 
 /**
- * Hardware analytical rounded-rectangle clip in stage pixel coordinates so the morphing sub-view
- * cover never allocates a `Path` or triggers layout/recomposition at 120Hz.
+ * G2 continuous-curvature (`MochiRoundedRectangle`) clip in stage pixel coordinates matching
+ * `AmNowPlayingArtwork`'s `AmShapes.ArtworkHero` curve 1:1 so all four corners hand off with zero
+ * curvature snap while keeping 120Hz motion strictly in the draw phase.
  */
 @Immutable
 private data class SubViewMorphArtworkShape(
     private val rect: Rect,
-    private val cornerRadiusPx: Float,
+    private val cornerRadiusDp: Float,
 ) : Shape {
     override fun createOutline(
         size: Size,
@@ -215,9 +281,9 @@ private data class SubViewMorphArtworkShape(
         val w = rect.width.coerceAtLeast(1f)
         val h = rect.height.coerceAtLeast(1f)
         val maxR = minOf(w, h) * 0.5f
-        val r = cornerRadiusPx.coerceIn(0f, maxR)
-        return if (r <= 0.5f) {
-            Outline.Rectangle(
+        val rPx = with(density) { cornerRadiusDp.dp.toPx() }.coerceIn(0f, maxR)
+        if (rPx <= 0.5f) {
+            return Outline.Rectangle(
                 Rect(
                     left = rect.left,
                     top = rect.top,
@@ -225,14 +291,45 @@ private data class SubViewMorphArtworkShape(
                     bottom = rect.top + h,
                 ),
             )
-        } else {
-            Outline.Rounded(
+        }
+        val baseOutline = MochiRoundedRectangle(cornerRadiusDp.dp).createOutline(
+            size = Size(w, h),
+            layoutDirection = layoutDirection,
+            density = density,
+        )
+        return when (baseOutline) {
+            is Outline.Generic -> {
+                // MochiContinuity quantizes outline extents to 0.5px increments for LRU caching;
+                // rescale back to exact (w, h) so sub-pixel right/bottom edges never step at handoff.
+                val qW = ((w * 2f).roundToInt().coerceAtLeast(1)) * 0.5f
+                val qH = ((h * 2f).roundToInt().coerceAtLeast(1)) * 0.5f
+                val translated = Path().apply {
+                    addPath(baseOutline.path)
+                    if (w != qW || h != qH) {
+                        transform(Matrix().apply { scale(x = w / qW, y = h / qH) })
+                    }
+                    translate(rect.topLeft)
+                }
+                Outline.Generic(translated)
+            }
+            is Outline.Rounded -> Outline.Rounded(
                 RoundRect(
                     left = rect.left,
                     top = rect.top,
                     right = rect.left + w,
                     bottom = rect.top + h,
-                    cornerRadius = CornerRadius(r, r),
+                    topLeftCornerRadius = baseOutline.roundRect.topLeftCornerRadius,
+                    topRightCornerRadius = baseOutline.roundRect.topRightCornerRadius,
+                    bottomRightCornerRadius = baseOutline.roundRect.bottomRightCornerRadius,
+                    bottomLeftCornerRadius = baseOutline.roundRect.bottomLeftCornerRadius,
+                ),
+            )
+            is Outline.Rectangle -> Outline.Rectangle(
+                Rect(
+                    left = rect.left,
+                    top = rect.top,
+                    right = rect.left + w,
+                    bottom = rect.top + h,
                 ),
             )
         }
@@ -241,8 +338,9 @@ private data class SubViewMorphArtworkShape(
 
 /**
  * Draw-phase continuous shadow layer (colored ambient halo + analytical Gaussian drop shadow) for
- * the flying sub-view morph cover. Reads [coverProgressProvider] strictly inside `graphicsLayer`
- * and `drawBehind` so 120Hz transitions cause zero recompositions and zero per-frame allocations.
+ * the flying sub-view morph cover. Reads [coverProgressProvider] and [isMorphingProvider] strictly
+ * inside `graphicsLayer` and `drawBehind` so 120Hz transitions and the handoff frame cause zero
+ * recompositions.
  */
 @Composable
 internal fun NowPlayingSubViewArtworkShadowLayer(
@@ -254,6 +352,7 @@ internal fun NowPlayingSubViewArtworkShadowLayer(
     stageOriginInRoot: Offset,
     isPlaying: Boolean,
     shadowColor: Color,
+    isMorphingProvider: () -> Boolean = { true },
     modifier: Modifier = Modifier,
 ) {
     val density = LocalDensity.current
@@ -279,7 +378,7 @@ internal fun NowPlayingSubViewArtworkShadowLayer(
             modifier = Modifier
                 .size(width = heroWidthDp, height = heroHeightDp)
                 .graphicsLayer {
-                    if (!visibleForSheetProvider()) {
+                    if (!visibleForSheetProvider() || !isMorphingProvider()) {
                         alpha = 0f
                         return@graphicsLayer
                     }
@@ -330,7 +429,7 @@ internal fun NowPlayingSubViewArtworkShadowLayer(
             modifier = Modifier
                 .fillMaxSize()
                 .drawBehind {
-                    if (!visibleForSheetProvider()) return@drawBehind
+                    if (!visibleForSheetProvider() || !isMorphingProvider()) return@drawBehind
                     val cp = coverProgressProvider()
                     val shadow = NowPlayingSubViewCoverShadowMath.computeShadowFrame(
                         coverProgress = cp,
@@ -360,8 +459,9 @@ internal fun NowPlayingSubViewArtworkShadowLayer(
 
 /**
  * Draw-phase flying album cover layer for portrait sub-view transitions (`Controls <-> Lyrics / Queue`).
- * Mirrors `UnifiedMiniPlayerHost`'s uniform-scale + hardware `Outline.Rounded` clip pattern so
- * non-square covers never stretch and 120Hz motion causes zero recompositions or layout passes.
+ * Uses the exact unscaled resting hero frame size with uniform GPU scaling and G2
+ * `MochiRoundedRectangle` clip + hairline outline so both playing (`1.0f`) and paused (`0.78f`)
+ * endpoints match `AmNowPlayingArtwork` pixel-for-pixel at handoff.
  */
 @Composable
 internal fun NowPlayingSubViewArtworkCoverLayer(
@@ -372,23 +472,38 @@ internal fun NowPlayingSubViewArtworkCoverLayer(
     compactRect: Rect,
     stageOriginInRoot: Offset,
     isPlaying: Boolean,
+    isMorphingProvider: () -> Boolean = { true },
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
     val colors = AmTheme.colors
-    val heroVisualScale = if (isPlaying) {
-        NowPlayingSubViewCoverShadowMath.HERO_PLAYING_SCALE
-    } else {
-        NowPlayingSubViewCoverShadowMath.HERO_PAUSED_SCALE
-    }
-    val baseWidthDp = with(density) { (heroRect.width * heroVisualScale).coerceAtLeast(1f).toDp() }
-    val baseHeightDp = with(density) { (heroRect.height * heroVisualScale).coerceAtLeast(1f).toDp() }
+    // Size the inner artwork box to the unscaled resting hero frame so GPU scaling matches
+    // AmNowPlayingArtwork's breathScale sampling (1.0f playing / 0.78f paused) with zero rounding drift.
+    val baseWidthDp = with(density) { heroRect.width.coerceAtLeast(1f).toDp() }
+    val baseHeightDp = with(density) { heroRect.height.coerceAtLeast(1f).toDp() }
 
     val heroRequest = remember(currentSong) {
         currentSong?.let { SubsonicCoverRequest.from(it, CoverArtTier.ORIGINAL) }
     }
     val preview = remember(context, heroRequest) { heroRequest?.cachedHeroPreview(context) }
+    val hasCachedOriginal = remember(context, heroRequest) {
+        if (heroRequest == null) {
+            false
+        } else {
+            runCatching {
+                SingletonImageLoader.get(context).memoryCache
+                    ?.get(MemoryCache.Key(heroRequest.stableCacheKey)) != null
+            }.getOrDefault(false)
+        }
+    }
+    val originalUpgradeRequest = remember(context, heroRequest, hasCachedOriginal) {
+        if (heroRequest != null && !hasCachedOriginal) {
+            heroRequest.toCoilImageRequest(context = context, crossfadeMillis = 0)
+        } else {
+            null
+        }
+    }
     val thumbFallbackRequest = if (preview == null) {
         remember(context, heroRequest) {
             heroRequest?.copy(tier = CoverArtTier.THUMBNAIL_240)
@@ -402,7 +517,7 @@ internal fun NowPlayingSubViewArtworkCoverLayer(
         modifier = modifier
             .fillMaxSize()
             .graphicsLayer {
-                if (!visibleForSheetProvider()) {
+                if (!visibleForSheetProvider() || !isMorphingProvider()) {
                     alpha = 0f
                     clip = false
                 } else {
@@ -416,7 +531,7 @@ internal fun NowPlayingSubViewArtworkCoverLayer(
                     alpha = 1f
                     shape = SubViewMorphArtworkShape(
                         rect = geom.rect,
-                        cornerRadiusPx = geom.cornerDp.dp.toPx(),
+                        cornerRadiusDp = geom.cornerDp,
                     )
                     clip = true
                 }
@@ -427,7 +542,7 @@ internal fun NowPlayingSubViewArtworkCoverLayer(
             modifier = Modifier
                 .size(width = baseWidthDp, height = baseHeightDp)
                 .graphicsLayer {
-                    if (!visibleForSheetProvider()) {
+                    if (!visibleForSheetProvider() || !isMorphingProvider()) {
                         alpha = 0f
                     } else {
                         val geom = NowPlayingSubViewCoverShadowMath.computeCoverGeometry(
@@ -477,15 +592,24 @@ internal fun NowPlayingSubViewArtworkCoverLayer(
                     )
                 }
             }
+            if (originalUpgradeRequest != null) {
+                AsyncImage(
+                    model = originalUpgradeRequest,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
         }
 
-        // Identity-scale 1dp hairline border inside the hardware rounded clip
+        // G2 hairline border matching AmNowPlayingArtwork's MochiRoundedRectangle outline and
+        // breathScale-matched stroke width inside the clipped cover layer.
         Spacer(
             modifier = Modifier
                 .fillMaxSize()
                 .graphicsLayer {}
                 .drawBehind {
-                    if (!visibleForSheetProvider()) return@drawBehind
+                    if (!visibleForSheetProvider() || !isMorphingProvider()) return@drawBehind
                     val geom = NowPlayingSubViewCoverShadowMath.computeCoverGeometry(
                         coverProgress = coverProgressProvider(),
                         heroRect = heroRect,
@@ -495,14 +619,22 @@ internal fun NowPlayingSubViewArtworkCoverLayer(
                     )
                     val w = geom.rect.width.coerceAtLeast(1f)
                     val h = geom.rect.height.coerceAtLeast(1f)
-                    val crPx = geom.cornerDp.dp.toPx().coerceIn(0f, minOf(w, h) * 0.5f)
-                    drawRoundRect(
-                        color = Color.White.copy(alpha = geom.borderAlpha),
-                        topLeft = geom.rect.topLeft,
+                    val qW = ((w * 2f).roundToInt().coerceAtLeast(1)) * 0.5f
+                    val qH = ((h * 2f).roundToInt().coerceAtLeast(1)) * 0.5f
+                    val outline = MochiRoundedRectangle(geom.cornerDp.dp).createOutline(
                         size = Size(w, h),
-                        cornerRadius = CornerRadius(crPx, crPx),
-                        style = Stroke(width = 1.dp.toPx()),
+                        layoutDirection = layoutDirection,
+                        density = this,
                     )
+                    translate(left = geom.rect.left, top = geom.rect.top) {
+                        scale(scaleX = w / qW, scaleY = h / qH, pivot = Offset.Zero) {
+                            drawOutline(
+                                outline = outline,
+                                color = Color.White.copy(alpha = geom.borderAlpha),
+                                style = Stroke(width = geom.borderWidthDp.dp.toPx()),
+                            )
+                        }
+                    }
                 },
         )
     }
