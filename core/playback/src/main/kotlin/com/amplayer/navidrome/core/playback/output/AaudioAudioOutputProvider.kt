@@ -79,6 +79,8 @@ internal class AaudioAudioOutputProvider(
     private val onOutputCreated: (AudioOutput, MixerNegotiationResult) -> Unit = { _, _ -> },
     private val onOutputReleased: (AudioOutput) -> Unit = {},
     private val onMixerInvalidated: () -> Unit = {},
+    private val streamOffsetUsProvider: () -> Long = { 0L },
+    private val onOutputStalledFallback: (lostBufferedMs: Long, resumePositionMs: Long?) -> Unit = { _, _ -> },
     private val deviceCategoryResolver: (AudioDeviceInfo?) -> AudioDeviceCategory? = { device ->
         device?.let { categorizeAudioDeviceType(it.type) }
     },
@@ -112,14 +114,23 @@ internal class AaudioAudioOutputProvider(
     override fun getOutputConfig(formatConfig: AudioOutputProvider.FormatConfig): AudioOutputProvider.OutputConfig {
         preferredDevice = formatConfig.preferredDevice
         formatAllowsAaudio = !formatConfig.enableOffload && !formatConfig.enableTunneling
-        val config = fallback.getOutputConfig(formatConfig)
-        // Share the AudioTrack wire format and buffer sizing. At unity speed AAudio does not
-        // need output playback parameters, even when the Float sink requests them in advance.
-        return if (canOpenAaudio(config, routingStateProvider(), preferredDevice ?: routedDeviceProvider())) {
-            config.buildUpon().setUsePlaybackParameters(false).build()
+        val routing = routingStateProvider()
+        val targetDevice = preferredDevice ?: routedDeviceProvider()
+        // At unity speed AAudio does not use AudioTrack playback parameters. Strip the speed flag
+        // before querying the fallback buffer size so AudioTrack's speed multiplier does not inflate
+        // AAudio's buffer capacity into a multi-second native ring buffer.
+        val stripPlaybackParams = formatConfig.enablePlaybackParameters &&
+            canOpenAaudioFormat(formatConfig, routing, targetDevice)
+        val requestConfig = if (stripPlaybackParams) {
+            formatConfig.buildUpon().setEnablePlaybackParameters(false).build()
         } else {
-            config
+            formatConfig
         }
+        val config = fallback.getOutputConfig(requestConfig)
+        if (canOpenAaudio(config, routing, targetDevice)) {
+            return config.buildUpon().setUsePlaybackParameters(false).build()
+        }
+        return if (stripPlaybackParams) fallback.getOutputConfig(formatConfig) else config
     }
 
     @Synchronized
@@ -137,6 +148,10 @@ internal class AaudioAudioOutputProvider(
             val requestedDeviceId = AaudioOutputRoutingDecision.resolveRequestedDeviceId(explicitDevice?.id)
             val channels = Integer.bitCount(config.channelMask)
             val frameBytes = Util.getPcmFrameSize(config.encoding, channels)
+            val bufferCapacityFrames = capAaudioBufferCapacityFrames(
+                requestedFrames = config.bufferSize / frameBytes,
+                sampleRate = config.sampleRate,
+            )
             val handle = nativeBackend.openStream(
                 sampleRate = config.sampleRate,
                 channelCount = channels,
@@ -147,7 +162,7 @@ internal class AaudioAudioOutputProvider(
                 lowLatency = AaudioOutputRoutingDecision.shouldRequestLowLatency(routing.preference, category),
                 deviceId = requestedDeviceId,
                 sessionId = config.audioSessionId.coerceAtLeast(0),
-                bufferCapacityFrames = config.bufferSize / frameBytes,
+                bufferCapacityFrames = bufferCapacityFrames,
             )
             if (handle != 0L) {
                 var created = false
@@ -168,6 +183,7 @@ internal class AaudioAudioOutputProvider(
                 dispatchForOutput(generation) { onOutputCreated(output, noMixerResult()) }
                 return trackGeneration(
                     output = output,
+                    config = config,
                     generation = generation,
                     route = route,
                     routing = routing,
@@ -216,11 +232,40 @@ internal class AaudioAudioOutputProvider(
         }
         return trackGeneration(
             output = output,
+            config = config,
             generation = generation,
             route = route,
             routing = routing,
             mixerActive = mixerActive,
             targetDeviceId = targetDeviceId,
+        )
+    }
+
+    private fun canOpenAaudioFormat(
+        formatConfig: AudioOutputProvider.FormatConfig,
+        routing: AaudioRoutingKey,
+        device: AudioDeviceInfo?,
+    ): Boolean {
+        val category = deviceCategoryResolver(device)
+        val format = formatConfig.format
+        val contentType = formatConfig.audioAttributes.contentType
+        if (!formatAllowsAaudio || formatConfig.virtualDeviceId != C.INDEX_UNSET ||
+            formatConfig.audioAttributes.usage != C.USAGE_MEDIA ||
+            (contentType != C.AUDIO_CONTENT_TYPE_MUSIC && contentType != C.AUDIO_CONTENT_TYPE_UNKNOWN) ||
+            formatConfig.audioAttributes.flags != 0 || format.sampleRate <= 0 ||
+            (format.channelCount != 1 && format.channelCount != 2) ||
+            mixerNegotiator?.isAvailable() == true && shouldRequestUsbMixer(routing, category)
+        ) return false
+        return AaudioOutputRoutingDecision.shouldUseAaudio(
+            preference = routing.preference,
+            isBackendAvailable = nativeBackend::isAvailable,
+            isOffload = formatConfig.enableOffload,
+            isTunneling = formatConfig.enableTunneling,
+            isPlaybackSpeedActive = routing.playbackSpeedActive,
+            encoding = format.pcmEncoding,
+            deviceCategory = category,
+            directBypass = routing.directBypass,
+            aaudioFallbackActive = failureKeyFor(deviceIdResolver(device)) in failedAaudioDeviceKeys,
         )
     }
 
@@ -251,6 +296,7 @@ internal class AaudioAudioOutputProvider(
 
     private fun trackGeneration(
         output: AudioOutput,
+        config: AudioOutputProvider.OutputConfig,
         generation: Long,
         route: Long,
         routing: AaudioRoutingKey,
@@ -258,7 +304,11 @@ internal class AaudioAudioOutputProvider(
         targetDeviceId: Int?,
     ): AudioOutput = object : ForwardingAudioOutput(output) {
         private val leaseCleared = AtomicBoolean(false)
+        private val stallFallbackReported = AtomicBoolean(false)
         private val deferClear = mixerActive && deferMixerClearUntilReleased(output)
+        private val channels = Integer.bitCount(config.channelMask).coerceAtLeast(1)
+        private val frameBytes = Util.getPcmFrameSize(config.encoding, channels).coerceAtLeast(1)
+        private val sampleRate = config.sampleRate.coerceAtLeast(1)
         private val releaseListener = object : AudioOutput.Listener {
             override fun onPositionAdvancing(playoutStartSystemTimeMs: Long) = Unit
             override fun onOffloadDataRequest() = Unit
@@ -280,6 +330,9 @@ internal class AaudioAudioOutputProvider(
 
         private var baselinePositionUs = -1L
         private var stallWatchStartMs = -1L
+        private var writtenFrames = 0L
+        private var currentBufferPtsUs = C.TIME_UNSET
+        private var currentBufferConsumedFrames = 0L
 
         init {
             if (deferClear) {
@@ -349,6 +402,10 @@ internal class AaudioAudioOutputProvider(
         override fun flush() {
             isPlaying = false
             hasAttemptedWrite = false
+            writtenFrames = 0L
+            currentBufferPtsUs = C.TIME_UNSET
+            currentBufferConsumedFrames = 0L
+            stallFallbackReported.set(false)
             resetStallWatch()
             super.flush()
         }
@@ -366,6 +423,16 @@ internal class AaudioAudioOutputProvider(
                 hasAttemptedWrite = true
             }
             val complete = super.write(buffer, encodedAccessUnitCount, presentationTimeUs)
+            val consumed = (before - buffer.remaining()).coerceAtLeast(0)
+            if (consumed > 0) {
+                val consumedFrames = (consumed / frameBytes).toLong()
+                if (presentationTimeUs != currentBufferPtsUs) {
+                    currentBufferPtsUs = presentationTimeUs
+                    currentBufferConsumedFrames = 0L
+                }
+                currentBufferConsumedFrames += consumedFrames
+                writtenFrames += consumedFrames
+            }
             if (mixerActive && isPlaying && hasAttemptedWrite && stallWatchStartMs < 0L) {
                 val posUs = runCatching { super.getPositionUs() }.getOrDefault(0L)
                 observePosition(posUs)
@@ -382,9 +449,31 @@ internal class AaudioAudioOutputProvider(
         }
 
         override fun isStalled(): Boolean {
-            if (super.isStalled()) return true
-            if (mixerActive && isPlaying && hasAttemptedWrite && checkMixerStalled()) return true
-            return false
+            val stalled = super.isStalled() || (mixerActive && isPlaying && hasAttemptedWrite && checkMixerStalled())
+            if (stalled) {
+                notifyStallFallbackIfNeeded()
+            }
+            return stalled
+        }
+
+        private fun notifyStallFallbackIfNeeded() {
+            if (!stallFallbackReported.compareAndSet(false, true)) return
+            val playedUs = runCatching { super.getPositionUs() }.getOrDefault(0L).coerceAtLeast(0L)
+            val writtenUs = (writtenFrames * 1_000_000L) / sampleRate
+            val lostUnplayedUs = (writtenUs - playedUs).coerceAtLeast(0L)
+            val lostBufferedMs = lostUnplayedUs / 1_000L
+            if (lostBufferedMs <= 0L) return
+            val ptsUs = currentBufferPtsUs
+            val resumePositionMs = if (ptsUs != C.TIME_UNSET) {
+                val lastEndPtsUs = ptsUs + (currentBufferConsumedFrames * 1_000_000L) / sampleRate
+                val mediaEndUs = lastEndPtsUs - streamOffsetUsProvider()
+                if (mediaEndUs >= 0L) ((mediaEndUs - lostUnplayedUs) / 1_000L).coerceAtLeast(0L) else null
+            } else {
+                null
+            }
+            mainThreadDispatcher {
+                if (!released) onOutputStalledFallback(lostBufferedMs, resumePositionMs)
+            }
         }
 
         override fun canReuseAudioOutput(
@@ -504,9 +593,19 @@ internal class AaudioAudioOutputProvider(
         fallback.release()
     }
 
-    private companion object {
+    internal companion object {
         const val DEFAULT_DEVICE_FAILURE_KEY = 0
         const val DEFAULT_MIXER_STALL_TIMEOUT_MS = 1_500L
         const val DEFAULT_STOPPED_TRACK_GRACE_MS = 500L
+        const val MAX_AAUDIO_BUFFER_CAPACITY_MS = 250L
+        const val MIN_AAUDIO_BUFFER_CAPACITY_FRAMES = 4_096
+
+        fun capAaudioBufferCapacityFrames(requestedFrames: Int, sampleRate: Int): Int {
+            val maxFrames = maxOf(
+                ((sampleRate.coerceAtLeast(1).toLong() * MAX_AAUDIO_BUFFER_CAPACITY_MS) / 1_000L).toInt(),
+                MIN_AAUDIO_BUFFER_CAPACITY_FRAMES,
+            )
+            return requestedFrames.coerceIn(1, maxFrames)
+        }
     }
 }

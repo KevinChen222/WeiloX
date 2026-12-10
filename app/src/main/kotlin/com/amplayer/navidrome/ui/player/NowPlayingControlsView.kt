@@ -1086,6 +1086,12 @@ private val RemainingTimestampFormatter: (Long) -> String = { sec ->
     "-${formatPlayerTime(sec * 1_000L)}"
 }
 
+/**
+ * Uses the rolling [MochiCounterText] digit wheel only while the user is actively dragging the
+ * progress scrubber; regular playback uses static tabular [Text] so 1 Hz ticks never animate.
+ */
+internal fun shouldUseRollingTimestampCounter(isScrubbing: Boolean): Boolean = isScrubbing
+
 @Composable
 private fun NowPlayingTimestampRow(
     durationMs: Long,
@@ -1109,11 +1115,14 @@ private fun NowPlayingTimestampRow(
             )
         }
     }
-    val isScrubbing = isScrubbingState.value
-    val timestampStyle = AmTheme.typography.caption1.tabularNumbers.copy(
-        fontSize = 11.5.sp,
-        fontWeight = FontWeight.SemiBold,
-    )
+    val useRollingCounter = shouldUseRollingTimestampCounter(isScrubbing = isScrubbingState.value)
+    val baseCaptionStyle = AmTheme.typography.caption1
+    val timestampStyle = remember(baseCaptionStyle) {
+        baseCaptionStyle.tabularNumbers.copy(
+            fontSize = 11.5.sp,
+            fontWeight = FontWeight.SemiBold,
+        )
+    }
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -1126,20 +1135,7 @@ private fun NowPlayingTimestampRow(
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        if (isScrubbing) {
-            Text(
-                text = formatPlayerTime(displayedSeconds.elapsedSeconds * 1_000L),
-                style = timestampStyle,
-                color = timestampColor,
-                modifier = Modifier.testTag("${testTagPrefix}_position"),
-            )
-            Text(
-                text = "-${formatPlayerTime(displayedSeconds.remainingSeconds * 1_000L)}",
-                style = timestampStyle,
-                color = timestampColor,
-                modifier = Modifier.testTag("${testTagPrefix}_remaining"),
-            )
-        } else {
+        if (useRollingCounter) {
             MochiCounterText(
                 value = displayedSeconds.elapsedSeconds,
                 format = ElapsedTimestampFormatter,
@@ -1152,6 +1148,23 @@ private fun NowPlayingTimestampRow(
                 format = RemainingTimestampFormatter,
                 style = timestampStyle,
                 color = timestampColor,
+                modifier = Modifier.testTag("${testTagPrefix}_remaining"),
+            )
+        } else {
+            Text(
+                text = ElapsedTimestampFormatter(displayedSeconds.elapsedSeconds),
+                style = timestampStyle,
+                color = timestampColor,
+                maxLines = 1,
+                softWrap = false,
+                modifier = Modifier.testTag("${testTagPrefix}_position"),
+            )
+            Text(
+                text = RemainingTimestampFormatter(displayedSeconds.remainingSeconds),
+                style = timestampStyle,
+                color = timestampColor,
+                maxLines = 1,
+                softWrap = false,
                 modifier = Modifier.testTag("${testTagPrefix}_remaining"),
             )
         }

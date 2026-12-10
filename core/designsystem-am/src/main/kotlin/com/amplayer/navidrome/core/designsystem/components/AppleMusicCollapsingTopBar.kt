@@ -657,6 +657,7 @@ fun AmPinnedGlassTopBar(
             }
 
             if (showCollapsedTitle) {
+                val readBarAlpha: () -> Float = remember(barAlphaState) { { barAlphaState.value } }
                 MochiText(
                     text = title,
                     style = AmTheme.typography.navInlineTitle.copy(
@@ -670,7 +671,7 @@ fun AmPinnedGlassTopBar(
                         .align(Alignment.Center)
                         .fillMaxWidth(0.56f)
                         .mochiBlurReveal(
-                            visible = { barAlphaState.value },
+                            visible = readBarAlpha,
                             blur = 3.dp,
                             rise = 4.dp,
                         ),

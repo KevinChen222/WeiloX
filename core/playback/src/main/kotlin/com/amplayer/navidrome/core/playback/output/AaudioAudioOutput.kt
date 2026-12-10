@@ -48,6 +48,8 @@ internal class AaudioAudioOutput(
 
     private var stallBaselinePositionUs = -1L
     private var stallWatchStartNanos = -1L
+    private var writtenFrames = 0L
+    private var observedPlayheadAdvance = false
 
     @Volatile
     private var currentDeviceId = initialDeviceId
@@ -111,23 +113,28 @@ internal class AaudioAudioOutput(
             stallWatchStartNanos = nanoTime()
         }
 
+        val writeLimitBytes = computeStartupWriteLimitBytes(remaining)
+        if (writeLimitBytes <= 0) {
+            return false
+        }
+
         val written = when {
             buffer.isDirect -> backend.write(
                 handle = streamHandle,
                 directBuffer = buffer,
                 byteArray = null,
                 offsetBytes = buffer.position(),
-                sizeBytes = remaining,
+                sizeBytes = writeLimitBytes,
             )
             buffer.hasArray() -> backend.write(
                 handle = streamHandle,
                 directBuffer = null,
                 byteArray = buffer.array(),
                 offsetBytes = buffer.arrayOffset() + buffer.position(),
-                sizeBytes = remaining,
+                sizeBytes = writeLimitBytes,
             )
             else -> {
-                val chunk = min(remaining, scratchArray.size - (scratchArray.size % frameBytes))
+                val chunk = min(writeLimitBytes, scratchArray.size - (scratchArray.size % frameBytes))
                 if (chunk <= 0) {
                     0
                 } else {
@@ -152,11 +159,12 @@ internal class AaudioAudioOutput(
             refreshTelemetry()
             throw AudioOutput.WriteException(AudioTrack.ERROR_DEAD_OBJECT, true)
         }
-        if (written < 0 || written > remaining || written % frameBytes != 0) {
+        if (written < 0 || written > writeLimitBytes || written % frameBytes != 0) {
             throw AudioOutput.WriteException(AudioTrack.ERROR_INVALID_OPERATION, false)
         }
         if (written > 0) {
             hasWrittenAudio = true
+            writtenFrames += (written / frameBytes).toLong()
             buffer.position(buffer.position() + written)
             val now = nanoTime()
             if (isPlaying && stallWatchStartNanos < 0L) {
@@ -178,6 +186,8 @@ internal class AaudioAudioOutput(
         isPlaying = false
         hasWrittenAudio = false
         hasAttemptedWrite = false
+        writtenFrames = 0L
+        observedPlayheadAdvance = false
         resetStallWatch()
         val result = backend.flush(streamHandle)
         if (result != AaudioNativeBridge.AAUDIO_OK) {
@@ -228,6 +238,9 @@ internal class AaudioAudioOutput(
     override fun getPositionUs(): Long {
         if (released) return 0L
         val pos = backend.getPositionUs(streamHandle).coerceAtLeast(0L)
+        if (pos > 0L) {
+            observedPlayheadAdvance = true
+        }
         if (isPlaying && hasAttemptedWrite) {
             observePositionProgress(pos)
         }
@@ -346,8 +359,40 @@ internal class AaudioAudioOutput(
         return false
     }
 
+    /**
+     * Bounds unplayed PCM queued before the native AAudio playhead moves so a stalled stream
+     * applies backpressure early instead of draining seconds of decoded audio into the ring buffer.
+     */
+    private fun computeStartupWriteLimitBytes(remainingBytes: Int): Int {
+        if (observedPlayheadAdvance) return remainingBytes
+        val maxStartupFrames = maxStartupPrimingFrames()
+        val remainingFrames = (remainingBytes / frameBytes).toLong()
+        if (writtenFrames + remainingFrames <= maxStartupFrames) return remainingBytes
+        val posUs = backend.getPositionUs(streamHandle).coerceAtLeast(0L)
+        if (posUs > 0L) {
+            observedPlayheadAdvance = true
+            if (isPlaying && hasAttemptedWrite) {
+                observePositionProgress(posUs)
+            }
+            return remainingBytes
+        }
+        val headroomFrames = (maxStartupFrames - writtenFrames).coerceAtLeast(0L)
+        if (headroomFrames <= 0L) return 0
+        return min(remainingBytes.toLong(), headroomFrames * frameBytes.toLong()).toInt()
+    }
+
+    private fun maxStartupPrimingFrames(): Long {
+        val rate = getSampleRate().coerceAtLeast(1).toLong()
+        val ceilingFrames = maxOf(rate * MAX_STARTUP_PRIMING_MS / 1_000L, MIN_STARTUP_PRIMING_FRAMES)
+        val targetFrames = maxOf(getBufferSizeInFrames() * 2L, rate * DEFAULT_STARTUP_PRIMING_MS / 1_000L)
+        return targetFrames.coerceAtMost(ceilingFrames)
+    }
+
     private companion object {
         const val TELEMETRY_INTERVAL_NANOS = 1_000_000_000L
         const val STALL_TIMEOUT_NANOS = 1_500_000_000L
+        const val DEFAULT_STARTUP_PRIMING_MS = 250L
+        const val MAX_STARTUP_PRIMING_MS = 500L
+        const val MIN_STARTUP_PRIMING_FRAMES = 4_096L
     }
 }

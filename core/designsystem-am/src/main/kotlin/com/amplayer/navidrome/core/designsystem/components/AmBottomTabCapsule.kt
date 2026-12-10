@@ -1215,7 +1215,7 @@ internal fun AmLiquidGlassPrimaryTabCapsule(
             // Collapsed single-icon circle visual (smoothly crossfades out as capsule expands past 55%)
             if (showCollapsedIconLayer) {
                 val showCollapsedBrandAccent = collapsedSelected || (isSearchCollapsedMode && isPointerActive)
-                val collapsedSelectionWeight by animateFloatAsState(
+                val collapsedSelectionWeightState = animateFloatAsState(
                     targetValue = if (showCollapsedBrandAccent) 1f else 0f,
                     animationSpec = tween(durationMillis = 160),
                     label = "am_collapsed_tab_selection_weight",
@@ -1224,7 +1224,7 @@ internal fun AmLiquidGlassPrimaryTabCapsule(
                     resolveTabItemForegroundColor(
                         unselectedInk = readForeground().primaryInk,
                         selectedInk = colors.brandPrimary,
-                        selectionWeight = collapsedSelectionWeight,
+                        selectionWeight = collapsedSelectionWeightState.value,
                     )
                 }
                 val collapsedSemanticsModifier = if (isCollapsedSemanticsActive) {
@@ -1388,7 +1388,7 @@ internal fun AmCircularGlassTabButton(
     val icon = destinationIcon(destination)
     val readDarkness = { backdropDarknessProvider?.invoke() ?: backdropDarkness }
     val readForeground = rememberDockAdaptiveForeground(readDarkness)
-    val circleSelectionWeight by animateFloatAsState(
+    val circleSelectionWeightState = animateFloatAsState(
         targetValue = if (selected) 1f else 0f,
         animationSpec = tween(durationMillis = 220),
         label = "am_circle_tab_selection_weight",
@@ -1397,10 +1397,10 @@ internal fun AmCircularGlassTabButton(
         resolveTabItemForegroundColor(
             unselectedInk = readForeground().primaryInk,
             selectedInk = colors.brandPrimary,
-            selectionWeight = circleSelectionWeight,
+            selectionWeight = circleSelectionWeightState.value,
         )
     }
-    val selectionProgress by animateFloatAsState(
+    val selectionProgressState = animateFloatAsState(
         targetValue = if (selected) 1f else 0f,
         animationSpec = motion.tabLensSpring(),
         label = "am_circle_tab_selection",
@@ -1443,7 +1443,7 @@ internal fun AmCircularGlassTabButton(
                 .padding(DOCK_ACTIVE_PILL_HORIZONTAL_INSET_DP.dp)
                 .matchParentSize()
                 .graphicsLayer {
-                    val p = selectionProgress.coerceIn(0f, 1.08f)
+                    val p = selectionProgressState.value.coerceIn(0f, 1.08f)
                     val s = lerp(0.76f, 1f, p)
                     scaleX = s
                     scaleY = s
@@ -1467,7 +1467,7 @@ internal fun AmCircularGlassTabButton(
                 .size(iconSize)
                 .mochiBounce(trigger = selected, depth = 0.16f)
                 .graphicsLayer {
-                    val s = lerp(1f, 1.08f, selectionProgress.coerceIn(0f, 1.08f))
+                    val s = lerp(1f, 1.08f, selectionProgressState.value.coerceIn(0f, 1.08f))
                     scaleX = s
                     scaleY = s
                 },
@@ -1492,7 +1492,7 @@ private fun AmFloatingTabItem(
     val icon = destinationIcon(destination)
     // Animate only selection weight (0f <-> 1f) so unselectedTint follows backdropDarkness
     // frame-for-frame in lockstep with MiniPlayer and Search controls without restarting a tween.
-    val selectionWeight by animateFloatAsState(
+    val selectionWeightState = animateFloatAsState(
         targetValue = if (selected) 1f else 0f,
         animationSpec = tween(durationMillis = 160),
         label = "am_floating_tab_selection_weight",
@@ -1501,7 +1501,7 @@ private fun AmFloatingTabItem(
         val weight = if (isMotionActive) {
             AmTabLensMath.computeTabLabelSelectionWeight(indicatorProgressProvider(), tabIndex)
         } else {
-            selectionWeight
+            selectionWeightState.value
         }
         resolveTabItemForegroundColor(
             unselectedInk = unselectedTint(),

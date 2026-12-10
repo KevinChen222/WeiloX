@@ -134,6 +134,7 @@ import ui.feice.mochi.effect.glass.GlassMotionWhile
 import ui.feice.mochi.effect.glass.GlassRole
 import ui.feice.mochi.effect.glass.MochiBackdrop
 import ui.feice.mochi.effect.glass.MochiGlassContent
+import ui.feice.mochi.effect.glass.engine.QuantizedRoundedShapeCache
 import ui.feice.mochi.effect.glass.glassOn
 import ui.feice.mochi.effect.glass.overlayBackdropSource
 import ui.feice.mochi.effect.glass.rememberGlassFill
@@ -462,13 +463,19 @@ internal val LocalMochiMenuTargetRegistry: ProvidableCompositionLocal<MochiMenuT
 
 /**
  * Scope passed to [MochiAnchoredMenuOverlay]'s `customContent` slot.
+ *
+ * Reads `hoveredTargetKey` lazily via provider so menus that don't inspect hover state inside
+ * `customContent` incur zero recompositions during 120Hz drag-select scrubbing.
  */
 @Stable
 public class MochiAnchoredMenuScope internal constructor(
-    public val hoveredTargetKey: String?,
+    private val hoveredTargetKeyProvider: () -> String?,
     public val isDarkSurface: Boolean,
     public val dismiss: () -> Unit,
-)
+) {
+    public val hoveredTargetKey: String?
+        get() = hoveredTargetKeyProvider()
+}
 
 /**
  * Registers a composable row or tile inside [MochiAnchoredMenuOverlay]'s `customContent` slot so
@@ -1392,10 +1399,8 @@ private fun AnchoredMenuOverlaySurface(
                                         }
                                         if (scrolling) {
                                             val dy = c.position.y - c.previousPosition.y
-                                            scope.launch {
-                                                scrollState.scrollTo(
-                                                    (scrollState.value - dy.roundToInt()).coerceIn(0, scrollState.maxValue),
-                                                )
+                                            if (dy != 0f) {
+                                                scrollState.dispatchRawDelta(-dy)
                                             }
                                         } else {
                                             val moved = (c.position - initialDown.position).getDistance()
@@ -1508,11 +1513,13 @@ private fun AnchoredMenuOverlaySurface(
                                 }
 
                                 if (hasCustom) {
-                                    val menuScope = MochiAnchoredMenuScope(
-                                        hoveredTargetKey = controller.hoveredTargetKey,
-                                        isDarkSurface = resolvedDark,
-                                        dismiss = dismissWithSuppression,
-                                    )
+                                    val menuScope = remember(controller, resolvedDark, dismissWithSuppression) {
+                                        MochiAnchoredMenuScope(
+                                            hoveredTargetKeyProvider = { controller.hoveredTargetKey },
+                                            isDarkSurface = resolvedDark,
+                                            dismiss = dismissWithSuppression,
+                                        )
+                                    }
                                     customContent.invoke(menuScope)
                                 }
                             }
@@ -1552,6 +1559,8 @@ private fun StaticAnchoredMenuPanelShell(
         )
     }
     val currentTarget by rememberUpdatedState(target)
+    val shapeCache = remember { QuantizedRoundedShapeCache() }
+    val borderShape = remember { MochiRoundedRectangle(32.dp) }
     with(density) {
         Box(
             modifier = Modifier
@@ -1576,14 +1585,14 @@ private fun StaticAnchoredMenuPanelShell(
                         restHeightPx = restH,
                         targetRadiusPx = f.panelRadius,
                     )
-                    shape = MochiRoundedRectangle((localRadiusPx / density.density).dp)
+                    shape = shapeCache.get(localRadiusPx / density.density)
                     clip = true
                 }
                 .background(fallbackColor)
                 .border(
                     width = 0.5.dp,
                     brush = rimBrush,
-                    shape = MochiRoundedRectangle(32.dp),
+                    shape = borderShape,
                 ),
         )
     }
@@ -1723,6 +1732,7 @@ private fun AnchoredMenuQuickActionStrip(
     destructiveColor: Color,
     onSelectAction: (MochiQuickAction) -> Unit,
 ) {
+    val quickTileShape = remember { MochiRoundedRectangle(22.dp) }
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -1744,7 +1754,7 @@ private fun AnchoredMenuQuickActionStrip(
                 modifier = Modifier
                     .weight(1f)
                     .height(64.dp)
-                    .clip(MochiRoundedRectangle(22.dp))
+                    .clip(quickTileShape)
                     .then(if (action.testTag != null) Modifier.testTag(action.testTag) else Modifier)
                     .mochiMenuTarget(
                         key = "quick:${action.id}",

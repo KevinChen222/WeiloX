@@ -22,6 +22,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -53,6 +54,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.amplayer.navidrome.core.designsystem.components.AmIcons
@@ -295,15 +297,15 @@ fun AmContextMenuHost(
     }
 
     // Mirror Mochi's Cover-mode trigger hiding and scrub-readiness back into LiquidMenuDragSession
-    // so existing triggers (e.g. unified toolbar capsules and row buttons) stay synchronized.
+    // using quantized booleans so 120Hz morph frames only emit on actual threshold crossings.
     LaunchedEffect(mochiController, dragSession) {
         snapshotFlow {
             Triple(
                 mochiController.isTriggerHidden,
-                mochiController.morphProgress,
+                mochiController.morphProgress >= MOCHI_SCRUB_READY_PROGRESS,
                 mochiController.isOverlayMounted,
             )
-        }.distinctUntilChanged().collect { (triggerHidden, morphProgress, _) ->
+        }.distinctUntilChanged().collect { (triggerHidden, isScrubReady, _) ->
             val req = currentActive
             val hideSource = currentPlacementSpec.shouldHideTriggerSource && triggerHidden
             dragSession.updateMountedAnchor(
@@ -311,7 +313,7 @@ fun AmContextMenuHost(
                 anchorBoundsInRoot = req?.anchorBoundsInRoot,
                 hidden = hideSource,
             )
-            dragSession.updateMenuReadyForScrub(currentVisible && morphProgress >= MOCHI_SCRUB_READY_PROGRESS)
+            dragSession.updateMenuReadyForScrub(currentVisible && isScrubReady)
         }
     }
 
@@ -428,12 +430,15 @@ fun AmContextMenuHost(
     val hasCompactHeader = active?.header?.title?.isNotBlank() == true
     val hasPromptTitle = !active?.promptTitle?.trim().isNullOrEmpty()
     val hasQuickActions = active?.quickActions?.isNotEmpty() == true
+    val hoveredTargetKeyProvider: () -> String? = remember(mochiController) {
+        { mochiController.hoveredTargetKey }
+    }
     val headerSlot: (@Composable () -> Unit)? = if (active != null && (hasCompactHeader || hasPromptTitle || hasQuickActions)) {
         {
             AmContextMenuHeaderAndQuickSection(
                 request = active,
                 tokens = surfaceTokens,
-                hoveredTargetKey = mochiController.hoveredTargetKey,
+                hoveredTargetKeyProvider = hoveredTargetKeyProvider,
                 resolveIcon = resolveDisplayIcon,
                 onSelect = onSelectAction,
             )
@@ -508,7 +513,7 @@ fun AmContextMenuHost(
 private fun AmContextMenuHeaderAndQuickSection(
     request: AmContextMenuRequest,
     tokens: AmContextMenuSurfaceTokens,
-    hoveredTargetKey: String?,
+    hoveredTargetKeyProvider: () -> String?,
     resolveIcon: (ImageVector) -> ImageVector,
     onSelect: (AmContextMenuAction) -> Unit,
 ) {
@@ -552,7 +557,7 @@ private fun AmContextMenuHeaderAndQuickSection(
             ContextMenuQuickActionStrip(
                 quickActions = request.quickActions,
                 tokens = tokens,
-                hoveredTargetKey = hoveredTargetKey,
+                hoveredTargetKeyProvider = hoveredTargetKeyProvider,
                 resolveIcon = resolveIcon,
                 onSelect = onSelect,
             )
@@ -638,14 +643,15 @@ private fun ContextMenuCompactHeader(
 private fun ContextMenuQuickActionStrip(
     quickActions: ImmutableList<AmContextMenuAction>,
     tokens: AmContextMenuSurfaceTokens,
-    hoveredTargetKey: String?,
+    hoveredTargetKeyProvider: () -> String?,
     resolveIcon: (ImageVector) -> ImageVector,
     onSelect: (AmContextMenuAction) -> Unit,
 ) {
     val brandAccent = AmTheme.colors.brandPrimary
     val timeScale = LocalJellyTimeScale.current
-    val isTextOnlyRow = quickActions.all { it.icon == null }
+    val isTextOnlyRow = remember(quickActions) { quickActions.all { it.icon == null } }
     val tileCornerRadius = AM_CONTEXT_MENU_QUICK_TILE_CORNER_RADIUS_DP.dp
+    val tileShape = remember(tileCornerRadius) { MochiRoundedRectangle(tileCornerRadius) }
     val tileHeight = if (isTextOnlyRow) 46.dp else AM_CONTEXT_MENU_QUICK_TILE_HEIGHT_DP.dp
     val innerInset = AM_CONTEXT_MENU_INNER_INSET_DP.dp
 
@@ -658,82 +664,115 @@ private fun ContextMenuQuickActionStrip(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         quickActions.take(3).forEach { action ->
-            val targetKey = "quick:${action.id}"
-            val isHovered = hoveredTargetKey == targetKey
-            val hoverScale by animateFloatAsState(
-                targetValue = if (isHovered) 1.055f else 1f,
-                animationSpec = spring(
-                    dampingRatio = 0.85f,
-                    stiffness = effectiveLiquidStiffness(520f, timeScale),
-                ),
-                label = "context_menu_quick_hover_scale",
-            )
-            val iconTint = resolveActionIconTint(
+            ContextMenuQuickActionTile(
                 action = action,
                 tokens = tokens,
-                defaultActiveTint = brandAccent,
+                brandAccent = brandAccent,
+                timeScale = timeScale,
+                isTextOnlyRow = isTextOnlyRow,
+                tileCornerRadius = tileCornerRadius,
+                tileShape = tileShape,
+                tileHeight = tileHeight,
+                hoveredTargetKeyProvider = hoveredTargetKeyProvider,
+                resolveIcon = resolveIcon,
+                onSelect = onSelect,
+                modifier = Modifier.weight(1f),
             )
-            val labelTint = when {
-                action.isDestructive -> tokens.destructive
-                isTextOnlyRow && action.isActive -> action.activeTint ?: brandAccent
-                isHovered -> tokens.labelPrimary
-                else -> tokens.labelPrimary.copy(alpha = 0.94f)
-            }
+        }
+    }
+}
 
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .height(tileHeight)
-                    .clip(MochiRoundedRectangle(tileCornerRadius))
-                    .testTag(action.testTag ?: "context_menu_action_${action.id}")
-                    .mochiMenuTarget(
-                        key = targetKey,
-                        enabled = true,
-                        cornerRadius = tileCornerRadius,
-                        onSelect = { onSelect(action) },
-                    )
-                    .semantics(mergeDescendants = true) {
-                        role = Role.Button
-                        onClick {
-                            onSelect(action)
-                            true
-                        }
-                    },
-                contentAlignment = Alignment.Center,
-            ) {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center,
-                    modifier = Modifier
-                        .graphicsLayer {
-                            scaleX = hoverScale
-                            scaleY = hoverScale
-                        }
-                        .padding(horizontal = 4.dp),
-                ) {
-                    if (action.icon != null) {
-                        val resolvedIcon = resolveIcon(action.icon)
-                        Image(
-                            painter = rememberVectorPainter(resolvedIcon),
-                            contentDescription = null,
-                            colorFilter = ColorFilter.tint(iconTint),
-                            modifier = Modifier.size(22.dp),
-                        )
-                        Spacer(modifier = Modifier.height(5.dp))
-                    }
-                    BasicText(
-                        text = action.label,
-                        style = AmTheme.typography.caption1.copy(
-                            fontSize = if (isTextOnlyRow) 15.5.sp else 12.sp,
-                            lineHeight = if (isTextOnlyRow) 19.sp else 14.5.sp,
-                            color = labelTint,
-                            fontWeight = if (isTextOnlyRow) FontWeight.SemiBold else FontWeight.Medium,
-                        ),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+@Composable
+private fun ContextMenuQuickActionTile(
+    action: AmContextMenuAction,
+    tokens: AmContextMenuSurfaceTokens,
+    brandAccent: Color,
+    timeScale: Float,
+    isTextOnlyRow: Boolean,
+    tileCornerRadius: Dp,
+    tileShape: Shape,
+    tileHeight: Dp,
+    hoveredTargetKeyProvider: () -> String?,
+    resolveIcon: (ImageVector) -> ImageVector,
+    onSelect: (AmContextMenuAction) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val targetKey = "quick:${action.id}"
+    val isHovered by remember(targetKey, hoveredTargetKeyProvider) {
+        derivedStateOf { hoveredTargetKeyProvider() == targetKey }
+    }
+    val hoverScaleState = animateFloatAsState(
+        targetValue = if (isHovered) 1.055f else 1f,
+        animationSpec = spring(
+            dampingRatio = 0.85f,
+            stiffness = effectiveLiquidStiffness(520f, timeScale),
+        ),
+        label = "context_menu_quick_hover_scale",
+    )
+    val iconTint = resolveActionIconTint(
+        action = action,
+        tokens = tokens,
+        defaultActiveTint = brandAccent,
+    )
+    val labelTint = when {
+        action.isDestructive -> tokens.destructive
+        isTextOnlyRow && action.isActive -> action.activeTint ?: brandAccent
+        isHovered -> tokens.labelPrimary
+        else -> tokens.labelPrimary.copy(alpha = 0.94f)
+    }
+
+    Box(
+        modifier = modifier
+            .height(tileHeight)
+            .clip(tileShape)
+            .testTag(action.testTag ?: "context_menu_action_${action.id}")
+            .mochiMenuTarget(
+                key = targetKey,
+                enabled = true,
+                cornerRadius = tileCornerRadius,
+                onSelect = { onSelect(action) },
+            )
+            .semantics(mergeDescendants = true) {
+                role = Role.Button
+                onClick {
+                    onSelect(action)
+                    true
                 }
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center,
+            modifier = Modifier
+                .graphicsLayer {
+                    val s = hoverScaleState.value
+                    scaleX = s
+                    scaleY = s
+                }
+                .padding(horizontal = 4.dp),
+        ) {
+            if (action.icon != null) {
+                val resolvedIcon = resolveIcon(action.icon)
+                Image(
+                    painter = rememberVectorPainter(resolvedIcon),
+                    contentDescription = null,
+                    colorFilter = ColorFilter.tint(iconTint),
+                    modifier = Modifier.size(22.dp),
+                )
+                Spacer(modifier = Modifier.height(5.dp))
             }
+            BasicText(
+                text = action.label,
+                style = AmTheme.typography.caption1.copy(
+                    fontSize = if (isTextOnlyRow) 15.5.sp else 12.sp,
+                    lineHeight = if (isTextOnlyRow) 19.sp else 14.5.sp,
+                    color = labelTint,
+                    fontWeight = if (isTextOnlyRow) FontWeight.SemiBold else FontWeight.Medium,
+                ),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }

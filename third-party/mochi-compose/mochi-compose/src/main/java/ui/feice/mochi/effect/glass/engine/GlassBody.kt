@@ -163,8 +163,10 @@ internal fun GlassBody(
     val globalShadow = LocalMochiGlassShadow.current
     val baseShape = remember(cornerRadius) { cornerRadius?.let { MochiRoundedRectangle(it) } ?: MochiCapsule }
     val radiusShapeCache = remember { QuantizedRoundedShapeCache() }
+    val rimCache = remember { GlassSpecularRimCache() }
     val hasMerge = merge != null || fillMerge != null
     val mergeBuf = if (hasMerge) remember { GlassMergeBuffer() } else null
+    val mergeOutlineCache = if (hasMerge) remember { GlassMergeOutlineCache() } else null
     val isSolidBackdrop = backdrop is SolidColorBackdrop
 
     val resolvedDark = dark?.invoke() ?: themeDark
@@ -182,6 +184,7 @@ internal fun GlassBody(
             isDark = resolvedDark,
             baseShape = baseShape,
             radiusShapeCache = radiusShapeCache,
+            rimCache = rimCache,
             density = density,
             tuning = tuning,
             modifier = modifier,
@@ -196,6 +199,7 @@ internal fun GlassBody(
             merge = merge,
             fillMerge = fillMerge,
             mergeBuf = mergeBuf,
+            mergeOutlineCache = mergeOutlineCache,
             contentColor = contentColor,
             content = content,
         )
@@ -208,8 +212,8 @@ internal fun GlassBody(
     val glassModifier = modifier.drawBackdrop(
         backdrop = backdrop,
         shape = {
-            val mergeOutline = if (mergeBuf != null) {
-                buildMergeFallbackOutline(
+            val mergeOutline = if (mergeBuf != null && mergeOutlineCache != null) {
+                mergeOutlineCache.resolve(
                     dens = density,
                     cornerRadius = cornerRadius,
                     cornerRadiusPx = cornerRadiusPx,
@@ -223,7 +227,7 @@ internal fun GlassBody(
                 null
             }
             when {
-                mergeOutline != null -> FixedOutlineShape(mergeOutline)
+                mergeOutline != null -> mergeOutlineCache!!.fixedShape(mergeOutline)
                 cornerRadiusPx != null -> radiusShapeCache.get(cornerRadiusPx() / density)
                 else -> baseShape
             }
@@ -241,13 +245,15 @@ internal fun GlassBody(
                     blur(blurPx)
                 }
                 if (isApi33Plus && glass.style != MochiGlassStyle.Frosted && !hasMerge) {
-                    val maxLens = minDim * MaxLensDimensionFraction
-                    val refrHeightPx = min(tuning.refractionHeight.toPx(), maxLens)
-                    val refrAmountPx = min(tuning.refractionAmount.toPx(), maxLens)
-                    if (refrHeightPx >= 1f && refrAmountPx >= 1f) {
+                    computeClampedLensParams(
+                        widthPx = size.width,
+                        heightPx = size.height,
+                        desiredRefractionHeightPx = tuning.refractionHeight.toPx(),
+                        desiredRefractionAmountPx = tuning.refractionAmount.toPx(),
+                    )?.let { clamped ->
                         lens(
-                            refractionHeight = refrHeightPx,
-                            refractionAmount = refrAmountPx,
+                            refractionHeight = clamped.refractionHeightPx,
+                            refractionAmount = clamped.refractionAmountPx,
                             depthEffect = tuning.depthEffect,
                             chromaticAberration = tuning.chromaticAberration,
                         )
@@ -286,45 +292,51 @@ internal fun GlassBody(
             }
         },
         onDrawSurface = {
-            if (tintVeilColor.alpha > 0.001f) {
-                drawRect(tintVeilColor)
-            }
-            if (glow != null && glow.progress > 0.001f) {
-                drawGlassPressBloom(glow, resolvedDark, tuning)
+            if (size.width >= 1f && size.height >= 1f) {
+                if (tintVeilColor.alpha > 0.001f) {
+                    drawRect(tintVeilColor)
+                }
+                if (glow != null && glow.progress > 0.001f) {
+                    drawGlassPressBloom(glow, resolvedDark, tuning, rimCache)
+                }
             }
         },
         onDrawFront = {
-            if (hasMerge && mergeBuf != null) {
-                val mergeOutline = buildMergeFallbackOutline(
-                    dens = density,
-                    cornerRadius = cornerRadius,
-                    cornerRadiusPx = cornerRadiusPx,
-                    sx = scaleX(),
-                    sy = scaleY(),
-                    merge = merge,
-                    fillMerge = fillMerge,
-                    mergeBuf = mergeBuf,
-                )
-                if (mergeOutline != null) {
-                    drawGlassSpecularRimOutline(
-                        outline = mergeOutline,
+            if (size.width >= 1f && size.height >= 1f) {
+                if (hasMerge && mergeBuf != null && mergeOutlineCache != null) {
+                    val mergeOutline = mergeOutlineCache.resolve(
+                        dens = density,
+                        cornerRadius = cornerRadius,
+                        cornerRadiusPx = cornerRadiusPx,
+                        sx = scaleX(),
+                        sy = scaleY(),
+                        merge = merge,
+                        fillMerge = fillMerge,
+                        mergeBuf = mergeBuf,
+                    )
+                    if (mergeOutline != null) {
+                        drawGlassSpecularRimOutline(
+                            outline = mergeOutline,
+                            isDark = resolvedDark,
+                            pressBoost = glow?.surfaceLift ?: 0f,
+                            tuning = tuning,
+                            cache = rimCache,
+                        )
+                    }
+                } else {
+                    val currentShape = if (cornerRadiusPx != null) {
+                        radiusShapeCache.get(cornerRadiusPx() / density)
+                    } else {
+                        baseShape
+                    }
+                    drawGlassSpecularRim(
+                        shape = currentShape,
                         isDark = resolvedDark,
                         pressBoost = glow?.surfaceLift ?: 0f,
                         tuning = tuning,
+                        cache = rimCache,
                     )
                 }
-            } else {
-                val currentShape = if (cornerRadiusPx != null) {
-                    radiusShapeCache.get(cornerRadiusPx() / density)
-                } else {
-                    baseShape
-                }
-                drawGlassSpecularRim(
-                    shape = currentShape,
-                    isDark = resolvedDark,
-                    pressBoost = glow?.surfaceLift ?: 0f,
-                    tuning = tuning,
-                )
             }
         },
     )
@@ -343,6 +355,7 @@ private fun StaticFrostedGlassBody(
     isDark: Boolean,
     baseShape: Shape,
     radiusShapeCache: QuantizedRoundedShapeCache,
+    rimCache: GlassSpecularRimCache,
     density: Float,
     tuning: MochiGlassTuning,
     modifier: Modifier,
@@ -357,12 +370,13 @@ private fun StaticFrostedGlassBody(
     merge: (() -> GlassMerge?)?,
     fillMerge: ((GlassMergeBuffer) -> Boolean)?,
     mergeBuf: GlassMergeBuffer?,
+    mergeOutlineCache: GlassMergeOutlineCache?,
     contentColor: Color,
     content: @Composable BoxScope.() -> Unit,
 ) {
     val fallbackColor = resolveStaticFrostedColor(glass, isDark)
     val hasMerge = merge != null || fillMerge != null
-    val resolvedModifier = if (hasMerge && mergeBuf != null) {
+    val resolvedModifier = if (hasMerge && mergeBuf != null && mergeOutlineCache != null) {
         modifier
             .graphicsLayer {
                 val usingMerge = fillMerge != null || merge?.invoke() != null
@@ -374,7 +388,8 @@ private fun StaticFrostedGlassBody(
                 this.alpha = if (a >= 0.999f) 1f else a.coerceIn(0f, 1f)
             }
             .drawBehind {
-                val mergeOutline = buildMergeFallbackOutline(
+                if (size.width < 1f || size.height < 1f) return@drawBehind
+                val mergeOutline = mergeOutlineCache.resolve(
                     dens = density,
                     cornerRadius = cornerRadius,
                     cornerRadiusPx = cornerRadiusPx,
@@ -390,7 +405,7 @@ private fun StaticFrostedGlassBody(
                     } else {
                         baseShape
                     }
-                    s.createOutline(size, layoutDirection, this)
+                    rimCache.outlineFor(s, size, layoutDirection, this)
                 }
                 drawOutline(out, fallbackColor)
                 drawGlassSpecularRimOutline(
@@ -398,6 +413,7 @@ private fun StaticFrostedGlassBody(
                     isDark = isDark,
                     pressBoost = glow?.surfaceLift ?: 0f,
                     tuning = tuning,
+                    cache = rimCache,
                 )
             }
     } else {
@@ -428,14 +444,16 @@ private fun StaticFrostedGlassBody(
         }
         val effectiveMod = if (cornerRadiusPx != null) {
             baseMod.drawBehind {
+                if (size.width < 1f || size.height < 1f) return@drawBehind
                 val shape = radiusShapeCache.get(cornerRadiusPx() / density)
-                val out = shape.createOutline(size, layoutDirection, this)
+                val out = rimCache.outlineFor(shape, size, layoutDirection, this)
                 drawOutline(out, fallbackColor)
                 drawGlassSpecularRimOutline(
                     outline = out,
                     isDark = isDark,
                     pressBoost = glow?.surfaceLift ?: 0f,
                     tuning = tuning,
+                    cache = rimCache,
                 )
             }
         } else {
@@ -448,7 +466,7 @@ private fun StaticFrostedGlassBody(
                 mod.drawWithContent {
                     drawContent()
                     if (glow.progress > 0.001f) {
-                        drawGlassPressBloom(glow, isDark, tuning)
+                        drawGlassPressBloom(glow, isDark, tuning, rimCache)
                     }
                 }
             } else {
@@ -510,6 +528,7 @@ private fun DrawScope.drawGlassPressBloom(
     glow: GlassGlowState,
     isDark: Boolean,
     tuning: MochiGlassTuning,
+    cache: GlassSpecularRimCache,
 ) {
     val scale = tuning.pressHighlightScale.coerceIn(0f, 1.5f)
     if (scale <= 0.001f) return
@@ -530,13 +549,7 @@ private fun DrawScope.drawGlassPressBloom(
             glow.center
         }
         drawCircle(
-            brush = Brush.radialGradient(
-                0f to Color.White.copy(alpha = spotAlpha),
-                0.55f to Color.White.copy(alpha = spotAlpha * 0.38f),
-                1f to Color.Transparent,
-                center = center,
-                radius = radius,
-            ),
+            brush = cache.bloomBrushFor(center, radius, spotAlpha),
             radius = radius,
             center = center,
             blendMode = if (isDark) BlendMode.Plus else BlendMode.SrcOver,
@@ -549,13 +562,15 @@ private fun DrawScope.drawGlassSpecularRim(
     isDark: Boolean,
     pressBoost: Float,
     tuning: MochiGlassTuning,
+    cache: GlassSpecularRimCache,
 ) {
-    val outline = shape.createOutline(size, layoutDirection, this)
+    val outline = cache.outlineFor(shape, size, layoutDirection, this)
     drawGlassSpecularRimOutline(
         outline = outline,
         isDark = isDark,
         pressBoost = pressBoost,
         tuning = tuning,
+        cache = cache,
     )
 }
 
@@ -564,7 +579,9 @@ private fun DrawScope.drawGlassSpecularRimOutline(
     isDark: Boolean,
     pressBoost: Float,
     tuning: MochiGlassTuning,
+    cache: GlassSpecularRimCache,
 ) {
+    if (!size.width.isFinite() || !size.height.isFinite() || size.width < 1f || size.height < 1f) return
     val scale = tuning.pressHighlightScale.coerceIn(0f, 1.5f)
     val contactStrokePx = 0.5.dp.toPx()
     // Subtle outer contact hairline for crisp separation on light and OLED backgrounds.
@@ -573,7 +590,7 @@ private fun DrawScope.drawGlassSpecularRimOutline(
         drawOutline(
             outline = outline,
             color = Color.Black.copy(alpha = contactAlpha.coerceIn(0f, 0.22f)),
-            style = Stroke(width = contactStrokePx),
+            style = cache.contactStrokeFor(contactStrokePx),
         )
     }
     // Continuous diagonal/top-lit white specular bevel (no offscreen HighlightNode or BlendMode.Plus flash).
@@ -592,26 +609,240 @@ private fun DrawScope.drawGlassSpecularRimOutline(
         val rimStrokePx = tuning.highlightWidth.toPx().coerceAtLeast(contactStrokePx)
         drawOutline(
             outline = outline,
-            brush = Brush.linearGradient(
-                colors = listOf(
-                    Color.White.copy(alpha = topAlpha),
-                    Color.White.copy(alpha = midAlpha),
-                    Color.White.copy(alpha = bottomAlpha),
-                ),
-                start = Offset.Zero,
-                end = Offset(size.width, size.height),
+            brush = cache.rimBrushFor(
+                width = size.width,
+                height = size.height,
+                topAlpha = topAlpha,
+                midAlpha = midAlpha,
+                bottomAlpha = bottomAlpha,
             ),
-            style = Stroke(width = rimStrokePx),
+            style = cache.rimStrokeFor(rimStrokePx),
         )
     }
 }
 
-private class QuantizedRoundedShapeCache {
+/**
+ * Per-surface draw-phase cache eliminating per-frame `Outline` (G2 Path), `LinearGradient` /
+ * `RadialGradient` shader, and `Stroke` heap allocations during 120Hz menu morphs and glass redraws.
+ */
+private class GlassSpecularRimCache {
+    private var lastShape: Shape? = null
+    private var lastOutlineSize: Size = Size.Unspecified
+    private var lastLayoutDir: LayoutDirection? = null
+    private var lastDensity: Float = Float.NaN
+    private var cachedOutline: Outline? = null
+
+    private var lastContactStrokePx: Float = Float.NaN
+    private var cachedContactStroke: Stroke? = null
+
+    private var lastRimStrokePx: Float = Float.NaN
+    private var cachedRimStroke: Stroke? = null
+
+    private var lastRimW: Float = Float.NaN
+    private var lastRimH: Float = Float.NaN
+    private var lastTopAlpha: Float = Float.NaN
+    private var lastMidAlpha: Float = Float.NaN
+    private var lastBottomAlpha: Float = Float.NaN
+    private var cachedRimBrush: Brush? = null
+
+    private var lastBloomCenter: Offset = Offset.Unspecified
+    private var lastBloomRadius: Float = Float.NaN
+    private var lastSpotAlpha: Float = Float.NaN
+    private var cachedBloomBrush: Brush? = null
+
+    fun outlineFor(shape: Shape, size: Size, layoutDirection: LayoutDirection, density: Density): Outline {
+        val prev = cachedOutline
+        if (prev != null &&
+            shape == lastShape &&
+            size == lastOutlineSize &&
+            layoutDirection == lastLayoutDir &&
+            density.density == lastDensity
+        ) {
+            return prev
+        }
+        return shape.createOutline(size, layoutDirection, density).also {
+            lastShape = shape
+            lastOutlineSize = size
+            lastLayoutDir = layoutDirection
+            lastDensity = density.density
+            cachedOutline = it
+        }
+    }
+
+    fun contactStrokeFor(widthPx: Float): Stroke {
+        val prev = cachedContactStroke
+        if (prev != null && widthPx == lastContactStrokePx) return prev
+        return Stroke(width = widthPx).also {
+            lastContactStrokePx = widthPx
+            cachedContactStroke = it
+        }
+    }
+
+    fun rimStrokeFor(widthPx: Float): Stroke {
+        val prev = cachedRimStroke
+        if (prev != null && widthPx == lastRimStrokePx) return prev
+        return Stroke(width = widthPx).also {
+            lastRimStrokePx = widthPx
+            cachedRimStroke = it
+        }
+    }
+
+    fun rimBrushFor(
+        width: Float,
+        height: Float,
+        topAlpha: Float,
+        midAlpha: Float,
+        bottomAlpha: Float,
+    ): Brush {
+        val prev = cachedRimBrush
+        if (prev != null &&
+            width == lastRimW &&
+            height == lastRimH &&
+            topAlpha == lastTopAlpha &&
+            midAlpha == lastMidAlpha &&
+            bottomAlpha == lastBottomAlpha
+        ) {
+            return prev
+        }
+        return Brush.linearGradient(
+            colors = listOf(
+                Color.White.copy(alpha = topAlpha),
+                Color.White.copy(alpha = midAlpha),
+                Color.White.copy(alpha = bottomAlpha),
+            ),
+            start = Offset.Zero,
+            end = Offset(width, height),
+        ).also {
+            lastRimW = width
+            lastRimH = height
+            lastTopAlpha = topAlpha
+            lastMidAlpha = midAlpha
+            lastBottomAlpha = bottomAlpha
+            cachedRimBrush = it
+        }
+    }
+
+    fun bloomBrushFor(center: Offset, radius: Float, spotAlpha: Float): Brush {
+        val prev = cachedBloomBrush
+        if (prev != null &&
+            center == lastBloomCenter &&
+            radius == lastBloomRadius &&
+            spotAlpha == lastSpotAlpha
+        ) {
+            return prev
+        }
+        return Brush.radialGradient(
+            0f to Color.White.copy(alpha = spotAlpha),
+            0.55f to Color.White.copy(alpha = spotAlpha * 0.38f),
+            1f to Color.Transparent,
+            center = center,
+            radius = radius,
+        ).also {
+            lastBloomCenter = center
+            lastBloomRadius = radius
+            lastSpotAlpha = spotAlpha
+            cachedBloomBrush = it
+        }
+    }
+}
+
+/**
+ * Single-slot per-frame cache sharing multi-shape merge `Outline` between `drawBackdrop.shape`
+ * and `onDrawFront` so merged glass panels never allocate and build two `Path`s on the same frame.
+ */
+private class GlassMergeOutlineCache {
+    private var lastStamp: Long = Long.MIN_VALUE
+    private var lastMergeRef: GlassMerge? = null
+    private var cachedOutline: Outline? = null
+    private var hasCachedResult: Boolean = false
+    private var lastShapeOutline: Outline? = null
+    private var cachedFixedShape: FixedOutlineShape? = null
+
+    fun fixedShape(outline: Outline): FixedOutlineShape {
+        val prev = cachedFixedShape
+        if (prev != null && outline === lastShapeOutline) return prev
+        return FixedOutlineShape(outline).also {
+            lastShapeOutline = outline
+            cachedFixedShape = it
+        }
+    }
+
+    fun resolve(
+        dens: Float,
+        cornerRadius: Dp?,
+        cornerRadiusPx: (() -> Float)?,
+        sx: Float,
+        sy: Float,
+        merge: (() -> GlassMerge?)?,
+        fillMerge: ((GlassMergeBuffer) -> Boolean)?,
+        mergeBuf: GlassMergeBuffer,
+    ): Outline? {
+        if (fillMerge != null) {
+            if (!fillMerge(mergeBuf)) {
+                val empty = Outline.Rectangle(Rect.Zero)
+                hasCachedResult = true
+                lastMergeRef = null
+                lastStamp = 0L
+                cachedOutline = empty
+                return empty
+            }
+            var h = 17L
+            h = h * 31L + sx.toRawBits()
+            h = h * 31L + sy.toRawBits()
+            h = h * 31L + mergeBuf.mainLeft.toRawBits()
+            h = h * 31L + mergeBuf.mainTop.toRawBits()
+            h = h * 31L + mergeBuf.mainRight.toRawBits()
+            h = h * 31L + mergeBuf.mainBottom.toRawBits()
+            h = h * 31L + mergeBuf.mainRadius.toRawBits()
+            val pCount = min(mergeBuf.partnerCount, GlassMergeMax)
+            h = h * 31L + pCount
+            for (i in 0 until pCount) {
+                h = h * 31L + mergeBuf.pLeft[i].toRawBits()
+                h = h * 31L + mergeBuf.pTop[i].toRawBits()
+                h = h * 31L + mergeBuf.pRight[i].toRawBits()
+                h = h * 31L + mergeBuf.pBottom[i].toRawBits()
+                h = h * 31L + mergeBuf.pRadius[i].toRawBits()
+            }
+            if (hasCachedResult && lastMergeRef == null && h == lastStamp) {
+                return cachedOutline
+            }
+            return buildMergeOutlineFromBuffer(sx, sy, mergeBuf).also {
+                lastMergeRef = null
+                lastStamp = h
+                cachedOutline = it
+                hasCachedResult = true
+            }
+        }
+        val m = merge?.invoke()
+        if (m == null) {
+            lastMergeRef = null
+            cachedOutline = null
+            hasCachedResult = false
+            return null
+        }
+        val rawBaseR = cornerRadiusPx?.invoke() ?: cornerRadius?.let { it.value * dens } ?: Float.NaN
+        var h = 31L
+        h = h * 31L + sx.toRawBits()
+        h = h * 31L + sy.toRawBits()
+        h = h * 31L + rawBaseR.toRawBits()
+        if (hasCachedResult && m === lastMergeRef && h == lastStamp) {
+            return cachedOutline
+        }
+        return buildMergeOutlineFromPayload(m, rawBaseR, sx, sy).also {
+            lastMergeRef = m
+            lastStamp = h
+            cachedOutline = it
+            hasCachedResult = true
+        }
+    }
+}
+
+internal class QuantizedRoundedShapeCache {
     private var lastKey: Int = Int.MIN_VALUE
     private var cached: Shape = MochiRoundedRectangle(20.dp)
 
     fun get(radiusDp: Float): Shape {
-        val safe = if (radiusDp.isFinite()) radiusDp.coerceAtLeast(1f) else 20f
+        val safe = if (radiusDp.isFinite()) radiusDp.coerceAtLeast(0f) else 20f
         val key = (safe * 4f).roundToInt()
         if (key != lastKey) {
             lastKey = key
@@ -637,6 +868,29 @@ internal fun MochiGlass.outlineReach(
 private const val MinBackdropEffectPx: Float = 8f
 private const val MaxLensDimensionFraction: Float = 0.45f
 
+/** Clamped refraction lens dimensions (px), or `null` when surface bounds are too small for lens optics. */
+internal data class ClampedLensParams(
+    val refractionHeightPx: Float,
+    val refractionAmountPx: Float,
+)
+
+internal fun computeClampedLensParams(
+    widthPx: Float,
+    heightPx: Float,
+    desiredRefractionHeightPx: Float,
+    desiredRefractionAmountPx: Float,
+): ClampedLensParams? {
+    if (!widthPx.isFinite() || !heightPx.isFinite()) return null
+    val minDim = min(widthPx, heightPx)
+    if (minDim < MinBackdropEffectPx) return null
+    if (!desiredRefractionHeightPx.isFinite() || !desiredRefractionAmountPx.isFinite()) return null
+    val maxLens = minDim * MaxLensDimensionFraction
+    val refrHeightPx = min(desiredRefractionHeightPx, maxLens)
+    val refrAmountPx = min(desiredRefractionAmountPx, maxLens)
+    if (refrHeightPx < 1f || refrAmountPx < 1f) return null
+    return ClampedLensParams(refrHeightPx, refrAmountPx)
+}
+
 private class FixedOutlineShape(private val fixedOutline: Outline) : Shape {
     override fun createOutline(size: Size, layoutDirection: LayoutDirection, density: Density): Outline = fixedOutline
 
@@ -645,54 +899,48 @@ private class FixedOutlineShape(private val fixedOutline: Outline) : Shape {
     override fun hashCode(): Int = fixedOutline.hashCode()
 }
 
-/**
- * Computes an exact clipped outline for multi-shape glass containers (`MochiGlassGroup` /
- * `MochiGlassBlobs` / morphing menus) so the glass stays bound to active shapes instead of
- * filling the entire container.
- */
-private fun buildMergeFallbackOutline(
-    dens: Float,
-    cornerRadius: Dp?,
-    cornerRadiusPx: (() -> Float)?,
+private fun buildMergeOutlineFromBuffer(
     sx: Float,
     sy: Float,
-    merge: (() -> GlassMerge?)?,
-    fillMerge: ((GlassMergeBuffer) -> Boolean)?,
     mergeBuf: GlassMergeBuffer,
-): Outline? {
-    if (fillMerge != null) {
-        if (!fillMerge(mergeBuf)) {
-            return Outline.Rectangle(Rect.Zero)
-        }
-        val mw = max(0f, mergeBuf.mainRight - mergeBuf.mainLeft)
-        val mh = max(0f, mergeBuf.mainBottom - mergeBuf.mainTop)
-        val mcx = (mergeBuf.mainLeft + mergeBuf.mainRight) * 0.5f
-        val mcy = (mergeBuf.mainTop + mergeBuf.mainBottom) * 0.5f
-        val mhw = mw * sx * 0.5f
-        val mhh = mh * sy * 0.5f
-        val mr = min(mergeBuf.mainRadius * min(sx, sy), min(mhw, mhh)).coerceAtLeast(0f)
-        val mainRR = RoundRect(mcx - mhw, mcy - mhh, mcx + mhw, mcy + mhh, CornerRadius(mr, mr))
-        val pCount = min(mergeBuf.partnerCount, GlassMergeMax)
-        if (pCount <= 0) {
-            return Outline.Rounded(mainRR)
-        }
-        val path = Path().apply {
-            addRoundRect(mainRR)
-            for (i in 0 until pCount) {
-                val pl = mergeBuf.pLeft[i]
-                val pt = mergeBuf.pTop[i]
-                val pr = mergeBuf.pRight[i]
-                val pb = mergeBuf.pBottom[i]
-                val pw = max(0f, pr - pl)
-                val ph = max(0f, pb - pt)
-                if (pw <= 0f || ph <= 0f) continue
-                val r = mergeBuf.pRadius[i].coerceIn(0f, min(pw, ph) * 0.5f)
-                addRoundRect(RoundRect(pl, pt, pr, pb, CornerRadius(r, r)))
-            }
-        }
-        return Outline.Generic(path)
+): Outline {
+    val mw = max(0f, mergeBuf.mainRight - mergeBuf.mainLeft)
+    val mh = max(0f, mergeBuf.mainBottom - mergeBuf.mainTop)
+    val mcx = (mergeBuf.mainLeft + mergeBuf.mainRight) * 0.5f
+    val mcy = (mergeBuf.mainTop + mergeBuf.mainBottom) * 0.5f
+    val mhw = mw * sx * 0.5f
+    val mhh = mh * sy * 0.5f
+    val mr = min(mergeBuf.mainRadius * min(sx, sy), min(mhw, mhh)).coerceAtLeast(0f)
+    val mainRR = RoundRect(mcx - mhw, mcy - mhh, mcx + mhw, mcy + mhh, CornerRadius(mr, mr))
+    val pCount = min(mergeBuf.partnerCount, GlassMergeMax)
+    if (pCount <= 0) {
+        return Outline.Rounded(mainRR)
     }
-    val m = merge?.invoke() ?: return null
+    val path = Path().apply {
+        addRoundRect(mainRR)
+        for (i in 0 until pCount) {
+            val pl = mergeBuf.pLeft[i]
+            val pt = mergeBuf.pTop[i]
+            val pr = mergeBuf.pRight[i]
+            val pb = mergeBuf.pBottom[i]
+            val pw = max(0f, pr - pl)
+            val ph = max(0f, pb - pt)
+            if (pw <= 0f || ph <= 0f) continue
+            val pMaxR = (min(pw, ph) * 0.5f).coerceAtLeast(0f)
+            val rawPR = mergeBuf.pRadius[i]
+            val r = if (rawPR.isFinite()) rawPR.coerceIn(0f, pMaxR) else 0f
+            addRoundRect(RoundRect(pl, pt, pr, pb, CornerRadius(r, r)))
+        }
+    }
+    return Outline.Generic(path)
+}
+
+private fun buildMergeOutlineFromPayload(
+    m: GlassMerge,
+    rawBaseR: Float,
+    sx: Float,
+    sy: Float,
+): Outline {
     val s = m.shape
     val mw = max(0f, s.width)
     val mh = max(0f, s.height)
@@ -700,8 +948,8 @@ private fun buildMergeFallbackOutline(
     val mcy = (s.top + s.bottom) * 0.5f
     val mhw = mw * sx * 0.5f
     val mhh = mh * sy * 0.5f
-    val halfMin = min(mw, mh) * 0.5f
-    val baseR = (cornerRadiusPx?.invoke() ?: cornerRadius?.let { it.value * dens } ?: halfMin).coerceIn(0f, halfMin)
+    val halfMin = (min(mw, mh) * 0.5f).coerceAtLeast(0f)
+    val baseR = if (rawBaseR.isFinite()) rawBaseR.coerceIn(0f, halfMin) else halfMin
     val mr = min(baseR * min(sx, sy), min(mhw, mhh)).coerceAtLeast(0f)
     val mainRR = RoundRect(mcx - mhw, mcy - mhh, mcx + mhw, mcy + mhh, CornerRadius(mr, mr))
     if (m.partners.isEmpty()) {
@@ -716,7 +964,8 @@ private fun buildMergeFallbackOutline(
             val pw = max(0f, pr.width)
             val ph = max(0f, pr.height)
             if (pw <= 0f || ph <= 0f) continue
-            val r = p.radius.coerceIn(0f, min(pw, ph) * 0.5f)
+            val pMaxR = (min(pw, ph) * 0.5f).coerceAtLeast(0f)
+            val r = if (p.radius.isFinite()) p.radius.coerceIn(0f, pMaxR) else 0f
             addRoundRect(RoundRect(pr.left, pr.top, pr.right, pr.bottom, CornerRadius(r, r)))
         }
     }

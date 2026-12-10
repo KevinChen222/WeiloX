@@ -510,6 +510,10 @@ class NowPlayingIconsAndMetricsTest {
         assertEquals(DisplayedTimeSeconds(elapsedSeconds = 100L, remainingSeconds = 100L), scrubbed)
         val scrubbedNan = computeDisplayedTimeSeconds(durationMs = 200_000L, positionMs = 13_050L, isScrubbing = true, scrubFraction = Float.NaN)
         assertEquals(DisplayedTimeSeconds(elapsedSeconds = 0L, remainingSeconds = 200L), scrubbedNan)
+
+        // Rolling digit counter runs exclusively while actively scrubbing; regular 1 Hz playback uses plain Text
+        assertFalse(shouldUseRollingTimestampCounter(isScrubbing = false))
+        assertTrue(shouldUseRollingTimestampCounter(isScrubbing = true))
     }
 
     @Test

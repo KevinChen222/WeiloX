@@ -29,7 +29,12 @@ internal class AmRenderersFactory(
     private val dspChain: DspProcessorChain,
     private val onOutputCreated: (AudioOutput) -> Unit = {},
     private val onDecodedPcmConfigured: ((AudioSink.AudioSinkConfig) -> Unit)? = null,
-    private val createAudioOutputProvider: (Context) -> AudioOutputProvider = { AudioTrackAudioOutputProvider.Builder(it).build() },
+    private val createAudioOutputProvider: (Context) -> AudioOutputProvider = {
+        AudioTrackAudioOutputProvider.Builder(it)
+            .setMaxPlaybackSpeed(PlaybackSpeedConfig.MAX_SPEED)
+            .build()
+    },
+    private val onOutputStreamOffsetChanged: (Long) -> Unit = {},
 ) : DefaultRenderersFactory(context) {
 
     constructor(
@@ -37,13 +42,19 @@ internal class AmRenderersFactory(
         replayGainAudioProcessor: ReplayGainAudioProcessor,
         onOutputCreated: (AudioOutput) -> Unit = {},
         onDecodedPcmConfigured: ((AudioSink.AudioSinkConfig) -> Unit)? = null,
-        createAudioOutputProvider: (Context) -> AudioOutputProvider = { AudioTrackAudioOutputProvider.Builder(it).build() },
+        createAudioOutputProvider: (Context) -> AudioOutputProvider = {
+            AudioTrackAudioOutputProvider.Builder(it)
+                .setMaxPlaybackSpeed(PlaybackSpeedConfig.MAX_SPEED)
+                .build()
+        },
+        onOutputStreamOffsetChanged: (Long) -> Unit = {},
     ) : this(
         context = context,
         dspChain = DspProcessorChain(replayGainAudioProcessor),
         onOutputCreated = onOutputCreated,
         onDecodedPcmConfigured = onDecodedPcmConfigured,
         createAudioOutputProvider = createAudioOutputProvider,
+        onOutputStreamOffsetChanged = onOutputStreamOffsetChanged,
     )
 
     init {
@@ -105,7 +116,7 @@ internal class AmRenderersFactory(
             .setAudioProcessorChain(pcmChain)
             .setAudioOutputProvider(outputProvider)
             .build()
-        return PlaybackPcmSink(sink, outputProvider, onDecodedPcmConfigured, pcmChain)
+        return PlaybackPcmSink(sink, outputProvider, onDecodedPcmConfigured, pcmChain, onOutputStreamOffsetChanged)
     }
 }
 

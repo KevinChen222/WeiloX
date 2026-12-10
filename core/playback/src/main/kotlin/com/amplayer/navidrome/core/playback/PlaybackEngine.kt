@@ -221,6 +221,7 @@ internal class PlaybackEngine(
     private var isInternalMutation: Boolean = false
     private var wasSuppressedByTransientFocusLoss: Boolean = false
     private var lastPersistedPositionElapsedMs: Long = 0L
+    private var lastStallRecoveryElapsedMs: Long = Long.MIN_VALUE
     private var lastRecordedHistoryItemId: String? = null
     private var sessionGeneration: Long = 0L
     private var queueMutationGeneration: Long = 0L
@@ -1274,6 +1275,46 @@ internal class PlaybackEngine(
         }
     }
 
+    /**
+     * Rewinds the player to the pre-stall playout position when a stalled AudioOutput is flushed
+     * by Media3 so unplayed PCM queued in the stalled output is not skipped on fallback.
+     */
+    internal fun onAudioOutputStallFallback(lostBufferedMs: Long, resumePositionMs: Long?) {
+        if (lostBufferedMs < MIN_STALL_REWIND_MS) return
+        mainScope.launch {
+            val exo = player ?: return@launch
+            if (!exo.playWhenReady ||
+                exo.playbackState == Player.STATE_IDLE ||
+                exo.playbackState == Player.STATE_ENDED ||
+                exo.playerError != null ||
+                !exo.isCurrentMediaItemSeekable
+            ) {
+                return@launch
+            }
+            val nowMs = elapsedRealtimeMsProvider()
+            if (lastStallRecoveryElapsedMs != Long.MIN_VALUE &&
+                nowMs - lastStallRecoveryElapsedMs < STALL_RECOVERY_COOLDOWN_MS
+            ) {
+                return@launch
+            }
+            val currentPlayerPosMs = exo.currentPosition.coerceAtLeast(0L)
+            val playerDurationMs = exo.duration.takeIf { it != C.TIME_UNSET && it > 0L } ?: 0L
+            val targetPlayerMs = resolveStallRecoveryTargetMs(
+                currentPositionMs = currentPlayerPosMs,
+                lostBufferedMs = lostBufferedMs,
+                resumePositionMs = resumePositionMs,
+                durationMs = playerDurationMs,
+            ) ?: return@launch
+            lastStallRecoveryElapsedMs = nowMs
+            withInternalMutation {
+                exo.seekTo(targetPlayerMs)
+            }
+            val currentSong = queueManager.currentSnapshot.currentItem?.song
+            queueManager.updatePositionMs(currentEffectivePositionMs(exo, currentSong))
+            refreshUiState(forceSnapClock = true)
+        }
+    }
+
     @MainThread
     private fun reprepareCurrentTrackPreservingPosition() {
         val exo = player ?: return
@@ -2036,5 +2077,28 @@ internal class PlaybackEngine(
         private const val TELEMETRY_POLL_INTERVAL_MS: Long = 2_000L
         private const val POSITION_PERSIST_INTERVAL_MS: Long = 5_000L
         private const val PREVIOUS_RESTART_THRESHOLD_MS: Long = 3_000L
+        private const val MIN_STALL_REWIND_MS: Long = 100L
+        private const val STALL_RECOVERY_BACKWARD_TOLERANCE_MS: Long = 100L
+        private const val STALL_RECOVERY_DRIFT_TOLERANCE_MS: Long = 2_000L
+        private const val STALL_RECOVERY_COOLDOWN_MS: Long = 2_000L
+
+        internal fun resolveStallRecoveryTargetMs(
+            currentPositionMs: Long,
+            lostBufferedMs: Long,
+            resumePositionMs: Long?,
+            durationMs: Long,
+        ): Long? {
+            if (lostBufferedMs < MIN_STALL_REWIND_MS) return null
+            val safeCurrentMs = currentPositionMs.coerceAtLeast(0L)
+            val rawTargetMs = resumePositionMs ?: (safeCurrentMs - lostBufferedMs).coerceAtLeast(0L)
+            val deltaMs = safeCurrentMs - rawTargetMs
+            if (deltaMs < -STALL_RECOVERY_BACKWARD_TOLERANCE_MS ||
+                deltaMs > lostBufferedMs + STALL_RECOVERY_DRIFT_TOLERANCE_MS
+            ) {
+                return null
+            }
+            val boundedMax = if (durationMs > 0L) minOf(safeCurrentMs, durationMs) else safeCurrentMs
+            return rawTargetMs.coerceIn(0L, boundedMax)
+        }
     }
 }

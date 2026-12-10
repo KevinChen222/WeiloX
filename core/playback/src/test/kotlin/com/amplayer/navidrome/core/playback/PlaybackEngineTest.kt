@@ -2079,6 +2079,46 @@ class PlaybackEngineTest {
         }
     }
 
+    @Test
+    fun onAudioOutputStallFallback_rewindsLostBufferedAudioAndGuardsPausedOrStaleEvents() = runTest {
+        val harness = createHarness(
+            scheduler = testScheduler,
+            initialServer = serverA,
+            emitPlaybackEvents = true,
+        )
+        try {
+            harness.attachPlayer()
+            harness.engine.playSongs(listOf(song(serverA.id, "s1")))
+            testScheduler.runCurrent()
+            assertTrue(harness.engine.uiState.value.isPlaying)
+
+            // Simulate DefaultAudioSink flushing 1,500 ms of unplayed PCM and jumping to 1,500 ms.
+            harness.player.setPosition(1_500L)
+            harness.engine.onAudioOutputStallFallback(lostBufferedMs = 1_500L, resumePositionMs = 0L)
+            testScheduler.runCurrent()
+
+            assertEquals(listOf(0L), harness.player.seekHistory)
+            assertEquals(0L, harness.player.lastStartPositionMs)
+            assertEquals(0L, harness.engine.uiState.value.positionMs)
+
+            // Immediate duplicate within cooldown window is ignored.
+            harness.player.setPosition(1_500L)
+            harness.engine.onAudioOutputStallFallback(lostBufferedMs = 1_500L, resumePositionMs = 0L)
+            testScheduler.runCurrent()
+            assertEquals(1, harness.player.seekHistory.size)
+
+            // Paused player ignores stall fallback callbacks.
+            harness.engine.pause()
+            testScheduler.runCurrent()
+            harness.player.setPosition(1_500L)
+            harness.engine.onAudioOutputStallFallback(lostBufferedMs = 1_500L, resumePositionMs = 0L)
+            testScheduler.runCurrent()
+            assertEquals(1, harness.player.seekHistory.size)
+        } finally {
+            harness.close()
+        }
+    }
+
     private fun song(serverId: ServerId, id: String): Song = Song(
         id = id,
         serverId = serverId,

@@ -501,8 +501,10 @@ jlong nativeOpenStream(
   ctx->hardwareSampleRate = apis.getHardwareSampleRate ? apis.getHardwareSampleRate(stream) : 0;
   ctx->hardwareFormat = apis.getHardwareFormat ? static_cast<int32_t>(apis.getHardwareFormat(stream)) : AAUDIO_FORMAT_INVALID;
 
+  const int32_t maxRingSourceFrames = std::max(ctx->sampleRate / 2, 16384);
+  const int32_t boundedCapacityFrames = std::min(ctx->bufferCapacityFrames, maxRingSourceFrames);
   const uint32_t minRingFrames = static_cast<uint32_t>(std::max({
-      ctx->bufferCapacityFrames * 2,
+      boundedCapacityFrames * 2,
       ctx->framesPerBurst * 16,
       ctx->sampleRate / 5,
       4096,

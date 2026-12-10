@@ -431,7 +431,7 @@ fun AlbumDetailScreen(
     val normalizedDescription = remember(albumDescription) {
         AlbumMetadataFormatter.normalizeAlbumDescription(albumDescription)
     }
-    val pinnedTitleAlpha by animateFloatAsState(
+    val pinnedTitleAlphaState = animateFloatAsState(
         targetValue = if (collapseState.isPinned) 1f else 0f,
         animationSpec = spring(dampingRatio = 1f, stiffness = 580f),
         label = "album_pinned_title_alpha",
@@ -1388,7 +1388,7 @@ fun AlbumDetailScreen(
                     modifier = Modifier
                         .align(Alignment.Center)
                         .fillMaxWidth(0.44f)
-                        .graphicsLayer { alpha = pinnedTitleAlpha },
+                        .graphicsLayer { alpha = pinnedTitleAlphaState.value },
                 )
 
                 if (album != null) {
@@ -1600,25 +1600,32 @@ private fun AlbumDescriptionBlock(
                             compositingStrategy = CompositingStrategy.Offscreen
                         }
                     }
-                    .drawWithContent {
-                        drawContent()
-                        if (showMoreButton && size.width > 0f && size.height > 0f) {
-                            val lineHeightPx = 21.dp.toPx().coerceAtMost(size.height)
-                            val fadeTop = (size.height - lineHeightPx).coerceAtLeast(0f)
-                            val maskWidth = 78.dp.toPx().coerceAtMost(size.width)
-                            val maskStartX = (size.width - maskWidth).coerceAtLeast(0f)
-                            val fadeSolidX = maskStartX + maskWidth * 0.64f
-                            drawRect(
-                                brush = MochiSmoothGradient.horizontal(
-                                    from = Color.Transparent,
-                                    to = Color.Black,
-                                    startX = maskStartX,
-                                    endX = fadeSolidX,
-                                ),
-                                topLeft = Offset(maskStartX, fadeTop),
-                                size = Size(maskWidth, size.height - fadeTop),
-                                blendMode = BlendMode.DstOut,
+                    .drawWithCache {
+                        val lineHeightPx = 21.dp.toPx().coerceAtMost(size.height)
+                        val fadeTop = (size.height - lineHeightPx).coerceAtLeast(0f)
+                        val maskWidth = 78.dp.toPx().coerceAtMost(size.width)
+                        val maskStartX = (size.width - maskWidth).coerceAtLeast(0f)
+                        val fadeSolidX = maskStartX + maskWidth * 0.64f
+                        val maskBrush = if (size.width > 0f && size.height > 0f) {
+                            MochiSmoothGradient.horizontal(
+                                from = Color.Transparent,
+                                to = Color.Black,
+                                startX = maskStartX,
+                                endX = fadeSolidX,
                             )
+                        } else {
+                            null
+                        }
+                        onDrawWithContent {
+                            drawContent()
+                            if (showMoreButton && maskBrush != null) {
+                                drawRect(
+                                    brush = maskBrush,
+                                    topLeft = Offset(maskStartX, fadeTop),
+                                    size = Size(maskWidth, size.height - fadeTop),
+                                    blendMode = BlendMode.DstOut,
+                                )
+                            }
                         }
                     },
             )

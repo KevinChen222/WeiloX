@@ -478,16 +478,15 @@ fun DownloadsScreen(
                             key = { "${it.record.serverId.value}_${it.record.songId}" },
                             contentType = { "download_record_row" },
                         ) { item ->
-                            val record = item.record
                             DownloadRecordRow(
                                 item = item,
                                 rowBackground = downloadsListColors.container,
-                                onPause = { onPauseDownload(record.serverId, record.songId) },
-                                onResume = { onResumeDownload(record.serverId, record.songId) },
-                                onRetry = { onRetryDownload(record.serverId, record.songId) },
-                                onDelete = { onDeleteDownload(record.serverId, record.songId) },
-                                onCompletedTap = {
-                                    toastController.showInfo("歌曲已离线保存", item.title)
+                                onPauseDownload = onPauseDownload,
+                                onResumeDownload = onResumeDownload,
+                                onRetryDownload = onRetryDownload,
+                                onDeleteDownload = onDeleteDownload,
+                                onCompletedTapTitle = { title ->
+                                    toastController.showInfo("歌曲已离线保存", title)
                                 },
                             )
                         }
@@ -684,11 +683,11 @@ private fun resolveDownloadButtonSpec(record: OfflineDownloadRecord): DownloadBu
 private fun DownloadRecordRow(
     item: DownloadItemUi,
     rowBackground: Color,
-    onPause: () -> Unit,
-    onResume: () -> Unit,
-    onRetry: () -> Unit,
-    onDelete: () -> Unit,
-    onCompletedTap: () -> Unit,
+    onPauseDownload: (ServerId, String) -> Unit,
+    onResumeDownload: (ServerId, String) -> Unit,
+    onRetryDownload: (ServerId, String) -> Unit,
+    onDeleteDownload: (ServerId, String) -> Unit,
+    onCompletedTapTitle: (String) -> Unit,
 ) {
     val record = item.record
     val colors = AmTheme.colors
@@ -701,6 +700,9 @@ private fun DownloadRecordRow(
     }
     val showInlineRetryDelete = record.status == DownloadStatus.DELETING &&
         !record.errorMessage.isNullOrBlank()
+    val onDelete = remember(record.serverId, record.songId, onDeleteDownload) {
+        { onDeleteDownload(record.serverId, record.songId) }
+    }
     val swipeActions = remember(presentation.deleteLabel, record.status, colors.destructive, onDelete) {
         listOf(
             MochiSwipeAction(
@@ -768,24 +770,37 @@ private fun DownloadRecordRow(
                     )
                 }
                 if (buttonSpec != null) {
+                    val onButtonClick = remember(
+                        buttonSpec.primaryAction,
+                        record.status,
+                        record.serverId,
+                        record.songId,
+                        item.title,
+                        onPauseDownload,
+                        onResumeDownload,
+                        onRetryDownload,
+                        onCompletedTapTitle,
+                    ) {
+                        {
+                            when (buttonSpec.primaryAction) {
+                                DownloadPrimaryAction.PAUSE -> onPauseDownload(record.serverId, record.songId)
+                                DownloadPrimaryAction.RESUME -> onResumeDownload(record.serverId, record.songId)
+                                DownloadPrimaryAction.RETRY_DOWNLOAD -> onRetryDownload(record.serverId, record.songId)
+                                DownloadPrimaryAction.NONE -> {
+                                    if (record.status == DownloadStatus.COMPLETED) {
+                                        onCompletedTapTitle(item.title)
+                                    }
+                                }
+                            }
+                        }
+                    }
                     WeiloMochiDownloadButton(
                         state = buttonSpec.state,
                         label = buttonSpec.label,
                         doneLabel = buttonSpec.doneLabel,
                         enabled = buttonSpec.enabled,
                         contentDescription = buttonSpec.contentDescription,
-                        onClick = {
-                            when (buttonSpec.primaryAction) {
-                                DownloadPrimaryAction.PAUSE -> onPause()
-                                DownloadPrimaryAction.RESUME -> onResume()
-                                DownloadPrimaryAction.RETRY_DOWNLOAD -> onRetry()
-                                DownloadPrimaryAction.NONE -> {
-                                    if (record.status == DownloadStatus.COMPLETED) {
-                                        onCompletedTap()
-                                    }
-                                }
-                            }
-                        },
+                        onClick = onButtonClick,
                     )
                 } else if (showInlineRetryDelete) {
                     ActionLink(presentation.deleteLabel, colors.destructive, onDelete, destructive = true)

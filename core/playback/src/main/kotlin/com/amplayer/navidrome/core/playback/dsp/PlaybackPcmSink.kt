@@ -21,6 +21,7 @@ internal class PlaybackPcmSink(
     private val outputs: PcmOutputProvider,
     private val onDecodedPcmConfigured: ((AudioSink.AudioSinkConfig) -> Unit)? = null,
     private val pcmChain: WideIntegerPcmChain,
+    private val onOutputStreamOffsetChanged: (Long) -> Unit = {},
 ) : TerminalPaddingAudioSink(sink) {
     private val period = Timeline.Period()
     private val window = Timeline.Window()
@@ -130,6 +131,7 @@ internal class PlaybackPcmSink(
 
     override fun setOutputStreamOffsetUs(outputStreamOffsetUs: Long) {
         streamOffsetUs = outputStreamOffsetUs
+        onOutputStreamOffsetChanged(outputStreamOffsetUs)
         super.setOutputStreamOffsetUs(outputStreamOffsetUs)
     }
 

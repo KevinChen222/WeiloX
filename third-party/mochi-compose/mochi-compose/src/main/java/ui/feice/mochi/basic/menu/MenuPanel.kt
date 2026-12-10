@@ -179,13 +179,19 @@ internal fun computeCompensatedCornerRadiusPx(
     restHeightPx: Float,
     targetRadiusPx: Float,
 ): Float {
-    val safeRestW = restWidthPx.coerceAtLeast(1f)
-    val safeRestH = restHeightPx.coerceAtLeast(1f)
-    val sx = (liveWidthPx / safeRestW).coerceAtLeast(0.08f)
-    val sy = (liveHeightPx / safeRestH).coerceAtLeast(0.08f)
+    val safeRestW = if (restWidthPx.isFinite()) restWidthPx.coerceAtLeast(1f) else 1f
+    val safeRestH = if (restHeightPx.isFinite()) restHeightPx.coerceAtLeast(1f) else 1f
+    val safeLiveW = if (liveWidthPx.isFinite()) liveWidthPx.coerceAtLeast(0f) else 0f
+    val safeLiveH = if (liveHeightPx.isFinite()) liveHeightPx.coerceAtLeast(0f) else 0f
+    val safeTargetRadius = if (targetRadiusPx.isFinite()) targetRadiusPx.coerceAtLeast(0f) else 0f
+    val sx = (safeLiveW / safeRestW).coerceAtLeast(0.08f)
+    val sy = (safeLiveH / safeRestH).coerceAtLeast(0.08f)
     val minScale = min(sx, sy)
-    val maxLocalRadius = min(safeRestW, safeRestH) * 0.5f
-    return (targetRadiusPx / minScale).coerceIn(1f, maxLocalRadius)
+    val maxLocalRadius = (min(safeRestW, safeRestH) * 0.5f).coerceAtLeast(0f)
+    if (maxLocalRadius <= 0f) return 0f
+    val minLocalRadius = min(1f, maxLocalRadius)
+    val compensated = safeTargetRadius / minScale
+    return if (compensated.isFinite()) compensated.coerceIn(minLocalRadius, maxLocalRadius) else maxLocalRadius
 }
 
 @Composable
@@ -387,7 +393,8 @@ internal fun BoxScope.PanelGlass(
 /** 菜单 / 弹出层运动期间的硬件快路径圆角裁切（Outline.Rounded → HWUI RenderNode.setOutline(RoundRect)）。 */
 internal data class FastRectClipShape(val rect: Rect, val radiusPx: Float) : Shape {
     override fun createOutline(size: Size, layoutDirection: LayoutDirection, density: Density): Outline {
-        val r = radiusPx.coerceIn(0f, min(rect.width, rect.height) / 2f)
+        val maxR = (min(rect.width, rect.height) * 0.5f).coerceAtLeast(0f)
+        val r = if (radiusPx.isFinite()) radiusPx.coerceIn(0f, maxR) else 0f
         return Outline.Rounded(RoundRect(rect, CornerRadius(r, r)))
     }
 }

@@ -494,16 +494,11 @@ fun MiniPlayerBar(
     }
     // Subtle luminous specular lift on press while resting fill tracks dock backdropDarkness
     // directly with zero lag, keeping container bounds unscaled and p = 0f handoff pixel-exact.
-    val pressAlphaBoost by animateFloatAsState(
+    val pressAlphaBoostState = animateFloatAsState(
         targetValue = if (pressed) 0.08f else 0f,
         animationSpec = tween(durationMillis = 160),
         label = "mini_player_bar_press_alpha",
     )
-    val miniTint = if (pressAlphaBoost > 0.001f) {
-        baseMiniTint.copy(alpha = (baseMiniTint.alpha + pressAlphaBoost).coerceAtMost(0.75f))
-    } else {
-        baseMiniTint
-    }
     val dockDarknessProvider = LocalDockBackdropDarknessProvider.current
     val currentDockDarknessProvider by rememberUpdatedState(dockDarknessProvider)
     val readLiveBackdropDarkness: () -> Float? = remember(backdropDarkness) {
@@ -540,7 +535,7 @@ fun MiniPlayerBar(
             .liquidGlassSurface(
                 shape = AmShapes.Pill,
                 blurRadius = miniOptics.blurRadius,
-                tintColor = miniTint,
+                tintColor = baseMiniTint,
                 borderColor = colors.glassBorderHighlight,
                 blurEnabled = blurEnabled,
                 showBorder = true,
@@ -563,8 +558,8 @@ fun MiniPlayerBar(
                     isDarkSurface = colors.isDark,
                     backdropDarkness = backdropDarkness,
                 ),
-                tintColorProvider = if (dockDarknessProvider != null) {
-                    {
+                tintColorProvider = {
+                    val liveBase = if (dockDarknessProvider != null) {
                         val tokens = MiniPlayerMorphEngine.resolveRestingGlassTokens(
                             dynamicPalette = dynamicPalette,
                             isDarkSurface = colors.isDark,
@@ -573,19 +568,20 @@ fun MiniPlayerBar(
                             defaultSurfaceTint = glassEnv.defaultSurfaceTint,
                             backdropDarkness = readLiveBackdropDarkness(),
                         )
-                        val liveBase = if (miniGlassEngine == ResolvedGlassEngine.LIQUID_GLASS_BACKDROP) {
+                        if (miniGlassEngine == ResolvedGlassEngine.LIQUID_GLASS_BACKDROP) {
                             tokens.backdropFill
                         } else {
                             tokens.fallbackBaseTint
                         }
-                        if (pressAlphaBoost > 0.001f) {
-                            liveBase.copy(alpha = (liveBase.alpha + pressAlphaBoost).coerceAtMost(0.75f))
-                        } else {
-                            liveBase
-                        }
+                    } else {
+                        baseMiniTint
                     }
-                } else {
-                    null
+                    val pressBoost = pressAlphaBoostState.value
+                    if (pressBoost > 0.001f) {
+                        liveBase.copy(alpha = (liveBase.alpha + pressBoost).coerceAtMost(0.75f))
+                    } else {
+                        liveBase
+                    }
                 },
                 outerContactStrokeColorProvider = if (dockDarknessProvider != null) {
                     {
@@ -673,7 +669,12 @@ fun MiniPlayerBar(
             },
         )
 
-        val isRestingHidden = hideMiniPlayerForUnifiedMorph()
+        val isRestingHidden by remember {
+            derivedStateOf { currentHideMiniPlayer() }
+        }
+        val isSwipingHorizontally by remember {
+            derivedStateOf { abs(horizontalSwipeOffset.value) >= 0.5f }
+        }
         val meltBlurPool = rememberQuantizedBlurEffectPool(
             maxEntries = 24,
             stepPx = 0.5f,
@@ -684,7 +685,7 @@ fun MiniPlayerBar(
             collapseProgress = readCollapseProgress,
             interactive = true,
             backdropDarknessProvider = readLiveBackdropDarkness,
-            marqueeEnabled = !isRestingHidden && abs(horizontalSwipeOffset.value) < 0.5f,
+            marqueeEnabled = !isRestingHidden && !isSwipingHorizontally,
             marqueeResetKey = marqueeResetKey,
             titleBlurTransitionEnabled = !isRestingHidden,
             horizontalSwipeOffsetPx = { horizontalSwipeOffset.value },
@@ -1054,14 +1055,17 @@ private fun MiniPlayerZeroCrossfadeArtwork(
             .aspectRatio(1f)
             .clip(shape)
             .background(placeholderColor, shape)
-            .drawWithContent {
-                drawContent()
+            .drawWithCache {
                 val outline = shape.createOutline(size, layoutDirection, this)
-                drawOutline(
-                    outline = outline,
-                    color = borderColor,
-                    style = Stroke(width = 1.dp.toPx()),
-                )
+                val borderStroke = Stroke(width = 1.dp.toPx())
+                onDrawWithContent {
+                    drawContent()
+                    drawOutline(
+                        outline = outline,
+                        color = borderColor,
+                        style = borderStroke,
+                    )
+                }
             },
         contentAlignment = Alignment.Center,
     ) {
@@ -1149,7 +1153,7 @@ private fun MiniPlayerBufferingSpinner(
     modifier: Modifier = Modifier,
 ) {
     val transition = rememberInfiniteTransition(label = "mini_player_buffering")
-    val angle by transition.animateFloat(
+    val angleState = transition.animateFloat(
         initialValue = 0f,
         targetValue = 360f,
         animationSpec = infiniteRepeatable(
@@ -1166,7 +1170,7 @@ private fun MiniPlayerBufferingSpinner(
         Canvas(
             modifier = Modifier
                 .size(18.dp)
-                .graphicsLayer { rotationZ = angle },
+                .graphicsLayer { rotationZ = angleState.value },
         ) {
             val color = colorProvider()
             drawArc(

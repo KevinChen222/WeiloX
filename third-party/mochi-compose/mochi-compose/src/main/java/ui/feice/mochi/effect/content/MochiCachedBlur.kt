@@ -71,7 +71,7 @@ private class BlurContentLayerElement(val radius: () -> Dp) : ModifierNodeElemen
     override fun create(): BlurContentLayerNode = BlurContentLayerNode(radius)
 
     override fun update(node: BlurContentLayerNode) {
-        if (node.radius !== radius) {
+        if (node.radius != radius) {
             node.radius = radius
             node.invalidateActive()
         }
@@ -79,7 +79,7 @@ private class BlurContentLayerElement(val radius: () -> Dp) : ModifierNodeElemen
 
     override fun hashCode(): Int = radius.hashCode()
 
-    override fun equals(other: Any?): Boolean = other is BlurContentLayerElement && other.radius === radius
+    override fun equals(other: Any?): Boolean = other is BlurContentLayerElement && other.radius == radius
 
     override fun InspectorInfo.inspectableProperties() {
         name = "mochiBlurContentLayer"
@@ -129,7 +129,7 @@ private class CachedBlurElement(val radius: () -> Dp, val continuous: Boolean, v
     override fun create(): CachedBlurNode = CachedBlurNode(radius, continuous, overflow)
 
     override fun update(node: CachedBlurNode) {
-        val radiusChanged = node.radius !== radius
+        val radiusChanged = node.radius != radius
         val structuralChanged = node.continuous != continuous || node.overflow != overflow
         node.radius = radius
         node.continuous = continuous
@@ -142,7 +142,7 @@ private class CachedBlurElement(val radius: () -> Dp, val continuous: Boolean, v
     override fun hashCode(): Int = (radius.hashCode() * 31 + continuous.hashCode()) * 31 + overflow.hashCode()
 
     override fun equals(other: Any?): Boolean =
-        other is CachedBlurElement && other.radius === radius && other.continuous == continuous && other.overflow == overflow
+        other is CachedBlurElement && other.radius == radius && other.continuous == continuous && other.overflow == overflow
 
     override fun InspectorInfo.inspectableProperties() {
         name = "mochiBlur"

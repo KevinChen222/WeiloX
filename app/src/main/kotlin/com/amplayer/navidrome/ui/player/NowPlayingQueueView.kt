@@ -5,8 +5,6 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Image
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -49,6 +47,8 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.drawOutline
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
@@ -875,7 +875,7 @@ private fun QueueTrackRow(
     val latestOnDragDelta by rememberUpdatedState(onDragDelta)
     val latestOnDragEnd by rememberUpdatedState(onDragEnd)
 
-    val dragProgress by animateFloatAsState(
+    val dragProgressState = animateFloatAsState(
         targetValue = if (isDragging) 1f else 0f,
         animationSpec = spring(
             dampingRatio = 0.86f,
@@ -883,11 +883,6 @@ private fun QueueTrackRow(
         ),
         label = "queue_drag_progress",
     )
-    val liftScale = 1f + 0.025f * dragProgress
-    val latestLiftScale by rememberUpdatedState(liftScale)
-    val dragSurfaceAlpha = 0.18f * dragProgress
-    val dragBorderAlpha = 0.22f * dragProgress
-    val handleTintAlpha = 0.58f + 0.38f * dragProgress
 
     Column(
         modifier = modifier
@@ -897,6 +892,7 @@ private fun QueueTrackRow(
             }
             .graphicsLayer {
                 translationY = translationYProvider()
+                val liftScale = 1f + 0.025f * dragProgressState.value
                 scaleX = liftScale
                 scaleY = liftScale
             },
@@ -940,18 +936,26 @@ private fun QueueTrackRow(
                         )
                     }
                     .clip(AmHardwareShapes.SearchField)
-                    .background(Color.White.copy(alpha = dragSurfaceAlpha))
-                    .then(
-                        if (dragBorderAlpha > 0.005f) {
-                            Modifier.border(
-                                width = 0.5.dp,
-                                color = Color.White.copy(alpha = dragBorderAlpha),
-                                shape = AmHardwareShapes.SearchField,
-                            )
-                        } else {
-                            Modifier
-                        },
-                    )
+                    .drawWithCache {
+                        val outline = AmHardwareShapes.SearchField.createOutline(size, layoutDirection, this)
+                        val borderStroke = Stroke(width = 0.5.dp.toPx())
+                        onDrawWithContent {
+                            val p = dragProgressState.value
+                            val surfaceAlpha = 0.18f * p
+                            if (surfaceAlpha > 0.001f) {
+                                drawRect(Color.White.copy(alpha = surfaceAlpha))
+                            }
+                            drawContent()
+                            val borderAlpha = 0.22f * p
+                            if (borderAlpha > 0.005f) {
+                                drawOutline(
+                                    outline = outline,
+                                    color = Color.White.copy(alpha = borderAlpha),
+                                    style = borderStroke,
+                                )
+                            }
+                        }
+                    }
                     .clickable(
                         interactionSource = rowInteraction,
                         indication = pressIndication,
@@ -1042,7 +1046,7 @@ private fun QueueTrackRow(
                                             break
                                         }
                                         // Convert local delta back to exact root screen pixels (compensating liftScale).
-                                        val dy = change.positionChange().y * latestLiftScale
+                                        val dy = change.positionChange().y * (1f + 0.025f * dragProgressState.value)
                                         change.consume()
                                         if (!dragStarted) {
                                             totalTravelY += dy
@@ -1067,8 +1071,12 @@ private fun QueueTrackRow(
                     Image(
                         painter = rememberVectorPainter(AmIcons.DragHandle),
                         contentDescription = null,
-                        colorFilter = ColorFilter.tint(Color.White.copy(alpha = handleTintAlpha)),
-                        modifier = Modifier.size(21.dp),
+                        colorFilter = ColorFilter.tint(Color.White),
+                        modifier = Modifier
+                            .size(21.dp)
+                            .graphicsLayer {
+                                alpha = 0.58f + 0.38f * dragProgressState.value
+                            },
                     )
                 }
             }

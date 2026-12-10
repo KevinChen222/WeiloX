@@ -61,6 +61,7 @@ import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
@@ -70,6 +71,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
@@ -123,6 +125,7 @@ import com.amplayer.navidrome.core.liquidglass.optics.liquidGlassSource
 import com.amplayer.navidrome.core.liquidglass.optics.rememberLiquidBackdrop
 import com.amplayer.navidrome.core.liquidglass.tokens.LiquidGlassTier
 import com.kyant.capsule.ContinuousRoundedRectangle
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.launch
 import com.amplayer.navidrome.core.lyrics.data.LyricsPreferences
 import com.amplayer.navidrome.core.model.AudioBufferProfile
@@ -264,7 +267,7 @@ fun SettingsCenterScreen(
                 if (currentDrag > 0f && available.y < 0f) {
                     val next = (currentDrag + available.y).coerceAtLeast(0f)
                     val consumedY = next - currentDrag
-                    dragScope.launch { dragOffsetPx.snapTo(next) }
+                    dragScope.launch(start = CoroutineStart.UNDISPATCHED) { dragOffsetPx.snapTo(next) }
                     return Offset(0f, consumedY)
                 }
                 return Offset.Zero
@@ -279,7 +282,7 @@ fun SettingsCenterScreen(
                 val atTop = listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0
                 if (available.y > 0f && (atTop || dragOffsetPx.value > 0f)) {
                     val next = (dragOffsetPx.value + available.y).coerceAtLeast(0f)
-                    dragScope.launch { dragOffsetPx.snapTo(next) }
+                    dragScope.launch(start = CoroutineStart.UNDISPATCHED) { dragOffsetPx.snapTo(next) }
                     return Offset(0f, available.y)
                 }
                 return Offset.Zero
@@ -700,7 +703,7 @@ fun SettingsCenterScreen(
                                         val next = (dragOffsetPx.value + dragAmount).coerceAtLeast(0f)
                                         if (next > 0f || dragOffsetPx.value > 0f) {
                                             change.consume()
-                                            dragScope.launch { dragOffsetPx.snapTo(next) }
+                                            dragScope.launch(start = CoroutineStart.UNDISPATCHED) { dragOffsetPx.snapTo(next) }
                                         }
                                     },
                                 )
@@ -1009,8 +1012,14 @@ private data class ThemeMiniatureCacheKey(
     val mode: AmThemeMode,
     val density: Float,
     val fontScale: Float,
+    val screenWidthDp: Int,
     val customFontFamily: FontFamily?,
 )
+
+private val ThemeMiniatureBitmapCache: MutableMap<Any, ImageBitmap> =
+    object : LinkedHashMap<Any, ImageBitmap>(12, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Any, ImageBitmap>?): Boolean = size > 8
+    }
 
 @Composable
 private fun ThemeModeMiniatureSelector(
@@ -1020,6 +1029,7 @@ private fun ThemeModeMiniatureSelector(
 ) {
     val colors = AmTheme.colors
     val density = LocalDensity.current
+    val screenWidthDp = LocalConfiguration.current.screenWidthDp
     val customFontFamily = AmTheme.customFontFamily
 
     Column(
@@ -1038,25 +1048,28 @@ private fun ThemeModeMiniatureSelector(
                 .testTag("theme_mode_segmented"),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            AmThemeMode.entries.chunked(2).forEach { rowModes ->
+            AmThemeMode.entries.chunked(2).forEachIndexed { rowIdx, rowModes ->
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                     verticalAlignment = Alignment.Top,
                 ) {
-                    rowModes.forEach { option ->
+                    rowModes.forEachIndexed { colIdx, option ->
+                        val cardIndex = rowIdx * 2 + colIdx
                         val isSelected = option == selectedMode
                         val anchor = remember(option) { ThemeCardRevealAnchor() }
                         val previewKey = remember(
                             option,
                             density.density,
                             density.fontScale,
+                            screenWidthDp,
                             customFontFamily,
                         ) {
                             ThemeMiniatureCacheKey(
                                 mode = option,
                                 density = density.density,
                                 fontScale = density.fontScale,
+                                screenWidthDp = screenWidthDp,
                                 customFontFamily = customFontFamily,
                             )
                         }
@@ -1090,7 +1103,9 @@ private fun ThemeModeMiniatureSelector(
                             MochiPrerendered(
                                 key = previewKey,
                                 modifier = Modifier.fillMaxSize(),
-                                settleMillis = 80L,
+                                // Stagger cold-open captures past the initial sheet spring and across separate frames.
+                                settleMillis = 140L + cardIndex * 60L,
+                                bitmapCache = ThemeMiniatureBitmapCache,
                             ) {
                                 MochiMiniature(scale = 0.36f) {
                                     ThemeModeMiniaturePreview(mode = option)

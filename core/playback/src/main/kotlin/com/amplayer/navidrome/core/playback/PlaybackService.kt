@@ -30,6 +30,7 @@ import com.amplayer.navidrome.core.playback.auto.AndroidAutoMediaTree
 import com.amplayer.navidrome.core.playback.buffer.AmLoadControlFactory
 import com.amplayer.navidrome.core.playback.dsp.AmRenderersFactory
 import com.amplayer.navidrome.core.playback.dsp.DspProcessorChain
+import com.amplayer.navidrome.core.playback.dsp.PlaybackSpeedConfig
 import com.amplayer.navidrome.core.playback.output.AaudioAudioOutputProvider
 import com.amplayer.navidrome.core.playback.output.AaudioRoutingKey
 import com.amplayer.navidrome.core.playback.output.Android14MixerAttributeNegotiator
@@ -45,6 +46,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
 
 /**
@@ -243,12 +245,15 @@ class PlaybackService : MediaLibraryService() {
             .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
             .build()
 
+        val outputStreamOffsetUs = AtomicLong(0L)
         val renderersFactory = AmRenderersFactory(
             context = applicationContext,
             dspChain = dspChain,
             onDecodedPcmConfigured = audioAnalytics?.let { it::onDecodedPcmConfigured },
             createAudioOutputProvider = { ctx ->
-                val audioTrackProvider = AudioTrackAudioOutputProvider.Builder(ctx).build()
+                val audioTrackProvider = AudioTrackAudioOutputProvider.Builder(ctx)
+                    .setMaxPlaybackSpeed(PlaybackSpeedConfig.MAX_SPEED)
+                    .build()
                 val provider = AaudioAudioOutputProvider(
                     fallback = audioTrackProvider,
                     routingStateProvider = {
@@ -268,6 +273,10 @@ class PlaybackService : MediaLibraryService() {
                     onOutputReleased = { output -> if (isPrimary) PlaybackOutputRoutes.onOutputReleased(output) },
                     onAaudioStreamInfo = { info -> if (isPrimary) PlaybackOutputRoutes.onAaudioInfoUpdated(info) },
                     onMixerInvalidated = { if (isPrimary) PlaybackOutputRoutes.onMixerInvalidated() },
+                    streamOffsetUsProvider = outputStreamOffsetUs::get,
+                    onOutputStalledFallback = { lostBufferedMs, resumePositionMs ->
+                        if (isPrimary) playbackEngine.onAudioOutputStallFallback(lostBufferedMs, resumePositionMs)
+                    },
                 )
                 if (isPrimary) {
                     primaryOutputProvider = provider
@@ -276,6 +285,7 @@ class PlaybackService : MediaLibraryService() {
                 }
                 provider
             },
+            onOutputStreamOffsetChanged = outputStreamOffsetUs::set,
         )
 
         val bufferProfile = playbackEngine.currentPlaybackSettings.bufferProfile

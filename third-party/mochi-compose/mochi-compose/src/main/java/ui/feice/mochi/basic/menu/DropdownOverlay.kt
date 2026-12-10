@@ -734,7 +734,7 @@ internal fun MochiOverlay(
         val hasContent = content != null
 
         // 其余带玻璃的面板（弹出层）：玻璃放在裁剪盒外面，避免内容 clip = true 切掉液态玻璃外投影与 G2 超圆肩部高光
-        if (glass != null && !liquidGlass) {
+        if (glass != null && !liquidGlass && target.width >= 1f && target.height >= 1f) {
             with(density) {
                 Box(Modifier.offset { target.topLeft.round() }.size(target.width.toDp(), target.height.toDp())) {
                     PanelGlass(

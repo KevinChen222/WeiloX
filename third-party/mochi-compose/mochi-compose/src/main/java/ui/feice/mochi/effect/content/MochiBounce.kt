@@ -109,7 +109,19 @@ public fun Modifier.mochiBlurReveal(visible: () -> Float, blur: Dp = 4.dp, rise:
     val v = visible().coerceIn(0f, 1f)
     mochiBlurAlpha(v, mochiRevealBlur(v, blur))
     translationY = (1f - v) * rise.toPx()
-}.mochiBlur { mochiRevealBlur(visible(), blur) }
+}.mochiBlur(radius = RevealBlurRadiusProvider(visible, blur))
+
+private class RevealBlurRadiusProvider(
+    private val visible: () -> Float,
+    private val blur: Dp,
+) : () -> Dp {
+    override fun invoke(): Dp = mochiRevealBlur(visible(), blur)
+
+    override fun equals(other: Any?): Boolean =
+        other is RevealBlurRadiusProvider && other.visible == visible && other.blur == blur
+
+    override fun hashCode(): Int = visible.hashCode() * 31 + blur.hashCode()
+}
 
 /** [mochiBlurReveal] 这一刻的模糊半径：几乎看不见（< 2%）时不模糊 */
 internal fun mochiRevealBlur(visible: Float, blur: Dp): Dp {

@@ -430,7 +430,7 @@ private fun PopoverOverlay(
 
         val pivot = TransformOrigin(0.5f, if (upward) 1f else 0f)
         // 面板玻璃移出内容 clip = true 裁剪盒之外，避免切掉液态玻璃外投影与 G2 超圆肩部高光
-        if (glass != null) {
+        if (glass != null && target.width >= 1f && target.height >= 1f) {
             val sweep = remember(anchor, target) {
                 anchor.unionWith(target).inflate(0.12f * max(target.width, target.height))
             }

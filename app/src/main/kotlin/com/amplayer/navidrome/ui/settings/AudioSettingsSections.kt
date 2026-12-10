@@ -216,6 +216,18 @@ internal fun PlaybackSettingsSection(
     val directTitle = stringResource(R.string.audio_direct_title)
     val directSummary = stringResource(R.string.audio_direct_summary)
     val directRowInteraction = remember { MutableInteractionSource() }
+    val directPoints = remember {
+        listOf(
+            "无损透传" to "搭配 Bit-Perfect / USB DAC 可最大限度保持原始采样率与位深。",
+        )
+    }
+    val replayGainPoints = remember {
+        listOf(
+            "单曲 / 专辑" to "分别按单曲响度或整张专辑动态范围校准。",
+            "智能" to "顺序播放专辑时使用专辑增益，随机或歌单播放时切换为单曲增益。",
+        )
+    }
+    val zeroDetents = remember { listOf(0f) }
 
     AudioSection("播放效果") {
         WeiloMochiListRow(
@@ -228,9 +240,7 @@ internal fun PlaybackSettingsSection(
                     AudiophileTermPopoverButton(
                         title = directTitle,
                         summary = directSummary,
-                        points = listOf(
-                            "无损透传" to "搭配 Bit-Perfect / USB DAC 可最大限度保持原始采样率与位深。",
-                        ),
+                        points = directPoints,
                         testTag = "settings_direct_bypass_info",
                     )
                     WeiloMochiSwitch(
@@ -272,10 +282,7 @@ internal fun PlaybackSettingsSection(
             anchorId = "settings_replay_gain",
             infoTitle = "响度归一化 (ReplayGain)",
             infoSummary = "依据音频标签中的 ReplayGain 响度信息自动平衡不同专辑音量，避免切歌时忽大忽小。",
-            infoPoints = listOf(
-                "单曲 / 专辑" to "分别按单曲响度或整张专辑动态范围校准。",
-                "智能" to "顺序播放专辑时使用专辑增益，随机或歌单播放时切换为单曲增益。",
-            ),
+            infoPoints = replayGainPoints,
             infoTestTag = "settings_replay_gain_info",
         )
         if (settings.replayGainMode != ReplayGainMode.OFF) {
@@ -286,7 +293,7 @@ internal fun PlaybackSettingsSection(
                 onCommit = { onGain((it * 2).roundToInt() / 2.0) }, tag = "settings_preamp",
                 default = PlaybackSettings.DEFAULT_PRE_AMP_DB.toFloat(),
                 origin = 0f,
-                detents = listOf(0f),
+                detents = zeroDetents,
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
             )
         }

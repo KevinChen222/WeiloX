@@ -28,7 +28,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -455,11 +454,11 @@ fun PlaylistDetailScreen(
                     itemsIndexed(
                         items = songs,
                         key = { index, song -> "${index}_${song.id}" },
+                        contentType = { _, _ -> "playlist_track_row" },
                     ) { index, song ->
                         val isCurrent = song.id == currentPlayingSongId
                         val view = LocalView.current
-                        var centerYFraction by remember { mutableFloatStateOf(0.45f) }
-                        var rowBoundsInRoot by remember { mutableStateOf<Rect?>(null) }
+                        val boundsHolder = remember { PlaylistTrackRowBoundsHolder() }
                         val rowInteraction = remember { MutableInteractionSource() }
                         val rowIndication = amTrackRowPressIndication()
                         val trackMenuAnchorId = "playlist_track_menu_${index}_${song.id}"
@@ -490,10 +489,10 @@ fun PlaylistDetailScreen(
                                     .testTag("playlist_track_row_${index}_${song.id}")
                                     .onGloballyPositioned { coords ->
                                         val bounds = coords.boundsInRoot()
-                                        rowBoundsInRoot = bounds
+                                        boundsHolder.boundsInRoot = bounds
                                         val rootHeight = view.height.coerceAtLeast(1).toFloat()
                                         val centerY = bounds.top + bounds.height * 0.5f
-                                        centerYFraction = (centerY / rootHeight).coerceIn(0.05f, 0.95f)
+                                        boundsHolder.centerYFraction = (centerY / rootHeight).coerceIn(0.05f, 0.95f)
                                     },
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
@@ -508,7 +507,7 @@ fun PlaylistDetailScreen(
                                             interactionSource = rowInteraction,
                                             indication = rowIndication,
                                             onClick = { onPlayPlaylist(playlist, songs, index, false) },
-                                            onLongClick = { openMenu(centerYFraction, rowBoundsInRoot, null) },
+                                            onLongClick = { openMenu(boundsHolder.centerYFraction, boundsHolder.boundsInRoot, null) },
                                         )
                                         .padding(vertical = 8.dp)
                                         .padding(end = 4.dp),
@@ -661,6 +660,11 @@ fun PlaylistDetailScreen(
         )
     }
     }
+}
+
+private class PlaylistTrackRowBoundsHolder {
+    var centerYFraction: Float = 0.45f
+    var boundsInRoot: Rect? = null
 }
 
 private const val PLAYLIST_DETAIL_MORE_ANCHOR_ID = "playlist_detail_more_menu"
